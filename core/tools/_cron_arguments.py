@@ -27,6 +27,7 @@ from typing import Any, get_args
 
 from core.automation.cron import CronJobStatus
 from core.sessions import SESSION_ID_PATTERN
+from core.tools._argument_repair import coerce_boolean
 from core.tools._cron_call import (
     ENABLED_FIELD,
     OMIT,
@@ -117,7 +118,7 @@ _CHANGE_FIELDS = (
     ENABLED_FIELD,
 )
 _LATE_START = (
-    "A fire that vBot missed, for example while the server was off, starts once, late, and "
+    "A run that vBot missed, for example while the server was off, starts once, late, and "
     "its Run is told how late it is. To have a late Run skip the instruction, say so in "
     'prompt, for example "Skip this if it starts more than 30 minutes late."'
 )
@@ -326,10 +327,11 @@ SELF_TARGET = "self"
 """The target that names the calling Agent; the handler resolves it."""
 _SELF_WORDS = frozenset({"self", "current", "default", "this", "me", "myself", "currentagent"})
 _REPEAT_UNLIMITED_WORDS = frozenset({"unlimited", "infinite", "infinity", "forever", "always"})
-_BOOLEAN_WORDS = {"true": True, "yes": True, "1": True, "false": False, "no": False, "0": False}
 
 
-def _notification_policy_word(value: str) -> str:
+def _notification_policy_word(value: Any) -> Any:
+    if not isinstance(value, str):
+        return value
     return {
         "all": "all",
         "errors": "errors",
@@ -385,6 +387,7 @@ def _normalized_job_call(
             WATCH_RUNS_FIELD: _watch_runs_word,
             "notification_policy": _notification_policy_word,
             "repeat": _repeat_value,
+            "email_from": _email_senders,
         },
         empty_as_omitted=(
             "id",
@@ -604,7 +607,7 @@ def _read_status(arguments: dict[str, Any]) -> str | None:
                 state = "paused"
             requested.add(state)
             continue
-        flag = _boolean(item)
+        flag = coerce_boolean(item)
         if not isinstance(flag, bool):
             raise ToolContractError(f'{REFUSAL_PREFIX}"{key}" must be true or false.')
         enabled = flag if word in _ENABLED_KEYS else not flag
@@ -627,7 +630,7 @@ def _read_recurrence(arguments: dict[str, Any], problems: _Problems) -> None:
         item = arguments.pop(key)
         if is_placeholder(item):
             continue
-        flag = _boolean(item)
+        flag = coerce_boolean(item)
         if isinstance(flag, bool):
             one_shot.append(flag if word in _ONE_SHOT_KEYS else not flag)
         else:
@@ -645,16 +648,16 @@ def _read_recurrence(arguments: dict[str, Any], problems: _Problems) -> None:
     if one_shot[0]:
         if kind == "interval" and isinstance(schedule, str):
             problems.choose(
-                f'the schedule "{schedule}" repeats, but the call asks for a single fire:',
+                f'the schedule "{schedule}" repeats, but the call asks for a single run:',
                 [{"schedule": schedule}, {"schedule": "in " + schedule.split(" ", 1)[1]}],
             )
         elif kind != "once":
             if "repeat" in arguments and arguments["repeat"] != 1:
-                problems.add("it asks for a single fire and for repeat; choose one.")
+                problems.add("it asks for a single run and for repeat; choose one.")
             arguments["repeat"] = 1
     elif kind == "once":
         problems.add(
-            f'the schedule "{schedule}" fires once, but the call asks for a repeating job; '
+            f'the schedule "{schedule}" runs once, but the call asks for a repeating job; '
             'use "every <duration>" or five cron fields.'
         )
 
@@ -803,7 +806,7 @@ def _read_watch(arguments: dict[str, Any], problems: _Problems) -> None:
             and "script" in map(spelling, _json_object(arguments[key]) or {})
         ):
             item = arguments.pop(key)
-            if is_placeholder(item) or (word == "noagent" and _boolean(item) is not True):
+            if is_placeholder(item) or (word == "noagent" and coerce_boolean(item) is False):
                 continue
             problems.add(
                 f'"{key}" is not available: a job runs no script of its own and always runs its '
@@ -828,7 +831,7 @@ def _watch_value(
                 "command or HTTP(S) URL and use watch_runs to choose when the job runs."
             )
         if "always" in fields and fields["always"] is not None:
-            always = _boolean(fields["always"])
+            always = coerce_boolean(fields["always"])
             if not isinstance(always, bool):
                 raise ToolContractError(f"{REFUSAL_PREFIX}watch.always must be true or false.")
             mode = WATCH_RUNS_ALWAYS if always else WATCH_RUNS_ON_CHANGE
@@ -905,6 +908,20 @@ def _read_webhook(arguments: dict[str, Any], problems: _Problems) -> None:
                 arguments[WEBHOOK_SECRET_FIELD] = key
 
 
+def _email_senders(item: Any) -> Any:
+    if not isinstance(item, str):
+        return item
+    if not item.strip():
+        return None
+    if item.lstrip().startswith("["):
+        try:
+            return json.loads(item)
+        except ValueError:
+            return item
+    senders = [part for part in _EMAIL_SEPARATORS.split(item) if part]
+    return senders or item
+
+
 def _read_email(arguments: dict[str, Any]) -> None:
     """Read an email job's fields under the names other harnesses and Models use.
 
@@ -918,9 +935,11 @@ def _read_email(arguments: dict[str, Any]) -> None:
         for name, words in _EMAIL_FIELD_KEYS.items():
             if key == name or (word in words and (email_job or word == spelling(name))):
                 item = arguments.pop(key)
-                if name == "email_from" and isinstance(item, str):
-                    item = [part for part in _EMAIL_SEPARATORS.split(item) if part]
-                if name == "email_channel" and is_placeholder(item):
+                if name == "email_from":
+                    item = _email_senders(item)
+                if item is None or isinstance(item, str) and item and not item.strip():
+                    break
+                if name == "email_channel" and item == "":
                     break
                 if name in choices and choices[name] != item:
                     raise ToolContractError(
@@ -930,6 +949,15 @@ def _read_email(arguments: dict[str, Any]) -> None:
                 choices[name] = item
                 break
     arguments.update(choices)
+
+
+def take_empty_email_filters(arguments: dict[str, Any]) -> dict[str, Any]:
+    """Separate optional-field padding from an email update's two clearing values."""
+    return {
+        key: arguments.pop(key)
+        for key, clear in (("email_from", []), ("email_subject", ""))
+        if arguments.get(key) == clear
+    }
 
 
 def _read_extras(arguments: dict[str, Any]) -> bool | None:
@@ -956,7 +984,7 @@ def _read_extras(arguments: dict[str, Any]) -> bool | None:
             item = arguments.pop(key)
             if is_placeholder(item):
                 continue
-            flag = _boolean(item)
+            flag = coerce_boolean(item)
             if not isinstance(flag, bool):
                 raise ToolContractError(f'{REFUSAL_PREFIX}"{key}" must be true or false.')
             if include_disabled is not None and flag != include_disabled:
@@ -983,7 +1011,11 @@ def _read_persistence(arguments: dict[str, Any], problems: _Problems) -> None:
     for key in list(arguments):
         if spelling(key) in _PERSISTENCE_KEYS:
             item = arguments.pop(key)
-            if not lifetime_irrelevant and not is_placeholder(item) and _boolean(item) is not True:
+            if (
+                not lifetime_irrelevant
+                and not is_placeholder(item)
+                and coerce_boolean(item) is not True
+            ):
                 raise ToolContractError(
                     f"{REFUSAL_PREFIX}jobs persist across restarts. Omit {key} only if a "
                     "persistent job is intended."
@@ -1003,13 +1035,13 @@ def _omit_placeholders(arguments: dict[str, Any], problems: _Problems) -> None:
         # A job would run the placeholder itself; a corrected call cannot supply the text.
         raise ToolContractError(
             f'{REFUSAL_PREFIX}prompt "{prompt}" is a placeholder. Send the complete '
-            "instruction the Agent should run at each fire."
+            "instruction for each run."
         )
     if isinstance(prompt, str) and _TEMPLATE.match(prompt):
         # Dropped, the new instruction the update was meant to set would be lost.
         raise ToolContractError(
             f'{REFUSAL_PREFIX}prompt "{prompt.strip()}" is a stand-in. Send the complete '
-            "instruction the Agent should run at each fire in its place, or leave prompt out "
+            "instruction for each run in its place, or leave prompt out "
             "to keep the job's current one."
         )
     target = arguments.get("target")
@@ -1034,6 +1066,16 @@ def _omit_placeholders(arguments: dict[str, Any], problems: _Problems) -> None:
         del arguments["target"]
     if TIMEZONE_FIELD in arguments and _is_stand_in(arguments[TIMEZONE_FIELD], PLACEHOLDER_WORDS):
         del arguments[TIMEZONE_FIELD]
+    # Project ids are user-chosen. "none" is also an actual Project choice and
+    # reasoning level, and notification_policy uses it as a spelling of muted.
+    for name in ("working_project", "model", "thinking_effort", "notification_policy"):
+        item = arguments.get(name)
+        if item is None or isinstance(item, str) and not item.strip():
+            arguments.pop(name, None)
+        elif name in {"thinking_effort", "notification_policy"} and is_placeholder(
+            item, PLACEHOLDER_WORDS - {"none"}
+        ):
+            del arguments[name]
     repeat = arguments.get("repeat")
     if isinstance(repeat, int) and not isinstance(repeat, bool) and repeat < 0:
         problems.add(
@@ -1058,6 +1100,7 @@ def _read_action(
     """Infer a missing action and settle calls whose fields do not fit their action."""
     action = arguments.get("action")
     job_id = arguments.get("id")
+    clears = take_empty_email_filters(arguments)
     changes = [name for name in _CHANGE_FIELDS if name in arguments]
     if action is None:
         if "prompt" in arguments or "schedule" in arguments:
@@ -1069,16 +1112,25 @@ def _read_action(
             if job_id is not None and status in ("active", "paused") and include_disabled is None:
                 problems.choose(
                     "with a job id, status can filter the list or change the job. Choose one:",
-                    [{"action": "list"}, {"action": "update"}],
+                    [{"action": "list"}, {"action": "update", **clears}],
                 )
         elif job_id is not None and changes:
             action = "update"
+        elif job_id is not None and clears:
+            problems.choose(
+                "empty email filters could be unused fields or a request to clear them. "
+                "Choose one:",
+                [{"action": "list"}, {"action": "update", **clears}],
+            )
+            return
         elif job_id is not None:
             _refuse_bare_id(job_id, problems)
             return
         else:
             action = "list"
         arguments["action"] = action
+    if action == "update":
+        arguments.update(clears)
     if not isinstance(action, str):
         return
     if include_disabled is not None and action != "list":
@@ -1118,7 +1170,7 @@ def _read_action(
     word = spelling(action)
     if word in _RUN_WORDS:
         problems.choose(
-            "a job cannot be fired on demand. To run an instruction once right away, create a "
+            "a saved job cannot run on demand. To run an instruction once right away, create a "
             "one-time job:",
             [
                 {
@@ -1166,7 +1218,7 @@ def _read_action(
         arguments.pop(TIMEZONE_FIELD, None)
         if extra:
             text = (
-                "list only shows jobs (one job by id, or the jobs of an event_id); it takes no "
+                "list selects jobs by id, event_id or status. It takes no "
                 + ", ".join(extra)
                 + ". To show jobs, leave them out"
             )
@@ -1221,12 +1273,6 @@ def _json_object(value: Any) -> dict[str, Any] | None:
     return None
 
 
-def _boolean(value: Any) -> Any:
-    if isinstance(value, str):
-        return _BOOLEAN_WORDS.get(value.strip().casefold(), value)
-    return value
-
-
 __all__ = [
     "CLOCK_SCHEDULE",
     "CURRENT_SESSION",
@@ -1252,6 +1298,7 @@ __all__ = [
     "ambiguous_event_time",
     "event_time_readings",
     "normalize_cron_arguments",
+    "take_empty_email_filters",
     "pinned_session_choice",
     "refusal",
     "render_call",

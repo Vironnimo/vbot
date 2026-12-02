@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 from core.automation._cron_jobs import OperatorAutomationError
 from core.automation.cron import (
     MAX_CONSECUTIVE_CRON_FAILURES,
+    CronConversionRequiredError,
     CronDelivery,
     CronEmailTrigger,
     CronJobInPastError,
@@ -58,6 +59,7 @@ from core.tools._cron_arguments import (
     pinned_session_choice,
     refusal,
     render_call,
+    take_empty_email_filters,
 )
 from core.tools._cron_run_options import EXECUTION_FIELDS, execution_changes, execution_fields
 from core.tools._cron_timezone import zoned_schedule
@@ -88,9 +90,8 @@ SessionAncestors = Callable[[SessionAddress], Awaitable[list[SessionAddress]]]
 CRON_TOOL_NAME = "cron"
 CRON_TOOL_DESCRIPTION = (
     "Schedule work you will carry out for the user, even a single task on a given date. "
-    "Use calendar when the user asks to be reminded to act themselves. "
-    "Jobs can run once, repeatedly, around a calendar event, or on a webhook request "
-    "or incoming email."
+    "Jobs can repeat or run around calendar events, on webhook requests or on incoming email. "
+    "Use calendar when the user asks to be reminded to act themselves."
 )
 
 CRON_ACTIONS = frozenset(("create", "list", "update", "delete", "enable", "disable"))
@@ -143,22 +144,22 @@ CRON_TOOL_PARAMETERS: JsonObject = {
             "type": "string",
             "enum": ["create", "list", "update", "delete", "enable", "disable"],
             "description": (
-                "list shows jobs and their ids. update changes only the fields you send. "
-                "disable pauses a job, enable resumes it, delete removes it."
+                "update changes only the fields you send. "
+                "disable pauses a job and enable resumes it."
             ),
         },
         "id": {
             "type": "string",
             "minLength": 1,
             "description": (
-                "Job id from list or an earlier result. Required for update, delete, enable, "
-                "and disable. With list, shows that job only."
+                "Job id from list. Required for update, delete, enable and disable. "
+                "With list, shows the full job."
             ),
         },
         "status": {
             "type": "string",
             "enum": list(JOB_STATUSES),
-            "description": "With list, show only jobs in this state. Omit to see all states.",
+            "description": "For list, filter by state. Omit for all states.",
         },
         "target": {
             "type": "string",
@@ -175,18 +176,16 @@ CRON_TOOL_PARAMETERS: JsonObject = {
         "prompt": {
             "type": "string",
             "minLength": 1,
-            "description": ("Self-contained instruction for each run. Required on create."),
+            "description": "Self-contained instruction for each run. Required for create.",
         },
         "schedule": {
             "type": "string",
             "minLength": 1,
             "description": (
-                "When to run, in local time: five cron fields (minute hour day month "
-                "weekday), e.g. '0 9 * * 1-5' for weekdays at 09:00; 'every 30m', 'every 2h' "
-                "or 'every 1d'; or once with 'in 45m' or '2030-08-07T09:00'; or 'webhook' to "
-                "run whenever a request reaches the job's URL, and each run gets the request's "
-                "headers and body; or 'email' to run whenever email_channel receives a matching "
-                "mail, and each run gets the mail. Required on create."
+                "Required for create. Local times use five cron fields ('0 9 * * 1-5'), "
+                "'every 30m' (m/h/d), or once with 'in 45m' or '2030-08-07T09:00'. "
+                "With 'webhook', each run gets the request headers and body. "
+                "With 'email', each run gets the matching mail from email_channel."
             ),
         },
         "event_id": {
@@ -201,17 +200,17 @@ CRON_TOOL_PARAMETERS: JsonObject = {
             "type": "integer",
             "minimum": 0,
             "description": (
-                "Number of runs before the job ends. Omit on create for no limit (one-time "
-                "jobs run once), on update to keep the limit. 0 removes a limit."
+                "Remaining runs. Omit on create for unlimited runs (one for a one-time job). "
+                "0 removes a limit."
             ),
         },
         "session": {
             "type": "string",
             "minLength": 1,
             "description": (
-                "Use current for this conversation, dedicated for one separate Session the job "
-                "reuses, or a Session id (id:current pins a Session named current). "
-                "new starts a fresh Session per run (default on create)."
+                "Use current for this conversation, dedicated to reuse a separate Session, "
+                "or a Session id (id:current for a Session named current). "
+                "Omit on create for new (a new Session per run)."
             ),
         },
         "deliver": {
@@ -226,17 +225,16 @@ CRON_TOOL_PARAMETERS: JsonObject = {
             "type": "string",
             "minLength": 1,
             "description": (
-                "Project id for new Sessions of an Identity Agent, or none for its Workspace. "
-                "The choice stays fixed. Omit on create to fix the Agent's current default "
-                "Project, on update to keep the choice. A pinned Session or Project Agent "
-                "keeps its own Project."
+                "Project id for an Identity Agent's new Sessions, or none for its Workspace. "
+                "Omit on create to fix the Agent's current Default Project for this job. "
+                "Pinned Sessions and Project Agents keep their own Project."
             ),
         },
         "model": {
             "type": "string",
             "minLength": 1,
             "description": (
-                "Model for this job, as provider/model. Omit on create to inherit the Session or "
+                "Job's Model as provider/model. Omit on create to inherit the Session or "
                 "Agent setting. On update, inherit clears the override."
             ),
         },
@@ -244,17 +242,17 @@ CRON_TOOL_PARAMETERS: JsonObject = {
             "type": "string",
             "minLength": 1,
             "description": (
-                "Reasoning level for this job's runs only, supported by its Model; default "
-                "uses the Model's default. Omit on create to inherit the Session or Agent setting; "
-                "on update, inherit removes this override."
+                "Reasoning level for this job's Model. default uses the Model's default. "
+                "Omit on create to inherit the Session or Agent setting. "
+                "On update, inherit clears the override."
             ),
         },
         "notification_policy": {
             "type": "string",
             "enum": ["all", "errors", "muted"],
             "description": (
-                "Badges and desktop notifications in vBot. Omit on create for all; "
-                "on update to keep the setting. Channel delivery is controlled by deliver."
+                "Controls vBot badges and desktop notifications independently of deliver. "
+                "Omit on create for all."
             ),
         },
         "watch": {
@@ -270,31 +268,31 @@ CRON_TOOL_PARAMETERS: JsonObject = {
             "type": "string",
             "enum": [WATCH_RUNS_ON_CHANGE, WATCH_RUNS_ALWAYS],
             "description": (
-                "With watch, on_change runs only when output changes. always runs every time "
-                "and still reports whether output changed. Omit on create for on_change, "
-                "on update to keep the mode."
+                "With watch, on_change runs only when output changes. "
+                "always runs every time and reports whether output changed. "
+                "Omit on create for on_change."
             ),
         },
         "email_channel": {
             "type": "string",
             "minLength": 1,
-            "description": "For schedule email: id of the email Channel whose mails start runs.",
+            "description": "Email Channel id. Required when first setting schedule to email.",
         },
         "email_from": {
             "type": "array",
             "items": {"type": "string", "minLength": 1},
             "description": (
-                "For schedule email: From header addresses or domains such as @example.com. "
-                "If the Channel has trusted authentication servers, they must verify the From "
-                "domain. Without them, the From header can be forged. Omit on create for any "
-                "sender. On update, [] removes the filter."
+                "For schedule email, From addresses or domains such as @example.com. "
+                "With trusted authentication servers, only verified From domains match. "
+                "Without them, the header can be forged. "
+                "Omit on create for any sender. On update, [] clears the filter."
             ),
         },
         "email_subject": {
             "type": "string",
             "description": (
-                "For schedule email: text the subject must contain, ignoring case. Omit on create "
-                'for any subject; on update, "" removes the filter.'
+                "For schedule email, a case-insensitive subject substring. "
+                'Omit on create for any subject. On update, "" clears the filter.'
             ),
         },
     },
@@ -355,11 +353,15 @@ def register_cron_tool(
     async def handler(context: ToolContext, arguments: JsonObject) -> JsonObject:
         try:
             await cron_service.load_projection(allow_degraded=False)
-        except CronStorageError as error:
+        except (CronStorageError, OSError) as error:
+            recovery = (
+                error.recovery
+                if isinstance(error, CronConversionRequiredError)
+                else "Ask the user to check Automation storage before retrying."
+            )
             return tool_failure(
                 "cron_service_error",
-                f"No jobs were changed. The saved jobs could not be read: {error}. "
-                "Tell the user to check Automation storage before retrying.",
+                f"No jobs were changed. The saved jobs could not be read. {recovery}",
             )
         if arguments.get("action") in _REFERENCE_ACTIONS:
             check_requested = bool(
@@ -425,7 +427,10 @@ async def _run_cron_action(
     action = arguments.get("action")
     if action not in CRON_ACTIONS:
         options = ", ".join(sorted(CRON_ACTIONS))
-        return tool_failure("invalid_arguments", f"action must be one of: {options}.")
+        return tool_failure(
+            "invalid_arguments",
+            f"{REFUSAL_PREFIX}unknown action {action!r}. Choose one of: {options}.",
+        )
     try:
         if action in _ID_ACTIONS and "id" not in arguments:
             raise CronCallRefusedError(
@@ -459,8 +464,15 @@ async def _run_cron_action(
         )
     except CronCallRefusedError as error:
         return tool_failure("invalid_arguments", str(error))
-    except (_PinRefusedError, OperatorAutomationError) as error:
+    except _PinRefusedError as error:
         return tool_failure("permission_denied", str(error), retryable=False)
+    except OperatorAutomationError:
+        return tool_failure(
+            "permission_denied",
+            f'{REFUSAL_PREFIX}only the user can change automation "{arguments.get("id")}". '
+            "Ask the user to change it in Automations.",
+            retryable=False,
+        )
     except (CronTargetError, InvalidAgentAddressError) as error:
         # Checked before ValueError: missing-target errors are also resolver
         # ValueErrors, and a malformed target address is one too.
@@ -468,8 +480,8 @@ async def _run_cron_action(
     except CronJobNotFoundError:
         return tool_failure(
             "job_not_found",
-            f'No job has id "{arguments.get("id")}". {{"action":"list"}} shows the current jobs '
-            "and their ids.",
+            f'{REFUSAL_PREFIX}no job has id "{arguments.get("id")}". '
+            '{"action":"list"} shows the current jobs and their ids.',
         )
     except CronJobInPastError as error:
         return tool_failure("invalid_arguments", _past_message(action, arguments, error))
@@ -478,16 +490,16 @@ async def _run_cron_action(
             "invalid_arguments",
             _validation_message(action, arguments, error, context.offers("calendar")),
         )
-    except CronServiceError as error:
+    except (CronServiceError, OSError) as error:
         _LOGGER.warning("Cron service error for action=%s: %s", action, error)
         if action == "list":
             return tool_failure(
                 "cron_service_error",
-                f"The jobs could not be listed: {error}. Report this to the user.",
+                "The jobs could not be listed. Ask the user to check Automation storage.",
             )
         return tool_failure(
             "cron_service_error",
-            f"The saved job state could not be confirmed: {error}. Check the saved state with "
+            "The saved job state could not be confirmed. Check the saved state with "
             'cron {"action":"list"} before repeating this change.',
         )
 
@@ -505,7 +517,7 @@ def _target_failure(error: CronTargetError | InvalidAgentAddressError) -> JsonOb
     else:
         # A malformed address names no target that could be looked up.
         code = "invalid_arguments"
-    return tool_failure(code, f"{str(error).rstrip('. ')}. {recommendation}.")
+    return tool_failure(code, f"{REFUSAL_PREFIX}{str(error).rstrip('. ')}. {recommendation}.")
 
 
 async def _handle_create(
@@ -529,8 +541,8 @@ async def _handle_create(
     if parsed.schedule_type == "once" and "repeat" in arguments and repeat != 1:
         raise CronCallRefusedError(
             refusal(
-                f'"{arguments["schedule"]}" fires once, so repeat cannot be {_json(repeat)}. For '
-                'several fires use "every <duration>" or five cron fields.',
+                f'"{arguments["schedule"]}" runs once, so repeat cannot be {_json(repeat)}. For '
+                'several runs use "every <duration>" or five cron fields.',
                 arguments,
                 repeat=1,
             )
@@ -632,6 +644,9 @@ async def _handle_update(
     job_id = arguments["id"]
     # A time zone alone cannot change a job: another zone is refused here, the server's drops.
     arguments, note = _server_time(cron_service, arguments)
+    stored = cron_service.get_job(job_id)
+    if arguments.get("schedule", stored.schedule_type) != "email" or "event_id" in arguments:
+        take_empty_email_filters(arguments)
     if not any(name in arguments for name in _UPDATE_FIELDS):
         raise CronCallRefusedError(
             refusal(
@@ -647,7 +662,7 @@ async def _handle_update(
             )
         )
     secret_name = arguments.pop(WEBHOOK_SECRET_FIELD, None)
-    was_webhook = cron_service.get_job(job_id).schedule_type == "webhook"
+    was_webhook = stored.schedule_type == "webhook"
     notes = [note] if note else []
     updates: dict[str, Any] = {}
     updates.update(execution_changes(arguments, creating=False))
@@ -657,7 +672,7 @@ async def _handle_update(
         if name in arguments:
             updates[name] = arguments[name]
     if "schedule" in arguments or "event_id" in arguments:
-        parsed = _parse_schedule(cron_service, arguments, cron_service.get_job(job_id))
+        parsed = _parse_schedule(cron_service, arguments, stored)
         updates.update(parsed.as_job_fields())
         if parsed.schedule_type == "once":
             # A one-time schedule fires once; an old repeat count does not carry over.
@@ -665,7 +680,7 @@ async def _handle_update(
             if repeat != 1:
                 raise CronCallRefusedError(
                     refusal(
-                        f'"{arguments["schedule"]}" fires once, so repeat cannot be '
+                        f'"{arguments["schedule"]}" runs once, so repeat cannot be '
                         f"{_json(repeat)}.",
                         arguments,
                         repeat=1,
@@ -674,7 +689,6 @@ async def _handle_update(
             updates["remaining_runs"] = 1
     if "repeat" in arguments:
         updates["remaining_runs"] = arguments["repeat"] or None
-    stored = cron_service.get_job(job_id)
     email = _email_trigger(
         arguments, updates.get("schedule_type", stored.schedule_type), stored.email
     )
@@ -761,10 +775,16 @@ async def _new_webhook_secret(
         return None
     try:
         return await cron_service.webhook_secret(job.id)
-    except CronStorageError as error:
+    except CronStorageError, OSError:
         notes.append(
-            f"The job's secret could not be read ({str(error).rstrip('. ')}); the user can "
-            "show it in vBot's Automations."
+            "The job was saved. Its webhook secret could not be read. "
+            "Ask the user to show the secret in Automations."
+        )
+        return None
+    except CronJobValidationError, CronJobNotFoundError:
+        notes.append(
+            "The job was saved and then changed before its webhook secret could be read. "
+            f'Check its current state with {{"action":"list","id":"{job.id}"}}.'
         )
         return None
 
@@ -803,7 +823,9 @@ def _email_trigger(
         return CronEmailTrigger.parse(channel_id, senders, subject)
     except CronJobValidationError as error:
         detail = _email_detail(str(error).rstrip(". "))
-        raise CronCallRefusedError(refusal(f"{detail}.", arguments)) from error
+        raise CronCallRefusedError(
+            f"{REFUSAL_PREFIX}{detail}. Correct the email filter and try again."
+        ) from error
 
 
 def _email_detail(detail: str) -> str:
@@ -1061,6 +1083,14 @@ async def _with_first_check(
         job = cron_service.get_job(data["id"])
     except CronJobNotFoundError:
         return result
+    except CronServiceError, OSError:
+        notes = [data["note"]] if data.get("note") else []
+        notes.append(
+            "The job was saved. Check its first watch result with "
+            f'{{"action":"list","id":"{data["id"]}"}}.'
+        )
+        data["note"] = " ".join(notes)
+        return result
     if job.watch is None or watch_check_changed(saved, job):
         return result
     notes = [data["note"]] if data.get("note") else []
@@ -1172,7 +1202,7 @@ def _missing_create_fields(missing: list[str], arguments: JsonObject) -> str:
     }
     texts = []
     if "prompt" in missing:
-        texts.append('"prompt", the complete instruction the Agent runs at each fire')
+        texts.append('"prompt", the complete instruction for each run')
     if "schedule" in missing and event:
         texts.append('"schedule", start or end of the event, optionally +/- a duration')
     elif "schedule" in missing:
@@ -1227,7 +1257,7 @@ def _validation_message(
         ("repeat cannot be null for a one-time schedule", "once jobs require repeat")
     ):
         return refusal(
-            f"The job fires once, so repeat cannot be {_json(arguments.get('repeat'))}.",
+            f"The job runs once, so repeat cannot be {_json(arguments.get('repeat'))}.",
             arguments,
             repeat=1,
         )
@@ -1262,6 +1292,28 @@ def _validation_message(
         return (
             f"cron was not run: {detail}. The job has finished; create a new job instead, or "
             f'delete this one with {{"action":"delete","id":"{arguments.get("id")}"}}.'
+        )
+    if detail.startswith("At most ") and "cron jobs may be active" in detail:
+        return (
+            f'{REFUSAL_PREFIX}{detail}. Use {{"action":"list","status":"active"}} '
+            "to find a job the user wants to pause."
+        )
+    if detail.startswith("Cron stores at most "):
+        return (
+            f'{REFUSAL_PREFIX}{detail}. Use {{"action":"list"}} '
+            "to find jobs the user no longer needs."
+        )
+    if detail.startswith("A pinned Session keeps its own Working Project"):
+        return (
+            f'{REFUSAL_PREFIX}{detail}. Use session "new" to select a different Working Project, '
+            "or keep the pinned Session and its Project."
+        )
+    if detail.startswith("watch is unavailable"):
+        return f"{REFUSAL_PREFIX}{detail}. Tell the user the requested check is unavailable."
+    if detail.startswith("Calendar events are not available"):
+        return (
+            f"{REFUSAL_PREFIX}{detail}. Tell the user the event cannot start this job, "
+            "or use a time schedule if they want a fixed time."
         )
     return f"cron was not run: {detail}."
 
@@ -1322,7 +1374,17 @@ def _job_fields(cron_service: CronService, job: CronJob, zone: tzinfo) -> JsonOb
     data["deliver"] = _delivery_text(job.delivery)
     data["notification_policy"] = job.notification_policy
     if job.notifications:
-        data["delivery_progress"] = job.delivery_progress()
+        progress = job.delivery_progress()
+        parts = [f"{progress['waiting']} waiting"]
+        if progress["uncertain"]:
+            parts.append(f"{progress['uncertain']} uncertain")
+        if progress["platform_blocked"]:
+            parts.append(f"{progress['platform_blocked']} blocked by the platform")
+        if progress["last_delivered_at"]:
+            parts.append(f"last delivered {_local_time(progress['last_delivered_at'], zone)}")
+        if progress["error"]:
+            parts.append(progress["error"])
+        data["delivery_progress"] = ", ".join(parts)
     if job.schedule_type != "once" and job.remaining_runs is not None:
         data["repeat"] = job.remaining_runs
     if job.watch is not None:
@@ -1363,7 +1425,11 @@ def _delivery_text(delivery: CronDelivery | None) -> str:
 
 
 def _job_block(cron_service: CronService, job: CronJob, zone: tzinfo, *, full_prompt: bool) -> str:
-    fields = {key: value for key, value in _job_fields(cron_service, job, zone).items() if value}
+    fields = {
+        key: value
+        for key, value in _job_fields(cron_service, job, zone).items()
+        if value is not None
+    }
     if fields.get("notification_policy") == "all":
         del fields["notification_policy"]
     lines = [f"{key}: {value}" for key, value in fields.items()]

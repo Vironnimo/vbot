@@ -293,7 +293,7 @@ def _schedule_text(value: Any, hint: str | None, key: str, problems: _Problems) 
         if hint == "interval":
             return f"every {duration}"
         problems.choose(
-            f'"{key}" "{text}" can mean one fire after that time or a repeat at that interval:',
+            f'"{key}" "{text}" can mean one run after that time or a repeat at that interval:',
             [{"schedule": f"in {duration}"}, {"schedule": f"every {duration}"}],
         )
         return f"in {duration}"

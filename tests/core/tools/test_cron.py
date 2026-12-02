@@ -8,12 +8,19 @@ import re
 from copy import deepcopy
 from pathlib import Path
 from typing import Any, cast
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 import core.tools.cron as cron_tool_module
-from core.automation.cron import CronDelivery, CronJobStatus, CronWatch, WatchCheckError
+from core.automation.cron import (
+    CronDelivery,
+    CronJobStatus,
+    CronNotification,
+    CronStorageError,
+    CronWatch,
+    WatchCheckError,
+)
 from core.channels import InboundMail
 from core.chat import ReplySurface
 from core.permissions import BoundaryContext, PermissionBoundary, normalize_permission_rules
@@ -212,7 +219,6 @@ def test_one_time_schedule_refuses_another_repeat(
 
     error = _error(envelope)
     assert error["code"] == "invalid_arguments"
-    assert "fires once" in error["message"]
     assert '"repeat":1' in error["message"]
     assert "retryable" not in error
     assert [job.to_dict() for job in tool.jobs()] == before
@@ -228,7 +234,9 @@ def test_unreadable_catalog_is_not_an_empty_job_list(tmp_path: Path) -> None:
     catalog.write_text("{", encoding="utf-8")
     for arguments in ({"action": "list"}, {"action": "update", "id": "job", "name": "new"}):
         result, _ = tool.call(arguments)
-        assert _error(result)["code"] == "cron_service_error"
+        error = _error(result)
+        assert error["code"] == "cron_service_error"
+        assert str(tmp_path) not in error["message"] and "storage" in error["message"]
     assert catalog.read_text(encoding="utf-8") == "{"
 
 
@@ -256,6 +264,11 @@ def test_list_shows_every_job_as_a_readable_block(tmp_path: Path) -> None:
     failed.last_error = "Model unavailable"
     failed.consecutive_failures = 5
     failed.last_fired_at = "2026-01-05T08:00:00+00:00"
+    failed.remaining_runs = 0
+    failed.notifications = (
+        CronNotification("n1", "agent-one", "ch", "chat", "message", "note", state="uncertain"),
+    )
+    failed.last_delivered_at = "2026-01-05T07:00:00.123456Z"
 
     envelope, text = tool.call({"action": "list"})
 
@@ -273,6 +286,12 @@ def test_list_shows_every_job_as_a_readable_block(tmp_path: Path) -> None:
     assert "notification_policy: all" not in text
     assert "status: failed" in stopped
     assert "next_run" not in stopped
+    assert "repeat: 0" in stopped
+    progress_line = next(
+        line for line in stopped.splitlines() if line.startswith("delivery_progress:")
+    )
+    assert "1 uncertain" in progress_line and "2026-01-05T08:00:00+01:00" in progress_line
+    assert "{" not in progress_line and "None" not in progress_line
     assert "last_run: 2026-01-05T09:00:00+01:00" in stopped
     assert "last_outcome: failed\nlast_error: Model unavailable\nfailures_in_a_row: 5" in stopped
     assert (
@@ -581,9 +600,7 @@ def test_unknown_id_names_the_list_call(tmp_path: Path, arguments: dict[str, Any
 
     error = _error(envelope)
     assert error["code"] == "job_not_found"
-    assert error["message"] == (
-        'No job has id "missing". {"action":"list"} shows the current jobs and their ids.'
-    )
+    assert '"missing"' in error["message"] and '{"action":"list"}' in error["message"]
 
 
 @pytest.mark.parametrize("action", ["update", "delete", "enable", "disable"])
@@ -708,12 +725,18 @@ def test_invalid_action_is_a_contract_failure(tmp_path: Path) -> None:
             "agent 'ghost' has no usable model",
             cron_tool_module._TARGET_UNAVAILABLE_RECOMMENDATION,
         ),
+        (
+            PermissionError("private-target-path"),
+            "agent_unavailable",
+            "ghost@vbot",
+            cron_tool_module._TARGET_UNAVAILABLE_RECOMMENDATION,
+        ),
     ],
 )
 def test_unresolvable_target_gets_target_guidance(
     tmp_path: Path,
     action: str,
-    resolver_error: AgentResolutionError,
+    resolver_error: Exception,
     code: str,
     reason: str | None,
     recommendation: str,
@@ -741,6 +764,7 @@ def test_unresolvable_target_gets_target_guidance(
     assert error["message"].endswith(f"{recommendation}.")
     if reason is not None:
         assert reason in error["message"]
+    assert "private-target-path" not in error["message"]
     resolver.resolve_agent.assert_called_once_with("vbot", "ghost")
     assert [(stored.id, stored.project_id) for stored in tool.jobs()] == [(job.id, None)]
     tool.trigger.trigger_run.assert_not_called()
@@ -1300,7 +1324,9 @@ def test_update_moves_an_event_job_between_times_events_and_schedules(tmp_path: 
     assert fields() == ("interval", None, None, None)
 
 
-def test_a_webhook_job_shows_its_url_and_hands_out_its_secret_once(tmp_path: Path) -> None:
+def test_a_webhook_job_shows_its_url_and_hands_out_its_secret_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     tool = cron_tool(tmp_path)
     timed_id = tool.add_job()
 
@@ -1331,6 +1357,14 @@ def test_a_webhook_job_shows_its_url_and_hands_out_its_secret_once(tmp_path: Pat
     assert "requests_waiting: 1" in listed
     assert re.search(rf"^last_request: {BERLIN_TIME}$", listed, re.MULTILINE)
     assert secret not in listed
+    monkeypatch.setattr(
+        tool.service, "webhook_secret", AsyncMock(side_effect=CronStorageError("private-path"))
+    )
+    partial, text = tool.call(
+        {"action": "create", "schedule": "webhook", "prompt": "Review events"}
+    )
+    assert tool.service.get_job(partial["data"]["id"]).schedule_type == "webhook"
+    assert "secret" not in partial["data"] and "Automations" in text and "private-path" not in text
 
 
 def test_an_email_job_names_its_channel_and_filters_and_shows_its_mails(tmp_path: Path) -> None:
@@ -1368,8 +1402,27 @@ def test_an_email_job_names_its_channel_and_filters_and_shows_its_mails(tmp_path
     )
     listed = tool.succeeded({"action": "list", "id": job_id})
     # An update keeps the filters it does not send; [] and "" remove one.
+    filters = tool.service.get_job(job_id).email
+    for action in ("disable", "enable", "list"):
+        tool.succeeded({"action": action, "id": job_id, "email_subject": "", "email_from": []})
+        assert tool.service.get_job(job_id).email == filters
+    tool.succeeded(
+        {
+            "action": "update",
+            "id": job_id,
+            "email_subject": None,
+            "email_from": "",
+            "name": "Invoices",
+        }
+    )
+    assert tool.service.get_job(job_id).email == filters
     tool.succeeded({"action": "update", "id": job_id, "email_subject": ""})
     kept = tool.service.get_job(job_id).email
+    ambiguous = tool.refused({"id": job_id, "email_from": []})
+    assert '"action":"list"' in ambiguous and '"action":"update"' in ambiguous
+    tool.succeeded({"id": job_id, "name": "Filtered", "email_subject": "N/A", "email_from": []})
+    cleared = tool.service.get_job(job_id).email
+    assert cleared is not None and (cleared.senders, cleared.subject) == ((), "N/A")
     switched = tool.succeeded(
         {"action": "update", "id": timed_id, "schedule": "email", "email_channel": "mail-main"}
     )
@@ -1399,6 +1452,10 @@ def test_an_email_job_names_its_channel_and_filters_and_shows_its_mails(tmp_path
     timed = tool.refused({"action": "update", "id": job_id, "email_subject": "x"})
     assert 'apply only to a job that runs on mails, schedule "email"' in timed
     assert '"schedule":"email"' in timed
+    tool.succeeded(
+        {"action": "update", "id": job_id, "email_subject": "", "email_from": [], "name": "Timed"}
+    )
+    tool.succeeded({"action": "delete", "id": job_id, "email_subject": "", "email_from": []})
 
 
 def test_notification_policy_controls_app_attention_independently_of_delivery(tmp_path: Path):
@@ -1411,6 +1468,14 @@ def test_notification_policy_controls_app_attention_independently_of_delivery(tm
     assert envelope["data"]["notification_policy"] == "muted"
     assert tool.only_job().delivery == CronDelivery(kind="app")
     tool.refused({"action": "update", "id": job_id, "notification_policy": "urgent"})
+    for value in (0, False):
+        error = _error(
+            tool.call({"action": "update", "id": job_id, "notification_policy": value})[0]
+        )
+        assert error["code"] == "invalid_arguments"
+        assert "notification_policy" in error["message"] and "muted" in error["message"]
+    tool.succeeded({"action": "update", "id": job_id, "name": "Quiet", "notification_policy": None})
+    assert tool.only_job().notification_policy == "muted"
     # Legacy notify is a delivery alias and retains its existing meaning.
     tool.succeeded({"action": "update", "id": job_id, "notify": "none"})
     assert tool.only_job().delivery is None

@@ -66,7 +66,7 @@ def zoned_schedule(
             raise CronCallRefusedError(
                 refusal(
                     f"jobs use the server time zone {server} and cannot keep {name}. To change "
-                    "when the job fires, send schedule in server time.",
+                    "when the job runs, send schedule in server time.",
                     result,
                     schedule=_CRON_STAND_IN,
                 )
@@ -207,7 +207,7 @@ def _cron_in_zone(
     if converted == schedule:
         text = (
             f"{base} The two zones change their clocks on different dates, so the same fields "
-            f"fire at the moments {name} time means except around those changes."
+            f"run at the moments {name} time means except around those changes."
         )
     else:
         text = (

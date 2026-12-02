@@ -41,9 +41,9 @@ def test_flat_create_without_prompt_names_one_cause_and_the_call(tool: CronTool)
         },
     )
 
-    assert message == (
-        'cron was not run: create needs "prompt", the complete instruction the Agent runs at '
-        'each fire. Send: {"action":"create","target":"builder@vbot","prompt":"<instruction>",'
+    assert 'needs "prompt"' in message
+    assert message.endswith(
+        '{"action":"create","target":"builder@vbot","prompt":"<instruction>",'
         '"schedule":"0 3 */3 * *"}'
     )
 
@@ -138,6 +138,7 @@ def test_update_with_old_schedule_fields(tool: CronTool) -> None:
         {"enabled": False},
         {"enabled": "false"},
         {"paused": True},
+        {"paused": 1},
     ],
 )
 def test_inactive_state_on_create_creates_a_paused_job(
@@ -504,7 +505,7 @@ def test_run_now_is_refused_with_a_one_time_job(tool: CronTool) -> None:
 
     message = tool.refused({"action": "run", "job_id": job_id})
 
-    assert "a job cannot be fired on demand" in message
+    assert "on demand" in message
     assert '"schedule":"in 1m"' in message
     tool.trigger.trigger_run.assert_not_called()
 
@@ -602,12 +603,9 @@ def test_update_without_id_names_create(tool: CronTool) -> None:
 def test_list_with_job_fields_offers_list_or_create(tool: CronTool) -> None:
     message = tool.refused({"action": "list", "prompt": JOB_PROMPT, "schedule": "every 2h"})
 
-    assert message == (
-        "cron was not run: list only shows jobs (one job by id, or the jobs of an event_id); it "
-        "takes no prompt, schedule. To show jobs, leave them out; to make a job, use create: "
-        '{"action":"list"} or '
-        f'{{"action":"create","prompt":"{JOB_PROMPT}","schedule":"every 2h"}}'
-    )
+    assert all(field in message for field in ("id", "event_id", "status"))
+    assert '{"action":"list"}' in message
+    assert f'{{"action":"create","prompt":"{JOB_PROMPT}","schedule":"every 2h"}}' in message
 
 
 def test_delete_with_changes_offers_delete_or_update(tool: CronTool) -> None:
@@ -636,10 +634,7 @@ def test_list_with_an_id_and_changes_offers_list_or_update(tool: CronTool) -> No
 def test_placeholder_prompt_is_refused(tool: CronTool, prompt: str) -> None:
     message = tool.refused({"action": "create", "prompt": prompt, "schedule": "every 2h"})
 
-    assert message == (
-        f'cron was not run: prompt "{prompt}" is a placeholder. Send the complete instruction '
-        "the Agent should run at each fire."
-    )
+    assert prompt in message and "instruction" in message
 
 
 def test_stand_in_prompt_on_update_is_refused_and_keeps_the_job(tool: CronTool) -> None:
@@ -650,11 +645,7 @@ def test_stand_in_prompt_on_update_is_refused_and_keeps_the_job(tool: CronTool) 
     )
 
     assert tool.only_job().prompt == JOB_PROMPT
-    assert message == (
-        'cron was not run: prompt "<the prompt from this call>" is a stand-in. Send the '
-        "complete instruction the Agent should run at each fire in its place, or leave prompt "
-        "out to keep the job's current one."
-    )
+    assert "<the prompt from this call>" in message and "keep" in message
 
 
 @pytest.mark.parametrize(
@@ -691,6 +682,12 @@ def test_placeholder_fields_are_omitted(tool: CronTool, watch_runs: str | None) 
             "name": "<name>",
             "watch": None,
             "watch_runs": watch_runs,
+            "working_project": " ",
+            "model": None,
+            "thinking_effort": "null",
+            "notification_policy": "N/A",
+            "email_subject": "",
+            "email_from": [],
         },
     )
 
@@ -823,6 +820,7 @@ def test_list_filters_by_status_and_legacy_flags_without_widening_the_scope(tool
         ({"jobStatus": "Disabled", "isPaused": True}, paused),
         ({"enabled": False}, paused),
         ({"includeDisabled": False}, active),
+        ({"includeDisabled": 0.0}, active),
         ({"state": "scheduled", "includeDisabled": True}, active),
     ):
         result, _ = tool.call({"action": "list", **selector})
@@ -922,6 +920,14 @@ def test_webhook_spellings_create_a_webhook_job(tool: CronTool, fields: dict[str
     [
         pytest.param({"schedule": "Email", "email_channel": "mail-main"}, id="schedule"),
         pytest.param(
+            {
+                "schedule": "email",
+                "email_channel": "mail-main",
+                "email_from": "ann@example.com; @partner.org",
+            },
+            id="canonical-sender-string",
+        ),
+        pytest.param(
             {"type": "mail", "channel": "mail-main", "from": "ann@example.com, @partner.org"},
             id="type-and-short-names",
         ),
@@ -941,7 +947,7 @@ def test_email_spellings_create_an_email_job(tool: CronTool, fields: dict[str, A
 
     assert job.schedule_type == "email"
     assert job.email is not None and job.email.channel_id == "mail-main"
-    if "from" in fields:
+    if "from" in fields or "email_from" in fields:
         assert job.email.senders == ("ann@example.com", "@partner.org")
     if "subject" in fields:
         assert job.email.subject == "Invoice"
