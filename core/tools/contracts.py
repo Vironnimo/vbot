@@ -314,6 +314,28 @@ class ToolContract:
         kept = {key: value for key, value in arguments.items() if key not in inert}
         return kept, inert
 
+    def validate_with_inert_fields(
+        self,
+        arguments: Any,
+        *,
+        unadvertised: Mapping[str, JsonObject] | None = None,
+        withheld: Collection[str] = (),
+        display_name: str | None = None,
+    ) -> tuple[Any, tuple[str, ...]]:
+        """Keep the ignored names for a successful result and all errors for a refused call."""
+        kept, ignored = self.drop_inert_fields(
+            arguments, unadvertised=unadvertised, withheld=withheld
+        )
+        try:
+            self.validate_arguments(kept, unadvertised=unadvertised, display_name=display_name)
+        except ToolContractError:
+            if ignored:
+                self.validate_arguments(
+                    arguments, unadvertised=unadvertised, display_name=display_name
+                )
+            raise
+        return kept, ignored
+
     def validate_arguments(
         self,
         arguments: Any,

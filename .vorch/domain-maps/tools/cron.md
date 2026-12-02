@@ -29,7 +29,7 @@ The Tool also lists program-task and startup automations. Their result block say
 
 ## Argument reading
 
-`_cron_arguments.normalize_cron_arguments` runs before schema validation and executes a call whose intent is unambiguous; it never writes to a guessed job or target and never drops a requested effect. When readings differ, it raises `CronCallRefused` (an `invalid_arguments` failure) before any job changes, and every refusal starts with `cron was not run:` and ends with the exact corrected call, or with one call per reading.
+`_cron_arguments.normalize_cron_arguments` resolves an unambiguous call before schema validation. When readings differ it raises `ToolContractError` (`invalid_arguments`) before any job changes, with a corrected call for each reading. A supplied late-start limit is explained even when conflicting fields, operation wrappers or the public schema refuse the call. Suggested calls stay at the end of the error.
 
 The normalizer owns operation wrappers, action and state fields, and call-wide
 validation. Its private `_cron_schedule_arguments` unit owns schedule spellings,

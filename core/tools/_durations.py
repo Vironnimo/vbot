@@ -10,6 +10,7 @@ its result says that the field has no effect.
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 
@@ -149,16 +150,25 @@ def with_late_limits_note(result: JsonObject, note: str, refusal_prefix: str) ->
         data["note"] = f"{data['note']} {note}" if data.get("note") else note
         return result
     error = result["error"]
-    message = str(error["message"])
-    head, separator, call = message.rpartition(" Send: ")
-    if separator:
-        error["message"] = f"{head} {note}{separator}{call}"
-    elif message.startswith(refusal_prefix) and message.endswith("}"):
-        # A choice ends with its calls; the note goes before its cause.
-        error["message"] = f"{refusal_prefix}{note} {message.removeprefix(refusal_prefix)}"
-    else:
-        error["message"] = f"{message} {note}"
+    error["message"] = late_limit_refusal(str(error["message"]), note, refusal_prefix)
     return result
+
+
+def late_limit_refusal(message: str, note: str, refusal_prefix: str) -> str:
+    """Keep a corrected call or choice of calls at the end of a refusal."""
+    head, separator, call = message.partition(" Send: ")
+    if separator and call.startswith("{"):
+        # The same words can also appear inside the prompt of a suggested call.
+        try:
+            json.loads(call)
+        except ValueError:
+            pass
+        else:
+            return f"{head} {note}{separator}{call}"
+    if message.startswith(refusal_prefix) and message.endswith("}"):
+        # A choice ends with its calls; the note goes before its cause.
+        return f"{refusal_prefix}{note} {message.removeprefix(refusal_prefix)}"
+    return f"{message} {note}"
 
 
 __all__ = [
@@ -167,6 +177,7 @@ __all__ = [
     "duration_from_seconds",
     "duration_minutes",
     "duration_text",
+    "late_limit_refusal",
     "take_late_limits",
     "with_late_limits_note",
 ]
