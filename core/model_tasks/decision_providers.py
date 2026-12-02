@@ -218,10 +218,14 @@ def _parse(
         payload = dict(payload)
         if profile.wire.protocol == "openai_decisions":
             payload["answers"] = _openai_answers(payload.get("answers"))
-        elif isinstance(payload.get("answers"), dict):
-            payload["answers"] = {
-                ids.get(key, key): value for key, value in payload["answers"].items()
-            }
+        elif isinstance(answers := payload.get("answers"), dict):
+            # Validate wire ids before translation, where an unexpected caller id
+            # could otherwise overwrite the genuine answer to a remapped question.
+            payload["answers"] = (
+                {ids[key]: value for key, value in answers.items()}
+                if answers.keys() == ids.keys()
+                else None
+            )
     result = validate_answers(payload, questions)
     if isinstance(raw_usage := payload.get("usage"), Mapping):
         result["usage"].update(opencode_usage(raw_usage))

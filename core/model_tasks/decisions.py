@@ -45,6 +45,13 @@ NOT_CONFIGURED_MESSAGE = (
 )
 
 
+class _DecisionConfigurationError(DecisionError, ConfigError):
+    """A missing execution route, including one removed during a batch."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, code="not_configured")
+
+
 class DecisionService:
     """The one executor of Decision Model requests, for Tools and internal consumers.
 
@@ -62,7 +69,9 @@ class DecisionService:
         self._model_tasks = model_tasks
         self._runtime = runtime
         self._usage_recorder = usage_recorder
-        self._resolver = TaskBindingResolver(model_tasks, configuration_error=DecisionError)
+        self._resolver = TaskBindingResolver(
+            model_tasks, configuration_error=_DecisionConfigurationError
+        )
 
     def available(self) -> bool:
         try:
@@ -74,11 +83,11 @@ class DecisionService:
     def _target(self, binding: TaskModelBinding | None = None) -> _Target:
         try:
             if binding is None:
-                binding, _options, ref = self._resolver.resolve("decision")
+                _, resolved_options, ref = self._resolver.resolve("decision")
             else:
-                binding, _options, ref = self._resolver.resolve_binding(binding)
+                _, resolved_options, ref = self._resolver.resolve_binding(binding)
             profile = self._model_tasks.decision_profile(ref)
-            options = json_copy(self._model_tasks.options_with_defaults(binding))
+            options = json_copy(resolved_options)
         except (VBotError, ValueError) as exc:
             raise DecisionError(NOT_CONFIGURED_MESSAGE, code="not_configured") from exc
         if not profile.supported:
@@ -195,7 +204,7 @@ class DecisionService:
             except (ConfigError, KeyError) as exc:
                 # A binding snapshot cannot keep its Provider, Connection or
                 # credentials alive while other items are being evaluated.
-                raise DecisionError(NOT_CONFIGURED_MESSAGE, code="not_configured") from exc
+                raise _DecisionConfigurationError(NOT_CONFIGURED_MESSAGE) from exc
             masker = secret_masker()
             projected = _project_decision(state, questions, masker, require_exact)
 

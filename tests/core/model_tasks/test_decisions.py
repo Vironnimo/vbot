@@ -191,9 +191,12 @@ async def test_an_invalid_item_fails_alone_unsent(monkeypatch, window, item, cod
 
 @pytest.mark.asyncio
 @respx.mock
-async def test_items_outside_primary_limits_use_a_larger_fallback(monkeypatch):
+@pytest.mark.parametrize("primary_removed", [False, True], ids=["item-limit", "provider-removed"])
+async def test_items_use_a_suitable_fallback_when_the_primary_cannot_run(
+    monkeypatch, primary_removed
+):
     owner = service()
-    primary = "openrouter/first::api_key"
+    primary = "removed/first::api_key" if primary_removed else "openrouter/first::api_key"
     fallback = TaskModelBinding(TASK_DECISION, "openrouter/second::api_key", {})
     monkeypatch.setattr(
         owner._model_tasks,
@@ -207,6 +210,8 @@ async def test_items_outside_primary_limits_use_a_larger_fallback(monkeypatch):
             SYSTEM_ONE_WIRE, max_input_tokens=256 if ref.model_id == "first" else 16_384
         ),
     )
+    provider = owner._runtime.providers.get("openrouter")
+    monkeypatch.setattr(owner._runtime.providers, "get", {"openrouter": provider}.__getitem__)
 
     def answer(request):
         return httpx.Response(
@@ -220,7 +225,7 @@ async def test_items_outside_primary_limits_use_a_larger_fallback(monkeypatch):
     route = respx.post(DECISIONS_URL).mock(side_effect=answer)
     small, large = await owner.classify(["small", "word " * 2_000], QUESTIONS)
 
-    assert small["model"] == "first"
+    assert small["model"] == ("second" if primary_removed else "first")
     assert large["model"] == "second"
     assert route.call_count == 2
 
@@ -427,7 +432,7 @@ async def test_decision_rechecks_secret_grants_at_each_http_send(monkeypatch, re
 
 @pytest.mark.asyncio
 @respx.mock
-@pytest.mark.parametrize("removed", ["provider", "connection", "credentials"])
+@pytest.mark.parametrize("removed", ["provider", "connection", "credentials", "binding_access"])
 async def test_configuration_removed_after_preflight_fails_each_item_unsent(monkeypatch, removed):
     owner = service()
     runtime = owner._runtime
@@ -438,7 +443,19 @@ async def test_configuration_removed_after_preflight_fails_each_item_unsent(monk
             raise ConfigError("Credential removed after binding validation")
         raise KeyError(removed)
 
-    if removed == "provider":
+    if removed == "binding_access":
+        original = owner._model_tasks.validate_execution_target
+        checked = False
+
+        def check_once(binding):
+            nonlocal checked
+            if checked:
+                raise TaskModelValidationError("Account removed after preflight")
+            checked = True
+            return original(binding)
+
+        monkeypatch.setattr(owner._model_tasks, "validate_execution_target", check_once)
+    elif removed == "provider":
         monkeypatch.setattr(runtime.providers, "get", missing)
     elif removed == "connection":
         monkeypatch.setattr(runtime.providers, "get", lambda _: replace(provider, connections=[]))
