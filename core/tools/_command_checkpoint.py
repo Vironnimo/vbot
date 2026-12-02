@@ -307,9 +307,11 @@ class CommandCheckpoints:
         """Wait for this command's latest checkpoint, or all commands at shutdown."""
         while self._pending_writes:
             tail = self._tail if command_id is None else self._pending_writes.get(command_id)
-            if tail is None:
+            # A caller can see the settled write before its cleanup callback runs.
+            # The tail already awaited every preceding write in this queue.
+            if tail is None or tail.done():
                 break
-            await asyncio.gather(asyncio.shield(tail), return_exceptions=True)
+            await asyncio.wait((tail,))
         if command_id is not None:
             if error := self._write_errors.get(command_id):
                 raise error
