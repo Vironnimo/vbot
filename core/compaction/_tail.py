@@ -8,13 +8,13 @@ from core.chat import note_request_messages
 from core.chat.messages import (
     COMPACTION_SKILL_NOTE_PREFIX,
     COMPACTION_SUMMARY_NOTE_PREFIX,
+    COMPACTION_USER_QUOTE_PREFIX,
     ChatMessage,
     JsonObject,
 )
-from core.chat.wire_shaping import history_request_positions
+from core.chat.wire_shaping import history_request_messages, history_request_positions
 from core.compaction._cycles import ToolCycleSuffix
 from core.compaction._tail_types import (
-    COMPACTION_USER_QUOTE_PREFIX,
     TAIL_FLOOR_PERCENT,
     TAIL_SOFT_LIMIT_PERCENT,
     RequestTokenEstimator,
@@ -72,6 +72,10 @@ def _plan_working_tail(
         raise CompactionError("tail_tokens must be positive")
     safe_boundaries = _safe_tail_boundary_indices(messages)
     if not safe_boundaries:
+        if request_messages:
+            stopped = _stopped_run_tail(messages, request_messages, server_files=server_files)
+            if stopped is not None:
+                return stopped
         raise CompactionError("Cannot find a provider-safe tail boundary")
 
     request_indices = (
@@ -112,6 +116,40 @@ def _plan_working_tail(
         request_start=selected.request_start,
         projected_suffix=tuple(messages[selected.start_index :]),
     )
+
+
+def _stopped_run_tail(
+    messages: list[ChatMessage], request: tuple[JsonObject, ...], *, server_files: bool
+) -> _TailPlan | None:
+    """Keep the notice or error after a repaired Tool cycle, including any later Notes."""
+    end = len(messages)
+    while end and messages[end - 1].role in {"note", "agent_takeover"}:
+        end -= 1
+    if not end:
+        return None
+    summary = messages[end - 1]
+    if summary.role != "run_summary" or summary.status not in {
+        "cancelled",
+        "interrupted",
+        "failed",
+    }:
+        return None
+    start = end - 1
+    while start and messages[start - 1].role in {"error", "note", "agent_takeover"}:
+        start -= 1
+    # Chat renders either the interruption or the Run's visible error. Notes
+    # persisted later can extend the canonical Tail beyond the live request.
+    notice = history_request_messages(messages[start:end], server_files=server_files)
+    if not notice:
+        return None
+    rendered = notice + history_request_messages(messages[end:], server_files=server_files)
+    for offset in range(max(0, len(request) - len(rendered)), len(request) - len(notice) + 1):
+        if (
+            request[offset] == notice[0]
+            and list(request[offset:]) == rendered[: len(request) - offset]
+        ):
+            return _TailPlan(messages[start].id, start, offset, tuple(messages[start:]))
+    return None
 
 
 def _select_tail_candidate(candidates: list[_TailCandidate], tail_tokens: int) -> _TailCandidate:

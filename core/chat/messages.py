@@ -164,6 +164,18 @@ from core.usage import normalize_request_usage
 from core.utils.ids import new_id
 from core.utils.timestamps import format_canonical_timestamp
 
+COMPACTION_USER_QUOTE_PREFIX = (
+    "Latest User message in the summarized history "
+    "(JSON-quoted; already received, not a new request):\n"
+)
+
+
+def compaction_user_quote_text(fields: JsonObject) -> str:
+    """Quote the canonical User input while keeping import provenance out of Context."""
+    visible = {key: value for key, value in fields.items() if key != "external_history"}
+    quoted = json.dumps(visible, ensure_ascii=False, separators=(",", ":"))
+    return COMPACTION_USER_QUOTE_PREFIX + quoted.replace("<", "\\u003c").replace(">", "\\u003e")
+
 
 @dataclass(frozen=True)
 class ChatMessage:

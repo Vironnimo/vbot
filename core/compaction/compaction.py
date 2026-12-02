@@ -21,7 +21,9 @@ from core.chat.messages import (
     TOOL_RESULT_COMPACTED_FIELD,
     ChatMessage,
     JsonObject,
+    compaction_user_quote_text,
 )
+from core.chat.messages import COMPACTION_USER_QUOTE_PREFIX as COMPACTION_USER_QUOTE_PREFIX
 from core.chat.wire_shaping import (
     SYSTEM_REMINDER_CLOSE_TAG,
     SYSTEM_REMINDER_OPEN_TAG,
@@ -42,7 +44,6 @@ from core.compaction._tail import (
     _is_compaction_user_quote,
     _plan_working_tail,
 )
-from core.compaction._tail_types import COMPACTION_USER_QUOTE_PREFIX as COMPACTION_USER_QUOTE_PREFIX
 from core.compaction._tail_types import TAIL_FLOOR_PERCENT as TAIL_FLOOR_PERCENT
 from core.compaction._tail_types import TAIL_SOFT_LIMIT_PERCENT as TAIL_SOFT_LIMIT_PERCENT
 from core.compaction._tail_types import RequestTokenEstimator as RequestTokenEstimator
@@ -327,15 +328,16 @@ class ContinuationStrategy:
         uncovered = _notes_outside_request(
             messages, context.request_messages, server_files=context.server_files
         )
+        retained = project_compaction_messages(messages, [])
+        newly_compacted = context.history_tokens(_summarized_messages(messages, uncovered))
         return CompactionPlan(
             model_messages=tuple(model_messages),
             model_target="active",
             after_summary=uncovered,
-            # Like Summary+Tail, count only newly compacted content: the previous
-            # checkpoint notes are already included in the cumulative count.
+            # The last unconsumed Tool batch still follows this checkpoint on replay.
             compacted_token_count=(
                 context.previous_compacted_token_count
-                + context.history_tokens(_summarized_messages(messages, uncovered))
+                + max(0, newly_compacted - context.history_tokens(retained))
             ),
         )
 
@@ -838,11 +840,7 @@ def _summary_user_quote(
         return None
     for message in reversed(head):
         if message.role == "user":
-            # JSON preserves the original content, attribution and timestamp.
-            # Escape reminder delimiters even inside a malicious quoted string.
-            quoted = json.dumps(message.to_dict(), ensure_ascii=False, separators=(",", ":"))
-            quoted = quoted.replace("<", "\\u003c").replace(">", "\\u003e")
-            return ChatMessage.note(f"{COMPACTION_USER_QUOTE_PREFIX}{quoted}")
+            return ChatMessage.note(compaction_user_quote_text(message.to_dict()))
         if _is_compaction_user_quote(message):
             return message
     return None
