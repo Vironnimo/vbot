@@ -327,31 +327,47 @@ async def test_native_initialization_does_not_hold_catalog_publication_admission
 
 
 @pytest.mark.asyncio
-async def test_disconnecting_during_a_probe_cannot_restore_native_readiness_or_catalog(
+@pytest.mark.parametrize(
+    ("change", "manual_database"),
+    [("disconnect", False), ("reload", False), ("reload", True)],
+)
+async def test_invalidated_probe_cannot_restore_readiness_or_throttle_the_next_probe(
     native_runtime: tuple[Runtime, list[_NativeSessions]],
     monkeypatch: pytest.MonkeyPatch,
+    change: str,
+    manual_database: bool,
 ) -> None:
     runtime, registries = native_runtime
     runtime.storage.set_provider_connection_enabled(CONNECTION, True)
     entered, release = asyncio.Event(), asyncio.Event()
+    native = registries[0]
 
     async def blocked_probe() -> dict[str, Any]:
         entered.set()
         await release.wait()
         return copy.deepcopy(READY)
 
-    monkeypatch.setattr(registries[0], "probe", blocked_probe)
-    refresh = asyncio.create_task(runtime.refresh_external_connection(PROVIDER, CONNECTION))
-    await entered.wait()
-    runtime.storage.set_provider_connection_enabled(CONNECTION, False)
-    await runtime.close_connection_transports(PROVIDER, "subscription")
-    release.set()
-    with pytest.raises(ConfigError):
-        await refresh
+    with monkeypatch.context() as hold:
+        hold.setattr(native, "probe", blocked_probe)
+        refresh = asyncio.create_task(
+            runtime.refresh_model_database(provider_id=PROVIDER)
+            if manual_database
+            else runtime.refresh_external_connection(PROVIDER, CONNECTION)
+        )
+        try:
+            await entered.wait()
+            if change == "reload":
+                await runtime.reload_custom_providers_async()
+            else:
+                runtime.storage.set_provider_connection_enabled(CONNECTION, False)
+                await runtime.close_connection_transports(PROVIDER, "subscription")
+        finally:
+            release.set()
+        with pytest.raises(ConfigError):
+            await refresh
     assert runtime.external_connection_status(PROVIDER, CONNECTION)["connected"] is False
     assert runtime.models.list_for_provider(PROVIDER) == []
 
-    # The superseded check must not throttle discovery on the replacement owner.
     sleeping = asyncio.Event()
 
     async def hold_background(_delay: float) -> None:
@@ -362,7 +378,46 @@ async def test_disconnecting_during_a_probe_cannot_restore_native_readiness_or_c
     runtime.storage.set_provider_connection_enabled(CONNECTION, True)
     runtime.start_external_catalog_refresh()
     await sleeping.wait()
-    assert registries[1].probes == 1
+    assert registries[-1].probes == 1
+    assert runtime.models.get(PROVIDER, "opus").name == "Subscription Opus"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interruption", ["reload", "cancel"])
+async def test_native_database_check_remains_due_until_its_catalog_is_published(
+    native_runtime: tuple[Runtime, list[_NativeSessions]],
+    monkeypatch: pytest.MonkeyPatch,
+    interruption: str,
+) -> None:
+    runtime, registries = native_runtime
+    runtime.storage.set_provider_connection_enabled(CONNECTION, True)
+    fetched, release = asyncio.Event(), asyncio.Event()
+    fetch = _catalog_refresh._fetch_providers
+
+    async def hold_before_publication(*args: Any, **kwargs: Any) -> Any:
+        result = await fetch(*args, **kwargs)
+        fetched.set()
+        await release.wait()
+        return result
+
+    monkeypatch.setattr(_catalog_refresh, "_fetch_providers", hold_before_publication)
+    refresh = asyncio.create_task(runtime.refresh_model_database(provider_id=PROVIDER))
+    try:
+        await fetched.wait()
+        if interruption == "reload":
+            await runtime.reload_custom_providers_async()
+        else:
+            refresh.cancel()
+    finally:
+        release.set()
+    with pytest.raises(ConfigError if interruption == "reload" else asyncio.CancelledError):
+        await refresh
+    assert runtime.models.list_for_provider(PROVIDER) == []
+
+    await _catalog_refresh.refresh_external_connection(
+        runtime._provider_operations(), PROVIDER, CONNECTION, force=False
+    )
+    assert registries[0].probes == 2
     assert runtime.models.get(PROVIDER, "opus").name == "Subscription Opus"
 
 

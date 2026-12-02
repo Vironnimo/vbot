@@ -657,15 +657,61 @@ async def test_slow_global_refresh_preserves_newer_observations_only_in_their_ow
         result = await first
     runtime_dir = state.runtime.storage.layout.models
     roots = [(runtime_dir, "Later")]
+    assert not result.get("errors")
     if first_target == "system":
         roots.append((resources / "models", "Earlier"))
-        assert not result.get("errors")
+    else:
+        assert [entry["provider_id"] for entry in result["providers"]] == ["slow"]
     for root, marker in roots:
         provider_data = json.loads((root / "openrouter.json").read_text(encoding="utf-8"))
         assert provider_data["models"]["fresh-model"]["name"] == marker
         assert json.loads((root / "models.json").read_text(encoding="utf-8"))["marker"] == marker
     assert state.runtime.models.get("openrouter", "fresh-model").name == "Later"
     assert state.runtime.models.get("slow", "fresh-model").name == "Fresh Model"
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("fake_discovery")
+@pytest.mark.parametrize("reload_fails", [False, True])
+async def test_superseded_single_provider_refresh_reports_the_published_catalog(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reload_fails: bool
+) -> None:
+    state = make_state(tmp_path, StubAdapter())
+    state.runtime.providers.add(openrouter_provider())
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    fetched, release = asyncio.Event(), asyncio.Event()
+    fetch = _catalog_refresh._fetch_providers
+
+    async def pause_after_fetch(*args: Any, **kwargs: Any) -> Any:
+        prepared = await fetch(*args, **kwargs)
+        if not fetched.is_set():
+            fetched.set()
+            await release.wait()
+        return prepared
+
+    monkeypatch.setattr(_catalog_refresh, "_fetch_providers", pause_after_fetch)
+    first = asyncio.create_task(rpc_result(state, "model.refresh_db", provider_id="openrouter"))
+    try:
+        await fetched.wait()
+        if reload_fails:
+
+            async def unavailable(*args: Any, **kwargs: Any) -> bool:
+                raise OSError("Could not reload the published catalog")
+
+            with monkeypatch.context() as fail:
+                fail.setattr(_catalog_refresh, "_reload_runtime_model_registry", unavailable)
+                with pytest.raises(OSError):
+                    await state.runtime.refresh_model_database(provider_id="openrouter")
+        else:
+            await rpc_result(state, "model.refresh_db", provider_id="openrouter")
+        models_dir = state.runtime.storage.layout.models
+        published = read_model_database_manifest(models_dir)
+    finally:
+        release.set()
+    assert await first == {"provider_id": "openrouter", "model_count": 1, "fetched_at": _FETCHED_AT}
+    assert state.runtime.models.get("openrouter", "fresh-model").name == "Fresh Model"
+    assert published is not None
+    assert read_model_database_manifest(models_dir) == published
 
 
 @pytest.mark.asyncio

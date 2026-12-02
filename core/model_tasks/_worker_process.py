@@ -99,8 +99,13 @@ class JsonLineWorker:
         searched = 0
         while not self._stop_io.is_set():
             end = self._output.find(b"\n", searched)
-            if limit > 0 and (end >= limit or end < 0 and len(self._output) >= limit):
-                raise ValueError("Local Model worker reply exceeded its line limit")
+            if limit > 0:
+                size = end if end >= 0 else len(self._output)
+                # A trailing CR can be the first byte of a split CRLF delimiter.
+                if self._output.endswith(b"\r", 0, size):
+                    size -= 1
+                if size > limit:
+                    raise ValueError("Local Model worker reply exceeded its line limit")
             if end >= 0:
                 line = bytes(self._output[:end])
                 del self._output[: end + 1]

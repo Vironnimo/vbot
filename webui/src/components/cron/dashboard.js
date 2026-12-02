@@ -90,15 +90,17 @@ export function overviewTiles(summary, cost, locale) {
 }
 
 // The position of `instant` on a timeline from `since` to `until`, in
-// percent, or null outside it.
-export function timelinePosition(instant, since, until) {
+// percent. A still-running Run that started before the window sits at its
+// left edge; other out-of-window events have no position.
+export function timelinePosition(instant, since, until, running = false) {
   const at = Date.parse(instant);
-  if (!Number.isFinite(at) || at < since || at > until) return null;
+  if (!Number.isFinite(at) || at > until) return null;
+  if (at < since) return running ? 0 : null;
   return ((at - since) / (until - since)) * 100;
 }
 
 // One lane per current Automation with a Run or a fire in the window, by
-// name. A Run still running sits at its start.
+// name.
 export function timelineLanes(timeline, jobsById, since, until) {
   const lanes = {};
   function lane(jobId) {
@@ -108,7 +110,12 @@ export function timelineLanes(timeline, jobsById, since, until) {
     return lanes[jobId];
   }
   for (const run of timeline?.runs ?? []) {
-    const left = timelinePosition(run.started_at, since, until);
+    const left = timelinePosition(
+      run.started_at,
+      since,
+      until,
+      run.status === 'running',
+    );
     if (left === null) continue;
     lane(run.schedule_id)?.runs.push({ ...run, left });
   }

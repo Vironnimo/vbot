@@ -1,8 +1,8 @@
 <script>
   // The Overview's timeline: one lane per Automation from a day ago to a day
   // ahead, its Runs as status-coloured dots left of now and its planned fires
-  // as rings right of it. A dot opens its Run's Session; the lists below
-  // carry the same Runs and fires for the keyboard.
+  // as rings right of it. A dot opens its Run's Session. Running Runs are
+  // keyboard stops here; the list below links finished Runs.
   import { formatAgentAddress } from '$lib/agentAddress.js';
   import { t } from '$lib/i18n.js';
   import {
@@ -112,8 +112,9 @@
             {#each lane.runs as run (run.run_key)}
               <button
                 type="button"
-                tabindex="-1"
+                tabindex={run.status === 'running' ? 0 : -1}
                 class="mark run run--{runStatusVariant(run.status)}"
+                class:at-start={run.left === 0}
                 style:left="{run.left}%"
                 aria-label={t('cron.dashboard.runAt', {
                   status: runStatusLabel(run.status),
@@ -182,11 +183,19 @@
     list-style: none;
   }
   .lane {
-    height: 30px;
+    min-height: 30px;
     border-top: 1px solid var(--border);
   }
   .lane:last-child {
     border-bottom: 1px solid var(--border);
+  }
+  .track {
+    display: grid;
+    align-self: stretch;
+    align-content: center;
+    gap: 6px;
+    height: auto;
+    padding-block: 5px;
   }
   .lane-name {
     overflow: hidden;
@@ -241,7 +250,16 @@
     cursor: pointer;
     background: var(--text-lo);
   }
-  .run:hover {
+  /* Several ongoing Runs can predate the window. Stack their buttons so
+     each Session stays reachable at the left edge. */
+  .run.at-start {
+    position: relative;
+    top: auto;
+    justify-self: start;
+    transform: translateX(-50%);
+  }
+  .run:hover,
+  .run:focus-visible {
     z-index: 1;
     outline: 2px solid var(--text-hi);
     outline-offset: 1px;
@@ -278,7 +296,7 @@
       padding: 4px 0;
     }
     .track {
-      height: 22px;
+      min-height: 22px;
     }
   }
 </style>

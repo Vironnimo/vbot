@@ -660,13 +660,17 @@ describe('CronView', () => {
           summary: {
             day: counts(3, 1, 0, 1),
             week: counts(10, 8, 1, 1),
-            running: 1,
+            running: 2,
           },
           timeline: {
             since: '2026-10-23T12:00:00.000000Z',
             until: '2026-10-25T12:00:00.000000Z',
             runs: [
-              run(9, 'running', '2026-10-24T11:30:00Z', {
+              run(10, 'running', '2026-10-23T11:00:00Z', {
+                completed_at: null,
+                duration_ms: null,
+              }),
+              run(9, 'running', '2026-10-23T08:00:00Z', {
                 completed_at: null,
                 duration_ms: null,
               }),
@@ -741,7 +745,7 @@ describe('CronView', () => {
     expect(tile('success')).toContain('80');
     expect(
       document.querySelector('.tile--running .tile__value').textContent,
-    ).toBe('1');
+    ).toBe('2');
     expect(tile('cost')).toContain('1.5');
     expect(rpcMock).toHaveBeenCalledWith('statistics.report', {
       since: '2026-10-17T12:00:00.000Z',
@@ -753,8 +757,17 @@ describe('CronView', () => {
     expect(
       [...lanes].map((lane) => lane.querySelector('.lane-name').textContent),
     ).toEqual(['Morning digest']);
-    expect(lanes[0].querySelectorAll('.run')).toHaveLength(2);
-    expect(lanes[0].querySelector('.run--info')).toBeTruthy();
+    expect(lanes[0].querySelectorAll('.run')).toHaveLength(3);
+    const running = [...lanes[0].querySelectorAll('.run--info')];
+    expect(running.map((dot) => [dot.style.left, dot.tabIndex])).toEqual([
+      ['0%', 0],
+      ['0%', 0],
+    ]);
+    running.forEach((dot) => dot.click());
+    expect(onOpenSession.mock.calls).toEqual([
+      ['coder@work', 'session-10'],
+      ['coder@work', 'session-9'],
+    ]);
     expect(lanes[0].querySelectorAll('.fire')).toHaveLength(1);
     lanes[0].querySelector('.run--warn').click();
     expect(onOpenSession).toHaveBeenLastCalledWith('coder@work', 'session-8');
