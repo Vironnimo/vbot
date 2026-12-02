@@ -5,13 +5,14 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from typing import TYPE_CHECKING, Any
 
 from core.chat.errors import ChatSessionError
 from core.sessions import _store_codec, _store_history, _store_lineage, _store_values
 from core.sessions._io import _encode_chat_history_cursor
 from core.sessions._types import (
+    HistoricalOutputLookup,
     JsonObject,
     SessionBackgroundRecord,
     SessionChatHistorySnapshot,
@@ -76,6 +77,7 @@ def _output_measurement_rows(
         value = f"json_extract(a.usage_extra_json, '$.speed.{field}')"
         tokens = "json_extract(a.usage_extra_json, '$.speed.tokens')"
         valid_rate = (
+            "AND json_extract(a.usage_extra_json, '$.speed.basis') = 'effective' "
             f"AND NOT (COALESCE(json_type(a.usage_extra_json, '$.speed.tokens'), '') "
             f"IN ('integer','real') AND {tokens} > {MAX_REQUEST_TOKENS}) "
             if name == "output_speed"
@@ -85,7 +87,7 @@ def _output_measurement_rows(
             connection,
             ranges,
             columns=(
-                "e.model, e.entry_id, (SELECT a.usage_extra_json FROM assistant_entries AS a "
+                "e.seq, e.model, e.entry_id, (SELECT a.usage_extra_json FROM assistant_entries AS a "
                 "WHERE a.entry_key = e.entry_key) AS usage_extra_json"
             ),
             where=(
@@ -100,6 +102,31 @@ def _output_measurement_rows(
         if rows:
             result[name] = rows[0]
     return result
+
+
+def _historical_output_candidates(
+    connection: sqlite3.Connection,
+    ranges: Sequence[ViewRange],
+    measured: sqlite3.Row | None,
+) -> Iterator[tuple[str, str, str, int]]:
+    """Visit eligible visible identities newest first, stopping when the ledger finds a match."""
+    from core.chat._output_speed import MIN_FOOTER_OUTPUT_TOKENS
+
+    lower = int(measured["seq"]) + 1 if measured is not None else 0
+    for span in reversed(_store_lineage.clip(ranges, lower, _store_lineage.MAX_SEQ)):
+        rows = connection.execute(
+            "SELECT e.entry_id,e.model,a.output_tokens,json_extract(a.usage_extra_json,'$.usage_call_id') AS call_id "
+            "FROM entries e CROSS JOIN assistant_entries a ON a.entry_key=e.entry_key "
+            f"WHERE {_store_lineage.range_predicate()} AND e.role='assistant' AND e.model IS NOT NULL "
+            "AND a.interrupted=0 AND a.output_tokens BETWEEN ? AND ? "
+            "AND a.output_tokens_estimated IS NOT 1 "
+            "AND json_type(a.usage_extra_json,'$.last_request_usage') IS NULL "
+            "AND json_extract(a.usage_extra_json,'$.speed.basis') IS NOT 'effective' "
+            "AND json_type(a.usage_extra_json,'$.usage_call_id')='text' ORDER BY e.seq DESC",
+            (*_store_lineage.range_params(span), MIN_FOOTER_OUTPUT_TOKENS, MAX_REQUEST_TOKENS),
+        )
+        for row in rows:
+            yield row["call_id"], row["entry_id"], row["model"], row["output_tokens"]
 
 
 def _editable(batch: _store_codec.EntryBatch, row: sqlite3.Row, takeover_seq: int) -> bool:
@@ -338,6 +365,7 @@ def chat_history_snapshot(
     after: tuple[str, int] | None = None,
     skip_unchanged: bool = False,
     include_inherited: bool = True,
+    lookup_historical_output: HistoricalOutputLookup | None = None,
 ) -> Callable[[], SessionChatHistorySnapshot]:
     """Read one WebUI history projection of the current view from a single snapshot.
 
@@ -440,6 +468,15 @@ def chat_history_snapshot(
     context = _store_history.context_batch(connection, full_view)
     run_usage = _store_history.latest_run_usage(connection, full_view, context)
     output_rows = _output_measurement_rows(connection, full_view)
+    historical_speed = (
+        lookup_historical_output(
+            _historical_output_candidates(connection, full_view, output_rows.get("output_speed"))
+        )
+        if lookup_historical_output is not None
+        and before_message_id is None
+        and before_sequence is None
+        else None
+    )
     background = _background_records(
         connection,
         ranges,
@@ -487,7 +524,7 @@ def chat_history_snapshot(
             incremental=incremental,
             has_newer=has_newer,
             runs=runs,
-            output_speed=output.get("output_speed"),
+            output_speed=historical_speed or output.get("output_speed"),
             output_latency=output.get("output_latency"),
         )
 

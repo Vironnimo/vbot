@@ -266,13 +266,13 @@ function makeUsageSection(overrides = {}) {
       model: [
         breakdownRow('openrouter/anthropic/claude-sonnet-4', {
           cost_usd: 10,
-          speed_calls: 12,
-          speed_tokens: 24_000,
+          speed_calls: 10,
+          speed_tokens: 20_000,
           speed_window_ms: 500_000,
-          output_tokens_per_second: 48,
+          output_tokens_per_second: 40,
           speed_by_basis: [
             {
-              basis: 'answer',
+              basis: 'effective',
               calls: 10,
               estimated_calls: 1,
               tokens: 20_000,
@@ -293,7 +293,28 @@ function makeUsageSection(overrides = {}) {
           first_token_p50_ms: 500,
           first_token_p95_ms: 1800,
         }),
-        breakdownRow('model-breakdown-sentinel', { cost_usd: 2.5 }),
+        breakdownRow('model-breakdown-sentinel', {
+          cost_usd: 2.5,
+          output_tokens_per_second: 50,
+          speed_by_basis: [
+            {
+              basis: 'effective',
+              output_tokens_per_second: 50,
+              calls: 1,
+              estimated_calls: 0,
+              tokens: 100,
+              window_ms: 2000,
+            },
+            {
+              basis: 'provider',
+              output_tokens_per_second: 10,
+              calls: 1,
+              estimated_calls: 0,
+              tokens: 20,
+              window_ms: 2000,
+            },
+          ],
+        }),
       ],
       provider: [breakdownRow('openrouter', { cost_usd: 12.5 })],
       project: [

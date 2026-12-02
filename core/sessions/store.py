@@ -42,6 +42,7 @@ from core.sessions._store_health import SessionHealth
 from core.sessions._store_schema import session_database_spec
 from core.sessions._types import (
     SUBAGENT_PARENT_META_KEY,
+    HistoricalOutputLookup,
     JsonObject,
     SessionChatHistorySnapshot,
     SessionConversationPage,
@@ -988,6 +989,7 @@ class SessionStore:
         after: tuple[str, int] | None = None,
         skip_unchanged: bool = False,
         include_inherited: bool = True,
+        lookup_historical_output: HistoricalOutputLookup | None = None,
     ) -> SessionChatHistorySnapshot:
         return self._read_decoded(
             lambda connection: _store_timeline.chat_history_snapshot(
@@ -1005,6 +1007,7 @@ class SessionStore:
                 after=after,
                 skip_unchanged=skip_unchanged,
                 include_inherited=include_inherited,
+                lookup_historical_output=lookup_historical_output,
             )
         )
 

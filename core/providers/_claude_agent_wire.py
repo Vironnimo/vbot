@@ -182,6 +182,16 @@ class StreamState:
         self.error_code: str | None = None
         self.rate_limit: JsonObject = {}
 
+    def _begin_message(self, message_id: str, parts: list[JsonObject]) -> None:
+        self.message_id = message_id
+        if message_id not in self._usage_by_message:
+            if self._usage_by_message:
+                # The native harness dispatched another API request internally.
+                # Its output may arrive without counters or an observable start.
+                self.usage["last_request_usage"] = {}
+                parts.append({"type": "usage", "last_request_usage": {}})
+            self._usage_by_message[message_id] = {}
+
     def update_usage(self, raw: Any) -> JsonObject | None:
         if not isinstance(raw, dict):
             return None
@@ -206,6 +216,10 @@ class StreamState:
             extract_anthropic_usage({"usage": value}) or {}
             for value in self._usage_by_message.values()
         ]
+        if len(self._usage_by_message) > 1:
+            # The SDK reports message start on receipt. The dispatch time of this
+            # internal Model request is unavailable to the Chat timer.
+            normalized["last_request_usage"] = dict(normalized)
         for field in ("output_tokens", "reasoning_tokens"):
             values = [item[field] for item in normalized_calls if field in item]
             if values:
@@ -231,7 +245,7 @@ class StreamState:
             if event_type == "message_start":
                 self.message_stopped = False
                 self.stop_reason = None
-                self.message_id = event.get("message", {}).get("id", "")
+                self._begin_message(event.get("message", {}).get("id", ""), parts)
                 self.streamed.add(self.message_id)
                 usage = self.update_usage(event.get("message", {}).get("usage"))
                 if usage:
@@ -281,7 +295,7 @@ class StreamState:
                 self.stop_reason = raw["stop_reason"]
             message_id = raw.get("id") or raw.get("message_id") or ""
             if message_id:
-                self.message_id = message_id
+                self._begin_message(message_id, parts)
             usage = self.update_usage(raw.get("usage"))
             if usage:
                 parts.append(usage)

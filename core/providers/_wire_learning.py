@@ -74,6 +74,7 @@ from core.providers.wire_profile import WireProfile
 from core.providers.wire_profiles import WireBinding
 from core.usage import request_token_count, set_request_token_sum
 from core.utils.logging import get_logger
+from core.utils.retry import request_attempt_restarted
 
 __all__ = [
     "execute_learning_from_rejections",
@@ -424,6 +425,8 @@ async def _wire_attempts(
     rejected_parameters: set[str] = set()
     exclusive_groups: list[tuple[str, ...]] = []
     for attempt in range(_MAX_LESSONS + 1):
+        if attempt:
+            request_attempt_restarted()
         try:
             yield request
         except ProviderError as error:
@@ -562,10 +565,10 @@ async def stream_learning_from_rejections(
             combined = _failed_attempt_usage(failure_usage)
             profile = wire.profile(model_id)
             off_watch = _OffWatch() if _requests_off(request.payload, profile) else None
-            if combined:
+            if failure_usage:
                 # Reset the new attempt's measurement before reading any of
                 # its frames, including Usage that arrives before Model output.
-                yield {**combined, "last_request_usage": {}}
+                yield {**(combined or {"type": "usage"}), "last_request_usage": {}}
             try:
                 async with aclosing(open_stream(request)) as stream:
                     async for delta in stream:
@@ -574,7 +577,12 @@ async def stream_learning_from_rejections(
                             last_usage.update(
                                 {
                                     key: delta[key]
-                                    for key in (*_USAGE_TOTAL_FIELDS, "cost")
+                                    for key in (
+                                        *_USAGE_TOTAL_FIELDS,
+                                        "cost",
+                                        "reported_output_tokens_per_second",
+                                        "reported_output_duration_ms",
+                                    )
                                     if key in delta
                                 }
                             )

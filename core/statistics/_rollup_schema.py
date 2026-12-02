@@ -1,12 +1,8 @@
 """Disposable aggregate tables maintained by the Statistics rollup owner."""
 
-from core.statistics._measurements import SPEED_BASES
-
-_SPEED_COLUMNS = "\n".join(
-    f"    {basis}_speed_{measure} INTEGER NOT NULL,"
-    for basis in SPEED_BASES
-    for measure in ("calls", "estimated_calls", "tokens", "window_ms")
-)
+_SPEED_COLUMNS = """    provider_speed_calls INTEGER NOT NULL,
+    provider_speed_tokens INTEGER NOT NULL,
+    provider_speed_window_ms INTEGER NOT NULL,"""
 _COST_COLUMNS = """    reported_nusd INTEGER NOT NULL,
     reported_calls INTEGER NOT NULL,
     estimated_nusd INTEGER NOT NULL,

@@ -360,16 +360,21 @@
 
   let speedLabel = $derived.by(() => {
     const rate = outputSpeed?.output_tokens_per_second;
-    if (!Number.isFinite(rate) || rate <= 0) return '';
+    if (
+      outputSpeed?.basis !== 'effective' ||
+      !Number.isFinite(rate) ||
+      rate <= 0
+    )
+      return '';
     const label = t('chat.sessionSettings.speedValue', {
       rate: new Intl.NumberFormat(activeLocaleTag(), {
         maximumFractionDigits: rate < 10 ? 1 : 0,
         minimumFractionDigits: rate < 10 ? 1 : 0,
       }).format(rate),
     });
-    return outputSpeed.basis === 'provider'
-      ? label
-      : t('chat.sessionSettings.approximateValue', { value: label });
+    return outputSpeed.estimated
+      ? t('chat.sessionSettings.approximateValue', { value: label })
+      : label;
   });
   let latencyLabel = $derived(
     Number.isFinite(outputLatency?.first_token_ms)
@@ -385,15 +390,30 @@
     const rows = [];
     const speed = speedLabel ? outputSpeed : null;
     if (speed) {
+      const rate = speed.output_tokens_per_second.toLocaleString(
+        activeLocaleTag(),
+        {
+          minimumFractionDigits: 1,
+          maximumFractionDigits: 1,
+        },
+      );
       rows.push({
         label: t('chat.sessionSettings.speedRate'),
-        value: speed.output_tokens_per_second.toLocaleString(
-          activeLocaleTag(),
-          {
-            minimumFractionDigits: 1,
-            maximumFractionDigits: 1,
-          },
-        ),
+        value: speed.estimated
+          ? t('chat.sessionSettings.approximateValue', { value: rate })
+          : rate,
+      });
+    }
+    const provider = (speed ?? outputLatency)?.provider;
+    if (Number.isFinite(provider?.output_tokens_per_second)) {
+      rows.push({
+        label: t('chat.sessionSettings.providerSpeed'),
+        value: t('chat.sessionSettings.speedValue', {
+          rate: provider.output_tokens_per_second.toLocaleString(
+            activeLocaleTag(),
+            { maximumFractionDigits: 1 },
+          ),
+        }),
       });
     }
     if (latencyLabel) {

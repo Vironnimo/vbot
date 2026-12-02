@@ -442,22 +442,21 @@ export function formatOutputSpeed(rate, locale = 'en') {
 }
 
 export function outputSpeedBasisLabel(basis) {
-  if (basis === 'answer') return t('statistics.usage.speedAnswer');
-  if (basis === 'output') return t('statistics.usage.speedOutput');
+  if (basis === 'effective') return t('statistics.usage.speedEffective');
   if (basis === 'provider') return t('statistics.usage.speedProvider');
   return t('statistics.usage.speedUnknown');
 }
 
 export function formatMeasuredOutputSpeed(measurement, locale = 'en') {
   if (
-    !['answer', 'output', 'provider'].includes(measurement?.basis) ||
+    !['effective', 'provider'].includes(measurement?.basis) ||
     finite(measurement?.output_tokens_per_second) === null
   )
     return EM_DASH;
   const value = formatOutputSpeed(measurement.output_tokens_per_second, locale);
-  return measurement.basis === 'provider'
-    ? value
-    : t('statistics.usage.approximateSpeed', { value });
+  return measurement.estimated_calls > 0
+    ? t('statistics.usage.approximateSpeed', { value })
+    : value;
 }
 
 /** The evidence for one measurement basis, never a mixture of rates. */
@@ -488,11 +487,9 @@ export function outputSpeedTooltip(measurement, locale = 'en') {
     text:
       measurement.basis === 'provider'
         ? t('statistics.usage.providerSpeedHint')
-        : measurement.basis === 'answer'
-          ? t('statistics.usage.answerSpeedHint')
-          : measurement.basis === 'output'
-            ? t('statistics.usage.outputSpeedHint')
-            : t('statistics.usage.unknownSpeedHint'),
+        : measurement.basis === 'effective'
+          ? t('statistics.usage.effectiveSpeedHint')
+          : t('statistics.usage.unknownSpeedHint'),
     rows,
   };
 }

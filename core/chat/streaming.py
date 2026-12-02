@@ -40,7 +40,6 @@ from core.providers.errors import (
     ProviderUsageLimitError,
 )
 from core.providers.reasoning import (
-    count_hidden_reasoning_meta,
     merge_reasoning_meta,
     split_inline_reasoning,
 )
@@ -546,7 +545,7 @@ class StreamingAccumulator:
     that were taken.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, output_timer: OutputTimer | None = None) -> None:
         self._content_parts: list[str] = []
         self._reasoning_parts: list[str] = []
         self._content_guard = StreamRepetitionGuard()
@@ -565,7 +564,7 @@ class StreamingAccumulator:
         self._taken_tool_calls: OrderedDict[str, list[JsonObject]] = OrderedDict()
         self._finish_reason: TerminalOutcome | None = None
         self._usage: JsonObject | None = None
-        self._output_timer = OutputTimer()
+        self._output_timer = output_timer or OutputTimer()
         self._answer_content_span: tuple[int, int] | None = None
 
     @property
@@ -628,6 +627,10 @@ class StreamingAccumulator:
     def request_sent(self) -> None:
         """Start timing this attempt's output (``output_timing``)."""
         self._output_timer.request_sent()
+
+    def response_completed(self) -> None:
+        """Freeze the complete attempt, including any Usage after its finish event."""
+        self._output_timer.finish()
 
     @property
     def output_timing(self) -> JsonObject | None:
@@ -741,7 +744,7 @@ class StreamingAccumulator:
         )
         # The shared parser only removes leading Reasoning/history and trims
         # the remaining suffix. Keep its boundary, including a mid-delta one,
-        # for answer latency and rate; native Reasoning and literal tags stay.
+        # for first-answer latency; native Reasoning and literal tags stay.
         self._answer_content_span = None
         if raw_content != content:
             start = raw_content.rfind(content) if raw_content and content else 0
@@ -881,10 +884,7 @@ class StreamingAccumulator:
         reasoning_meta = delta.get("reasoning_meta")
         if not isinstance(reasoning_meta, dict):
             raise StreamingDeltaError("reasoning_meta delta must include an object")
-        before = count_hidden_reasoning_meta(self._reasoning_meta)
         self._reasoning_meta = merge_reasoning_meta(self._reasoning_meta, reasoning_meta)
-        if count_hidden_reasoning_meta(self._reasoning_meta) > before:
-            self._output_timer.reasoning_break()
 
     def _add_usage(self, delta: JsonObject) -> None:
         from core.models.pricing import nonnegative_amount, project_cost
@@ -907,6 +907,9 @@ class StreamingAccumulator:
             usage["cost"] = snapshot
             if snapshot["source"] == "unknown" and reported_cost is None:
                 usage.pop("reported_cost_usd", None)
+        if raw_delta.get("last_request_usage") == {}:
+            usage.pop(REPORTED_SPEED_FIELD, None)
+            usage.pop(REPORTED_DURATION_FIELD, None)
         speed_rate = reported_speed(delta.get(REPORTED_SPEED_FIELD))
         for detail_key in ("cache_read_tokens", "cache_write_tokens", "reasoning_tokens"):
             detail_tokens = delta.get(detail_key)

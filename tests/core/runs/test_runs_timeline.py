@@ -671,7 +671,7 @@ def test_tool_row_previews_its_call_and_keeps_the_whole_call_for_a_raw_read() ->
 
 def test_nonvisual_progress_updates_metadata_and_never_adds_rows() -> None:
     timeline = RunTimeline("run")
-    speed = {"output_tokens_per_second": 50, "first_token_ms": 900, "basis": "output"}
+    speed = {"output_tokens_per_second": 50, "first_token_ms": 900, "basis": "effective"}
     emit(timeline, "provider_request_status", {"state": "retrying", "attempt": 2})
     assert block(timeline)["providerRequestStatus"]["attempt"] == 2
     emit(timeline, "provider_heartbeat", {"idle_seconds": 30})

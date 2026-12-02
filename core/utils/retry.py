@@ -56,18 +56,38 @@ class RetryNotice:
     waiting: bool
 
 
-_retries_owned_by_caller: ContextVar[bool] = ContextVar("retries_owned_by_caller", default=False)
+@dataclass
+class _RetryOwner:
+    # A Tool or long-lived native process can inherit the calling context. Only
+    # the requesting task owns this attempt; its scope releases the callback.
+    task: asyncio.Task[Any] | None
+    on_restart: Callable[[], None] | None
+
+
+_retry_owner: ContextVar[_RetryOwner | None] = ContextVar("retry_owner", default=None)
+
+
+def request_attempt_restarted() -> None:
+    """Start a fresh measurement before a transparent protocol resend."""
+    scope = _retry_owner.get()
+    if scope is not None and scope.on_restart is not None and scope.task is asyncio.current_task():
+        scope.on_restart()
 
 
 @contextmanager
-def caller_owns_retries() -> Iterator[None]:
+def caller_owns_retries(on_restart: Callable[[], None] | None = None) -> Iterator[None]:
     """Use one operation attempt when the caller owns end-to-end recovery.
 
-    Task-local and nestable: other Runs and standalone Provider consumers keep
-    their normal retry policy. Protocol-specific repairs remain Adapter-owned.
+    The optional observer sees this task's protocol-specific repairs. Detached
+    Tasks and other Runs cannot reset its measurement.
     """
-    with _retries_owned_by_caller.set(True):
-        yield
+    scope = _RetryOwner(asyncio.current_task() if on_restart else None, on_restart)
+    with _retry_owner.set(scope):
+        try:
+            yield
+        finally:
+            scope.on_restart = None
+            scope.task = None
 
 
 def compute_retry_delay(
@@ -135,7 +155,7 @@ async def retry_async[T](
         The last retryable exception if all retries are exhausted. Every
         ``VBotError`` carries this loop's one-based ``attempts_made`` count.
     """
-    if _retries_owned_by_caller.get():
+    if _retry_owner.get() is not None:
         max_retries = 0
     last_error: Exception | None = None
 

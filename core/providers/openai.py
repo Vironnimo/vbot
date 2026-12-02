@@ -115,6 +115,7 @@ from core.providers.token_getter import OAuthRequestRecovery, TokenGetter
 from core.providers.wire_profile import Protocol
 from core.utils.http_status import parse_rate_limit_retry_after
 from core.utils.logging import get_logger
+from core.utils.retry import request_attempt_restarted
 
 if TYPE_CHECKING:
     from datetime import tzinfo
@@ -1000,6 +1001,7 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
                     endpoint_path,
                     rejected,
                 )
+                request_attempt_restarted()
         return await send(
             body,
             partial(attempt_headers, headers),
@@ -1159,6 +1161,7 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
             except _ResponsesWebSocketTransportError as exc:
                 if exc.events_received:
                     raise
+                request_attempt_restarted()
                 # No event arrived, so no delta was yielded and the prepared
                 # request is still held for SSE.
         async with aclosing(

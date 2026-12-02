@@ -75,6 +75,9 @@ def usage_history(
         "COALESCE(s.title,s.auto_title,s.session_id) AS session_title,"
         "b.owner_name,b.group_id,o.owner_name AS run_owner_name,"
         "a.interrupted,a.usage_extra_json AS assistant_usage,"
+        "CASE WHEN a.has_tool_calls=1 THEN EXISTS (SELECT 1 FROM tool_calls t "
+        "WHERE t.entry_key=e.entry_key AND t.error_code IN ('tool_call_truncated',"
+        "'tool_call_rejected')) ELSE 0 END AS terminal_tool_failure,"
         "c.usage_extra_json AS checkpoint_usage,"
         + ",".join(f"a.{key}" for key in (*_COUNTERS, *_FLAGS))
         + " FROM entries AS e JOIN sessions AS s ON s.session_key=e.session_key "
@@ -130,6 +133,7 @@ def _decode_usage(rows: Sequence[sqlite3.Row]) -> tuple[dict[str, Any], ...]:
                 "model": model if isinstance(model, str) else None,
                 "kind": kind,
                 "interrupted": bool(row["interrupted"]),
+                "terminal_tool_failure": bool(row["terminal_tool_failure"]),
                 "usage": normalize_request_usage(usage),
             }
         )

@@ -66,19 +66,6 @@
     USAGE_DIMENSIONS.includes(dimension) ? dimension : 'agent',
   );
   const breakdownRows = $derived(section.breakdowns?.[activeDimension] ?? []);
-  // Sorting a mixture of answer, complete output and server decode rates
-  // would imply a comparison the measurements cannot support.
-  const speedMeasurements = $derived(
-    breakdownRows.flatMap((row) => row.speed_by_basis ?? []),
-  );
-  const speedSortable = $derived(
-    speedMeasurements.length > 0 &&
-      speedMeasurements.every(
-        (measurement) =>
-          measurement.basis !== 'unknown' &&
-          measurement.basis === speedMeasurements[0].basis,
-      ),
-  );
   const dimensionTabs = $derived(
     USAGE_DIMENSIONS.map((id) => ({
       id,
@@ -195,7 +182,9 @@
             label: t('statistics.col.speed'),
             align: 'end',
             hint: t('statistics.usage.speedHint'),
-            sortable: speedSortable,
+            sortable: breakdownRows.some((row) =>
+              Number.isFinite(row.output_tokens_per_second),
+            ),
             cell: speedCell,
           },
           {

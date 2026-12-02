@@ -935,7 +935,7 @@ describe('ChatView Session settings', () => {
         output_tokens_per_second: 75.9,
         tokens: 6707,
         window_ms: 88366,
-        basis: 'stream',
+        basis: 'effective',
         estimated: true,
         model: 'provider/older',
       };
@@ -952,8 +952,8 @@ describe('ChatView Session settings', () => {
       );
       expect(document.querySelector('#app-tooltip').childElementCount).toBe(1);
       expect(tooltipFields()).toEqual([
-        'TPS (Tokens per Second)',
-        '75.9',
+        'Effective tokens per second',
+        '≈75.9',
         'TTFT (Time to First Token)',
         '0.4s',
         'Sample',
@@ -961,11 +961,12 @@ describe('ChatView Session settings', () => {
       ]);
       session().outputSpeed = {
         ...session().outputSpeed,
-        basis: 'provider',
+        provider: { output_tokens_per_second: 94 },
         estimated: false,
       };
       flushSync();
       expect(speedValue().textContent.trim()).toBe('76 tok/s');
+      expect(tooltipFields()).toContain('94 tok/s');
       expect(tooltipFields().at(-1)).toBe('6,707 tokens / 88 s');
     });
 

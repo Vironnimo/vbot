@@ -165,7 +165,8 @@ describe('output speed', () => {
     output_tokens_per_second: 62.5,
     tokens: 200,
     window_ms: 3200,
-    basis: 'output',
+    basis: 'effective',
+    provider: { basis: 'provider', output_tokens_per_second: 80 },
   };
   const latencyOnly = { first_token_ms: 400, duration_ms: 450 };
 
@@ -231,7 +232,7 @@ describe('output speed', () => {
       type: 'run_completed',
       run_id: 'run-one',
       sequence: 3,
-      payload: { status: 'completed', usage },
+      payload: { status: 'completed', usage: structuredClone(usage) },
     });
 
     expect(sessionState.outputSpeed.model).toBe('openai/gpt-5');

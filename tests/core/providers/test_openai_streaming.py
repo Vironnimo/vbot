@@ -470,11 +470,14 @@ async def test_a_rejected_zstd_body_is_resent_uncompressed_and_the_connection_st
         route = respx.post(OPENAI_SUBSCRIPTION_URL).mock(
             side_effect=[rejection, sse_response(_COMPLETED_SSE), sse_response(_COMPLETED_SSE)]
         )
+        resend_boundaries = []
         for _run in range(2):
             adapter = codex_adapter(responses_transports=transports)
-            await _stream_text(adapter, text)
+            with caller_owns_retries(lambda: resend_boundaries.append(route.call_count)):
+                await _stream_text(adapter, text)
             await adapter.aclose()
 
+    assert resend_boundaries == [1]
     rejected, resent, later = (call.request for call in route.calls)
     assert rejected.headers["content-encoding"] == "zstd"
     assert "content-encoding" not in resent.headers

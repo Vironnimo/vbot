@@ -536,26 +536,33 @@ describe('StatisticsView', () => {
         .getAttribute('aria-selected'),
     ).toBe('true');
     expect(breakdown().textContent).toContain('model-breakdown-sentinel');
-    // Distinct measurement bases never collapse to the old mixed scalar.
+    // Sorting uses effective throughput even when both Models report decode rates.
     const header = () => breakdown().querySelector('thead').textContent;
     expect(header()).toContain(t('statistics.col.speed'));
     expect(header()).toContain(t('statistics.col.firstToken'));
     expect(breakdown().textContent).toContain('≈40 tok/s');
     expect(breakdown().textContent).toContain('80 tok/s');
-    expect(breakdown().textContent).not.toContain('48 tok/s');
     expect(breakdown().textContent).toContain(
-      t('statistics.usage.speedAnswer'),
+      t('statistics.usage.speedEffective'),
     );
     expect(breakdown().textContent).toContain(
       t('statistics.usage.speedProvider'),
     );
     expect(breakdown().textContent).toContain('500 ms');
     expect(breakdown().textContent).toContain('p95 1.8 s');
-    expect(
-      [...breakdown().querySelectorAll('thead button')].some(
-        (button) => button.textContent.trim() === t('statistics.col.speed'),
-      ),
-    ).toBe(false);
+    const sortSpeed = [...breakdown().querySelectorAll('thead button')].find(
+      (button) => button.textContent.trim() === t('statistics.col.speed'),
+    );
+    sortSpeed.click();
+    flushSync();
+    expect(breakdown().querySelector('tbody tr').textContent).toContain(
+      'model-breakdown-sentinel',
+    );
+    sortSpeed.click();
+    flushSync();
+    expect(breakdown().querySelector('tbody tr').textContent).toContain(
+      '≈40 tok/s',
+    );
 
     // Calls made outside any Session are their own Agent row; an Agent mixes
     // Models, so it has no speed.

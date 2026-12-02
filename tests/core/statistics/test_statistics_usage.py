@@ -15,6 +15,7 @@ import pytest
 from core.chat.messages import ChatMessage
 from core.models.pricing import TokenPricing, price_usage
 from core.sessions import ChatSessionManager, SessionAddress
+from core.tools import tool_failure
 from core.usage import UsageRecorder
 from tests.core.sessions.history_fixtures import seed_history
 from tests.core.statistics.statistics_test_support import (
@@ -25,6 +26,7 @@ from tests.core.statistics.statistics_test_support import (
     _call,
     _compaction,
     _run_summary,
+    _tool,
     _write_session,
 )
 
@@ -211,25 +213,120 @@ async def test_breakdowns_rank_every_dimension_by_cost_with_runs_and_sessions(
 
 @pytest.mark.asyncio
 async def test_output_speed_keeps_its_basis_and_exact_first_token_percentiles(
-    statistics: StatisticsFactory, ledger: UsageRecorder
+    statistics: StatisticsFactory, ledger: UsageRecorder, manager: ChatSessionManager
 ) -> None:
-    def chat(model: str, **speed: Any) -> Any:
+    def chat(model: str, *, ledger_ms: int = 0, **speed: Any) -> Any:
         usage = {"input_tokens": 10, "output_tokens": 500, "speed": speed}
-        return _call(ledger, usage, model=model, at=BASE)
+        return _call(ledger, usage, model=model, at=BASE, duration_ms=ledger_ms)
 
-    # 100 tokens in 1 s and 300 in 0.5 s: 400 tokens in 1.5 s, not the mean of 100 and 600.
-    await chat("fast/m", first_token_ms=200, tokens=100, window_ms=1000, basis="output")
-    await chat("fast/m", first_token_ms=400, tokens=300, window_ms=500, estimated=True)
-    await chat("fast/m", first_token_ms=400, tokens=300, window_ms=500, basis="output")
-    # Too short to measure, or a window without time: only the first token counts.
-    await chat("fast/m", first_token_ms=900, duration_ms=950)
+    await chat(
+        "fast/m",
+        first_token_ms=200,
+        tokens=100,
+        window_ms=1000,
+        basis="effective",
+        provider={"output_tokens_per_second": 200, "window_ms": 500, "tokens": 100},
+    )
+    await chat(
+        "fast/m", first_token_ms=400, tokens=300, window_ms=500, estimated=True, basis="effective"
+    )
+    # Only the complete retained single response can pair its 500 measured tokens
+    # with this old ledger duration. Its stream window measured something else.
+    historical = await chat(
+        "fast/m", first_token_ms=400, tokens=300, window_ms=500, basis="output", ledger_ms=5000
+    )
+    await _call(ledger, {"output_tokens": 500}, model="orphan/m", at=BASE, duration_ms=5000)
+    repaired = await _call(
+        ledger, {"output_tokens": 500}, model="repaired/m", at=BASE, duration_ms=5000
+    )
+    interrupted = await _call(
+        ledger, {"output_tokens": 500}, model="interrupted/m", at=BASE, duration_ms=5000
+    )
+
+    def retained(model: str, call: str, **extra: Any) -> ChatMessage:
+        return _assistant(
+            model=model, at=BASE, usage={"usage_call_id": call, "output_tokens": 500, **extra}
+        )
+
+    terminal_results = []
+    for code in ("tool_call_truncated", "tool_call_rejected"):
+        call_id = await chat(
+            "partial/m",
+            ledger_ms=1000 if code == "tool_call_truncated" else 0,
+            tokens=25,
+            window_ms=500,
+            basis="provider",
+        )
+        terminal_results.extend(
+            [
+                retained("partial/m", call_id),
+                _tool(
+                    name=code,
+                    at=BASE,
+                    envelope=tool_failure(code, "Terminal response failure"),
+                    duration_ms=0,
+                ),
+                # A later imported copy omits the result and still carries the same id.
+                # It cannot undo the terminal outcome already linked to the request.
+                retained("partial/m", call_id),
+            ]
+        )
+
+    restored = await _call(
+        ledger,
+        {"speed": {"basis": "provider", "tokens": 100, "window_ms": 1000}},
+        model="restored/m",
+        status="interrupted",
+        at=BASE,
+    )
+    _write_session(
+        manager,
+        "archive",
+        [
+            retained("fast/m", historical),
+            _tool(
+                name="read",
+                at=BASE,
+                envelope=tool_failure("file_not_found", "Missing file"),
+                duration_ms=1,
+            ),
+            *terminal_results,
+            retained("restored/m", restored),
+            _tool(
+                name="restored",
+                at=BASE,
+                envelope=tool_failure("tool_call_truncated", "Truncated dispatch"),
+                duration_ms=0,
+            ),
+            _assistant(
+                model="imported-partial/m",
+                at=BASE,
+                usage={
+                    "output_tokens": 100,
+                    "speed": {
+                        "basis": "provider",
+                        "tokens": 100,
+                        "window_ms": 1000,
+                    },
+                },
+            ),
+            _tool(
+                name="failed",
+                at=BASE,
+                envelope=tool_failure("tool_call_truncated", "Truncated dispatch"),
+                duration_ms=0,
+            ),
+            retained("repaired/m", repaired, last_request_usage={"output_tokens": 100}),
+            replace(retained("interrupted/m", interrupted), interrupted=True),
+        ],
+    )
+    # A new, explicitly unmeasurable step cannot be reconstructed from the ledger either.
+    await chat("fast/m", first_token_ms=900, duration_ms=950, basis="effective", ledger_ms=1500)
     await chat("fast/m", first_token_ms=500, tokens=5, window_ms=0)
     await chat("fast/m", first_token_ms=2500, tokens=50, window_ms=1000, basis="answer")
     await chat("fast/m", first_token_ms=10_000, tokens=70, window_ms=1000, basis="provider")
     await chat("slow/m", first_token_ms=1000, tokens=50, window_ms=1000, basis="provider")
-    # A request without a speed counts in neither figure.
     await _call(ledger, {"input_tokens": 4}, kind="text_embedding", model="embed/m", at=BASE)
-
     service = statistics(usage_recorder=ledger, clock=_clock)
     usage = _usage(service)
 
@@ -245,10 +342,10 @@ async def test_output_speed_keeps_its_basis_and_exact_first_token_percentiles(
         )
 
     models = _rows(usage, "model")
-    assert speed(models["fast/m"]) == (None, 5, 1, 820, 4000, 2129, 7)
-    assert speed(models["slow/m"]) == (50.0, 1, 0, 50, 1000, 1000, 1)
+    assert speed(models["fast/m"]) == (138.5, 3, 1, 900, 6500, 2129, 7)
+    assert speed(models["slow/m"]) == (None, 0, 0, 0, 0, 1000, 1)
     assert speed(models["embed/m"]) == (None, 0, 0, 0, 0, None, 0)
-    assert speed(usage["totals"]) == (None, 6, 1, 870, 5000, 1988, 8)
+    assert speed(usage["totals"]) == (138.5, 3, 1, 900, 6500, 1988, 8)
     assert speed(_rows(usage, "provider")["fast"]) == speed(models["fast/m"])
     assert models["fast/m"]["speed_by_basis"] == [
         {
@@ -260,13 +357,20 @@ async def test_output_speed_keeps_its_basis_and_exact_first_token_percentiles(
             "output_tokens_per_second": rate,
         }
         for basis, calls, estimated, tokens, window, rate in (
-            ("output", 2, 0, 400, 1500, 266.7),
-            ("answer", 1, 0, 50, 1000, 50.0),
-            ("provider", 1, 0, 70, 1000, 70.0),
-            ("unknown", 1, 1, 300, 500, 600.0),
+            ("effective", 3, 1, 900, 6500, 138.5),
+            ("provider", 2, 0, 170, 1500, 113.3),
         )
     ]
-    assert models["embed/m"]["speed_by_basis"] == []
+    for missing in (
+        "embed/m",
+        "orphan/m",
+        "repaired/m",
+        "interrupted/m",
+        "partial/m",
+        "imported-partial/m",
+        "restored/m",
+    ):
+        assert models[missing]["speed_by_basis"] == []
     assert (models["fast/m"]["first_token_p50_ms"], models["fast/m"]["first_token_p95_ms"]) == (
         500,
         10_000,

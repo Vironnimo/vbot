@@ -214,8 +214,8 @@ def _format_usage(section: Section, window: object) -> str:
         "earlier failed attempts are excluded"
     )
     lines.append(
-        "speed: separate answer, full output and Provider decode measurements; "
-        "~ marks approximate stream rates; Provider rows reflect their mix of Models and work"
+        "speed: effective tokens per second include waiting and prompt processing. "
+        "~ marks estimated output tokens. Provider decode speed uses the Provider's own timing."
     )
     breakdowns = _mapping(section.get("breakdowns"))
     for dimension, title in (
@@ -284,17 +284,15 @@ def _breakdown_line(row: Mapping[str, Any], dimension: str) -> str:
 
 def _speed_line(measurement: Mapping[str, Any]) -> str:
     basis = measurement.get("basis")
-    if basis == "answer":
-        label, prefix = "answer_speed", "~"
-    elif basis == "output":
-        label, prefix = "full_output_speed", "~"
+    if basis == "effective":
+        label, prefix = "effective_speed", "~" if _int(measurement.get("estimated_calls")) else ""
     elif basis == "provider":
         label, prefix = "provider_decode_speed", ""
     else:
         label, prefix = "unknown_basis_speed", ""
     value = (
         _speed(measurement.get("output_tokens_per_second"))
-        if basis in ("answer", "output", "provider")
+        if basis in ("effective", "provider")
         else _MISSING
     )
     return (

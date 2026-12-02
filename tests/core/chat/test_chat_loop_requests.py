@@ -429,14 +429,22 @@ async def test_cron_approval_belongs_only_to_its_original_input(tmp_path: Path) 
 
 
 @pytest.mark.asyncio
-async def test_completed_response_fallback_normalizes_off_event_loop(tmp_path: Path) -> None:
+async def test_completed_response_fallback_normalizes_off_event_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from core.chat import _output_speed
+
+    now = [10.0]
+    monkeypatch.setattr(_output_speed, "time", SimpleNamespace(monotonic=lambda: now[0]))
     loop_thread = threading.get_ident()
 
     class RecordingAdapter(StubAdapter):
         def __init__(self) -> None:
             # The Provider refuses to stream, so Chat asks for a completed response.
             super().__init__(
-                [{"content": "Hello", "tool_calls": None}],
+                [{"content": "Hello", "tool_calls": None, "usage": {"output_tokens": 90}}],
                 stream_responses=[ProviderStreamingUnsupportedError("no streaming")],
             )
             self.send_threads: list[int] = []
@@ -446,6 +454,7 @@ async def test_completed_response_fallback_normalizes_off_event_loop(tmp_path: P
         async def send(
             self, messages: list[JsonObject], *, model_id: str, **kwargs: Any
         ) -> JsonObject:
+            now[0] += 3
             self.send_threads.append(threading.get_ident())
             return await super().send(messages, model_id=model_id, **kwargs)
 
@@ -453,14 +462,22 @@ async def test_completed_response_fallback_normalizes_off_event_loop(tmp_path: P
         def normalize_response(
             self, response: JsonObject, *, model_id: str | None = None
         ) -> JsonObject:
+            now[0] += 12
             self.normalize_threads.append(threading.get_ident())
             return response
 
     adapter = RecordingAdapter()
     runtime = _runtime(tmp_path, [], adapter=adapter, allowed_tools=[])
 
-    await build_chat_loop(runtime).send("coder", "Hi", session_id="session-one")
-
+    answer = await build_chat_loop(runtime).send("coder", "Hi", session_id="session-one")
+    assert answer.usage is not None
+    speed = answer.usage["speed"]
+    assert (
+        speed["tokens"],
+        speed["window_ms"],
+        speed["first_token_ms"],
+        speed["output_tokens_per_second"],
+    ) == (90, 3000, 3000, 30)
     assert adapter.send_threads == [loop_thread]
     assert adapter.normalize_threads and adapter.normalize_threads != [loop_thread]
 
