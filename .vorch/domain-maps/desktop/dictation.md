@@ -8,7 +8,7 @@ Read for work on Desktop dictation (`desktop/dictation/`): the stored `dictation
 - `desktop/dictation/pieces.py` - `PieceCutter`: splits a long take into pieces at speech pauses (Take flow).
 - `desktop/dictation/insertion.py` - `ClipboardTextInserter` (`TextInserter` protocol): pastes the text or leaves it in the clipboard; the Win32 calls sit behind `WindowsHost` (`_Win32Host`).
 - Shared: `desktop/speech/microphone.py` (`MicrophoneService.create_capture`), `desktop/speech/server_client.py` (`SpeechServerClient`), `desktop/hotkey.py` (`HotkeyController`, Escape arming), `desktop/page_events.py` (`publish_dictation`), `desktop/system_actions.py` (clipboard text).
-- `desktop/main.py` builds the controller after Voice with the window's server URL and Voice as its `wake_phrases`, follows server changes (`set_server_url`), starts it after the Live voice shortcut in the `shown` callback, stops it after that shortcut on exit, and counts a running take as busy for the update restart.
+- `desktop/main.py` builds the controller after Voice with Voice as its `wake_phrases`. It supplies the destination on successful connection (`set_server_url`, see `desktop/connection.md`), starts the controller after the Live voice shortcut in the `shown` callback, stops it after that shortcut on exit, and counts a running take as busy for the update restart.
 
 ## Stored settings
 
@@ -51,7 +51,7 @@ Desktop settings section `dictation` (`desktop/settings.py`):
 
 - Checks the target's focus and reachability (not elevated while the Desktop is not; an unknown elevation counts as elevated), then waits up to `MODIFIER_RELEASE_TIMEOUT_SECONDS` (2 s) for every modifier to be released. Only after that wait does it read the current clipboard text and publish the transcript, so a copy during the wait cannot replace what Ctrl+V pastes. It rechecks the original target's focus, the clipboard sequence and the modifier keys before the synthetic Ctrl+V (`SendInput`). If the target lost focus and the clipboard still holds the transcript, it stays there (`inserted_to_clipboard`).
 - Cancellation stays active during the modifier wait and is checked immediately before writing the clipboard and sending Ctrl+V. A cancellation after publishing the transcript but before paste restores the previous text only if the clipboard sequence still belongs to that insert; it does not replace a newer copy. The controller handles the cancelled outcome without recording an insertion failure.
-- After a paste the previous clipboard text returns after `CLIPBOARD_RESTORE_DELAY_SECONDS` (0.8 s, timer `vbot-dictation-clipboard`) while the clipboard still has that insert's sequence. The Windows clipboard stays open across the sequence check and each write. A new copy before or after publication wins, and Dictation skips the paste when it detects that change. Clipboard content other than text is not restored.
+- After a paste the previous clipboard text returns after `CLIPBOARD_RESTORE_DELAY_SECONDS` (0.8 s, timer `vbot-dictation-clipboard`) while the clipboard still has that insert's sequence. The Windows clipboard stays open across the sequence check and each write. Windows can add text formats when the clipboard closes, so the writer reads the sequence after closing and checks that its per-write window still owns the clipboard. A new copy before or after publication wins, and Dictation skips the paste when it detects that change. Clipboard content other than text is not restored.
 - The raw transcript is inserted as returned (stripped); there is no post-processing.
 
 ## Cues
