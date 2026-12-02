@@ -296,9 +296,12 @@ def test_doctor_report_writes_the_failed_start_attempt_and_keeps_ten_reports(
     assert any(section.startswith("Configuration check") for section in sections)
 
 
-def test_recovery_report_does_not_overwrite_uncheckable_existing_report(
+@pytest.mark.parametrize("blocked", ["data_dir", "report"])
+def test_recovery_report_falls_back_when_a_location_cannot_be_checked(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    blocked: str,
 ) -> None:
     import os
     import tempfile
@@ -315,7 +318,7 @@ def test_recovery_report_does_not_overwrite_uncheckable_existing_report(
     fallback_tmp.mkdir()
     monkeypatch.setattr(tempfile, "gettempdir", lambda: str(fallback_tmp))
     real_stat = os.stat
-    target = os.path.abspath(existing)
+    target = os.path.abspath(tmp_path if blocked == "data_dir" else existing)
 
     def blocked_stat(path: object, *args: object, **kwargs: object) -> os.stat_result:
         if not isinstance(path, int) and os.path.abspath(os.fsdecode(path)) == target:  # type: ignore[arg-type]
@@ -336,5 +339,12 @@ def test_recovery_report_does_not_overwrite_uncheckable_existing_report(
     monkeypatch.undo()
     assert report.path != existing
     assert report.path.is_relative_to(fallback_tmp)
+    assert any(
+        record.name == "vbot.cli.recovery_report"
+        and record.levelname == "WARNING"
+        and str(tmp_path if blocked == "data_dir" else reports) in record.getMessage()
+        and "access denied" in record.getMessage()
+        for record in caplog.records
+    )
     assert existing.read_text(encoding="utf-8") == "earlier report"
     assert report.path.read_text(encoding="utf-8").strip() != "earlier report"

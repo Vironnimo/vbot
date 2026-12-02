@@ -609,8 +609,10 @@ def _write(text: str, moment: datetime, data_dir: Path, install: _Installation |
     try:
         if is_dir_strict(data_dir):
             candidates.append(data_dir / REPORT_DIRECTORY)
-    except OSError:
-        pass
+    except OSError as error:
+        _LOGGER.warning(
+            "Recovery report could not check data directory (path=%s error=%s)", data_dir, error
+        )
     if install is not None:
         candidates.append(install.root / "logs" / REPORT_DIRECTORY)
     candidates.append(Path(tempfile.gettempdir()) / "vbot" / REPORT_DIRECTORY)
@@ -627,6 +629,10 @@ def _write(text: str, moment: datetime, data_dir: Path, install: _Installation |
             atomic_write_text(path, text)
         except OSError as error:
             failure = error
+            if directory != candidates[-1]:
+                _LOGGER.warning(
+                    "Recovery report skipped directory (path=%s error=%s)", directory, error
+                )
             continue
         _prune(directory)
         return path
