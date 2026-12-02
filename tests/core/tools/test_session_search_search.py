@@ -394,6 +394,34 @@ async def test_multiple_large_excerpts_stay_within_result_limit(
     assert len(encoded) <= SESSION_SEARCH_RESULT_MAX_BYTES
 
 
+async def test_page_can_fit_wider_excerpts_that_cover_each_others_context(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sessions = ChatSessionManager(tmp_path)
+    session = sessions.create("coder", session_id="overlap")
+    question = "needle ".ljust(800, "q")
+    answer = "needle ".ljust(800, "a") + " more" + "a" * 995
+    session.append_many(
+        [ChatMessage.user(question), ChatMessage.assistant(model="test", content=answer)]
+    )
+    backend = CanonicalSessionRecallBackend(sessions)
+    arguments = {"query": "needle"}
+    # 800 characters cover the two neighboring prefixes. Shorter excerpts
+    # must repeat both context blocks, and the full answer exceeds this budget.
+    with monkeypatch.context() as sizing:
+        sizing.setattr("core.tools._session_recall_results.SESSION_SEARCH_EXCERPT_MAX_CHARS", 800)
+        covered = await search(tmp_path, arguments, backend, programmatic=False)
+    budget = len(json.dumps(covered, ensure_ascii=False, separators=(",", ":")).encode()) + 10
+    monkeypatch.setattr(
+        "core.tools._session_recall_results.SESSION_SEARCH_RESULT_MAX_BYTES", budget
+    )
+    result = await search(tmp_path, arguments, backend, programmatic=False)
+    content = success(result)["content"]
+    assert question in content and answer[:805] in content
+    assert "Context in Session" not in content
+    assert len(json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode()) <= budget
+
+
 class _RecordingBackend:
     """Returns no hits and records each request."""
 

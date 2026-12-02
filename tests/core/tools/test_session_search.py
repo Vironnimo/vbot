@@ -308,9 +308,13 @@ async def test_explicit_session_removed_during_search_is_unavailable(tmp_path: P
         {"query": "needle", "period": "2026-07-unknown/2026-07-01"},
         {"query": "needle", "period": "2026-07-01Z/2026-07-02"},
         {"query": "needle", "roles": ["user"]},
+        {"query": "needle", "source": "user"},
         {"query": "needle", "include_tool_results": True},
         {"query": "needle", "case_sensitive": True},
         {"query": "needle", "before": "2026-07-01"},
+        {"query": "needle", "date": "2026-07-01"},
+        {"query": "needle", "from": "2026-07-01", "to": "2026-07-31"},
+        {"query": "needle", "start": "2026-07-01", "end": "2026-07-31"},
         {"query": "needle", "match": "phrase"},
         {"query": "needle", "order": "oldest"},
         {"query": "needle", "limit": 0},
@@ -335,7 +339,9 @@ async def test_search_rejects_retired_advanced_and_ambiguous_arguments(
     backend = CanonicalSessionRecallBackend(ChatSessionManager(tmp_path))
     backend.search_page = AsyncMock()  # type: ignore[method-assign]
 
-    failure(await search(tmp_path, arguments, backend), "invalid_arguments")
+    error = failure(await search(tmp_path, arguments, backend), "invalid_arguments")
+    if "limit" in arguments:
+        assert "1 to 10" in error["message"]
     backend.search_page.assert_not_awaited()
 
 

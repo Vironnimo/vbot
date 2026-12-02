@@ -32,9 +32,6 @@ from core.sessions import (
     recall_visibilities,
 )
 from core.tools._session_recall_results import (
-    SESSION_SEARCH_DEFAULT_LIMIT as SESSION_SEARCH_DEFAULT_LIMIT,
-)
-from core.tools._session_recall_results import (
     SESSION_SEARCH_RESULT_MAX_BYTES as SESSION_SEARCH_RESULT_MAX_BYTES,
 )
 from core.tools._session_recall_results import (
@@ -43,6 +40,9 @@ from core.tools._session_recall_results import (
     _search_result_text,
     _serialized_result_bytes,
     _SessionSearchError,
+)
+from core.tools._session_search_arguments import (
+    SESSION_SEARCH_DEFAULT_LIMIT as SESSION_SEARCH_DEFAULT_LIMIT,
 )
 from core.tools._session_search_arguments import (
     alias_interval,
