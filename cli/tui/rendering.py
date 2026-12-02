@@ -23,6 +23,11 @@ _TOOL_FACT_UNITS = {
     "matches": ("match", "matches"),
     "results": ("result", "results"),
 }
+_PREVIEW_TEXT_LABELS = frozenset({"stdout", "stderr", "output", "command output", "error"})
+_ABNORMAL_TOOL_STATUS = frozenset(
+    {"failed", "error", "cancelled", "partial", "interrupted", "refused"}
+)
+_LIVE_TOOL_STATUS = frozenset({"running", "pending", "queued", "streaming"})
 
 # A notice block names its level; its text reads as the message's own sentence.
 _NOTICE_LABELS = {"warning": "Warning", "error": "Error"}
@@ -289,6 +294,13 @@ def tool_title(item: JsonObject) -> str:
 
 def tool_summary(item: JsonObject) -> str:
     """What the call worked on and what came of it, in one short line."""
+    _, primary, facts, _ = tool_parts(item)
+    return " · ".join([*primary, *(text for text, _ in facts)])
+
+
+def tool_parts(item: JsonObject) -> tuple[str, list[str], list[tuple[str, str]], str]:
+    """Structured header parts for styled rendering: name, primaries, typed facts, status."""
+    name = terminal_text(str(item.get("name") or "Tool"))
     display = item.get("display") or {}
     primary = [
         text
@@ -297,10 +309,110 @@ def tool_summary(item: JsonObject) -> str:
     ]
     if not primary and (summary := terminal_text(str(display.get("summary") or "")).strip()):
         primary = [_shortened(summary, "end", _TOOL_PRIMARY_WIDTH)]
-    facts = [text for fact in display.get("facts") or [] if (text := _fact_text(fact))]
+    facts: list[tuple[str, str]] = []
+    for fact in display.get("facts") or []:
+        if text := _fact_text(fact):
+            role = "muted"
+            if isinstance(fact, dict) and fact.get("kind") == "line_change":
+                role = "added" if fact.get("change") == "added" else "removed"
+            facts.append((text, role))
     if used := _secrets_used(display):
-        facts.append(f"{len(used)} secret" if len(used) == 1 else f"{len(used)} secrets")
-    return " · ".join([*primary, *facts])
+        facts.append(
+            (f"{len(used)} secret" if len(used) == 1 else f"{len(used)} secrets", "accent")
+        )
+    status = str(item.get("status") or "")
+    status_tag = (
+        status
+        if status not in {"success", "completed", ""} and status not in _LIVE_TOOL_STATUS
+        else ""
+    )
+    return name, primary, facts, status_tag
+
+
+def _last_meaningful_line(text: str) -> str:
+    for line in reversed(text.splitlines()):
+        cleaned = " ".join(terminal_text(line).split())
+        if cleaned:
+            return cleaned
+    return ""
+
+
+def _first_meaningful_line(text: str) -> str:
+    for line in text.splitlines():
+        cleaned = " ".join(terminal_text(line).split())
+        if cleaned:
+            return cleaned
+    return ""
+
+
+def tool_preview(item: JsonObject) -> tuple[str, str] | None:
+    """One concise preview line for collapsed calls with high-signal output or errors.
+
+    Ordinary file reads and searches return None so long histories stay compact.
+    """
+    status = str(item.get("status") or "")
+    if (
+        not item.get("finished")
+        and item.get("output")
+        and (line := _last_meaningful_line(content_text(item["output"])))
+    ):
+        return line, "muted"
+
+    display = item.get("display") or {}
+    details = display.get("details") or []
+    abnormal = status in _ABNORMAL_TOOL_STATUS
+    level = "error" if status in {"failed", "error"} else "warning"
+
+    for block in details:
+        if not isinstance(block, dict):
+            continue
+        if block.get("type") == "notice":
+            line = _first_meaningful_line(scalar_text(block.get("text")))
+            if line:
+                notice_level = "error" if block.get("level") == "error" else "warning"
+                return line, notice_level
+
+    if abnormal:
+        result = _json_value(item.get("result"))
+        if isinstance(result, dict):
+            for key in ("error", "message", "stderr", "detail"):
+                val = result.get(key)
+                if isinstance(val, str) and (line := _first_meaningful_line(val)):
+                    return line, level
+                if (
+                    isinstance(val, dict)
+                    and isinstance(val.get("message"), str)
+                    and (line := _first_meaningful_line(val["message"]))
+                ):
+                    return line, level
+        elif isinstance(result, str) and (line := _first_meaningful_line(result)):
+            return line, level
+
+    for block in details:
+        if not isinstance(block, dict):
+            continue
+        kind = block.get("type")
+        if kind == "text":
+            label = str(block.get("label") or "").strip().casefold()
+            if label in _PREVIEW_TEXT_LABELS:
+                given = block.get("text")
+                raw = given if isinstance(given, str) else _source_text(block.get("source"), item)
+                line = (
+                    _first_meaningful_line(raw)
+                    if label in {"stderr", "error"}
+                    else _last_meaningful_line(raw)
+                )
+                if line:
+                    return line, ("error" if label == "error" else "muted")
+        elif kind == "memory_changes":
+            changes = block.get("changes") or []
+            for change in changes:
+                if isinstance(change, dict) and change.get("text"):
+                    mark = _MEMORY_CHANGE_MARKS.get(str(change.get("op")), "·")
+                    line = _first_meaningful_line(f"{mark} {scalar_text(change.get('text'))}")
+                    if line:
+                        return line, "muted"
+    return None
 
 
 def _secrets_used(display: JsonObject) -> list[str]:
@@ -389,6 +501,63 @@ def tool_time(item: JsonObject, now: datetime | None = None) -> str:
             return ""
         duration = (ended - started).total_seconds() * 1000
     return duration_text(duration) if duration >= 0 else ""
+
+
+def tool_detail_sections(item: JsonObject) -> list[tuple[str, Any]]:
+    """Structured detail sections ordered for human scanning (diffs and output first)."""
+    display = item.get("display") or {}
+    rich_sections: list[tuple[str, Any]] = []
+    for detail in display.get("details") or []:
+        if not isinstance(detail, dict):
+            continue
+        kind = detail.get("type")
+        if kind == "file_changes":
+            files = [entry for entry in detail.get("files") or [] if isinstance(entry, dict)]
+            if files:
+                rich_sections.append(("file_changes", files))
+        elif kind == "memory_changes":
+            rich_sections.append(("memory_changes", detail))
+        elif kind == "notice":
+            text = scalar_text(detail.get("text")).strip()
+            if text:
+                rich_sections.append(("notice", (str(detail.get("level") or "warning"), text)))
+        elif kind == "text":
+            label = scalar_text(detail.get("label") or "text")
+            given = detail.get("text")
+            text = given if isinstance(given, str) else _source_text(detail.get("source"), item)
+            text = text.strip()
+            if text:
+                rich_sections.append(("text", (label, terminal_text(text))))
+        elif kind == "results":
+            entries = [entry for entry in detail.get("items") or [] if isinstance(entry, dict)]
+            if entries:
+                rich_sections.append(("results", entries))
+        else:
+            fallback = structured(detail)
+            if fallback:
+                rich_sections.append(("raw", fallback))
+
+    if not item.get("finished") and item.get("output"):
+        live = content_text(item["output"]).strip()
+        if live:
+            rich_sections.insert(0, ("live_output", live))
+
+    secondary: list[tuple[str, Any]] = []
+    if used := _secrets_used(display):
+        secondary.append(("secrets", used))
+    hidden = display.get("hidden_argument_keys") or []
+    args = {key: value for key, value in (item.get("arguments") or {}).items() if key not in hidden}
+    if args:
+        secondary.append(("arguments", structured(args)))
+    if item.get("result") is not None:
+        result_text = structured(_json_value(item["result"]))
+        if result_text:
+            secondary.append(("result", result_text))
+    if display.get("media"):
+        media_text = structured(display["media"])
+        if media_text:
+            secondary.append(("media", media_text))
+    return [*rich_sections, *secondary]
 
 
 def tool_detail(item: JsonObject) -> str:

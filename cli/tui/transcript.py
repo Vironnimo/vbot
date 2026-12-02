@@ -34,6 +34,8 @@ from cli.tui._timers import call_after
 from cli.tui.rendering import (
     item_text,
     tool_detail,
+    tool_preview,
+    truncated,
 )
 from cli.tui.row_painter import _DISCLOSURES, RowPainter
 from cli.tui.state import Conversation, JsonObject
@@ -47,7 +49,7 @@ _MEASURE_BATCH = 24
 _LIVE = {"running", "pending", "queued", "streaming"}
 # A double click selects up to these, as terminals and editors do; paths and
 # dotted names stay whole, trailing sentence punctuation does not.
-_WORD_BREAKS = frozenset(" 	()[]{}<>\"'`|,;│⎿▌●")
+_WORD_BREAKS = frozenset(" 	()[]{}<>\"'`|,;│┃⎿▌●▸▾")
 _WORD_TRAIL = ".:!?"
 # Floats over the bottom-right corner while the newest lines are out of view.
 _JUMP = " ↓ Jump to latest "
@@ -107,14 +109,20 @@ class Transcript(ScrollView, can_focus=True):
 
     COMPONENT_CLASSES: ClassVar[set[str]] = {
         "transcript--muted",
+        "transcript--dim",
+        "transcript--accent",
+        "transcript--rail",
         "transcript--user",
         "transcript--bar",
         "transcript--tool",
         "transcript--success",
         "transcript--warning",
         "transcript--error",
+        "transcript--diff-add",
+        "transcript--diff-del",
         "transcript--hover",
         "transcript--placeholder",
+        "transcript--welcome-frame",
         "transcript--jump",
         "transcript--jump-new",
     }
@@ -122,16 +130,22 @@ class Transcript(ScrollView, can_focus=True):
     DEFAULT_CSS = """
     Transcript { overflow-x: hidden; background: $background; }
     Transcript > .transcript--muted { color: $text-muted; }
-    Transcript > .transcript--user { background: $panel; color: $foreground; }
-    Transcript > .transcript--bar { color: $accent; background: $panel; }
+    Transcript > .transcript--dim { color: $text-dim; }
+    Transcript > .transcript--accent { color: $accent; }
+    Transcript > .transcript--rail { color: $rule-strong; }
+    Transcript > .transcript--user { background: $user-bg; color: $foreground; }
+    Transcript > .transcript--bar { color: $accent; background: $user-bg; }
     Transcript > .transcript--tool { color: $foreground; text-style: bold; }
     Transcript > .transcript--success { color: $success; }
     Transcript > .transcript--warning { color: $warning; }
     Transcript > .transcript--error { color: $error; }
+    Transcript > .transcript--diff-add { color: $success; background: $diff-add-bg; }
+    Transcript > .transcript--diff-del { color: $error; background: $diff-del-bg; }
     Transcript > .transcript--hover { background: $panel; }
     Transcript > .transcript--placeholder { color: $text-muted; }
-    Transcript > .transcript--jump { background: $foreground 15%; color: $foreground; }
-    Transcript > .transcript--jump-new { background: $accent; color: $text; text-style: bold; }
+    Transcript > .transcript--welcome-frame { color: $rule-strong; }
+    Transcript > .transcript--jump { background: $panel; color: $foreground; }
+    Transcript > .transcript--jump-new { background: $accent; color: $on-accent; text-style: bold; }
     """
 
     BINDINGS: ClassVar[list[BindingType]] = [
@@ -176,6 +190,8 @@ class Transcript(ScrollView, can_focus=True):
         self._index: dict[str, int] = {}
         self._offsets: list[int] = [0]
         self._placeholder = ""
+        self._welcome_subtitle = ""
+        self._welcome_location = ""
         self._adjusting = False
         self._hover: str | None = None
         self._jump_hover = False
@@ -207,6 +223,14 @@ class Transcript(ScrollView, can_focus=True):
         """Show `text` instead of rows, such as while a conversation loads."""
         self._placeholder = text
         self.refresh()
+
+    def set_welcome(self, *, subtitle: str, location: str) -> None:
+        """Supply Agent/Model and Project context for the centered empty-session view."""
+        if self._welcome_subtitle != subtitle or self._welcome_location != location:
+            self._welcome_subtitle = subtitle
+            self._welcome_location = location
+            if not self._rows:
+                self.refresh()
 
     async def clear(self) -> None:
         self.view = None
@@ -324,6 +348,8 @@ class Transcript(ScrollView, can_focus=True):
         kind = row.kind
         if kind in _DISCLOSURES:
             if self.view is None or row.key not in self.view.expanded_rows:
+                if kind == "tool_call" and tool_preview(row.item) is not None:
+                    return 2
                 return 1
         elif kind in {"run_footer", "run_status", "history_gap", "model_fallback", "goal_event"}:
             return 1
@@ -532,15 +558,61 @@ class Transcript(ScrollView, can_focus=True):
 
     # --- Rendering --------------------------------------------------------
 
+    def _welcome_lines(self, width: int) -> list[Strip]:
+        """Centered empty-state card: brand mark, active context, and quiet entry hints."""
+        if self._placeholder and self._placeholder.startswith("Loading"):
+            text = truncated(self._placeholder, max(8, width - 4))
+            pad = max(0, (width - len(text)) // 2)
+            return [Strip([Segment(" " * pad), Segment(text, self._painter.style("placeholder"))])]
+
+        frame = self._painter.style("welcome-frame")
+        accent = self._painter.style("accent") + Style(bold=True)
+        tool = self._painter.style("tool")
+        muted = self._painter.style("muted")
+        dim = self._painter.style("dim")
+
+        def centered(segments: list[Segment]) -> Strip:
+            cell_len = sum(len(seg.text) for seg in segments)
+            pad = max(0, (width - cell_len) // 2)
+            return Strip([Segment(" " * pad), *segments]).crop(0, width)
+
+        rows: list[Strip] = [
+            centered([Segment("╭──────────────╮", frame)]),
+            centered([Segment("│", frame), Segment("     vBot     ", accent), Segment("│", frame)]),
+            centered([Segment("╰──────────────╯", frame)]),
+        ]
+        if self._welcome_subtitle:
+            rows.append(
+                centered([Segment(truncated(self._welcome_subtitle, max(12, width - 4)), tool)])
+            )
+        if self._welcome_location:
+            rows.append(
+                centered([Segment(truncated(self._welcome_location, max(12, width - 4)), muted)])
+            )
+        elif self._placeholder:
+            rows.append(
+                centered([Segment(truncated(self._placeholder, max(12, width - 4)), muted)])
+            )
+        rows.append(Strip([]))
+        hints = (
+            "/ commands · @ files · F2 sessions · F4 model"
+            if width >= 52
+            else "/ commands · @ files · Ctrl+K"
+        )
+        rows.append(centered([Segment(truncated(hints, max(12, width - 4)), dim)]))
+        return rows
+
     @override
     def render_line(self, y: int) -> Strip:
         width = self._width()
         style = self.rich_style
         if not self._rows:
-            if self._placeholder and y == 1:
-                return Strip(
-                    [Segment(f"  {self._placeholder}", self._painter.style("placeholder"))]
-                ).extend_cell_length(width, style)
+            block = self._welcome_lines(width)
+            height = self.scrollable_content_region.height or self.size.height or len(block)
+            top = max(1, (height - len(block)) // 2)
+            offset = y - top
+            if 0 <= offset < len(block):
+                return block[offset].extend_cell_length(width, style).apply_style(style)
             return Strip.blank(width, style)
         line = round(self.scroll_y) + y
         strip = self._line(line, width).extend_cell_length(width, style).crop(0, width)
@@ -588,6 +660,7 @@ class Transcript(ScrollView, can_focus=True):
             return self._painter.header(
                 row,
                 width,
+                expanded=self.view is not None and row.key in self.view.expanded_rows,
                 highlighted=row.key in {self._hover, self._cursor},
                 cursor=row.key == self._cursor and self.has_focus,
             )

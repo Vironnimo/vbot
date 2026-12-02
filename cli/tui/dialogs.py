@@ -40,10 +40,13 @@ from core.utils.file_status import exists_strict, is_dir_strict, is_file_strict
 
 type JsonObject = dict[str, Any]
 
-# The frame every dialog shares; a dialog adds only its size and contents.
+# The surface sheet every dialog shares: quiet hairline frame with a left accent
+# rail matching the composer dock, over a dimmed backdrop. Uses only standard
+# Textual theme variables so dialogs also mount cleanly outside ConversationApp.
 _BOX = """
-    border: round $border-blurred; background: $surface; padding: 1 2 0 2;
-    border-title-color: $accent; border-title-style: bold;
+    border: solid $border-blurred; border-left: heavy $accent;
+    background: $surface; padding: 1 2 0 2;
+    border-title-color: $foreground; border-title-style: bold;
     border-subtitle-color: $text-muted;
 """
 _FIELDS = """
@@ -52,6 +55,32 @@ _FIELDS = """
     Button { margin-right: 2; min-width: 12; }
 """
 
+_PICKER_MARKS = {
+    "● ": "bold $accent",
+    "○ ": "$warning",
+    "• ": "bold $accent",
+}
+
+
+def _format_picker_option(label: str) -> Content:
+    """Two-tone typography for Picker rows while keeping `choices` plain strings."""
+    segments: list[str | tuple[str, str]] = []
+    rest = label
+    for prefix, style in _PICKER_MARKS.items():
+        if rest.startswith(prefix):
+            segments.append((prefix, style))
+            rest = rest[len(prefix) :]
+            break
+    parts = rest.split(" · ")
+    primary = parts[0]
+    primary_style = "bold $accent" if primary.startswith("/") else "$foreground"
+    segments.append((primary, primary_style))
+    for extra in parts[1:]:
+        segments.append((" · ", "dim $text-muted"))
+        extra_style = "bold $accent" if extra == "current" else "$text-muted"
+        segments.append((extra, extra_style))
+    return Content.assemble(*segments)
+
 
 class Picker(ModalScreen[Any]):
     """Filter user-visible labels, carrying exact server identities as values."""
@@ -59,13 +88,14 @@ class Picker(ModalScreen[Any]):
     # The box fits its content: three choices do not need a full screen.
     BINDINGS = [("escape", "dismiss(None)", "Close")]
     DEFAULT_CSS = f"""
-    Picker {{ align: center middle; }}
-    Picker > Vertical {{ width: 86%; max-width: 110; height: auto; max-height: 90%; {_BOX} }}
+    Picker {{ align: center middle; background: $background 65%; }}
+    Picker > Vertical {{ width: 84%; max-width: 96; height: auto; max-height: 88%; {_BOX} }}
     Picker {{ {_FIELDS} }}
     Picker OptionList {{
         height: auto; max-height: 16; border: none; padding: 0; margin-bottom: 1;
         background: $surface;
     }}
+    Picker OptionList > .option-list--option {{ padding: 0 1; }}
     """
 
     def __init__(
@@ -88,9 +118,7 @@ class Picker(ModalScreen[Any]):
         with Vertical() as box:
             box.border_title = self.heading
             box.border_subtitle = "↑↓ choose · Enter open · Esc close"
-            yield Input(
-                value=self.initial_query, placeholder="Type to filter", id="search", compact=True
-            )
+            yield Input(value=self.initial_query, placeholder="Filter…", id="search", compact=True)
             yield OptionList(id="choices", markup=False)
 
     def on_mount(self) -> None:
@@ -110,8 +138,11 @@ class Picker(ModalScreen[Any]):
         options = self.query_one(OptionList)
         options.clear_options()
         options.add_options(
-            [Option(label, id=str(index)) for index, (label, _) in enumerate(self.filtered)]
-            or [Option("Nothing matches", disabled=True)]
+            [
+                Option(_format_picker_option(label), id=str(index))
+                for index, (label, _) in enumerate(self.filtered)
+            ]
+            or [Option(Content.assemble(("Nothing matches", "dim $text-muted")), disabled=True)]
         )
         if self.filtered:
             options.highlighted = 0
@@ -147,8 +178,8 @@ class Picker(ModalScreen[Any]):
 class TextDialog(ModalScreen[str | None]):
     BINDINGS = [("escape", "dismiss(None)", "Close"), ("ctrl+s", "save", "Save")]
     DEFAULT_CSS = f"""
-    TextDialog {{ align: center middle; }}
-    TextDialog > Vertical {{ width: 86%; max-width: 120; height: 75%; {_BOX} }}
+    TextDialog {{ align: center middle; background: $background 65%; }}
+    TextDialog > Vertical {{ width: 84%; max-width: 106; height: 75%; {_BOX} }}
     TextDialog {{ {_FIELDS} }}
     TextDialog TextArea {{ height: 1fr; border: none; padding: 0 1; background: $panel; }}
     TextDialog TextArea.-read-only {{ background: $surface; padding: 0; margin-bottom: 1; }}
@@ -191,9 +222,9 @@ class KeysDialog(ModalScreen[None]):
 
     BINDINGS = [("escape", "dismiss(None)", "Close"), ("f1", "dismiss(None)", "Close")]
     DEFAULT_CSS = f"""
-    KeysDialog {{ align: center middle; }}
+    KeysDialog {{ align: center middle; background: $background 65%; }}
     KeysDialog > VerticalScroll {{
-        width: 86%; max-width: 96; height: auto; max-height: 90%; {_BOX}
+        width: 84%; max-width: 96; height: auto; max-height: 88%; {_BOX}
     }}
     KeysDialog .section {{ color: $text-muted; text-style: bold; }}
     KeysDialog .keys {{ margin-bottom: 1; }}
@@ -235,8 +266,8 @@ class PathDialog(ModalScreen[str | None]):
 
     BINDINGS = [("escape", "dismiss(None)", "Close"), ("ctrl+s", "choose", "Choose")]
     DEFAULT_CSS = f"""
-    PathDialog {{ align: center middle; }}
-    PathDialog > Vertical {{ width: 94%; max-width: 140; height: 80%; {_BOX} }}
+    PathDialog {{ align: center middle; background: $background 65%; }}
+    PathDialog > Vertical {{ width: 88%; max-width: 110; height: 80%; {_BOX} }}
     PathDialog {{ {_FIELDS} }}
     PathDialog DirectoryTree {{ height: 1fr; background: $surface; padding: 0; }}
     PathDialog #hint {{ color: $text-muted; height: auto; margin-top: 1; }}
@@ -356,10 +387,10 @@ class ExtensionDialog(ModalScreen[JsonObject | None]):
 
     BINDINGS = [("escape", "dismiss(None)", "Return without answering")]
     DEFAULT_CSS = f"""
-    ExtensionDialog {{ align: center middle; }}
+    ExtensionDialog {{ align: center middle; background: $background 65%; }}
     ExtensionDialog > Vertical {{
-        width: 88%; max-width: 120; height: 85%; {_BOX}
-        border: round $warning; border-title-color: $warning;
+        width: 86%; max-width: 106; height: 85%; {_BOX}
+        border-left: heavy $warning; border-title-color: $warning;
     }}
     ExtensionDialog {{ {_FIELDS} }}
     ExtensionDialog VerticalScroll {{ height: 1fr; }}
@@ -611,11 +642,11 @@ class SecretDialog(ModalScreen[JsonObject | None]):
 
     BINDINGS = [("escape", "dismiss(None)", "Close"), ("ctrl+s", "store", "Store")]
     DEFAULT_CSS = f"""
-    SecretDialog {{ align: center middle; }}
+    SecretDialog {{ align: center middle; background: $background 65%; }}
     SecretDialog > Vertical {{
-        width: 86%; max-width: 96; height: auto; max-height: 95%; {_BOX}
+        width: 84%; max-width: 96; height: auto; max-height: 92%; {_BOX}
     }}
-    SecretDialog.request > Vertical {{ border: round $warning; border-title-color: $warning; }}
+    SecretDialog.request > Vertical {{ border-left: heavy $warning; border-title-color: $warning; }}
     SecretDialog {{ {_FIELDS} }}
     SecretDialog VerticalScroll {{ height: auto; max-height: 1fr; }}
     SecretDialog #secret-actions {{ dock: bottom; height: auto; }}

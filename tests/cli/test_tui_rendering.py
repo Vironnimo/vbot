@@ -11,6 +11,8 @@ from cli.tui.rendering import (
     item_heading,
     item_text,
     tool_detail,
+    tool_parts,
+    tool_preview,
     tool_time,
     tool_title,
     truncated,
@@ -259,3 +261,43 @@ def test_file_links_find_canonical_speech_artifacts_and_original_download_urls()
         ("archived.wav", "/api/speech/artifacts/speech-two"),
         ("Original report", "/api/files/file-token?version=2"),
     ]
+
+
+def test_tool_parts_classify_diff_facts_and_tool_preview_selects_high_signal_lines() -> None:
+    edit = {
+        "name": "edit_file",
+        "status": "success",
+        "display": {
+            "primary": [{"kind": "path", "value": "core/auth.py"}],
+            "facts": [
+                {"kind": "line_change", "change": "added", "value": 8},
+                {"kind": "line_change", "change": "removed", "value": 3},
+            ],
+        },
+    }
+    assert tool_parts(edit) == (
+        "edit_file",
+        ["core/auth.py"],
+        [("+8", "added"), ("-3", "removed")],
+        "",
+    )
+    assert tool_preview(edit) is None
+
+    shell = {
+        "name": "run_shell",
+        "status": "success",
+        "display": {
+            "details": [{"type": "text", "label": "stdout", "text": "line 1\n12 passed in 1.2s\n"}]
+        },
+    }
+    assert tool_preview(shell) == ("12 passed in 1.2s", "muted")
+
+    failed = {
+        "name": "run_shell",
+        "status": "failed",
+        "result": json.dumps({"error": "Permission denied\ndetails"}),
+    }
+    assert tool_preview(failed) == ("Permission denied", "error")
+
+    live = {"name": "run_shell", "status": "running", "finished": False, "output": "a\nrunning…"}
+    assert tool_preview(live) == ("running…", "muted")
