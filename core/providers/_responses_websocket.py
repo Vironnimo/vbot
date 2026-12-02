@@ -58,6 +58,7 @@ from core.providers.errors import (
 )
 from core.providers.http import _REQUEST_BODY_WORKERS
 from core.utils.logging import get_logger
+from core.utils.retry import request_attempt_restarted
 from core.utils.tls import shared_ssl_context
 
 if TYPE_CHECKING:
@@ -1060,6 +1061,7 @@ class ResponsesWebSocket:
                 if self._transports.is_current_connection(self._connection, token):
                     self._transports.record_websocket_success(self._connection)
                 return
+            request_attempt_restarted()
             fresh = True
             output_items.clear()
 

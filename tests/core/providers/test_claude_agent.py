@@ -1002,6 +1002,10 @@ async def test_unoffered_calls_are_denied_natively_and_can_recover_without_vbot_
         assert [part["text"] for part in parts if part["type"] == "content_delta"] == ["Done"]
         usage = [part for part in parts if part["type"] == "usage"][-1]
         assert usage["input_tokens"] == 12 and usage["output_tokens"] == 1_000_000_002
+        assert usage["last_request_usage"]["output_tokens"] == 4
+        # A change of native API message clears the last physical snapshot even
+        # when the new response initially supplies no Usage counters.
+        assert any(part.get("last_request_usage") == {} for part in parts)
         assert usage["request_token_parts"] == {"output_tokens": [999_999_998, 4]}
         assert not FakeNative.instances[-1].pending.waiting
     finally:

@@ -579,16 +579,19 @@ function sameMeasurement(left, right) {
   const keys = new Set([...Object.keys(left), ...Object.keys(right)]);
   keys.delete('model');
   keys.delete('message_id');
-  return [...keys].every((key) => left[key] === right[key]);
+  return [...keys].every((key) =>
+    key === 'provider' && left.provider && right.provider
+      ? sameMeasurement(left.provider, right.provider)
+      : left[key] === right[key],
+  );
 }
 
-// A step's `usage.speed` with the Model that answered, when the server
-// measured its tokens per second; otherwise null (the step was too short or
-// arrived in bursts).
+// Only eligible effective rates replace the footer's previous sample.
 export function measuredOutputSpeed(usage, model = null, messageId = null) {
   const speed = usage?.speed;
   const rate = speed?.output_tokens_per_second;
-  if (!Number.isFinite(rate) || rate <= 0) return null;
+  if (speed?.basis !== 'effective' || !Number.isFinite(rate) || rate <= 0)
+    return null;
   return identifiedMeasurement(speed, model, messageId);
 }
 

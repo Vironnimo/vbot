@@ -459,7 +459,7 @@ describe('statisticsView labels and tooltips', () => {
     // Each basis has its own evidence; stream rates remain approximate.
     const speed = outputSpeedTooltip(
       {
-        basis: 'answer',
+        basis: 'effective',
         output_tokens_per_second: 266.66,
         calls: 2,
         estimated_calls: 1,
@@ -468,14 +468,15 @@ describe('statisticsView labels and tooltips', () => {
       },
       'en',
     );
-    expect(speed.title).toBe('Answer');
+    expect(speed.title).toBe('Effective');
     expect(byLabel(speed)['Measured over'].value).toBe('400 tokens in 1.5 s');
     expect(byLabel(speed)['Measured calls'].value).toBe('2');
     expect(byLabel(speed)['With estimated tokens'].value).toBe('1');
     expect(outputSpeedTooltip({ calls: 0 })).toBe('');
     expect(
       formatMeasuredOutputSpeed({
-        basis: 'answer',
+        basis: 'effective',
+        estimated_calls: 1,
         output_tokens_per_second: 266.66,
       }),
     ).toBe('≈267 tok/s');

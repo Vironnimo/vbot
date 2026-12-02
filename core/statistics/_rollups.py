@@ -48,7 +48,6 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from core.runs import UNATTENDED_RUN_KINDS
-from core.statistics._measurements import SPEED_BASES
 from core.statistics._projection import (
     COST_CATALOG,
     COST_PROVIDER_ESTIMATE,
@@ -495,11 +494,9 @@ USAGE_MEASURES = (
     "speed_window_ms",
     "first_token_calls",
     "first_token_ms",
-    *(
-        f"{basis}_speed_{measure}"
-        for basis in SPEED_BASES
-        for measure in ("calls", "estimated_calls", "tokens", "window_ms")
-    ),
+    "provider_speed_calls",
+    "provider_speed_tokens",
+    "provider_speed_window_ms",
     "duration_calls",
     "duration_ms",
 )
@@ -544,18 +541,9 @@ _MEASURE_SQL = {
     "speed_window_ms": "SUM(COALESCE(c.speed_window_ms, 0))",
     "first_token_calls": "SUM(c.first_token_ms IS NOT NULL)",
     "first_token_ms": "SUM(COALESCE(c.first_token_ms, 0))",
-    **{
-        f"{basis}_speed_{measure}": (
-            f"SUM(CASE WHEN c.speed_basis = '{basis}' THEN {value} ELSE 0 END)"
-        )
-        for basis in SPEED_BASES
-        for measure, value in (
-            ("calls", "c.speed_window_ms IS NOT NULL"),
-            ("estimated_calls", "c.speed_estimated = 1"),
-            ("tokens", "COALESCE(c.speed_tokens, 0)"),
-            ("window_ms", "COALESCE(c.speed_window_ms, 0)"),
-        )
-    },
+    "provider_speed_calls": "COUNT(c.provider_speed_window_ms)",
+    "provider_speed_tokens": "SUM(COALESCE(c.provider_speed_tokens, 0))",
+    "provider_speed_window_ms": "SUM(COALESCE(c.provider_speed_window_ms, 0))",
     # Request durations, which only the ledger measures.
     "duration_calls": "SUM(r.duration_ms IS NOT NULL)",
     "duration_ms": "SUM(COALESCE(r.duration_ms, 0))",

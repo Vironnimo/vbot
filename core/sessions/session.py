@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 from core.chat.errors import ChatSessionError
 from core.sessions._metadata import _decode_chat_history_cursor
 from core.sessions._types import (
+    HistoricalOutputLookup,
     JsonObject,
     PromptEpoch,
     SeenSkillsUpdate,
@@ -477,6 +478,7 @@ class ChatSession:
         background_note_marker: str | None = None,
         skip_unchanged: bool = False,
         include_inherited: bool = True,
+        lookup_historical_output: HistoricalOutputLookup | None = None,
     ) -> SessionChatHistorySnapshot:
         """Read one History page with whole-Session facts from one snapshot.
 
@@ -510,6 +512,7 @@ class ChatSession:
             after=after_cursor,
             skip_unchanged=skip_unchanged,
             include_inherited=include_inherited,
+            lookup_historical_output=lookup_historical_output,
         )
 
     def status_snapshot(self) -> SessionStatusSnapshot:

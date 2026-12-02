@@ -135,7 +135,9 @@ async def test_measured_usage_reaches_the_answer_the_run_end_and_the_usage_recor
         for usage in (answer.usage, saved.usage, completed["usage"]):
             assert _counters(usage) == MEASURED
             # A streamed step records its latency; "Hello" is too short for a speed.
-            assert set(usage["speed"]) == {"first_token_ms", "first_answer_ms", "duration_ms"}
+            assert usage["speed"]["basis"] == "effective"
+            assert usage["speed"]["first_token_ms"] <= usage["speed"]["first_answer_ms"]
+            assert "output_tokens_per_second" not in usage["speed"]
             assert "stream_timing" not in usage
         assert saved.usage["context_usage"] == answer.usage["context_usage"]
         assert completed["status"] == "completed"
@@ -212,6 +214,80 @@ async def test_retry_usage_keeps_total_and_anchors_only_the_final_request(
         assert "last_request_usage" not in record.usage
     finally:
         recorder.close()
+
+
+@pytest.mark.asyncio
+async def test_buffered_answer_after_wire_repair_times_only_the_physical_request(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    import httpx
+    import respx
+
+    from core.chat import _output_speed
+    from core.utils.retry import request_attempt_restarted
+    from tests.core.providers.openai_compatible_test_support import (
+        OPENAI_URL,
+        make_adapter,
+        sse,
+        sse_response,
+    )
+
+    now = [0.0]
+    monkeypatch.setattr(_output_speed, "time", SimpleNamespace(monotonic=lambda: now[0]))
+
+    async def respond(request: httpx.Request) -> httpx.Response:
+        if b'"temperature"' in request.content:
+            now[0] += 40
+            return sse_response(
+                sse(
+                    {"choices": [], "usage": {"prompt_tokens": 10, "completion_tokens": 1000}},
+                    {
+                        "error": {
+                            "type": "invalid_request_error",
+                            "message": "Unsupported parameter: 'temperature'",
+                        }
+                    },
+                )
+            )
+        # An unrelated Task spawned by the Adapter inherits its execution context.
+        now[0] += 1
+
+        async def unrelated():
+            request_attempt_restarted()
+
+        await asyncio.create_task(unrelated())
+        now[0] += 1
+        return sse_response(
+            sse(
+                {"choices": [{"delta": {"content": "whole answer"}}]},
+                {"choices": [{"delta": {}, "finish_reason": "stop"}]},
+                {"choices": [], "usage": {"prompt_tokens": 20, "completion_tokens": 100}},
+            )
+        )
+
+    runtime = StubRuntime(
+        data_dir=tmp_path,
+        agent=StubAgent(id="coder", model="openai/gpt-4.1", temperature=0.5),
+        adapter=make_adapter(),  # type: ignore[arg-type]
+    )
+    with respx.mock:
+        route = respx.post(OPENAI_URL).mock(side_effect=respond)
+        await build_chat_loop(runtime).send("coder", "Hi", session_id="session-one")
+    assert route.call_count == 2
+    usage = _saved_answer(runtime).usage
+    assert usage["output_tokens"] == 1100
+    assert usage["last_request_usage"]["output_tokens"] == 100
+    speed = usage["speed"]
+    assert (
+        speed["tokens"],
+        speed["window_ms"],
+        speed["first_token_ms"],
+        speed["output_tokens_per_second"],
+    ) == (100, 2000, 2000, 50)
+    assert "estimated" not in speed
 
 
 @pytest.mark.asyncio

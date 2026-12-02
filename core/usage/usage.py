@@ -14,8 +14,9 @@ import json
 import sqlite3
 import threading
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
 
@@ -37,6 +38,7 @@ from core.usage._repair import next_revision as _revision
 from core.usage._request_usage import (
     TOKEN_COUNTERS,
     bounded_usage_count,
+    historical_output_window,
     last_request_usage,
     normalize_request_usage,
     request_token_count,
@@ -238,7 +240,7 @@ def _usage_fields(value: Mapping[str, Any] | None) -> dict[str, Any]:
 
 
 _SPEED_COUNTS = ("first_token_ms", "first_answer_ms", "duration_ms", "tokens", "window_ms")
-_SPEED_BASES = ("output", "answer", "provider")
+_SPEED_BASES = ("effective", "output", "answer", "provider")
 
 
 def _speed_fields(value: Any) -> dict[str, Any]:
@@ -256,6 +258,16 @@ def _speed_fields(value: Any) -> dict[str, Any]:
         speed["basis"] = value["basis"]
     if value.get("estimated") is True:
         speed["estimated"] = True
+    provider = value.get("provider")
+    if isinstance(provider, Mapping) and (
+        rate := nonnegative_amount(provider.get("output_tokens_per_second"))
+    ):
+        native: dict[str, Any] = {"basis": "provider", "output_tokens_per_second": rate}
+        tokens = request_token_count(provider.get("tokens"))
+        window = bounded_usage_count(provider.get("window_ms"))
+        if tokens and window:
+            native.update(tokens=tokens, window_ms=window)
+        speed["provider"] = native
     return speed
 
 
@@ -273,6 +285,59 @@ def _merge_token_parts(merged: dict[str, Any], observed: Mapping[str, Any], coun
         merged["request_token_parts"] = parts
     else:
         merged.pop("request_token_parts", None)
+
+
+def _retain_historical_speed(
+    merged: dict[str, Any],
+    record: dict[str, Any],
+    existing: sqlite3.Row | None,
+) -> None:
+    """Pair a retained single-response measurement with its ledger clock.
+
+    Older ledgers kept the summed counters of wire repairs and dropped their
+    final-attempt snapshot. The ledger's output total alone cannot attest that
+    its duration and the retained response describe the same physical attempt.
+    """
+    if record["kind"] != "chat" or (
+        existing is not None
+        and (
+            existing["kind"] != "chat"
+            or existing["model"] != (record["model"] or "").split("::", 1)[0]
+            or existing["session_generation_id"] not in (None, record["generation_id"])
+            or existing["run_id"] not in (None, record["run_id"])
+        )
+    ):
+        return
+    # Edited history can carry a copy of the original usage_call_id. Only
+    # the Assistant that supplied the verified receipt may revise it.
+    if merged.get("historical_request_message_id") not in (None, record["message_id"]):
+        return
+    speed = merged.get("speed")
+    if isinstance(speed, dict) and speed.get("basis") == "effective":
+        return
+    if record.get("interrupted") or record.get("terminal_tool_failure"):
+        # Some older incomplete answers were settled as completed and even
+        # carried a native decode window. Keep the outcome evidence on replay.
+        merged["historical_response_incomplete"] = True
+    retained = record["usage"] or {}
+    tokens = request_token_count(retained.get("output_tokens"))
+    if (
+        existing is not None
+        and existing["status"] == "completed"
+        and bounded_usage_count(existing["duration_ms"])
+        and tokens
+        and tokens == merged.get("output_tokens")
+        and not merged.get("historical_response_incomplete")
+        and not retained.get("output_tokens_estimated")
+        and not merged.get("output_tokens_estimated")
+        and "last_request_usage" not in retained
+        and not retained.get("request_token_parts")
+    ):
+        merged["historical_request_output_tokens"] = tokens
+        merged["historical_request_message_id"] = record["message_id"]
+    else:
+        merged.pop("historical_request_output_tokens", None)
+        merged.pop("historical_request_message_id", None)
 
 
 def _import_usage(previous: dict[str, Any], incoming: dict[str, Any]) -> dict[str, Any]:
@@ -861,6 +926,45 @@ class UsageRecorder:
                 return
             position = records[-1].revision
 
+    def latest_historical_output(
+        self, candidates: Iterable[tuple[str, str, str, int]]
+    ) -> tuple[str, str, int, int, dict[str, Any]] | None:
+        """Verified legacy window for the newest eligible visible (call, message, Model)."""
+        database = self.opened_database
+        if database is None or self._protected_history is not None:
+            return None
+        # The newest candidate usually matches. Avoid reading older Session entries
+        # just to fill its batch, then group misses into bounded primary-key lookups.
+        remaining = iter(candidates)
+        batch_size = 1
+        while batch := tuple(islice(remaining, batch_size)):
+            batch_size = 64
+            try:
+                with database.read() as connection:
+                    rows = {
+                        row["id"]: row
+                        for row in connection.execute(
+                            "SELECT id,model,usage_json,duration_ms FROM usage_calls "
+                            "WHERE id IN (SELECT value FROM json_each(?)) "
+                            "AND kind='chat' AND status='completed' AND duration_ms>0",
+                            (json.dumps([call_id for call_id, _, _, _ in batch]),),
+                        )
+                    }
+            except DatabaseUnavailableError:
+                return None
+            for call_id, message_id, model, output_tokens in batch:
+                row = rows.get(call_id)
+                if row is None or row["model"] != model.split("::", 1)[0]:
+                    continue
+                usage = _stored_usage(row["usage_json"])
+                if usage.get("historical_request_message_id") != message_id:
+                    continue
+                window = historical_output_window(usage, row["duration_ms"])
+                if window is not None and window[0] == output_tokens:
+                    prior = usage.get("speed")
+                    return message_id, model, *window, prior if isinstance(prior, dict) else {}
+        return None
+
     def prepare_session_history(self, sessions: ChatSessionManager, *, strict: bool) -> None:
         """Catch up before admitting work, preserving the source if the startup import fails."""
         if self.opened_database is not None:
@@ -935,7 +1039,7 @@ class UsageRecorder:
                     )
                     existing = connection.execute(
                         "SELECT status,usage_json,kind,run_id,owner_name,session_generation_id,"
-                        "chat_origin "
+                        "chat_origin,model,duration_ms "
                         "FROM usage_calls WHERE id=?",
                         (identifier,),
                     ).fetchone()
@@ -951,6 +1055,7 @@ class UsageRecorder:
                     status = "interrupted" if record.get("interrupted") else "completed"
                     previous = _stored_usage(existing["usage_json"]) if existing else {}
                     usage = _import_usage(previous, usage)
+                    _retain_historical_speed(usage, record, existing)
                     usage["usage_call_id"] = identifier
                     encoded = json.dumps(usage, ensure_ascii=False, allow_nan=False)
                     if existing is not None:

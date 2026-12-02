@@ -439,7 +439,7 @@ def test_session_usage_matches_the_canonical_python_aggregation(manager):
 def test_output_measurements_follow_the_full_current_view_across_pages_forks_and_edits(manager):
     session = manager.create("coder")
     question = ChatMessage.user("first")
-    speed = {"output_tokens_per_second": 50, "first_token_ms": 900, "basis": "output"}
+    speed = {"output_tokens_per_second": 50, "first_token_ms": 900, "basis": "effective"}
     measured = ChatMessage.assistant(
         content="long answer", model="provider/first", usage={"speed": speed}
     )

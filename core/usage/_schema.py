@@ -16,7 +16,7 @@ from . import _execution_totals
 from ._repair import OUTLIER_INDEX_SQL
 
 DATABASE_NAME = "model_usage"
-HISTORY_IMPORT = "session-history-v3"
+HISTORY_IMPORT = "session-history-v4"
 
 SCHEMA_SQL = """
 CREATE TABLE usage_revision (
@@ -93,6 +93,19 @@ def _resume_history_without_provider_estimates(connection: sqlite3.Connection) -
         "WHERE name = 'session-history-v2' AND NOT EXISTS (SELECT 1 FROM usage_calls "
         "WHERE json_extract(usage_json, '$.cost.source') = 'provider' "
         "AND json_extract(usage_json, '$.cost.estimated') = 1)",
+        ("session-history-v3",),
+    )
+
+
+def _resume_history_without_speed_evidence(connection: sqlite3.Connection) -> None:
+    """Revisit retained evidence for effective throughput or a recorded Provider window."""
+    connection.execute(
+        "INSERT OR IGNORE INTO usage_imports (name, source_id, cursor, source_restore_id) "
+        "SELECT ?, source_id, cursor, source_restore_id FROM usage_imports "
+        "WHERE name = 'session-history-v3' AND NOT EXISTS (SELECT 1 FROM usage_calls "
+        "WHERE kind='chat' AND status='completed' AND ((duration_ms>0 "
+        "AND json_extract(usage_json, '$.output_tokens')>0) "
+        "OR json_extract(usage_json, '$.speed.basis')='provider'))",
         (HISTORY_IMPORT,),
     )
 
@@ -109,6 +122,7 @@ def usage_database_spec(path: Path) -> DatabaseSpec:
         migrations=(
             Migration("owned_execution_totals", apply=_execution_totals.backfill),
             Migration("history_provider_charges", apply=_resume_history_without_provider_estimates),
+            Migration("history_effective_output", apply=_resume_history_without_speed_evidence),
         ),
         snapshot_facts=SnapshotFacts(
             {

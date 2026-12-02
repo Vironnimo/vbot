@@ -29,7 +29,7 @@ from core.providers.providers import (
 from core.providers.token_store import OAuthToken, TokenStore
 from core.utils.http_status import is_retryable_status
 from core.utils.logging import get_logger
-from core.utils.retry import retry_async
+from core.utils.retry import request_attempt_restarted, retry_async
 from core.utils.tls import shared_ssl_context
 from core.utils.workers import settle_before_cancelling
 
@@ -130,6 +130,7 @@ class OAuthRequestRecovery:
             )
             if refreshed is None:
                 raise
+            request_attempt_restarted()
             return await operation()
 
 

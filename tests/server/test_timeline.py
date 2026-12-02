@@ -65,7 +65,7 @@ async def test_windowed_run_stream_and_child_pages_preserve_positions_and_genera
     active = run()
     messages = [ChatMessage.assistant(model="test/model", content=f"step {i}") for i in range(30)]
     active.tool_call_count = 5
-    speed = {"output_tokens_per_second": 50, "first_token_ms": 900, "basis": "output"}
+    speed = {"output_tokens_per_second": 50, "first_token_ms": 900, "basis": "effective"}
     latency = {"first_token_ms": 20, "duration_ms": 25}
     messages[0] = replace(messages[0], usage={"speed": speed})
     messages[-1] = replace(messages[-1], usage={"speed": latency})

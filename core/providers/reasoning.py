@@ -214,31 +214,22 @@ def _prefer_richer_reasoning_item(
     return merged
 
 
-def count_hidden_reasoning_meta(reasoning_meta: Mapping[str, Any] | None) -> int:
-    """Count opaque or summarized reasoning entries in Provider ``reasoning_meta``.
-
-    Inspects only Provider-owned continuity shapes so Chat never interprets
-    ``reasoning_meta`` directly. Redundant Responses views are deduplicated
-    (``response_output`` supersedes ``reasoning_items``, which supersedes
-    ``encrypted_content``) so adding a terminal snapshot does not look like a
-    new reasoning block.
-    """
+def has_hidden_reasoning_meta(reasoning_meta: Mapping[str, Any] | None) -> bool:
+    """Whether Provider continuity metadata contains opaque or summarized reasoning."""
 
     if not isinstance(reasoning_meta, Mapping):
-        return 0
-    count = 0
-    response_output = reasoning_meta.get("response_output")
-    reasoning_items = reasoning_meta.get("reasoning_items")
-    if isinstance(response_output, list):
-        count += sum(1 for item in response_output if _is_hidden_responses_reasoning_item(item))
-    elif isinstance(reasoning_items, list):
-        count += sum(1 for item in reasoning_items if _is_hidden_responses_reasoning_item(item))
-    elif "encrypted_content" in reasoning_meta:
-        encrypted = reasoning_meta.get("encrypted_content")
-        if _has_non_empty_text(encrypted):
-            count += 1
-        elif isinstance(encrypted, list):
-            count += sum(1 for item in encrypted if _has_non_empty_text(item))
+        return False
+    for key in ("response_output", "reasoning_items"):
+        items = reasoning_meta.get(key)
+        if isinstance(items, list) and any(
+            _is_hidden_responses_reasoning_item(item) for item in items
+        ):
+            return True
+    encrypted = reasoning_meta.get("encrypted_content")
+    if _has_non_empty_text(encrypted) or (
+        isinstance(encrypted, list) and any(_has_non_empty_text(item) for item in encrypted)
+    ):
+        return True
 
     content_blocks = reasoning_meta.get("content_blocks")
     if isinstance(content_blocks, list):
@@ -252,7 +243,7 @@ def count_hidden_reasoning_meta(reasoning_meta: Mapping[str, Any] | None) -> int
                 and not _has_non_empty_text(block.get("thinking"))
                 and not _has_non_empty_text(block.get("text"))
             ):
-                count += 1
+                return True
 
     reasoning_details = reasoning_meta.get("reasoning_details")
     if isinstance(reasoning_details, list):
@@ -269,7 +260,7 @@ def count_hidden_reasoning_meta(reasoning_meta: Mapping[str, Any] | None) -> int
                     or _has_non_empty_text(detail.get("signature"))
                 )
             ):
-                count += 1
+                return True
 
     gemini_parts = reasoning_meta.get("gemini_parts")
     if isinstance(gemini_parts, list):
@@ -279,7 +270,7 @@ def count_hidden_reasoning_meta(reasoning_meta: Mapping[str, Any] | None) -> int
                 or _has_non_empty_text(part.get("thoughtSignature"))
                 or _has_non_empty_text(part.get("thought_signature"))
             ):
-                count += 1
+                return True
 
     content_chunks = reasoning_meta.get("content_chunks")
     if isinstance(content_chunks, list):
@@ -291,15 +282,9 @@ def count_hidden_reasoning_meta(reasoning_meta: Mapping[str, Any] | None) -> int
         if thinking_chunks and not any(
             _has_structured_text(chunk.get("thinking")) for chunk in thinking_chunks
         ):
-            count += 1
+            return True
 
-    return count
-
-
-def has_hidden_reasoning_meta(reasoning_meta: Mapping[str, Any] | None) -> bool:
-    """Whether ``reasoning_meta`` carries opaque or summarized reasoning."""
-
-    return count_hidden_reasoning_meta(reasoning_meta) > 0
+    return False
 
 
 def _is_hidden_responses_reasoning_item(item: Any) -> bool:

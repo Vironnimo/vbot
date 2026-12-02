@@ -667,11 +667,15 @@ def test_a_restart_keeps_the_ledger_id_and_resumes_the_import_from_its_cursor(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("estimated", [False, True], ids=["charged", "estimated"])
-async def test_upgrading_revisits_imported_history_only_for_provider_estimates(
-    tmp_path, monkeypatch, estimated
+@pytest.mark.parametrize("sample", ["charged", "estimated", "timed-chat", "provider-window"])
+async def test_upgrading_revisits_history_for_provider_estimates_or_chat_speed(
+    tmp_path, monkeypatch, sample
 ):
     from core.usage import usage as owner
+
+    estimated = sample == "estimated"
+    timed = sample == "timed-chat"
+    native = sample == "provider-window"
 
     write_bootstrap_marker(tmp_path)
     spec = owner.usage_database_spec
@@ -681,7 +685,9 @@ async def test_upgrading_revisits_imported_history_only_for_provider_estimates(
         lambda path: replace(
             spec(path),
             migrations=tuple(
-                m for m in spec(path).migrations if m.name != "history_provider_charges"
+                m
+                for m in spec(path).migrations
+                if m.name not in {"history_provider_charges", "history_effective_output"}
             ),
         ),
     )
@@ -694,22 +700,36 @@ async def test_upgrading_revisits_imported_history_only_for_provider_estimates(
         cost = {"source": "provider", "amount_usd": 0.5}
         if estimated:
             cost["estimated"] = True
-        await recorder.finish(identifier, {"cost": cost, "reported_cost_usd": 0.5})
+        measurements: dict[str, object] = {"output_tokens": 50} if timed else {}
+        if native:
+            measurements["speed"] = {"basis": "provider", "tokens": 100, "window_ms": 500}
+        await recorder.finish(identifier, {"cost": cost, "reported_cost_usd": 0.5, **measurements})
+        if timed:
+            recorder.database.write(
+                lambda connection: connection.execute(
+                    "UPDATE usage_calls SET duration_ms=2000 WHERE id=?", (identifier,)
+                )
+            )
         actual = {"source": "provider", "amount_usd": 0.7}
         seed_history(
             session,
             [
                 ChatMessage.assistant(
-                    model="p/m", content="ok", usage={"usage_call_id": identifier, "cost": actual}
+                    model="p/m",
+                    content="ok",
+                    usage={"usage_call_id": identifier, "cost": actual, **measurements},
                 )
             ],
         )
         cursor = sessions.usage_history()[-1]["entry_key"]
         recorder.database.write(
             lambda connection: connection.execute(
-                "INSERT INTO usage_imports(name,source_id,cursor) "
-                "VALUES ('session-history-v2',?,?)",
-                (sessions.database.database_id, cursor),
+                "INSERT INTO usage_imports(name,source_id,cursor) VALUES (?,?,?)",
+                (
+                    "session-history-v3" if timed or native else "session-history-v2",
+                    sessions.database.database_id,
+                    cursor,
+                ),
             )
         )
         recorder.close()
@@ -724,8 +744,9 @@ async def test_upgrading_revisits_imported_history_only_for_provider_estimates(
 
         monkeypatch.setattr(sessions, "usage_history", recorded)
         recorder.import_session_history(sessions)
-        assert reads == ([0, cursor] if estimated else [cursor])
+        assert reads == ([0, cursor] if estimated or timed or native else [cursor])
         [record] = read_ledger(recorder)[1]
+        assert record.usage.get("historical_request_output_tokens") == (50 if timed else None)
         assert record.usage["cost"] == (actual if estimated else cost)
         assert record.usage.get("reported_cost_usd") == (None if estimated else 0.5)
     finally:
@@ -800,7 +821,13 @@ async def test_usage_restore_recovers_existing_call_from_newer_session(
         record = records[0]
         assert record.id == identifier
         assert record.status == ("interrupted" if interrupted else "completed")
-        assert record.usage == usage
+        expected = dict(usage)
+        if interrupted:
+            expected["historical_response_incomplete"] = True
+        if record.status == "completed" and record.duration_ms:
+            expected["historical_request_output_tokens"] = 3
+            expected["historical_request_message_id"] = sessions.usage_history()[0]["message_id"]
+        assert record.usage == expected
         assert record.agent_id == "agent" and record.session_id == session.id
         recovered.import_session_history(sessions)
         assert read_ledger(recovered, revision) == (revision, ())

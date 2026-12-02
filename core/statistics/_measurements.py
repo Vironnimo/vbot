@@ -9,10 +9,9 @@ from typing import Any
 from core.chat.model_resolution import parse_bare_model
 from core.statistics.report import JsonObject
 from core.tools import is_tool_result_envelope
-from core.usage import bounded_usage_count
+from core.usage import bounded_usage_count, historical_output_window, request_token_count
 
 UNKNOWN_MODEL_KEY = "unknown"
-SPEED_BASES = ("output", "answer", "provider")
 
 
 def _provider_model_key(model: str | None) -> str:
@@ -67,30 +66,40 @@ def _usage_nonnegative_int(usage: JsonObject | None, field_name: str) -> int | N
     return bounded_usage_count(usage.get(field_name))
 
 
-def _speed_facts(usage: JsonObject) -> tuple[int | None, int | None, bool, int | None, str]:
-    """A call's measured output-speed window and its time to first token.
-
-    Returns ``(tokens, window_ms, estimated, first_token_ms, basis)`` from Chat's
-    ``usage.speed`` (``chat/usage.md`` -> Output speed). A window counts only
-    with positive whole tokens and duration, so every measured call weighs its
-    tokens alike in a token-weighted speed; ``estimated`` marks a counted
-    window whose tokens are a local estimate.
-    """
+def _speed_facts(
+    usage: JsonObject,
+    duration_ms: int | None,
+    completed_chat: bool,
+) -> tuple[int | None, int | None, bool, int | None, int | None, int | None]:
+    """Effective and Provider-decode windows have independent numerators and clocks."""
+    if not completed_chat or usage.get("historical_response_incomplete"):
+        return None, None, False, None, None, None
     speed = usage.get("speed")
-    if not isinstance(speed, dict):
-        return None, None, False, None, "unknown"
-    tokens = _usage_nonnegative_int(speed, "tokens")
-    window_ms = _usage_nonnegative_int(speed, "window_ms")
-    if not tokens or not window_ms:
-        tokens = window_ms = None
-    estimated = tokens is not None and speed.get("estimated") is True
-    basis = speed.get("basis")
+    speed = speed if isinstance(speed, dict) else {}
+    estimated = False
+    if speed.get("basis") == "effective":
+        tokens = request_token_count(speed.get("tokens"))
+        window = bounded_usage_count(speed.get("window_ms"))
+        estimated = speed.get("estimated") is True
+    else:
+        # Old Chat records measured the complete request in the ledger only.
+        # Never substitute the last output arrival or a legacy stream window.
+        tokens, window = historical_output_window(usage, duration_ms) or (None, None)
+    if not tokens or not window:
+        tokens = window = None
+        estimated = False
+    native = speed if speed.get("basis") == "provider" else speed.get("provider")
+    native_tokens = request_token_count(native.get("tokens")) if isinstance(native, dict) else None
+    native_ms = _usage_nonnegative_int(native, "window_ms")
+    if not native_tokens or not native_ms:
+        native_tokens = native_ms = None
     return (
         tokens,
-        window_ms,
+        window,
         estimated,
         _usage_nonnegative_int(speed, "first_token_ms"),
-        basis if basis in SPEED_BASES else "unknown",
+        native_tokens,
+        native_ms,
     )
 
 

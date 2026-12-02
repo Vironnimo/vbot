@@ -154,6 +154,28 @@ def bounded_usage_count(value: object) -> int | None:
     return None
 
 
+def historical_output_window(
+    usage: Mapping[str, Any],
+    duration_ms: int | None,
+) -> tuple[int, int] | None:
+    """Recover a completed Chat request's effective window from retained Session evidence."""
+    speed = usage.get("speed")
+    if usage.get("historical_response_incomplete") or (
+        isinstance(speed, Mapping) and speed.get("basis") == "effective"
+    ):
+        return None
+    tokens = request_token_count(usage.get("historical_request_output_tokens"))
+    window = bounded_usage_count(duration_ms)
+    if (
+        tokens
+        and window
+        and tokens == request_token_count(usage.get("output_tokens"))
+        and not usage.get("output_tokens_estimated")
+    ):
+        return tokens, window
+    return None
+
+
 def last_request_usage(usage: Mapping[str, Any] | None) -> Mapping[str, Any]:
     """Use the final attempt when reported, including when its Usage is unknown.
 

@@ -108,29 +108,10 @@ public address or Run-id reuse never proves historical ownership.
   `database.md`). It is stable across restarts, so Statistics continues
   incrementally; a restore changes it, so a projection rebuilds even when newly
   recorded calls have already caught up to its previous revision.
-- `import_session_history(source)` incrementally ingests retained Session own
-  audit, including archives and superseded entries. The named `session-history-v3`
-  cursor (the last imported entry key) commits together with the imported rows
-  and with the source's `database_id` and `restore_id`. An import resumes from
-  that cursor, also after a restart; another Session database or a new restore
-  of it (entry keys may be reused after a restore) replays from zero, and a
-  replay of an empty source records the new identity with cursor 0. A restore
-  of `model-usage.db` itself rewinds rows and cursor together, so resuming stays
-  correct.
-  Entries without counters, costs or an embedded call id are skipped: captions and
-  interrupted drafts alone do not establish a Model request. Skipped entries still
-  advance the import cursor.
-  Embedded `usage_call_id` deduplicates requests and recovers missing counters
-  and output `speed` or replaces estimates with measured Session evidence after
-  restore. Existing
-  measurements, actual Provider charges, attribution and failed/cancelled outcomes
-  remain authoritative. An actual charge in Session history supersedes a recorded
-  Provider estimate. Ledgers with such estimates replay retained history once
-  on upgrade; other ledgers continue from the v2 cursor. An interrupted
-  Assistant never proves completed usage. Legacy
-  identities use source database, Session generation, entry key and Message id
-  so restored key reuse and duplicate Message ids remain distinct. Fork
-  inheritance and materialized inherited prefixes do not enter the export.
+- `import_session_history(source)` incrementally ingests retained own audit, including archives and superseded entries. The `session-history-v4` cursor and its Session database and restore identities commit with each batch. A changed source or restore replays from zero, including an empty source, because entry keys may recur. Restoring the ledger rewinds rows and cursor together.
+  Entries without counters, costs or a call id advance the cursor without creating a request. Embedded `usage_call_id` deduplicates and recovers missing counters and speed, and measured Session evidence can replace estimates after restore. Earlier measurements, actual charges, attribution and failed/cancelled outcomes retain precedence. A recorded Provider estimate yields to an actual Session charge. Ledgers with Provider estimates revisit the v2 import.
+  Ledgers with timed Chat or native decode windows revisit v3 history to pair a measured output count with the same request's duration (`historical_output_window`, `chat/usage.md` -> Output speed). Missing Session evidence, interrupted entries, estimated counts and known multi-request snapshots cannot establish that pair.
+  Legacy ids combine source database, Session generation, entry key and Message id, distinguishing restored key reuse and duplicate Message ids. Fork inheritance and materialized inherited prefixes stay outside the export.
   Runtime imports synchronously in bootstrap before any Agent lifecycle work or
   accessor can delete history (`Runtime.start()` is synchronous, so a
   background import would race Session deletion); Statistics catches up before

@@ -30,6 +30,7 @@ from core.subagents import SubAgentState
 from core.subagents.links import link_session
 from core.tools.process_tree import RunningProcess
 from core.tools.tools import tool_success
+from core.usage import UsageRecorder
 from server.file_delivery import FileDelivery
 from server.rpc import _chat_reads as chat_reads
 from tests.core.sessions.history_fixtures import append_tool_fixture, complete_run, seed_history
@@ -146,6 +147,7 @@ def history(tmp_path: Path) -> Iterator[_History]:
                 load_compaction_settings=lambda: normalize_compaction_settings(None)
             ),
             chat_sessions=sessions,
+            usage_recorder=None,
             command_manager=_Commands(),
             cron_service=_Automations({"schedule-a": "Daily report", "feed": "Feed"}),
             memory=memory,
@@ -405,7 +407,7 @@ async def test_windowed_timeline_carries_independent_whole_session_output_measur
     history: _History,
 ) -> None:
     session = history.session()
-    speed = {"output_tokens_per_second": 50, "first_token_ms": 900, "basis": "output"}
+    speed = {"output_tokens_per_second": 50, "first_token_ms": 900, "basis": "effective"}
     measured = ChatMessage.assistant(
         content="long answer", model="provider/first", usage={"speed": speed}
     )
@@ -423,6 +425,93 @@ async def test_windowed_timeline_carries_independent_whole_session_output_measur
     older = await history.read(method="chat.timeline", before=result["next_before"], child_limit=1)
     assert "output_speed" not in older and "output_latency" not in older
     assert "Model switch note" not in str(result["messages"])
+
+
+@pytest.mark.asyncio
+async def test_timeline_recovers_only_visible_verified_historical_request_rates(
+    history: _History,
+    tmp_path: Path,
+) -> None:
+    """Reading the last page uses exact ledger ids, including a fork's frozen history."""
+    now = 0.0
+    ledger = UsageRecorder(tmp_path / "model-usage.db", clock=lambda: now)
+    history.state.runtime.usage_recorder = ledger
+    try:
+        model = "legacy/test"
+        parent = history.session()
+        call_id = await ledger.start(
+            model=model, kind="chat", agent_id="coder", session_id="session-one"
+        )
+        now += 4
+        old = {
+            "basis": "provider",
+            "tokens": 100,
+            "window_ms": 1000,
+            "output_tokens_per_second": 100,
+        }
+        full = await ledger.finish(call_id, {"output_tokens": 200, "speed": old})
+        question = ChatMessage.user("before the answer")
+        answered = ChatMessage.assistant(model=model, content="legacy answer", usage=full)
+        short = ChatMessage.assistant(
+            model=model,
+            content="short",
+            usage={"output_tokens": 15, "speed": {"basis": "effective", "first_token_ms": 350}},
+        )
+        # Missing ledger durations span more than one lookup batch.
+        missing = [
+            ChatMessage.assistant(
+                model=model,
+                content="old",
+                usage={"output_tokens": 200, "usage_call_id": f"missing-{i}"},
+            )
+            for i in range(65)
+        ]
+        parent.append_many([question, answered, *missing, short])
+        ledger.import_session_history(history.sessions)
+        fork = await history.sessions.fork(parent.address)
+
+        async def read(session: ChatSession) -> dict[str, Any]:
+            return await history.read(
+                method="chat.timeline", session_id=session.address.session_id, limit=1
+            )
+
+        for session in (parent, fork):
+            snapshot = await read(session)
+            assert snapshot["output_speed"] == {
+                "basis": "effective",
+                "tokens": 200,
+                "window_ms": 4000,
+                "output_tokens_per_second": 50,
+                "provider": old,
+                "message_id": answered.id,
+                "model": model,
+            }
+            assert snapshot["output_latency"]["message_id"] == short.id
+        newest = ChatMessage.assistant(
+            model=model,
+            content="yes",
+            usage={"speed": {"basis": "effective", "first_token_ms": 90}},
+        )
+        fork.append(newest)
+        appended = await history.read(
+            method="chat.timeline", session_id=fork.id, after=snapshot["next_after"]
+        )
+        assert appended["output_speed"]["message_id"] == answered.id
+        assert appended["output_latency"]["message_id"] == newest.id
+        # An unrelated Assistant cannot borrow the matched call id after an edit.
+        parent.apply_edit(
+            question.id,
+            [
+                ChatMessage.user("changed"),
+                ChatMessage.assistant(model=model, content="different", usage=full),
+            ],
+        )
+        ledger.import_session_history(history.sessions)
+        assert (await read(parent))["output_speed"] is None
+        history.sessions.delete(parent.address)
+        assert (await read(fork))["output_speed"]["message_id"] == answered.id
+    finally:
+        ledger.close()
 
 
 @pytest.mark.asyncio

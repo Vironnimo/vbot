@@ -211,6 +211,7 @@ async def consume_stream_response(
                         delta_emitter.flush()
                         on_tool_calls(completed)
                 run.raise_if_cancelled()
+            accumulator.response_completed()
             delta_emitter.flush()
             if accumulator.finish_reason is None:
                 raise NetworkError("Provider stream ended without finish delta")

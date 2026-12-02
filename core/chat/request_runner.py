@@ -9,6 +9,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Literal
 
 from core.chat._boundaries import _finish_visible_boundary
+from core.chat._output_speed import STREAM_TIMING_FIELD, OutputTimer
 from core.chat._run_state import (
     ChatLoopDependencies,
     _AssistantStep,
@@ -283,7 +284,8 @@ class WireRequestRunner:
                 try:
                     # One Chat budget covers establishment and open-stream
                     # recovery. Standalone Adapter consumers keep their retries.
-                    with caller_owns_retries():
+                    timer = OutputTimer()
+                    with caller_owns_retries(timer.request_sent):
                         if use_streaming:
                             (
                                 step,
@@ -298,6 +300,7 @@ class WireRequestRunner:
                                 tools,
                                 run,
                                 public_model=public_model,
+                                timer=timer,
                                 can_restart=budget.available(response_model),
                                 chunk_timeout_seconds=chunk_timeout_seconds,
                                 request_context=request_context,
@@ -337,6 +340,7 @@ class WireRequestRunner:
                                         request_context=request_context,
                                         temperature=temperature,
                                         top_p=top_p,
+                                        timer=timer,
                                         message_id=message_id,
                                         session_generation_id=session_generation_id,
                                         connection_id=connection_id,
@@ -381,6 +385,10 @@ class WireRequestRunner:
                     if step.message.interrupted or step.failure or step.recovery_error
                     else "completed"
                 )
+                if status != "completed" or step.terminal_outcome not in ("stop", "tool_calls"):
+                    usage = dict(step.message.usage or {})
+                    usage.pop(STREAM_TIMING_FIELD, None)
+                    step = replace(step, message=replace(step.message, usage=usage))
                 message = await _finish_visible_boundary(
                     finish_response(
                         step.message,
@@ -424,6 +432,7 @@ class WireRequestRunner:
         temperature: float | None,
         top_p: float | None,
         message_id: str | None,
+        timer: OutputTimer,
         session_generation_id: str | None = None,
         connection_id: str = "",
         chat_origin: ChatOrigin | None = None,
@@ -438,6 +447,7 @@ class WireRequestRunner:
         try:
             if isinstance(adapter, ProviderAdapter):
                 adapter.ensure_available()
+            timer.request_sent()
             response = await adapter.send(
                 messages,
                 model_id=model_id,
@@ -446,6 +456,7 @@ class WireRequestRunner:
                 tools=tools,
                 **request_context,
             )
+            timer.finish()
             # Without streaming, the first output arrives with the whole response.
             _record_first_token(run, send_started)
             normalized = await _CHAT_TRANSFORM_WORKERS.run(
@@ -468,7 +479,19 @@ class WireRequestRunner:
                     failure=exc,
                 )
             raise
-        step = replace(step, message=replace(step.message, thinking_effort=run.thinking_effort))
+        marks = timer.marks() or {}
+        if "window_ms" in marks:
+            marks["first_token_ms"] = marks["window_ms"]
+            if step.message.content or step.message.tool_calls:
+                marks["first_answer_ms"] = marks["window_ms"]
+        step = replace(
+            step,
+            message=replace(
+                step.message,
+                thinking_effort=run.thinking_effort,
+                usage={**(step.message.usage or {}), STREAM_TIMING_FIELD: marks},
+            ),
+        )
         return step, call_id
 
     async def _start_usage_call(
@@ -518,11 +541,12 @@ class WireRequestRunner:
         recovery_deadline: float | None = None,
         message_id: str | None = None,
         on_tool_calls: ToolCallSink | None = None,
+        timer: OutputTimer,
         session_generation_id: str | None = None,
         connection_id: str = "",
         chat_origin: ChatOrigin | None = None,
     ) -> tuple[_AssistantStep, str | None, bool]:
-        accumulator = StreamingAccumulator()
+        accumulator = StreamingAccumulator(timer)
         recorder = self._dependencies.usage_recorder
         call_id = await self._start_usage_call(
             public_model, run, session_generation_id, connection_id, chat_origin

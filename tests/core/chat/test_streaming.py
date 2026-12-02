@@ -458,7 +458,7 @@ def test_reasoning_timing_spans_first_to_last_non_empty_reasoning_delta(
     assert accumulator.finalize_assistant_fields().reasoning_timing == timing
 
 
-def test_output_timing_groups_output_deltas_into_arrivals_since_the_request(
+def test_output_timing_uses_complete_request_and_first_semantic_output(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     clock = [100.0]
@@ -473,7 +473,6 @@ def test_output_timing_groups_output_deltas_into_arrivals_since_the_request(
     accumulator.add_delta({"type": "reasoning_delta", "text": "Think"})
     clock[0] += 2
     accumulator.add_delta({"type": "content_delta", "text": "Answer"})
-    # Within the burst window: the same network read.
     clock[0] += 0.0006
     accumulator.add_delta({"type": "content_delta", "text": " more"})
     clock[0] += 0.5
@@ -481,26 +480,15 @@ def test_output_timing_groups_output_deltas_into_arrivals_since_the_request(
     clock[0] += 3
     accumulator.add_delta({"type": "finish", "reason": "tool_calls"})
 
-    # Only non-empty Reasoning, answer text and Tool Call fragments are output.
+    assert "window_ms" not in (accumulator.output_timing or {})
+    clock[0] += 1
+    accumulator.add_delta({"type": "usage", "output_tokens": 128})
+    accumulator.response_completed()
     assert accumulator.output_timing == {
-        "output": {
-            "first_ms": 1500,
-            "last_ms": 4001,
-            "window_ms": 2501,
-            "chars": 20,
-            "first_chars": 5,
-            "arrivals": 3,
-            "max_arrival_chars": 11,
-        },
-        "answer": {
-            "first_ms": 3500,
-            "last_ms": 4001,
-            "window_ms": 500,
-            "chars": 15,
-            "first_chars": 11,
-            "arrivals": 2,
-            "max_arrival_chars": 4,
-        },
+        "first_token_ms": 1500,
+        "first_answer_ms": 3500,
+        "duration_ms": 4001,
+        "window_ms": 8001,
     }
 
 
@@ -583,98 +571,8 @@ def test_output_timing_follows_the_finalized_answer_boundary(
 
     timing = accumulator.output_timing
     assert timing is not None
-    assert timing["output"]["first_ms"] == (500 if native else 1000)
-    if answer is None:
-        assert "answer" not in timing
-    else:
-        assert (
-            timing["answer"]["first_ms"],
-            timing["answer"]["last_ms"],
-            timing["answer"]["chars"],
-        ) == answer
-
-
-def test_output_timing_breaks_answer_window_on_new_hidden_reasoning_meta_only(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    clock = [0.0]
-    monkeypatch.setattr(output_speed_module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
-    accumulator = StreamingAccumulator()
-    accumulator.request_sent()
-
-    # Segment 1: two text deltas over 0.5 s.
-    clock[0] = 1.0
-    accumulator.add_delta({"type": "content_delta", "text": "Checking"})
-    clock[0] = 1.5
-    accumulator.add_delta({"type": "content_delta", "text": " now."})
-
-    # Interleaved redacted thinking arrives as reasoning_meta after a 4 s pause.
-    clock[0] = 5.5
-    accumulator.add_delta(
-        {
-            "type": "reasoning_meta",
-            "reasoning_meta": {"content_blocks": [{"type": "redacted_thinking", "data": "enc"}]},
-        }
-    )
-
-    # Segment 2: two Tool Call deltas over 0.5 s, with a cumulative snapshot in between
-    # that must not trigger a false second break.
-    clock[0] = 6.0
-    accumulator.add_delta(
-        {"type": "tool_call_delta", "id": "call_1", "name_delta": "read", "arguments_delta": "{"}
-    )
-    clock[0] = 6.2
-    accumulator.add_delta(
-        {
-            "type": "reasoning_meta",
-            "reasoning_meta": {"content_blocks": [{"type": "redacted_thinking", "data": "enc"}]},
-        }
-    )
-    clock[0] = 6.5
-    accumulator.add_delta(
-        {"type": "tool_call_delta", "id": "call_1", "name_delta": "", "arguments_delta": '"a":1}'}
-    )
-    accumulator.finalize_assistant_fields()
-
-    timing = accumulator.output_timing
-    assert timing is not None
-    assert timing["answer"]["first_ms"] == 1000
-    assert timing["answer"]["last_ms"] == 6500
-    assert timing["answer"]["window_ms"] == 1000
-
-    # Responses reasoning_items -> terminal response_output deduplicates the same item.
-    clock[0] = 0.0
-    responses_acc = StreamingAccumulator()
-    responses_acc.request_sent()
-    clock[0] = 1.0
-    responses_acc.add_delta(
-        {
-            "type": "reasoning_meta",
-            "reasoning_meta": {
-                "reasoning_items": [{"type": "reasoning", "id": "rs_1", "encrypted_content": "e"}]
-            },
-        }
-    )
-    clock[0] = 2.0
-    responses_acc.add_delta({"type": "content_delta", "text": "Part 1"})
-    clock[0] = 2.5
-    responses_acc.add_delta(
-        {
-            "type": "reasoning_meta",
-            "reasoning_meta": {
-                "response_output": [
-                    {"type": "reasoning", "id": "rs_1", "encrypted_content": "e"},
-                    {"type": "message", "content": [{"type": "output_text", "text": "Part 1"}]},
-                ]
-            },
-        }
-    )
-    clock[0] = 3.0
-    responses_acc.add_delta({"type": "content_delta", "text": "Part 2"})
-    responses_acc.finalize_assistant_fields()
-    responses_timing = responses_acc.output_timing
-    assert responses_timing is not None
-    assert responses_timing["answer"]["window_ms"] == 1000
+    assert timing["first_token_ms"] == (500 if native else 1000)
+    assert timing.get("first_answer_ms") == (answer[0] if answer else None)
 
 
 @pytest.mark.parametrize(

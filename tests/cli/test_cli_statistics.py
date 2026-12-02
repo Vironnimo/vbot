@@ -317,7 +317,7 @@ def test_statistics_usage_prints_totals_breakdowns_and_costliest_work(
                     **_totals(
                         calls=2,
                         cost_usd=0.5,
-                        output_tokens_per_second=48.25,
+                        output_tokens_per_second=50,
                         speed_calls=1,
                         avg_first_token_ms=850,
                         first_token_calls=2,
@@ -325,7 +325,7 @@ def test_statistics_usage_prints_totals_breakdowns_and_costliest_work(
                         first_token_p95_ms=1200,
                         speed_by_basis=[
                             {
-                                "basis": "answer",
+                                "basis": "effective",
                                 "calls": 1,
                                 "estimated_calls": 0,
                                 "tokens": 100,
@@ -365,7 +365,7 @@ def test_statistics_usage_prints_totals_breakdowns_and_costliest_work(
         "  openai/gpt-5: calls=2 failed=0 runs=1 sessions=1 input=0 output=0 cache_hit=- "
         "cost=$0.5000 first_token_median=500ms first_token_p95=1.2s "
         "avg_first_token=850ms first_token_calls=2",
-        "answer_speed=~50tok/s speed_calls=1 estimated_token_calls=0",
+        "effective_speed=50tok/s speed_calls=1 estimated_token_calls=0",
         "provider_decode_speed=80tok/s speed_calls=1 estimated_token_calls=0",
         # A Model without a measured call shows none; other dimensions show no speed at all.
         "  local/slow: calls=1 failed=0 runs=0 sessions=0 input=0 output=0 cache_hit=- "
@@ -378,7 +378,6 @@ def test_statistics_usage_prints_totals_breakdowns_and_costliest_work(
         "costliest sessions:\n  no sessions recorded",
     ):
         assert text in out
-    assert "48tok/s" not in out
 
 
 def test_statistics_runs_prints_outcomes_percentiles_and_notable_runs(

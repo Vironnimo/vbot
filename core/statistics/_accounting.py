@@ -309,5 +309,7 @@ def _call_rows(record: UsageRecord, unit_key: int, seq: int, instant: int) -> li
         model=record.model,
         kind=record.kind,
         usage=record.usage,
+        duration_ms=record.duration_ms,
+        completed=record.status == "completed",
     )
     return rows.calls

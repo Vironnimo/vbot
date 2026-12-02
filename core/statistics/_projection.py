@@ -47,7 +47,7 @@ CALL_COLUMNS = (
     "cache_write_present, price_estimated, reported_cost_usd, retrospective, priced, "
     "cost_usd, cost_source, cost_json, list_cost_usd, allowance_usd, "
     "purpose, speed_tokens, speed_window_ms, "
-    "speed_estimated, first_token_ms, speed_basis"
+    "speed_estimated, first_token_ms, provider_speed_tokens, provider_speed_window_ms"
 )
 # The column definitions of every call table (Session calls and ledger calls),
 # in ``CALL_COLUMNS`` order and keyed by ``(session_key, seq)``.
@@ -86,7 +86,8 @@ CALL_TABLE_DEFINITION = """(
     speed_window_ms INTEGER,
     speed_estimated INTEGER NOT NULL,
     first_token_ms INTEGER,
-    speed_basis TEXT NOT NULL,
+    provider_speed_tokens INTEGER,
+    provider_speed_window_ms INTEGER,
     PRIMARY KEY (session_key, seq)
 ) WITHOUT ROWID"""
 
@@ -247,6 +248,7 @@ class ProjectedRows:
                 day,
                 message.model,
                 message.usage,
+                completed=not message.interrupted,
                 visible=isinstance(message.content, str) and bool(message.content.strip()),
             )
         elif role == "tool":
@@ -337,6 +339,8 @@ class ProjectedRows:
         *,
         visible: bool,
         purpose: str | None = None,
+        duration_ms: int | None = None,
+        completed: bool = True,
     ) -> None:
         model_key = _provider_model_key(model) if isinstance(model, str) else UNKNOWN_MODEL_KEY
         values: JsonObject = usage if isinstance(usage, dict) else {}
@@ -363,9 +367,14 @@ class ProjectedRows:
         if cost is not None:
             cost_class, cost_amount = cost_source_class(cost)
             serialized_cost = cost_json(cost)
-        speed_tokens, speed_window_ms, speed_estimated, first_token_ms, speed_basis = _speed_facts(
-            values
-        )
+        (
+            speed_tokens,
+            speed_window_ms,
+            speed_estimated,
+            first_token_ms,
+            provider_speed_tokens,
+            provider_speed_window_ms,
+        ) = _speed_facts(values, duration_ms, completed and kind == CALL_KIND_CHAT)
         self.calls.append(
             (
                 self.session_key,
@@ -402,7 +411,8 @@ class ProjectedRows:
                 speed_window_ms,
                 int(speed_estimated),
                 first_token_ms,
-                speed_basis,
+                provider_speed_tokens,
+                provider_speed_window_ms,
             )
         )
 
@@ -415,6 +425,8 @@ class ProjectedRows:
         kind: str,
         usage: JsonObject,
         instant: int | None = None,
+        duration_ms: int | None = None,
+        completed: bool = True,
     ) -> None:
         """Project a durable request without creating a Session record.
 
@@ -433,6 +445,8 @@ class ProjectedRows:
             usage,
             visible=False,
             purpose=kind,
+            duration_ms=duration_ms,
+            completed=completed,
         )
 
 

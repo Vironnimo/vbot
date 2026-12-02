@@ -7,6 +7,7 @@ from core.usage._chat_origin import OWN_CHAT_ORIGINS, ChatOrigin, classify_chat_
 from core.usage._request_usage import (
     MAX_REQUEST_TOKENS,
     bounded_usage_count,
+    historical_output_window,
     last_request_usage,
     normalize_request_usage,
     request_token_count,
@@ -38,6 +39,7 @@ __all__ = [
     "set_request_token_sum",
     "bounded_usage_count",
     "classify_chat_origin",
+    "historical_output_window",
     "last_request_usage",
     "usage_database_spec",
 ]

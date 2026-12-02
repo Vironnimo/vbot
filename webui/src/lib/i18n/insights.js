@@ -826,18 +826,15 @@ export default Object.freeze({
   'statistics.usage.perMillionHint':
     'Cost divided by all tokens of the row, per million tokens.',
   'statistics.usage.speedHint':
-    'Tokens divided by the measured output time, separately for each measurement basis. Stream rates are approximate; short or buffered steps can have no rate. Only completed Chat steps with a measurable rate count. Rates with different bases are not ranked together.',
-  'statistics.usage.speedAnswer': 'Answer',
-  'statistics.usage.speedOutput': 'Full output',
+    'Output tokens divided by total request time across completed Chat requests. Provider decode speed is shown separately.',
+  'statistics.usage.speedEffective': 'Effective',
   'statistics.usage.speedProvider': 'Provider decode',
   'statistics.usage.speedUnknown': 'Unknown basis',
   'statistics.usage.approximateSpeed': '≈{value}',
-  'statistics.usage.answerSpeedHint':
-    'Approximate rate of answer text and Tool Calls received by vBot, excluding Reasoning. Network buffering can affect the observed rate.',
-  'statistics.usage.outputSpeedHint':
-    'Approximate rate of all output received by vBot, including streamed Reasoning and Tool Calls. Network buffering can affect the observed rate.',
+  'statistics.usage.effectiveSpeedHint':
+    'Includes waiting, prompt processing and all generated output. An approximation sign marks locally estimated output tokens.',
   'statistics.usage.providerSpeedHint':
-    'Decode rate measured by the Provider. Its timing differs from the stream arrival rate observed by vBot.',
+    'Generation speed measured by the Provider over its own decode window.',
   'statistics.usage.unknownSpeedHint':
     'These calls recorded a speed without its measurement basis, so no comparable rate is shown.',
   'statistics.usage.providerComparisonHint':
