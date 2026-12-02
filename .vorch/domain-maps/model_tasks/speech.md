@@ -109,7 +109,8 @@ worker and cancellation path. Coverage: `test_speech.py`, `test_speech_input.py`
 execution contracts and request cancellation/context, and `_speech_engines.py`
 holds speech worker protocol, audio chunking and engine adapters. Its child
 transport shares `_worker_process.py` with local embeddings: isolated launch,
-JSON lines, request deadlines and process-tree cleanup; speech retains progress,
+JSON lines, request deadlines and process-tree cleanup. Speech reply frames accept
+up to 4096 JSON bytes plus the LF or CRLF delimiter. Speech retains progress,
 waiting-child registration and cancellation reasons. These units import no
 ML runtime until an engine first loads; `speech_models.py` (`SPEECH_MODELS`) pins
 every built-in target's Model: repository, commit revision, and each file's SHA-256
