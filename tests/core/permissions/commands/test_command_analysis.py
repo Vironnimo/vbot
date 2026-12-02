@@ -334,13 +334,15 @@ async def _analyze(line: str, shell: ShellKind) -> Any:
         ),
         case(
             "git clone https://e.example/r.git out; npm --prefix web install; "
-            "pip install --target lib x; python -m venv .venv; dotnet build -o bin",
+            "pip install --target lib x; python -m venv --prompt dev --upgrade-deps .venv env2; "
+            "dotnet build -o bin",
             id="programs write where their arguments say",
             paths=(
                 "write w/p/out/**",
                 "write w/p/web/**",
                 "write w/p/lib/**",
                 "write w/p/.venv/**",
+                "write w/p/env2/**",
                 "write w/p/bin/**",
             ),
             urls=("https://e.example/r.git",),
