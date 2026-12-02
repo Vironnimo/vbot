@@ -78,7 +78,7 @@ def _run_contents(trigger: AsyncMock) -> list[Any]:
         ),
         (
             {"audio": _media()},
-            b"ID3\x04\x00mp3",
+            b"\xff\xfa\x90\x00\xc0\x5c" + bytes(411),
             "media-1",
             MediaBlock,
             "audio/mpeg",
