@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +26,7 @@ class ScanResult:
     report: ScanReport
     shadowed: tuple[AgentProfile, ...] = ()
     sources: tuple[dict[str, Any], ...] = ()
+    team_complete: bool = True
 
 
 def scan_project(
@@ -33,6 +35,8 @@ def scan_project(
     sources: list[SourceSelection],
     adapters: dict[str, AgentAdapter] | None = None,
     detected: list[DetectedSource] | None = None,
+    previous_team: Sequence[AgentProfile] = (),
+    source_path: Callable[[Path], str] = str,
 ) -> ScanResult:
     detected = (
         detect_sources(root, adapters=adapters, selections=sources)
@@ -45,6 +49,7 @@ def scan_project(
     shadowed: list[AgentProfile] = []
     findings: list[ScanFinding] = []
     source_rows: list[dict[str, Any]] = []
+    team_complete = root.is_dir()
     for selection in sources:
         item = by_id.get(selection.id)
         if item is None:
@@ -66,12 +71,16 @@ def scan_project(
                 }
             )
             continue
+        if selection.enabled and previous_team and any(a.name_unconfirmed for a in item.agents):
+            item = _retain_unavailable_names(item, previous_team, source_path)
         source_rows.append(item.to_dict(enabled=selection.enabled))
         if selection.agent_paths is not None:
             source_rows[-1]["agent_paths"] = list(selection.agent_paths)
         if not selection.enabled:
             continue
         if item.problem:
+            if item.definition.kind == "agents" and item.input_unreadable:
+                team_complete = False
             findings.append(ScanFinding(FindingType.INVALID_SOURCE, item.problem))
             continue
         for agent in item.agents:
@@ -87,6 +96,8 @@ def scan_project(
                     )
                 )
                 continue
+            if agent.input_unreadable:
+                team_complete = False
             if not agent.agent_id:
                 findings.append(
                     ScanFinding(
@@ -134,7 +145,35 @@ def scan_project(
         ScanReport(tuple(findings)),
         tuple(shadowed),
         tuple(source_rows),
+        team_complete,
     )
+
+
+def _retain_unavailable_names(
+    item: DetectedSource,
+    previous_team: Sequence[AgentProfile],
+    source_path: Callable[[Path], str],
+) -> DetectedSource:
+    """Keep a known winner's place when a broken definition only supplies a filename id."""
+    known: dict[str, list[AgentProfile]] = {}
+    for member in previous_team:
+        if member.source == item.definition.ecosystem:
+            known.setdefault(source_path(member.source_path), []).append(member)
+    named = {(source_path(member.source_path), member.agent_id) for member in item.agents}
+    members: list[AgentProfile] = []
+    for member in item.agents:
+        members.append(member)
+        if member.name_unconfirmed:
+            path = source_path(member.source_path)
+            for previous in known.get(path, []):
+                if (path, previous.agent_id) not in named:
+                    named.add((path, previous.agent_id))
+                    members.append(
+                        replace(
+                            member, agent_id=previous.agent_id, display_name=previous.display_name
+                        )
+                    )
+    return replace(item, agents=tuple(members))
 
 
 def read_profile(

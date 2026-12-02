@@ -165,7 +165,10 @@ async def test_ssh_project_reads_its_remote_repository_and_preserves_its_target(
     repo = _make_repo(tmp_path, "remote", "builder.md")
     (repo / "AGENTS.md").write_text("Remote instructions.", encoding="utf-8")
     _write_project_skill(repo, "remote-skill", "A remote Skill.")
-    target = {"host": "workbox", "path": "/srv/app"}
+    local_app = tmp_path / "app"
+    local_app.mkdir()
+    remote_path = local_app.as_posix() if local_app.as_posix().startswith("/") else "/srv/app"
+    target = {"host": "workbox", "path": remote_path}
 
     class Files:
         def path(self, name: str) -> Path:
@@ -195,7 +198,7 @@ async def test_ssh_project_reads_its_remote_repository_and_preserves_its_target(
         assert result["project"]["ssh_directory"] == {**target, "platform": "linux"}
         assert result["project"]["instruction_status"]["main_file"] == "AGENTS.md"
         assert _team(result) == ["builder"]
-        assert result["scan"]["team"][0]["source_path"].startswith("/srv/app/.opencode/")
+        assert result["scan"]["team"][0]["source_path"].startswith(f"{remote_path}/.opencode/")
         loaded = state.runtime.projects.get("app")
         assert loaded.local_cwd is None
         assert loaded.cwd == target["path"]
@@ -221,9 +224,9 @@ async def test_ssh_project_reads_its_remote_repository_and_preserves_its_target(
         registry = SkillRegistry.load(loaded.skill_roots[0])
         registry.bind_ssh_resources(loaded.repository_root(), loaded.ssh_directory)
         skill = registry.get("remote-skill")
-        assert skill.resource_directory == "/srv/app/.opencode/skills/remote-skill"
+        assert skill.resource_directory == f"{remote_path}/.opencode/skills/remote-skill"
         assert skill.package_ref is not None
-        assert skill.package_ref.location == "ssh://workbox/srv/app/.opencode/skills"
+        assert skill.package_ref.location == f"ssh://workbox{remote_path}/.opencode/skills"
         assert state.runtime.projects.find_by_cwd(loaded.cwd) is None
         assert (
             state.runtime.projects.find_by_cwd(loaded.cwd, ssh_directory=loaded.ssh_directory)
@@ -252,6 +255,30 @@ async def test_ssh_project_reads_its_remote_repository_and_preserves_its_target(
         (repo / "AGENTS.md").unlink()
         refreshed = await rpc_result(state, "project.show", project_id="app")
         assert refreshed["project"]["instruction_status"]["main_file"] is None
+        _write_claude_agent(repo, "role.md", "reviewer")
+        cursor = repo / ".cursor" / "agents"
+        cursor.mkdir(parents=True)
+        (cursor / "reviewer.md").write_text(
+            "---\nmodel: openai/gpt-mini\n---\nShadowed.", encoding="utf-8"
+        )
+        await rpc_result(
+            state,
+            "project.set",
+            project_id="app",
+            sources=[
+                {"id": source} for source in ("claude.agents", "cursor.agents", "opencode.agents")
+            ],
+        )
+        await rpc_result(state, "project.show", project_id="app")
+        (repo / ".claude" / "agents" / "role.md").write_text(
+            "---\nname: [\n---\n", encoding="utf-8"
+        )
+        with pytest.raises(AgentResolutionError, match="unavailable"):
+            await resolver.resolve_agent_async("app", "reviewer")
+        damaged = await rpc_result(state, "project.show", project_id="app")
+        reviewer = next(row for row in damaged["scan"]["team"] if row["agent_id"] == "reviewer")
+        assert reviewer["source"] == "claude"
+        assert reviewer["status"] == "needs_attention"
         with monkeypatch.context() as offline:
             from unittest.mock import Mock
 
@@ -293,9 +320,11 @@ async def test_ssh_project_reads_its_remote_repository_and_preserves_its_target(
     assert (await rpc_error(state, "project.show", project_id="app"))["code"] == "access_denied"
     assert not (await rpc_result(state, "project.list", include_scan=True))["projects"]
     with bound_principal(HOST):
-        local = await rpc_result(state, "project.set", project_id="app", cwd=str(tmp_path))
+        state.event_bus = ServerEventBus()
+        local = await rpc_result(state, "project.set", project_id="app", cwd=str(local_app))
         assert "ssh_directory" not in local["project"]
-        assert state.runtime.projects.get("app").local_cwd == tmp_path
+        assert state.runtime.projects.get("app").local_cwd == local_app
+        assert [change["kind"] for change in resource_changes(state)] == ["projects", "skills"]
     state.runtime.projects.close()
 
 
@@ -473,6 +502,14 @@ async def test_set_changes_project_fields(
 
     updated = await rpc_result(state, "project.set", project_id="vbot", **changes)
     shown = await rpc_result(state, "project.show", project_id="vbot")
+    # Older Anchors may omit their creation timestamp. The read-time default is
+    # not a Project edit and must not evict Skill registries on an unchanged save.
+    anchor = tmp_path / "data" / "projects" / "vbot" / "project.json"
+    document = json.loads(anchor.read_text(encoding="utf-8"))
+    del document["created_at"]
+    anchor.write_text(json.dumps(document), encoding="utf-8")
+    invalidated: list[str] = []
+    state.runtime.invalidate_project_skills = invalidated.append
     monkeypatch.setattr("core.projects.store.utc_now_timestamp", lambda: "2040-01-01T00:00:00Z")
     retried = await rpc_result(state, "project.set", project_id="vbot", **changes)
 
@@ -480,6 +517,7 @@ async def test_set_changes_project_fields(
         assert updated["project"][field] == value
         assert shown["project"][field] == value
     assert retried["project"]["updated_at"] == updated["project"]["updated_at"]
+    assert invalidated == []
 
 
 @pytest.mark.asyncio

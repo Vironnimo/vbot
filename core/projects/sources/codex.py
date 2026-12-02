@@ -103,15 +103,18 @@ class CodexAdapter:
         except (OSError, ValueError, RecursionError) as error:
             if selected is not None:
                 return [
-                    unavailable(
-                        self.source, selected.source_path, selected.display_name, str(error)
-                    )
+                    unavailable(self.source, selected.source_path, selected.display_name, error)
                 ]
-            result.append(unavailable(self.source, config_path, "codex-config", str(error)))
+            result.append(
+                unavailable(self.source, config_path, "codex-config", error, name_unconfirmed=True)
+            )
             # A broken repository config cannot turn its files into unrestricted Agents.
             return [
                 *result,
-                *(unavailable(self.source, path, path.stem, str(error)) for path in paths),
+                *(
+                    unavailable(self.source, path, path.stem, error, name_unconfirmed=True)
+                    for path in paths
+                ),
             ]
         for path in paths:
             if path.resolve() in referenced:
@@ -120,7 +123,7 @@ class CodexAdapter:
                 definitions.append((path, tomllib.loads(reading.read_text(path))))
             except (OSError, ValueError, RecursionError) as error:
                 name = path.stem if selected is None else selected.display_name
-                result.append(unavailable(self.source, path, name, str(error)))
+                result.append(unavailable(self.source, path, name, error, name_unconfirmed=True))
         for path, fields in definitions:
             try:
                 fields = {**inherited, **fields}
@@ -156,7 +159,7 @@ class CodexAdapter:
                         self.source,
                         path,
                         name if isinstance(name, str) else path.stem,
-                        str(error),
+                        error,
                     )
                 )
         return result

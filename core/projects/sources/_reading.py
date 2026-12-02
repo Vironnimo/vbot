@@ -54,7 +54,9 @@ def read_text(path: Path) -> str:
         if len(content) > MAX_SOURCE_BYTES:
             raise SourceError("Source exceeds 128 KiB; reduce its size.")
         return content.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
-    except (OSError, UnicodeError) as error:
+    except OSError as error:
+        raise OSError(f"Cannot read source: {error}") from error
+    except UnicodeError as error:
         raise SourceError(f"Cannot read source: {error}") from error
 
 

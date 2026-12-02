@@ -128,6 +128,7 @@ class DetectedSource:
     skill_names: frozenset[str] = frozenset()
     paths: tuple[str, ...] = ()
     problem: str | None = None
+    input_unreadable: bool = False
 
     def to_dict(self, *, enabled: bool = True) -> dict[str, Any]:
         return {
@@ -200,7 +201,10 @@ def detect_sources(
         except (OSError, SourceError) as error:
             detected.append(
                 DetectedSource(
-                    definition, paths=tuple(paths or definition.paths), problem=str(error)
+                    definition,
+                    paths=tuple(paths or definition.paths),
+                    problem=str(error),
+                    input_unreadable=isinstance(error, OSError),
                 )
             )
     return detected
