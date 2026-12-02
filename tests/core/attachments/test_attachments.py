@@ -26,6 +26,7 @@ from core.attachments.attachments import (
 )
 from core.storage.layout import DataDirectoryLayout
 
+_EMPTY_ID3_TAG = b"ID3\x04\x00\x00\x00\x00\x00\x00"
 _OOXML_PREFIX = "application/vnd.openxmlformats-officedocument."
 _DOCX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 _OOXML_FORMATS = (
@@ -67,7 +68,7 @@ _DOCX_CONTENT_TYPES = (
     [
         ("photo.jpg", b"\xff\xd8\xff\x00\x10", "image/jpeg"),
         ("diagram.png", b"\x89PNG\r\n\x1a\n\x00\x00\x00", "image/png"),
-        ("song.mp3", b"ID3\x04\x00mp3-data", "audio/mpeg"),
+        ("song.mp3", _EMPTY_ID3_TAG, "audio/mpeg"),
         ("clip.wav", b"RIFF\x24\x00\x00\x00WAVEfmt ", "audio/wav"),
         ("movie.mp4", b"\x00\x00\x00\x18ftypisommp4-data", "video/mp4"),
         ("report.pdf", b"%PDF-1.7\n1 0 obj\n", "application/pdf"),
@@ -77,6 +78,8 @@ _DOCX_CONTENT_TYPES = (
         ("notes.md", b"ID3 tags are read by the player.\n", "text/plain"),
         ("notes.md", b"ID3v2 notes\n", "text/plain"),
         ("file.bin", b"ID3\x04\x00", "text/plain"),
+        ("file.bin", b"ID3\x04\x00\xff\x00\x00\x00\x00", "application/octet-stream"),
+        ("file.bin", b"\xff\xfa\x90\x02", "application/octet-stream"),
         ("file.bin", b"\xff\xfa\xfc\x00", "application/octet-stream"),
         ("notes.md", b"OggS container notes\n", "text/plain"),
         ("notes.md", b"fLaC is the FLAC magic.\n", "text/plain"),
@@ -327,7 +330,7 @@ def test_failed_sidecar_publication_releases_the_new_blob_and_reservation(
     ("filename", "data", "expected_filename", "blob_suffix"),
     [
         ("camera-upload", b"\xff\xd8\xff\x00\x10", "camera-upload.jpg", ".jpg"),
-        ("voice-message", b"ID3\x04\x00mp3-data", "voice-message.mp3", ".mp3"),
+        ("voice-message", _EMPTY_ID3_TAG, "voice-message.mp3", ".mp3"),
         ("document", b"%PDF-1.7\n1 0 obj\n", "document.pdf", ".pdf"),
         ("notes", b"line one\nline two\n", "notes.txt", ".txt"),
         ("...", b"\xff\xd8\xff\x00\x10", "attachment.jpg", ".jpg"),
@@ -356,7 +359,7 @@ def test_store_names_the_attachment_and_its_blob(
     ("filename", "data", "expected_media_type"),
     [
         ("voice.ogg", b"OggS\x00\x02opus-data", "audio/ogg"),
-        ("song.mp3", b"ID3\x04\x00mp3-data", "audio/mpeg"),
+        ("song.mp3", _EMPTY_ID3_TAG, "audio/mpeg"),
         ("raw.mp3", b"\xff\xfb\x90\x00", "audio/mpeg"),
         ("raw-crc.mp3", b"\xff\xfa\x90\x00", "audio/mpeg"),
         ("low-rate.mp3", b"\xff\xe3\x38\xc0", "audio/mpeg"),
