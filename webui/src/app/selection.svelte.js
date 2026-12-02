@@ -84,6 +84,10 @@ export function createAppSelection() {
   let projectsLoaded = $state(false);
 
   let projectsLoadRequestId = 0;
+  let projectOrderVersion = 0;
+  let pendingProjectOrders = 0;
+  let refreshAfterProjectOrder = false;
+  let active = true;
   // The revision of the Project order in `projects`, which a reorder names.
   let projectOrderRevision = 0;
 
@@ -94,7 +98,7 @@ export function createAppSelection() {
   // project seeds and updates this mirror; otherwise the Projects view keeps
   // the user's last management selection.
   let managedProjectId = $state(
-    initialSelectedProjectId || readStoredManagedProjectId(),
+    readStoredManagedProjectId() || initialSelectedProjectId,
   );
 
   // The remembered active agent inside the selected project (tri-state: null =
@@ -180,14 +184,20 @@ export function createAppSelection() {
   };
 
   const loadProjects = async () => {
+    if (pendingProjectOrders) {
+      refreshAfterProjectOrder = true;
+      return false;
+    }
     const requestId = projectsLoadRequestId + 1;
     projectsLoadRequestId = requestId;
+    const orderVersion = projectOrderVersion;
     try {
       // Chat's Agent picker shows every Project's Team from the cached scans.
       const result = await listProjects({ includeScan: true });
       if (requestId !== projectsLoadRequestId) {
         return false;
       }
+      if (orderVersion !== projectOrderVersion) return loadProjects();
       projects = catalogEntries(
         result?.projects,
         (row) => row?.project_id,
@@ -225,6 +235,7 @@ export function createAppSelection() {
   // `projects` shows it at once; a refused order restores the previous list,
   // reloads it and rethrows for the caller to report.
   const saveProjectOrder = async (projectIds) => {
+    pendingProjectOrders += 1;
     const previous = projects;
     projects = [
       ...projectIds
@@ -233,16 +244,24 @@ export function createAppSelection() {
       ...previous.filter((project) => !projectIds.includes(project.project_id)),
     ];
     // A read in flight still carries the previous order.
-    projectsLoadRequestId += 1;
+    projectOrderVersion += 1;
     try {
       const result = await reorderProjects(projectIds, projectOrderRevision);
-      if (Number.isInteger(result?.order_revision)) {
+      if (active && Number.isInteger(result?.order_revision)) {
         projectOrderRevision = result.order_revision;
       }
     } catch (error) {
-      projects = previous;
-      void loadProjects();
+      if (active) {
+        projects = previous;
+        refreshAfterProjectOrder = true;
+      }
       throw error;
+    } finally {
+      pendingProjectOrders -= 1;
+      if (active && !pendingProjectOrders && refreshAfterProjectOrder) {
+        refreshAfterProjectOrder = false;
+        await loadProjects();
+      }
     }
   };
 
@@ -378,6 +397,7 @@ export function createAppSelection() {
   }
 
   function destroy() {
+    active = false;
     agentsLoadRequestId += 1;
     projectsLoadRequestId += 1;
   }
