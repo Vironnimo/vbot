@@ -359,9 +359,7 @@ class BackgroundTasksTool:
                 "invalid_arguments", "For a local command, read the log file named in its status."
             )
         if report.log_path is None:
-            return tool_failure(
-                "output_unavailable", "No output file is available for this command."
-            )
+            return _unavailable_output_page(report, "This command has no output file.")
         try:
             window = normalize_read_arguments(
                 {k: arguments[k] for k in ("offset", "limit") if k in arguments}
@@ -372,11 +370,13 @@ class BackgroundTasksTool:
         except ValueError as error:
             return tool_failure("invalid_arguments", str(error))
         except OSError:
-            return tool_failure("output_unavailable", "The command's output file is unavailable.")
+            page = None
         await context.revalidate_permissions(force_refresh=True)
         context.permissions.require_ssh_access()
         if context.ssh_directory is None or context.ssh_directory.host != report.ssh_host:
             return tool_failure("task_not_found", "This command belongs to another SSH host.")
+        if page is None:
+            return _unavailable_output_page(report, "The output file could not be read.")
         data = page.data()
         if page.next_offset is not None:
             data["next_offset"] = str(page.next_offset)
@@ -709,6 +709,15 @@ def _ended(
     if location is not None:
         data["next"] = f"{data['next']} {location}" if "next" in data else location
     return data
+
+
+def _unavailable_output_page(report: CommandReport, reason: str) -> JsonObject:
+    call = {"action": "status", "id": report.command_id}
+    return tool_failure(
+        "output_unavailable",
+        f"{reason} Command status: {report.status}. For its available output, "
+        f"call {BACKGROUND_TASKS_TOOL_NAME} {json.dumps(call)}.",
+    )
 
 
 def _no_input(names: ToolNames) -> str:
