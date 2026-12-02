@@ -41,7 +41,7 @@ from urllib.parse import urlsplit
 from cli._progress import operation_progress
 from cli._server_target import CommandResult, RpcFailure, ServerInstance, is_loopback_target
 from cli.formatting import inline_text
-from cli.sign_ins import PendingPairing, SignIn, SignInStore, SignInStoreError
+from cli.sign_ins import PendingPairing, SignIn, SignInStore, SignInStoreError, pairing_time
 from core.utils.http_status import parse_retry_after
 from core.utils.timestamps import utc_now_timestamp
 
@@ -146,7 +146,7 @@ class _Pairing:
         if response.status_code != 200:
             raise _StopError(self._refused(response, "GET " + _STATUS_PATH, "Nothing was changed."))
         body = _json(response)
-        if body is None or not isinstance(body.get("mode"), str):
+        if body is None or body.get("mode") not in ("local", "lan", "authenticated"):
             raise _StopError(self._done(self._not_vbot(response), ok=False))
         return body
 
@@ -156,24 +156,35 @@ class _Pairing:
             raise _StopError(self._refused(response, "POST " + _START_PATH, "Nothing was stored."))
         body = _json(response) or {}
         request_id, code, secret = (body.get(key) for key in ("request_id", "code", "poll_secret"))
-        expires_in, interval = body.get("expires_in"), body.get("poll_interval")
+        expires_in = pairing_time(body.get("expires_in"))
+        interval = pairing_time(body.get("poll_interval"))
         if not (
             all(isinstance(value, str) and value for value in (request_id, code, secret))
             and _PAIRING_CODE.fullmatch(str(code))
-            and isinstance(expires_in, (int, float))
-            and isinstance(interval, (int, float))
+            and expires_in is not None
+            and interval is not None
         ):
-            raise _StopError(self._done(self._not_vbot(response), ok=False))
+            raise _StopError(self._done(self._not_vbot(response, pairing_started=True), ok=False))
         pending = PendingPairing(
             origin=self.origin,
             request_id=str(request_id),
             poll_secret=str(secret),
             code=str(code),
             name=name,
-            expires_at=self.clock() + float(expires_in),
-            poll_interval=max(1.0, float(interval)),
+            expires_at=self.clock() + expires_in,
+            poll_interval=max(1.0, interval),
         )
-        self.store.save_pending(pending)
+        try:
+            self.store.save_pending(pending)
+        except SignInStoreError as exc:
+            raise _StopError(
+                self._done(
+                    f"Pairing started at {self.origin}, "
+                    f"but this computer could not save the request: {exc}. "
+                    "Leave this request unapproved. Fix the local sign-in store and pair again.",
+                    ok=False,
+                )
+            ) from exc
         return pending
 
     def _announce(self, pending: PendingPairing, *, resumed: bool) -> None:
@@ -206,8 +217,8 @@ class _Pairing:
                     _POLL_PATH,
                     json={"request_id": pending.request_id, "poll_secret": pending.poll_secret},
                 )
-            except _request_errors() as exc:
-                problem = f"The last check could not reach the server ({type(exc).__name__})."
+            except _request_errors():
+                problem = "The last check received no answer from the server."
             else:
                 body = _json(response) or {}
                 result = body.get("status") if response.status_code == 200 else None
@@ -299,12 +310,20 @@ class _Pairing:
         try:
             return self.client.request(method, path, **kwargs)
         except _request_errors() as exc:
+            state = _request_state(exc)
+            if method == "POST" and state == "unknown":
+                effect = (
+                    "The server may have started a pairing request. "
+                    "No code was saved on this computer."
+                )
+            else:
+                effect = "No pairing was started."
             raise _StopError(
                 self._done(
-                    f"Could not reach {self.origin} ({type(exc).__name__}); nothing was changed. "
+                    f"No answer from {self.origin}. {effect} "
                     "Check the address and the network connection.",
                     ok=False,
-                    failure=RpcFailure(f"{method} {path}", _request_state(exc)),
+                    failure=RpcFailure(f"{method} {path}", state),
                 )
             ) from exc
 
@@ -314,7 +333,9 @@ class _Pairing:
         error = _error(response)
         code = error.get("code") if isinstance(error.get("code"), str) else None
         if code is None:
-            return self._done(self._not_vbot(response), ok=False)
+            return self._done(
+                self._not_vbot(response, pairing_started=request == "POST " + _START_PATH), ok=False
+            )
         explanation = access_refusal(self.instance, code)
         if code == "rate_limited":
             wait = _retry_after(response)
@@ -343,10 +364,15 @@ class _Pairing:
             "on that computer. Nothing was changed."
         ).strip()
 
-    def _not_vbot(self, response: httpx.Response) -> str:
+    def _not_vbot(self, response: httpx.Response, *, pairing_started: bool = False) -> str:
+        effect = (
+            "No new pairing code was saved on this computer."
+            if pairing_started
+            else "No sign-in was saved."
+        )
         return (
             f"The server at {self.origin} did not answer like a vBot server (HTTP "
-            f"{response.status_code}); nothing was changed. Check the address."
+            f"{response.status_code}). {effect} Check the address."
         )
 
     def _done(
@@ -391,7 +417,11 @@ def devices_pair(
     except _StopError as stop:
         return stop.result
     except SignInStoreError as exc:
-        return CommandResult(ok=False, message=f"{exc}. Nothing was changed.", instance=instance)
+        return CommandResult(
+            ok=False,
+            message=f"Could not finish pairing at {instance.url}: {exc}.",
+            instance=instance,
+        )
 
 
 def devices_logout(
@@ -402,40 +432,53 @@ def devices_logout(
     store = SignInStore()
     origin = instance.url
     try:
-        sign_in = store.sign_in(origin)
+        selected = store.entry(origin)
+        sign_in = selected.sign_in
         if sign_in is None:
-            removed = store.forget(origin)
-            message = (
-                f"Deleted this computer's unusable sign-in and pairing for {origin}."
-                if removed
-                else f"This computer has no sign-in for {origin}; nothing was changed."
-            )
+            local = store.forget(selected)
+            if local == "replaced":
+                message = f"Kept this computer's newer sign-in or pairing for {origin}."
+            elif local == "removed":
+                message = f"Deleted this computer's unusable sign-in or pairing for {origin}."
+            else:
+                message = f"This computer has no sign-in for {origin}; nothing was changed."
             return CommandResult(ok=True, message=message, instance=instance)
-        outcome, revoked = _revoke_own_device(instance, sign_in, transport)
-        store.forget(origin)
     except SignInStoreError as exc:
         return CommandResult(ok=False, message=f"{exc}. Nothing was changed.", instance=instance)
     device = f'"{_shown(sign_in.device_name)}" (device {_shown(sign_in.device_id)})'
+    outcome, revoked = _revoke_own_device(instance, sign_in, transport)
     if revoked == "revoked":
-        message = (
-            f"Signed out of {origin}: revoked {device} there and deleted this computer's sign-in."
-        )
+        remote_result = f"The server at {origin} revoked {device}."
     elif revoked == "gone":
-        message = (
-            f"Signed out of {origin}: the server no longer accepted {device}, and this computer's "
-            "sign-in is deleted."
-        )
+        remote_result = f"The server at {origin} no longer accepted {device}."
+    elif revoked == "absent":
+        remote_result = f"The server at {origin} reported that {device} was already absent."
     else:
-        message = (
-            f"Deleted this computer's sign-in for {origin}, but {outcome}, so {device} stays "
-            "listed there until it is revoked in the WebUI (Settings > Access & devices) or "
-            "unused for 90 days."
+        remote_result = (
+            f"Revocation of {device} at {origin} is unconfirmed: {outcome}. "
+            "If it is still listed in the WebUI (Settings > Access & devices), revoke it there."
         )
+    try:
+        local = store.forget(selected)
+    except SignInStoreError as exc:
+        return CommandResult(
+            ok=False,
+            message=f"{remote_result} Could not remove this computer's sign-in: {exc}. "
+            f"After fixing the store, use vbot devices logout {origin} if you still want "
+            "to remove this computer's current sign-in.",
+            instance=instance,
+        )
+    if local == "replaced":
+        local_result = f"Kept this computer's newer sign-in or pairing for {origin}."
+    elif local == "absent":
+        local_result = f"The original sign-in for {origin} was already removed from this computer."
+    else:
+        local_result = f"Deleted this computer's sign-in for {origin}."
     return CommandResult(
         ok=True,
-        message=message,
+        message=f"{local_result} {remote_result}",
         instance=instance,
-        attention=() if revoked != "kept" else ("the Device stays listed on the server",),
+        attention=() if revoked != "unconfirmed" else ("server-side revocation is unconfirmed",),
     )
 
 
@@ -453,11 +496,11 @@ def device_name(label: str, computer: str) -> str:
 
 def _revoke_own_device(
     instance: ServerInstance, sign_in: SignIn, transport: httpx.BaseTransport | None
-) -> tuple[str, Literal["revoked", "gone", "kept"]]:
+) -> tuple[str, Literal["revoked", "gone", "absent", "unconfirmed"]]:
     """Call ``devices.logout`` as the Device itself; returns (reason, outcome)."""
 
     if urlsplit(instance.url).scheme != "https":
-        return "the saved sign-in uses plain http:// and its token was not sent", "kept"
+        return "the saved sign-in uses plain http:// and its token was not sent", "unconfirmed"
     try:
         with _client(instance, transport) as client:
             response = client.post(
@@ -465,16 +508,23 @@ def _revoke_own_device(
                 json={"method": "devices.logout", "params": {}},
                 headers={"Authorization": f"Bearer {sign_in.token}"},
             )
-    except _request_errors() as exc:
-        return f"the server could not be reached ({type(exc).__name__})", "kept"
+    except _request_errors():
+        return "no answer was received", "unconfirmed"
     if response.status_code == 401:
         return "", "gone"
     body = _json(response) or {}
     if response.status_code == 200 and body.get("ok") is True:
-        return "", "revoked"
+        result = body.get("result")
+        revoked = result.get("revoked") if isinstance(result, Mapping) else None
+        if isinstance(revoked, list) and all(isinstance(value, str) and value for value in revoked):
+            if sign_in.device_id in revoked:
+                return "", "revoked"
+            if not revoked:
+                return "", "absent"
+        return "the reply did not confirm this Device's id", "unconfirmed"
     error = _error(response)
     reason = _shown(error.get("code") or f"HTTP {response.status_code}")
-    return f"the server refused to revoke it ({reason})", "kept"
+    return f"the server did not confirm revocation ({reason})", "unconfirmed"
 
 
 def _client(instance: ServerInstance, transport: httpx.BaseTransport | None) -> httpx.Client:

@@ -37,7 +37,8 @@ def test_a_sign_in_round_trips_and_stays_readable_by_its_owner_only(tmp_path: Pa
     else:
         assert stat.S_IMODE(store.path.stat().st_mode) == 0o600
         assert stat.S_IMODE(store.path.parent.stat().st_mode) == 0o700
-    assert store.forget(ORIGIN) and not store.forget(ORIGIN)
+    assert store.forget(store.entry(ORIGIN)) == "removed"
+    assert store.forget(store.entry(ORIGIN)) == "absent"
     assert store.sign_in(ORIGIN) is None
 
 
@@ -50,7 +51,7 @@ def test_a_token_this_account_cannot_open_signs_in_nothing(tmp_path: Path) -> No
     store.path.write_text(json.dumps(document), encoding="utf-8")
 
     assert store.sign_in(ORIGIN) is None
-    assert store.forget(ORIGIN)
+    assert store.forget(store.entry(ORIGIN)) == "removed"
 
 
 def test_settling_an_old_pairing_preserves_a_replacement(tmp_path: Path) -> None:

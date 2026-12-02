@@ -15,7 +15,7 @@ from cli import main as cli_main
 from cli._server_target import resolve_instance
 from cli.device_pairing import devices_logout, devices_pair
 from cli.server_management import CommandResult, ServerInstance
-from cli.sign_ins import SignIn, SignInStore
+from cli.sign_ins import PendingPairing, SignIn, SignInEntry, SignInStore
 
 ORIGIN = "https://vbot.example.com"
 TOKEN = "vbt_dev7_" + "t" * 43
@@ -35,7 +35,7 @@ class FakeServer:
 
     def __init__(self, polls: list[httpx.Response | Exception] | None = None) -> None:
         self.status: dict[str, Any] = dict(_UNAUTHENTICATED)
-        self.start = httpx.Response(
+        self.start: httpx.Response | Exception = httpx.Response(
             200,
             json={
                 "request_id": "pr_1",
@@ -309,6 +309,23 @@ def test_pairing_without_a_need_changes_nothing(
         pytest.param(
             httpx.Response(404, text="Not Found"), None, "did not answer like a vBot", id="foreign"
         ),
+        pytest.param(httpx.ReadTimeout("lost reply"), None, "may have started", id="unknown-start"),
+        pytest.param(httpx.ConnectError("offline"), None, "No pairing was started", id="not-sent"),
+        pytest.param(
+            httpx.Response(
+                200,
+                json={
+                    "request_id": "pr_1",
+                    "code": "K7QM-4XPA",
+                    "poll_secret": POLL_SECRET,
+                    "expires_in": 600,
+                    "poll_interval": 0,
+                },
+            ),
+            None,
+            "did not answer like a vBot",
+            id="invalid-pairing-time",
+        ),
         pytest.param(
             httpx.Response(
                 200,
@@ -329,7 +346,7 @@ def test_pairing_without_a_need_changes_nothing(
 def test_a_refused_start_stores_nothing(
     remote: ServerInstance,
     clock: FakeClock,
-    start: httpx.Response,
+    start: httpx.Response | Exception,
     code: str | None,
     expected: str,
 ) -> None:
@@ -371,9 +388,25 @@ def test_pairing_over_plain_http_starts_nothing(
         pytest.param(
             ORIGIN, refused(401, "auth_required"), "no longer accepted", id="already-revoked"
         ),
-        pytest.param(ORIGIN, httpx.ConnectError("offline"), "stays listed", id="unreachable"),
-        pytest.param("http://localhost:9000", None, "stays listed", id="plain-http-tunnel"),
-        pytest.param("http://192.168.1.5:8420", None, "stays listed", id="plain-http-lan"),
+        pytest.param(ORIGIN, httpx.ConnectError("offline"), "unconfirmed", id="unreachable"),
+        pytest.param(ORIGIN, httpx.ReadTimeout("offline"), "unconfirmed", id="lost-answer"),
+        pytest.param(
+            ORIGIN,
+            httpx.Response(200, json={"ok": True, "result": {"revoked": []}}),
+            "already absent",
+            id="already-absent",
+        ),
+        pytest.param(
+            ORIGIN,
+            httpx.Response(200, json={"ok": True, "result": {"revoked": ["dev8"]}}),
+            "unconfirmed",
+            id="other-device",
+        ),
+        pytest.param(
+            ORIGIN, httpx.Response(200, json={"ok": True}), "unconfirmed", id="missing-result"
+        ),
+        pytest.param("http://localhost:9000", None, "unconfirmed", id="plain-http-tunnel"),
+        pytest.param("http://192.168.1.5:8420", None, "unconfirmed", id="plain-http-lan"),
     ],
 )
 def test_logout_revokes_the_device_and_always_deletes_the_sign_in(
@@ -400,3 +433,44 @@ def test_logout_revokes_the_device_and_always_deletes_the_sign_in(
     assert SignInStore().sign_in(origin) is None
     assert not devices_logout(remote, transport=server.transport()).attention
     assert len(server.requests) == (1 if origin.startswith("https:") else 0)
+
+
+def test_logout_keeps_the_server_result_when_local_cleanup_fails(
+    remote: ServerInstance, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = SignInStore()
+    store.save_sign_in(SignIn(ORIGIN, TOKEN, "dev7", "desk", "2026-10-17T10:00:00Z"))
+
+    def fail(_store: SignInStore, _selected: SignInEntry) -> None:
+        raise device_pairing.SignInStoreError("test sign-in store is read-only")
+
+    monkeypatch.setattr(SignInStore, "forget", fail)
+    result = devices_logout(remote, transport=FakeServer().transport())
+
+    assert not result.ok and "revoked" in result.message and "dev7" in result.message
+    assert f"vbot devices logout {ORIGIN}" in result.message
+    assert TOKEN not in result.message and store.sign_in(ORIGIN) is not None
+
+
+@pytest.mark.parametrize("replacement", ["sign_in", "pairing"])
+def test_logout_preserves_new_credentials_written_during_the_request(
+    remote: ServerInstance, replacement: str
+) -> None:
+    store = SignInStore()
+    original = SignIn(ORIGIN, TOKEN, "dev7", "old", "2026-10-17T10:00:00Z")
+    fresh = SignIn(ORIGIN, TOKEN + "x", "dev8", "new", "2026-10-18T10:00:00Z")
+    pending = PendingPairing(ORIGIN, "pr_2", POLL_SECRET, "3VJD-GYMA", "new", 1.8e9, 2.0)
+    store.save_sign_in(original)
+    server = FakeServer()
+
+    def replace_during_request(request: httpx.Request) -> httpx.Response:
+        if replacement == "sign_in":
+            store.save_sign_in(fresh)
+        else:
+            store.save_pending(pending)
+        return server.handle(request)
+
+    result = devices_logout(remote, transport=httpx.MockTransport(replace_during_request))
+    assert result.ok and "newer" in result.message
+    assert store.sign_in(ORIGIN) == (fresh if replacement == "sign_in" else None)
+    assert store.pending(ORIGIN) == (pending if replacement == "pairing" else None)
