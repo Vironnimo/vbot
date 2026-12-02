@@ -22,7 +22,7 @@ from core.model_tasks import (
     EmbeddingUsage,
 )
 from core.models.pricing import TokenPricing, TokenRates
-from core.providers.errors import ProviderAuthError
+from core.providers.errors import ProviderAuthError, ProviderContextOverflowError
 from core.recall import IndexStatus, PassageIndex, SemanticIndexer
 from core.recall.passage_index import VectorHeader
 from core.recall.semantic_indexer import _index_scopes
@@ -117,12 +117,12 @@ class _Embeddings(StubEmbeddings):
 
 
 def _provider_failure(
-    status: int, *, retryable: bool = False, retry_after: float | None = None
+    status: int, *, retryable: bool = False, retry_after: float | None = None, detail: str = ""
 ) -> EmbeddingExecutionError:
     cause = ProviderError(f"HTTP {status}", retryable=retryable)
     cause.status_code = status
     cause.retry_after = retry_after
-    error = EmbeddingExecutionError(f"embedding request failed: HTTP {status}")
+    error = EmbeddingExecutionError(f"embedding request failed: HTTP {status} {detail}".rstrip())
     error.__cause__ = cause
     return error
 
@@ -593,22 +593,42 @@ async def test_a_skip_before_the_first_pin_survives_only_its_binding(
         assert (counts.indexed, counts.waiting, counts.skipped) == (1, 0, 0)
 
 
-async def test_batch_whose_every_text_fails_alone_stops_without_skipping(
-    index: PassageIndex, sessions: ChatSessionManager
+@pytest.mark.parametrize(
+    "rejection", ["unknown-field", "remote-length-check", "local-length-check"]
+)
+async def test_batch_whose_every_text_fails_alone(
+    index: PassageIndex, sessions: ChatSessionManager, rejection: str
 ) -> None:
-    _conversation(sessions, "one", "fruit a", 1)
-    _conversation(sessions, "two", "fruit b", 2)
-    embeddings = _Embeddings(reject=lambda _texts: _provider_failure(400))
-    indexer = _indexer(index, sessions, embeddings)
+    for day, text in enumerate(("short", "longer one", "longer two"), start=1):
+        _conversation(sessions, f"day-{day}", text, day)
+
+    def reject(texts: list[str]) -> BaseException | None:
+        if rejection == "unknown-field":
+            return _provider_failure(400, detail="unknown field 'input_tokens'")
+        if all(len(text) <= 5 for text in texts):
+            return None
+        if rejection == "local-length-check":
+            return EmbeddingInputTooLongError("too long")
+        error = EmbeddingExecutionError("overflow")
+        error.__cause__ = ProviderContextOverflowError("overflow")
+        return error
+
+    embeddings = _Embeddings(reject=reject)
+    embeddings.local = rejection == "local-length-check"
+    indexer = _indexer(index, sessions, embeddings, batch_size=2)
 
     await indexer.run_pass()
     status = await indexer.status()
 
-    assert len(embeddings.embed_calls) == 3
-    assert (status.state, status.waiting, status.skipped) == ("error", 2, 0)
-    assert status.last_error is not None
-    assert status.last_error.code == "provider_rejected"
-    assert status.next_attempt_at == _at(30)
+    if rejection != "unknown-field":
+        assert (status.state, status.waiting, status.skipped, status.indexed) == ("idle", 0, 2, 1)
+        assert ["short"] in embeddings.embed_calls
+    else:
+        assert len(embeddings.embed_calls) == 3
+        assert (status.state, status.waiting, status.skipped) == ("error", 3, 0)
+        assert status.last_error is not None
+        assert status.last_error.code == "provider_rejected"
+        assert status.next_attempt_at == _at(30)
 
 
 @pytest.mark.parametrize("all_zero", [False, True])
