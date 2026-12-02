@@ -3,7 +3,8 @@
   // dragging follows the pointer, the arrow keys step (Shift for larger
   // steps), Home and End jump to the bounds, and Enter or a double-click
   // resets. `width` is a `createPaneWidth` controller; the pane's left edge
-  // anchors the drag.
+  // anchors the drag. Its hint follows the pointer along the full-height edge
+  // (beside it on keyboard focus).
   import { t } from '../../lib/i18n.js';
   import { tooltip } from '../../lib/tooltip.js';
 
@@ -68,7 +69,7 @@
   aria-valuemin={width.bounds.min}
   aria-valuemax={width.bounds.max}
   aria-valuenow={width.value}
-  use:tooltip={t('common.resizeHint')}
+  use:tooltip={{ text: t('common.resizeHint'), placement: 'pointer' }}
   onpointerdown={startResize}
   onpointermove={resizeTo}
   onpointerup={stopResize}

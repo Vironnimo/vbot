@@ -84,7 +84,6 @@ export function profileTooltip(profile) {
       return { label: participantCount(count), lead, value: name };
     }),
     placement: 'right',
-    alignTo: '.swarm-row__name',
   };
 }
 
@@ -248,7 +247,6 @@ export function runTooltip(swarm, nowMs = Date.now()) {
       { label: t('swarm.participants'), value: runSize(swarm) },
     ],
     placement: 'right',
-    alignTo: '.swarm-row__name',
   };
 }
 

@@ -688,6 +688,24 @@ describe('tooltip placement', () => {
     expect(element.dataset.floatingSide).toBe('right');
   });
 
+  it('places the side tooltip of a sidebar row beyond the sidebar edge, centered on the row', () => {
+    tooltipSize = { width: 100, height: 24 };
+    const sidebar = document.createElement('aside');
+    sidebar.dataset.floatingBeside = '';
+    document.body.append(sidebar);
+    placeAt(sidebar, { left: 200, top: 0, width: 220, height: 800 });
+    const row = button('', sidebar);
+    placeAt(row, { left: 212, top: 300, width: 160, height: 40 });
+    actions.push(tooltip(row, { text: 'Hint', placement: 'right' }));
+    hover(row);
+    const element = tooltipElement();
+
+    // beyond the sidebar: 200 + 220 + 6 = 426; centered: 300 + 20 - 12.
+    expect(element.style.left).toBe('426px');
+    expect(element.style.top).toBe('308px');
+    expect(element.dataset.floatingSide).toBe('right');
+  });
+
   it('sticks a pointer placement to the cursor and falls back below the aligned element on keyboard focus', () => {
     tooltipSize = { width: 100, height: 24 };
     const row = button('');
@@ -741,6 +759,16 @@ describe('tooltip placement', () => {
       { placement: 'sideways' },
     );
     expect(element.dataset.floatingSide).toBe('top');
+
+    // An anchor too tall for above or below (a full-height separator) gets
+    // a side, vertically centered: 400 - 12.
+    element = showFor(
+      { left: 300, top: 0, width: 6, height: 800 },
+      { placement: 'bottom' },
+    );
+    expect(element.dataset.floatingSide).toBe('right');
+    expect(element.style.left).toBe('312px');
+    expect(element.style.top).toBe('388px');
   });
 });
 

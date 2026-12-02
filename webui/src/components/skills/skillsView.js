@@ -361,16 +361,21 @@ export function skillDeleteConfirmText(entry, agents = []) {
     : t('skills.deletePrivateConfirm', { name: entry.name, owner });
 }
 
-/** What a collection's count counts. */
-export function skillCollectionCountText(collection) {
-  switch (collection?.section) {
-    case 'agents':
-      return t('skills.collectionCount.agent', { count: collection.count });
-    case 'projects':
-      return t('skills.collectionCount.project', { count: collection.count });
+/** What a collection holds, which its count beside the name counts. */
+export function skillCollectionHint(collection) {
+  if (collection?.section === 'agents') return t('skills.collectionHint.agent');
+  if (collection?.section === 'projects')
+    return t('skills.collectionHint.project');
+  switch (collection?.key) {
+    case 'global':
+      return t('skills.collectionHint.global');
+    case 'bundled':
+      return t('skills.collectionHint.bundled');
+    case 'shared':
+      return t('skills.collectionHint.shared');
+    case ARCHIVED_COLLECTION:
+      return t('skills.collectionHint.archived');
     default:
-      return collection?.key === ARCHIVED_COLLECTION
-        ? t('skills.collectionCount.archived', { count: collection.count })
-        : t('skills.collectionCount.library', { count: collection?.count });
+      return t('skills.collectionHint.all');
   }
 }

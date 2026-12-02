@@ -226,9 +226,16 @@ export default Object.freeze({
   'skills.details.access': 'Access',
   'skills.details.notes': 'Requirements',
   'skills.details.missing': 'Missing',
-  'skills.collectionCount.library': 'Skill packages: {count}',
-  'skills.collectionCount.agent': 'Skills active for this Agent: {count}',
-  'skills.collectionCount.project': 'Skills active in this Project: {count}',
+  'skills.collectionHint.all': 'Every installed skill',
+  'skills.collectionHint.global':
+    'Skills from the global folder, added skill folders and Extensions',
+  'skills.collectionHint.bundled': 'Skills that ship with vBot',
+  'skills.collectionHint.shared':
+    'Private skills their owners share with other Agents',
+  'skills.collectionHint.archived':
+    'Deleted and retired skills you can restore',
+  'skills.collectionHint.agent': 'Skills this Agent can use',
+  'skills.collectionHint.project': 'Skills active in this Project',
   'skills.access.title': 'Access',
   'skills.access.privateHelp':
     'Its owner has this private skill unless it turns it off here. Tick other Agents to share it: they use and can edit this original, if their own skill selection allows it.',
@@ -329,7 +336,6 @@ export default Object.freeze({
   'skills.empty.archived': 'No archived skills',
   'skills.empty.archivedHelp':
     'Deleted skills appear here, so you can restore them.',
-  'skills.collectionCount.archived': 'Archived skills: {count}',
   'skills.archived.deleted': 'Deleted on {date}',
   'skills.archived.absorbed': 'Merged into {target} on {date}',
   'skills.archived.inactive': 'Retired as unused on {date}',
@@ -599,6 +605,7 @@ export default Object.freeze({
   'agents.access.project': 'Project',
   'agents.details.id': 'Agent ID',
   'agents.details.modelInherited': 'Model inherited from the global defaults',
+  'agents.details.fromSharedDefaults': 'from Shared defaults',
   'agents.details.modelNotConfigured':
     'Neither this Agent nor the global defaults set a Model.',
   'agents.details.connection': 'Connection',
@@ -1011,7 +1018,6 @@ export default Object.freeze({
   'projects.rePoint.title': 'Repository not found',
   'projects.details.repository': 'Repository',
   'projects.details.id': 'Project ID',
-  'projects.details.added': 'Added',
   'projects.rePoint.description':
     'The repository folder for this project no longer exists. Point it at the new location to restore the project.',
   'projects.rePoint.dialogTitle': 'Re-point project',

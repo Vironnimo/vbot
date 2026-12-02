@@ -17,12 +17,18 @@
   import EmptyState from '../ui/EmptyState.svelte';
   import SortableList from '../ui/SortableList.svelte';
   import { t } from '$lib/i18n.js';
-  import { modelSelectionParts, modelShortName } from '$lib/modelSelection.js';
+  import {
+    modelIdParts,
+    modelSelectionParts,
+    modelShortName,
+  } from '$lib/modelSelection.js';
   import { tooltip } from '$lib/tooltip.js';
   import { moveItem } from '../ui/sortable.js';
 
   let {
     agents = [],
+    // Projects as `{ value: id, label: name }`, naming Default projects.
+    projects = [],
     selectedAgentId = '',
 
     sharedDefaultsOpen = false,
@@ -109,29 +115,45 @@
     };
   }
 
-  // The row's details card: the full Model (the row shows its short name)
-  // and whether it is inherited, then the id when a name leads.
+  // The row's details card: what the Agent is for, its full Model (the row
+  // shows its short name) and whether the Shared defaults supply it, the
+  // Project its new Sessions work in, then the id when a different name
+  // leads. The list's groups already show the placement.
   function agentDetails(agent) {
     const { model } = modelSelectionParts(agent.model);
+    const { lead, name } = modelIdParts(model);
     const inherited = agent.effective?.model?.source === 'global_default';
+    const projectId = agent.root_project_id || '';
     return {
       title: agent.name || agent.id,
-      text: inherited ? t('agents.details.modelInherited') : '',
+      text: agent.description || '',
       rows: [
-        { label: t('agents.placement.title'), value: placementText(agent) },
+        model
+          ? {
+              label: t('agents.form.model'),
+              lead,
+              value: name,
+              trail: inherited ? t('agents.details.fromSharedDefaults') : '',
+            }
+          : {
+              label: t('agents.form.model'),
+              value: t('agents.details.modelNotConfigured'),
+              tone: 'muted',
+            },
         {
-          label: t('agents.form.model'),
-          value: model || t('agents.details.modelNotConfigured'),
-          tone: model ? undefined : 'muted',
+          label: t('agents.form.project'),
+          value: projectId
+            ? projects.find((project) => project.value === projectId)?.label ||
+              projectId
+            : '',
         },
         {
           label: t('agents.details.id'),
-          value: agent.name ? agent.id : '',
+          value: agent.name && agent.name !== agent.id ? agent.id : '',
           mono: true,
         },
       ],
       placement: 'right',
-      alignTo: '.agent-item-name',
     };
   }
 
@@ -177,19 +199,6 @@
         if (!expansion[group]) expansion = { ...expansion, [group]: true };
       });
   });
-  function placementText(agent) {
-    const placement = agentPlacement(agent);
-    if (placement.orphaned) return t('agents.placement.orphaned');
-    if (placement.kind === 'private')
-      return t('agents.placement.privateTo', {
-        owner:
-          agents.find((owner) => owner.id === placement.owner_id)?.name ||
-          placement.owner_id,
-      });
-    return isChatAgent(agent)
-      ? t('agents.placement.chat')
-      : t('agents.placement.helper');
-  }
   function reorderGroup(group, from, to) {
     return onReorder(
       reorderAgentGroup(

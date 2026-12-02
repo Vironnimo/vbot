@@ -373,7 +373,7 @@ describe('ProjectsView list and selection', () => {
     );
     expect(rows[t('projects.details.repository')]).toBe('C:/repos/default');
     expect(rows[t('projects.details.id')]).toBe('demo');
-    expect(rows[t('projects.details.added')]).toContain(' · ');
+    expect(Object.keys(rows)).toHaveLength(2);
     expect(card.dataset.floatingSide).toBe('right');
 
     await waitForCondition(() =>
