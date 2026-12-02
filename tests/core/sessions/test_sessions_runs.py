@@ -221,25 +221,97 @@ async def test_schedule_history_and_read_state_follow_each_runs_source(manager):
         schedule_id="schedule_a",
     )
     await manager.start_run(later)
-    assert [
-        row["run_id"] for row in manager.notifications.recent_schedule_runs(["schedule_a"], limit=3)
-    ] == ["scheduled_6", "scheduled_5", "scheduled_4"]
-    assert manager.notifications.recent_schedule_runs(["another_schedule"], limit=3) == []
+    first = manager.notifications.recent_schedule_runs(["schedule_a"], limit=3)
+    assert [row["run_id"] for row in first["runs"]] == ["scheduled_6", "scheduled_5", "scheduled_4"]
+    rest = manager.notifications.recent_schedule_runs(
+        ["schedule_a"], before=first["next_before"], limit=3
+    )
+    assert [row["run_id"] for row in rest["runs"]] == ["scheduled_3", "scheduled_2", "scheduled_1"]
+    assert manager.notifications.recent_schedule_runs(["another_schedule"]) == {
+        "runs": [],
+        "next_before": None,
+    }
     await manager.finish_run(
         later, "completed", {"timing": _summary(later.id).timing}, completion_reason=None
     )
     timing = {**_summary(other.id).timing, "completed_at": "2026-09-19T10:01:00Z"}
     await manager.finish_run(other, "interrupted", {"timing": timing}, completion_reason=None)
     recent = manager.notifications.recent_schedule_runs(["schedule_a", "schedule_b"], limit=3)
-    assert [(row["schedule_id"], row["run_id"]) for row in recent] == [
-        ("schedule_b", "other"),
+    assert [(row["schedule_id"], row["run_id"]) for row in recent["runs"]] == [
         ("schedule_a", "later"),
+        ("schedule_b", "other"),
         ("schedule_a", "scheduled_6"),
     ]
-    assert recent[0]["status"] == "interrupted"
-    assert recent[0]["session_id"] == second_session.id
+    failed = manager.notifications.recent_schedule_runs(
+        ["schedule_a", "schedule_b"], failed_only=True
+    )["runs"]
+    assert [(row["run_id"], row["status"]) for row in failed] == [("other", "interrupted")]
+    assert failed[0]["session_id"] == second_session.id
+    assert failed[0]["duration_ms"] == 1000
     assert manager.notifications.mark_schedule_read("schedule_a", through) == 6
     assert manager.notifications.schedule_activity()["schedule_a"]["unread_count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_schedule_overview_counts_runs_by_start_window(manager):
+    from datetime import UTC, datetime, timedelta
+
+    session = manager.create("coder")
+    now = datetime(2026, 12, 2, 12, 0, tzinfo=UTC)
+    # (run id, hours before now, final status or None while running, schedule)
+    plan = [
+        ("week_old", 200, "completed", "schedule_a"),
+        ("days_old", 72, "failed", "schedule_a"),
+        ("hours_old", 5, "completed", "schedule_a"),
+        ("recent_failure", 2, "interrupted", "schedule_b"),
+        ("still_running", 30, None, "schedule_a"),
+        ("foreign", 1, "completed", "other_schedule"),
+    ]
+    for run_id, hours, status, schedule in plan:
+        run = Run(
+            run_id=run_id,
+            agent_id="coder",
+            session_id=session.id,
+            run_kind=RunKind.CRON,
+            schedule_id=schedule,
+        )
+        run.created_at = (now - timedelta(hours=hours)).isoformat()
+        await manager.start_run(run)
+        if status is not None:
+            timing = {**_summary(run_id).timing, "duration_ms": 1000 * hours}
+            await manager.finish_run(run, status, {"timing": timing}, completion_reason=None)
+
+    overview = manager.notifications.schedule_overview(
+        ["schedule_a", "schedule_b"],
+        day_since=now - timedelta(days=1),
+        week_since=now - timedelta(days=7),
+    )
+
+    assert overview["summary"] == {
+        "day": {
+            "runs": 2,
+            "completed": 1,
+            "failed": 0,
+            "interrupted": 1,
+            "cancelled": 0,
+            "avg_duration_ms": 3500,
+        },
+        "week": {
+            "runs": 4,
+            "completed": 1,
+            "failed": 1,
+            "interrupted": 1,
+            "cancelled": 0,
+            "avg_duration_ms": 26333,
+        },
+        "running": 1,
+    }
+    assert [(row["run_id"], row["schedule_id"]) for row in overview["runs"]] == [
+        ("still_running", "schedule_a"),
+        ("recent_failure", "schedule_b"),
+        ("hours_old", "schedule_a"),
+    ]
+    assert overview["runs"][0]["completed_at"] is None
 
 
 def _summary(run_id: str, change_stats: dict[str, object] | None = None) -> ChatMessage:

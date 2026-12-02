@@ -552,9 +552,6 @@ describe('CronView', () => {
     expect(
       document.querySelector('.cron-dashboard .attention').textContent,
     ).toContain('Provider timed out');
-    expect(
-      document.querySelector('.cron-dashboard .entry').textContent,
-    ).toContain('Today 10:30');
     expect(document.getElementById('cron-job-prompt')).toBeNull();
 
     // The row's details card explains the dot and carries what the row omits.
@@ -605,43 +602,193 @@ describe('CronView', () => {
     ).toContain('Provider timed out');
   });
 
-  it('opens Overview, follows a recent Run to its Session and a date to its job and settings', async () => {
+  it('opens Overview with its numbers, timeline, week ahead and paged Runs', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-10-24T12:00:00Z'));
     listCronJobsMock.mockResolvedValue({
-      jobs: [cronJob({ id: 'job-first', status: 'active' })],
+      jobs: [
+        cronJob({ id: 'job-first', name: 'Morning digest', status: 'active' }),
+        cronJob({ id: 'job-quiet', name: 'Quiet one', status: 'paused' }),
+      ],
+      system_timezone: 'UTC',
     });
-
+    const run = (run_key, status, started_at, extra = {}) => ({
+      schedule_id: 'job-first',
+      run_key,
+      run_id: `run-${run_key}`,
+      agent_id: 'coder',
+      project_id: 'work',
+      session_id: `session-${run_key}`,
+      status,
+      started_at,
+      completed_at: started_at,
+      duration_ms: 65000,
+      ...extra,
+    });
+    const counts = (runs, completed, failed, interrupted) => ({
+      runs,
+      completed,
+      failed,
+      interrupted,
+      cancelled: 0,
+      avg_duration_ms: 65000,
+    });
+    // One failure this morning above twenty successes yesterday.
+    const finished = [
+      run(8, 'interrupted', '2026-10-24T06:00:00Z'),
+      ...Array.from({ length: 20 }, (_, index) =>
+        run(
+          7 - index,
+          'completed',
+          new Date(Date.UTC(2026, 9, 23, 22) - index * 3600000).toISOString(),
+        ),
+      ),
+    ];
+    const recentCalls = [];
     const onOpenSession = vi.fn();
     const fallback = createAgentListRpcMock();
-    rpcMock.mockImplementation((method, params) =>
-      method === 'automation.recent_runs'
-        ? Promise.resolve({
+    rpcMock.mockImplementation(async (method, params) => {
+      if (method === 'automation.overview')
+        return {
+          now: '2026-10-24T12:00:00.000000Z',
+          summary: {
+            day: counts(3, 1, 0, 1),
+            week: counts(10, 8, 1, 1),
+            running: 1,
+          },
+          timeline: {
+            since: '2026-10-23T12:00:00.000000Z',
+            until: '2026-10-25T12:00:00.000000Z',
             runs: [
+              run(9, 'running', '2026-10-24T11:30:00Z', {
+                completed_at: null,
+                duration_ms: null,
+              }),
+              run(8, 'interrupted', '2026-10-24T06:00:00Z'),
+            ],
+            fires: [{ job_id: 'job-first', fire_at: '2026-10-24T18:00:00Z' }],
+          },
+          upcoming: {
+            until: '2026-10-31T12:00:00.000000Z',
+            days: [
               {
-                schedule_id: 'job-first',
-                run_key: 1,
-                run_id: 'one',
-                agent_id: 'coder',
-                project_id: 'work',
-                session_id: 'review',
-                status: 'interrupted',
-                completed_at: '2026-10-24T10:00:00Z',
+                date: '2026-10-25',
+                job_id: 'job-first',
+                first_fire_at: '2026-10-25T06:00:00Z',
+                count: 500,
+                capped: true,
+              },
+              {
+                date: '2026-10-24',
+                job_id: 'job-first',
+                first_fire_at: '2026-10-24T18:00:00Z',
+                count: 1,
               },
             ],
-          })
-        : fallback(method, params),
-    );
+            incomplete: false,
+          },
+        };
+      if (method === 'statistics.report')
+        return {
+          runs: { by_origin: [{ origin: 'automation', cost_usd: 1.5 }] },
+        };
+      if (method === 'automation.recent_runs') {
+        recentCalls.push(params);
+        const matching = finished.filter(
+          (item) =>
+            (!params.before || item.run_key < params.before) &&
+            (!params.failed_only || item.status !== 'completed'),
+        );
+        const page = matching.slice(0, params.limit);
+        return {
+          runs: page,
+          next_before:
+            matching.length > params.limit ? page.at(-1).run_key : null,
+        };
+      }
+      return fallback(method, params);
+    });
     mountView({ onOpenSession });
     await waitForCondition(() =>
       document.querySelector('.cron-dashboard .outcome'),
     );
     expect(document.querySelector('.cron-dashboard .attention')).toBeNull();
     expect(document.getElementById('cron-finished-toggle')).toBeNull();
-    document
-      .querySelector('.cron-dashboard .outcome')
-      .closest('button')
+
+    // Headline numbers: the day's and week's counts and the week's cost.
+    await waitForCondition(
+      () =>
+        !document
+          .querySelector('.tile--cost .tile__value')
+          .textContent.includes('…'),
+    );
+    const tile = (id) => document.querySelector(`.tile--${id}`).textContent;
+    expect(tile('runs')).toContain(
+      t('cron.dashboard.tile.runsWeek', { count: '10' }),
+    );
+    expect(document.querySelector('.tile--runs .tile__value').textContent).toBe(
+      '3',
+    );
+    expect(
+      document.querySelector('.tile--failed .tile__value').textContent,
+    ).toBe('2');
+    expect(tile('success')).toContain('80');
+    expect(
+      document.querySelector('.tile--running .tile__value').textContent,
+    ).toBe('1');
+    expect(tile('cost')).toContain('1.5');
+    expect(rpcMock).toHaveBeenCalledWith('statistics.report', {
+      since: '2026-10-17T12:00:00.000Z',
+      sections: ['runs'],
+    });
+
+    // One lane per Automation with Runs or fires; a dot opens its Session.
+    const lanes = document.querySelectorAll('.cron-timeline .lane');
+    expect(
+      [...lanes].map((lane) => lane.querySelector('.lane-name').textContent),
+    ).toEqual(['Morning digest']);
+    expect(lanes[0].querySelectorAll('.run')).toHaveLength(2);
+    expect(lanes[0].querySelector('.run--info')).toBeTruthy();
+    expect(lanes[0].querySelectorAll('.fire')).toHaveLength(1);
+    lanes[0].querySelector('.run--warn').click();
+    expect(onOpenSession).toHaveBeenLastCalledWith('coder@work', 'session-8');
+
+    // The week ahead by day, with each day's count, a capped one as a minimum.
+    const upcoming = document.querySelector('.cron-dashboard .upcoming');
+    expect(
+      [...upcoming.querySelectorAll('.day')].map((day) =>
+        day.textContent.trim(),
+      ),
+    ).toEqual([t('cron.day.today'), t('cron.day.tomorrow')]);
+    const dates = upcoming.querySelectorAll('.entry');
+    expect(dates[0].textContent).toContain('18:00');
+    expect(dates[1].textContent).toContain(
+      t('cron.dashboard.fireCountCapped', { count: 500 }),
+    );
+
+    // Finished Runs page by start and filter to failures.
+    const recent = document.querySelector('.cron-dashboard .recent');
+    expect(recent.querySelectorAll('.entry')).toHaveLength(20);
+    [...recent.querySelectorAll('button')]
+      .find((button) => button.textContent.trim() === t('cron.runs.more'))
       .click();
-    expect(onOpenSession).toHaveBeenCalledWith('coder@work', 'review');
-    document.querySelector('.cron-dashboard .entry').click();
+    await waitForCondition(
+      () => recent.querySelectorAll('.entry').length === 21,
+    );
+    expect(
+      [...recent.querySelectorAll('.day')].map((day) => day.textContent.trim()),
+    ).toEqual([t('cron.day.today'), t('cron.day.yesterday')]);
+    expect(recent.textContent).not.toContain(t('cron.runs.more'));
+    document.getElementById('cron-recent-tab-failed').click();
+    await waitForCondition(() => recentCalls.at(-1)?.failed_only === true);
+    await waitForCondition(
+      () => recent.querySelectorAll('.entry').length === 1,
+    );
+    recent.querySelector('.outcome').closest('button').click();
+    expect(onOpenSession).toHaveBeenLastCalledWith('coder@work', 'session-8');
+
+    // A date opens its Automation.
+    dates[0].click();
     flushSync();
     const panels = ['runs', 'settings'].map((id) =>
       document.getElementById(
@@ -669,7 +816,7 @@ describe('CronView', () => {
       'Default cron prompt',
     );
     expect(document.getElementById('cron-job-name').value).toBe(
-      'Default scheduled run',
+      'Morning digest',
     );
     expect(document.querySelectorAll('.cron-summary-item')).toHaveLength(4);
     expect(document.getElementById('cron-execution-title')).toBeTruthy();
@@ -1932,6 +2079,8 @@ function createAgentListRpcMock(agents = defaultAgents(), channels = []) {
   return async (method) => {
     if (method === 'automation.runs' || method === 'automation.recent_runs')
       return { runs: [], next_before: null };
+    if (method === 'automation.overview') return emptyOverview();
+    if (method === 'statistics.report') return { runs: { by_origin: [] } };
     if (method === 'agent.list') {
       return { agents };
     }
@@ -1940,6 +2089,24 @@ function createAgentListRpcMock(agents = defaultAgents(), channels = []) {
     }
 
     throw new Error(`Unexpected RPC method: ${method}`);
+  };
+}
+
+function emptyOverview() {
+  const now = new Date().toISOString();
+  const counts = {
+    runs: 0,
+    completed: 0,
+    failed: 0,
+    interrupted: 0,
+    cancelled: 0,
+    avg_duration_ms: null,
+  };
+  return {
+    now,
+    summary: { day: counts, week: counts, running: 0 },
+    timeline: { since: now, until: now, runs: [], fires: [] },
+    upcoming: { until: now, days: [], incomplete: false },
   };
 }
 

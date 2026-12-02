@@ -166,22 +166,76 @@ def schedule_runs(
     }
 
 
+_SCHEDULE_RUNS = (
+    "FROM run_notifications AS n JOIN runs AS r ON r.run_key = n.run_key "
+    "JOIN sessions AS s ON s.session_key = n.session_key "
+    "WHERE n.schedule_id IN (SELECT value FROM json_each(?)) AND s.state = 'live' "
+    "AND NOT EXISTS (SELECT 1 FROM entries AS e WHERE e.entry_key = r.end_entry_key "
+    "AND e.superseded_at_seq IS NOT NULL) "
+)
+_SCHEDULE_RUN_FIELDS = (
+    "SELECT n.schedule_id, r.run_key, r.run_id, r.status, r.started_at, r.completed_at, "
+    "r.duration_ms, s.agent_id, s.project_id, s.session_id "
+)
+
+
 def recent_schedule_runs(
-    connection: sqlite3.Connection, schedule_ids: Sequence[str], limit: int
-) -> list[JsonObject]:
+    connection: sqlite3.Connection,
+    schedule_ids: Sequence[str],
+    *,
+    before: int | None,
+    limit: int,
+    failed_only: bool,
+) -> JsonObject:
     rows = connection.execute(
-        "SELECT n.schedule_id, r.run_key, r.run_id, r.status, r.completed_at, "
-        "s.agent_id, s.project_id, s.session_id "
-        "FROM run_notifications AS n JOIN runs AS r ON r.run_key = n.run_key "
-        "JOIN sessions AS s ON s.session_key = n.session_key "
-        "WHERE n.schedule_id IN (SELECT value FROM json_each(?)) "
-        "AND r.completed_at IS NOT NULL AND s.state = 'live' "
-        "AND NOT EXISTS (SELECT 1 FROM entries AS e WHERE e.entry_key = r.end_entry_key "
-        "AND e.superseded_at_seq IS NOT NULL) "
-        "ORDER BY r.completed_at DESC, r.run_key DESC LIMIT ?",
-        (_store_values._json_list(schedule_ids), limit),
-    )
-    return [dict(row) for row in rows]
+        _SCHEDULE_RUN_FIELDS + _SCHEDULE_RUNS + "AND r.completed_at IS NOT NULL "
+        "AND (? IS NULL OR n.run_key < ?) "
+        "AND (? = 0 OR r.status IN ('failed', 'interrupted')) "
+        "ORDER BY n.run_key DESC LIMIT ?",
+        (_store_values._json_list(schedule_ids), before, before, int(failed_only), limit + 1),
+    ).fetchall()
+    return {
+        "runs": [dict(row) for row in rows[:limit]],
+        "next_before": rows[limit - 1]["run_key"] if len(rows) > limit else None,
+    }
+
+
+def schedule_overview(
+    connection: sqlite3.Connection,
+    schedule_ids: Sequence[str],
+    *,
+    day_since: str,
+    week_since: str,
+    timeline_limit: int,
+) -> JsonObject:
+    ids = _store_values._json_list(schedule_ids)
+    summary: JsonObject = {}
+    for window, since in (("day", day_since), ("week", week_since)):
+        row = connection.execute(
+            "SELECT COUNT(*) AS runs, "
+            "COALESCE(SUM(r.status = 'completed'), 0) AS completed, "
+            "COALESCE(SUM(r.status = 'failed'), 0) AS failed, "
+            "COALESCE(SUM(r.status = 'interrupted'), 0) AS interrupted, "
+            "COALESCE(SUM(r.status = 'cancelled'), 0) AS cancelled, "
+            "AVG(CASE WHEN r.completed_at IS NOT NULL THEN r.duration_ms END) AS avg_duration_ms "
+            + _SCHEDULE_RUNS
+            + "AND r.started_at >= ?",
+            (ids, since),
+        ).fetchone()
+        counts = dict(row)
+        average = counts["avg_duration_ms"]
+        counts["avg_duration_ms"] = None if average is None else round(average)
+        summary[window] = counts
+    running = connection.execute(
+        "SELECT COUNT(*) " + _SCHEDULE_RUNS + "AND r.status = 'running'", (ids,)
+    ).fetchone()[0]
+    summary["running"] = running
+    rows = connection.execute(
+        _SCHEDULE_RUN_FIELDS + _SCHEDULE_RUNS + "AND (r.started_at >= ? OR r.status = 'running') "
+        "ORDER BY n.run_key DESC LIMIT ?",
+        (ids, day_since, timeline_limit),
+    ).fetchall()
+    return {"summary": summary, "runs": [dict(row) for row in rows]}
 
 
 def mark_schedule_read(

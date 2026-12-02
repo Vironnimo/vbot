@@ -11,6 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -901,7 +902,7 @@ async def test_schedule_policy_filters_attention_but_keeps_unread_and_bounded_ac
             }
         ),
         schedule_runs=Mock(return_value={"runs": [], "next_before": None}),
-        recent_schedule_runs=Mock(return_value=[]),
+        recent_schedule_runs=Mock(return_value={"runs": [], "next_before": None}),
         mark_schedule_read=Mock(return_value=3),
     )
 
@@ -913,8 +914,13 @@ async def test_schedule_policy_filters_attention_but_keeps_unread_and_bounded_ac
     assert result["notification_count"] == expected
     assert result["jobs"][job.id]["unread_count"] == 3
     assert result["jobs"][job.id]["alert_at"] == job.unread_alert.at
-    assert await rpc_result(state, "automation.recent_runs") == {"runs": []}
-    notifications.recent_schedule_runs.assert_called_once_with([job.id], limit=3)
+    assert await rpc_result(state, "automation.recent_runs", before=9, failed_only=True) == {
+        "runs": [],
+        "next_before": None,
+    }
+    notifications.recent_schedule_runs.assert_called_once_with(
+        [job.id], before=9, limit=20, failed_only=True
+    )
     await rpc_result(state, "automation.runs", id=job.id)
     notifications.schedule_runs.assert_called_once_with(job.id, before=None, limit=5)
     assert await rpc_result(
@@ -963,3 +969,77 @@ async def test_operator_owns_program_and_startup_automations(kind: str) -> None:
             assert (await rpc_error(state, f"automation.{method}", **args))[
                 "code"
             ] == "access_denied"
+
+
+@pytest.mark.asyncio
+async def test_overview_projects_the_next_week_and_reads_the_run_history() -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from core.automation import CronProjection
+    from core.calendar import CalendarProjection
+
+    now = datetime(2026, 12, 2, 12, 0, tzinfo=UTC)
+    every_six_hours = _cron_job(id="six", name="Six", cron_expression="0 */6 * * *")
+    minutely = _cron_job(id="minutely", name="Minutely", cron_expression="* * * * *")
+    paused = _cron_job(id="paused", name="Paused", status="paused")
+    zone = ZoneInfo("Europe/Berlin")
+    state = _cron_state()
+    cron = state.runtime.cron_service
+    cron.list_jobs.return_value = [every_six_hours, minutely, paused]
+    cron.load_projection = AsyncMock()
+    cron.projection.return_value = CronProjection(
+        (every_six_hours, minutely, paused), zone, now, CalendarProjection([], zone)
+    )
+    state.runtime.calendar_service = SimpleNamespace(load=AsyncMock())
+    history = {"summary": {"running": 0}, "runs": [{"run_id": "r1"}]}
+    overview = Mock(return_value=history)
+
+    async def run_async(function, *args, **kwargs):
+        return function(*args, **kwargs)
+
+    state.runtime.chat_sessions = SimpleNamespace(
+        notifications=SimpleNamespace(schedule_overview=overview), run_async=run_async
+    )
+
+    result = await rpc_result(state, "automation.overview")
+
+    overview.assert_called_once_with(
+        ["six", "minutely", "paused"],
+        day_since=now - timedelta(days=1),
+        week_since=now - timedelta(days=7),
+    )
+    assert result["now"] == "2026-12-02T12:00:00.000000Z"
+    assert result["summary"] == {"running": 0}
+    assert result["timeline"]["runs"] == [{"run_id": "r1"}]
+    assert result["timeline"]["since"] == "2026-12-01T12:00:00.000000Z"
+    fires = result["timeline"]["fires"]
+    # Fires at local 18:00 and 00:00, 06:00, 12:00 (UTC 17:00, 23:00, 05:00, 11:00).
+    assert [fire["fire_at"] for fire in fires if fire["job_id"] == "six"] == [
+        "2026-12-02T17:00:00.000000Z",
+        "2026-12-02T23:00:00.000000Z",
+        "2026-12-03T05:00:00.000000Z",
+        "2026-12-03T11:00:00.000000Z",
+    ]
+    # A job firing every minute keeps its first fire of each hour slot.
+    minute_fires = [fire for fire in fires if fire["job_id"] == "minutely"]
+    assert len(minute_fires) == 24
+    assert minute_fires[1] == {
+        "job_id": "minutely",
+        "fire_at": "2026-12-02T13:00:00.000000Z",
+        "more": True,
+    }
+    assert not any(fire["more"] for fire in fires if fire["job_id"] == "six")
+    days = {(day["date"], day["job_id"]): day for day in result["upcoming"]["days"]}
+    assert days["2026-12-02", "six"] == {
+        "date": "2026-12-02",
+        "job_id": "six",
+        "first_fire_at": "2026-12-02T17:00:00.000000Z",
+        "count": 1,
+        "capped": False,
+    }
+    assert days["2026-12-03", "six"]["count"] == 4
+    # Days split at local midnight; a count at the cap is a lower bound.
+    assert days["2026-12-02", "minutely"]["capped"] is True
+    assert {date for date, _job in days} == {f"2026-12-{day:02d}" for day in range(2, 10)}
+    assert "paused" not in {job for _date, job in days}
+    assert result["upcoming"]["incomplete"] is True
