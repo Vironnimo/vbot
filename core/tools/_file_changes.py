@@ -562,17 +562,16 @@ def _guard_failure(
     path: FileTarget,
     snapshot: _Snapshot,
 ) -> JsonObject:
-    """Refuse to replace a file the Session has not seen, and show it when small.
+    """Refuse a full replacement without a verified read, showing small files.
 
-    Showing the whole current content is the read the guard asks for, so the
-    file is stamped and the same call succeeds when sent again.
+    The complete current content counts as a read for an identified Session.
     """
     context.record_worked_paths(path)
     label = batch.shown(path)
     never = reason is StaleReason.NEVER_READ
     code = "file_not_read" if never else "file_modified_since_read"
     why = (
-        f"was not read with {model_tool_name('read')} in this conversation"
+        "vBot cannot verify that this Session has read its current content"
         if never
         else "it changed after this Session last read it"
     )
@@ -581,6 +580,7 @@ def _guard_failure(
     text = _text(snapshot)
     payload = snapshot.payload or b""
     lines = split_text_lines(text or "", keepends=True)
+    result: JsonObject = {"code": code}
     if (
         text is not None
         and len(payload) <= _GUARD_CONTENT_MAX_BYTES
@@ -590,31 +590,30 @@ def _guard_failure(
         and _snapshot(path) == snapshot
     ):
         state.record_stamp(context.session_generation_id, path, stamp)
-        partial = batch.templates.get("partial_change", "change only the parts that need it")
         # A CRLF file shows plain line breaks, as read shows it.
         plain = [plain_line_end(line) for line in lines]
-        shown = "".join(add_line_numbers(plain, 1)).rstrip("\n")
-        return {
-            "code": code,
-            "message": (
-                f"{lead} Its current content follows and now counts as read: {retry}, or {partial}."
-            ),
-            "content": shown,
-        }
-    if not batch.offers("read"):
-        return {
-            "code": code,
-            "message": (
-                f"{lead} A full replacement needs read access. Use a targeted change with "
-                "current text, or ask the user for access to the read Tool."
-            ),
-        }
-    read = model_tool_name("read")
-    path_arg = json.dumps(label, ensure_ascii=False)
-    return {
-        "code": code,
-        "message": f"{lead} Read it with {read}(path={path_arg}), then {retry}.",
-    }
+        result["content"] = "".join(add_line_numbers(plain, 1)).rstrip("\n")
+    if context.session_generation_id is None:
+        message = (
+            f"{label} was not replaced. vBot cannot record a read for this call. "
+            "Use a targeted change with the current text."
+        )
+    elif "content" in result:
+        partial = batch.templates.get("partial_change", "change only the parts that need it")
+        message = (
+            f"{lead} Its current content follows and now counts as read: {retry}, or {partial}."
+        )
+    elif batch.offers("read"):
+        read = model_tool_name("read")
+        path_arg = json.dumps(label, ensure_ascii=False)
+        message = f"{lead} Read it with {read}(path={path_arg}), then {retry}."
+    else:
+        message = (
+            f"{lead} A full replacement needs read access. Use a targeted change with "
+            "current text, or ask the user for access to the read Tool."
+        )
+    result["message"] = message
+    return result
 
 
 def _elsewhere(

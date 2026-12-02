@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -12,11 +13,13 @@ from core.chat import ChatMessage
 from core.chat.messages import ToolCall
 from core.database import write_bootstrap_marker
 from core.sessions.sessions import ChatSessionManager
+from core.tools.file_state import FileReadState
 from core.tools.model_names import model_tool_name
 from scripts.tool_lab import definitions, replay
 from scripts.tool_lab.__main__ import main
 from scripts.tool_lab.sessions import Filters
 from tests.core.sessions.history_fixtures import seed_history
+from tests.core.tools.apply_patch_test_support import apply, context, registry
 
 
 def test_probe_runs_a_case_file_through_the_production_tool_path(
@@ -106,12 +109,18 @@ def test_sessions_reads_a_copy_and_leaves_the_source_untouched(
     assert "Partial Tool results: 1" in report
 
 
-def _patch_call(number: int, patch: str, result: dict[str, Any]) -> list[ChatMessage]:
-    call = ToolCall(id=f"call-{number}", name="apply_patch", arguments={"patch": patch})
+def _tool_call(
+    number: int, name: str, arguments: dict[str, Any], result: dict[str, Any]
+) -> list[ChatMessage]:
+    call = ToolCall(id=f"call-{number}", name=name, arguments=arguments)
     return [
         ChatMessage.assistant(model="model", content=None, tool_calls=[call]),
-        ChatMessage.tool(tool_call_id=call.id, name="apply_patch", content=json.dumps(result)),
+        ChatMessage.tool(tool_call_id=call.id, name=name, content=json.dumps(result)),
     ]
+
+
+def _patch_call(number: int, patch: str, result: dict[str, Any]) -> list[ChatMessage]:
+    return _tool_call(number, "apply_patch", {"patch": patch}, result)
 
 
 def _patch(*lines: str) -> str:
@@ -251,6 +260,118 @@ async def test_replay_confines_repaired_calls_and_corpus_files_to_each_case(tmp_
             tool="edit",
         )
         assert per_item.ok and per_item.files == {"cwd/safe.txt": "after"}
+
+
+@pytest.mark.asyncio
+async def test_replay_keeps_guarded_file_contents_and_reconstructs_only_recorded_reads(
+    tmp_path: Path,
+) -> None:
+    live = tmp_path / "live"
+    live.mkdir()
+    write_bootstrap_marker(live)
+    manager = ChatSessionManager(live)
+    calls = []
+    variants = ("old", "previous", "current", "anonymous", "partial", "unshown", "write")
+    for index, variant in enumerate(variants):
+        path = f"{variant}.txt"
+        (tmp_path / path).write_text("before\n" if variant != "unshown" else "before\n" * 401)
+        patch = _patch(f"*** Add File: {path}", "+new")
+        if variant == "partial":
+            patch = _patch(f"*** Add File: {path}", "+new", "*** Add File: extra.txt", "+extra")
+        ctx = replace(
+            context(tmp_path),
+            session_generation_id=None if variant in {"anonymous", "partial", "write"} else "s1",
+        )
+        if variant == "write":
+            args = {"path": path, "content": "new"}
+            write_result = await registry().dispatch(replace(ctx, tool_name="write"), args)
+            calls.extend(_tool_call(2 * index, "write", args, write_result))
+        else:
+            guard = apply(tmp_path, patch, ctx=ctx)
+            if variant in {"old", "previous"}:
+                historical = (
+                    "this Session has not read it"
+                    if variant == "old"
+                    else "was not read with read in this conversation"
+                )
+                guard["error"]["message"] = (
+                    f"No file was changed.\n{path} already exists and {historical}, so it was not "
+                    "replaced. Its current content follows and now counts as read: send the same "
+                    "call again to replace it.\n1| before"
+                )
+            calls.extend(_patch_call(2 * index, patch, guard))
+        calls.extend(
+            _patch_call(
+                2 * index + 1,
+                _patch(f"*** Update File: {path}", "@@", "-missing", "+other"),
+                {"ok": False, "error": {"code": "text_not_found", "message": "not found"}},
+            )
+        )
+    seed_history(manager.create("main", session_id="s1"), calls)
+    manager.close()
+    corpus = tmp_path / replay.CORPUS_NAME
+    async with replay.replay_dispatcher() as dispatch:
+        await replay.export_corpus(live / "sessions.db", corpus, dispatch=dispatch, admit=Filters())
+
+    files = [case["files"][0] for case in replay.read_corpus(corpus)]
+    assert [(f["path"], f["content"], f["read"]) for f in files] == [
+        (f"cwd/{variant}.txt", "before\n", read)
+        for variant in ("old", "previous", "current", "anonymous", "partial")
+        for read in (False, variant not in {"anonymous", "partial"})
+    ] + [("cwd/write.txt", "before\n", False)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("variant", ["large", "partial", "windows", "shown"])
+async def test_replay_discards_the_previous_version_when_a_guard_reports_drift(
+    tmp_path: Path, variant: str
+) -> None:
+    live = tmp_path / "live"
+    live.mkdir()
+    write_bootstrap_marker(live)
+    manager = ChatSessionManager(live)
+    path = tmp_path / "data.txt"
+    path.write_text("old\n")
+    state = FileReadState()
+    state.record_read("session-test", path)
+    path.write_text("fresh\n" * (1 if variant == "shown" else 420))
+    patch = _patch("*** Add File: data.txt", "+replacement")
+    if variant == "partial":
+        patch = _patch(
+            "*** Add File: data.txt", "+replacement", "*** Add File: extra.txt", "+extra"
+        )
+    read = {"path": path.name}
+    first = "1| old\n"
+    if variant == "windows":
+        first += "[Showing lines 1-1 of 2. Continue with offset=2.]"
+    calls = _tool_call(1, "read", read, {"ok": True, "data": {"content": first}})
+    calls.extend(_patch_call(2, patch, apply(tmp_path, patch, state=state)))
+    if variant == "windows":
+        calls.extend(
+            _tool_call(
+                3,
+                "read",
+                {**read, "offset": 2},
+                {
+                    "ok": True,
+                    "data": {"content": "2| fresh tail\n"},
+                },
+            )
+        )
+    if variant == "shown":
+        later = _patch("*** Update File: data.txt", "@@", "-absent", "+other")
+    else:
+        later = _patch("*** Add File: data.txt", "+replacement")
+    calls.extend(_patch_call(4, later, apply(tmp_path, later)))
+    seed_history(manager.create("main", session_id="s1"), calls)
+    manager.close()
+    corpus = tmp_path / replay.CORPUS_NAME
+    async with replay.replay_dispatcher() as dispatch:
+        await replay.export_corpus(live / "sessions.db", corpus, dispatch=dispatch, admit=Filters())
+
+    assert [case["files"][0]["content"] for case in replay.read_corpus(corpus)] == (
+        ["fresh\n"] if variant == "shown" else []
+    )
 
 
 @pytest.mark.asyncio

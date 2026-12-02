@@ -61,6 +61,8 @@ A validation failure reports every problem at once in Agent-readable sentences (
 
 Each replay case has its own synthetic Session generation, shared by its reconstructed read stamps and dispatch context. Tool probes pass their persisted Session's generation so read-before-replacement checks behave as they do in Chat.
 
+An overwrite refusal from `apply_patch` or `write` can establish both that the file exists and, when fully shown, its content. A reported change since the previous read invalidates that version and its read windows before the replay examines fresh evidence, including in a partial result. The replay records a read for later calls only when the refusal says the shown content counted as read. A call without a Session generation can show the file without authorizing its replacement.
+
 `scripts/tool_lab/replay.py::Dispatcher` permits only `apply_patch`, `edit`, `write` and `read`. Before setup or dispatch it checks reconstructed file keys and every target after current production argument normalization, including move destinations, against the fresh case directory. External paths, traversal, links and indeterminate targets fail closed. An older corpus can omit targets that a new argument repair makes executable; an empty file list is not evidence of no effects. Coverage: `tests/scripts/tool_lab/test_tool_lab.py`.
 
 The `tool_lab sessions` audit reports Model and nested calls separately. Each group distinguishes Tool envelopes, program outcomes (including an ordinary nonzero exit), and partial effects recorded in display notices. A nested result forwarded by call_tool appears in each group without inflating the Model call count.

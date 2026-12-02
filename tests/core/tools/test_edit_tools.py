@@ -1359,10 +1359,7 @@ NUL = (
             "write",
             {"path": "a.txt", "content": "new\n"},
             "file_not_read",
-            "a.txt already exists and was not read with read in this conversation, so it was "
-            "not replaced. Its "
-            "current content follows and now counts as read: resend only the replacement for "
-            "a.txt, or call edit to change only part of it.\n1| one\n2| two\n3| one",
+            None,
             id="write-unread",
         ),
         pytest.param(
