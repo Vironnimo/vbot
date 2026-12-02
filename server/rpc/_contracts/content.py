@@ -424,9 +424,22 @@ SERVICE_DEFINITIONS: tuple[ServiceDefinition, ...] = (
     service(
         "automation.recent_runs",
         "query",
+        params(
+            {
+                "before": nullable(integer(1)),
+                "limit": nullable(integer(1, 50)),
+                "failed_only": boolean("Only failed and interrupted Runs."),
+            }
+        ),
+        ("cron", "sessions"),
+        "Page the finished Runs of user-managed Automations, newest start first.",
+    ),
+    service(
+        "automation.overview",
+        "query",
         params(),
         ("cron", "sessions"),
-        "Read the three most recently finished Runs of user-managed Automations.",
+        "Read Run counts, the Runs of the last day and the upcoming fires of Automations.",
     ),
     service(
         "automation.runs",

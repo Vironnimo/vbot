@@ -2,6 +2,7 @@
 
 import sqlite3
 from collections.abc import Callable, Sequence
+from datetime import datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
@@ -92,14 +93,54 @@ class SessionNotifications:
             )
         )
 
-    def recent_schedule_runs(self, schedule_ids: Sequence[str], *, limit: int) -> list[JsonObject]:
-        """Finished Runs across the given Automations, newest completion first."""
+    def recent_schedule_runs(
+        self,
+        schedule_ids: Sequence[str],
+        *,
+        before: int | None = None,
+        limit: int = 20,
+        failed_only: bool = False,
+    ) -> JsonObject:
+        """Finished Runs across the given Automations, newest start first, in pages.
+
+        ``failed_only`` keeps failed and interrupted Runs.
+        """
         from core.sessions import _store_notifications
 
-        if not 1 <= limit <= 50:
-            raise ValueError("Invalid schedule history limit")
+        if not 1 <= limit <= 50 or (before is not None and before < 1):
+            raise ValueError("Invalid schedule history page")
         return self._store._read(
-            lambda db: _store_notifications.recent_schedule_runs(db, schedule_ids, limit)
+            lambda db: _store_notifications.recent_schedule_runs(
+                db, schedule_ids, before=before, limit=limit, failed_only=failed_only
+            )
+        )
+
+    def schedule_overview(
+        self,
+        schedule_ids: Sequence[str],
+        *,
+        day_since: datetime,
+        week_since: datetime,
+        timeline_limit: int = 1000,
+    ) -> JsonObject:
+        """Run counts of the given Automations since two instants, and the Runs of the day.
+
+        ``summary`` counts Runs by start since ``day_since`` and ``week_since``
+        (status counts and the mean duration of finished Runs) plus the Runs
+        still running; ``runs`` lists, newest start first, the Runs started
+        since ``day_since`` and those still running.
+        """
+        from core.sessions import _store_notifications
+        from core.utils.timestamps import format_canonical_timestamp
+
+        return self._store._read(
+            lambda db: _store_notifications.schedule_overview(
+                db,
+                schedule_ids,
+                day_since=format_canonical_timestamp(day_since),
+                week_since=format_canonical_timestamp(week_since),
+                timeline_limit=timeline_limit,
+            )
         )
 
     def mark_schedule_read(self, schedule_id: str, through: int) -> int:

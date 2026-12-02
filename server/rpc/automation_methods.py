@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from datetime import datetime, time, timedelta
 from typing import Any
 
+from core.automation import CronProjection
 from core.automation.cron import (
     CronDelivery,
     CronEmailTrigger,
@@ -16,6 +18,8 @@ from core.automation.cron import (
 from core.automation.reminders import convertible_reminder
 from core.projects import format_agent_address
 from core.sessions import AGENT_DEFAULT_PROJECT
+from core.utils.timestamps import format_canonical_timestamp
+from core.utils.workers import BoundedWorkerPool
 from server.access import ACCESS_DENIED, current_principal
 from server.extension_services import is_extension_service_call
 from server.rpc._session_execution import is_ssh_operator
@@ -24,6 +28,7 @@ from server.rpc.dispatcher import RpcMethodHandler
 from server.rpc.error_mapping import _map_expected_error
 from server.rpc.errors import RPC_ERROR_INVALID_REQUEST, RpcError
 from server.rpc.validation import (
+    _optional_bool,
     _optional_positive_integer,
     _optional_string,
     _optional_working_project,
@@ -39,6 +44,14 @@ CRON_SCHEDULE_TYPES = frozenset(
 )
 CRON_JOB_STATUSES = frozenset(("active", "paused"))
 _OPERATOR_TRIGGERS = {"task", "startup"}
+# The Overview shows the last and next day as a timeline and a week of counts and fires.
+_OVERVIEW_DAY = timedelta(days=1)
+_OVERVIEW_WEEK = timedelta(days=7)
+# The timeline shows each job's first fire per slot; the week counts fires
+# per local day up to a cap, beyond which the count is a lower bound.
+_OVERVIEW_SLOT = timedelta(hours=1)
+_OVERVIEW_FIRES_PER_DAY = 500
+_OVERVIEW_READS = BoundedWorkerPool(name="automation-overview", max_workers=1)
 
 
 def _mutation_actor() -> str:
@@ -216,15 +229,130 @@ async def _cron_recent_runs(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(
         params, rpc_request_fields("automation.recent_runs"), "automation.recent_runs"
     )
+    before = _optional_positive_integer(params, "before")
+    limit = _optional_positive_integer(params, "limit") or 20
+    if limit > 50:
+        raise RpcError(RPC_ERROR_INVALID_REQUEST, "limit must be at most 50")
+    failed_only = _optional_bool(params, "failed_only", default=False)
     try:
         jobs = state.runtime.cron_service.list_jobs()
         sessions = state.runtime.chat_sessions
-        runs = await sessions.run_async(
-            sessions.notifications.recent_schedule_runs, [job.id for job in jobs], limit=3
+        result: JsonObject = await sessions.run_async(
+            sessions.notifications.recent_schedule_runs,
+            [job.id for job in jobs],
+            before=before,
+            limit=limit,
+            failed_only=failed_only,
         )
-        return {"runs": runs}
+        return result
     except Exception as error:
         raise _map_expected_error(error) from error
+
+
+async def _cron_overview(state: Any, params: JsonObject) -> JsonObject:
+    _reject_unsupported(params, rpc_request_fields("automation.overview"), "automation.overview")
+    try:
+        cron = state.runtime.cron_service
+        await state.runtime.calendar_service.load(allow_degraded=True)
+        await cron.load_projection()
+        projection = cron.projection()
+        now = projection.now
+        jobs = cron.list_jobs()
+        upcoming = await _OVERVIEW_READS.run(_overview_fires, projection)
+        sessions = state.runtime.chat_sessions
+        history: JsonObject = await sessions.run_async(
+            sessions.notifications.schedule_overview,
+            [job.id for job in jobs],
+            day_since=now - _OVERVIEW_DAY,
+            week_since=now - _OVERVIEW_WEEK,
+        )
+    except Exception as error:
+        raise _map_expected_error(error) from error
+    return {
+        "now": format_canonical_timestamp(now),
+        "summary": history["summary"],
+        "timeline": {
+            "since": format_canonical_timestamp(now - _OVERVIEW_DAY),
+            "until": format_canonical_timestamp(now + _OVERVIEW_DAY),
+            "runs": history["runs"],
+            "fires": upcoming["fires"],
+        },
+        "upcoming": upcoming["upcoming"],
+    }
+
+
+def _overview_fires(projection: CronProjection) -> JsonObject:
+    """Project the fires of the next day by hour slot and of the next week by local day.
+
+    A slot keeps each job's first fire, ``more`` when it fires again in that
+    slot; a day keeps each job's first fire and count, ``capped`` when the
+    count reached the projection cap and is a lower bound.
+    """
+    now = projection.now
+    fires: list[JsonObject] = []
+    slot_start = now
+    while slot_start < now + _OVERVIEW_DAY:
+        slot_end = slot_start + _OVERVIEW_SLOT
+        slot: dict[str, JsonObject] = {}
+        preview = projection.project_occurrences(slot_start, slot_end, max_per_job=2)
+        for occurrence in preview.occurrences:
+            if occurrence.job_id in slot:
+                slot[occurrence.job_id]["more"] = True
+                continue
+            slot[occurrence.job_id] = {
+                "job_id": occurrence.job_id,
+                "fire_at": format_canonical_timestamp(occurrence.fire_at_utc),
+                "more": False,
+            }
+        fires.extend(slot.values())
+        slot_start = slot_end
+    days: list[JsonObject] = []
+    incomplete = False
+    for day_start, day_end in _local_days(now, now + _OVERVIEW_WEEK, projection):
+        preview = projection.project_occurrences(
+            day_start, day_end, max_per_job=_OVERVIEW_FIRES_PER_DAY
+        )
+        incomplete = incomplete or preview.incomplete
+        date = day_start.astimezone(projection.timezone).date().isoformat()
+        per_job: dict[str, JsonObject] = {}
+        for occurrence in preview.occurrences:
+            day = per_job.setdefault(
+                occurrence.job_id,
+                {
+                    "date": date,
+                    "job_id": occurrence.job_id,
+                    "first_fire_at": format_canonical_timestamp(occurrence.fire_at_utc),
+                    "count": 0,
+                },
+            )
+            day["count"] += 1
+        for day in per_job.values():
+            day["capped"] = day["count"] >= _OVERVIEW_FIRES_PER_DAY
+        days.extend(per_job.values())
+    return {
+        "fires": fires,
+        "upcoming": {
+            "until": format_canonical_timestamp(now + _OVERVIEW_WEEK),
+            "days": days,
+            "incomplete": incomplete,
+        },
+    }
+
+
+def _local_days(
+    start: datetime, end: datetime, projection: CronProjection
+) -> list[tuple[datetime, datetime]]:
+    """Split ``[start, end)`` at local midnights of the projection's timezone."""
+    windows: list[tuple[datetime, datetime]] = []
+    while start < end:
+        local = start.astimezone(projection.timezone)
+        midnight = datetime.combine(
+            local.date() + timedelta(days=1), time(), tzinfo=projection.timezone
+        )
+        stop = min(end, midnight)
+        windows.append((start, stop))
+        start = stop
+    return windows
 
 
 async def _cron_runs(state: Any, params: JsonObject) -> JsonObject:
@@ -688,6 +816,7 @@ def method_handlers() -> dict[str, RpcMethodHandler]:
         "automation.list": _cron_list,
         "automation.activity": _cron_activity,
         "automation.recent_runs": _cron_recent_runs,
+        "automation.overview": _cron_overview,
         "automation.runs": _cron_runs,
         "automation.mark_read": _cron_mark_read,
         "automation.update": _cron_update,
