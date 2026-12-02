@@ -203,10 +203,12 @@ def _blank(value: Any) -> bool:
 
 
 def _single_text(value: Any) -> Any:
-    """Accept a one-element list where one text is expected."""
+    """Unwrap one text value, treating whitespace alone as empty."""
 
     if isinstance(value, list) and len(value) == 1 and isinstance(value[0], str):
-        return value[0]
+        value = value[0]
+    if isinstance(value, str) and not value.strip():
+        return ""
     return value
 
 

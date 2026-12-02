@@ -32,6 +32,7 @@ from core.tools.live import (
     TOOL_MANAGE_TERMINALS,
     TOOL_READ_OUTPUT,
 )
+from core.utils.file_status import is_dir_strict
 from core.utils.paths import model_path
 from core.utils.workers import OwnerWorkerPools
 from server.live._context import (
@@ -341,7 +342,15 @@ class LiveTerminals:
             with contextlib.suppress(RuntimeError):
                 path = path.expanduser()
             if path.is_absolute():
-                if await _WORKDIR_WORKERS.for_owner(path).run(path.is_dir):
+                try:
+                    is_directory = await _WORKDIR_WORKERS.for_owner(path).run(is_dir_strict, path)
+                except OSError as exc:
+                    raise LiveToolError(
+                        "folder_unavailable",
+                        f'No Terminal was started. vBot could not check the folder "{folder}". '
+                        "Check that vBot can access it, then try again.",
+                    ) from exc
+                if is_directory:
                     return str(path)
                 raise LiveToolError(
                     "folder_not_found",
