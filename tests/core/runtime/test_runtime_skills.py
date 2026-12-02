@@ -957,7 +957,7 @@ def test_ssh_agent_resolve_shares_fresh_snapshot_with_skill_discovery(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("anchor_change", ["none", "rename", "redirect"])
+@pytest.mark.parametrize("anchor_change", ["none", "rename", "redirect", "to_local", "to_ssh"])
 async def test_ssh_run_shares_its_prompt_snapshot_with_skill_discovery(
     runtime: Runtime, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, anchor_change: str
 ) -> None:
@@ -965,7 +965,7 @@ async def test_ssh_run_shares_its_prompt_snapshot_with_skill_discovery(
 
     from core.computers.ssh import SshDirectory
     from core.projects.projects import SshProjectAccessError
-    from core.utils.ssh_authority import admitted_ssh_scope
+    from core.utils.ssh_authority import admitted_ssh_scope, ssh_work_authority
     from tests.core.chat.chat_loop_support import (
         StubAdapter,
         StubAgent,
@@ -980,11 +980,16 @@ async def test_ssh_run_shares_its_prompt_snapshot_with_skill_discovery(
     files.files[skill_file] = b"---\nname: ship\ndescription: Ships\n---\nProject Skill."
 
     def sftp(directory: SshDirectory):
-        assert directory == target
+        assert directory == target and ssh_work_authority() is not False
         return nullcontext(files)
 
     monkeypatch.setattr(SshDirectory, "sftp", sftp)
-    runtime.projects.create("p", "Remote", "/repo", ssh_directory=target)
+    local = tmp_path / "local"
+    write_project_skill(local, "local-only", "Local Skill.")
+    if anchor_change == "to_ssh":
+        runtime.projects.create("p", "Local", local)
+    else:
+        runtime.projects.create("p", "Remote", "/repo", ssh_directory=target)
     files.reads.clear()
     stub = StubRuntime(
         data_dir=tmp_path / "chat",
@@ -993,11 +998,30 @@ async def test_ssh_run_shares_its_prompt_snapshot_with_skill_discovery(
         projects=runtime.projects,
     )
 
+    warmed = []
+
     def skills_for(project_id: str | None, agent_id: str | None) -> SkillRegistry:
         if anchor_change == "redirect":
             # A separate operator rebinds the Project between prompt and Skill reads.
             with admitted_ssh_scope(True):
                 runtime.projects.update("p", ssh_directory=SshDirectory("other", "/repo"))
+        elif anchor_change in {"to_local", "to_ssh"}:
+            with admitted_ssh_scope(True):
+                if anchor_change == "to_local":
+                    runtime.projects.update("p", cwd=local)
+                    new_skill = "local-only"
+                else:
+                    runtime.projects.update("p", cwd=target.path, ssh_directory=target)
+                    new_skill = "ship"
+            # Even a cold lookup must refuse the other target before exposing its Skills.
+            with pytest.raises(SshProjectAccessError):
+                runtime.skills_for(project_id, agent_id)
+            # Another operation fills both the Project and Agent caches for that target.
+            with admitted_ssh_scope(True):
+                warmed.append(runtime.skills_for(project_id, agent_id).get(new_skill).name)
+            with pytest.raises(SshProjectAccessError):
+                runtime.skills_for(project_id)
+            return runtime.skills_for(project_id, agent_id)
         elif anchor_change == "rename":
             # The same SSH target and input selections now belong to an edited Anchor.
             runtime.projects.update("p", display_name="Edited")
@@ -1011,9 +1035,14 @@ async def test_ssh_run_shares_its_prompt_snapshot_with_skill_discovery(
     monkeypatch.setattr(stub, "skills_for", skills_for)
     session = stub.chat_sessions.create("main", working_project_id="p")
     send = build_chat_loop(stub).send("main", "Work", session_id=session.id)
-    if anchor_change == "redirect":
+    if anchor_change in {"redirect", "to_local", "to_ssh"}:
         with pytest.raises(SshProjectAccessError):
             await send
     else:
         await send
-    assert files.reads.count(target.resolve(skill_file)) == (2 if anchor_change == "rename" else 1)
+    if anchor_change in {"to_ssh", "to_local"}:
+        assert warmed == ["ship" if anchor_change == "to_ssh" else "local-only"]
+    if anchor_change != "to_ssh":  # Only the other operation dials SSH in the local Run.
+        assert files.reads.count(target.resolve(skill_file)) == (
+            2 if anchor_change == "rename" else 1
+        )
