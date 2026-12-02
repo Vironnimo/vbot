@@ -89,6 +89,11 @@ class MemoryService:
     def list_entries(self, workspace: Path, scope: MemoryScope) -> list[MemoryEntry]:
         return self._scope_backend(scope).list_entries(workspace, scope)
 
+    def list_entries_with_version(
+        self, workspace: Path, scope: MemoryScope, owner_id: str
+    ) -> tuple[list[MemoryEntry], str]:
+        return self._scope_backend(scope).list_entries_with_version(workspace, scope, owner_id)
+
     def add_entry(
         self,
         workspace: Path,
@@ -121,9 +126,15 @@ class MemoryService:
         content: str,
         *,
         writer: MemoryWriter = _INTERNAL_WRITER,
+        expected_scope_version: str | None = None,
     ) -> MemoryEntry:
         return self._scope_backend(scope).replace_entry(
-            workspace, scope, entry_id, content, writer=writer
+            workspace,
+            scope,
+            entry_id,
+            content,
+            writer=writer,
+            expected_scope_version=expected_scope_version,
         )
 
     def remove_entry(
@@ -133,8 +144,11 @@ class MemoryService:
         entry_id: int,
         *,
         writer: MemoryWriter = _INTERNAL_WRITER,
+        expected_scope_version: str | None = None,
     ) -> MemoryEntry:
-        return self._scope_backend(scope).remove_entry(workspace, scope, entry_id, writer=writer)
+        return self._scope_backend(scope).remove_entry(
+            workspace, scope, entry_id, writer=writer, expected_scope_version=expected_scope_version
+        )
 
     def find_matches(self, workspace: Path, scope: MemoryScope, old_text: str) -> list[str]:
         return self._scope_backend(scope).find_matches(workspace, scope, old_text)

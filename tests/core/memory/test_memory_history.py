@@ -210,6 +210,49 @@ def test_history_reads_a_replacement_file_with_preserved_metadata(
         ),
         pytest.param([("add", "A"), ("remove", "A")], [1], [], id="already-undone-needs-nothing"),
         pytest.param(
+            [("add", "A"), ("add", "B"), ("remove-index", "1"), ("replace-index", "1", "A")],
+            [3],
+            ["A", "A"],
+            id="a-renamed-neighbor-does-not-replace-a-removed-fact",
+        ),
+        pytest.param(
+            [("add", "A"), ("remove-index", "1"), ("add", "B"), ("replace-index", "1", "A")],
+            [2],
+            ["A", "A"],
+            id="a-new-fact-renamed-later-does-not-replace-a-removed-fact",
+        ),
+        pytest.param(
+            [("add", "A"), ("remove-index", "1"), ("add", "A")],
+            [2],
+            ["A"],
+            id="explicitly-readded-fact-already-satisfies-a-removal",
+        ),
+        pytest.param(
+            [("add", "A"), ("add", "B"), ("replace-index", "2", "A"), ("remove-index", "1")],
+            [3],
+            ["B"],
+            id="rpc-removal-keeps-the-other-duplicate-addressable",
+        ),
+        pytest.param(
+            [("add", "A"), ("add", "B"), ("replace-index", "2", "A"), ("remove", "A")],
+            [1],
+            ["A"],
+            id="matched-removal-keeps-the-surviving-duplicate",
+        ),
+        pytest.param(
+            [
+                ("add", "A"),
+                ("add", "B"),
+                ("add", "C"),
+                ("replace-index", "3", "A"),
+                ("remove-index", "1"),
+                ("replace-index", "2", "D"),
+            ],
+            [1],
+            ["B", "D"],
+            id="a-later-replacement-of-another-copy-does-not-conflict",
+        ),
+        pytest.param(
             [("add", "A"), ("replace", "A", "A2"), ("add", "A")],
             [2],
             ["A", "A"],
@@ -380,6 +423,8 @@ def test_revert_takes_back_the_named_revisions(
     monkeypatch.setattr(MemoryHistory, "_logs", {})
     assert service.entries_at(workspace, "coder", None)["agent"] == expected
     assert [entry.content for entry in service.list_entries(workspace, "agent")] == expected
+    if expected == before:
+        assert not reverted.revisions
     if reverted.revisions:
         service.revert(workspace, [r.id for r in reverted.revisions], writer=_RPC)
         assert service.entries_at(workspace, "coder", None)["agent"] == before
@@ -691,25 +736,35 @@ def test_unavailable_history_is_not_restarted_as_an_empty_log(
 
 
 @pytest.mark.parametrize(
-    "error",
-    [MemoryError("failed to write Memory history"), RuntimeError("history defect")],
-    ids=["history-io-failure", "unexpected-history-error"],
+    ("stage", "error"),
+    [
+        ("record", MemoryError("failed to write Memory history")),
+        ("record", RuntimeError("history defect")),
+        ("sync", MemoryError("failed to observe the outside edit")),
+    ],
+    ids=["history-io-failure", "unexpected-history-error", "missed-external-edit"],
 )
 def test_a_failing_history_never_fails_a_change(
     service: MemoryService,
     workspace: Path,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
+    stage: str,
     error: Exception,
 ) -> None:
     service.add_entry(workspace, "user", "Prefers German.", writer=_TOOL)
     service.add_entry(workspace, "agent", "Uses pytest.", writer=_TOOL)
+    expected = ["Uses pytest."]
+    if stage == "sync":
+        with (workspace / "MEMORY.md").open("a", encoding="utf-8") as handle:
+            handle.write("- Uses Ruff.\n")
+        expected.append("Uses Ruff.")
 
     def failing_record(*_args: object, **_kwargs: object) -> None:
         raise error
 
     with monkeypatch.context() as patch, caplog.at_level(logging.WARNING, logger="vbot.memory"):
-        patch.setattr(MemoryHistory, "record", failing_record)
+        patch.setattr(MemoryHistory, stage, failing_record)
         added = service.add_entry(workspace, "agent", "Deploys from main.", writer=_TOOL)
 
     # Ordinary edits still succeed, and their missed writes are observed later.
@@ -719,7 +774,7 @@ def test_a_failing_history_never_fails_a_change(
     ]
     assert service.entries_at(workspace, "coder", None) == {
         "user": ["Prefers German."],
-        "agent": ["Uses pytest.", "Deploys from main."],
+        "agent": [*expected, "Deploys from main."],
     }
     logged = [r for r in caplog.records if r.name == "vbot.memory" and r.levelno >= logging.WARNING]
     assert len(logged) == 1

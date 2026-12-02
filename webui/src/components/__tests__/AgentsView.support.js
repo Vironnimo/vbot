@@ -280,6 +280,7 @@ export function createAgentsRpcMock(options = {}) {
     usableConnection('openai:api-key', 'openai', 'API Key'),
   ];
   let orderRevision = options.orderRevision ?? 1;
+  const memoryVersions = { agent: 'initial', user: 'initial' };
   const memoryScopes = structuredClone(
     options.memories ?? { agent: [], user: [] },
   );
@@ -348,6 +349,7 @@ export function createAgentsRpcMock(options = {}) {
     if (method === 'memory.list') {
       return {
         agent_id: params.agent_id,
+        scope_versions: { ...memoryVersions },
         scopes: structuredClone(memoryScopes),
       };
     }
@@ -363,6 +365,7 @@ export function createAgentsRpcMock(options = {}) {
       return {
         agent_id: params.agent_id,
         entry,
+        scope_versions: { ...memoryVersions },
         scopes: structuredClone(memoryScopes),
       };
     }
@@ -374,9 +377,11 @@ export function createAgentsRpcMock(options = {}) {
         throw new Error('Memory entry not found');
       }
       entry.content = params.content.trim();
+      memoryVersions[params.scope] = 'after-edit';
       return {
         agent_id: params.agent_id,
         entry: structuredClone(entry),
+        scope_versions: { ...memoryVersions },
         scopes: structuredClone(memoryScopes),
       };
     }
@@ -394,6 +399,7 @@ export function createAgentsRpcMock(options = {}) {
       return {
         agent_id: params.agent_id,
         entry,
+        scope_versions: { ...memoryVersions },
         scopes: structuredClone(memoryScopes),
       };
     }

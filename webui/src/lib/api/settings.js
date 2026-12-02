@@ -370,6 +370,16 @@ export function addAgentMemory(agentId, scope, content, options = {}) {
   );
 }
 
+function memoryEntryRpc(
+  method,
+  params,
+  { expected_scope_version, ...options },
+) {
+  if (expected_scope_version !== undefined)
+    params.expected_scope_version = expected_scope_version;
+  return agentProfileRpc(method, params, options);
+}
+
 export function replaceAgentMemory(
   agentId,
   scope,
@@ -379,7 +389,7 @@ export function replaceAgentMemory(
 ) {
   requireAgentMemoryMutation(agentId, scope, content, 'memory.replace');
   requirePositiveInteger(entryId, 'Memory entry id', 'memory.replace');
-  return agentProfileRpc(
+  return memoryEntryRpc(
     'memory.replace',
     { agent_id: agentId, scope, entry_id: entryId, content },
     options,
@@ -394,7 +404,7 @@ export function removeAgentMemory(agentId, scope, entryId, options = {}) {
   );
   requireMemoryScope(scope, 'memory.remove');
   requirePositiveInteger(entryId, 'Memory entry id', 'memory.remove');
-  return agentProfileRpc(
+  return memoryEntryRpc(
     'memory.remove',
     { agent_id: agentId, scope, entry_id: entryId },
     options,
@@ -445,7 +455,7 @@ export function replaceProjectMemory(
     'Memory content must be a non-empty string',
     'memory.replace',
   );
-  return rpc(
+  return memoryEntryRpc(
     'memory.replace',
     { project_id: projectId, scope: 'project', entry_id: entryId, content },
     options,
@@ -459,7 +469,7 @@ export function removeProjectMemory(projectId, entryId, options = {}) {
     'memory.remove',
   );
   requirePositiveInteger(entryId, 'Memory entry id', 'memory.remove');
-  return rpc(
+  return memoryEntryRpc(
     'memory.remove',
     { project_id: projectId, scope: 'project', entry_id: entryId },
     options,

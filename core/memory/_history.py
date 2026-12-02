@@ -27,7 +27,7 @@ import threading
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
@@ -195,6 +195,7 @@ class MemoryHistory:
         kind: MemoryRevisionKind,
         actor: str,
         changes: Sequence[MemoryChange],
+        before: Sequence[str],
         entries: Sequence[str],
         session_id: str | None = None,
         run_id: str | None = None,
@@ -231,6 +232,10 @@ class MemoryHistory:
                         # Confirm durability before returning it and retiring its journal.
                         self._sync_existing(path)
                         return revision
+            # A failed observation before an ordinary edit can leave the log
+            # behind the file. A delta against that missing state cannot replay.
+            if log.states.get(scope, []) != list(before):
+                return None
             return self._append(
                 path,
                 log,
@@ -260,6 +265,14 @@ class MemoryHistory:
         """Return the intent beside the owner's history even if it cannot be stat'ed."""
         path = self._owner_dir(owner_id)
         return path / _REVERT_FILE_NAME if path is not None else None
+
+    def latest_scope_revision(self, owner_id: str | None, scope: MemoryScope) -> int:
+        path = self._path(owner_id)
+        if path is None:
+            return 0
+        with self._lock(path):
+            revisions = self._load(path).revisions
+            return next((r.id for r in reversed(revisions) if r.scope == scope), 0)
 
     @contextmanager
     def owner_lock(self, owner_id: str) -> Iterator[None]:
@@ -533,6 +546,7 @@ def later_touches(
 @dataclass(frozen=True)
 class _TrackedEntry:
     text: str
+    first_text: str
     identity: object = field(default_factory=object)
 
 
@@ -556,10 +570,12 @@ def _apply_tracked_changes(
             if change.op == "removed":
                 entries.pop(index)
             else:
-                entries[index] = _TrackedEntry(change.text, entries[index].identity)
+                entries[index] = replace(entries[index], text=change.text)
     for change in sorted(changes, key=lambda item: item.index):
         if change.op == "added":
-            entries.insert(min(max(change.index, 0), len(entries)), _TrackedEntry(change.text))
+            entries.insert(
+                min(max(change.index, 0), len(entries)), _TrackedEntry(change.text, change.text)
+            )
     return entries
 
 
@@ -587,11 +603,7 @@ def _replay_tracked_entries(
             for target_id in sorted(revision.reverts, reverse=True):
                 target = known[target_id]
                 if target.scope == revision.scope:
-                    conflicts.extend(
-                        _revert_entries(
-                            restored, target, snapshots[target_id], tuple(known.values())
-                        )
-                    )
+                    conflicts.extend(_revert_entries(restored, target, snapshots))
             if not conflicts and [entry.text for entry in restored] == [
                 entry.text for entry in after
             ]:
@@ -687,11 +699,11 @@ def memory_edits_by_run(
 def _revert_entries(
     entries: list[_TrackedEntry],
     target: MemoryRevision,
-    snapshot: _RevisionEntries,
-    revisions: Sequence[MemoryRevision],
+    snapshots: dict[int, _RevisionEntries],
 ) -> list[MemoryRevertConflict]:
     """Undo one revision against current occurrences, preserving unrelated edits."""
     conflicts: list[MemoryRevertConflict] = []
+    snapshot = snapshots[target.id]
     # A recorded revert's text-only diff may describe a different moved copy
     # than its semantic undo restored. Its reconstructed identities resolve
     # that ambiguity when this revert is itself taken back.
@@ -724,17 +736,14 @@ def _revert_entries(
             if before_index is not None:
                 previous = snapshot.before[before_index]
         resolved_after = _position(after_text, change.text, after_index)
-        position = (
-            positions.get(snapshot.after[resolved_after].identity)
-            if resolved_after is not None
-            else None
-        )
+        expected = snapshot.after[resolved_after] if resolved_after is not None else None
+        position = positions.get(expected.identity) if expected is not None else None
         if (
             position is None
             or entries[position].text != change.text
             or (change.op == "replaced" and previous is None)
         ):
-            later = _later_changes(revisions, target, change.text)
+            later = _later_changes(snapshots, target.id, expected)
             if change.op == "replaced" or later.replaced:
                 conflicts.append(MemoryRevertConflict(target.id, change, change.text, later.ids))
             continue
@@ -747,7 +756,14 @@ def _revert_entries(
         else:
             entries[position] = previous
     original = Counter(before_text)
-    remaining = Counter(entry.text for entry in entries)
+    # A fact explicitly added back can satisfy a removal. An original neighbor
+    # that later acquired its text is still a distinct surviving occurrence.
+    original_text = {entry.identity: entry.text for entry in snapshot.before}
+    remaining = Counter(
+        entry.text
+        for entry in entries
+        if original_text.get(entry.identity, entry.first_text) == entry.text
+    )
     for change in sorted(removals, key=lambda change: change.index):
         if remaining[change.text] >= original[change.text]:
             continue
@@ -807,11 +823,7 @@ def revert_revisions(
         )
     conflicts: list[MemoryRevertConflict] = []
     for target in sorted(targets, key=lambda revision: revision.id, reverse=True):
-        conflicts.extend(
-            _revert_entries(
-                tracked.setdefault(target.scope, []), target, snapshots[target.id], revisions
-            )
-        )
+        conflicts.extend(_revert_entries(tracked.setdefault(target.scope, []), target, snapshots))
     return {
         scope: [entry.text for entry in entries] for scope, entries in tracked.items()
     }, conflicts
@@ -824,20 +836,20 @@ class _LaterChanges:
 
 
 def _later_changes(
-    revisions: Sequence[MemoryRevision], target: MemoryRevision, text: str
+    snapshots: dict[int, _RevisionEntries], target_id: int, expected: _TrackedEntry | None
 ) -> _LaterChanges:
     ids: list[int] = []
     replaced = False
-    for revision in revisions:
-        if revision.id <= target.id or revision.scope != target.scope:
-            continue
-        for change in revision.changes:
-            if change.op == "replaced" and change.previous == text:
-                replaced = True
-            elif not (change.op == "removed" and change.text == text):
-                continue
-            if revision.id not in ids:
-                ids.append(revision.id)
+    if expected is not None:
+        for revision_id, snapshot in snapshots.items():
+            if (
+                revision_id > target_id
+                and expected in snapshot.before
+                and expected not in snapshot.after
+            ):
+                ids.append(revision_id)
+                if any(entry.identity is expected.identity for entry in snapshot.after):
+                    replaced = True
     return _LaterChanges(tuple(ids), replaced)
 
 

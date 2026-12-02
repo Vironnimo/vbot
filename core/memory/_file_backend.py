@@ -46,6 +46,7 @@ from core.memory._definitions import (
 )
 from core.memory._files import (
     _decode_entries,
+    _identity,
     _read_entries,
     _read_file,
     _revert_file,
@@ -59,7 +60,6 @@ from core.memory._history import (
     MemoryChange,
     MemoryHistory,
     MemoryRevision,
-    MemoryRevisionKind,
     diff_entries,
     later_touches,
     revert_revisions,
@@ -119,6 +119,32 @@ class FilePinnedMemoryBackend:
         validated_scope = validate_memory_scope(scope)
         entries = _read_entries(self._path(workspace, validated_scope))
         return _memory_entries(validated_scope, entries)
+
+    def list_entries_with_version(
+        self, workspace: Path, scope: MemoryScope, owner_id: str
+    ) -> tuple[list[MemoryEntry], str]:
+        path = self._path(workspace, scope)
+        with self._file_lock(path):
+            entries, version = self._entry_snapshot(path, scope, owner_id)
+        return _memory_entries(scope, entries), version
+
+    def _entry_snapshot(
+        self, path: Path, scope: MemoryScope, owner_id: str | None
+    ) -> tuple[list[str], str]:
+        opened: list[os.stat_result] = []
+        content = _read_file(path, on_status=opened.append)
+        entries = _decode_entries(path, content)
+        head = 0
+        if self._history is not None:
+            try:
+                head = self._history.latest_scope_revision(owner_id, scope)
+            except MemoryError as error:
+                _log_history_failure("unavailable to the Memory editor", error)
+                head = -1
+        identity = _identity(opened[0]) if opened else None
+        digest = hashlib.sha256(f"{identity}:{head}:".encode("ascii"))
+        digest.update(content or b"")
+        return entries, digest.hexdigest()
 
     def add_entry(
         self,
@@ -198,11 +224,12 @@ class FilePinnedMemoryBackend:
         content: str,
         *,
         writer: MemoryWriter = _INTERNAL_WRITER,
+        expected_scope_version: str | None = None,
     ) -> MemoryEntry:
         validated_scope = validate_memory_scope(scope)
         path = self._path(workspace, validated_scope)
         with self._mutation_lock(path, writer):
-            entries = self._read_synced(path, validated_scope, writer)
+            entries = self._read_synced(path, validated_scope, writer, expected_scope_version)
             index = _entry_index(entry_id, entries)
             normalized = _normalize_entry_content(content)
             before = list(entries)
@@ -218,15 +245,18 @@ class FilePinnedMemoryBackend:
         entry_id: int,
         *,
         writer: MemoryWriter = _INTERNAL_WRITER,
+        expected_scope_version: str | None = None,
     ) -> MemoryEntry:
         validated_scope = validate_memory_scope(scope)
         path = self._path(workspace, validated_scope)
         with self._mutation_lock(path, writer):
-            entries = self._read_synced(path, validated_scope, writer)
+            entries = self._read_synced(path, validated_scope, writer, expected_scope_version)
             before = list(entries)
             index = _entry_index(entry_id, entries)
             removed = entries.pop(index)
-            revision = self._commit(path, validated_scope, "removed", before, entries, writer)
+            revision = self._commit(
+                path, validated_scope, "removed", before, entries, writer, removed_index=index
+            )
             return MemoryEntry(entry_id, validated_scope, removed, revision)
 
     def find_matches(self, workspace: Path, scope: MemoryScope, old_text: str) -> list[str]:
@@ -266,7 +296,15 @@ class FilePinnedMemoryBackend:
                 else:
                     entries[index] = normalized
                 _enforce_scope_budget(validated_scope, entries, _total(before))
-                revision = self._commit(path, validated_scope, "replaced", before, entries, writer)
+                revision = self._commit(
+                    path,
+                    validated_scope,
+                    "replaced",
+                    before,
+                    entries,
+                    writer,
+                    removed_index=index if merged else None,
+                )
             return MemoryTextChange(
                 validated_scope,
                 previous,
@@ -290,8 +328,11 @@ class FilePinnedMemoryBackend:
         with self._mutation_lock(path, writer):
             entries = self._read_synced(path, validated_scope, writer)
             before = list(entries)
-            removed = entries.pop(_single_match(validated_scope, entries, old_text))
-            revision = self._commit(path, validated_scope, "removed", before, entries, writer)
+            index = _single_match(validated_scope, entries, old_text)
+            removed = entries.pop(index)
+            revision = self._commit(
+                path, validated_scope, "removed", before, entries, writer, removed_index=index
+            )
             return MemoryTextChange(
                 validated_scope,
                 removed,
@@ -538,6 +579,7 @@ class FilePinnedMemoryBackend:
                 kind="revert",
                 actor=writer.actor,
                 changes=diff_entries(before, item.entries),
+                before=before,
                 entries=item.entries,
                 session_id=writer.session_id,
                 run_id=writer.run_id,
@@ -793,13 +835,26 @@ class FilePinnedMemoryBackend:
             raise MemoryError(f"{owner} '{agent_id}' has no Memory history")
         return self._history
 
-    def _read_synced(self, path: Path, scope: MemoryScope, writer: MemoryWriter) -> list[str]:
+    def _read_synced(
+        self,
+        path: Path,
+        scope: MemoryScope,
+        writer: MemoryWriter,
+        expected_scope_version: str | None = None,
+    ) -> list[str]:
         owner_id = self._writer_owner(writer)
         if self._history is not None and owner_id:
             pending = self._history.revert_journal(owner_id)
             if pending is not None and journal.pending(pending):
                 raise MemoryError(journal.MUTATION_PENDING)
-        entries = _read_entries(path)
+        if expected_scope_version is None:
+            entries = _read_entries(path)
+        else:
+            entries, version = self._entry_snapshot(path, scope, owner_id)
+            if version != expected_scope_version:
+                raise MemoryError(
+                    "Memory entries have changed. Reload the list and select the entry again."
+                )
         if self._history is not None and owner_id:
             try:
                 self._history.sync(owner_id, scope, entries, path)
@@ -815,45 +870,36 @@ class FilePinnedMemoryBackend:
         before: list[str],
         after: list[str],
         writer: MemoryWriter,
+        *,
+        removed_index: int | None = None,
     ) -> int | None:
         """Write *after*, log it and record it; return the recorded revision's id."""
         _write_entries(path, after)
         _log_mutation(event, scope, before, after, writer)
-        revision = self._record(scope, "edit", before, after, writer)
-        return revision.id if revision is not None else None
-
-    def _record(
-        self,
-        scope: MemoryScope,
-        kind: MemoryRevisionKind,
-        before: list[str],
-        after: list[str],
-        writer: MemoryWriter,
-        *,
-        reverts: Sequence[int] = (),
-    ) -> MemoryRevision | None:
-        """Record a written change in the writer's Agent history, when it has one.
-
-        The change is already on disk, so a history failure only logs; the
-        unrecorded change is noticed as ``external`` by a later operation.
-        """
         owner_id = self._writer_owner(writer)
         if self._history is None or not owner_id:
             return None
         try:
-            return self._history.record(
+            # Equal neighbors make the removed position unknowable from text alone.
+            changes = (
+                (MemoryChange("removed", before[removed_index], removed_index),)
+                if removed_index is not None
+                else diff_entries(before, after)
+            )
+            revision = self._history.record(
                 owner_id,
                 scope,
-                kind=kind,
+                kind="edit",
                 actor=writer.actor,
-                changes=diff_entries(before, after),
+                changes=changes,
+                before=before,
                 entries=after,
                 session_id=writer.session_id,
                 run_id=writer.run_id,
                 run_kind=writer.run_kind,
                 agent_id=writer.agent_id if self._project else None,
-                reverts=reverts,
             )
+            return revision.id if revision is not None else None
         except Exception as exc:  # never fail the change the history describes
             _log_history_failure("did not record a change", exc)
             return None

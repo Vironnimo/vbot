@@ -371,6 +371,7 @@ describe('AgentsView behavior and access', () => {
       scope: 'agent',
       entry_id: 1,
       content: 'Keep releases focused.',
+      expected_scope_version: 'initial',
     });
     expect(rpcParams('memory.add')).toEqual({
       agent_id: 'alpha',
@@ -381,6 +382,7 @@ describe('AgentsView behavior and access', () => {
       agent_id: 'alpha',
       scope: 'agent',
       entry_id: 1,
+      expected_scope_version: 'after-edit',
     });
   });
 

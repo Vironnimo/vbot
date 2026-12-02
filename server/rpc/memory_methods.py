@@ -37,7 +37,11 @@ from server.rpc.errors import (
     RpcError,
 )
 from server.rpc.event_bridge import publish_resource_changed
-from server.rpc.validation import _reject_unsupported, _required_string, rpc_request_fields
+from server.rpc.validation import (
+    _reject_unsupported,
+    _required_string,
+    rpc_request_fields,
+)
 
 JsonObject = dict[str, Any]
 _MEMORY_SCOPES: tuple[MemoryScope, ...] = ("agent", "user")
@@ -203,6 +207,7 @@ async def _replace_memory(state: Any, params: JsonObject) -> JsonObject:
             entry_id,
             content,
             writer=owner.writer,
+            expected_scope_version=_expected_scope_version(params),
         ),
     )
     return response
@@ -227,6 +232,7 @@ async def _remove_memory(state: Any, params: JsonObject) -> JsonObject:
             scope,
             entry_id,
             writer=owner.writer,
+            expected_scope_version=_expected_scope_version(params),
         ),
     )
     return response
@@ -507,6 +513,14 @@ def _memory_scope(params: JsonObject, owner: _MemoryOwner) -> MemoryScope:
     return cast(MemoryScope, scope)
 
 
+def _expected_scope_version(params: JsonObject) -> str | None:
+    return (
+        _required_string(params, "expected_scope_version")
+        if "expected_scope_version" in params
+        else None
+    )
+
+
 def _positive_entry_id(params: JsonObject) -> int:
     entry_id = params.get("entry_id")
     if isinstance(entry_id, bool) or not isinstance(entry_id, int) or entry_id <= 0:
@@ -524,16 +538,17 @@ def _memory_response(
     entry: MemoryEntry | None = None,
 ) -> JsonObject:
     try:
-        scopes = {
-            scope: [
-                _entry_response(item)
-                for item in state.runtime.memory.list_entries(owner.workspace, scope)
-            ]
-            for scope in owner.scopes
-        }
+        scopes = {}
+        versions = {}
+        for scope in owner.scopes:
+            entries, version = state.runtime.memory.list_entries_with_version(
+                owner.workspace, scope, owner.project_id or owner.agent_id
+            )
+            scopes[scope] = [_entry_response(item) for item in entries]
+            versions[scope] = version
     except Exception as exc:
         raise _map_expected_error(exc) from exc
-    response: JsonObject = {**owner.fields, "scopes": scopes}
+    response: JsonObject = {**owner.fields, "scopes": scopes, "scope_versions": versions}
     if entry is not None:
         response["entry"] = _entry_response(entry)
         if entry.revision is not None:
