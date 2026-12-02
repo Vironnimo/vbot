@@ -25,7 +25,7 @@ from scripts.provider_probe.recall_cases import FixtureEmbeddings
 from tests.core.recall.recall_test_support import StubEmbeddings, embed_documents
 from tests.core.secrets.secrets_test_support import open_store
 from tests.core.sessions.history_fixtures import admit_run, append_tool_fixture
-from tests.core.tools.session_search_test_support import search, success
+from tests.core.tools.session_search_test_support import failure, search, success
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("current_format_data_directory")]
 
@@ -143,6 +143,27 @@ async def test_visibility_filters_still_apply_to_search_and_context(tmp_path: Pa
         next(hit for hit in delegated["items"] if hit["session_id"] == "sub")["include_subagents"]
         is True
     )
+
+    # The result must honor the named Session even when a backend searches every Session.
+    class IgnoresTarget(SqliteFtsRecallBackend):
+        @override
+        async def search_page(self, request):
+            return await super().search_page(replace(request, session_id=None))
+
+    unscoped_backend = IgnoresTarget(RecallBackendContext(tmp_path, sessions))
+    target = {"query": "needle", "session_id": "sub"}
+    scoped = success(await search(tmp_path, target, unscoped_backend))
+    assert [hit["session_id"] for hit in scoped["items"]] == ["sub"]
+    failure(
+        await search(tmp_path, {**target, "include_subagents": False}, backend),
+        "session_unavailable",
+    )
+    failure(
+        await search(tmp_path, {"query": "needle", "session_id": "reflection"}, backend),
+        "session_unavailable",
+    )
+    omitted = success(await search(tmp_path, {"query": "needle", "session_id": "none"}, backend))
+    assert {hit["session_id"] for hit in omitted["items"]} == {"user", "calendar"}
 
 
 async def test_summary_hits_are_labeled_and_carry_no_context(tmp_path: Path) -> None:
