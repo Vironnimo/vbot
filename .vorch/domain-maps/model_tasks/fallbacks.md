@@ -8,7 +8,7 @@ Bindings persist under `model_tasks` keyed by task type: non-empty `target` + op
 
 ## Execution recovery
 
-Preflight and execution validate each candidate's effective options against its current schema. Removed option names are inert. A retained option whose selected value disappeared (for example a TTS voice) makes that candidate unavailable before any request, so a valid fallback can run.
+Preflight and execution validate each candidate's effective options against its current schema. Removed option names and fields hidden for the selected backend or engine are inert. An active option whose selected value disappeared (for example a TTS voice) makes that candidate unavailable before any request, so a valid fallback can run.
 
 A Session Video attempt seals when the Provider accepts its job. A definitive terminal failure can free that attempt for a configured fallback. Retrieval failures keep the original job and never create another (`model_tasks/video.md`).
 

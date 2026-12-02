@@ -737,7 +737,7 @@ class TaskModelService:
     def options_with_defaults(self, binding: TaskModelBinding) -> JsonObject:
         """Return binding options merged over schema defaults."""
 
-        schema = self.options(binding.task_type, binding.target)
+        schema = self.options(binding.task_type, binding.target).for_execution(binding.options)
         # A stored option the current schema no longer offers (its Model or
         # wire dropped it) is inert: it never reaches a request.
         names = {field.name for field in schema.fields}
