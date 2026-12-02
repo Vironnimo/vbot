@@ -631,7 +631,7 @@ async def _discard(
     """Remove the Session of a conversation that never started, unless a Run still holds it."""
     sessions = dependencies.sessions
     try:
-        async with dependencies.run_manager.session_admission_guard(address):
+        async with dependencies.run_manager.session_admission_guard(address, created_session=True):
             if await sessions.run_async(sessions.generation_address, generation_id) == address:
                 await sessions.run_async(sessions.delete, address)
     except ActiveRunError:

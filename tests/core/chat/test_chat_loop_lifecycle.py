@@ -349,7 +349,9 @@ async def test_run_end_notifies_the_reflection_service(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("used", ["unused", "running", "completed", "recreated", "history"])
+@pytest.mark.parametrize(
+    "used", ["unused", "missing-on-send", "running", "completed", "recreated", "history"]
+)
 async def test_refused_new_session_start_discards_only_its_unused_generation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, used: str
 ) -> None:
@@ -384,10 +386,14 @@ async def test_refused_new_session_start_discards_only_its_unused_generation(
 
     try:
         with pytest.raises(ActiveRunError):
-            await build_chat_loop(runtime).start_run_in_new_session("coder", "Hi")
+            loop = build_chat_loop(runtime)
+            if used == "missing-on-send":
+                await loop.send("coder", "Hi", session_id="new-chat")
+            else:
+                await loop.start_run_in_new_session("coder", "Hi")
 
         assert created is not None
-        assert runtime.chat_sessions.exists(created) is (used != "unused")
+        assert runtime.chat_sessions.exists(created) is (used not in {"unused", "missing-on-send"})
         if used in {"running", "completed", "history"}:
             assert runtime.chat_sessions.get(created).load()[0].content == "Already stored"
     finally:

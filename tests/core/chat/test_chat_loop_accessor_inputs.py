@@ -1046,7 +1046,10 @@ async def test_human_input_captures_before_durable_admission_and_retry(tmp_path)
 
 
 @pytest.mark.asyncio
-async def test_secret_storage_failure_refuses_input_before_acceptance(tmp_path, monkeypatch):
+@pytest.mark.parametrize("failure", ["capture", "accept"])
+async def test_refused_input_discards_its_new_session_and_captured_secrets(
+    tmp_path, monkeypatch, failure
+):
     from dataclasses import replace
     from datetime import UTC, datetime
 
@@ -1058,18 +1061,48 @@ async def test_secret_storage_failure_refuses_input_before_acceptance(tmp_path, 
     )
     secrets.reload()
 
-    def fail(*args, **kwargs):
-        raise OSError("store unavailable")
-
-    monkeypatch.setattr(secrets, "capture_api_keys", fail)
-    async with _harness(tmp_path, StubAdapter([])) as (runtime, loop):
+    async with _harness(tmp_path, StubAdapter([{"content": "ok"}])) as (runtime, loop):
         loop._dependencies = replace(loop._dependencies, secrets=secrets)
-        with pytest.raises(OSError):
-            await _submit(
-                loop, "failed", "ghp_abcdefghijklmnopqrstuvwxyz0123456789", new_session=True
-            )
+        secrets.bind_session_generations(runtime.chat_sessions.live_generations())
+        peer_preparing = asyncio.Event()
+        release_peer = asyncio.Event()
+        create = runtime.chat_sessions.create_async
+        accept = runtime.chat_sessions.accept_accessor_input_async
+
+        async def create_session(*args, **kwargs):
+            if not peer_preparing.is_set():
+                peer_preparing.set()
+                await release_peer.wait()
+            return await create(*args, **kwargs)
+
+        def fail_capture(*args, **kwargs):
+            raise OSError("capture unavailable")
+
+        async def accept_input(address, input_id, **kwargs):
+            if input_id == "failed":
+                assert secrets.usable(address)
+                raise OSError("acceptance unavailable")
+            return await accept(address, input_id, **kwargs)
+
+        monkeypatch.setattr(runtime.chat_sessions, "create_async", create_session)
+        if failure == "capture":
+            monkeypatch.setattr(secrets, "capture_api_keys", fail_capture)
+        else:
+            monkeypatch.setattr(runtime.chat_sessions, "accept_accessor_input_async", accept_input)
+        peer = asyncio.create_task(_submit(loop, "peer", "hi", new_session=True))
+        try:
+            await peer_preparing.wait()
+            with pytest.raises(OSError):
+                await _submit(
+                    loop, "failed", "ghp_abcdefghijklmnopqrstuvwxyz0123456789", new_session=True
+                )
+        finally:
+            release_peer.set()
+            submitted = await peer
+            await submitted.run.wait()
         assert await runtime.chat_sessions.lookup_accessor_input_async("failed") is None
-        assert not runtime.chat_sessions.list("coder")
+        assert runtime.chat_sessions.list_addresses(agent_id="coder") == [submitted.record.address]
+        assert not secrets.all()
 
 
 @pytest.mark.asyncio

@@ -15,7 +15,7 @@ Producers enter `ChatRunManager.prepare_admission(agent_id, project_id=..., sess
 
 After resolution, `bind_working_project` reserves the chosen Project before Session writes. It refuses any Project whose lifecycle guard overlapped preparation, including a guard already active when preparation began and a completed removal/recreation before resolution returned. Unrelated Project transitions do not refuse the request. Once bound, its Project guard cannot start until the reservation ends or installed Run/Queue ownership takes over. Existing Session-generation expectations remain the atomic persistence fence.
 
-Context exit releases the reservation even on cancellation. A producer must call its idempotent `release()` before compensating through a lifecycle guard, so unused-new-Session cleanup does not conflict with its own preparation. Coverage: `test_runs_admission_guards.py`, `test_chat_loop_lifecycle.py`, and `test_commands_new_session.py`.
+Context exit releases the reservation even on cancellation. A producer calls its idempotent `release()` before rolling back its own newly created generation with `session_admission_guard(address, created_session=True)`. Preparations with no Session id allocate their own fresh address and can proceed alongside that rollback. Preparations naming the affected address, active and queued work, and other lifecycle guards still exclude cleanup.
 
 ## Queue items
 
@@ -29,7 +29,7 @@ Context exit releases the reservation even on cancellation. A producer must call
 - `enqueue(...)` may resolve the item future at once to a running Run. Cancelling a bare future abandons transient work. Accepted Accessor input belongs to the server; losing its waiter never withdraws it.
 - Removing a queued item or rejecting it at the waiting-work capacity limit cancels its future. The manager rechecks editability at mutation time, so a stale public Queue update cannot overwrite an item another update made non-editable; updating replaces both executor and display preview and recalculates editability from the replacement content, so build replacements through `ChatLoop.build_queue_update(...)` when user-visible Chat content changes. Chat rebuilds that executor from the queued request itself and replaces only the edited content/input origin; transports must not synthesize a fresh executor because that would discard immutable Sender, reply-surface, Tool-policy, hook, or override inputs.
 - Session release and Queue drain share the admission lock, and a non-empty Queue remains an admission barrier after the current Run becomes terminal, so new work cannot overtake existing Queue items. Queue drain reports an admission or start failure to the item's waiter and continues with the next item. Unexpected start errors and failed receipt withdrawals are logged (`tests/core/runs/test_runs_queue.py`).
-- `ChatRunManager.pause_queue(address)` keeps entries in the Queue and accepts new queued input while preventing immediate starts and Queue drain. The last overlapping pause resumes normal drain. Stop all holds this boundary through cleanup (`subagents/tree-control.md` -> Stop and Stop all).
+- `ChatRunManager.pause_queue(address)` keeps entries in the Queue and accepts new queued input while preventing immediate starts, Queue drain and steering delivery. Chat rechecks the pause after transcription and before the steering append. The last overlapping pause resumes normal drain. Stop all holds this boundary through cleanup (`subagents/tree-control.md` -> Stop and Stop all).
 
 ## Steering
 

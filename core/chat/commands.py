@@ -754,7 +754,7 @@ class CommandDispatcher:
         """Remove this created generation if unused; a replacement belongs to another caller."""
         sessions = _require_dependency(self._sessions, "ChatSessionManager")
         try:
-            async with self._chat_runs.session_admission_guard(address):
+            async with self._chat_runs.session_admission_guard(address, created_session=True):
                 if await sessions.run_async(sessions.generation_address, generation_id) != address:
                     return True
                 versions = await sessions.run_async(sessions.list_history_versions, [address])

@@ -282,7 +282,9 @@ async def test_creating_command_cleanup_keeps_a_replacement_session(
     replacement_generation = None
 
     @asynccontextmanager
-    async def replace_before_cleanup(address: SessionAddress) -> AsyncIterator[None]:
+    async def replace_before_cleanup(
+        address: SessionAddress, *, created_session: bool
+    ) -> AsyncIterator[None]:
         nonlocal replacement_generation
         # Another lifecycle operation wins after the command releases preparation.
         async with original_guard(address):
@@ -290,7 +292,7 @@ async def test_creating_command_cleanup_keeps_a_replacement_session(
             replacement_generation = sessions.create(
                 address.agent_id, session_id=address.session_id
             ).generation_id
-        async with original_guard(address):
+        async with original_guard(address, created_session=created_session):
             yield
 
     monkeypatch.setattr(chat_runs, "session_admission_guard", replace_before_cleanup)

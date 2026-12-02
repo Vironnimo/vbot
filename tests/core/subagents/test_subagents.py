@@ -15,7 +15,7 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Literal, cast, override
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 import pytest_asyncio
@@ -59,7 +59,7 @@ from core.subagents._constants import (
     FACTS_NOTHING_RUNNING_TEXT,
     MESSAGE_PARENT_NOT_SUBAGENT_MESSAGE,
 )
-from core.subagents.links import link_session
+from core.subagents.links import descendants, link_session
 from core.tools.terminal_manager import (
     TerminalClosedError,
     TerminalManager,
@@ -1458,7 +1458,10 @@ async def test_a_tree_stop_stops_its_background_commands_without_delivery(
 
 @pytest.mark.parametrize("with_goal", [False, True])
 async def test_stop_all_defers_the_retained_queue_through_cleanup(
-    harness: SubAgentHarness, commands: CommandHarness, with_goal: bool
+    harness: SubAgentHarness,
+    commands: CommandHarness,
+    monkeypatch: pytest.MonkeyPatch,
+    with_goal: bool,
 ) -> None:
     terminal_cleanup = asyncio.Event()
     release_terminals = asyncio.Event()
@@ -1497,10 +1500,21 @@ async def test_stop_all_defers_the_retained_queue_through_cleanup(
         return stopped
 
     running = await harness.manager.start(harness.parent, active)
-    queued = await harness.manager.enqueue(harness.parent, next_run)
+    queued = await harness.manager.enqueue(harness.parent, next_run, steerable=True, steering=True)
+    run_async = harness.sessions.run_async
+    steering_append = AsyncMock()
+
+    async def read_tree(function: Any, *args: Any, **kwargs: Any) -> Any:
+        # A Model request boundary can fall inside Stop all's descendant lookup.
+        if function is descendants:
+            await harness.manager.deliver_steering(running, steering_append)
+        return await run_async(function, *args, **kwargs)
+
+    monkeypatch.setattr(harness.sessions, "run_async", read_tree)
     stopping = asyncio.create_task(stop_all())
     try:
         await terminal_cleanup.wait()
+        steering_append.assert_not_awaited()
         with pytest.raises(RunCancelledError):
             await running.wait()
         assert not queued.future.done()

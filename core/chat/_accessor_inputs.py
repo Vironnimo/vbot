@@ -230,7 +230,7 @@ class AccessorInputs:
                 if session_id is None:
                     raise ChatError("ordinary input requires an existing or explicitly new Session")
                 session = await self.loop._get_session_async(
-                    agent_id, session_id, create_missing=False, project_id=project_id
+                    agent_id, session_id, project_id=project_id
                 )
                 if (
                     expected_generation_id is not None
@@ -322,6 +322,8 @@ class AccessorInputs:
                     resolver.capture_session_settings, session.address, session_agent
                 )
             try:
+                if new is not None:
+                    await preparation.bind_session(session.id)
                 passed_only = await deps.input_passed_only(session.address)
                 if sender is None or sender.kind == "user":
                     content = await capture_user_input(

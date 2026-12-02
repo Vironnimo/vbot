@@ -220,14 +220,11 @@ class AgenticProgression:
                     self._dependencies.sessions.write_lock(session_address),
                     item.steering_commit,
                 ):
-                    if item.withdrawn or item.abandoned:
-                        return False
-                    await _finish_visible_boundary(
+                    return await _finish_visible_boundary(
                         persist_steering_input(context, item, self._dependencies, content),
                         run,
                         True,
                     )
-                    return True
 
             delivered = await self._dependencies.run_manager.deliver_steering(run, persist_input)
             if awaiting_steering and not delivered:

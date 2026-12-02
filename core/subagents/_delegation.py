@@ -256,7 +256,7 @@ async def _remove_unstarted_session(
     """Discard only the unused generation whose first Run could not start."""
     sessions = runtime.chat_sessions
     try:
-        async with runtime.chat_run_manager.session_admission_guard(address):
+        async with runtime.chat_run_manager.session_admission_guard(address, created_session=True):
             await sessions.run_async(sessions.discard_unused, address, generation_id)
     except Exception:
         _LOGGER.warning(
