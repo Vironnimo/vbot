@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from core.agents import Agent, AgentError, default_workspace_dir
+from core.agents import Agent, AgentError, AgentNotFoundError, default_workspace_dir
 from core.archive._operations import (
     SESSION_SECRETS_PENDING,
     cleanup_currents,
@@ -32,6 +32,7 @@ from core.archive._operations import (
     prune_empty_parents,
     reroot_agents,
     stored_path,
+    valid_creation_stamp,
 )
 from core.archive._types import (
     RESTORE_CONFLICT_CODES,
@@ -68,7 +69,7 @@ from core.sessions import (
     SessionAddress,
 )
 from core.utils.file_status import exists_strict, is_dir_strict
-from core.utils.ids import is_reserved_name, reserved_name_message
+from core.utils.ids import has_id_entry, is_reserved_name, reserved_name_message
 from core.utils.logging import get_logger
 from core.utils.ssh_authority import require_ssh_work, ssh_work_authority
 from core.utils.tree_move import move_tree
@@ -184,7 +185,7 @@ def restore(services: ArchiveServices, entry_id: str, target_id: str | None) -> 
         if plan.root_project_id is not None:
             roots.add(plan.root_project_id)
         scoped_ssh = ssh_work_authority() is not True
-        if roots:
+        if roots or entry.kind in (ARCHIVE_KIND_AGENT, ARCHIVE_KIND_PROJECT):
             projects.enter_context(services.agents.lifecycle_guard())
         if roots or scoped_ssh:
             projects.enter_context(
@@ -208,6 +209,10 @@ def restore(services: ArchiveServices, entry_id: str, target_id: str | None) -> 
             raise ArchiveNotRestorableError(
                 entry_id, (RestoreProblem(error.code, str(error)),)
             ) from error
+        if entry.kind in (ARCHIVE_KIND_AGENT, ARCHIVE_KIND_PROJECT):
+            restore_plan["follow_up_versions"] = _association_versions(
+                services, entry, before_move=True
+            )
         ledger.begin_restore(entry.entry_id, restore_plan)
         try:
             if entry.cleanup_pending and entry.kind != ARCHIVE_KIND_AGENT:
@@ -248,48 +253,169 @@ def restore(services: ArchiveServices, entry_id: str, target_id: str | None) -> 
     )
 
 
-def follow_up(services: ArchiveServices, entry: ArchiveEntry) -> tuple[str, ...]:
+def follow_up(
+    services: ArchiveServices, entry: ArchiveEntry, *, replay: bool = False
+) -> tuple[str, ...]:
     """Finish a ``restored`` entry, then delete it.
 
     Roster position, delegation grants, default Projects and empty payload
     directories. Returns the Agents whose delegation lists name a restored Agent again.
     """
     ledger = services.sessions.archive_ledger
-    target = _restore_target(entry)
-    facts = entry.facts
     grant_agent_ids: tuple[str, ...] = ()
-    if entry.kind == ARCHIVE_KIND_AGENT:
-        members = private_agent_facts(entry)
-        if members is None:
-            raise ArchiveNotRestorableError(
-                entry.entry_id,
-                [RestoreProblem("payload_invalid", _PAYLOAD_PROBLEMS["payload_invalid"])],
-            )
-        positions = [(target, facts.get("roster_index"))]
-        positions.extend((member["agent_id"], member.get("roster_index")) for member in members)
-        # Insert earlier slots first: moving a preceding private member later
-        # would shift an already placed owner and change the Chat Agent order.
-        for agent_id, index in sorted(
-            positions,
-            key=lambda item: (
-                not isinstance(item[1], int),
-                item[1] if isinstance(item[1], int) else 0,
-            ),
-        ):
-            services.agents.place_in_roster(agent_id, index if isinstance(index, int) else None)
-        grants = [grant for grant in facts.get("grants") or () if isinstance(grant, Mapping)]
-        grant_agent_ids = services.agents.restore_delegation_grants(target, grants)
-        if target != entry.subject_id and holds_agent_id_grants(services, entry, entry.subject_id):
-            # Its Agent Secret grants waited under the old id.
-            services.move_agent_secrets(entry.subject_id, target)
-    elif entry.kind == ARCHIVE_KIND_PROJECT:
-        reroot_agents(services, facts.get("unrooted_agents") or (), target, entry.archived_at)
+    if entry.kind != ARCHIVE_KIND_SESSION and not entry.facts.get("follow_up_complete"):
+        with services.snapshot_barrier.compound_mutation(), services.agents.lifecycle_guard():
+            grant_agent_ids = _restore_associations(services, entry, replay=replay)
+            ledger.update_facts(entry.entry_key, {"follow_up_complete": True})
     for tree in entry.trees:
         path = stored_path(services, tree.path)
         if not exists_strict(path):
             prune_empty_parents(services, path)
     ledger.finish_restore(entry.entry_key)
     return grant_agent_ids
+
+
+def _association_versions(
+    services: ArchiveServices, entry: ArchiveEntry, *, before_move: bool = False
+) -> dict[str, Any]:
+    """Record observed revisions while the Agent lifecycle is locked."""
+    if entry.kind == ARCHIVE_KIND_PROJECT:
+        roots: dict[str, str] = {}
+        for record in entry.facts.get("unrooted_agents") or ():
+            if not isinstance(record, Mapping) or not isinstance(
+                agent_id := record.get("agent_id"), str
+            ):
+                continue
+            agent = services.agents.find(agent_id)
+            if agent is not None:
+                roots[agent_id] = services.agents.configuration_revision(agent_id)
+            elif has_id_entry(services.data_dir / "agents", agent_id):
+                raise AgentError(f"Cannot read Agent {agent_id} to restore its Default Project")
+        return roots
+    roster = services.agents.list_with_order().require_complete()
+    holders = {
+        grant.get("agent_created_at")
+        for grant in entry.facts.get("grants") or ()
+        if isinstance(grant, Mapping) and isinstance(grant.get("agent_created_at"), str)
+    }
+    # Returning the previously absent personal Agent(s) appends their ids in one
+    # reconciliation of the roster. An operator reorder advances it again.
+    return {
+        "roster": roster.order_revision + int(before_move),
+        "holders": {
+            agent.created_at: services.agents.configuration_revision(agent.id)
+            for agent in roster.persisted.values()
+            if agent.created_at in holders
+        },
+    }
+
+
+def _restore_associations(
+    services: ArchiveServices, entry: ArchiveEntry, *, replay: bool
+) -> tuple[str, ...]:
+    target = _restore_target(entry)
+    facts = entry.facts
+    live_targets = _restored_targets(services, entry, target) if replay else None
+    eligible = live_targets is None or target in live_targets
+    plan = facts.get("restore_plan")
+    versions = plan.get("follow_up_versions") if isinstance(plan, Mapping) else None
+    if versions is None:
+        versions = facts.get("follow_up_versions")
+    current = _association_versions(services, entry)
+    if not isinstance(versions, Mapping):
+        if replay and live_targets:
+            raise OSError("Cannot replay restore associations without their original revisions")
+        # A pre-upgrade restore just committed by startup has no prior post-commit effects.
+        versions = current
+        services.sessions.archive_ledger.update_facts(
+            entry.entry_key, {"follow_up_versions": versions}
+        )
+    if entry.kind == ARCHIVE_KIND_PROJECT:
+        if eligible:
+            reroot_agents(
+                services,
+                [
+                    record
+                    for record in facts.get("unrooted_agents") or ()
+                    if isinstance(record, Mapping)
+                    and isinstance(agent_id := record.get("agent_id"), str)
+                    and agent_id in current
+                    and current[agent_id] == versions.get(agent_id)
+                ],
+                target,
+                entry.archived_at,
+            )
+        return ()
+    members = private_agent_facts(entry)
+    if members is None:
+        raise ArchiveNotRestorableError(
+            entry.entry_id,
+            [RestoreProblem("payload_invalid", _PAYLOAD_PROBLEMS["payload_invalid"])],
+        )
+    positions = [(target, facts.get("roster_index"))]
+    positions.extend((member["agent_id"], member.get("roster_index")) for member in members)
+    grants = [grant for grant in facts.get("grants") or () if isinstance(grant, Mapping)]
+    current_holders = current["holders"]
+    revision = versions.get("roster")
+    if isinstance(revision, int):
+        services.agents.restore_roster_positions(
+            [
+                (agent_id, index)
+                for agent_id, index in positions
+                if isinstance(index, int) and (live_targets is None or agent_id in live_targets)
+            ],
+            expected_revision=revision,
+        )
+    if not eligible:
+        return ()
+    recorded_holders = versions.get("holders")
+    grant_agent_ids: tuple[str, ...] = ()
+    if isinstance(recorded_holders, Mapping):
+        grant_agent_ids = services.agents.restore_delegation_grants(
+            target,
+            [
+                grant
+                for grant in grants
+                if isinstance(stamp := grant.get("agent_created_at"), str)
+                and stamp in recorded_holders
+                and current_holders.get(stamp) == recorded_holders[stamp]
+            ],
+        )
+    if target != entry.subject_id and holds_agent_id_grants(services, entry, entry.subject_id):
+        services.move_agent_secrets(entry.subject_id, target)
+    return grant_agent_ids
+
+
+def _restored_targets(services: ArchiveServices, entry: ArchiveEntry, target: str) -> set[str]:
+    """A committed restore may have been superseded before startup can replay its follow-up."""
+    plan = entry.facts.get("restore_plan")
+    if not isinstance(plan, Mapping):
+        return set()
+    stamp = valid_creation_stamp(plan.get("source_created_at"))
+    if entry.kind == ARCHIVE_KIND_PROJECT:
+        try:
+            if isinstance(stamp, str) and services.projects.creation_timestamp(target) == stamp:
+                return {target}
+        except ProjectNotFoundError:
+            if has_id_entry(services.data_dir / "projects", target):
+                raise
+        return set()
+    matches: set[str] = set()
+    if entry.kind == ARCHIVE_KIND_AGENT:
+        candidates: list[Mapping[str, Any]] = [{"agent_id": target, "source_created_at": stamp}]
+        candidates.extend(
+            member for member in plan.get("private_agents", ()) if isinstance(member, Mapping)
+        )
+        for member in candidates:
+            agent_id, created_at = member.get("agent_id"), member.get("source_created_at")
+            if isinstance(agent_id, str) and valid_creation_stamp(created_at) is not None:
+                try:
+                    if services.agents.current_session_selection(agent_id)[0] == created_at:
+                        matches.add(agent_id)
+                except AgentNotFoundError:
+                    if has_id_entry(services.data_dir / "agents", agent_id):
+                        raise
+    return matches
 
 
 def settle_interrupted(services: ArchiveServices, entry: ArchiveEntry) -> str:

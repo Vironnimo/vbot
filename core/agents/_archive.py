@@ -11,7 +11,7 @@ from __future__ import annotations
 import builtins
 import json
 import os
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import replace
@@ -412,7 +412,7 @@ def restore_delegation_grants(
     Each grant goes back at its recorded position only for the same holder
     incarnation, when it does not list the target yet. Missing or invalid
     holder or target creation stamps cannot prove the original grant and are
-    skipped, including older unstamped records. Best effort; returns the changed holders.
+    skipped, including older unstamped records. Failed writes propagate for retry.
     """
     changed: builtins.list[str] = []
     with store._change():
@@ -458,7 +458,6 @@ def restore_delegation_grants(
                     ),
                     holder,
                 )
-                store._write_agent(updated)
             except (AgentError, OSError) as error:
                 _LOGGER.warning(
                     "Could not restore a delegation grant (agent=%s policy_agent=%s): %s",
@@ -467,26 +466,28 @@ def restore_delegation_grants(
                     error,
                 )
                 continue
+            # A confirmed grant must remain pending if writing its holder failed.
+            store._write_agent(updated)
             changed.append(holder.id)
     return tuple(changed)
 
 
-def place_in_roster(store: AgentStore, agent_id: str, index: int | None) -> None:
-    """Put a restored Agent at its archived roster position; best effort."""
+def restore_roster_positions(
+    store: AgentStore, positions: Iterable[tuple[str, int]], expected_revision: int
+) -> None:
+    """Insert earlier slots first to restore owner and private members in one roster write."""
     with store._change():
-        try:
-            store.list_with_order()
-            order = store._roster._load_agent_order()
-            if order is None or index is None or agent_id not in order.agent_ids:
-                return
-            agent_ids = [item for item in order.agent_ids if item != agent_id]
-            agent_ids.insert(min(max(index, 0), len(agent_ids)), agent_id)
-            if tuple(agent_ids) == order.agent_ids:
-                return
+        if store.list_with_order().require_complete().order_revision != expected_revision:
+            return
+        order = store._roster._load_agent_order()
+        if order is None:
+            return
+        agent_ids = list(order.agent_ids)
+        for agent_id, index in sorted(positions, key=lambda item: item[1]):
+            if agent_id in agent_ids:
+                agent_ids.remove(agent_id)
+                agent_ids.insert(min(max(index, 0), len(agent_ids)), agent_id)
+        if tuple(agent_ids) != order.agent_ids:
             store._roster._write_agent_order(
                 _AgentOrderDocument(agent_ids=tuple(agent_ids), revision=order.revision + 1)
-            )
-        except (AgentError, OSError) as error:
-            _LOGGER.warning(
-                "Could not restore an Agent's roster position (agent=%s): %s", agent_id, error
             )

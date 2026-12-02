@@ -17,15 +17,17 @@ from typing import TYPE_CHECKING, Any
 from core.agents import AGENT_FORMAT_VERSION
 from core.archive import _restore
 from core.archive._operations import (
+    anchor_evidence,
     cleanup_agent,
     cleanup_currents,
     cleanup_session_secrets,
     prune_empty_parents,
     reroot_agents,
     stored_path,
+    valid_creation_stamp,
 )
 from core.database import DatabaseUnavailableError
-from core.projects import PROJECT_FORMAT_VERSION
+from core.projects import PROJECT_FORMAT_VERSION, ProjectNotFoundError
 from core.sessions import (
     ARCHIVE_ENTRIES_DIR,
     ARCHIVE_KIND_AGENT,
@@ -131,7 +133,7 @@ def _settle(services: ArchiveServices, entry: ArchiveEntry) -> bool:
             )
         return True
     if entry.state == ARCHIVE_STATE_RESTORED:
-        _restore.follow_up(services, entry)
+        _restore.follow_up(services, entry, replay=True)
         _LOGGER.info("Interrupted restore completed (entry=%s kind=%s)", entry.entry_id, entry.kind)
         return True
     # ``purging`` entries keep what is not deleted yet; the retention sweep continues them.
@@ -149,25 +151,100 @@ def _roll_back_archive(services: ArchiveServices, entry: ArchiveEntry) -> bool:
     """
     archive_root = services.data_dir / ARCHIVE_ROOT
     kept: list[str] = []
+    unroots = entry.kind == ARCHIVE_KIND_PROJECT and entry.facts.get("unrooted_agents")
+    stamp = valid_creation_stamp(entry.facts.get("source_created_at"))
+    proof = entry.facts.get("rollback_anchor")
     for tree in entry.trees:
         if tree.source_path is None:
             continue
         payload = stored_path(services, tree.path)
         source = stored_path(services, tree.source_path)
         # Raises when either cannot be checked: the entry is retried at the next start.
-        if not exists_strict(payload):
+        if not exists_strict(payload, follow_symlinks=False):
             continue
-        if not exists_strict(source, follow_symlinks=False):
+        returning = not exists_strict(source, follow_symlinks=False)
+        if not returning and not _partial_copy(payload, source):
+            kept.append(tree.path)
+            continue
+        legacy_anchor = unroots and tree.role == ARCHIVE_TREE_PROJECT and not isinstance(stamp, str)
+        if legacy_anchor:
+            # Persist the identity before consuming the only evidence. Earlier
+            # Anchor files may themselves lack a creation timestamp.
+            original = anchor_evidence(payload)
+            if (
+                not returning
+                and proof is not None
+                and original == proof
+                and anchor_evidence(source) != proof
+            ):
+                # The original file is still in the payload. An identical new
+                # document at the old path belongs to a different Project.
+                kept.append(tree.path)
+                continue
+            if original is not None and proof is None:
+                proof = original if returning else anchor_evidence(source)
+                if (
+                    not returning
+                    and proof != original
+                    and valid_creation_stamp(services.projects.creation_timestamp(entry.subject_id))
+                    is None
+                ):
+                    # An old, unstamped duplicate cannot identify which equally
+                    # named file existed when this record was created.
+                    raise OSError("Cannot identify the original unstamped Project Anchor")
+                services.sessions.archive_ledger.update_facts(
+                    entry.entry_key, {"rollback_anchor": proof}
+                )
+        if returning:
             source.parent.mkdir(parents=True, exist_ok=True)
             move_tree(payload, source)
-        elif _partial_copy(payload, source):
-            remove_tree(payload, within=archive_root)
+            if legacy_anchor and proof is not None:
+                # A cross-device move copies the file. Record its new identity
+                # before touching any Agent or Workspace.
+                live = anchor_evidence(source)
+                if live is not None and live != proof and live["sha256"] == proof["sha256"]:
+                    proof = live
+                    services.sessions.archive_ledger.update_facts(
+                        entry.entry_key, {"rollback_anchor": proof}
+                    )
         else:
-            kept.append(tree.path)
-    if entry.kind == ARCHIVE_KIND_PROJECT:
-        reroot_agents(
-            services, entry.facts.get("unrooted_agents") or (), entry.subject_id, entry.archived_at
-        )
+            remove_tree(payload, within=archive_root)
+    if unroots:
+        if isinstance(stamp, str):
+            try:
+                same_project = services.projects.creation_timestamp(entry.subject_id) == stamp
+            except ProjectNotFoundError:
+                same_project = False
+        else:
+            live = (
+                anchor_evidence(services.data_dir / "projects" / entry.subject_id)
+                if proof is not None
+                else None
+            )
+            same_project = proof is not None and live == proof
+            if (
+                not kept
+                and isinstance(proof, dict)
+                and live is not None
+                and live != proof
+                and live["sha256"] == proof.get("sha256")
+            ):
+                # A copy may have completed on another device just before the
+                # second checkpoint. Matching contents alone cannot prove its origin.
+                raise OSError("Cannot prove the live Project Anchor is the original file")
+        if (
+            not stamp
+            and proof is None
+            and not kept
+            and exists_strict(
+                services.data_dir / "projects" / entry.subject_id, follow_symlinks=False
+            )
+        ):
+            raise OSError("Cannot identify the Project Anchor for interrupted archive compensation")
+        if same_project:
+            reroot_agents(
+                services, entry.facts["unrooted_agents"], entry.subject_id, entry.archived_at
+            )
     services.sessions.archive_ledger.abandon(entry.entry_key)
     for tree in entry.trees:
         prune_empty_parents(services, stored_path(services, tree.path))

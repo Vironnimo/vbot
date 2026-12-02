@@ -12,9 +12,10 @@ logged and left ``cleanup_pending`` for startup recovery.
 from __future__ import annotations
 
 import builtins
+import stat
 from collections.abc import Iterable, Mapping, Sequence
 from contextlib import ExitStack, suppress
-from hashlib import sha256
+from hashlib import file_digest, sha256
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -28,7 +29,7 @@ from core.agents import (
 )
 from core.archive._types import AgentArchiveOutcome, ProjectArchiveOutcome
 from core.archive.errors import ArchivedSessionSecretsPendingError
-from core.projects import PROJECT_FORMAT_VERSION, ProjectError
+from core.projects import PROJECT_FORMAT_VERSION
 from core.sessions import (
     ARCHIVE_ENTRIES_DIR,
     ARCHIVE_KIND_AGENT,
@@ -42,7 +43,7 @@ from core.sessions import (
     ArchiveScope,
     ArchiveTree,
 )
-from core.utils.file_status import exists_strict
+from core.utils.file_status import exists_strict, is_dir_strict, is_link_status
 from core.utils.ids import has_id_entry
 from core.utils.logging import get_logger
 from core.utils.timestamps import canonical_timestamp
@@ -330,6 +331,35 @@ def cleanup_agent(services: ArchiveServices, entry: ArchiveEntry) -> tuple[str, 
     return tuple(dict.fromkeys(policy_agent_ids))
 
 
+def valid_creation_stamp(value: object) -> str | None:
+    """Use only a persisted, timezone-aware timestamp as incarnation evidence."""
+    if isinstance(value, str):
+        try:
+            canonical_timestamp(value)
+        except ValueError:
+            pass
+        else:
+            return value
+    return None
+
+
+def anchor_evidence(anchor: Path) -> dict[str, int | str] | None:
+    """Identity and contents of the original Anchor document without following links."""
+    config = anchor / "project.json"
+    try:
+        directory = anchor.lstat()
+        if is_link_status(directory) or not stat.S_ISDIR(directory.st_mode):
+            return None
+        status = config.lstat()
+        if is_link_status(status) or not stat.S_ISREG(status.st_mode) or not status.st_ino:
+            return None
+        with config.open("rb") as source:
+            digest = file_digest(source, "sha256").hexdigest()
+    except FileNotFoundError, NotADirectoryError:
+        return None
+    return {"device": status.st_dev, "inode": status.st_ino, "sha256": digest}
+
+
 def archive_project(
     services: ArchiveServices, project_id: str, *, copy_identity_files: bool
 ) -> ProjectArchiveOutcome:
@@ -342,6 +372,7 @@ def archive_project(
     agents = services.agents
     with services.snapshot_barrier.compound_mutation():
         project = services.projects.get(project_id)
+        stamp = valid_creation_stamp(services.projects.creation_timestamp(project_id))
         ref = ledger.begin(
             ARCHIVE_KIND_PROJECT,
             subject_id=project_id,
@@ -349,6 +380,7 @@ def archive_project(
             facts={
                 "name": project.display_name,
                 "cwd": project.cwd,
+                "source_created_at": stamp,
                 "payload_format": PROJECT_FORMAT_VERSION,
             },
             trees=lambda entry_id: (
@@ -376,7 +408,15 @@ def archive_project(
                         "workspace_reset": workspace_reset,
                     }
                 )
-                ledger.update_facts(ref.entry_key, {"unrooted_agents": unrooted})
+                patch: dict[str, Any] = {"unrooted_agents": unrooted}
+                if stamp is None and len(unrooted) == 1:
+                    evidence = anchor_evidence(services.data_dir / "projects" / project_id)
+                    if evidence is None:
+                        raise OSError(
+                            "Cannot identify the Project Anchor before unrooting its Agents"
+                        )
+                    patch["rollback_anchor"] = evidence
+                ledger.update_facts(ref.entry_key, patch)
                 changes: dict[str, Any] = {"root_project_id": None}
                 if workspace_reset:
                     changes["workspace"] = default_workspace
@@ -440,9 +480,10 @@ def reroot_agents(
     """Root recorded unrooted Agents in ``project_id`` again; return the Agents changed.
 
     An Agent that is gone, was replaced under the same id, or is meanwhile
-    rooted elsewhere stays as it is. Its
-    previous Workspace returns when the unroot reset it to the default, the Agent
-    still uses that default and the previous Workspace still exists. Best effort.
+    rooted elsewhere stays as it is. Its previous Workspace returns when the
+    unroot reset it to the default, the Agent still uses that default and the
+    previous Workspace still exists. A storage
+    failure leaves the archive entry pending so recovery can retry.
     """
     rerooted: builtins.list[str] = []
     for record in records:
@@ -450,11 +491,16 @@ def reroot_agents(
             continue
         agent_id = str(record["agent_id"])
         agent = services.agents.find(agent_id)
+        if agent is None and has_id_entry(services.data_dir / "agents", agent_id):
+            raise AgentError(f"Cannot read Agent {agent_id} to restore its Default Project")
         if agent is None or agent.root_project_id is not None:
             continue
         recorded_creation = record.get("agent_created_at")
         if recorded_creation is not None:
-            if agent.created_at != recorded_creation:
+            if (
+                valid_creation_stamp(recorded_creation) is None
+                or agent.created_at != recorded_creation
+            ):
                 continue
         else:
             # Entries without an identity stamp can still exclude an Agent born
@@ -471,21 +517,12 @@ def reroot_agents(
             record.get("workspace_reset") is True
             and isinstance(before, str)
             and agent.workspace == services.agents.default_workspace(agent_id)
-            and Path(before).is_dir()
+            and is_dir_strict(Path(before))
         ):
             changes["workspace"] = before
-        try:
-            with services.agents.lifecycle_guard(), services.projects.configuration_guard():
-                services.projects.get(project_id)
-                services.agents.update_with_metadata(agent_id, **changes)
-        except (AgentError, ProjectError, OSError) as error:
-            _LOGGER.warning(
-                "Could not root an Agent in its Project again (agent=%s project=%s): %s",
-                agent_id,
-                project_id,
-                error,
-            )
-            continue
+        with services.agents.lifecycle_guard(), services.projects.configuration_guard():
+            services.projects.get(project_id)
+            services.agents.update_with_metadata(agent_id, **changes)
         rerooted.append(agent_id)
     return rerooted
 

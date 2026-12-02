@@ -334,6 +334,10 @@ class ProjectStore:
         require_source_access(binding[1])
         return binding
 
+    def creation_timestamp(self, project_id: str) -> str | None:
+        """Read the Anchor's persisted identity without synthesizing a timestamp for old files."""
+        return self._get_document(project_id).get("created_at")
+
     def read_projection[Result](
         self,
         project_id: str,

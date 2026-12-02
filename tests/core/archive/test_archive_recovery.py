@@ -6,7 +6,7 @@ import json
 import os
 import shutil
 import sys
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -14,8 +14,15 @@ from typing import Any
 
 import pytest
 
-from core.agents import AgentError, AgentPlacement
-from core.archive import ArchiveNotRestorableError, ArchiveService
+from core.agents import Agent, AgentError, AgentPlacement
+from core.archive import (
+    AgentArchiveOutcome,
+    ArchiveNotRestorableError,
+    ArchiveService,
+    ProjectArchiveOutcome,
+    _operations,
+    _restore,
+)
 from core.database import DatabaseUnavailableError
 from core.secrets._agent_secret_model import agent_address
 from core.secrets.agent_secrets import AgentSecrets, SecretRecordError
@@ -323,14 +330,20 @@ async def test_an_orphan_group_payload_is_adopted_with_private_members(world: Ar
     assert world.agents.resolved_placement(world.agents.get("worker"))["owner_id"] == "renamed"
 
 
+@pytest.mark.parametrize("case", ["original", "original-unstamped", "replacement"])
 def test_interrupted_archives_are_rolled_back(
-    world: ArchiveWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    world: ArchiveWorld,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+    deny_access: Callable[[Path], None],
 ) -> None:
+    replacement = case == "replacement"
     agents, ledger = world.agents, world.sessions.archive_ledger
     coder = agent_with_session(world, "coder")
     repo = tmp_path / "repo"
     repo.mkdir()
-    world.projects.create("vbot", "vBot", repo)
+    original = world.projects.create("vbot", "vBot", repo)
     workspace = agents.create("rooted", workspace=tmp_path / "home").workspace
     agents.update("rooted", root_project_id="vbot")
     # The process stopped after the files moved and before the Sessions were committed.
@@ -347,9 +360,10 @@ def test_interrupted_archives_are_rolled_back(
         subject_id="vbot",
         project_id="vbot",
         facts={
+            **({"source_created_at": original.created_at} if replacement else {}),
             "unrooted_agents": [
                 {"agent_id": "rooted", "workspace_before": workspace, "workspace_reset": True}
-            ]
+            ],
         },
         trees=lambda entry_id: (
             ArchiveTree(
@@ -365,6 +379,17 @@ def test_interrupted_archives_are_rolled_back(
         world.payload(ref.entry_id, name).parent.mkdir(parents=True)
         os.replace(source, world.payload(ref.entry_id, name))
 
+    if case == "original-unstamped":
+        anchor = world.payload(project_ref.entry_id, "project") / "project.json"
+        raw = json.loads(anchor.read_bytes())
+        del raw["created_at"]
+        anchor.write_text(json.dumps(raw), encoding="utf-8")
+
+    if replacement:
+        other = tmp_path / "other"
+        other.mkdir()
+        world.projects.create("vbot", "Replacement", other)
+
     def unavailable() -> None:
         raise DatabaseUnavailableError("ledger busy")
 
@@ -373,17 +398,222 @@ def test_interrupted_archives_are_rolled_back(
         world.service.recover()
     assert world.payload(agent_ref.entry_id, "agent").is_dir()
     assert world.payload(project_ref.entry_id, "project").is_dir()
+    if not replacement:
+        # The earlier ledger has no Project identity. Recovery must retain
+        # the proof after moving the Anchor, even if a Workspace is unavailable.
+        deny_access(Path(workspace))
+        world.service.recover()
+        assert not world.payload(project_ref.entry_id, "project").exists()
+        assert world.entry(project_ref.entry_id).state == "archiving"
+        monkeypatch.undo()
     world.service.recover()
 
     assert agents.get("coder").current_session_id == coder.current_session_id
     assert world.sessions.exists(SessionAddress(None, "coder", coder.current_session_id))
-    assert world.projects.get("vbot").display_name == "vBot"
     rooted = agents.get("rooted")
+    if replacement:
+        assert world.projects.get("vbot").display_name == "Replacement"
+        assert (rooted.root_project_id, rooted.workspace) == (
+            None,
+            agents.default_workspace("rooted"),
+        )
+        assert world.entry(project_ref.entry_id).origin == ARCHIVE_ORIGIN_RECOVERED
+        return
+    assert world.projects.get("vbot").display_name == "vBot"
     assert (rooted.root_project_id, rooted.workspace) == ("vbot", workspace)
     assert not ledger.page(ArchiveEntryFilter()).entries
     entries = world.data_dir / "archive" / "entries"
     assert not entries.exists() or not any(entries.iterdir())
     assert world.changes
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["original", "replacement", "identical-replacement"])
+async def test_unstamped_project_rollback_before_the_anchor_move(
+    world: ArchiveWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    replacement = case != "original"
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    world.projects.create("project", "Project", repo)
+    anchor = world.data_dir / "projects" / "project" / "project.json"
+    raw = json.loads(anchor.read_bytes())
+    raw["created_at"] = ""
+    anchor.write_text(json.dumps(raw), encoding="utf-8")
+    world.agents.create("rooted")
+    world.agents.update("rooted", root_project_id="project")
+    with monkeypatch.context() as outage:
+
+        def stop_archive(project_id: str, tree: Path) -> None:
+            if case == "identical-replacement":
+                tree.parent.mkdir(parents=True)
+                os.replace(anchor.parent, tree)
+            _fail()
+
+        outage.setattr(world.projects, "archive_files", stop_archive)
+        outage.setattr(_operations, "_undo_unroots", lambda *_: False)
+        with pytest.raises(OSError):
+            await world.service.archive_project("project")
+    assert world.agents.get("rooted").root_project_id is None
+    if case == "identical-replacement":
+        world.projects.create("project", "Project", repo)
+        anchor.write_text(json.dumps(raw), encoding="utf-8")
+    elif replacement:
+        raw["display_name"] = "Replacement"
+        other = anchor.with_suffix(".new")
+        other.write_text(json.dumps(raw), encoding="utf-8")
+        os.replace(other, anchor)
+    world.service.recover()
+    assert world.agents.get("rooted").root_project_id == (None if replacement else "project")
+    assert not world.sessions.archive_ledger.unsettled()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["agent", "project"])
+@pytest.mark.parametrize("replacement", [False, True])
+async def test_replayed_restore_only_changes_the_restored_incarnation(
+    world: ArchiveWorld,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    replacement: bool,
+) -> None:
+    world.agents.create("unrelated")
+    archive: Callable[[str], Awaitable[AgentArchiveOutcome | ProjectArchiveOutcome]]
+    if kind == "agent":
+        world.agents.create("source")
+        world.agents.update("unrelated", tools={"subagent": {"allowed_agents": ["source"]}})
+        world.agents.reorder(
+            ["source", "unrelated"], expected_revision=world.agents.list_with_order().order_revision
+        )
+        archive = world.service.archive_agent
+    else:
+        repo = tmp_path / "original"
+        repo.mkdir()
+        world.projects.create("source", "Original", repo)
+        world.agents.update("unrelated", root_project_id="source")
+        archive = world.service.archive_project
+    archived = await archive("source")
+    config = world.data_dir / "agents" / "unrelated" / "agent.json"
+    legacy = json.loads(config.read_bytes())
+    del legacy["updated_at"]
+    config.write_text(json.dumps(legacy), encoding="utf-8")
+
+    with monkeypatch.context() as outage:
+        outage.setattr(_restore, "follow_up", _fail)
+        with pytest.raises(OSError):
+            await world.service.restore(archived.entry_id, target_id="target")
+    assert world.entry(archived.entry_id).state == "restored"
+    if replacement:
+        await archive("target")
+        if kind == "agent":
+            world.agents.create("target")
+        else:
+            repo = tmp_path / "new"
+            repo.mkdir()
+            world.projects.create("target", "Replacement", repo)
+
+    world.service.recover()
+    world.service.recover()
+    assert world.sessions.archive_ledger.entry(archived.entry_id) is None
+    if kind == "agent":
+        assert world.agents.get("unrelated").tools["subagent"]["allowed_agents"] == (
+            [] if replacement else ["target"]
+        )
+        ids = [agent.id for agent in world.agents.list_with_order().agents]
+        assert ids == (["unrelated", "target"] if replacement else ["target", "unrelated"])
+    else:
+        assert world.agents.get("unrelated").root_project_id == (None if replacement else "target")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["agent", "project"])
+@pytest.mark.parametrize("outage_at", ["before", "progress", "finish"])
+async def test_recovery_keeps_operator_changes_after_restore_follow_up(
+    world: ArchiveWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, outage_at: str
+) -> None:
+    agents, ledger = world.agents, world.sessions.archive_ledger
+    archived: AgentArchiveOutcome | ProjectArchiveOutcome
+    if kind == "agent":
+        agents.create("source")
+        agents.create("holder", tools={"subagent": {"allowed_agents": ["source"]}})
+        agents.create("third")
+        agents.reorder(
+            ["source", "holder", "third"], expected_revision=agents.list_with_order().order_revision
+        )
+        archived = await world.service.archive_agent("source")
+    else:
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        world.projects.create("source", "Project", repo)
+        agents.create("holder")
+        agents.update("holder", root_project_id="source")
+        archived = await world.service.archive_project("source")
+    with monkeypatch.context() as outage:
+        if outage_at == "before":
+            outage.setattr(_restore, "follow_up", _fail)
+        elif outage_at == "finish":
+            outage.setattr(ledger, "finish_restore", _fail)
+        else:
+            update = ledger.update_facts
+
+            def fail_checkpoint(entry_key: int, patch: Mapping[str, Any]) -> None:
+                if patch.get("follow_up_complete"):
+                    raise OSError("checkpoint interrupted")
+                update(entry_key, patch)
+
+            outage.setattr(ledger, "update_facts", fail_checkpoint)
+        with pytest.raises(OSError):
+            await world.service.restore(archived.entry_id, target_id="restored")
+    if kind == "agent":
+        if outage_at == "before":
+            agents.update("holder", tools={"subagent": {"allowed_agents": ["restored"]}})
+        assert agents.get("holder").tools["subagent"]["allowed_agents"] == ["restored"]
+        agents.update("holder", tools={"subagent": {"allowed_agents": []}})
+        agents.reorder(
+            ["third", "holder", "restored"],
+            expected_revision=agents.list_with_order().order_revision,
+        )
+    else:
+        if outage_at == "before":
+            agents.update("holder", root_project_id="restored")
+        assert agents.get("holder").root_project_id == "restored"
+        agents.update("holder", root_project_id=None)
+    world.service.recover()
+    assert ledger.entry(archived.entry_id) is None
+    if kind == "agent":
+        assert agents.get("holder").tools["subagent"]["allowed_agents"] == []
+        assert [agent.id for agent in agents.list_with_order().agents] == [
+            "third",
+            "holder",
+            "restored",
+        ]
+    else:
+        assert agents.get("holder").root_project_id is None
+
+
+@pytest.mark.asyncio
+async def test_project_restore_retries_an_unavailable_previous_workspace(
+    world: ArchiveWorld,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    deny_access: Callable[[Path], None],
+) -> None:
+    repo, workspace = tmp_path / "repo", tmp_path / "identity"
+    repo.mkdir()
+    world.projects.create("project", "Project", repo)
+    world.agents.create("coder", workspace=workspace)
+    world.agents.update("coder", root_project_id="project")
+    archived = await world.service.archive_project("project")
+
+    deny_access(workspace)
+    with pytest.raises(PermissionError):
+        await world.service.restore(archived.entry_id)
+    assert world.entry(archived.entry_id).state == "restored"
+    monkeypatch.undo()
+    world.service.recover()
+    agent = world.agents.get("coder")
+    assert (agent.root_project_id, agent.workspace) == ("project", str(workspace))
 
 
 @pytest.mark.asyncio
@@ -739,7 +969,14 @@ async def test_an_interrupted_restore_finishes_from_live_files_and_never_moves_t
     payload, home = world.payload(entry_id, "agent"), world.data_dir / "agents" / "coder"
     if left == "committed":
         # Stopped after the commit, before the follow-up re-added the grants.
-        monkeypatch.setattr(agents, "restore_delegation_grants", _fail)
+        write_agent = agents._write_agent
+
+        def write_policy(agent: Agent) -> None:
+            if agent.id == "manager":
+                _fail()
+            write_agent(agent)
+
+        monkeypatch.setattr(agents, "_write_agent", write_policy)
         with pytest.raises(OSError, match="stopped here"):
             await world.service.restore(entry_id)
         monkeypatch.undo()
