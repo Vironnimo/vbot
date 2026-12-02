@@ -6,6 +6,7 @@ import sqlite3
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
+from core.chat.errors import ChatSessionError
 from core.database import quote_identifier
 from core.sessions import _store_lineage, _store_values
 from core.utils.timestamps import utc_now_timestamp
@@ -61,9 +62,9 @@ _ENTRY_SIDE_TABLES = (
 
 
 def copy_entries(
-    connection: sqlite3.Connection, *, target_key: int, view_range: ViewRange
+    connection: sqlite3.Connection, *, target_key: int, ranges: Sequence[ViewRange]
 ) -> list[int]:
-    """Give *target_key* its own copy of the entries *view_range* admits from its source.
+    """Give *target_key* its own copy of the entries its inherited *ranges* admit.
 
     Copies keep their seq and id, get new keys and are current. Their side
     rows, Tool calls with their payloads and referenced Runs come along; copied
@@ -72,11 +73,9 @@ def copy_entries(
     """
     now = utc_now_timestamp()
     columns = _table_columns(connection, "entries")
-    rows = connection.execute(
-        f"SELECT {', '.join(f'e.{quote_identifier(column)}' for column in columns)} FROM entries AS e "
-        f"WHERE {_store_lineage.range_predicate()} ORDER BY e.seq",
-        _store_lineage.range_params(view_range),
-    ).fetchall()
+    rows = _store_lineage.ordered_rows(
+        connection, ranges, columns=", ".join(f"e.{quote_identifier(column)}" for column in columns)
+    )
     run_map = {
         run_key: _copy_run(connection, run_key, target_key, now)
         for run_key in sorted({int(row["run_key"]) for row in rows if row["run_key"] is not None})
@@ -114,12 +113,12 @@ def copy_entries(
 
 def _copy_run(connection: sqlite3.Connection, run_key: int, target_key: int, now: str) -> int:
     existing = connection.execute(
-        "SELECT target.run_key FROM runs AS source JOIN runs AS target "
+        "SELECT 1 FROM runs AS source JOIN runs AS target "
         "ON target.session_key = ? AND target.run_id = source.run_id WHERE source.run_key = ?",
         (target_key, run_key),
     ).fetchone()
     if existing is not None:
-        return int(existing[0])
+        raise ChatSessionError("Cannot detach fork history: distinct Runs have the same id")
     replaced = {
         "session_key": "?",
         "inherited": "1",

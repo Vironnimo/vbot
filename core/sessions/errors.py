@@ -22,6 +22,14 @@ class SessionNotFoundError(ChatSessionError):
     """Raised when a requested live Session generation does not exist."""
 
 
+class SessionAlreadyExistsError(ChatSessionError):
+    """The requested address was occupied by this live generation at creation."""
+
+    def __init__(self, session_id: str, generation_id: str) -> None:
+        super().__init__(f"session already exists: {session_id}")
+        self.generation_id = generation_id
+
+
 class HistoryEditForkBlockedError(ChatSessionError):
     """An ordinary fork must wait for a History Edit Run to settle."""
 
