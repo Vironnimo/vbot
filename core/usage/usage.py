@@ -1038,8 +1038,8 @@ class UsageRecorder:
                         else ("legacy_" + hashlib.sha256(identity.encode()).hexdigest())
                     )
                     existing = connection.execute(
-                        "SELECT status,usage_json,kind,run_id,owner_name,session_generation_id,"
-                        "chat_origin,model,duration_ms "
+                        "SELECT status,usage_json,kind,run_id,owner_name,group_id,"
+                        "session_generation_id,chat_origin,model,duration_ms "
                         "FROM usage_calls WHERE id=?",
                         (identifier,),
                     ).fetchone()
@@ -1047,7 +1047,7 @@ class UsageRecorder:
                         classify_chat_origin(
                             record["run_kind"],
                             subagent=record["is_subagent"],
-                            owned=bool(record["owner_name"] or record["run_owner_name"]),
+                            owned=bool(record["owner_name"]),
                         )
                         if record["kind"] == "chat"
                         else None
@@ -1062,6 +1062,16 @@ class UsageRecorder:
                         if existing["status"] not in {"started", "interrupted"}:
                             status = existing["status"]
                         generation_id = existing["session_generation_id"] or record["generation_id"]
+                        owner, group = existing["owner_name"], existing["group_id"]
+                        if (
+                            owner is None
+                            and group is None
+                            and record["run_owner_name"]
+                            and generation_id == record["generation_id"]
+                            and existing["run_id"] == record["run_id"]
+                            and existing["kind"] == record["kind"]
+                        ):
+                            owner, group = record["owner_name"], record["group_id"]
                         previous_origin = existing["chat_origin"]
                         if (
                             previous_origin is not None
@@ -1078,10 +1088,11 @@ class UsageRecorder:
                             or status != existing["status"]
                             or generation_id != existing["session_generation_id"]
                             or origin != previous_origin
+                            or owner != existing["owner_name"]
                         ):
                             connection.execute(
                                 "UPDATE usage_calls SET revision=?,status=?,usage_json=?,"
-                                "session_generation_id=?,chat_origin=? "
+                                "session_generation_id=?,chat_origin=?,owner_name=?,group_id=? "
                                 "WHERE id=?",
                                 (
                                     _revision(connection),
@@ -1089,6 +1100,8 @@ class UsageRecorder:
                                     encoded,
                                     generation_id,
                                     origin,
+                                    owner,
+                                    group,
                                     identifier,
                                 ),
                             )

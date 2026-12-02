@@ -687,7 +687,12 @@ async def test_upgrading_revisits_history_for_provider_estimates_or_chat_speed(
             migrations=tuple(
                 m
                 for m in spec(path).migrations
-                if m.name not in {"history_provider_charges", "history_effective_output"}
+                if m.name
+                not in {
+                    "history_provider_charges",
+                    "history_effective_output",
+                    "history_run_owners",
+                }
             ),
         ),
     )
