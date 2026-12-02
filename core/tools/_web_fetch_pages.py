@@ -15,7 +15,7 @@ from core.storage.temp_files import (
     TemporaryFileManager,
     artifact_owner,
 )
-from core.tools._web_fetch_find import find_spans, literal_spans, looks_like_pattern
+from core.tools._web_fetch_find import MAX_FIND_CHARS, find_spans, literal_spans, looks_like_pattern
 from core.tools.tools import ToolContext, tool_failure, tool_success
 from core.utils.edit_distance import edit_distance
 from core.utils.tokens import estimate_tokens
@@ -245,6 +245,11 @@ def _call(arguments: Any) -> str:
     return json.dumps(arguments, ensure_ascii=False)
 
 
+def _continue_find(ref: str, term: str) -> str:
+    # A JSON-looking term in a continuation still names this one literal search.
+    return _call({"ref": ref, "find": [term] if term.lstrip().startswith("[") else term})
+
+
 def _note(snapshot: dict[str, Any], *, first_read: bool, scope: str) -> str:
     """Fold the snapshot's limitations into one sentence group for this view."""
     notes = []
@@ -411,7 +416,7 @@ def _find_terms(
                 else:
                     if omitted == 0:
                         ref = _continuation(snapshot["ref"], scope, span[0])
-                        more.append(_call({"ref": ref, "find": term}))
+                        more.append(_continue_find(ref, term))
                     omitted += 1
         total = shown[term] + omitted
         count = f"{shown[term]} of {total} shown" if total else "no match"
@@ -525,7 +530,7 @@ def _find_text(
     if next_offset is not None:
         more.append(
             "More matches. Continue with "
-            f"{_call({'ref': _continuation(ref, scope, next_offset), 'find': find})}."
+            f"{_continue_find(_continuation(ref, scope, next_offset), find)}."
         )
     if shortened is not None and spans[-1][1] < len(text):
         more.append(read_on(spans[-1][1]))
@@ -600,6 +605,16 @@ def read_page(
         if isinstance(snapshot.get(key), str) and snapshot[key]
     }
     data["ref"] = snapshot["ref"]
+    notes = []
+    if text and (decoded := arguments.get("decoded_terms")):
+        markdown = snapshot.get("source") not in _PLAIN_SOURCES
+        assert isinstance(find, str)
+        matches = literal_spans(text, find, markdown=markdown, offset=offset)
+        if len(find) > MAX_FIND_CHARS or next(matches, None) is None:
+            find = decoded
+            notes.append("Read find as a JSON list of search terms.")
+    if isinstance(find, list) and len(find) == 1:
+        find = find[0]
     if not text and snapshot.get("source") == "document":
         data["content"] = (
             "This document has no extractable text. Use a version with selectable text."
@@ -612,5 +627,7 @@ def read_page(
         data.update(_read_text(snapshot, text, scope, offset, max_chars, max_tokens))
     note = _note(snapshot, first_read=offset == 0 and not find, scope=scope)
     if note:
-        data["note"] = note
+        notes.append(note)
+    if notes:
+        data["note"] = " ".join(notes)
     return tool_success(data)

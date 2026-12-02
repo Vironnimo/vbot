@@ -230,6 +230,25 @@ async def test_find_terms_shares_overlapping_excerpts_and_resumes_at_first_omiss
     # JSON-looking source sent as the old scalar still searches for the literal.
     literal = await tool.dispatch(context, {"ref": data["ref"], "find": '["cost","tax"]'})
     assert 'Literal ["cost","tax"]' in literal["data"]["content"]
+    assert "note" not in literal["data"]
+    encoded = json.dumps(args["find"])
+    recovered = await tool.dispatch(
+        context, {"ref": data["ref"], "find": encoded, "max_chars": 200}
+    )
+    assert recovered["data"]["shown"] == data["shown"]
+    assert recovered["data"]["content"] == data["content"]
+    assert recovered["data"]["more"] == data["more"]
+    assert recovered["data"]["note"]
+    for aliases in ({"find": encoded, "search": [encoded]}, {"search": [encoded], "find": encoded}):
+        with pytest.raises(ToolContractError):
+            await tool.dispatch(context, {"ref": data["ref"], **aliases})
+    for term in ([encoded], '["rare footer", false]', json.dumps(["rare footer"] * 13)):
+        exact = await tool.dispatch(context, {"ref": data["ref"], "find": term})
+        assert "shown" not in exact["data"] and "note" not in exact["data"]
+    # Only the individual terms count toward their length limit.
+    long_list = json.dumps(["rare footer", "x" * 195])
+    long_result = await tool.dispatch(context, {"ref": data["ref"], "find": long_list})
+    assert '"rare footer": 1 of 1' in long_result["data"]["shown"]
     misses = ["no such phrase", "also absent"]
     absent = await tool.dispatch(context, {"ref": data["ref"], "find": misses})
     assert absent["ok"] and all(term in absent["data"]["content"] for term in misses)
@@ -611,17 +630,20 @@ async def test_refs_are_refused_across_sessions_agents_projects_expiry_and_trave
     result = await tool.dispatch(context, {"ref": "../settings"})
     assert result["error"]["code"] == "invalid_ref"
     # A mistyped ref offers the conversation's page with the closest ref as a ready call.
-    unknown = await tool.dispatch(context, {"ref": mistyped(ref) + ".m.5", "find": "real"})
-    assert unknown["error"]["code"] == "invalid_ref"
-    assert json.dumps({"ref": ref + ".m.5", "find": "real"}) in unknown["error"]["message"]
+    searches = ("real", '["real","page"]', ['["real","page"]'])
+    for find in searches:
+        unknown = await tool.dispatch(context, {"ref": mistyped(ref) + ".m.5", "find": find})
+        assert unknown["error"]["code"] == "invalid_ref"
+        assert json.dumps({"ref": ref + ".m.5", "find": find}) in unknown["error"]["message"]
     now = pages.time.time()
     monkeypatch.setattr(pages.time, "time", lambda: now + 73 * 3600)
-    expired = await tool.dispatch(context, {"ref": ref, "find": "real"})
-    assert expired["error"]["code"] == "page_expired"
     # An expired page of this conversation names the call that fetches it again.
-    assert (
-        json.dumps({"url": "https://example.com/", "find": "real"}) in (expired["error"]["message"])
-    )
+    for find in searches:
+        expired = await tool.dispatch(context, {"ref": ref, "find": find})
+        assert expired["error"]["code"] == "page_expired"
+        assert (
+            json.dumps({"url": "https://example.com/", "find": find}) in expired["error"]["message"]
+        )
     # Nor is an expired page offered for a mistyped ref.
     unknown = await tool.dispatch(context, {"ref": mistyped(ref)})
     assert unknown["error"]["code"] == "invalid_ref" and ref not in unknown["error"]["message"]

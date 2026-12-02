@@ -14,9 +14,11 @@ import re
 from typing import Any
 
 from core.tools._argument_repair import json_argument_decoder
+from core.tools._web_fetch_find import MAX_FIND_TERMS
 from core.tools._web_fetch_pages import REF_IN_TEXT
 from core.tools.call_syntax import SpellingAliases, normalize_call_arguments, spelling
 from core.tools.contracts import ToolContract, ToolContractError
+from core.utils.surrogates import without_lone_surrogates
 
 MAX_URLS = 5
 OUTPUTS = ("markdown", "text", "raw")
@@ -95,10 +97,29 @@ FIELD_ALIASES = SpellingAliases(
 )
 
 
+class ScalarFind(str):
+    """A single string supplied for find, as distinct from a list containing that string."""
+
+    def encoded_terms(self) -> list[str] | None:
+        if not self.lstrip().startswith("["):
+            return None
+        try:
+            terms = json.loads(self)
+        except ValueError, RecursionError:
+            return None
+        if (
+            isinstance(terms, list)
+            and 1 <= len(terms) <= MAX_FIND_TERMS
+            and all(isinstance(term, str) and term.strip() for term in terms)
+            and without_lone_surrogates(terms) is terms
+        ):
+            return terms
+        return None
+
+
 def _find_input(value: Any) -> Any:
-    # An old scalar can itself be literal JSON source text to find.
     if isinstance(value, str):
-        return [value]
+        return [ScalarFind(value)]
     if isinstance(value, list) and (
         not value or any(not isinstance(term, str) or not term.strip() for term in value)
     ):
@@ -311,6 +332,12 @@ def normalize_web_fetch_arguments(contract: ToolContract, arguments: Any) -> Any
             arguments = json.loads(arguments)
     if isinstance(arguments, dict):
         arguments = _lift_next(arguments)
+    find_inputs: list[Any] = []
+
+    def normalize_find(value: Any) -> Any:
+        find_inputs.append(value)
+        return _find_input(value)
+
     repaired = normalize_call_arguments(
         contract,
         arguments,
@@ -321,12 +348,21 @@ def normalize_web_fetch_arguments(contract: ToolContract, arguments: Any) -> Any
             "url": _clean_urls,
             "urls": _clean_urls,
             "ref": _clean_ref,
-            "find": _find_input,
+            "find": normalize_find,
             "output": _output_value,
         },
     )
     if not isinstance(repaired, dict):
         return repaired
+    # Shared alias repair accepts equal JSON values. Here a scalar can also
+    # mean several terms, while the same text in an explicit list is one term.
+    if any(isinstance(value, list) for value in find_inputs) and any(
+        isinstance(value, str) and ScalarFind(value).encoded_terms() for value in find_inputs
+    ):
+        raise ToolContractError(
+            "find gives both a JSON-encoded search list and a literal search for its text. "
+            "Pass find once as a list of the terms you want to search for."
+        )
     _settle_targets(repaired)
     _settle_output(repaired)
     return repaired

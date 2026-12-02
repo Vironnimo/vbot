@@ -37,6 +37,9 @@ from urllib.parse import urlsplit, urlunsplit
 
 from core.tools.fuzzy_match import SearchText, fold_for_search
 
+MAX_FIND_TERMS = 12
+MAX_FIND_CHARS = 200
+
 _FENCE = re.compile(r"[ \t]*(`{3,}|~{3,})")
 _HORIZONTAL_RULE = re.compile(r"[ \t]*([-*_])(?:[ \t]*\1){2,}[ \t]*")
 _TABLE_RULE = re.compile(r"[ \t]*\|?(?:[ \t]*:?-+:?[ \t]*\|)+(?:[ \t]*:?-+:?[ \t]*)?")
