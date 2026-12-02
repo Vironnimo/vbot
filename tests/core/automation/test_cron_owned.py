@@ -155,6 +155,59 @@ async def test_an_owned_schedule_fires_its_handler_and_counts_a_raising_handler_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("handler_started", [False, True])
+async def test_shutting_down_an_owned_once_job_consumes_only_a_started_fire(
+    tmp_path: Path, clock: _Clock, monkeypatch: pytest.MonkeyPatch, handler_started: bool
+) -> None:
+    service, _ = make_service(tmp_path)
+    job = await service.create_owned_job(
+        CronOwner("factory", "timer"), name="Timer", schedule="in 1h"
+    )
+    clock.now += timedelta(hours=1)
+    waiting = asyncio.Event()
+
+    async def in_handler(_fire: CronFire) -> None:
+        waiting.set()
+        await asyncio.Future()
+
+    if handler_started:
+        service.set_owner_handler("factory", in_handler)
+    else:
+        save = service._save_jobs_async
+
+        async def save_missing_handler() -> None:
+            if service.get_job(job.id, owner="factory").last_error:
+                waiting.set()
+                await asyncio.Future()
+            await save()
+
+        monkeypatch.setattr(service, "_save_jobs_async", save_missing_handler)
+    try:
+        await service.start()
+        await asyncio.wait_for(waiting.wait(), _TIMEOUT_SECONDS)
+    finally:
+        await service.aclose()
+
+    restarted, _ = make_service(tmp_path)
+    calls: list[CronFire] = []
+
+    async def finish(fire: CronFire) -> None:
+        calls.append(fire)
+
+    restarted.set_owner_handler("factory", finish)
+    try:
+        await restarted.start()
+        await _until(
+            restarted, lambda: restarted.get_job(job.id, owner="factory").status == "completed"
+        )
+        result = restarted.get_job(job.id, owner="factory")
+        assert result.last_outcome == ("unknown" if handler_started else "success")
+        assert len(calls) == (0 if handler_started else 1)
+    finally:
+        await restarted.aclose()
+
+
+@pytest.mark.asyncio
 async def test_an_owned_trigger_survives_a_restart_and_validates_without_an_agent(
     tmp_path: Path, clock: _Clock
 ) -> None:

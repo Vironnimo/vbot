@@ -222,9 +222,16 @@ class CronExecution:
                     ),
                 )
                 if latest.owner is not None:
+                    handler = self._owner._owner_handler(latest)
+                    if handler is None:
+                        await self._record_trigger_failure(
+                            job.id,
+                            RuntimeError(f"Extension {latest.owner.extension} is not running"),
+                        )
+                        return CronRunOutcome(succeeded=False, admitted=False)
                     admission_reached = True
                     outcome = await self._fire_owned(
-                        latest, owed=owed, late=late, batch=batch, queue=queue
+                        latest, handler, owed=owed, late=late, batch=batch, queue=queue
                     )
                     admitted = outcome.admitted
                     return outcome
@@ -243,13 +250,22 @@ class CronExecution:
                 start_options: dict[str, Any] = {}
                 if latest.operator_approved:
                     start_options["cron_approval_scope"] = latest.operator_approval
-                if event_claim is not None or claim_once:
+                if owed is not None:
                     # Chat calls the factory at actual admission, after any Queue wait.
+                    firing_job, scheduled_fire = latest, owed
+
                     def context_at_start() -> str:
                         nonlocal admission_reached
-                        note = context
                         if event_claim is not None and event_due is not None:
                             note = self._event_context_at_start(*event_claim, event_due)
+                        else:
+                            zone = self._owner._timezone
+                            note = _context.run_context(
+                                firing_job,
+                                zone,
+                                late=_context.late_fire(scheduled_fire, zone),
+                                change=change,
+                            )
                         admission_reached = True
                         return note
 
@@ -483,6 +499,7 @@ class CronExecution:
     async def _fire_owned(
         self,
         job: CronJob,
+        handler: OwnerFireHandler,
         *,
         owed: _schedule.OwedFire | None,
         late: _context.LateFire | None,
@@ -493,17 +510,9 @@ class CronExecution:
 
         The fire counts as admitted only when the handler returned: a webhook
         fire's requests are forgotten then and wait for the next attempt
-        otherwise. A missing handler (the Extension is not running) fails the
-        fire without counting toward the failure stop; a handler that raises
-        counts like a failed Run.
+        otherwise. A handler that raises counts like a failed Run.
         """
         assert job.owner is not None
-        handler = self._owner._owner_handler(job)
-        if handler is None:
-            await self._record_trigger_failure(
-                job.id, RuntimeError(f"Extension {job.owner.extension} is not running")
-            )
-            return CronRunOutcome(succeeded=False, admitted=False)
         firing_once_at = job.run_at if job.schedule_type == "once" else None
         fire = CronFire(
             job_id=job.id,
