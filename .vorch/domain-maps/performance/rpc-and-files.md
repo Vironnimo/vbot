@@ -22,7 +22,7 @@ History Windows are appended to `<data_dir>/artifacts/performance/history/<YYYY-
 
 A failed History Window append retains that captured window, including its peaks and stalls, for retry before the next window is captured. Retrying an already complete last line does not duplicate it, including when the earlier write reported failure after publication. Recording stop similarly becomes owned pending work before waiting for its worker: caller cancellation waits for publication, and service shutdown drains requested stops as well as automatic stops.
 
-An append retry completes the trailing LF when the previous write stored the entire window JSON without it. Recording labels and trace event text replace lone UTF-16 surrogates with U+FFFD so status responses and retained files remain UTF-8.
+An append retry completes the trailing LF when the previous write stored the entire window JSON without it. Recording labels, trace events and sampled stall frames and thread names replace lone surrogates with U+FFFD so snapshots, History Windows and Recordings remain readable as UTF-8.
 
 Recording publications and their retention sweeps serialize even when capture windows stop in quick succession. A pending trace cannot take a newer complete Recording's retention slot.
 
