@@ -8,22 +8,31 @@
   // The tile's series as a sparkline path in a 100 x 24 box; null for fewer
   // than two points or a flat zero series.
   const spark = $derived.by(() => {
-    const values = (tile.spark ?? []).map((value) =>
-      typeof value === 'number' && Number.isFinite(value) ? value : 0,
+    const values = tile.spark ?? [];
+    const max = values.reduce(
+      (top, value) => (Number.isFinite(value) ? Math.max(top, value) : top),
+      0,
     );
-    const max = Math.max(0, ...values);
     if (values.length < 2 || max <= 0) return null;
-    const points = values.map((value, index) => [
-      (index / (values.length - 1)) * 100,
-      22 - (value / max) * 20,
-    ]);
-    const line = points
-      .map(
-        ([x, y], index) =>
-          `${index ? 'L' : 'M'}${x.toFixed(2)} ${y.toFixed(2)}`,
-      )
-      .join(' ');
-    return { line, area: `${line} L100 24 L0 24 Z` };
+    // A missing price or cache rate creates a gap in the sparkline.
+    const lines = [];
+    const areas = [];
+    let startX;
+    for (const [index, value] of values.entries()) {
+      if (!Number.isFinite(value)) continue;
+      const x = ((index / (values.length - 1)) * 100).toFixed(2);
+      const y = (22 - (value / max) * 20).toFixed(2);
+      const starts = !Number.isFinite(values[index - 1]);
+      const point = `${starts ? 'M' : 'L'}${x} ${y}`;
+      if (starts) startX = x;
+      lines.push(point);
+      areas.push(point);
+      if (!Number.isFinite(values[index + 1])) {
+        if (starts) lines.push('l0 0');
+        areas.push(`L${x} 24 L${startX} 24 Z`);
+      }
+    }
+    return { line: lines.join(' '), area: areas.join(' ') };
   });
 </script>
 
@@ -69,7 +78,11 @@
       aria-hidden="true"
     >
       <path class="stats-tile__spark-area" d={spark.area} />
-      <path class="stats-tile__spark-line" d={spark.line} />
+      <path
+        class="stats-tile__spark-line"
+        stroke-linecap="round"
+        d={spark.line}
+      />
     </svg>
   {/if}
   {#if tile.detail}

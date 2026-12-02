@@ -540,7 +540,7 @@
       <DataTable
         columns={recentColumns}
         rows={compactions.recent ?? []}
-        rowKey={(row) => `${row.agent_id}|${row.session_id}|${row.timestamp}`}
+        rowKey={(row) => row}
         ariaLabel={t('statistics.compactions.recent')}
         limit={10}
         filter={{
@@ -563,7 +563,7 @@
       <DataTable
         columns={cacheSessionColumns}
         rows={cache.lowest_hit_rate_sessions ?? []}
-        rowKey={(row) => `${row.agent_id}|${row.session_id}`}
+        rowKey={(row) => row}
         ariaLabel={t('statistics.usage.cacheSessions')}
         initialSort={{ column: 'hit_rate', direction: 'asc' }}
         limit={10}
@@ -584,7 +584,7 @@
         <DataTable
           columns={incidentColumns}
           rows={breaks.incidents}
-          rowKey={(row) => `${row.session_id}|${row.timestamp}`}
+          rowKey={(row) => row}
           ariaLabel={t('statistics.usage.cacheBreaks')}
           limit={10}
           dense

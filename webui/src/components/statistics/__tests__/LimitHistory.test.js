@@ -176,7 +176,7 @@ describe('LimitHistory', () => {
           agent_id: 'main',
           session_id: `s${index}`,
           session_title: `Run ${index}`,
-          run_id: `r${index}`,
+          run_id: 'same-run-id-across-sessions',
           status: 'completed',
           started_at: '2026-07-25T10:15:00+00:00',
           duration_ms: 1000,

@@ -97,13 +97,23 @@ describe('StatisticsView', () => {
       t('statistics.activity.days.many', { count: '2' }),
     );
 
-    overview.resolve(makeReport(['overview']));
+    const report = makeReport(['overview']);
+    report.overview.series.splice(1, 0, {
+      date: '2026-06-12',
+      cost_usd: null,
+      calls: 1,
+      runs: 0,
+    });
+    report.overview.series[0].date = '2026-06-11';
+    overview.resolve(report);
     await waitForOverview();
 
     expect(panel().querySelector('.stats-skeleton')).toBeNull();
     const cost = tileText('statistics.overview.cost');
     expect(cost.value).toBe('$12.50');
     expect(cost.detail).toBe('$4.50 reported · $8.00 estimated');
+    const spark = cost.tile.querySelector('.stats-tile__spark-line');
+    expect(spark.getAttribute('d').match(/M/g)).toHaveLength(2);
     // A cost change is reported, never judged.
     const costChange = cost.tile.querySelector('.stats-change');
     expect(costChange.textContent).toContain('25.0%');
@@ -587,7 +597,20 @@ describe('StatisticsView', () => {
   });
 
   it('lists the Runs started per period beside the Costs & tokens trend', async () => {
-    rpcMock.mockImplementation(routedRpc());
+    rpcMock.mockImplementation(
+      routedRpc(undefined, (params) => {
+        const report = makeReport(params.sections);
+        if (report.usage) {
+          report.usage.series = report.usage.series.map((row) => ({
+            ...row,
+            cost_usd: null,
+            reported_cost_usd: null,
+            estimated_cost_usd: null,
+          }));
+        }
+        return report;
+      }),
+    );
     const navigation = createStandaloneNavigation(['usage']);
     suite.mountedComponent = mount(StatisticsView, {
       target: document.body,
@@ -600,12 +623,55 @@ describe('StatisticsView', () => {
       cell.textContent.trim(),
     );
     expect(headers.at(-1)).toBe(t('statistics.chart.metric.runs'));
+    expect(table.closest('details').open).toBe(true);
+    expect(
+      table.querySelector('tbody tr td:nth-last-child(2)').textContent.trim(),
+    ).toBe(t('statistics.cost.unknown'));
     // Newest period first: Jun 13 started 4 Runs, Jun 12 six.
     expect(
       [...table.querySelectorAll('tbody tr')].map((row) =>
         row.lastElementChild.textContent.trim(),
       ),
     ).toEqual(['4', '6']);
+  });
+
+  it('keeps distinct report rows that share a Session address or timestamp', async () => {
+    rpcMock.mockImplementation(
+      routedRpc(undefined, (params) => {
+        const report = makeReport(params.sections);
+        if (report.usage) {
+          const { top_sessions, recent_calls } = report.usage;
+          top_sessions.push({
+            ...top_sessions[0],
+            session_title: 'Replacement Session',
+          });
+          recent_calls.push({ ...recent_calls[0], input_tokens: 57 });
+        }
+        if (report.diagnostics) {
+          const checkpoints = report.diagnostics.compactions.recent;
+          checkpoints.push({ ...checkpoints[0], duration_ms: 21_000 });
+        }
+        return report;
+      }),
+    );
+    suite.mountedComponent = mount(StatisticsView, {
+      target: document.body,
+      props: { navigation: createStandaloneNavigation(['usage']) },
+    });
+    await waitForCondition(() =>
+      panel()?.textContent.includes('Replacement Session'),
+    );
+    const table = (key) =>
+      panel().querySelector(`table[aria-label="${t(key)}"]`);
+    expect(table('statistics.usage.topSessions').textContent).toContain(
+      'Plan the release',
+    );
+    expect(table('statistics.cost.recent').textContent).toContain('57');
+    buttonNamed('statistics.subview.diagnostics').click();
+    await waitForCondition(() => table('statistics.compactions.recent'));
+    expect(
+      table('statistics.compactions.recent').querySelectorAll('tbody tr'),
+    ).toHaveLength(2);
   });
 
   it('lists the insights it knows, links each to its tab and flags an uncertain cost', async () => {

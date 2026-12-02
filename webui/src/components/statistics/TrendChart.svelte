@@ -40,6 +40,9 @@
     hourly ? 'hour' : (granularity ?? autoGranularity(series.length)),
   );
   const chart = $derived(trendColumns(series, activeMetric, period));
+  const hasActivity = $derived(
+    series.some((row) => row.calls > 0 || row.runs > 0),
+  );
   const segmentIds = $derived(trendSegments(activeMetric));
   const withRuns = $derived(
     activeMetric !== 'runs' &&
@@ -72,17 +75,23 @@
     return formatInteger(value, locale);
   }
 
+  function totalText(column) {
+    return activeMetric === 'cost' && column.total === null
+      ? t('statistics.cost.unknown')
+      : exactText(column.total);
+  }
+
   function periodLabel(column, long = false) {
     return formatSeriesDate(column.key, period, locale, { long });
   }
 
   function columnLabel(column) {
-    return `${periodLabel(column, true)}: ${METRIC_LABELS[activeMetric]()} ${exactText(column.total)}`;
+    return `${periodLabel(column, true)}: ${METRIC_LABELS[activeMetric]()} ${totalText(column)}`;
   }
 
   function columnTooltip(column) {
     return {
-      title: `${periodLabel(column, true)} · ${exactText(column.total)}`,
+      title: `${periodLabel(column, true)} · ${totalText(column)}`,
       rows: [
         ...column.segments.map((segment) => ({
           label: SEGMENT_LABELS[segment.id](),
@@ -119,7 +128,7 @@
       label: t('statistics.chart.total'),
       align: 'end',
       sortValue: (column) => column.total,
-      format: (column) => exactText(column.total),
+      format: totalText,
     },
     ...(withRuns
       ? [
@@ -176,9 +185,7 @@
       {/if}
     </div>
   </div>
-  {#if chart.scaleMax === 0}
-    <EmptyState density="compact" description={t('statistics.chart.empty')} />
-  {:else}
+  {#if chart.scaleMax > 0}
     <ColumnChart
       columns={chart.columns}
       scaleMax={chart.scaleMax}
@@ -198,7 +205,12 @@
         >
       {/each}
     </div>
-    <details class="stats-disclosure stats-disclosure--inline">
+  {/if}
+  {#if hasActivity}
+    <details
+      class="stats-disclosure stats-disclosure--inline"
+      open={chart.scaleMax === 0}
+    >
       <summary>{t('statistics.chart.data')}</summary>
       <DataTable
         columns={tableColumns}
@@ -210,5 +222,7 @@
         dense
       />
     </details>
+  {:else}
+    <EmptyState density="compact" description={t('statistics.chart.empty')} />
   {/if}
 </section>

@@ -16,6 +16,7 @@ import {
   errorKindLabel,
   errorKindTooltip,
   firstTokenTooltip,
+  formatChartTick,
   formatCost,
   formatDurationMs,
   formatMeasuredOutputSpeed,
@@ -276,6 +277,18 @@ describe('statisticsView charts', () => {
       '2026-08-01',
       '2026-09-01',
     ]);
+    // An empty day may sit beside unpriced calls, or beside genuinely free calls.
+    const costs = [
+      { date: '2026-09-01', calls: 0, cost_usd: 0 },
+      { date: '2026-09-02', calls: 1, cost_usd: null },
+      { date: '2026-09-07', calls: 0, cost_usd: 0 },
+      { date: '2026-09-14', calls: 1, cost_usd: 0 },
+      { date: '2026-09-15', calls: 1, cost_usd: null },
+    ];
+    expect(
+      trendColumns(costs, 'cost', 'week').columns.map(({ total }) => total),
+    ).toEqual([null, 0, 0]);
+    expect(trendColumns(costs, 'cost', 'month').columns[0].total).toBe(0);
     expect([30, 121, 401].map(autoGranularity)).toEqual([
       'day',
       'week',
@@ -294,6 +307,9 @@ describe('statisticsView charts', () => {
     ]);
     expect(chart.scaleMax).toBe(50);
     expect(trendColumns([], 'cost').scaleMax).toBe(0);
+    const nanoCost = trendColumns([{ cost_usd: 2e-9 }], 'cost');
+    expect(nanoCost.scaleMax).toBeGreaterThanOrEqual(2e-9);
+    expect(formatChartTick(nanoCost.scaleMax, 'cost', 'en')).toMatch(/[1-9]/);
     // Count axes keep whole ticks: an integer maximum and midpoint.
     expect(
       trendColumns([{ date: '2026-09-01', runs: 13 }], 'runs').scaleMax,

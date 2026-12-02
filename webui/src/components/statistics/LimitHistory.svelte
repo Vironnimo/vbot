@@ -613,7 +613,7 @@
                 />
               {:else}
                 <ol class="limit-runs">
-                  {#each shownRuns as run (run.run_id)}
+                  {#each shownRuns as run (run)}
                     <li>
                       <div class="limit-run__head">
                         <div>
