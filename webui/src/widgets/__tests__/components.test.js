@@ -28,7 +28,15 @@ it.each(['vbot-compare', 'div'])(
       document.addEventListener('change', (event) =>
         changes.push(event.target.name),
       );
-      window.vbotComponents.start({ view: [null, 1] });
+      window.vbotComponents.start({
+        view: [null, 1],
+        lang: 'de',
+        labels: { alternatives: 'Entwürfe' },
+      });
+      expect(document.documentElement.lang).toBe('de');
+      expect(
+        document.querySelector('[role=tablist]').getAttribute('aria-label'),
+      ).toBe('Entwürfe');
       expect(document.querySelectorAll('[role=tablist]')).toHaveLength(1);
       // A data-variant inside a design styles it and adds no tab.
       expect(document.querySelectorAll('[role=tab]')).toHaveLength(2);

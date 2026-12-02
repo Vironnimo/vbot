@@ -21,7 +21,7 @@ The WebUI build publishes content-addressed Vega-Lite (Vega expression interpret
 
 Bridge protocol (plain objects; the parent posts only to the frame's window, the frame only to `window.parent`):
 - frame -> parent `{type: "vbot-widget-hello"}` once parsed, repeated every 500 ms (at most 20 times) until an init arrives; only the first init counts.
-- parent -> frame `{type: "vbot-widget-init", nonce, state, theme, lang, view}`: `state` is the stored state to restore or `null`. Named fields get their values and bubbling `input`/`change` events; other keys become custom state; `window` receives a `vbot-restore` event with `detail: state`.
+- parent -> frame `{type: "vbot-widget-init", nonce, state, theme, lang, labels, view}`: `state` is the stored state to restore or `null`. Named fields get their values and bubbling `input`/`change` events; other keys become custom state; `window` receives a `vbot-restore` event with `detail: state`.
 - frame -> parent `{type: "vbot-widget-state", nonce, state, view, initial}`: one flat object of every named `input`/`select`/`textarea` (range and number as numbers, a single checkbox as boolean, several of one name as the checked values, radio as the checked value, multi-select as an array; buttons, files and passwords skipped) and compatible custom values; named controls win in version 2. The separate view array never goes to the Agent. `initial` only for the first report; later reports follow field changes, panel changes, diagnostics and compatible custom updates, one per animation frame.
 - frame -> parent `{type: "vbot-widget-size", nonce, height}` on every height change.
 - The WebUI side (validation, nonce, store, chips) is in `webui/chat.md` -> Agent widgets.

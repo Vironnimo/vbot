@@ -50,7 +50,7 @@
   // widget state store under the displayed Session, whose composer offers
   // changed ones for the next send.
   import { untrack } from 'svelte';
-  import { t } from '$lib/i18n.js';
+  import { activeLocaleTag, t } from '$lib/i18n.js';
   import { isPlainObject } from '$lib/values.js';
   import {
     reportWidgetState,
@@ -147,7 +147,21 @@
         type: INIT,
         nonce: bridge.nonce,
         theme: frameTheme(),
-        lang: document.documentElement.lang,
+        lang: activeLocaleTag(),
+        labels: {
+          alternatives: t('chat.widget.alternatives'),
+          tabs: t('chat.widget.tabs'),
+          unknownError: t('chat.widget.unknownError'),
+          libraries: Object.fromEntries(
+            ['chart', 'mermaid', 'icons'].map((library) => [
+              library,
+              {
+                missing: t('chat.widget.libraryMissing', { library }),
+                loadFailed: t('chat.widget.libraryLoadFailed', { library }),
+              },
+            ]),
+          ),
+        },
         view: storedWidgetView(sessionKey, widget.id),
         state: restore ? JSON.parse(JSON.stringify(restore)) : null,
       },

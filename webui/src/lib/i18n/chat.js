@@ -289,6 +289,12 @@ export default Object.freeze({
   'chat.event.toolStarted': 'Tool started',
   'chat.event.toolResult': 'Tool result',
   'chat.widget.untitled': 'Widget',
+  'chat.widget.alternatives': 'Alternatives',
+  'chat.widget.tabs': 'Tabs',
+  'chat.widget.unknownError': 'Unknown widget error',
+  'chat.widget.libraryMissing': 'Missing {library} library in the WebUI build.',
+  'chat.widget.libraryLoadFailed':
+    'Could not load the local {library} library.',
   'chat.widget.unavailable': 'This widget is not available.',
   'chat.widget.chatOnly': 'This widget shows only in the Chat.',
   'chat.portal.untitled': 'Portal',
