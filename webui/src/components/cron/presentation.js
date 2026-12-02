@@ -422,6 +422,50 @@ export function compactTimestamp(value, timezone, now = new Date()) {
   return dayOffset > 0 && sameYear ? `${day}, ${time}` : day;
 }
 
+// The clock time of an instant in `timezone`, such as `21:00`.
+export function clockTime(value, timezone) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  return formatInZone(date, timezone || 'UTC', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  });
+}
+
+// The local calendar date of an instant in `timezone` as `YYYY-MM-DD`, the key
+// that groups instants by day.
+export function localDateKey(value, timezone) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  return new Date(zonedDayStart(date, timezone || 'UTC'))
+    .toISOString()
+    .slice(0, 10);
+}
+
+// A day heading for an instant: Today, Tomorrow, Yesterday, else its weekday
+// and date.
+export function dayHeading(value, timezone, now = new Date()) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  const zone = timezone || 'UTC';
+  const offset = Math.round(
+    (zonedDayStart(date, zone) - zonedDayStart(now, zone)) / DAY_MS,
+  );
+  if (offset === 0) return t('cron.day.today');
+  if (offset === 1) return t('cron.day.tomorrow');
+  if (offset === -1) return t('cron.day.yesterday');
+  const sameYear =
+    formatInZone(date, zone, { year: 'numeric' }) ===
+    formatInZone(now, zone, { year: 'numeric' });
+  return formatInZone(date, zone, {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    ...(sameYear ? {} : { year: 'numeric' }),
+  });
+}
+
 export function headerStatusVisible(job) {
   return isTerminalJob(job) || job?.status === 'failed';
 }

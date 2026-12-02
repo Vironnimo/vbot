@@ -251,8 +251,21 @@ export function loadCronActivity(options = {}) {
   return rpc('automation.activity', {}, options);
 }
 
-export function listRecentCronRuns(options = {}) {
-  return rpc('automation.recent_runs', {}, options);
+// Finished Runs of all Automations, newest start first; `failedOnly` keeps
+// failed and interrupted Runs. Page with the returned `next_before`.
+export function listRecentCronRuns(
+  { before = null, limit = 20, failedOnly = false } = {},
+  options = {},
+) {
+  const params = { limit };
+  if (before !== null) params.before = before;
+  if (failedOnly) params.failed_only = true;
+  return rpc('automation.recent_runs', params, options);
+}
+
+// Run counts, the Runs of the last day, and the fires of the next day and week.
+export function loadCronOverview(options = {}) {
+  return rpc('automation.overview', {}, options);
 }
 
 export function listCronRuns(
