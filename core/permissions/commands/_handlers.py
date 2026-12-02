@@ -945,7 +945,7 @@ def _handle_python_module(
     location = analysis.first(context, raw)
     pairs = [(item, analysis.value(context, item, location).text) for item in rest]
     if module in VENV_MODULES:
-        operands = _operands(pairs, frozenset({"-p", "--python", "--prompt", "--upgrade-deps"}))
+        operands = _operands(pairs, frozenset({"-p", "--python", "--prompt"}))
         for operand, _ in operands:
             analysis.access(context, raw, "write", operand, glob=False, tier="a", subtree=True)
         return
