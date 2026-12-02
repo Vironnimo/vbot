@@ -439,6 +439,36 @@ async def test_a_parent_waits_for_sub_agents_answering_it_until_their_answers_ar
     assert world.states(PARENT)[-1] == "idle"
 
 
+async def test_slow_child_discovery_does_not_end_the_parents_span(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    parent_run = await world.start(PARENT)
+    world.subagents.link(CHILD, PARENT, "parent")
+    entered, release = asyncio.Event(), asyncio.Event()
+    parent_link = world.subagents.parent_link
+
+    async def slow_first_read(address: SessionAddress) -> SubAgentLink | None:
+        if address == CHILD and not entered.is_set():
+            entered.set()
+            await release.wait()
+        return await parent_link(address)
+
+    monkeypatch.setattr(world.subagents, "parent_link", slow_first_read)
+    child_run = await world.start(CHILD)
+    await entered.wait()
+    await world.finish(parent_run)
+    await world.clock.settle()
+    assert world.activity.state(PARENT) == SessionActivityState(
+        "waiting", START, WaitingFor(subagents=1)
+    )
+
+    release.set()
+    await world.finish(child_run)
+    await world.clock.settle()
+    await world.clock.settle()
+    assert world.states(PARENT) == ["working", "waiting", "idle"]
+
+
 @pytest.mark.parametrize("failed_read", ["parent_answer_pending", "parent_link"])
 async def test_parent_waits_when_a_redirected_subagents_answers_cannot_be_read(
     world: _World, monkeypatch: pytest.MonkeyPatch, failed_read: str
