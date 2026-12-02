@@ -48,6 +48,13 @@ def devices_list(instance: ServerInstance) -> CommandResult:
     return CommandResult(ok=True, message="\n".join(rows), instance=instance)
 
 
+def devices_pending(instance: ServerInstance, code: str) -> CommandResult:
+    pending = _rpc_call(instance, "devices.pending", {"code": code})
+    if not pending.ok:
+        return pending.to_command_result()
+    return CommandResult(ok=True, message=_pending_text(pending.data), instance=instance)
+
+
 def devices_approve(
     instance: ServerInstance,
     code: str,
@@ -61,13 +68,13 @@ def devices_approve(
     )
     if refusal is not None:
         return CommandResult(ok=False, message=refusal, instance=instance, refused=True)
-    pending = _rpc_call(instance, "devices.pending", {"code": code})
+    pending = devices_pending(instance, code)
     if not pending.ok:
-        return pending.to_command_result()
-    details = _pending_text(pending.data)
+        return pending
+    details = pending.message
     if not assume_yes:
         ask = confirm or _ask
-        if not sys.stdin.isatty() and confirm is None:
+        if confirm is None and (sys.stdin is None or not sys.stdin.isatty()):
             return CommandResult(
                 ok=False,
                 message=f"{details}\nConfirm with --yes to approve without a terminal prompt",

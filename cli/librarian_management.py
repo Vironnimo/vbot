@@ -95,7 +95,8 @@ def librarian_run(instance: ServerInstance, agent_id: str) -> CommandResult:
         return payload.to_command_result()
     lines = [
         f"Librarian pass of {agent_id} started",
-        f"see its result with: vbot librarian status {agent_id}",
+        "see its result with: "
+        + format_command(("vbot", "librarian", "status", agent_id, *target_options(instance))),
     ]
     return CommandResult(ok=True, message="\n".join(lines), instance=instance)
 

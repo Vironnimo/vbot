@@ -1,8 +1,8 @@
 """Statistics report RPC commands for the vBot CLI.
 
-Every subcommand issues one ``statistics.report`` call that requests only the
-report section it renders, and formats that section as deterministic,
-agent-facing plain text. ``compactions`` reads ``diagnostics.compactions``,
+Section commands request their section through ``statistics.report``, as text
+or JSON. Overlap queries and shared measurement periods use their own RPCs.
+``compactions`` reads ``diagnostics.compactions``,
 ``failures`` reads ``diagnostics.failed_attempts`` and ``errors`` reads
 ``runs.errors``. The report shape is the section contract
 documented in ``.vorch/domain-maps/statistics.md``; the CLI reads its
@@ -11,9 +11,11 @@ JSON-native fields and never re-derives anything server-side.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
+from cli.formatting import inline_text
 from cli.rpc_client import rpc_call as _rpc_call
 from cli.server_management import CommandResult, ServerInstance
 
@@ -28,12 +30,37 @@ Section = Mapping[str, Any]
 Formatter = Callable[[Section, object], str]
 
 
+def statistics_period(instance: ServerInstance, command: str) -> CommandResult:
+    method = {
+        "period-show": "statistics.period",
+        "period-start": "statistics.period.start",
+        "period-clear": "statistics.period.clear",
+    }[command]
+    payload = _rpc_call(instance, method, {})
+    if not payload.ok:
+        return payload.to_command_result()
+    if "started_at" not in payload.data:
+        return CommandResult(
+            ok=False, message="RPC result missing measurement period start", instance=instance
+        )
+    start = payload.data["started_at"]
+    return CommandResult(
+        ok=True,
+        message=f"Shared measurement period started at {inline_text(start)}."
+        if start is not None
+        else "No shared measurement period is active. Reports with --period show all time.",
+        instance=instance,
+    )
+
+
 def statistics_report(
     instance: ServerInstance,
     section: str,
     *,
     since: str | None = None,
     until: str | None = None,
+    period: bool = False,
+    json_output: bool = False,
 ) -> CommandResult:
     """Request the report section behind one CLI ``section`` and format it.
 
@@ -50,24 +77,109 @@ def statistics_report(
             refused=True,
         )
     path, formatter = route
-    payload = _rpc_call(instance, "statistics.report", _report_params(path[0], since, until))
+    if period and (since is not None or until is not None):
+        message = "Choose either --period or explicit --since/--until bounds."
+        return CommandResult(
+            ok=False,
+            instance=instance,
+            refused=True,
+            message=_report_error(message, json_output, "invalid_request"),
+        )
+    if section == "run-activity":
+        payload = _rpc_call(instance, "statistics.run_activity", {"since": since, "until": until})
+    else:
+        params = _report_params(path[0], since, until)
+        if period:
+            params["period"] = True
+        payload = _rpc_call(instance, "statistics.report", params)
     if not payload.ok:
-        return payload.to_command_result()
+        return CommandResult(
+            ok=False,
+            instance=instance,
+            failure=payload.failure,
+            message=_report_error(
+                payload.message, json_output, payload.failure.code if payload.failure else None
+            ),
+        )
 
     section_data: object = payload.data
     for key in path:
         section_data = section_data.get(key) if isinstance(section_data, dict) else None
-    if not isinstance(section_data, dict):
+    if not isinstance(section_data, dict) or (
+        section == "run-activity" and not isinstance(section_data.get("runs"), list)
+    ):
         return CommandResult(
             ok=False,
-            message=f"RPC result missing '{'.'.join(path)}' section",
+            message=_report_error(
+                f"RPC result missing '{'.'.join(path) or 'runs'}' section",
+                json_output,
+                "invalid_response",
+            ),
             instance=instance,
         )
     return CommandResult(
         ok=True,
-        message=formatter(section_data, payload.data.get("window")),
+        message=json.dumps(payload.data, ensure_ascii=True)
+        if json_output
+        else formatter(section_data, payload.data.get("window")),
         instance=instance,
     )
+
+
+def _report_error(message: str, json_output: bool, code: str | None) -> str:
+    return (
+        json.dumps({"ok": False, "error": {"message": message, "code": code}})
+        if json_output
+        else message
+    )
+
+
+def _format_activity(section: Section, window: object) -> str:
+    totals = _mapping(section.get("totals"))
+    streaks = _mapping(section.get("streaks"))
+    return "\n".join(
+        [
+            "activity:",
+            *_window_lines(window),
+            f"active days: {_int(totals.get('active_days'))}, "
+            f"user-initiated Runs: {_int(totals.get('your_runs'))}",
+            f"streak: {_int(streaks.get('current'))} days, "
+            f"longest: {_int(streaks.get('longest'))} days",
+        ]
+    )
+
+
+def _format_overlapping_runs(section: Section, window: object) -> str:
+    rows = _dict_rows(section.get("runs"))
+    lines = [
+        f"Overlapping Runs: {len(rows)} of {_int(section.get('total_runs'))}, newest start first.",
+        *_window_lines(window),
+    ]
+    for row in rows:
+        lines.append(
+            f"  {inline_text(row.get('run_id'))} agent={inline_text(row.get('agent_id'))} "
+            f"session={inline_text(row.get('session_id'))} status={inline_text(row.get('status'))} "
+            f"started={inline_text(row.get('started_at'))} "
+            f"completed={inline_text(row.get('completed_at'))}"
+        )
+    if section.get("truncated"):
+        lines.append("Note: Narrow the interval to see more matching Runs.")
+    return "\n".join(lines)
+
+
+def _format_extensions(section: Section, window: object) -> str:
+    owners = _dict_rows(section.get("extensions"))
+    lines = ["extensions:", *_window_lines(window)]
+    for owner in owners:
+        activity = _mapping(owner.get("activity"))
+        totals = _mapping(activity.get("totals"))
+        lines.append(
+            f"  {inline_text(owner.get('name'))}: groups={_int(owner.get('total_groups'))} "
+            f"runs={_int(_mapping(activity.get('runs')).get('total'))} "
+            f"tool_calls={_int(activity.get('tool_calls'))} errors={_int(activity.get('errors'))} "
+            f"calls={_int(totals.get('calls'))} cost={_usd(totals.get('cost_usd'))}"
+        )
+    return "\n".join(lines if owners else [*lines, "  no Extension activity recorded"])
 
 
 def _report_params(report_section: str, since: str | None, until: str | None) -> dict[str, Any]:
@@ -837,9 +949,12 @@ def _join(values: object) -> str:
     return ", ".join(parts) if parts else _MISSING
 
 
-# CLI section -> (path of the formatted object in the report, formatter). The
-# first path element is the report section the command requests.
+# CLI section -> (path of the formatted object, formatter). The first path
+# element selects the report section. Run activity's RPC returns its own root.
 _SECTIONS: dict[str, tuple[tuple[str, ...], Formatter]] = {
+    "run-activity": ((), _format_overlapping_runs),
+    "activity": (("activity",), _format_activity),
+    "extensions": (("extensions",), _format_extensions),
     "overview": (("overview",), _format_overview),
     "usage": (("usage",), _format_usage),
     "runs": (("runs",), _format_runs),

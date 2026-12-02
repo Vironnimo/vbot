@@ -91,7 +91,10 @@ async def test_memory_history_lists_compares_and_reverts_changes(
             entry_id=1,
             content="New fact.",
         )
-        await rpc_result(state, "memory.remove", agent_id="coder", scope="agent", entry_id=1)
+        removed = await rpc_result(
+            state, "memory.remove", agent_id="coder", scope="agent", entry_id=1
+        )
+        assert removed["revision"] == 3
 
     history = await rpc_result(state, "memory.history", agent_id="coder", limit=2)
     shown = await rpc_result(state, "memory.show", agent_id="coder", revision=1)

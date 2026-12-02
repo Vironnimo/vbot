@@ -9,14 +9,17 @@ A Project points vBot at a repository directory (its `cwd`) and exposes the Agen
 ```bash
 vbot project add (<path> | --ssh <host> <absolute-path>) [--name <display-name>] [--sources <json-array>] [--model-mappings <json-object>] [--default-agent <agent-id>] [--default-model <provider/model-id>] [--default-temperature <0..2>] [--default-top-p <0..1>] [--default-thinking-effort <effort>] [--auto-instructions on|off] [--folder-instructions on|off] [--auto-load <file>...] [capability flags]
 vbot project list
+vbot project reorder <project-id>...
 vbot project show <project-id>
 vbot project set <project-id> [--cwd <path> | --ssh <host> <absolute-path>] [add flags] [--clear-default-agent] [--clear-default-model] [--clear-default-temperature] [--clear-default-top-p] [--clear-default-thinking-effort] [--context-commands <command>...]
-vbot project override set <project-id> <agent-id> model|temperature|top_p|thinking_effort|compaction_policy|tool_access|tool_loading|permission_rules <value>
-vbot project override clear <project-id> <agent-id> model|temperature|top_p|thinking_effort|compaction_policy|tool_access|tool_loading|permission_rules
+vbot project override set <project-id> <agent-id> <field> <value>
+vbot project override clear <project-id> <agent-id> <field>
 vbot project detect [<path> | --ssh <host> <absolute-path>]
 vbot project remove <project-id> [--copy-rooted-agent-files] [--permanent --yes]
 ```
 
+- `reorder` moves the named Projects to the front in argument order and keeps the relative order of all other Projects. Take their ids from `project list`.
+- `project set <project-id> --memory on|off` enables or disables Agent use of the Project's shared Memory. The user can still edit and restore those entries with `vbot memory` when access is off.
 - Local paths are on the server's computer; use absolute paths when the CLI runs elsewhere. `detect` without a path inspects the server's working directory.
 - The operator can use `--ssh <host> <absolute-path>` with `project add`, `project detect` or `project set <project-id>` for a repository on the SSH host. vBot connects from the server account. Running an Agent in the SSH directory requires an explicit Full Access choice for the Agent or Session and an unrestricted inherited permission ceiling.
 - Add a Project with `project add <path> [--name ...]`; vBot detects the repository's Agent and Skill Sources itself. An empty folder is a valid Project with an empty Team. `add`, `show` and `set --cwd` scan the repository and print the Team with a report of anything unclean: a bad or unconfigured Model, a name collision, a name that gives no usable id.
@@ -27,7 +30,7 @@ vbot project remove <project-id> [--copy-rooted-agent-files] [--permanent --yes]
 - `set --context-commands` replaces the commands each new Session in the Project runs in its folder; the Agent receives their output with its first message. Quote each command; the flag without values clears the list. A new Project starts with `git --no-optional-locks status --short --branch`.
 - `--default-agent`, `--default-model`, `--default-temperature`, `--default-top-p` and `--default-thinking-effort` are defaults for the Project's Agents; each `--clear-*` flag removes one so the global default applies.
 - The capability flags `--allowed-tools`, `--enabled-bundled-skills`, `--enabled-global-skills` and `--disabled-project-skills` each replace their complete list; the flag without values clears it.
-- `override set` changes one Project Agent's value in vBot without editing the repository. `compaction_policy` and `tool_access` take a JSON object as one argument. A Tool override replaces the repository's Tool policy but stays inside the Project's `--allowed-tools` ceiling: `'{"mode":"selected","allowed":["read"]}'` selects only `read` when the Project permits it. `tool_loading` takes the On-demand Tools setting of `agent update --tools-on-demand` as a JSON object, `'{"on_demand":true}'` or `'{"on_demand":true,"always_loaded":["read","bash"]}'`; each part it leaves out comes from `defaults.agent.tool_loading`, and `'{"on_demand":false}'` disables it even when the shared default enables it. When the user asks to assign a permission profile to a Team member, run `vbot project override set <project-id> <agent-id> permission_profile <name>` with a name from `vbot permission-profiles list`. `permission_rules` takes the Permission Rules of `agent update --permissions`, a preset name (`full-access`, `work-dir`, `work-dir-read-only`) or a JSON object; each part it sets replaces the rules vBot translated from the repository's settings and the shared default. `override clear` removes the one value again.
+- `override set` changes one Project Agent's value in vBot without editing the repository. `compaction_policy` and `tool_access` take a JSON object as one argument. A Tool override replaces the repository's Tool policy but stays inside the Project's `--allowed-tools` ceiling: `'{"mode":"selected","allowed":["read"]}'` selects only `read` when the Project permits it. `tool_loading` takes the On-demand Tools setting of `agent update --tools-on-demand` as a JSON object, `'{"on_demand":true}'` or `'{"on_demand":true,"always_loaded":["read","bash"]}'`; each part it leaves out comes from `defaults.agent.tool_loading`, and `'{"on_demand":false}'` disables it even when the shared default enables it. When the user asks to assign a permission profile to a Team member, run `vbot project override set <project-id> <agent-id> permission_profile <name>` with a name from `vbot permission-profiles list`. `permission_rules` takes the Permission Rules of `agent update --permissions`, a preset name (`full-access`, `work-dir`, `work-dir-read-only`) or a JSON object; each part it sets replaces the rules vBot translated from the repository's settings and the shared default. `project_memory_enabled` accepts `true` or `false` for a Team member's use of the Project's shared Memory. `override clear` removes the one value again.
 - `add`, `set` and both `override` commands print the saved Project and a fresh Team report with effective Tools, repository Tool denials, overrides and where each value comes from.
 - `remove` archives the Project's vBot record and its Sessions, never the repository, as one archive entry and prints its id; `--permanent --yes` deletes them at once. It clears the default Project of the Identity Agents that use it and moves an Agent with a custom Workspace back to its default Workspace; `--copy-rooted-agent-files` first copies their SOUL.md, USER.md and MEMORY.md. The result lists those Agents (`default_project_cleared_for`) and the copied files. Identity Agent Sessions that work in the Project stay readable but cannot run until the Project is restored. `remove` refuses while a Project Agent has an active or queued Run (`project_busy`) or a Cron or Bootstrap job targets one (`project_in_use`); clear those first.
 
@@ -35,7 +38,14 @@ vbot project remove <project-id> [--copy-rooted-agent-files] [--permanent --yes]
 
 ```bash
 vbot session list [--agent <agent>] [--limit <count>] [--cursor <cursor>] [--json] [--all]
-vbot session create <agent> [--ssh <host> <absolute-path>] [--id <session-id>] [--make-current]
+vbot session create <agent> [--project <project-id> | --workspace | --ssh <host> <absolute-path>] [--id <session-id>] [--make-current] [--model <model-id>] [--thinking-effort <level>] [--temperature <number>] [--top-p <number>]
+vbot session settings <agent> <session-id>
+vbot session pin <agent> <session-id>
+vbot session unpin <agent> <session-id>
+vbot session fast-mode <agent> <session-id> on|off
+vbot session notifications <agent> <session-id> all|errors|muted
+vbot session model <agent> <session-id> [--model <model-id> | --clear-model] [--thinking-effort <level> | --clear-thinking-effort] [--temperature <number> | --clear-temperature] [--top-p <number> | --clear-top-p]
+vbot session permissions show <agent> <session-id>
 vbot session fork <agent> <session-id> [--target-agent <agent>]
 vbot session rename <agent> <session-id> (--title <text> | --clear-title)
 vbot session policy set <agent> <session-id> (--policy <json-object> | --clear)
@@ -44,7 +54,9 @@ vbot session channel link <agent-id> <session-id> --channel <channel-id> --conve
 ```
 
 - `list` prints up to 40 Sessions across Agents, newest activity first, including Sub-Agents and Cron. Rows name the id, Agent, type, activity state, title preview, last activity, linked Channel and Compaction Policy source. `--agent <agent>` filters by owner; `--parent <session-id>` lists a Session's direct Sub-Agents. Follow `Next:` for another page with the same selection. `--limit <count>` changes the page size; text output can use a smaller page to fit its budget. `--json` includes complete records and an opaque `next_cursor`; `--all` fetches every page and leaves output unbounded. To inspect activity, consumption or Messages, read `references/session-search.md`.
-- `create` without `--id` lets the server choose the id; `--make-current` makes it the Agent's current Session.
+- `create` without `--id` lets the server choose the id. `--make-current` makes it the current Session of an Identity Agent. A Project Agent always works in its own Project.
+- `settings` reports the Session's saved settings, including its Working Project, Computer and Model overrides. `model` changes the named fields without sending a message. Add `--remember` when the user also wants the selected Model or thinking effort as the starting choice for new Sessions of this Agent.
+- `permissions show` reports the Session's rules, grants and inherited limit. When the user asks to change these permissions, follow Permission approvals in `references/server.md`.
 - `fork` copies the complete Session under a new id; `--target-agent` gives the copy to another Identity or Project Agent. The result prints the new id.
 - `rename --clear-title` returns to the automatic title. `policy set` needs the complete Compaction Policy object with `enabled`, `trigger` and `strategy`: read it from `list --json` and keep its other fields; `--clear` makes the Session follow the Agent and global settings again.
 - `delete` moves the Session into the archive and prints how to restore it; `--permanent --yes` deletes it permanently.

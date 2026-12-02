@@ -6,13 +6,22 @@ import argparse
 import asyncio
 import sys
 
-from cli._server_target import ServerInstance
+from cli._output import print_management_command_result
+from cli._server_target import CommandResult, ServerInstance
 
 
 def dispatch_tui_command(args: argparse.Namespace, instance: ServerInstance) -> int:
     """Open the TUI only on an interactive input and output terminal."""
     if not all(stream is not None and stream.isatty() for stream in (sys.stdin, sys.stdout)):
-        print("Error: vbot tui requires an interactive terminal. Use vbot chat for piped input.")
+        print_management_command_result(
+            CommandResult(
+                ok=False,
+                instance=instance,
+                refused=True,
+                message="Error: vbot tui requires an interactive terminal. "
+                "Use vbot chat for piped input.",
+            )
+        )
         return 2
     from core.config_validation import JsonConfigValidationError
 
@@ -37,8 +46,6 @@ def dispatch_tui_command(args: argparse.Namespace, instance: ServerInstance) -> 
     except ClientError as error:
         print(f"Error: {error}")
         return 1
-    except KeyboardInterrupt:
-        return 0
     except (JsonConfigValidationError, OSError) as error:
         print(f"Error: {error}")
         return 1

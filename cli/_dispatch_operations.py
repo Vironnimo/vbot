@@ -15,18 +15,25 @@ from cli._input import (
 )
 from cli.config_management import coerce_config_value
 from cli.cron_management import (
+    cron_convert_to_reminder,
     cron_create,
     cron_delete,
     cron_disable,
     cron_enable,
+    cron_events,
     cron_list,
+    cron_mark_read,
+    cron_report,
     cron_retry_delivery,
+    cron_runs,
     cron_secret,
     cron_show,
     cron_update,
 )
 from cli.debug_management import (
     debug_model_probe,
+    debug_speech_clear,
+    debug_speech_recordings,
     debug_status,
     debug_trace_clear,
     debug_trace_list,
@@ -36,9 +43,11 @@ from cli.device_management import (
     devices_approve,
     devices_deny,
     devices_list,
+    devices_pending,
     devices_rename,
     devices_revoke,
 )
+from cli.formatting import inline_text
 from cli.librarian_management import (
     librarian_overview,
     librarian_run,
@@ -92,7 +101,7 @@ from cli.skill_management import (
     skill_update,
     skill_write_file,
 )
-from cli.statistics_management import statistics_report
+from cli.statistics_management import statistics_period, statistics_report
 
 
 def _statistics_report_adapter(
@@ -118,6 +127,10 @@ def dispatch_tool_command(
 
     if args.command == "list":
         return list_tools_fn(instance)
+    if args.command == "show":
+        from cli.tool_management import tool_show
+
+        return tool_show(instance, args.name)
     raise ValueError(f"Unsupported tool command: {args.command}")
 
 
@@ -160,7 +173,7 @@ def dispatch_prompt_command(
     if args.command == "create":
         try:
             create_content = _optional_content_from_args(args)
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             return CommandResult(
                 ok=False,
                 message=f"cannot read prompt content file: {exc}",
@@ -198,8 +211,10 @@ def dispatch_log_command(
                 instance=instance,
                 refused=True,
             )
-        if args.limit != 100 or args.level is not None:
-            return log_read(instance, args.file, limit=args.limit, level=args.level)
+        if args.limit != 100 or args.level is not None or args.query is not None:
+            return log_read(
+                instance, args.file, limit=args.limit, level=args.level, query=args.query
+            )
         return read_log_fn(instance, args.file)
     raise ValueError(f"Unsupported log command: {args.command}")
 
@@ -384,6 +399,36 @@ def dispatch_automation_command(
         return list_cron_fn(instance)
     if args.command == "show":
         return cron_show(instance, args.id)
+    if args.command in {"activity", "overview"}:
+        return cron_report(instance, args.command, args.cursor, args.json)
+    if args.command == "events":
+        return cron_events(instance, args.start, args.end, args.cursor, args.json)
+    if args.command == "runs":
+        return cron_runs(instance, args.id, args.before, args.limit, args.failed, args.json)
+    if args.command == "mark-read":
+        return cron_mark_read(instance, args.id, args.through, args.alert_at)
+    if args.command == "convert-to-reminder":
+        return cron_convert_to_reminder(instance, args.id)
+    if (
+        args.command in {"create", "update"}
+        and args.task
+        and (args.prompt_file is not None or args.prompt is not None)
+    ):
+        return CommandResult(
+            False, "The program supplies the prompt for --task.", instance, refused=True
+        )
+    if args.command in {"create", "update"} and args.prompt_file is not None:
+        try:
+            args.prompt = _read_text_file(args.prompt_file)
+        except (OSError, ValueError) as error:
+            return CommandResult(
+                False,
+                f"Cannot read the Automation prompt from {inline_text(args.prompt_file)}: "
+                f"{inline_text(error)}",
+                instance,
+                refused=True,
+            )
+        args.prompt_file = None
     if args.command == "create":
         if args.event_time is not None and args.event is None:
             return CommandResult(
@@ -392,15 +437,12 @@ def dispatch_automation_command(
                 instance=instance,
                 refused=True,
             )
-        has_prompt = args.prompt is not None or args.prompt_file is not None
-        if bool(args.task) == has_prompt:
+        if not args.task and args.prompt is None:
             return CommandResult(
                 ok=False,
                 refused=True,
                 instance=instance,
-                message="The program supplies the prompt for --task."
-                if args.task
-                else "Supply --prompt or --file for this trigger.",
+                message="Supply --prompt or --file for this trigger.",
             )
         fields = _cron_create_fields_from_args(args)
         refusal = _add_cron_delivery_and_watch(args, fields)
@@ -425,7 +467,10 @@ def dispatch_automation_command(
         retry_fields: dict[str, Any] = {}
         refusal = _add_cron_delivery(args, retry_fields)
         if refusal is not None:
-            return CommandResult(ok=False, message=refusal, instance=instance, refused=True)
+            message = (
+                json.dumps({"ok": False, "error": {"message": refusal}}) if args.json else refusal
+            )
+            return CommandResult(ok=False, message=message, instance=instance, refused=True)
         return cron_retry_delivery(instance, args.id, retry_fields, as_json=args.json)
     raise ValueError(f"Unsupported cron command: {args.command}")
 
@@ -433,6 +478,8 @@ def dispatch_automation_command(
 def dispatch_devices_command(args: argparse.Namespace, instance: ServerInstance) -> CommandResult:
     if args.command == "list":
         return devices_list(instance)
+    if args.command == "pending":
+        return devices_pending(instance, args.code)
     if args.command == "approve":
         return devices_approve(instance, args.code, assume_yes=args.yes)
     if args.command == "deny":
@@ -457,7 +504,7 @@ def _cron_create_fields_from_args(args: argparse.Namespace) -> dict[str, Any]:
         "agent_id": args.agent,
     }
     if not args.task:
-        fields["prompt"] = _automation_prompt(args)
+        fields["prompt"] = args.prompt
     if args.name is not None:
         fields["name"] = args.name
     if args.cron is not None:
@@ -497,9 +544,8 @@ def _cron_changes_from_args(args: argparse.Namespace) -> dict[str, Any]:
         changes["agent_id"] = args.agent
     if args.name is not None:
         changes["name"] = args.name
-    prompt = _automation_prompt(args)
-    if prompt is not None:
-        changes["prompt"] = prompt
+    if args.prompt is not None:
+        changes["prompt"] = args.prompt
     if args.cron is not None:
         changes["schedule_type"] = "cron"
         changes["cron_expression"] = args.cron
@@ -568,14 +614,6 @@ def _add_cron_execution_fields(args: argparse.Namespace, fields: dict[str, Any])
         fields["permission_rules"] = apply_preset(permissions, {})
     elif getattr(args, "clear_permissions", False):
         fields["permission_rules"] = None
-
-
-def _automation_prompt(args: argparse.Namespace) -> str | None:
-    """Resolve the explicit local prompt file before sending any automation mutation."""
-    if args.prompt_file is not None:
-        return _read_text_file(args.prompt_file)
-    prompt: str | None = args.prompt
-    return prompt
 
 
 def _add_cron_delivery(args: argparse.Namespace, fields: dict[str, Any]) -> str | None:
@@ -671,6 +709,17 @@ def dispatch_statistics_command(
     their validation.
     """
 
+    if args.command.startswith("period-"):
+        return statistics_period(instance, args.command)
+    if args.period or args.json:
+        return statistics_report(
+            instance,
+            args.command,
+            since=args.since,
+            until=args.until,
+            period=args.period,
+            json_output=args.json,
+        )
     return statistics_report_fn(instance, args.command, args.since, args.until)
 
 
@@ -690,6 +739,12 @@ def dispatch_debug_command(
         return debug_status_fn(instance)
     if args.command == "traces":
         return trace_list_fn(instance)
+    if args.command == "speech-list":
+        return debug_speech_recordings(instance, limit=args.limit, offset=args.offset)
+    if args.command == "speech-show":
+        return debug_speech_recordings(instance, recording_id=args.recording_id)
+    if args.command == "speech-clear":
+        return debug_speech_clear(instance, args.yes)
     if args.command == "trace":
         return trace_show_fn(instance, args.trace_id)
     if args.command == "clear":

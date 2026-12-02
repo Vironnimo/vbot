@@ -461,10 +461,11 @@ def test_extensions_set_reads_the_value_from_stdin(
     assert rpc.params("extensions.set_secret")["value"] == value
 
 
-def test_extensions_set_rejects_non_utf8_stdin_before_any_request(
-    rpc: FakeRpc, run_cli: RunCli, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("stream", [None, _BinaryStdin(b"\x81")])
+def test_extensions_set_rejects_unreadable_stdin_before_any_request(
+    rpc: FakeRpc, run_cli: RunCli, monkeypatch: pytest.MonkeyPatch, stream
 ) -> None:
-    monkeypatch.setattr(sys, "stdin", _BinaryStdin(b"\x81"))
+    monkeypatch.setattr(sys, "stdin", stream)
 
     code, _out, _err = run_cli("extensions", "homeassistant", "set", "token", "--stdin")
 

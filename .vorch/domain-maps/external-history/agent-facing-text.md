@@ -45,7 +45,8 @@ The user requested the first-continuation notice because numerous foreign Tool c
 | Import recipe's source/destination placeholders and Working Project rule | Prevents guessed paths/Agent ids and continuing work in the wrong repository. |
 | Complete-history, inert-Tool, Compaction and media description | States what is transferred and which source capabilities are not activated. |
 | Snapshot repetition, changed snapshot and no-Run rules | Makes retry effects and the continuation boundary clear. |
-| Continuation and archive commands | Supplies explicit next/undo actions using returned vBot identifiers. |
+| Session import outcome and continuation command | A repeated import can return an existing Session with subsequent conversation. Report the entries present and point to that Session with its owner, since ids can repeat across owners. Archiving it would also remove work after import. |
+| List result `working_directory` | Identifies the original project folder when conversations share a title or an export location. |
 | Reviewed Memory file, scopes, omission and budget rules | Gives intentional facts/scope selection and prevents silent shortening. |
 | `Use the digest printed for the reviewed file as --expected-digest.` / `The source Memory changed after preview. Read it again and review the facts.` | Links the CLI mutation to the file version whose contents the Agent reviewed. A retry after a change needs review of the new source, rather than submitting the old selection again. |
 | Source retention, duplicate skipping and Memory history | Explains the resulting state and recovery through the existing Memory owner. |

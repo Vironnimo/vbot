@@ -349,7 +349,5 @@ def test_librarian_run_starts_a_pass(rpc: FakeRpc, run_cli: RunCli) -> None:
 
     assert code == 0
     assert rpc.calls == [("librarian.run", {"agent_id": "assistant"})]
-    assert out.splitlines() == [
-        "Librarian pass of assistant started",
-        "see its result with: vbot librarian status assistant",
-    ]
+    assert out.splitlines()[0] == "Librarian pass of assistant started"
+    assert "vbot librarian status assistant --host" in out and "--port 8420" in out

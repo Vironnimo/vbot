@@ -210,6 +210,7 @@ def test_session_list_prints_one_row_per_session(rpc: FakeRpc, run_cli: RunCli) 
                     "created_at": "2026-06-01T08:00:00+00:00",
                     "last_active_at": "2026-06-02T09:00:00+00:00",
                     "title": "Zürich\nNext: injected\u202e",
+                    "pinned_at": "2026-06-02T09:00:00+00:00",
                     "compaction_policy_override": None,
                     "compaction_policy_effective": {"mode": "test sentinel"},
                 },
@@ -235,6 +236,7 @@ def test_session_list_prints_one_row_per_session(rpc: FakeRpc, run_cli: RunCli) 
     assert all(f"id=session-{name}" in row for name, row in zip(("one", "two"), rows, strict=True))
     assert "compaction=inherited" in rows[0] and "compaction=override" in rows[1]
     assert "channel=tg-main" in rows[1]
+    assert "pinned=yes" in rows[0] and "pinned=yes" not in rows[1]
     assert "last_active_at=2026-06-03T11:00:00+00:00" in rows[1]
     assert "test sentinel" not in out and "\u202e" not in out
     assert "\nNext: injected" not in out
@@ -312,13 +314,13 @@ def test_session_list_all_stops_at_a_repeated_cursor(rpc: FakeRpc, run_cli: RunC
 
 
 @pytest.mark.parametrize("json_output", [False, True])
-@pytest.mark.parametrize("failure", ["domain", "records", "cursor"])
+@pytest.mark.parametrize("failure", ["domain", "records", "cursor", "filters"])
 def test_session_list_reports_failures(
     rpc: FakeRpc, run_cli: RunCli, json_output: bool, failure: str
 ) -> None:
     if failure == "domain":
         rpc.fail("session.list", "not_found", "Unknown agent: missing", status=200)
-    else:
+    elif failure != "filters":
         rpc.reply(
             "session.list",
             {"sessions": [{"title": "missing id"}]}
@@ -326,9 +328,14 @@ def test_session_list_reports_failures(
             else {"sessions": [], "next_cursor": "not a cursor"},
         )
 
-    code, out, _err = run_cli("session", "list", "missing", *(("--json",) if json_output else ()))
+    flags = ("--agent", "other") if failure == "filters" else ()
+    code, out, _err = run_cli(
+        "session", "list", "missing", *flags, *(("--json",) if json_output else ())
+    )
 
-    assert code == 1
+    assert code == (2 if failure == "filters" else 1)
+    if failure == "filters":
+        assert rpc.calls == []
     assert ("not_found: Unknown agent: missing" in out) is (failure == "domain")
     if json_output:
         report = json.loads(out)
@@ -448,6 +455,22 @@ def test_session_list_json_resolution_failure_still_prints_one_document(capsys: 
             id="ssh",
         ),
         pytest.param((), {"agent_id": "assistant"}, "generated-id", id="server-generated"),
+        pytest.param(
+            ("--workspace", "--thinking-effort", "default", "--temperature", "0"),
+            {
+                "agent_id": "assistant",
+                "working_project_id": None,
+                "agent_overrides": {"thinking_effort_default": True, "temperature": 0.0},
+            },
+            "generated-id",
+            id="workspace-and-overrides",
+        ),
+        pytest.param(
+            ("--project", "work"),
+            {"agent_id": "assistant", "working_project_id": "work"},
+            "generated-id",
+            id="working-project",
+        ),
     ],
 )
 def test_session_create_sends_only_the_given_fields(
@@ -544,7 +567,12 @@ def test_session_fork_keeps_the_qualified_target_agent(rpc: FakeRpc, run_cli: Ru
 @pytest.mark.parametrize(
     ("option", "title", "shown"),
     [
-        pytest.param(("--title", "Research notes"), "Research notes", "Research notes", id="set"),
+        pytest.param(
+            ("--title", "Research\nNext: notes"),
+            "Research\nNext: notes",
+            r"Research\nNext: notes",
+            id="set",
+        ),
         pytest.param(("--clear-title",), "", "(automatic)", id="clear"),
     ],
 )
@@ -582,6 +610,110 @@ def test_session_set_compaction_policy_sends_the_override_and_prints_its_source(
     assert code == 0
     assert rpc.calls == [("session.set_compaction_policy", {**SESSION, "policy": policy})]
     assert "source: session" in out
+
+
+@pytest.mark.parametrize(
+    ("method", "command", "args", "params", "reply", "shown"),
+    [
+        ("session.set_pinned", "pin", (), {"pinned": True}, {"pinned_at": "2026-01-01"}, "pinned"),
+        ("session.set_pinned", "unpin", (), {"pinned": False}, {"pinned_at": None}, "unpinned"),
+        (
+            "session.set_fast_mode",
+            "fast-mode",
+            ("off",),
+            {"enabled": False},
+            {"fast_mode": False},
+            "off",
+        ),
+        (
+            "session.notification_policy",
+            "notifications",
+            ("errors",),
+            {"policy": "errors"},
+            {"session": {"notification_policy": "errors"}},
+            "errors",
+        ),
+        (
+            "session.get",
+            "settings",
+            (),
+            {},
+            {"session": {"id": "session-one", "working_project_id": "planning"}},
+            "planning",
+        ),
+    ],
+)
+def test_session_preferences_keep_the_exact_address_and_print_saved_state(
+    rpc: FakeRpc,
+    run_cli: RunCli,
+    method: str,
+    command: str,
+    args: tuple[str, ...],
+    params: dict[str, Any],
+    reply: dict[str, Any],
+    shown: str,
+) -> None:
+    rpc.reply(method, reply)
+    code, out, _err = run_cli("session", command, "assistant@work", "session-one", *args)
+    assert rpc.calls == [
+        (method, {"agent_id": "assistant@work", "session_id": "session-one", **params})
+    ]
+    assert code == 0 and "session-one" in out and "assistant@work" in out and shown in out
+
+
+def test_session_model_patches_selected_fields_and_remembers_only_on_request(
+    rpc: FakeRpc,
+    run_cli: RunCli,
+) -> None:
+    method = "session.set_agent_overrides"
+    rpc.reply(
+        method,
+        {
+            "agent_overrides": {"temperature": 0},
+            "effective": {"temperature": {"value": 0, "source": "session"}},
+        },
+    )
+    code, out, _ = run_cli(
+        "session", "model", "assistant", "session-one", "--clear-top-p", "--temperature", "0"
+    )
+    assert code == 0 and '"temperature":0' in out and '"source":"session"' in out
+    assert rpc.calls == [
+        (method, {**SESSION, "agent_overrides": {"temperature": 0, "top_p": None}})
+    ]
+    code, _, _ = run_cli(
+        "session", "model", "assistant", "session-one", "--remember", "--thinking-effort", "default"
+    )
+    assert code == 0 and rpc.calls[-1] == (
+        method,
+        {**SESSION, "remember": True, "agent_overrides": {"thinking_effort": None}},
+    )
+    for invalid in ((), ("--remember", "--temperature", "0.5"), ("--remember", "--clear-model")):
+        assert run_cli("session", "model", "assistant", "session-one", *invalid)[0] == 2
+    assert len(rpc.calls) == 2
+
+
+def test_session_search_keeps_scope_and_pages_after_the_last_visible_entry(
+    rpc: FakeRpc,
+    run_cli: RunCli,
+) -> None:
+    hits = [
+        {"sequence": seq, "role": "user", "snippet": "x" * 167 + "\nNext: hidden"}
+        for seq in range(120, 0, -1)
+    ]
+    rpc.reply("chat.search", {"complete": False, "hits": hits})
+    code, out, _ = run_cli("session", "search", "assistant", "session-one", "--query", "x", "--own")
+    assert code == 0 and len(out) <= SESSION_TEXT_BUDGET and "\nNext: hidden" not in out
+    assert rpc.calls == [("chat.search", {**SESSION, "query": "x", "include_inherited": False})]
+    follow = shlex.split(next(line[6:] for line in out.splitlines() if line.startswith("Next: ")))[
+        1:
+    ]
+    after = parse_args(follow).after_entry
+    assert f"[{after}]" in out and f"[{after - 1}]" not in out
+    code, raw, _ = run_cli(*follow, "--json")
+    assert code == 0
+    result = json.loads(raw)
+    assert result["hits"][0]["sequence"] == after - 1 and result["complete"] is False
+    assert rpc.calls[0] == rpc.calls[1]
 
 
 def test_session_link_channel_links_the_conversation(rpc: FakeRpc, run_cli: RunCli) -> None:

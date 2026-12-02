@@ -246,7 +246,11 @@ def test_skill_editable_scope_commands_send_their_requests(rpc: FakeRpc, run_cli
     for method, operation in operations.items():
         assert operation in outputs[method][1] and "librarian" in outputs[method][1]
     # A delete names the archive entry and how to restore it.
-    assert "Undo: vbot skill restore librarian_01 --scope agent:assistant" in (outputs["delete"][1])
+    assert (
+        "Undo: vbot skill restore librarian_01 --scope agent:assistant --host"
+        in outputs["delete"][1]
+    )
+    assert "--port 8420" in outputs["delete"][1]
     assert rpc.methods == [f"skill.{name}" for name in commands]
 
 

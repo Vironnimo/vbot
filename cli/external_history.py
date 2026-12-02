@@ -35,7 +35,7 @@ def dispatch_external(args: argparse.Namespace, instance: ServerInstance) -> Com
     ):
         if getattr(args, name, None) is not None:
             params[target] = getattr(args, name)
-    if action == "import-memory" and getattr(args, "entries_file", None):
+    if action == "import-memory" and args.entries_file is not None:
         from core.external_history.history import memory_entries
 
         try:
@@ -44,6 +44,7 @@ def dispatch_external(args: argparse.Namespace, instance: ServerInstance) -> Com
             message = f"Cannot read reviewed entries: {exc}. Nothing was imported."
             return CommandResult(
                 ok=False,
+                refused=True,
                 message=json.dumps(
                     {"ok": False, "error": {"code": "invalid_entries_file", "message": message}}
                 )
@@ -77,7 +78,8 @@ def dispatch_external(args: argparse.Namespace, instance: ServerInstance) -> Com
         )
     if action == "import-session":
         lines = [
-            f"Imported {data['entry_count']} entries from {inline_text(data['source'])}.",
+            f"Session with imported history from {inline_text(data['source'])}.",
+            f"imported_entries: {data['entry_count']}",
             f"agent: {inline_text(data['agent_id'])}",
             f"session: {inline_text(data['session_id'])}",
         ]
@@ -96,6 +98,8 @@ def dispatch_external(args: argparse.Namespace, instance: ServerInstance) -> Com
                 title = inline_text(item.get("title", item.get("name", "")))
                 lines.append(f"  {inline_text(item['id'])}  {title}")
                 lines.append(f"    path: {inline_text(item['path'])}")
+                if item.get("cwd"):
+                    lines.append(f"    working_directory: {inline_text(item['cwd'])}")
             else:
                 label = f"[{item['ordinal']}] {item['role']}" if action == "show" else item["path"]
                 lines.append("  " + inline_text(label))
@@ -121,18 +125,13 @@ def dispatch_external(args: argparse.Namespace, instance: ServerInstance) -> Com
         lines.append(
             "Next: "
             + format_command(
-                ("vbot", "session", "show", data["session_id"], *target_options(instance))
-            )
-        )
-        lines.append(
-            "Undo: "
-            + format_command(
                 (
                     "vbot",
                     "session",
-                    "delete",
-                    data["agent_id"],
+                    "show",
                     data["session_id"],
+                    "--agent",
+                    data["agent_id"],
                     *target_options(instance),
                 )
             )

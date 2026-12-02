@@ -13,6 +13,7 @@ vbot session usage <session-id> <another-session-id>
 vbot session show <session-id> --summary
 vbot session show <session-id>
 vbot session show <session-id> --entry <seq>
+vbot session search <agent> <session-id> --query "<words to find>"
 ```
 
 - `list` spans Agents and includes Sub-Agents and Cron, newest activity first. It names each Session's owner, type and activity state. `--agent <agent-or-agent@project>` filters by owner; `--parent <session-id>` lists direct Sub-Agent Sessions. Follow `Next:` when the target is on another page.
@@ -20,7 +21,8 @@ vbot session show <session-id> --entry <seq>
 - `show --summary` is a deterministic compact activity view: the initial task, latest Assistant text, chronological activity with Tool outcomes, and direct Sub-Agent Sessions with ids, titles and activity states. It makes no Model request. Summarize its evidence in your own words; a pending call is not a completed effect. `recorded-result=running` with a Command id means the Tool returned while that command continued; it is the recorded result, not a live process check.
 - `show` without `--summary` reads transcript text, Tool arguments and Results. Both views start with the newest bounded page and print `Next:` for older entries. `--run <run-id>` limits the view to a Run named in the output. Follow `Next:` when the requested work spans older entries; the initial task and latest Assistant text in a Summary cover its whole selected history.
 - `[seq]` identifies an entry in this Session's current history. `show --entry <seq>` reads its text and, for a Tool Result, its arguments. Follow `Next:` for remaining characters. Shortened text is marked; it is not a complete quotation. Both views exclude Reasoning and internal Notes and retain original conversation before Compaction.
-- Session ids need no Agent argument. When an id matches several live Sessions, the error names their owners; repeat with `--agent <owner>` for the intended one. For an ambiguous `list --parent` target, use `--parent-agent <owner>`.
+- To find words inside a known Session, use `session search` with its owner and id from `session list`. It searches User and Assistant messages, including inherited history unless you add `--own`. Use a returned entry number with `session show --entry` to read the complete message.
+- `show` and `usage` need no Agent argument. When an id matches several live Sessions, the error names their owners; repeat with `--agent <owner>` for the intended one. For an ambiguous `list --parent` target, use `--parent-agent <owner>`.
 - A Summary lists up to 10 direct children and prints a `session list --parent` command when more exist. Read a child's own Summary for its work and descendants. Archived Sessions are accessed through `vbot archive list` and `vbot archive show <entry-id>`.
 
 ## Extended search script

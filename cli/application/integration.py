@@ -89,7 +89,7 @@ def request_host_exit(
 ) -> dict[str, Any]:
     """Request graceful tray exit and wait for the exact recorded process."""
     state_path = install.root / "host.json"
-    if not state_path.is_file():
+    if not exists_strict(state_path):
         return {"ok": True, "running": False, "changed": False}
     state = read_json(state_path, limit=4096)
     if (
@@ -122,7 +122,9 @@ def request_host_exit(
         if exited:
             return {"ok": True, "running": False, "changed": True}
         pause(0.1)
-    raise ApplicationError("The vBot tray did not exit in time; application removal was cancelled")
+    raise ApplicationError(
+        f"The exit request was sent, but the vBot tray did not exit within {timeout:g} seconds."
+    )
 
 
 UninstallerLauncher = Callable[[Path], None]

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 
 from cli._pagination import decode_cursor
+from cli._parser_approvals import add_session_permission_parsers
 from cli._parser_common import (
     AGENT_HELP,
     ARCHIVE_HELP,
@@ -473,6 +474,16 @@ def _add_project_parsers(subparsers: argparse._SubParsersAction[argparse.Argumen
 
     _add_command_parser(project_subparsers, "list", PROJECT_HELP["list"], example="project list")
 
+    reorder_parser = _add_command_parser(
+        project_subparsers, "reorder", PROJECT_HELP["reorder"], example="project reorder docs vbot"
+    )
+    reorder_parser.add_argument(
+        "ids",
+        nargs="+",
+        metavar="<project-id>",
+        help="Project ids to move to the front in this order. Unlisted Projects keep their order.",
+    )
+
     show_parser = _add_command_parser(
         project_subparsers, "show", PROJECT_HELP["show"], example="project show vbot"
     )
@@ -713,6 +724,7 @@ def _add_session_parsers(subparsers: argparse._SubParsersAction[argparse.Argumen
         description=AREA_HELP["session"],
     )
     session_subparsers = session_parser.add_subparsers(dest="command", required=True)
+    add_session_permission_parsers(session_subparsers)
 
     list_parser = _add_command_parser(
         session_subparsers, "list", SESSION_HELP["list"], example="session list --limit 5"
@@ -838,6 +850,25 @@ def _add_session_parsers(subparsers: argparse._SubParsersAction[argparse.Argumen
         reader.epilog = (
             "Exit codes: 0 success, 1 read/RPC failure, 2 usage error. Nothing is changed."
         )
+    search = _add_command_parser(
+        session_subparsers,
+        "search",
+        "Find User and Assistant messages in one Session, newest first (read-only)",
+        example='session search assistant <session-id> --query "release date"',
+    )
+    search.add_argument("agent", metavar="<agent>", help="Owning Agent or agent@project")
+    search.add_argument("session", metavar="<session-id>", help="Exact id from session list")
+    search.epilog = "Read a full match with session show --entry and the displayed entry number."
+    search.add_argument("--query", required=True, help="Search text, up to 256 characters")
+    search.add_argument("--own", action="store_true", help="Exclude messages inherited from a fork")
+    search.add_argument(
+        "--after-entry", type=int, help="Continue after this matching entry from the previous page"
+    )
+    search.add_argument(
+        "--json",
+        action="store_true",
+        help="Return matching entries with timestamps, Run ids and highlight ranges",
+    )
     create_parser = _add_command_parser(
         session_subparsers,
         "create",
@@ -850,7 +881,20 @@ def _add_session_parsers(subparsers: argparse._SubParsersAction[argparse.Argumen
     create_parser.add_argument(
         "--id", metavar="<session-id>", help="Explicit session id; omitted means server-generated"
     )
-    _add_ssh_directory(create_parser)
+    location = create_parser.add_mutually_exclusive_group()
+    _add_ssh_directory(location)
+    location.add_argument(
+        "--project",
+        dest="working_project",
+        metavar="<project-id>",
+        help="Working Project for this Identity Agent's Session. Omit to use its default",
+    )
+    location.add_argument(
+        "--workspace",
+        action="store_true",
+        help="Create this Identity Agent's Session in its Workspace",
+    )
+    _add_session_model_arguments(create_parser, clear=False)
     create_parser.add_argument(
         "--make-current",
         action="store_true",
@@ -902,6 +946,33 @@ def _add_session_parsers(subparsers: argparse._SubParsersAction[argparse.Argumen
         "--clear-title", action="store_true", help="Clear the title and restore automatic display"
     )
 
+    for name, description in (
+        ("settings", "Show this Session's saved preferences and execution settings (read-only)"),
+        ("pin", "Pin this Session in its Agent and Project lists"),
+        ("unpin", "Unpin this Session from its Agent and Project lists"),
+        ("fast-mode", "Set this Session's Fast Mode preference for subsequent Model requests"),
+        ("notifications", "Choose which Run completions send notifications for this Session"),
+        ("model", "Change this Session's Model settings without sending a message"),
+    ):
+        control = _add_command_parser(session_subparsers, name, description)
+        control.add_argument("agent", metavar="<agent>", help="Owning Agent or agent@project")
+        control.add_argument("session", metavar="<session-id>", help="Exact id from session list")
+        if name == "fast-mode":
+            control.add_argument("mode", choices=("on", "off"), help="Requested speed preference")
+        elif name == "notifications":
+            control.add_argument(
+                "policy",
+                choices=("all", "errors", "muted"),
+                help="Notify on every completion, errors alone, or none",
+            )
+        elif name == "model":
+            _add_session_model_arguments(control, clear=True)
+            control.add_argument(
+                "--remember",
+                action="store_true",
+                help="Also use the selected Model or effort for this Agent's new Sessions",
+            )
+
     policy_parser = _add_command_parser(
         session_subparsers,
         "set-compaction-policy",
@@ -941,6 +1012,24 @@ def _add_session_parsers(subparsers: argparse._SubParsersAction[argparse.Argumen
         metavar="<platform-conv-id>",
         help="Platform conversation id, for example a Telegram chat id",
     )
+
+
+def _add_session_model_arguments(parser: argparse.ArgumentParser, *, clear: bool) -> None:
+    parser.add_argument(
+        "--model", metavar="<provider/model-id>", help="Model to use in this Session"
+    )
+    parser.add_argument("--temperature", type=float, help="Sampling temperature from 0 to 2")
+    parser.add_argument("--top-p", type=float, help="Nucleus sampling threshold from 0 to 1")
+    parser.add_argument(
+        "--thinking-effort",
+        choices=(*THINKING_EFFORT_ORDER, "default"),
+        help="Reasoning effort or default for the Model's own effort",
+    )
+    if clear:
+        for name in ("model", "temperature", "top-p", "thinking-effort"):
+            parser.add_argument(
+                f"--clear-{name}", action="store_true", help=f"Clear the Session's {name} override"
+            )
 
 
 def _add_archive_parsers(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:

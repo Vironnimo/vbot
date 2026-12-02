@@ -36,10 +36,14 @@ def test_memory_list_prints_only_the_requested_scopes(rpc: FakeRpc, run_cli: Run
     assert ("  (no entries)" in out) == (scope in (None, "user"))
 
 
+@pytest.mark.parametrize("revision", [8, None])
 def test_memory_add_defaults_to_the_agent_scope_and_reports_the_entry(
-    rpc: FakeRpc, run_cli: RunCli
+    rpc: FakeRpc, run_cli: RunCli, revision: int | None
 ) -> None:
-    rpc.reply("memory.add", memory_response(entry={"id": 2, "scope": "agent", "content": "New"}))
+    data = memory_response(entry={"id": 2, "scope": "agent", "content": "New"})
+    if revision:
+        data["revision"] = revision
+    rpc.reply("memory.add", data)
 
     code, out, _err = run_cli("memory", "add", "assistant", "--content", "New")
 
@@ -47,11 +51,19 @@ def test_memory_add_defaults_to_the_agent_scope_and_reports_the_entry(
     assert rpc.calls == [
         ("memory.add", {"agent_id": "assistant", "scope": "agent", "content": "New"})
     ]
-    assert out.splitlines() == [
-        "added memory entry in assistant (scope: agent)",
-        "#2: New",
-        "remaining entries: agent=1 user=0",
-    ]
+    assert "#2: New" in out and "remaining entries: agent=1 user=0" in out
+    if revision:
+        assert out.startswith("added memory entry") and "Revision: 8" in out
+        assert "Next: vbot memory show assistant 8" in out
+    else:
+        assert out.startswith("Memory entry present") and "Revision:" not in out
+
+
+def test_memory_add_cannot_confirm_an_empty_result(rpc: FakeRpc, run_cli: RunCli) -> None:
+    rpc.reply("memory.add", {})
+    code, out, err = run_cli("memory", "add", "assistant", "--content", "New")
+    assert code == 1 and "Undo:" not in out
+    assert "vbot memory list assistant" in err
 
 
 def test_memory_history_lists_revisions_newest_first(rpc: FakeRpc, run_cli: RunCli) -> None:
@@ -113,16 +125,18 @@ def test_memory_revert_sends_every_revision(rpc: FakeRpc, run_cli: RunCli) -> No
     )
 
 
-def test_memory_remove_runs_without_confirmation_and_names_the_undo(
+def test_memory_remove_runs_without_confirmation_and_links_the_recorded_revision(
     rpc: FakeRpc, run_cli: RunCli
 ) -> None:
-    rpc.reply("memory.remove", memory_response())
+    deleted = {"id": 1, "scope": "agent", "content": "Keep"}
+    rpc.reply("memory.remove", {**memory_response(entry=deleted), "revision": 7})
 
     code, out, _err = run_cli("memory", "remove", "assistant", "1")
 
     assert code == 0
     assert rpc.methods == ["memory.remove"]
-    assert "Undo: " in out and "vbot memory revert assistant <revision>" in out
+    assert "Next: vbot memory show assistant 7 --host" in out and "--port 8420" in out
+    assert "memory revert" not in out
 
 
 @pytest.mark.parametrize(
@@ -130,13 +144,16 @@ def test_memory_remove_runs_without_confirmation_and_names_the_undo(
     [
         ("list", [], {}, {"scopes": {"project": [{"id": 1, "content": "Keep"}]}}, "#1: Keep"),
         ("add", ["--content", "Keep"], {"scope": "project", "content": "Keep"},
-         {"entry": {"id": 1, "content": "Keep"}, "scopes": {"project": ["Keep"]}}, "project=1"),
+         {"entry": {"id": 1, "scope": "project", "content": "Keep"},
+          "scopes": {"project": ["Keep"]}}, "project=1"),
         ("replace", ["1", "--content", "Changed"],
          {"scope": "project", "entry_id": 1, "content": "Changed"},
-         {"entry": {"id": 1, "content": "Changed"}, "scopes": {"project": ["Changed"]}},
+         {"entry": {"id": 1, "scope": "project", "content": "Changed"},
+          "scopes": {"project": ["Changed"]}},
          "#1: Changed"),
         ("remove", ["1"], {"scope": "project", "entry_id": 1},
-         {"scopes": {"project": []}}, "project=0"),
+         {"entry": {"id": 1, "scope": "project", "content": "Keep"},
+          "scopes": {"project": []}}, "project=0"),
         ("history", [], {"scope": "project", "limit": 20}, {"revisions": [], "total": 0}, "vbot"),
         ("show", ["2"], {"revision": 2}, {"scopes": {"project": ["Keep"]}}, "- Keep"),
         ("diff", ["1", "2"], {"from": 1, "to": 2},
@@ -161,6 +178,8 @@ def test_project_memory_commands_preserve_owner_and_scope(
     assert rpc.calls == [(f"memory.{command}", {"project_id": "vbot", **params})]
     assert shown in out
     assert "agent scope:" not in out and "user scope:" not in out
+    if command == "remove":
+        assert "Next: vbot memory history vbot --scope project --project --host" in out
 
 
 @pytest.mark.parametrize(
@@ -195,6 +214,14 @@ def test_memory_rejects_scope_from_another_owner_before_rpc(
             ["did you mean: assistant", "available agents: assistant, coder"],
             [],
             id="list-unknown-agent",
+        ),
+        pytest.param(
+            "remove",
+            "auth_required",
+            None,
+            [],
+            ["entry lookup"],
+            id="no-entry-lookup-after-auth-failure",
         ),
         pytest.param(
             "remove",

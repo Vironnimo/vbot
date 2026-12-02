@@ -136,7 +136,19 @@ def _update_selector(value: str) -> str:
         raise argparse.ArgumentTypeError(str(exc)) from exc
 
 
-def check_version_arguments(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+def check_application_arguments(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    if args.area == "application" and args.command == "dependencies":
+        if args.dependency_action == "install" and args.requirements is None:
+            parser.error(
+                "application dependencies install requires --requirements "
+                "with the complete dependency recipe"
+            )
+        if args.dependency_action == "status" and args.requirements is not None:
+            parser.error(
+                "application dependencies status only reads installed dependencies; "
+                "omit --requirements"
+            )
+        return
     if args.area == "rollback":
         if args.yes and args.restore_data is None:
             parser.error("--yes confirms --restore-data; omit it to keep current data")
@@ -148,6 +160,8 @@ def check_version_arguments(parser: argparse.ArgumentParser, args: argparse.Name
         parser.error("a release version cannot be combined with a package or operation id")
     if args.update_action in {"status", "activate"} and (args.package or args.no_restart):
         parser.error("update status and update activate do not accept --package or --no-restart")
+    if args.update_action == "status" and (args.yes or args.detach):
+        parser.error("update status reads an operation; omit --yes and --detach")
     if args.update_action is None and args.operation_id:
         parser.error("an operation id requires update status or update activate")
 

@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from difflib import get_close_matches
 from typing import Any
 
 from cli._profile_review import profile_write_condition
@@ -160,7 +159,7 @@ def agent_show(instance: ServerInstance, agent_id: str) -> CommandResult:
         return payload.to_command_result()
     return CommandResult(
         ok=True,
-        message=_format_agent_detail(payload.data),
+        message=_format_agent_detail(instance, payload.data),
         instance=instance,
         attention=_agent_attention(payload.data),
     )
@@ -188,7 +187,9 @@ def agent_create(
     )
     return CommandResult(
         ok=True,
-        message=with_notes(_format_agent_operation("created", payload.data, agent_id), notes),
+        message=with_notes(
+            _format_agent_operation(instance, "created", payload.data, agent_id), notes
+        ),
         instance=instance,
         attention=_agent_attention(payload.data),
     )
@@ -225,7 +226,9 @@ def agent_update(
     notes = permission_notes(instance, resolved.get("permission_rules"), agent_id=agent_id)
     return CommandResult(
         ok=True,
-        message=with_notes(_format_agent_operation("updated", payload.data, agent_id), notes),
+        message=with_notes(
+            _format_agent_operation(instance, "updated", payload.data, agent_id), notes
+        ),
         instance=instance,
         attention=_agent_attention(payload.data),
     )
@@ -307,71 +310,6 @@ def agent_delete(
     return CommandResult(ok=ok, message="\n".join(lines), instance=instance, attention=attention)
 
 
-def agent_reorder(instance: ServerInstance, agent_ids: Sequence[str]) -> CommandResult:
-    """Reorder the Identity Agent roster via `agent.reorder` RPC.
-
-    Reads the current listing first so the caller does not need to know the
-    optimistic-concurrency revision; agents not passed keep their relative
-    order after the listed ones. Unknown ids fail before any mutation with
-    close-match suggestions so a wrong id can be corrected in one retry.
-    """
-
-    if len(set(agent_ids)) != len(agent_ids):
-        return CommandResult(
-            ok=False, message="duplicate agent ids in reorder list", instance=instance, refused=True
-        )
-    listing = _rpc_call(instance, "agent.list", {})
-    if not listing.ok:
-        return listing.to_command_result()
-    current_agents = listing.data.get("agents")
-    current_ids: list[str] = []
-    if isinstance(current_agents, list):
-        for agent in current_agents:
-            if isinstance(agent, dict) and isinstance(agent.get("id"), str):
-                current_ids.append(agent["id"])
-    known = set(current_ids)
-    unknown_ids = [agent_id for agent_id in agent_ids if agent_id not in known]
-    if unknown_ids:
-        return CommandResult(
-            ok=False,
-            message=_unknown_agent_error(unknown_ids[0], unknown_ids, current_ids),
-            instance=instance,
-        )
-    ordered_ids = list(agent_ids) + [
-        agent_id for agent_id in current_ids if agent_id not in set(agent_ids)
-    ]
-    params: dict[str, Any] = {
-        "agent_ids": ordered_ids,
-        "expected_revision": listing.data.get("order_revision"),
-    }
-    payload = _rpc_call(instance, "agent.reorder", params)
-    if not payload.ok:
-        return payload.to_command_result()
-    revision = _value_text(payload.data.get("order_revision"))
-    return CommandResult(
-        ok=True,
-        message=f"agent roster reordered (revision {revision}): {', '.join(ordered_ids)}",
-        instance=instance,
-    )
-
-
-def _unknown_agent_error(
-    first_unknown: str,
-    unknown_ids: Sequence[str],
-    candidates: Sequence[str],
-) -> str:
-    close = get_close_matches(first_unknown, list(candidates), n=1)
-    lines = [f"unknown agent id: {first_unknown}"]
-    if close:
-        lines.append(f"did you mean: {close[0]}")
-    if candidates:
-        lines.append(f"available agents: {', '.join(candidates)}")
-    extra = len(unknown_ids) - 1
-    if extra > 0:
-        lines.append(f"(plus {extra} more unknown id(s) in the reorder list)")
-    return "\n".join(lines)
-
-
 def _format_agent_rows(agents: Sequence[object]) -> str:
     if not agents:
         return "no agents configured"
@@ -432,7 +370,7 @@ def _placement_text(agent: Mapping[str, Any]) -> str:
     return ""
 
 
-def _format_agent_detail(agent: Mapping[str, Any]) -> str:
+def _format_agent_detail(instance: ServerInstance, agent: Mapping[str, Any]) -> str:
     custom_prompt_text = _bool_text(agent.get("custom_system_prompt_enabled"))
     lines = [
         "agent:",
@@ -497,22 +435,28 @@ def _format_agent_detail(agent: Mapping[str, Any]) -> str:
     lines[skills_index + 1 : skills_index + 1] = policy_lines
     model = agent.get("model")
     if not isinstance(model, str) or not model:
-        agent_id = _string_or_default(agent.get("id"), "<agent-id>")
+        agent_id = inline_text(agent.get("id"))
+        listing = format_command(
+            ("vbot", "model", "list", "--task", "chat", *target_options(instance))
+        )
         lines.extend(
             [
                 "warning: no effective Model is configured; this Agent cannot run",
-                "next: vbot model list --task chat",
-                f"next: vbot agent update {agent_id} --model <model-id>",
+                f"To set a Model for {agent_id}, use agent update on this server with --model "
+                "and an exact id from the Chat Model list.",
+                f"Next: {listing}",
             ]
         )
     return "\n".join(lines)
 
 
-def _format_agent_operation(action: str, agent: Mapping[str, Any], fallback_id: str) -> str:
+def _format_agent_operation(
+    instance: ServerInstance, action: str, agent: Mapping[str, Any], fallback_id: str
+) -> str:
     agent_id = _string_or_default(agent.get("id"), fallback_id)
     if set(agent) <= {"id"}:
         return f"{action} {agent_id}"
-    lines = [f"{action} agent {agent_id}", _format_agent_detail(agent)]
+    lines = [f"{action} agent {agent_id}", _format_agent_detail(instance, agent)]
     relocation = agent.get("workspace_relocation")
     if isinstance(relocation, dict):
         lines.extend(

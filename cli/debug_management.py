@@ -6,6 +6,8 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from cli._recovery import format_command, target_options
+from cli.formatting import inline_text
 from cli.formatting import string_or_default as _string_or_default
 from cli.formatting import value_text as _value_text
 from cli.rpc_client import rpc_call as _rpc_call
@@ -71,6 +73,88 @@ def debug_trace_clear(instance: ServerInstance) -> CommandResult:
     return CommandResult(ok=True, message="cleared all debug traces", instance=instance)
 
 
+def debug_speech_recordings(
+    instance: ServerInstance, *, limit: int = 20, offset: int = 0, recording_id: str | None = None
+) -> CommandResult:
+    if not 1 <= limit <= 100 or offset < 0:
+        return CommandResult(
+            ok=False,
+            refused=True,
+            instance=instance,
+            message="Use --limit between 1 and 100 and --offset of 0 or more.",
+        )
+    payload = _rpc_call(instance, "debug.speech_list", {})
+    if not payload.ok:
+        return payload.to_command_result()
+    rows = payload.data.get("recordings")
+    if not isinstance(rows, list) or any(
+        not isinstance(row, dict) or not isinstance(row.get("recording_id"), str) for row in rows
+    ):
+        return CommandResult(
+            ok=False, message="RPC result missing speech recordings", instance=instance
+        )
+    list_command = ("vbot", "debug", "speech", "list")
+    if recording_id is not None:
+        row = next((row for row in rows if row["recording_id"] == recording_id), None)
+        if row is None:
+            return CommandResult(
+                ok=False,
+                instance=instance,
+                message=(
+                    f"No retained speech recording has id {inline_text(recording_id)}.\n"
+                    "Next: " + format_command((*list_command, *target_options(instance)))
+                ),
+            )
+        return CommandResult(
+            ok=True, instance=instance, message=json.dumps(row, indent=2, ensure_ascii=True)
+        )
+    selected = rows[offset : offset + limit]
+    lines = [
+        f"Speech recordings: {len(rows)} retained, newest first. "
+        f"Showing {len(selected)} from offset {offset}."
+    ]
+    for row in selected:
+        state = "failed" if row.get("error") is not None else "transcribed"
+        lines.append(
+            f"- {inline_text(row['recording_id'])} {inline_text(row.get('timestamp'))} "
+            f"{state} {inline_text(row.get('duration_ms'))} ms, "
+            f"{inline_text(row.get('size_bytes'))} bytes"
+        )
+    if offset + limit < len(rows):
+        lines.append(
+            "Next: "
+            + format_command(
+                (
+                    *list_command,
+                    "--offset",
+                    str(offset + limit),
+                    "--limit",
+                    str(limit),
+                    *target_options(instance),
+                )
+            )
+        )
+    return CommandResult(ok=True, instance=instance, message="\n".join(lines))
+
+
+def debug_speech_clear(instance: ServerInstance, confirm: bool) -> CommandResult:
+    if not confirm:
+        return CommandResult(
+            ok=False,
+            refused=True,
+            instance=instance,
+            message="Add --yes to permanently delete all saved speech recordings and transcripts.",
+        )
+    payload = _rpc_call(instance, "debug.speech_clear", {})
+    if not payload.ok:
+        return payload.to_command_result()
+    return CommandResult(
+        ok=True,
+        message="Cleared all retained speech recordings and transcripts.",
+        instance=instance,
+    )
+
+
 def debug_model_probe(
     instance: ServerInstance,
     provider_id: str,
@@ -82,14 +166,17 @@ def debug_model_probe(
     payload = _rpc_call(instance, "debug.model_probe", params)
     if not payload.ok:
         return payload.to_command_result()
+    preview = payload.data.get("model_preview")
     return CommandResult(
-        ok=True,
-        message=_format_probe_result(provider_id, payload.data),
+        ok=isinstance(preview, dict) and "error" not in preview,
+        message=_format_probe_result(instance, provider_id, payload.data),
         instance=instance,
     )
 
 
-def _format_probe_result(provider_id: str, data: Mapping[str, Any]) -> str:
+def _format_probe_result(
+    instance: ServerInstance, provider_id: str, data: Mapping[str, Any]
+) -> str:
     status_code = _value_text(data.get("status_code"))
     duration_ms = _value_text(data.get("duration_ms"))
     trace_id = _string_or_default(data.get("trace_id"), "-")
@@ -99,14 +186,18 @@ def _format_probe_result(provider_id: str, data: Mapping[str, Any]) -> str:
     ]
 
     if trace_id != "-":
-        lines.append(f"full response: vbot debug trace {trace_id} (keep the same target options)")
+        lines.append(
+            "full response: "
+            + format_command(("vbot", "debug", "trace", trace_id, *target_options(instance)))
+        )
     preview = data.get("model_preview")
     if not isinstance(preview, dict):
+        lines.append("The server returned no Model catalog preview.")
         return "\n".join(lines)
 
     error = preview.get("error")
     if isinstance(error, str) and error:
-        lines.append(f"error: {error}")
+        lines.append(f"error: {inline_text(error)}")
         return "\n".join(lines)
 
     lines.append(f"model_count: {_value_text(preview.get('model_count'))}")
@@ -116,7 +207,7 @@ def _format_probe_result(provider_id: str, data: Mapping[str, Any]) -> str:
         for model in models[:_PROBE_PREVIEW_LIMIT]:
             if isinstance(model, dict):
                 model_id = _string_or_default(model.get("id"), "?")
-                lines.append(f"- {model_id}")
+                lines.append(f"- {inline_text(model_id)}")
     return "\n".join(lines)
 
 

@@ -430,6 +430,9 @@ def test_history_at_prints_the_full_windows_containing_a_local_time(
     ]
     assert "top counters:" in lines and "- events.sse=90" in lines
     assert "stalls (newest first, 1 stored):" in lines
+    code, out, _ = run_cli("performance", "history", "--at", moment, "--metric", "events.sse")
+    assert code == 0 and rpc.calls[-1][1]["names"] == ["events.sse"]
+    assert "events.sse=+90" in out and "gauges max:" not in out
 
 
 def test_history_distinguishes_offsets_during_clock_change_and_dates_at_midnight(
@@ -476,6 +479,8 @@ def test_history_distinguishes_offsets_during_clock_change_and_dates_at_midnight
     assert code == 2
     assert "2026-10-25 02:30:00+02:00" in out + err and "2026-10-25 02:30:00+01:00" in out + err
     assert len(rpc.calls) == count
+    code, out, err = run_cli("performance", "history", "--at", "2026-03-29 02:30")
+    assert code == 2 and "02:30" in out + err and len(rpc.calls) == count
     for offset in ("+02:00", "+01:00"):
         moment = f"2026-10-25T02:30:00{offset}"
         code, *_ = run_cli("performance", "history", "--at", moment)
@@ -497,3 +502,7 @@ def test_history_reports_an_empty_period_or_an_unreadable_time(
     _code, out, _err = run_cli("performance", "history", *options)
 
     assert expected in out
+
+    calls = len(rpc.calls)
+    code, _, _ = run_cli("performance", "history", "--hours", "999999999999")
+    assert code == 2 and len(rpc.calls) == calls

@@ -12,18 +12,21 @@ vbot provider history clear --yes
 
 `provider list` groups Connections by Provider and shows a readable state alongside exact ids, Account names, and local endpoint reachability. Use `vbot provider list --details` for all enabled/usable fields and credential sources, or `provider status <provider-id>` for one Provider. Configured means enabled with credentials; this listing does not test upstream access. Use it when selecting a Connection or diagnosing missing Models.
 
-`provider usage` probes live upstream subscription limits for every supported usable Connection, or only the selected ones. It reports the plan, percentage used and remaining, reset timestamps, and a per-Provider error without hiding successful siblings. `provider history list [--since <iso>] [--until <iso>]` reads vBot's own recorded limit observations (durable samples, not live polls); `provider history clear --yes` deletes all of them. These are live Provider state; use `statistics usage` for persisted Session token totals.
+To find OpenRouter backend names and slugs, use `vbot provider routes openrouter`. Add `--model <model-id>` with the OpenRouter id from `vbot model list` to see the routes for one Model.
+
+`provider usage` probes live upstream subscription limits for every supported usable Connection, or only the selected ones. It reports the plan, percentage used and remaining, reset timestamps and failed probes. A partial result marks the failed probes; when every probe fails the command exits unsuccessfully. `provider history list [--since <iso>] [--until <iso>]` reads vBot's own recorded limit observations (durable samples, not live polls); `provider history clear --yes` deletes all of them. These are live Provider state; use `statistics usage` for persisted Session token totals.
 
 ## Custom Providers
 
 ```bash
 vbot provider custom list
-vbot provider custom save <provider-id> --name <display-name> --base-url <http(s)-url> [--adapter openai_compatible] [--auth api_key|none] [--api-key-stdin] [--models-endpoint /models] [--model <model-id>]... [--wire-file <path> | --clear-wire]
+vbot provider custom show <provider-id>
+vbot provider custom save <provider-id> --name <display-name> --base-url <http(s)-url> [--adapter openai_compatible] [--auth api_key|none] [--api-key-stdin] [--models-endpoint /models] [(--model <model-id>)... | --models-file <path>] [--defaults-file <path>] [--wire-file <path> | --clear-wire] [--revision <revision>]
 vbot provider custom delete <provider-id>
 ```
 
 - A Custom Provider speaks the OpenAI-compatible API through one Connection, `default`.
-- `custom save` creates the Provider or replaces its endpoint, authentication, discovery path and Model list, and applies at once. Each `--model` adds a chat Model with conservative capabilities; set richer modality and capability facts in the WebUI. An existing Provider keeps its sampling defaults, its request rules (`--wire-file <path>` replaces them with a JSON block, `--clear-wire` removes them) and the stored capabilities of every Model id that stays in the list.
+- `custom save` creates the Provider or replaces its endpoint, authentication, discovery path and Model list, and applies at once. `custom show` returns the complete public definition for editing. Pass its `revision` to `custom save --revision` so a concurrent edit is reported before the replacement. To retain manual Models, repeat `--model <model-id>` for each one or pass their complete definitions in `--models-file <path>`, a JSON object keyed by Model id. An id passed with `--model` keeps its existing capabilities or creates a Chat Model with conservative capabilities. `--defaults-file <path>` replaces the sampling defaults with a JSON object; use `{}` to clear them or omit the flag to keep them. Saved request rules also stay unless `--wire-file <path>` replaces them or `--clear-wire` removes them.
 - `--api-key-stdin` reads the key from UTF-8 stdin into the Secret Store; without it, the stored key stays.
 - `custom delete` removes generated data-dir credentials but does not rewrite Agent/default/task Model references; tell the user those references become unavailable.
 
@@ -91,12 +94,16 @@ vbot model list --provider claude-agent --task chat
 vbot model list [--query <text>]... [--provider <provider-id>] [--capability <name>]... [--task <task-type>]... [--input-modality <name>]... [--output-modality <name>]... [--min-context-window <tokens>] [--sort usage|name]
 vbot model show <provider>/<model-id>
 vbot model refresh [<provider-id>]
+vbot model favorite list
+vbot model favorite add <model-id>
+vbot model favorite remove <model-id>
 ```
 
 - `model list` returns only Models served by at least one usable Connection (enabled and authenticated when required). Rows include the exact id accepted by `agent create --model` / `agent update --model`, effective context window, useful capabilities/task types, and `reachable: no` when a local service is currently down. For an Agent's primary Model, use `vbot model list --task chat`; repeat filter flags to require every listed value.
 - `--query` finds the Model the user names: every word must occur in the Model id, name or family, ignoring case, across all Providers (`vbot model list --task chat --query claude --query opus`). Add `--provider` when the user names the Provider. Prefer it to an unfiltered list, which can hold hundreds of Models.
 - The list starts with the Models the user used in the last 30 days, most requests first. When several Providers serve the Model the user names, take the first matching row and copy its id with any `::<connection>` ending: it routes like the user's own requests, while the id without it can resolve to another Connection, such as a paid API key.
 - `model show` returns the complete public Model record, including modalities, task types, supported parameters and voices, typed task options, reasoning controls, context/output limits, connection restrictions, usable Connections, family, and metadata. Use it instead of web search when the question is about the Model data currently loaded by vBot.
+- A favorite identifies one Model across its Connections. Use the id from `vbot model list` when adding one and the id from `vbot model favorite list` when removing it.
 - `refresh` fetches the Model lists of one Provider, or of every Provider without an id, through their usable Connections.
 - `vbot model forget-wire-facts <provider>[/<model-id>] [--connection <connection-id>]` forgets the parameters and limits vBot learned from a Provider's refusals; run it when such a refusal was a one-off or the Provider has fixed it. Learned facts otherwise expire after 30 days.
 
@@ -114,8 +121,14 @@ vbot task-model set <task-type> <target-id> [--options '<json-object>' | --optio
 vbot task-model option set <task-type> <name> [<value> | --stdin]
 vbot task-model option unset <task-type> <name>
 vbot task-model clear <task-type>
+vbot task-model local memory
+vbot task-model local status <local-target-id>
+vbot task-model local install <local-target-id>
+vbot task-model local cancel <local-target-id>
+vbot task-model local unload <local-target-id>
 ```
 
+- For a local engine, copy its target id from `vbot task-model target list <task-type>`. Installation runs on the selected server in the background. Inspect `local status` for completion, or use `local cancel` to stop the download and keep its partial files. `local memory` lists which engines are loaded or busy. `local unload` releases a loaded engine when it is idle.
 - Read target ids from `target list` (`<provider>/<model>::<connection>` or `local/<id>`) instead of constructing them by hand. `target list` lists Connection-level ids; append a trailing `:<account-id>` yourself to pin a credential account.
 - Run `option list <task-type> <target-id>` before the first binding. After a binding exists, omit the target to inspect its `fields`, `configured_options`, and default-merged `effective_options`.
 - Prefer repeated `--option <name> <value>` over `--options` for ordinary setup. Each value is read as the `type` its field has in `option list`: `select` and `text` fields keep the text as written (`--option duration 8` stores the choice `"8"`), `number` fields take a number, and `boolean` fields take `true` or `false`. Use `--options` only when replacing the complete option object is intentional. On shells that alter JSON quoting, pipe the object to `--options-stdin` instead.

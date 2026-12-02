@@ -235,7 +235,11 @@ def test_run_event_stream_reports_malformed_events_without_payload_content(
 
     monkeypatch.setattr(httpx, "stream", stream)
     with pytest.raises(rpc_client.RunEventStreamError) as failure:
-        list(rpc_client.stream_run_events(make_instance(tmp_path), "/api/runs/run-1/events"))
+        list(
+            rpc_client.stream_run_events(
+                make_instance(tmp_path), "/api/runs/run-1/events", run_id="run-1"
+            )
+        )
 
     assert "event stream" in str(failure.value)
     assert "secret-sentinel" not in str(failure.value)

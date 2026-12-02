@@ -182,6 +182,8 @@ def test_target_options_before_the_area_and_after_the_action_are_kept(tokens):
         ["help", "skill", "file"],
         ["--port", "8421", "agent"],
         ["--port", "8421", "help", "skill", "file"],
+        ["help", "extensions", "run", "example", "operation"],
+        ["help", "extensions", "example", "operation"],
         ["provider", "--output", "plain"],
         ["provider", "--output=plain", "custom"],
         ["--port", "8421", "provider", "--output", "plain", "custom"],

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
@@ -201,6 +202,68 @@ def test_statistics_sends_only_the_given_window_bounds_and_echoes_the_window(
     assert code == 0
     assert rpc.calls == [("statistics.report", {"sections": ["skills"], **params})]
     assert out.splitlines()[:2] == ["skills:", window_line]
+
+
+def test_statistics_measurement_period_controls_and_uses_the_server_start(
+    rpc: FakeRpc, run_cli: RunCli
+) -> None:
+    start = "2026-06-01T12:34:56.789000Z"
+    for action, method, value in (
+        ("start", "statistics.period.start", start),
+        ("show", "statistics.period", start),
+        ("clear", "statistics.period.clear", None),
+    ):
+        rpc.reply(method, {"started_at": value})
+        code, out, _ = run_cli("statistics", "period", action)
+        assert code == 0 and rpc.calls[-1] == (method, {})
+        assert (value or "all time") in out
+    rpc.reply("statistics.report", {"window": {"since": start}, "skills": SKILLS_SECTION})
+    code, out, _ = run_cli("statistics", "skills", "--period")
+    assert code == 0 and start in out
+    assert rpc.calls[-1] == ("statistics.report", {"period": True, "sections": ["skills"]})
+    count = len(rpc.calls)
+    code, _, _ = run_cli("statistics", "skills", "--period", "--since", start)
+    assert code == 2 and len(rpc.calls) == count
+    code, out, _ = run_cli("statistics", "skills", "--period", "--since", start, "--json")
+    assert code == 2 and json.loads(out)["error"]["code"] == "invalid_request"
+
+
+@pytest.mark.parametrize(
+    ("section", "data", "expected"),
+    [
+        (
+            "activity",
+            {"totals": {"active_days": 5, "your_runs": 32}, "streaks": {"longest": 3}},
+            "32",
+        ),
+        (
+            "extensions",
+            {"extensions": [{"name": "swarm", "activity": {"tool_calls": 7}}]},
+            "tool_calls=7",
+        ),
+    ],
+)
+def test_statistics_covers_user_and_extension_activity(
+    rpc: FakeRpc, run_cli: RunCli, section, data, expected
+) -> None:
+    report = {"window": ALL_TIME, section: data}
+    rpc.reply("statistics.report", report)
+    code, out, _ = run_cli("statistics", section)
+    assert code == 0 and expected in out
+    code, out, _ = run_cli("statistics", section, "--json")
+    assert code == 0 and json.loads(out) == report
+
+
+def test_statistics_overlapping_runs_keep_the_exact_interval(rpc: FakeRpc, run_cli: RunCli) -> None:
+    bounds = {"since": "2026-06-01T14:32:01Z", "until": "2026-06-01T14:34:59Z"}
+    report = {"total_runs": 1, "runs": [{"run_id": "run1", "status": "running"}], "window": bounds}
+    rpc.reply("statistics.run_activity", report)
+    args = ("statistics", "run-activity", "--since", bounds["since"], "--until", bounds["until"])
+    code, out, _ = run_cli(*args)
+    assert code == 0 and "run1" in out and "1 of 1" in out
+    assert rpc.params("statistics.run_activity") == bounds
+    code, out, _ = run_cli(*args, "--json")
+    assert code == 0 and json.loads(out) == report
 
 
 def test_statistics_overview_prints_cost_runs_leaders_and_insights(

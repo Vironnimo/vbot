@@ -185,7 +185,7 @@ LIBRARIAN = {
     "created_at": "now",
     "updated_at": "now",
 }
-MODEL_HINTS = ("vbot model list --task chat", "vbot agent update librarian --model <model-id>")
+MODEL_HINTS = ("vbot model list --task chat --host", "--model", "--port 8420")
 
 
 @pytest.mark.parametrize(

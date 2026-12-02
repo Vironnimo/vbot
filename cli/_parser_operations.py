@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+from functools import partial
 
+from cli._pagination import decode_cursor
 from cli._parser_common import (
     AREA_HELP,
     CONFIG_HELP,
@@ -33,6 +35,39 @@ from core.performance import (
 from core.utils.config import DEFAULT_HOST
 
 
+def add_background_status_parsers(
+    subparsers: argparse._SubParsersAction[argparse.ArgumentParser],
+) -> None:
+    for area, command in (("activity", "list"), ("recall", "status")):
+        description = AREA_HELP[area]
+        group = subparsers.add_parser(area, help=description, description=description)
+        actions = group.add_subparsers(dest="command", required=True)
+        parser = _add_command_parser(actions, command, description, example=f"{area} {command}")
+        parser.add_argument("--json", action="store_true", help="Print the result or error as JSON")
+        if area == "activity":
+            parser.add_argument(
+                "--limit", type=int, default=20, help="Activities per page, 1-100. Omit for 20."
+            )
+            parser.add_argument(
+                "--offset",
+                type=int,
+                default=0,
+                help="Activities to skip in the current list. Omit for 0.",
+            )
+
+
+def _add_automation_report_options(parser: argparse.ArgumentParser) -> None:
+    view = parser.add_mutually_exclusive_group()
+    view.add_argument(
+        "--json", action="store_true", help="Print the complete server report as JSON"
+    )
+    view.add_argument(
+        "--cursor",
+        type=partial(decode_cursor, scope="Automation report"),
+        help="Continue the text report after the last shown row. Omit for the first page.",
+    )
+
+
 def _add_cron_parsers(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     cron_parser = subparsers.add_parser(
         "automation",
@@ -49,6 +84,82 @@ def _add_cron_parsers(subparsers: argparse._SubParsersAction[argparse.ArgumentPa
         example="automation show <job-id>",
     )
     show.add_argument("id", metavar="<job-id>", help="Exact id from automation list")
+
+    for action, description in (
+        ("activity", "Show unread Automation notifications and their read markers"),
+        ("overview", "Show day and week Run counts and upcoming Automation fires"),
+    ):
+        report = _add_command_parser(
+            cron_subparsers, action, description, example=f"automation {action}"
+        )
+        _add_automation_report_options(report)
+    events = _add_command_parser(
+        cron_subparsers,
+        "events",
+        "Find Calendar event ids for an event-triggered Automation",
+        example="automation events 2026-12-01 2026-12-07",
+    )
+    _add_automation_report_options(events)
+    events.add_argument(
+        "start", metavar="<from>", help="Inclusive start as an ISO date or date-time."
+    )
+    events.add_argument(
+        "end", metavar="<to>", help="End as an ISO date (inclusive) or date-time (exclusive)."
+    )
+    runs = _add_command_parser(
+        cron_subparsers, "runs", "List Automation Runs newest first", example="automation runs"
+    )
+    runs.add_argument(
+        "id",
+        nargs="?",
+        metavar="<job-id>",
+        help="Show this Automation's Runs, including active ones. "
+        "Omit for completed Runs across all Automations.",
+    )
+    runs.add_argument(
+        "--failed",
+        action="store_true",
+        help="Show failed and interrupted Runs across all Automations. Omit for all outcomes.",
+    )
+    runs.add_argument("--limit", type=int, default=20, help="Runs per page, 1-50. Omit for 20.")
+    runs.add_argument(
+        "--before",
+        type=int,
+        help="Continue from the preceding page's next_before. Omit for the newest page.",
+    )
+    runs.add_argument(
+        "--json", action="store_true", help="Print Run records and next_before as JSON"
+    )
+    mark = _add_command_parser(
+        cron_subparsers,
+        "mark-read",
+        "Mark notifications for one Automation as read",
+        example="automation mark-read <job-id> --through 8",
+    )
+    mark.add_argument("id", metavar="<job-id>", help="Exact id from automation list")
+    mark.add_argument(
+        "--through",
+        type=int,
+        help="Mark Run notifications through this run_key from automation runs. "
+        "Omit to mark only an alert.",
+    )
+    mark.add_argument(
+        "--alert-at",
+        help="Acknowledge the matching unread_alert.at from automation show. "
+        "Omit to mark only Runs.",
+    )
+    convert = _add_command_parser(
+        cron_subparsers,
+        "convert-to-reminder",
+        "Create a Calendar reminder and bind the existing Automation to it",
+        example="automation convert-to-reminder <job-id>",
+    )
+    convert.add_argument(
+        "id",
+        metavar="<job-id>",
+        help="Exact Automation id. In automation show, can_convert_to_reminder "
+        "indicates an eligible schedule.",
+    )
 
     create_parser = _add_command_parser(
         cron_subparsers,
@@ -226,7 +337,7 @@ def _add_cron_schedule_arguments(group: argparse._MutuallyExclusiveGroup) -> Non
     group.add_argument(
         "--event",
         metavar="<event-id>",
-        help="Run once at every occurrence of this calendar event",
+        help="Run at each occurrence of the event. Find event ids with vbot automation events",
     )
     group.add_argument(
         "--webhook",
@@ -426,6 +537,10 @@ def _add_devices_parsers(subparsers: argparse._SubParsersAction[argparse.Argumen
     )
     commands = devices_parser.add_subparsers(dest="command", required=True)
     _add_command_parser(commands, "list", DEVICES_HELP["list"], example="devices list")
+    pending = _add_command_parser(
+        commands, "pending", DEVICES_HELP["pending"], example="devices pending K7QM-4XPA"
+    )
+    pending.add_argument("code", metavar="<code>", help="The code the new device shows")
     approve = _add_command_parser(
         commands, "approve", DEVICES_HELP["approve"], example="devices approve K7QM-4XPA"
     )
@@ -466,8 +581,8 @@ def _add_devices_parsers(subparsers: argparse._SubParsersAction[argparse.Argumen
         example="devices logout https://vbot.example.com",
     )
     logout.epilog = (
-        "Deletes the stored sign-in also when the server cannot be reached; the Device then "
-        "stays listed there until it is revoked in the WebUI or unused for 90 days."
+        "Deletes the local sign-in even without a server reply. If revocation is unconfirmed, "
+        "check the Device in the WebUI under Settings > Access & devices."
     )
     _add_server_address(logout, "The server's address, as vbot devices pair got it")
 
@@ -499,6 +614,35 @@ def _add_statistics_parsers(
         description=AREA_HELP["statistics"],
     )
     statistics_subparsers = statistics_parser.add_subparsers(dest="command", required=True)
+    overlap = _add_command_parser(
+        statistics_subparsers,
+        "run-activity",
+        "List Runs that overlap an exact time interval",
+        example="statistics run-activity --since 2026-06-01T14:00Z --until 2026-06-01T14:10Z",
+    )
+    overlap.add_argument(
+        "--since", required=True, help="Interval start as an ISO timestamp with offset"
+    )
+    overlap.add_argument(
+        "--until", required=True, help="Exclusive interval end as an ISO timestamp with offset"
+    )
+    overlap.add_argument(
+        "--json",
+        action="store_true",
+        help="Print the interval and its complete retained Run details as JSON",
+    )
+    overlap.set_defaults(period=False)
+    for action, description in (
+        ("show", "Show the start of the shared measurement period"),
+        ("start", "Set the shared measurement start to the server's current time"),
+        ("clear", "Remove the shared measurement start and keep all usage history"),
+    ):
+        _add_command_parser(
+            statistics_subparsers,
+            f"period-{action}",
+            description,
+            example=f"statistics period {action}",
+        )
     for section in STATISTICS_SECTIONS:
         section_parser = _add_command_parser(
             statistics_subparsers,
@@ -510,6 +654,16 @@ def _add_statistics_parsers(
 
 
 def _add_statistics_window_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Print the complete requested report section and its window as JSON",
+    )
+    parser.add_argument(
+        "--period",
+        action="store_true",
+        help="Use the shared measurement start, or all time if unset. Omit --since and --until.",
+    )
     parser.add_argument(
         "--since",
         metavar="<iso-datetime>",
@@ -645,6 +799,34 @@ def _add_debug_parsers(subparsers: argparse._SubParsersAction[argparse.ArgumentP
 
     _add_command_parser(debug_subparsers, "status", DEBUG_HELP["status"], example="debug status")
     _add_command_parser(debug_subparsers, "traces", DEBUG_HELP["traces"], example="debug traces")
+    speech_list = _add_command_parser(
+        debug_subparsers,
+        "speech-list",
+        "List retained speech recordings, newest first",
+        example="debug speech list",
+    )
+    speech_list.add_argument(
+        "--limit", type=int, default=20, help="Rows per page, 1-100. Omit for 20."
+    )
+    speech_list.add_argument(
+        "--offset", type=int, default=0, help="Rows to skip. Omit for the first page."
+    )
+    speech_show = _add_command_parser(
+        debug_subparsers,
+        "speech-show",
+        "Read one speech recording's metadata and transcript or error",
+        example="debug speech show <recording-id>",
+    )
+    speech_show.add_argument("recording_id", help="Exact recording id from debug speech list")
+    speech_clear = _add_command_parser(
+        debug_subparsers,
+        "speech-clear",
+        "Permanently delete all retained speech recordings and transcripts",
+        example="debug speech clear --yes",
+    )
+    speech_clear.add_argument(
+        "--yes", action="store_true", help="Confirm permanent deletion of the recordings"
+    )
 
     trace_parser = _add_command_parser(
         debug_subparsers, "trace", DEBUG_HELP["trace"], example="debug trace <trace-id>"
@@ -743,7 +925,8 @@ def _add_performance_parsers(
         PERFORMANCE_HELP["history"],
         example='performance history --at "2026-09-28 16:40"',
     )
-    history_parser.add_argument(
+    window = history_parser.add_mutually_exclusive_group()
+    window.add_argument(
         "--hours",
         type=int,
         default=24,
@@ -757,11 +940,11 @@ def _add_performance_parsers(
         metavar="<name>",
         help="Show this metric, counter or gauge per window instead (repeatable)",
     )
-    history_parser.add_argument(
+    window.add_argument(
         "--at",
         metavar="<time>",
         help=(
-            "Show full windows containing this ISO 8601 time. "
+            "Show the windows containing this ISO 8601 time. Add --metric to select measurements. "
             "Use an offset if it occurs twice locally."
         ),
     )

@@ -653,6 +653,14 @@ def test_archive_purge_deletes_the_selected_entries(
         ) in err
 
 
+def test_an_unrecognized_purge_reply_does_not_report_an_empty_selection(
+    rpc: FakeRpc, run_cli: RunCli
+) -> None:
+    rpc.reply("archive.purge", {})
+    code, _, _ = run_cli("archive", "purge", "--all", "--yes")
+    assert code == 1 and rpc.methods == ["archive.purge"]
+
+
 def test_a_pending_purge_fails_and_names_the_call_that_continues_it(
     rpc: FakeRpc, run_cli: RunCli
 ) -> None:
@@ -674,25 +682,23 @@ def test_a_pending_purge_fails_and_names_the_call_that_continues_it(
     ) in err
 
 
-@pytest.mark.parametrize("pending_count", [2, 101])
-def test_an_all_purge_only_offers_retry_for_its_existing_pending_entries(
-    rpc: FakeRpc, run_cli: RunCli, pending_count: int
+@pytest.mark.parametrize(
+    ("outcome", "pending_count"), [("pending", 2), ("pending", 101), ("kept", 101)]
+)
+def test_an_all_purge_limits_followups_to_its_named_entries(
+    rpc: FakeRpc, run_cli: RunCli, outcome: str, pending_count: int
 ) -> None:
     identifiers = [f"arc_pending{index:05d}" for index in range(pending_count)]
     rpc.reply(
         "archive.purge",
-        {
-            "pending": [
-                {"entry_id": entry_id, "reason": "PermissionError"} for entry_id in identifiers
-            ]
-        },
+        {outcome: [{"entry_id": entry_id, "reason": "files"} for entry_id in identifiers]},
     )
 
     code, out, err = run_cli("archive", "purge", "--all", "--kind", "session", "--yes")
 
-    assert code == 1
+    assert code == (1 if outcome == "pending" else 0)
     assert rpc.calls == [("archive.purge", {"all": True, "kind": "session"})]
-    assert out.count("pending reason=PermissionError") == pending_count
+    assert out.count(f"{outcome} reason=files") == pending_count
     assert "vbot archive purge --all" not in err
     for index in range(0, pending_count, 100):
         batch = " ".join(identifiers[index : index + 100])

@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 from cli._progress import ProgressPrinter, Status, current_progress, status_line
 from cli._recovery import format_command, recovery_guidance
 from cli._server_target import NON_VBOT_LISTENER_MESSAGE, UNRECORDED_SERVER_MESSAGE
-from cli.formatting import output_mode
+from cli.formatting import inline_text, output_mode
 from cli.parser import parse_args
 from core.utils.errors import ConfigError
 
@@ -35,6 +35,15 @@ _last_result: ContextVar[CommandResult | None] = ContextVar("cli_last_result", d
 
 def command_arguments() -> argparse.Namespace:
     return _arguments.get()
+
+
+def local_error_output(args: argparse.Namespace, message: str) -> str:
+    """Render a failure before the command can produce its own result."""
+    if getattr(args, "json", False) or getattr(args, "json_output", False):
+        import json
+
+        return json.dumps({"ok": False, "error": {"message": message}})
+    return message
 
 
 def with_command_output[**P](function: Callable[P, int]) -> Callable[P, int]:
@@ -71,13 +80,12 @@ def with_command_output[**P](function: Callable[P, int]) -> Callable[P, int]:
                 try:
                     code = function(*args, **kwargs)
                 except (OSError, ValueError, ConfigError) as error:
-                    if parsed.area == "session" and parsed.command == "list" and parsed.json:
-                        import json
-
-                        print(json.dumps({"ok": False, "error": {"message": str(error)}}))
+                    message = inline_text(error)
+                    if getattr(parsed, "json", False) or getattr(parsed, "json_output", False):
+                        print(local_error_output(parsed, message))
                     sys.stdout.flush()
                     print(
-                        status_line("error", f"{type(error).__name__}: {error}", stream=sys.stderr),
+                        status_line("error", f"{path}: {message}", stream=sys.stderr),
                         file=sys.stderr,
                     )
                     if isinstance(error, ConfigError):
@@ -187,7 +195,16 @@ def print_command_result(command: str, result: CommandResult) -> None:
     ):
         state = "warning"
     if output_mode.get() != "plain":
-        lines.append(status_line(state, _server_completion_message(command, result)))
+        summary = _server_completion_message(command, result)
+        if (
+            result.ok
+            and command != "stop"
+            and _running_text(result) == "yes"
+            and result.webui is not None
+            and not result.webui.available
+        ):
+            summary += " The WebUI is unavailable."
+        lines.append(status_line(state, summary))
     print("\n".join(lines))
 
 

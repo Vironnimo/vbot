@@ -24,6 +24,7 @@ def _request(identifier: str) -> dict[str, object]:
         "reason": "Read notes\x1b]0;untrusted\x07",
         "requirements": [{"kind": "path", "access": "read", "target": "/notes.txt"}],
         "arguments": {"command": "cat /notes.txt"},
+        "session_grant": {"rules": ["Read(/notes)"], "folders": ["/notes"]},
     }
 
 
@@ -37,7 +38,7 @@ def test_pending_pages_and_exact_call_details(rpc: FakeRpc, run_cli: RunCli) -> 
     shown = run_cli("approvals", "show", "apr_second", "--json")
     missing = run_cli("approvals", "show", "apr_stale", "--json")
     assert listed[0] == details[0] == shown[0] == 0
-    assert "Computer: server" in details[1]
+    assert "Computer: server" in details[1] and "Read(/notes)" in details[1]
     assert "apr_first" in listed[1] and "apr_second" not in listed[1]
     assert "--offset 1" in listed[1] and "\x1b" not in listed[1]
     assert json.loads(shown[1])["arguments"] == {"command": "cat /notes.txt"}
@@ -55,7 +56,7 @@ def test_decisions_target_one_request_and_refuse_inside_agent_runs(
     assert rpc.params("permissions.resolve") == {"id": "apr_first", "decision": decision}
     monkeypatch.setenv("VBOT_RUN_AGENT_ID", "builder")
     refused = run_cli("approvals", decision, "apr_first", "--json")
-    assert refused[0] == 1 and json.loads(refused[1])["error"]["code"] == "user_decision_required"
+    assert refused[0] == 2 and json.loads(refused[1])["error"]["code"] == "user_decision_required"
     assert rpc.methods == ["permissions.resolve"]
 
 
@@ -120,3 +121,80 @@ def test_permission_profiles_read_pages_and_write_an_exact_name(
             },
         ),
     ]
+
+
+@pytest.mark.parametrize(
+    ("options", "grants"),
+    [
+        (
+            ["--remember", "Read(/notes)", "--remember", "Read(/photos)"],
+            {"remember": ["Read(/notes)", "Read(/photos)"]},
+        ),
+        (["--read-folder", "/notes"], {"read_folder": "/notes"}),
+    ],
+)
+def test_allow_remembers_only_the_operator_named_grant(
+    rpc: FakeRpc,
+    run_cli: RunCli,
+    options: list[str],
+    grants: dict[str, object],
+) -> None:
+    rpc.reply("permissions.resolve", {"resolved": True})
+    code, out, _ = run_cli("approvals", "allow", "apr_exact", *options, "--json")
+    assert code == 0 and json.loads(out) == {
+        "id": "apr_exact",
+        "decision": "allow",
+        **grants,
+        "resolved": True,
+    }
+    assert rpc.params("permissions.resolve") == {"id": "apr_exact", "decision": "allow", **grants}
+
+
+@pytest.mark.parametrize(
+    ("action", "options", "method", "fields"),
+    [
+        ("show", [], "permissions.session", {}),
+        (
+            "set",
+            ["--profile", "full_access"],
+            "permissions.set_session_rules",
+            {"profile": "full_access", "expected_ceiling": ""},
+        ),
+        (
+            "set",
+            ["--profile", "full_access", "--ceiling-revision", "r1"],
+            "permissions.set_session_rules",
+            {"profile": "full_access", "expected_ceiling": "r1"},
+        ),
+        ("set", ["--inherit"], "permissions.set_session_rules", {"permission_rules": None}),
+        (
+            "revoke",
+            ["--read-folder", "/docs", "--computer", "pc_a"],
+            "permissions.remove_session_grants",
+            {"read_folder": "/docs", "computer_id": "pc_a"},
+        ),
+        (
+            "revoke",
+            ["--rule", "Read(/docs)"],
+            "permissions.remove_session_grants",
+            {"rules": ["Read(/docs)"]},
+        ),
+    ],
+)
+def test_session_permission_decisions_keep_their_address_and_operator(
+    rpc: FakeRpc,
+    run_cli: RunCli,
+    monkeypatch: pytest.MonkeyPatch,
+    action: str,
+    options: list[str],
+    method: str,
+    fields: dict[str, object],
+) -> None:
+    rpc.reply(method, {"session_grants": [], "session_profile": None})
+    args = ["session", "permissions", action, "a@p", "s", *options, "--json"]
+    assert run_cli(*args)[0] == 0
+    if action != "show":
+        monkeypatch.setenv("VBOT_RUN_AGENT_ID", "a")
+        code, out, _ = run_cli(*args)
+        assert code == 2 and json.loads(out)["error"]["code"] == "user_decision_required"
+    assert rpc.calls == [(method, {"agent_id": "a@p", "session_id": "s", **fields})]

@@ -15,7 +15,9 @@ import pytest
 
 from cli import data_store_management
 from cli._dispatch_agents import dispatch_data_store_command
+from cli._server_target import RpcFailure
 from cli.parser import parse_args
+from cli.rpc_client import RpcPayload
 from cli.server_management import CommandResult, HealthProbeResult, ServerInstance, ServerState
 from core.chat import ChatMessage
 from core.database import (
@@ -61,15 +63,10 @@ def _snapshot_with_one_session(tmp_path: Path) -> Path:
     return snapshot
 
 
-class _FailedPayload:
-    ok = False
-
-    def __init__(self, instance: ServerInstance, message: str) -> None:
-        self._instance = instance
-        self._message = message
-
-    def to_command_result(self) -> CommandResult:
-        return CommandResult(ok=False, message=self._message, instance=self._instance)
+def _failed_payload(instance: ServerInstance, message: str) -> RpcPayload:
+    return RpcPayload(
+        ok=False, instance=instance, message=message, failure=RpcFailure("test", "not_sent")
+    )
 
 
 def test_remote_data_store_commands_never_inspect_local_data(tmp_path: Path, monkeypatch) -> None:
@@ -81,7 +78,7 @@ def test_remote_data_store_commands_never_inspect_local_data(tmp_path: Path, mon
     monkeypatch.setattr(
         data_store_management,
         "rpc_call",
-        lambda *_args: _FailedPayload(instance, "remote RPC unavailable"),
+        lambda *_args: _failed_payload(instance, "remote RPC unavailable"),
     )
     monkeypatch.setattr(
         data_store_management,
@@ -320,7 +317,7 @@ def _stopped_server(monkeypatch, instance: ServerInstance) -> None:
     monkeypatch.setattr(
         data_store_management,
         "rpc_call",
-        lambda *_args: _FailedPayload(instance, "RPC unavailable"),
+        lambda *_args: _failed_payload(instance, "RPC unavailable"),
     )
     monkeypatch.setattr(
         data_store_management,
@@ -633,22 +630,23 @@ def test_unregister_is_performed_and_refused_by_a_running_server(
 
     monkeypatch.setattr(
         data_store_management,
-        "rpc_call",
-        lambda *_args: _FailedPayload(instance, "the database is open by its Extension"),
-    )
-    monkeypatch.setattr(
-        data_store_management,
         "probe_health",
-        lambda _instance: HealthProbeResult(reachable=True, is_vbot=True, status_code=200),
+        lambda _instance: pytest.fail("a later health probe cannot undo the original RPC"),
     )
     monkeypatch.setattr(
         data_store_management,
         "unregister_database",
         lambda *_args: pytest.fail("a refusal by the running server must not fall back"),
     )
-    refused = data_store_management.data_store_unregister(instance, _EXTENSION, True)
-    assert not refused.ok
-    assert refused.message == "the database is open by its Extension"
+    for failure in (
+        RpcFailure("data_store.unregister", "responded"),
+        RpcFailure("data_store.unregister", "unknown"),
+    ):
+        reply = RpcPayload(ok=False, instance=instance, message="RPC failed", failure=failure)
+        monkeypatch.setattr(data_store_management, "rpc_call", lambda *_args, reply=reply: reply)
+        refused = data_store_management.data_store_unregister(instance, _EXTENSION, True)
+        assert not refused.ok
+        assert refused.failure is failure
 
 
 def test_unregister_releases_locally_and_a_restore_registers_it_again(
@@ -1011,7 +1009,7 @@ def test_secrets_reset_replaces_only_a_store_the_server_cannot_open_either(
         data_store_management,
         "rpc_call",
         lambda *_args: (
-            _StatusPayload(server_status) if running else _FailedPayload(instance, "refused")
+            _StatusPayload(server_status) if running else _failed_payload(instance, "refused")
         ),
     )
     monkeypatch.setattr(

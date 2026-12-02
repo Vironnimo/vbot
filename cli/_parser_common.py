@@ -27,7 +27,13 @@ COMMAND_PATHS: dict[str, dict[str, tuple[str, ...]]] = {
         "clear-override": ("override", "clear"),
         "rm": ("remove",),
     },
-    "session": {"set-compaction-policy": ("policy", "set"), "link-channel": ("channel", "link")},
+    "session": {
+        "set-compaction-policy": ("policy", "set"),
+        "link-channel": ("channel", "link"),
+        "permissions-show": ("permissions", "show"),
+        "permissions-set": ("permissions", "set"),
+        "permissions-revoke": ("permissions", "revoke"),
+    },
     "channel": {
         "set-token": ("token", "set"),
         "whatsapp-setup": ("whatsapp", "setup"),
@@ -35,6 +41,7 @@ COMMAND_PATHS: dict[str, dict[str, tuple[str, ...]]] = {
         "whatsapp-pair": ("whatsapp", "pair"),
         "grant-admin": ("admin", "grant"),
         "revoke-admin": ("admin", "revoke"),
+        "set-member-tools": ("member-tools", "set"),
     },
     "prompt": {"set-layout": ("layout", "set"), "reset-layout": ("layout", "reset")},
     "provider": {
@@ -45,9 +52,19 @@ COMMAND_PATHS: dict[str, dict[str, tuple[str, ...]]] = {
         "usage-history-clear": ("history", "clear"),
         "custom-list": ("custom", "list"),
         "custom-save": ("custom", "save"),
+        "custom-show": ("custom", "show"),
         "custom-delete": ("custom", "delete"),
     },
+    "model": {
+        "favorite-list": ("favorite", "list"),
+        "favorite-add": ("favorite", "add"),
+        "favorite-remove": ("favorite", "remove"),
+    },
     "task-model": {
+        **{
+            f"local-{verb}": ("local", verb)
+            for verb in ("status", "install", "cancel", "memory", "unload")
+        },
         "set-option": ("option", "set"),
         "unset-option": ("option", "unset"),
         "options": ("option", "list"),
@@ -55,6 +72,16 @@ COMMAND_PATHS: dict[str, dict[str, tuple[str, ...]]] = {
     },
     "skill": {"write-file": ("file", "write"), "remove-file": ("file", "remove")},
     "performance": {"record-start": ("record", "start"), "record-stop": ("record", "stop")},
+    "statistics": {
+        "period-show": ("period", "show"),
+        "period-start": ("period", "start"),
+        "period-clear": ("period", "clear"),
+    },
+    "debug": {
+        "speech-list": ("speech", "list"),
+        "speech-show": ("speech", "show"),
+        "speech-clear": ("speech", "clear"),
+    },
 }
 
 SERVER_COMMANDS = ("start", "stop", "restart", "status")
@@ -80,6 +107,8 @@ CRON_DELIVERY_KINDS = ("app", "chat", "none")
 
 STATISTICS_SECTIONS = (
     "overview",
+    "activity",
+    "extensions",
     "usage",
     "runs",
     "compactions",
@@ -103,6 +132,8 @@ AGENT_SECRET_SINKS = ("environment", "terminal", "files", "typing", "external_to
 
 
 AREA_HELP = {
+    "activity": "List background Model installations, WhatsApp setup and Recall indexing",
+    "recall": "Show semantic Recall index coverage, the embedding Model and any indexing error",
     "setup": "Open guided setup, show its saved status, or finish it with current settings",
     "service": "Manage optional services installed by vBot",
     "external": "Read external Sessions and Memories or import them into vBot",
@@ -137,7 +168,7 @@ AREA_HELP = {
     "model": "Inspect and refresh model catalogs",
     "task-model": "Inspect and manage specialized task-model bindings",
     "skill": "Inspect and manage skills, including the disable/share policy",
-    "memory": "Inspect and manage one agent's pinned memory entries and their history",
+    "memory": "Inspect and manage pinned Memory for an Identity Agent or Project",
     "librarian": "Inspect, start and undo Librarian passes that curate your agents' skills",
     "extensions": "Inspect and toggle loaded extensions",
     "automation": "Manage scheduled and event-triggered Agent Runs",
@@ -174,6 +205,7 @@ AGENT_HELP = {
 PROJECT_HELP = {
     "add": "Add a project from a repo directory and show its scan preview",
     "list": "List configured projects",
+    "reorder": "Set the Project list order",
     "show": "Show one project's config, team, and scan report",
     "set": "Update one project's config",
     "set-override": "Set one project-team agent override",
@@ -309,7 +341,7 @@ CHANNEL_HELP = {
     "status": "Show one channel listener status",
     "set-token": "Set or rotate a channel bot token from stdin",
     "identity": "Show or set the Channel account's own platform identity",
-    "access": "List participants and roles for one group",
+    "access": "List the Channel's saved groups or show participants and roles in one group",
     "grant-admin": "Grant one user admin access in one group",
     "revoke-admin": "Revoke one user's additional admin access in one group",
 }
@@ -384,6 +416,7 @@ CRON_HELP = {
 
 
 DEVICES_HELP = {
+    "pending": "Show the device requesting this pairing code without approving or denying it",
     "list": "List the paired devices with their last use",
     "approve": "Approve the device that shows this pairing code",
     "deny": "Refuse the device that shows this pairing code",
@@ -398,6 +431,8 @@ DEVICES_HELP = {
 
 
 STATISTICS_HELP = {
+    "activity": "Show active days, streaks, and user-initiated Runs",
+    "extensions": "Show activity and usage by Extension",
     "overview": "Show cost, tokens, cache, Run outcomes, leaders, and insights",
     "usage": (
         "Show cost and tokens by Model, Provider, Agent, Project, origin, and kind; "
@@ -497,13 +532,13 @@ LIBRARIAN_HELP = {
 
 
 MEMORY_HELP = {
-    "list": "List one agent's pinned memory entries",
+    "list": "List pinned Memory entries for an Identity Agent or Project",
     "add": "Add one pinned memory entry",
     "replace": "Replace one pinned memory entry's content",
     "remove": "Remove one pinned memory entry",
-    "history": "List recorded changes of one agent's memory, newest first",
-    "show": "Show one agent's memory entries as they were after a revision",
-    "diff": "Compare one agent's memory between two revisions, or a revision and now",
+    "history": "List recorded Memory changes, newest first",
+    "show": "Show Memory entries as they were after a revision",
+    "diff": "Compare Memory between two revisions, or a revision and now",
     "revert": "Take back the changes of one or more revisions",
 }
 
@@ -609,17 +644,26 @@ def permissions_argument(raw: str) -> PresetName | dict[str, object]:
 
 # Nested command groups: ``(area, group)`` -> what the group holds.
 GROUP_HELP = {
+    ("statistics", "period"): "Inspect or change the shared measurement period",
+    ("debug", "speech"): "Inspect or clear retained speech recognition recordings",
     ("project", "override"): "Set or clear the override of one Agent in a Project team",
+    (
+        "session",
+        "permissions",
+    ): "Inspect Session access and manage the operator's profile selection and grants",
     ("session", "policy"): "Set or clear a Session Policy override",
     ("session", "channel"): "Link a Session to a Channel conversation for outbound replies",
     ("channel", "token"): "Set or rotate a Channel bot token",
     ("channel", "whatsapp"): "Set up, inspect and pair a WhatsApp Channel",
     ("channel", "admin"): "Grant or revoke a user's admin access in one group",
+    ("channel", "member-tools"): "Set the Tools available to group members",
     ("prompt", "layout"): "Replace or reset the order and enabled states of System Prompt blocks",
     ("provider", "custom"): "List, save and delete Custom Providers",
     ("provider", "history"): "Show or clear recorded Provider usage-limit observations",
     ("provider", "key"): "Set or remove the API key of a Provider",
     ("provider", "connection"): "Check the login and device-flow state of a Provider",
+    ("model", "favorite"): "List or change favorite Models across all Model pickers",
+    ("task-model", "local"): "Inspect, install or unload Task Model engines on the server",
     ("task-model", "target"): "List the targets available for a task type",
     ("task-model", "option"): "Show, set or unset the options of a task target",
     ("skill", "file"): "Write or remove supporting files of an editable Skill",

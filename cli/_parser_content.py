@@ -26,6 +26,13 @@ def _add_tool_parsers(subparsers: argparse._SubParsersAction[argparse.ArgumentPa
     )
     tool_subparsers = tool_parser.add_subparsers(dest="command", required=True)
     _add_command_parser(tool_subparsers, "list", TOOL_HELP["list"], example="tool list")
+    show = _add_command_parser(
+        tool_subparsers,
+        "show",
+        "Show one public Tool's catalog entry, readiness and activation rules",
+        example="tool show web_search",
+    )
+    show.add_argument("name", metavar="<tool-name>", help="Exact Tool name from tool list")
 
 
 def _add_extensions_parsers(
@@ -202,6 +209,10 @@ def _add_log_parsers(subparsers: argparse._SubParsersAction[argparse.ArgumentPar
         log_subparsers, "read", LOG_HELP["read"], example="log read 2026-06-11.log"
     )
     read_parser.add_argument("file", metavar="<log-file>", help="Daily log file name from log list")
+    read_parser.add_argument(
+        "--query",
+        help="Match text in the timestamp, level, logger, message or continuation, ignoring case",
+    )
     read_parser.add_argument(
         "--limit",
         type=int,
@@ -609,9 +620,9 @@ def _add_memory_agent_argument(
         choices=("agent", "user", "project"),
         default=None,
         help=(
-            "Memory scope to show. Omit to show both scopes."
+            "Omit for both personal scopes, or the Project scope with --project."
             if scope_default is None
-            else "Memory file to operate on (default: agent)"
+            else "Memory scope to change. Omit for agent, or for project with --project."
         ),
     )
 

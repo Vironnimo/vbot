@@ -212,6 +212,22 @@ def archive_purge(
     payload = _rpc_call(instance, "archive.purge", params)
     if not payload.ok:
         return payload.to_command_result()
+    outcomes = {"purged", "pending", "skipped", "gone", "kept"} & payload.data.keys()
+    if not outcomes or any(
+        not isinstance(payload.data[key], list)
+        or not all(
+            isinstance(row, str)
+            if key == "gone"
+            else isinstance(row, dict) and isinstance(row.get("entry_id"), str)
+            for row in payload.data[key]
+        )
+        for key in outcomes
+    ):
+        return CommandResult(
+            ok=False,
+            instance=instance,
+            message="The server returned no valid purge result. The deleted entries are unknown.",
+        )
     purged = _records(payload.data.get("purged"))
     pending = _records(payload.data.get("pending"))
     skipped = _records(payload.data.get("skipped"))
@@ -270,13 +286,7 @@ def archive_purge(
                 pending_purge_attention(instance, pending_ids[0], str(pending[0].get("reason")))
             )
         else:
-            commands: list[str] = []
-            for batch in batched(pending_ids, _PURGE_IDS_MAX, strict=False):
-                command = format_command(
-                    ("vbot", "archive", "purge", *batch, "--yes", *target_options(instance))
-                )
-                commands.append(f"'{command}'")
-            retry = " and ".join(commands)
+            retry = _purge_commands(instance, pending_ids)
             attention.append(
                 f"deletion of {len(pending)} archive entries is pending; vBot retries them "
                 f"automatically, or run {retry} to continue them now"
@@ -289,9 +299,7 @@ def archive_purge(
     )
     if kept:
         kept_ids = [str(entry.get("entry_id")) for entry in kept]
-        command = format_command(
-            ("vbot", "archive", "purge", *kept_ids, "--yes", *target_options(instance))
-        )
+        commands = _purge_commands(instance, kept_ids)
         what = (
             f"archive entry {kept_ids[0]}, which may hold"
             if len(kept_ids) == 1
@@ -299,7 +307,7 @@ def archive_purge(
         )
         attention.append(
             f"kept {what} the user's own folders: purge --all never deletes such entries; "
-            f"to delete {'it' if len(kept_ids) == 1 else 'them'} as well, run '{command}'"
+            f"to delete {'it' if len(kept_ids) == 1 else 'them'} as well, run {commands}"
         )
     return CommandResult(
         ok=not (pending or skipped),
@@ -307,6 +315,16 @@ def archive_purge(
         instance=instance,
         attention=tuple(attention),
     )
+
+
+def _purge_commands(instance: ServerInstance, entry_ids: list[str]) -> str:
+    commands = []
+    for batch in batched(entry_ids, _PURGE_IDS_MAX, strict=False):
+        command = format_command(
+            ("vbot", "archive", "purge", *batch, "--yes", *target_options(instance))
+        )
+        commands.append(f"'{command}'")
+    return " and ".join(commands)
 
 
 # -- Shared delete outcome texts ----------------------------------------------------

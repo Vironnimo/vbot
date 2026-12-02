@@ -19,9 +19,11 @@ def config_raw(instance: ServerInstance) -> CommandResult:
     if not payload.ok:
         return payload.to_command_result()
 
-    settings = payload.data.get("settings", {})
+    settings = payload.data.get("settings")
     if not isinstance(settings, dict):
-        settings = {}
+        return CommandResult(
+            ok=False, message="RPC result missing Settings document", instance=instance
+        )
 
     return CommandResult(ok=True, message=json.dumps(settings, indent=2), instance=instance)
 
@@ -32,7 +34,11 @@ def config_effective(instance: ServerInstance) -> CommandResult:
     payload = _rpc_call(instance, "settings.values", {})
     if not payload.ok:
         return payload.to_command_result()
-    settings = payload.data.get("settings", {})
+    settings = payload.data.get("settings")
+    if not isinstance(settings, dict):
+        return CommandResult(
+            ok=False, message="RPC result missing Settings document", instance=instance
+        )
     return CommandResult(
         ok=True,
         message=json.dumps(settings, ensure_ascii=False, indent=2, sort_keys=True),

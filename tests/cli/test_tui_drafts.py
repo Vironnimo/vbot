@@ -117,12 +117,15 @@ async def test_draft_cannot_send_to_a_replacement_at_the_same_session_address() 
 async def test_exact_tui_retry_recovers_receipt_from_a_moved_session() -> None:
     class MovingServer(Server):
         moved = False
+        unreachable = False
 
         @override
         async def rpc(self, method: str, params: JsonObject | None = None) -> JsonObject:
             if method == "chat.stream":
                 assert params is not None
                 self.calls.append((method, copy.deepcopy(params)))
+                if self.unreachable:
+                    raise ClientError("Server unreachable", state="not_sent")
                 if not self.moved:
                     raise ClientError("Lost response", state="unknown")
                 return {
@@ -157,13 +160,23 @@ async def test_exact_tui_retry_recovers_receipt_from_a_moved_session() -> None:
         server.moved = True
         await app.navigation.refresh(view)
         assert not view.available
+        server.unreachable = True
+        retry = app.action_send()
+        await pilot.pause()
+        await pilot.press("down", "down", "down", "down", "enter")
+        await retry.wait()
+        assert view.uncertain and view.uncertain_submission and view.retry_submission is None
+
+        server.unreachable = False
         retry = app.action_send()
         await pilot.pause()
         await pilot.press("down", "down", "down", "down", "enter")
         await retry.wait()
 
-        first, second = [params for method, params in server.calls if method == "chat.stream"]
-        assert first == second
+        first, second, third = [
+            params for method, params in server.calls if method == "chat.stream"
+        ]
+        assert first == second == third
         assert first["expected_generation_id"] == "original"
         assert view.available and not view.uncertain
         assert view.agent == "moved" and view.generation_id == "original"

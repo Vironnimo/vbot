@@ -21,6 +21,9 @@ def test_tool_list_prints_each_public_tool(rpc: FakeRpc, run_cli: RunCli) -> Non
     assert code == 0
     assert rpc.calls == [("tool.list", {})]
     assert out.splitlines()[1:] == ["- read_file  Read a file", "- edit_file  Edit a file"]
+    code, detail, _ = run_cli("tool", "show", "edit_file")
+    assert code == 0 and '"name": "edit_file"' in detail and "read_file" not in detail
+    assert run_cli("tool", "show", "missing")[0] == 1
 
 
 def test_tool_list_fails_on_a_malformed_result(rpc: FakeRpc, run_cli: RunCli) -> None:

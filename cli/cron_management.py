@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import Any
 
+from cli._pagination import encode_cursor
+from cli._recovery import format_command, target_options
 from cli.formatting import inline_text, record_fields
 from cli.formatting import string_or_default as _string_or_default
+from cli.rpc_client import RpcPayload
 from cli.rpc_client import rpc_call as _rpc_call
 from cli.server_management import CommandResult, ServerInstance
 
@@ -63,10 +67,10 @@ def cron_create(instance: ServerInstance, fields: Mapping[str, Any]) -> CommandR
     payload = _rpc_call(instance, "automation.create", dict(fields))
     if not payload.ok:
         return payload.to_command_result()
-    message = _format_job_operation("created", payload.data)
+    result = CommandResult(True, _format_job_operation("created", payload.data), instance)
     if fields.get("schedule_type") in {"webhook", "task"}:
-        message += "\n" + _new_webhook_secret(instance, payload.data)
-    return CommandResult(ok=True, message=message, instance=instance)
+        return _new_webhook_secret(result, payload.data.get("id"))
+    return result
 
 
 def cron_list(instance: ServerInstance) -> CommandResult:
@@ -93,12 +97,395 @@ def cron_show(instance: ServerInstance, job_id: str) -> CommandResult:
     if job is None:
         return CommandResult(
             ok=False,
-            message=f"automation not found: {job_id}; use vbot automation list",
+            message=f"Automation not found: {inline_text(job_id)}.",
             instance=instance,
         )
     return CommandResult(
-        ok=True, message=json.dumps(job, ensure_ascii=False, indent=2), instance=instance
+        ok=True, message=json.dumps(job, ensure_ascii=True, indent=2), instance=instance
     )
+
+
+_REPORT_TEXT_BUDGET = 10_000
+_REPORT_PAGE_ROWS = 40
+
+
+def _report_page(
+    instance: ServerInstance,
+    command: tuple[str, ...],
+    headers: list[str],
+    rows: list[tuple[tuple[str, ...], str]],
+    cursor: dict[str, object] | None,
+) -> CommandResult:
+    # Use the exact last row's identity, independent of refreshed counters and titles.
+    # A fixed-size token leaves room for the full target even with long legacy ids.
+    def marker(key: tuple[str, ...]) -> str:
+        data = json.dumps((command, key), ensure_ascii=True).encode("ascii")
+        return hashlib.blake2s(data, digest_size=16).hexdigest()
+
+    rows.sort(key=lambda row: row[0])
+    start = 0
+    if cursor is not None:
+        for index, (key, _) in enumerate(rows):
+            if cursor == {"after": marker(key)}:
+                start = index + 1
+                break
+        else:
+            return CommandResult(
+                False,
+                "The cursor no longer matches this report. "
+                "Run the same command without --cursor to start a new page.",
+                instance,
+            )
+
+    def next_line(after: str) -> str:
+        tokens = (
+            "vbot",
+            "automation",
+            *command,
+            "--cursor",
+            encode_cursor({"after": after}),
+            *target_options(instance),
+        )
+        rendered = format_command(tokens)
+        if len(rendered) > _REPORT_TEXT_BUDGET // 2 or inline_text(rendered) != rendered:
+            return f"Continue this command with --cursor {encode_cursor({'after': after})}."
+        return "Next: " + rendered
+
+    lines = [*headers]
+    clipped = "Note: A row is shortened. Use --json without --cursor for its full text."
+    remaining = (
+        _REPORT_TEXT_BUDGET - len("\n".join(headers)) - len(next_line("0" * 32)) - len(clipped) - 4
+    )
+    used = 0
+    shortened = False
+    for _, row in rows[start : start + _REPORT_PAGE_ROWS]:
+        if len(row) + 1 > remaining:
+            if used:
+                break
+            row = row[: max(0, remaining - 4)] + "..."
+            shortened = True
+        lines.append(row)
+        used += 1
+        remaining -= len(row) + 1
+    if shortened:
+        lines.append(clipped)
+    if start + used < len(rows):
+        lines.append(next_line(marker(rows[start + used - 1][0])))
+    return CommandResult(True, "\n".join(lines), instance)
+
+
+def cron_report(
+    instance: ServerInstance, command: str, cursor: dict[str, object] | None, as_json: bool
+) -> CommandResult:
+    """Show the operator's attention counts or the server's schedule projection."""
+    payload = _rpc_call(instance, "automation." + command, {})
+    if not payload.ok:
+        return _cron_rpc_error(payload, as_json)
+    data = payload.data
+    lines: list[str] = []
+    rows: list[tuple[tuple[str, ...], str]] = []
+    if command == "activity":
+        jobs = data.get("jobs")
+        if (
+            isinstance(jobs, dict)
+            and all(isinstance(row, dict) for row in jobs.values())
+            and type(data.get("notification_count")) is int
+        ):
+            lines.append(f"{data['notification_count']} Automation notifications.")
+            for job_id, row in jobs.items():
+                if row.get("notification_count") or row.get("unread_count") or row.get("alert_at"):
+                    rows.append(
+                        (
+                            (job_id,),
+                            record_fields(
+                                [
+                                    inline_text(job_id),
+                                    *(
+                                        f"{key}={inline_text(row.get(key))}"
+                                        for key in (
+                                            "notification_count",
+                                            "unread_count",
+                                            "read_through",
+                                            "alert_at",
+                                        )
+                                    ),
+                                ]
+                            ),
+                        )
+                    )
+    else:
+        summary, upcoming = data.get("summary"), data.get("upcoming")
+        if (
+            isinstance(summary, dict)
+            and all(isinstance(summary.get(key), dict) for key in ("day", "week"))
+            and isinstance(upcoming, dict)
+            and isinstance(upcoming.get("days"), list)
+            and all(isinstance(row, dict) for row in upcoming["days"])
+        ):
+            lines.append(
+                f"Automation overview at {inline_text(data.get('now'))}. "
+                f"Running: {inline_text(summary.get('running'))}."
+            )
+            for label, period in (("Last 24 hours", "day"), ("Last 7 days", "week")):
+                lines.append(
+                    record_fields(
+                        [
+                            label,
+                            *(
+                                f"{key}={inline_text(summary[period].get(key))}"
+                                for key in (
+                                    "runs",
+                                    "completed",
+                                    "failed",
+                                    "interrupted",
+                                    "cancelled",
+                                )
+                            ),
+                        ]
+                    )
+                )
+            lines.append(
+                f"Upcoming fires through {inline_text(upcoming.get('until'))}: "
+                f"{len(upcoming['days'])} daily Automation entries."
+            )
+            for row in upcoming["days"]:
+                count = inline_text(row.get("count")) + ("+" if row.get("capped") else "")
+                rows.append(
+                    (
+                        (str(row.get("date")), str(row.get("job_id"))),
+                        record_fields(
+                            [
+                                inline_text(row.get("job_id")),
+                                inline_text(row.get("date")),
+                                f"count={count}",
+                                f"first={inline_text(row.get('first_fire_at'))}",
+                            ]
+                        ),
+                    )
+                )
+            if upcoming.get("incomplete"):
+                lines.append("Note: The schedule projection is incomplete.")
+    if not lines:
+        return _cron_error(
+            instance, f"The server returned no valid Automation {command} report.", as_json
+        )
+    if as_json:
+        return CommandResult(True, json.dumps(data, ensure_ascii=True), instance)
+    return _report_page(instance, (command,), lines, rows, cursor)
+
+
+def _cron_error(
+    instance: ServerInstance, message: str, as_json: bool, *, refused: bool = False
+) -> CommandResult:
+    if as_json:
+        message = json.dumps({"ok": False, "error": {"message": message}})
+    return CommandResult(False, message, instance, refused=refused)
+
+
+def cron_events(
+    instance: ServerInstance, start: str, end: str, cursor: dict[str, object] | None, as_json: bool
+) -> CommandResult:
+    """Find the series id that an event-bound Automation requires."""
+    payload = _rpc_call(instance, "calendar.window", {"from": start, "to": end})
+    if not payload.ok:
+        return _cron_rpc_error(payload, as_json)
+    occurrences = payload.data.get("occurrences")
+    if not isinstance(occurrences, list) or not all(
+        isinstance(row, dict)
+        and isinstance(row.get("event_id"), str)
+        and isinstance(row.get("id"), str)
+        for row in occurrences
+    ):
+        return _cron_error(
+            instance, "The server returned no valid Calendar occurrence list.", as_json
+        )
+    if as_json:
+        return CommandResult(True, json.dumps(payload.data, ensure_ascii=True), instance)
+    rows: list[tuple[tuple[str, ...], str]] = []
+    lines = [f"Calendar occurrences: {len(occurrences)} in the requested window."]
+    for row in occurrences:
+        rows.append(
+            (
+                (str(row.get("start_utc") or row.get("start")), row["id"]),
+                record_fields(
+                    [
+                        inline_text(row["event_id"]),
+                        inline_text(row.get("start")),
+                        inline_text(row.get("timezone") or payload.data.get("system_timezone")),
+                        inline_text(row.get("title")),
+                    ]
+                ),
+            )
+        )
+    if payload.data.get("calendar_incomplete"):
+        lines.append("Note: Some occurrences could not be shown. Try a smaller window.")
+    return _report_page(instance, ("events", start, end), lines, rows, cursor)
+
+
+def cron_runs(
+    instance: ServerInstance,
+    job_id: str | None,
+    before: int | None,
+    limit: int,
+    failed: bool,
+    as_json: bool,
+) -> CommandResult:
+    """List recent completed Runs or the Runs of a single Automation."""
+    error = None
+    if not 1 <= limit <= 50 or (before is not None and before < 1):
+        error = "--limit takes 1-50 and --before takes a positive run_key from the previous page."
+    elif failed and job_id is not None:
+        error = "--failed applies across all Automations. Omit the job id or omit --failed."
+    if error:
+        return _cron_error(instance, error, as_json, refused=True)
+    params: dict[str, Any] = {"limit": limit}
+    if before is not None:
+        params["before"] = before
+    if job_id is not None:
+        params["id"] = job_id
+    if failed:
+        params["failed_only"] = True
+    method = "automation.runs" if job_id is not None else "automation.recent_runs"
+    payload = _rpc_call(instance, method, params)
+    if not payload.ok:
+        return _cron_rpc_error(payload, as_json)
+    rows = payload.data.get("runs")
+    following = payload.data.get("next_before")
+    if (
+        not isinstance(rows, list)
+        or not all(isinstance(row, dict) for row in rows)
+        or (following is not None and (type(following) is not int or following < 1))
+    ):
+        message = "The server returned no valid Run history page."
+        return _cron_error(instance, message, as_json)
+    if as_json:
+        return CommandResult(True, json.dumps(payload.data, ensure_ascii=True), instance)
+    scope = f"for {inline_text(job_id)}" if job_id is not None else "across all Automations"
+    kinds = "failed or interrupted" if failed else "completed" if job_id is None else "recorded"
+
+    def next_command(key: int) -> str:
+        command = (
+            "vbot",
+            "automation",
+            "runs",
+            *((job_id,) if job_id is not None else ()),
+            *(("--failed",) if failed else ()),
+            "--limit",
+            str(limit),
+            "--before",
+            str(key),
+            *target_options(instance),
+        )
+        rendered = format_command(command)
+        if len(rendered) > _REPORT_TEXT_BUDGET // 2 or inline_text(rendered) != rendered:
+            return f"Continue this command with --before {key}."
+        return "Next: " + rendered
+
+    shown: list[str] = []
+    header = f"{kinds} Runs {scope} on this page, newest first."
+    note = "Note: A Run row is shortened. Use --json for its full fields."
+    # SQLite Run keys fit a signed 64-bit integer, including for legacy Sessions.
+    remaining = _REPORT_TEXT_BUDGET - len(header) - len(next_command(2**63 - 1)) - len(note) - 12
+    shortened = False
+    for index, row in enumerate(rows):
+        agent = inline_text(row.get("agent_id"))
+        if row.get("project_id"):
+            agent += "@" + inline_text(row["project_id"])
+        line = record_fields(
+            [
+                inline_text(row.get("run_id")),
+                f"run_key={inline_text(row.get('run_key'))}",
+                f"automation={inline_text(job_id or row.get('schedule_id'))}",
+                f"agent={agent}",
+                f"session={inline_text(row.get('session_id'))}",
+                f"status={inline_text(row.get('status'))}",
+                f"started={inline_text(row.get('started_at'))}",
+                *([f"unread={'yes' if row['unread'] else 'no'}"] if "unread" in row else []),
+            ]
+        )
+        if len(line) + 1 > remaining:
+            if shown:
+                following = rows[index - 1].get("run_key")
+                if type(following) is not int or following < 1:
+                    return _cron_error(
+                        instance, "The Run page has no valid continuation key.", False
+                    )
+                break
+            line = line[: max(0, remaining - 4)] + "..."
+            shortened = True
+        shown.append(line)
+        remaining -= len(line) + 1
+    lines = [f"{len(shown)} {header}", *shown]
+    if shortened:
+        lines.append(note)
+    if following is not None:
+        lines.append(next_command(following))
+    return CommandResult(True, "\n".join(lines), instance)
+
+
+def cron_mark_read(
+    instance: ServerInstance, job_id: str, through: int | None, alert_at: str | None
+) -> CommandResult:
+    """Acknowledge only the requested Runs or the alert the operator saw."""
+    if through is None and alert_at is None:
+        return CommandResult(
+            False,
+            "Pass --through with a run_key from automation runs or --alert-at with "
+            "unread_alert.at from automation show.",
+            instance,
+            refused=True,
+        )
+    if through is not None and through < 1:
+        return CommandResult(
+            False,
+            "--through needs a positive run_key from automation runs.",
+            instance,
+            refused=True,
+        )
+    params: dict[str, Any] = {"id": job_id}
+    if through is not None:
+        params["through"] = through
+    if alert_at is not None:
+        params["alert_at"] = alert_at
+    payload = _rpc_call(instance, "automation.mark_read", params)
+    if not payload.ok:
+        return payload.to_command_result()
+    count = payload.data.get("marked_read")
+    if type(count) is not int or count < 0:
+        return CommandResult(
+            False,
+            "The server did not confirm the read count. Inspect the Automation before retrying.",
+            instance,
+        )
+    message = f"Automation {inline_text(job_id)}: marked {count} Run notifications as read."
+    if alert_at is not None:
+        message += f" The alert from {inline_text(alert_at)} is no longer unread."
+    return CommandResult(True, message, instance)
+
+
+def cron_convert_to_reminder(instance: ServerInstance, job_id: str) -> CommandResult:
+    """Convert the job using the Calendar owner's exact schedule equivalence check."""
+    payload = _rpc_call(instance, "automation.convert_to_reminder", {"id": job_id})
+    if not payload.ok:
+        return payload.to_command_result()
+    event, job = payload.data.get("event"), payload.data.get("job")
+    if (
+        not isinstance(event, dict)
+        or not event.get("id")
+        or not isinstance(job, dict)
+        or job.get("id") != job_id
+    ):
+        return CommandResult(
+            False,
+            "The server did not confirm the reminder and Automation ids. "
+            "Inspect the Automation before retrying.",
+            instance,
+        )
+    message = (
+        f"Created reminder {inline_text(event['id'])} for Automation {inline_text(job_id)}."
+        f"\n{_format_job_row(job)}"
+    )
+    return CommandResult(True, message, instance)
 
 
 def cron_update(
@@ -152,10 +539,12 @@ def cron_update(
     payload = _rpc_call(instance, "automation.update", {"id": job_id, **changes})
     if not payload.ok:
         return payload.to_command_result()
-    message = _format_job_operation("updated", payload.data, fallback_id=job_id)
+    result = CommandResult(
+        True, _format_job_operation("updated", payload.data, fallback_id=job_id), instance
+    )
     if changes.get("schedule_type") in {"webhook", "task"}:
-        message += "\n" + _new_webhook_secret(instance, {"id": job_id, **payload.data})
-    return CommandResult(ok=True, message=message, instance=instance)
+        return _new_webhook_secret(result, job_id)
+    return result
 
 
 def _stored_field(
@@ -180,7 +569,19 @@ def cron_delete(instance: ServerInstance, job_id: str) -> CommandResult:
     payload = _rpc_call(instance, "automation.delete", {"id": job_id})
     if not payload.ok:
         return payload.to_command_result()
-    return CommandResult(ok=True, message=f"deleted automation {job_id}", instance=instance)
+    return CommandResult(
+        ok=True, message=f"deleted automation {inline_text(job_id)}", instance=instance
+    )
+
+
+def _cron_rpc_error(payload: RpcPayload, as_json: bool) -> CommandResult:
+    result = payload.to_command_result()
+    if as_json:
+        error: dict[str, Any] = {"message": result.message}
+        if result.failure is not None:
+            error.update(code=result.failure.code, request_state=result.failure.request_state)
+        return replace(result, message=json.dumps({"ok": False, "error": error}))
+    return result
 
 
 def cron_retry_delivery(
@@ -189,15 +590,9 @@ def cron_retry_delivery(
     """Retry the original snapshots or explicitly repair only their blocked platform bindings."""
     payload = _rpc_call(instance, "automation.retry_delivery", {"id": job_id, **fields})
     if not payload.ok:
-        result = payload.to_command_result()
-        if as_json:
-            error: dict[str, Any] = {"message": result.message}
-            if result.failure is not None:
-                error.update(code=result.failure.code, request_state=result.failure.request_state)
-            return replace(result, message=json.dumps({"ok": False, "error": error}))
-        return result
+        return _cron_rpc_error(payload, as_json)
     if as_json:
-        message = json.dumps(payload.data, ensure_ascii=False, indent=2)
+        message = json.dumps(payload.data, ensure_ascii=True, indent=2)
     else:
         if "delivery" in fields:
             message = (
@@ -251,13 +646,20 @@ def cron_secret(instance: ServerInstance, job_id: str, *, rotate: bool) -> Comma
     payload = _rpc_call(instance, method, {"id": job_id})
     if not payload.ok:
         return payload.to_command_result()
+    if not isinstance(payload.data.get("secret"), str) or not payload.data["secret"]:
+        return CommandResult(
+            False,
+            "The server returned no secret. Read the current secret before rotating it again.",
+            instance,
+        )
     if rotate:
         first = (
-            f"replaced the secret of automation {job_id}; requests that send the old secret "
+            f"replaced the secret of automation {inline_text(job_id)}; requests that send "
+            "the old secret "
             "are refused from now on"
         )
     else:
-        first = f"secret of automation {job_id}"
+        first = f"secret of automation {inline_text(job_id)}"
     return CommandResult(
         ok=True,
         message=f"{first}\n{_format_webhook_secret(job_id, payload.data)}",
@@ -265,30 +667,45 @@ def cron_secret(instance: ServerInstance, job_id: str, *, rotate: bool) -> Comma
     )
 
 
-def _new_webhook_secret(instance: ServerInstance, job: Mapping[str, Any]) -> str:
-    """The secret lines of a job that just became a webhook job."""
-    job_id = _string_or_default(job.get("id"), "?")
-    payload = _rpc_call(instance, "automation.secret", {"id": job_id})
-    if not payload.ok:
-        return (
-            f"Note: the job's secret could not be read ({payload.message.rstrip('. ')}); "
-            f"vbot automation secret {job_id} shows it."
+def _new_webhook_secret(result: CommandResult, job_id: object) -> CommandResult:
+    """Keep the saved job and the outcome of reading its secret distinct."""
+    if not isinstance(job_id, str) or not job_id or inline_text(job_id) != job_id:
+        note = "The server returned no usable Automation id for reading its secret."
+        return replace(result, message=f"{result.message}\nNote: {note}", attention=(note,))
+    payload = _rpc_call(result.instance, "automation.secret", {"id": job_id})
+    if (
+        not payload.ok
+        or not isinstance(payload.data.get("secret"), str)
+        or not payload.data["secret"]
+    ):
+        command = format_command(
+            ("vbot", "automation", "secret", job_id, *target_options(result.instance))
         )
-    return _format_webhook_secret(job_id, payload.data)
+        reason = payload.message if not payload.ok else "The response contained no secret."
+        note = "The Automation was saved. Its secret could not be read."
+        return replace(
+            result,
+            message=f"{result.message}\nNote: {note} {reason}\nNext: {command}",
+            attention=(note,),
+            failure=payload.failure,
+        )
+    return replace(
+        result, message=result.message + "\n" + _format_webhook_secret(job_id, payload.data)
+    )
 
 
 def _format_webhook_secret(job_id: str, data: Mapping[str, Any]) -> str:
-    secret = _string_or_default(data.get("secret"), "?")
+    secret = inline_text(data["secret"])
     webhook = data.get("webhook")
     webhook = webhook if isinstance(webhook, dict) else {}
     url = webhook.get("url")
     lines = []
     if isinstance(url, str) and url:
         reach = _WEBHOOK_REACH.get(str(webhook.get("reach")))
-        lines.append(f"url: {url}" + (f" ({reach})" if reach else ""))
+        lines.append(f"url: {inline_text(url)}" + (f" ({reach})" if reach else ""))
     else:
         path = _string_or_default(webhook.get("path"), f"/api/hooks/{job_id}")
-        lines.append(f"url: {path} on vBot's server address")
+        lines.append(f"url: {inline_text(path)} on vBot's server address")
     lines.append(f"secret: {secret}")
     if str(webhook.get("path", "")).startswith("/api/inputs/"):
         lines.append(
@@ -340,26 +757,24 @@ def _format_job_row(job: object) -> str:
     next_fire_at = _string_or_default(job.get("next_fire_at"), "-")
     last_outcome = _string_or_default(job.get("last_outcome"), "-")
     prompt = _prompt_preview(job.get("prompt"))
-    return record_fields(
-        [
-            f"- name={name}",
-            f" id={job_id}",
-            f" agent={agent_id}",
-            f" status={status}",
-            f" schedule={schedule}",
-            f" remaining_runs={remaining_runs}",
-            f" next_fire_at={next_fire_at}",
-            f" session={job.get('session_id') or job.get('session_rule') or 'new'}",
-            *_format_execution(job),
-            f" delivery={_format_delivery(job.get('delivery'))}",
-            f" watch={_format_watch(job.get('watch'))}",
-            f" last_outcome={last_outcome}",
-            f" last_error={job.get('last_error') or '-'}",
-            *_format_alert(job.get("unread_alert")),
-            f" prompt={prompt}",
-        ],
-        separator="",
-    )
+    fields = [
+        f"- name={name}",
+        f" id={job_id}",
+        f" agent={agent_id}",
+        f" status={status}",
+        f" schedule={schedule}",
+        f" remaining_runs={remaining_runs}",
+        f" next_fire_at={next_fire_at}",
+        f" session={job.get('session_id') or job.get('session_rule') or 'new'}",
+        *_format_execution(job),
+        f" delivery={_format_delivery(job.get('delivery'))}",
+        f" watch={_format_watch(job.get('watch'))}",
+        f" last_outcome={last_outcome}",
+        f" last_error={job.get('last_error') or '-'}",
+        *_format_alert(job.get("unread_alert")),
+        f" prompt={prompt}",
+    ]
+    return record_fields([inline_text(field) for field in fields], separator="")
 
 
 def _format_execution(job: Mapping[str, Any]) -> list[str]:
@@ -384,9 +799,11 @@ def _format_execution(job: Mapping[str, Any]) -> list[str]:
 def _format_job_operation(action: str, job: Mapping[str, Any], *, fallback_id: str = "?") -> str:
     job_id = _string_or_default(job.get("id"), fallback_id)
     if set(job) <= {"id", "ok"}:
-        return f"{action} automation {job_id}"
+        return f"{action} automation {inline_text(job_id)}"
     name = _string_or_default(job.get("name"), _prompt_preview(job.get("prompt")))
-    return f"{action} automation {name} ({job_id})\n{_format_job_row(job)}"
+    return (
+        f"{action} automation {inline_text(name)} ({inline_text(job_id)})\n{_format_job_row(job)}"
+    )
 
 
 def _format_schedule(job: Mapping[str, Any]) -> str:

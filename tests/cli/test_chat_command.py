@@ -392,11 +392,14 @@ def test_chat_sends_nothing_when_an_attachment_cannot_be_uploaded(
         archive.write_bytes(b"MZ")
         rpc.respond("upload", {"detail": "File type is not allowed"}, status=415)
 
-    code, _out, err = run_cli("chat", "--attach", str(archive), "Install this")
+    code, out, err = run_cli("chat", "--json", "--attach", str(archive), "Install this")
 
     assert code == 1
     assert "chat.stream" not in rpc.methods
     assert "No message was sent." in err
+    report = json.loads(out)
+    assert report["status"] == "failed" and report["error"] in err
+    assert report["input_id"] is None
     assert ("does not exist" in err) is (refusal == "missing-file")
     assert ("File type is not allowed" in err) is (refusal == "server-refuses")
 
@@ -505,13 +508,16 @@ def test_chat_prompt_file_is_decoded_before_sending(
     reply_run(rpc, "s-given")
     run_stream.connection(answer(3, "Fertig."), completed(4))
 
-    code, _out, _err = run_cli("chat", "--file", str(source), "--session", "s-given")
+    code, out, _err = run_cli("chat", "--json", "--file", str(source), "--session", "s-given")
 
-    assert code == (0 if valid_file else 1)
+    assert code == (0 if valid_file else 2)
     if valid_file:
         params = rpc.params("chat.stream")
         assert params["content_mode"] == "message" and params["content"] == prompt
     else:
+        report = json.loads(out)
+        assert report["status"] == "failed" and report["error"]
+        assert report["session_id"] == "s-given" and report["run_id"] is None
         assert rpc.calls == []
         assert run_stream.queries == []
 
@@ -525,6 +531,18 @@ def test_chat_without_a_message_on_a_terminal_is_a_usage_error(
         run_cli("chat", "--session", "s-given")
 
     assert exit_info.value.code == 2
+    assert rpc.calls == []
+
+    code, out, _err = run_cli("chat", "--json", "-")
+    assert code == 2 and json.loads(out)["status"] == "failed"
+    assert rpc.calls == []
+
+    closed = io.StringIO()
+    closed.close()
+    monkeypatch.setattr(sys, "stdin", closed)
+    for inputs in ((), ("-",)):
+        code, out, _err = run_cli("chat", "--json", *inputs)
+        assert code == 2 and json.loads(out)["status"] == "failed"
     assert rpc.calls == []
 
 
@@ -720,10 +738,18 @@ def test_chat_retries_only_ordinary_unknown_submissions(
         assert out == "Recovered.\n"
 
 
-@pytest.mark.parametrize(("run_id", "available"), [(None, True), (RUN_ID, True), (RUN_ID, False)])
+@pytest.mark.parametrize(
+    ("run_id", "available", "failed_read"),
+    [(None, True, False), (RUN_ID, True, False), (RUN_ID, False, False), (RUN_ID, True, True)],
+)
 @pytest.mark.parametrize("answer_text", ["Earlier answer", "[SILENT]"])
 def test_chat_reconciles_a_historical_receipt_without_new_work(
-    rpc: FakeRpc, run_cli: RunCli, run_id: str | None, available: bool, answer_text: str
+    rpc: FakeRpc,
+    run_cli: RunCli,
+    run_id: str | None,
+    available: bool,
+    failed_read: bool,
+    answer_text: str,
 ) -> None:
     rpc.respond("chat.stream", [])
     receipt: dict[str, Any] = {
@@ -737,12 +763,16 @@ def test_chat_reconciles_a_historical_receipt_without_new_work(
         receipt["run_id"] = run_id
         rpc.reply("chat.run_result", {"found": True, "content": answer_text, "truncated": True})
     rpc.reply("chat.stream", receipt)
-    rpc.reply("chat.timeline", {"items": []})
+    if failed_read:
+        rpc.fail("chat.timeline", "internal_error", "test sentinel")
+    else:
+        rpc.reply("chat.timeline", {"items": []})
     rpc.reply("chat.queue_list", {"items": []})
 
-    code, out, _err = run_cli("chat", "--json", "Hello")
+    code, out, err = run_cli("chat", "--json", "--session", "previous-address", "Hello")
 
-    assert code == 0
+    assert code == (1 if failed_read else 0)
+    assert "previous-address" not in err
     report = json.loads(out)
     assert report["status"] == "accepted"
     assert report["run_id"] == run_id
@@ -755,14 +785,44 @@ def test_chat_reconciles_a_historical_receipt_without_new_work(
         else []
     )
     assert report["agent_id"] == "renamed"
+    assert report["session_id"] == "s-new"
     assert report["session_available"] is available
     if available:
         assert rpc.params("chat.timeline")["agent_id"] == "renamed"
+        assert rpc.params("chat.timeline")["session_id"] == "s-new"
     assert report["message"] == (
         answer_text if run_id and available and answer_text != "[SILENT]" else ""
     )
     assert "[SILENT]" not in out
     assert report["truncated"] is bool(run_id and available)
+
+
+@pytest.mark.parametrize("failure", ["overrides", "submission", "retry"])
+def test_chat_reports_saved_overrides_and_submission_outcome_after_failure(
+    rpc: FakeRpc, run_cli: RunCli, failure: str
+) -> None:
+    rpc.reply("session.list", {"sessions": [{"id": "s-old"}]})
+    if failure == "overrides":
+        rpc.fail("session.set_agent_overrides", "model_not_found", "Model missing")
+    else:
+        rpc.reply("session.set_agent_overrides", {"agent_overrides": {"model": MODEL}})
+    if failure == "retry":
+        rpc.respond("chat.stream", [])
+    rpc.fail("chat.stream", "agent_not_found", "Agent missing")
+    code, out, err = run_cli("chat", "-c", "--model", MODEL, "--json", "Hello")
+    assert code == 1
+    report = json.loads(out)
+    assert report["session_id"] == "s-old" and report["error"] in err
+    assert report["status"] == ("unknown" if failure == "retry" else "failed")
+    if failure == "overrides":
+        assert "chat.stream" not in rpc.methods
+        assert report["input_id"] is None and report["agent_overrides"] is None
+    else:
+        assert report["agent_overrides"] == {"model": MODEL} and MODEL in err
+        assert report["input_id"] == rpc.calls[2][1]["input_id"]
+    if failure == "retry":
+        assert rpc.calls[2] == rpc.calls[3]
+        assert "request_state: unknown" in err
 
 
 def test_chat_reports_tool_calls_errors_and_retries_as_progress_on_stderr(
@@ -899,7 +959,20 @@ def test_chat_reports_a_lost_run_stream_without_resending(
     assert "/status" in err
 
 
-@pytest.mark.parametrize("outcome", ["completed", "handled", "lost"])
+def test_chat_follows_only_the_returned_runs_own_stream(
+    rpc: FakeRpc, run_stream: FakeRunStream, run_cli: RunCli
+) -> None:
+    rpc.reply(
+        "chat.stream",
+        {"session_id": "s-new", "run_id": RUN_ID, "sse_url": "/api/runs/run-2/events"},
+    )
+    code, out, _err = run_cli("chat", "--json", "Hello")
+    report = json.loads(out)
+    assert code == 1 and report["status"] == "unknown" and report["run_id"] == RUN_ID
+    assert run_stream.queries == []
+
+
+@pytest.mark.parametrize("outcome", ["completed", "handled", "new", "lost"])
 @pytest.mark.parametrize("url", ["http://127.0.0.1:9123", "http://192.0.2.8:9123", "https://[::1]"])
 def test_chat_followup_preserves_the_resolved_target(
     rpc: FakeRpc,
@@ -919,14 +992,21 @@ def test_chat_followup_preserves_the_resolved_target(
         return format_command(tokens)
 
     monkeypatch.setattr(chat_management, "format_command", record_command)
-    if outcome == "handled":
+    if outcome in {"handled", "new"}:
         rpc.reply(
             "chat.stream",
             {
                 "command_handled": True,
                 "session_id": "s-new",
                 "reply": "Moved",
-                "data": {"command": "switch", "agent_id": "other@project", "session_id": "s-other"},
+                "data": (
+                    {
+                        "command": "new",
+                        "navigation": {"kind": "new_session", "agent_id": "other@project"},
+                    }
+                    if outcome == "new"
+                    else {"command": "switch", "agent_id": "other@project", "session_id": "s-other"}
+                ),
             },
         )
     else:
@@ -945,8 +1025,10 @@ def test_chat_followup_preserves_the_resolved_target(
     assert len(commands) == 1
     assert format_command(commands[0]) in err
     followup = parse_args([*commands[0][1:], *([] if outcome == "lost" else ["Next message"])])
-    assert followup.agent == ("other@project" if outcome == "handled" else "builder@project")
-    assert followup.session == ("s-other" if outcome == "handled" else "s-new")
+    assert followup.agent == (
+        "other@project" if outcome in {"handled", "new"} else "builder@project"
+    )
+    assert followup.session == {"handled": "s-other", "new": None}.get(outcome, "s-new")
     if outcome == "lost":
         assert followup.slash_command and followup.prompt == "/status"
     monkeypatch.setenv("VBOT_SERVER_URL", "https://another.example")

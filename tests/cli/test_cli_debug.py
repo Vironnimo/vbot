@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from tests.cli.cli_test_support import FakeRpc, RunCli
@@ -98,6 +100,49 @@ def test_debug_probe_prints_the_model_preview_and_the_trace_hint(
         "debug trace abc123",
     ):
         assert line in out
+    rpc.reply(
+        "debug.model_probe",
+        {
+            "trace_id": "probe2",
+            "duration_ms": 101,
+            "status_code": 401,
+            "model_preview": {"error": "HTTP 401"},
+        },
+    )
+    run_cli("debug", "probe", "openai", "--connection", "openai:api-key")
+    code, out, _ = run_cli("debug", "probe", "openai", "--connection", "openai:api-key")
+    assert code == 1 and "HTTP 401" in out
+    assert "debug trace probe2 --host" in out
+
+
+def test_debug_speech_lists_metadata_and_shows_the_selected_recording(
+    rpc: FakeRpc, run_cli: RunCli
+) -> None:
+    recordings = [
+        {"recording_id": "two", "timestamp": "now", "error": None, "text": "private transcript"},
+        {
+            "recording_id": "one",
+            "timestamp": "earlier",
+            "error": {"message": "no audio"},
+            "text": None,
+        },
+    ]
+    rpc.reply("debug.speech_list", {"recordings": recordings})
+    code, out, _ = run_cli("debug", "speech", "list", "--limit", "1")
+    assert code == 0 and "two" in out and "private transcript" not in out
+    assert "debug speech list --offset 1 --limit 1 --host" in out
+    code, out, _ = run_cli("debug", "speech", "show", "one")
+    assert code == 0 and json.loads(out) == recordings[1]
+    code, out, _ = run_cli("debug", "speech", "show", "absent")
+    assert code == 1 and "absent" in out
+
+
+def test_debug_speech_clear_requires_explicit_confirmation(rpc: FakeRpc, run_cli: RunCli) -> None:
+    code, _, _ = run_cli("debug", "speech", "clear")
+    assert code == 2 and not rpc.calls
+    rpc.reply("debug.speech_clear", {"cleared": True})
+    code, out, _ = run_cli("debug", "speech", "clear", "--yes")
+    assert code == 0 and out.strip() and rpc.methods == ["debug.speech_clear"]
 
 
 def test_debug_commands_report_the_disabled_debug_mode(rpc: FakeRpc, run_cli: RunCli) -> None:

@@ -1,13 +1,17 @@
 # Logs, Debug Traces, Statistics, and Performance
 
+## Server activity and Recall
+
+Use `vbot activity list` to see background operations, their progress and any reported failure or required action. Use `vbot recall status` for the server's conversation-search backend, semantic indexing progress and its last error.
+
 ## Logs
 
 ```bash
 vbot log list
-vbot log read <daily-log-name> [--limit <count>] [--level error]
+vbot log read <daily-log-name> [--limit <count>] [--level error] [--query <text>]
 ```
 
-- `list` shows daily log files newest-first. `read` takes the name exactly as listed (`<date>.log`) and prints the newest 100 parsed entries by default, in chronological order. `--level` filters first; `--limit 0` prints all matches. The summary states how many matches are shown; a `+` means older pages were not needed to fill the limit. This is a snapshot, not a live tail.
+- `list` shows daily log files newest-first. `read` takes the name exactly as listed (`<date>.log`) and prints the newest 100 parsed entries by default, in chronological order. `--query` searches timestamps, levels, logger names, messages and continuation lines without matching case. Combine it with `--level` to narrow the matches; `--limit 0` prints all matches. The summary states how many matches are shown; a `+` means older pages were not needed to fill the limit. This is a snapshot, not a live tail.
 
 ## Debug traces: raw Provider traffic
 
@@ -24,13 +28,17 @@ vbot debug clear
 - `probe`, `traces`, and `trace` need debug mode enabled server-side: `vbot config set debug.enabled true`. `status` and `clear` always work.
 - `probe` fetches the provider's models endpoint with the connection's credentials and prints status, duration, and a model preview; the full raw response is stored as a trace and read with `debug trace <trace-id>`.
 
+## Speech debug recordings
+
+Use `vbot debug speech list` to find a recording id on the selected server. `vbot debug speech show <recording-id>` gives the full stored transcript or error. To remove all speech debug recordings there, use `vbot debug speech clear --yes`; Provider traces are managed separately.
+
 ## Performance: server responsiveness and timelines
 
 For when vBot itself is slow: delayed replies, stalled streams, slow Tool rounds or an unresponsive interface.
 
 ```bash
 vbot performance status
-vbot performance history [--hours <hours>] [--metric <name>]... [--at <time>]
+vbot performance history [--hours <hours> | --at <time>] [--metric <name>]...
 vbot performance heap [--top <count>]
 vbot performance record start [--label <text>] [--max-seconds <seconds>]
 vbot performance record stop
@@ -44,7 +52,7 @@ vbot performance recordings [--limit <count>]
 
 ## Statistics: usage from stored Sessions
 
-Reports summarize stored Session activity. Request the section the question needs.
+Reports summarize stored Session activity. Use `vbot statistics period show` to inspect the measurement start shared with the WebUI. `vbot statistics period start` sets it to now and `vbot statistics period clear` removes it. Add `--period` to a report to measure from that start, or across the full history when no start is saved.
 
 For consumption of specific Sessions, use `vbot session usage <session-id>...` with ids from `vbot session list`; the Statistics commands below cover instance-wide time windows.
 
@@ -56,6 +64,8 @@ For why Model requests fail, use `vbot statistics failures`: it counts failed re
 vbot statistics overview [--since <iso>] [--until <iso>]
 vbot statistics usage    [--since <iso>] [--until <iso>]
 vbot statistics runs     [--since <iso>] [--until <iso>]
+vbot statistics activity [--since <iso>] [--until <iso>]
+vbot statistics extensions [--since <iso>] [--until <iso>]
 vbot statistics compactions [--since <iso>] [--until <iso>]
 vbot statistics errors   [--since <iso>] [--until <iso>]
 vbot statistics failures [--since <iso>] [--until <iso>]
@@ -63,7 +73,9 @@ vbot statistics tools    [--since <iso>] [--until <iso>]
 vbot statistics skills   [--since <iso>] [--until <iso>]
 ```
 
-- `--since`/`--until` take ISO-8601 UTC timestamps (e.g. `2026-06-01T00:00:00Z`); omit both for all time. The server rejects malformed or inverted windows.
+- `--since` and `--until` take ISO timestamps with a UTC offset (e.g. `2026-06-01T00:00:00Z`); the server rounds them down and up to whole hours. Omit both for all time or use `--period` for the shared period.
+- `activity` shows active days, streaks and user-initiated Runs, and `extensions` shows activity and usage by Extension. Use `--json` when processing the complete underlying report section in code.
+- To find Runs that overlapped a change in Provider usage, use `vbot statistics run-activity --since <start> --until <end>` with the exact timestamps and their UTC offsets. Token counts describe the whole Run, including work outside that interval.
 - Ranked Provider/Model/Run/error/Tool breakdowns show at most the top 20 rows; totals cover the selected window.
 - `overview` = totals and activity; `usage` = tokens per provider/model incl. cache figures; `runs` = durations and cancel/failure rates; `compactions` = checkpoints, reclaimed context, and per-Session breakdowns; `errors` = Run errors by kind/provider/model; `failures` = failed Model requests by failure class; `tools` = per-tool call counts and error rates.
 - `skills` reports Skill usage for delete/improve decisions: it separates Skills whose recorded offers produced no conversion from Skills with no offer data, then per Skill shows origins, `offered` (Sessions whose catalog recorded it), `activated` (all Sessions that loaded it), `activated_after_offer`, `offer_conversion`, and last activation.

@@ -43,7 +43,11 @@ def test_log_read_filters_the_level_before_keeping_the_last_entries(
         {"level": "error", "message": f"sentinel-{i}", "continuation": "traceback-sentinel"}
         for i in range(120)
     ]
-    newest_page = [entries[-1], {"level": "info", "message": "excluded-info"}]
+    newest_page = [
+        entries[-1],
+        {"level": "info", "continuation": "traceback", "message": "excluded-info"},
+        {"level": "error", "message": "excluded-error"},
+    ]
     # The newest page holds one match; the older page completes the requested two.
     rpc.reply(
         "log.read",
@@ -51,7 +55,9 @@ def test_log_read_filters_the_level_before_keeping_the_last_entries(
     )
     rpc.reply("log.read", {"entries": entries[:-1], "file": "test.log", "next_before": None})
 
-    code, out, _err = run_cli("log", "read", "test.log", "--limit", "2", "--level", "error")
+    code, out, _err = run_cli(
+        "log", "read", "test.log", "--limit", "2", "--level", "error", "--query", "TRACEBACK"
+    )
 
     assert code == 0
     assert rpc.calls == [
@@ -59,6 +65,12 @@ def test_log_read_filters_the_level_before_keeping_the_last_entries(
         ("log.read", {"file": "test.log", "before": 90}),
     ]
     assert "sentinel-118" in out and "sentinel-119" in out
-    assert "sentinel-117" not in out and "excluded-info" not in out
+    assert "sentinel-117" not in out and "excluded-" not in out
     assert "traceback-sentinel" in out
     assert "unused-handoff" not in out
+
+
+def test_log_read_rejects_a_stalled_cursor(rpc: FakeRpc, run_cli: RunCli) -> None:
+    rpc.reply("log.read", {"entries": [], "next_before": 42})
+    code, out, _ = run_cli("log", "read", "test.log", "--level", "error")
+    assert code == 1 and "cursor" in out and len(rpc.calls) == 2

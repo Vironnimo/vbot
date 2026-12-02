@@ -822,8 +822,20 @@ async def test_custom_provider_crud_is_live_and_keeps_key_out_of_settings(
             state, "provider.custom_save", provider=_custom_provider_payload(provider_id="con")
         )
         saved = await rpc_result(
-            state, "provider.custom_save", provider=_custom_provider_payload(), api_key="secret"
+            state,
+            "provider.custom_save",
+            provider=_custom_provider_payload(),
+            api_key="secret",
+            expected_revision="absent",
         )
+        competing_create = await rpc_error(
+            state,
+            "provider.custom_save",
+            provider=_custom_provider_payload("Other"),
+            api_key="replacement",
+            expected_revision="absent",
+        )
+        assert competing_create["code"] == "settings_conflict"
 
         assert bundled == {
             "code": "invalid_request",

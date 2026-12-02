@@ -443,7 +443,7 @@ def test_project_override_refuses_an_unknown_preset_before_any_request(
         "project", "override", "set", "vbot", "builder", "permission_rules", "everything"
     )
 
-    assert code == 1
+    assert code == 2
     assert rpc.calls == []
     assert "work-dir-read-only" in out
 
@@ -574,3 +574,19 @@ def test_project_detect_reports_source_facts(
     assert code == 0
     assert rpc.calls == [("project.detect", {"cwd": cwd})]
     assert out.splitlines() == expected
+
+
+def test_project_reorder_preserves_unlisted_projects_and_checks_the_revision(
+    rpc: FakeRpc, run_cli: RunCli
+) -> None:
+    rows = [_project(project_id=name) for name in ("a", "b", "c")]
+    rpc.reply("project.list", {"projects": rows, "order_revision": 4})
+    rpc.reply("project.reorder", {"projects": [rows[2], *rows[:2]], "order_revision": 5})
+
+    code, out, _ = run_cli("project", "reorder", "c")
+
+    assert code == 0 and "c, a, b" in out
+    assert rpc.calls == [
+        ("project.list", {}),
+        ("project.reorder", {"project_ids": ["c", "a", "b"], "expected_revision": 4}),
+    ]

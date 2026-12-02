@@ -24,9 +24,9 @@ import re
 import sys
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, override
+from typing import Any, Literal, override
 
 from core.utils import dpapi
 from core.utils.atomic import atomic_write_text
@@ -42,6 +42,13 @@ _SECRET = re.compile(r"[\x21-\x7e]{1,256}")
 
 class SignInStoreError(Exception):
     """The sign-in file cannot be read or written; the message names the file, never a secret."""
+
+
+def pairing_time(value: object) -> float | None:
+    """Read a positive, finite pairing time from the server or the local store."""
+    if isinstance(value, bool) or not isinstance(value, (float, int)):
+        return None
+    return float(value) if 0 < value <= sys.float_info.max else None
 
 
 @dataclass(frozen=True)
@@ -92,29 +99,43 @@ def default_path() -> Path:
     return (base or Path.home() / ".config") / "vbot" / FILE_NAME
 
 
+@dataclass(frozen=True)
+class SignInEntry:
+    """One snapshot of an origin's stored credentials, including unreadable records."""
+
+    origin: str
+    record: Mapping[str, Any] = field(repr=False)
+
+    @property
+    def sign_in(self) -> SignIn | None:
+        record = self.record.get("sign_in")
+        if not isinstance(record, Mapping):
+            return None
+        token = _reveal(record.get("token"), self.origin, "token")
+        device_id, device_name = record.get("device_id"), record.get("device_name")
+        if token is None or not _DEVICE_TOKEN.fullmatch(token):
+            return None
+        return SignIn(
+            origin=self.origin,
+            token=token,
+            device_id=device_id if isinstance(device_id, str) else "",
+            device_name=device_name if isinstance(device_name, str) else "",
+            signed_in_at=str(record.get("signed_in_at") or ""),
+        )
+
+
 class SignInStore:
     """Read and change the sign-in file; every change is one locked, atomic rewrite."""
 
     def __init__(self, path: Path | None = None) -> None:
         self.path = path if path is not None else default_path()
 
+    def entry(self, origin: str) -> SignInEntry:
+        return SignInEntry(origin, self._servers().get(origin, {}))
+
     def sign_in(self, origin: str) -> SignIn | None:
         """The usable sign-in for ``origin``; ``None`` when there is none or it cannot be opened."""
-
-        record = self._servers().get(origin, {}).get("sign_in")
-        if not isinstance(record, Mapping):
-            return None
-        token = _reveal(record.get("token"), origin, "token")
-        device_id, device_name = record.get("device_id"), record.get("device_name")
-        if token is None or not _DEVICE_TOKEN.fullmatch(token):
-            return None
-        return SignIn(
-            origin=origin,
-            token=token,
-            device_id=device_id if isinstance(device_id, str) else "",
-            device_name=device_name if isinstance(device_name, str) else "",
-            signed_in_at=str(record.get("signed_in_at") or ""),
-        )
+        return self.entry(origin).sign_in
 
     def pending(self, origin: str) -> PendingPairing | None:
         """The pairing that waits for approval at ``origin``, if one was stored."""
@@ -125,12 +146,13 @@ class SignInStore:
         secret = _reveal(record.get("poll_secret"), origin, "poll_secret")
         fields = (record.get(name) for name in ("request_id", "code", "name"))
         request_id, code, name = fields
-        expires_at, interval = record.get("expires_at"), record.get("poll_interval")
+        expires_at = pairing_time(record.get("expires_at"))
+        interval = pairing_time(record.get("poll_interval"))
         if (
             secret is None
             or not all(isinstance(value, str) and value for value in (request_id, code, name))
-            or not isinstance(expires_at, (int, float))
-            or not isinstance(interval, (int, float))
+            or expires_at is None
+            or interval is None
         ):
             return None
         return PendingPairing(
@@ -139,8 +161,8 @@ class SignInStore:
             poll_secret=secret,
             code=str(code),
             name=str(name),
-            expires_at=float(expires_at),
-            poll_interval=float(interval),
+            expires_at=expires_at,
+            poll_interval=interval,
         )
 
     def save_sign_in(self, sign_in: SignIn) -> None:
@@ -190,13 +212,27 @@ class SignInStore:
             else:
                 servers.pop(origin, None)
 
-    def forget(self, origin: str) -> bool:
-        """Delete the sign-in and pairing of ``origin``; whether there was one."""
-
-        if origin not in self._servers():
-            return False
+    def forget(self, selected: SignInEntry) -> Literal["absent", "removed", "replaced"]:
+        """Remove the selected credentials; retain any written during remote revocation."""
+        fields = ("sign_in", "pairing")
+        if not any(key in selected.record for key in fields):
+            return "absent"
         with self._changing() as servers:
-            return servers.pop(origin, None) is not None
+            current = servers.get(selected.origin, {})
+            removed = False
+            for key in fields:
+                if (
+                    key in current
+                    and key in selected.record
+                    and current[key] == selected.record[key]
+                ):
+                    del current[key]
+                    removed = True
+            if any(key in current for key in fields):
+                return "replaced"
+            if not current:
+                servers.pop(selected.origin, None)
+            return "removed" if removed else "absent"
 
     # File access -------------------------------------------------------------
 

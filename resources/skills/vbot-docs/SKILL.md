@@ -7,7 +7,7 @@ description: "Configure and inspect vBot, the app you run in: Agents including y
 
 With a shell Tool, run the documented `vbot` commands as written, including in a restricted Session. Without target options the CLI reaches the server that runs you, so a saved change applies there at once, also to yourself.
 
-Commands read `vbot <area> <action> [target] [options]`: ids are positional, everything else is a flag. `vbot help` lists the areas, `vbot <area>` its actions, `vbot <area> <action> --help` the exact arguments. Use only commands and flags that help shows.
+Use `vbot help` to list areas and `vbot help <area>` to see an area's actions without running it. For exact arguments, use `vbot help <area> <action>`. Use only commands and flags that help shows.
 
 ## Do the task
 
@@ -22,32 +22,32 @@ For finding past conversations by content, use `session_search` first. Read `ref
 
 | Task | Read |
 |---|---|
-| Create an Agent for a purpose, rename an Agent, Agent settings, permission profiles, Tool and Skill permissions, delegation | `references/agents.md` |
+| Create an Agent for a purpose, rename an Agent, Agent settings, permission profiles, the Tool catalog, Tool and Skill permissions, delegation | `references/agents.md` |
 | Write or revise an Agent's SOUL.md: its role, how it works, its voice, its boundaries | `references/soul.md` |
-| Projects and their Agents, Sessions (create, fork, rename, delete), archived Agents, Projects and Sessions | `references/projects-sessions.md` |
-| Send a message to an Agent and read its answer, with files or in a throwaway Session, continue one of its Sessions, set a Session's Model, thinking effort or temperature, or help the user open the terminal TUI | `references/chat.md` |
+| Projects and their Agents, Session settings, pins, permissions and notifications, creating or managing Sessions, archived Agents, Projects and Sessions | `references/projects-sessions.md` |
+| Send a message to an Agent and read its answer, with files or in a throwaway Session, continue one of its Sessions, set Model options while sending a message, or help the user open the terminal TUI | `references/chat.md` |
 | Session lists, consumption, compact activity, transcripts, exact Tool Results and extended conversation search | `references/session-search.md` |
 | Import Sessions or Memory from another coding agent into vBot | `references/external-import.md` |
-| Provider keys, logins and limits, Models, voices, specialized Task Models, and image, video or music generation settings such as quality, image count or video length | `references/providers.md` |
+| Provider keys, logins and limits, favorite Models, voices, local and remote Task Models, and image, video or music generation settings such as quality, image count or video length | `references/providers.md` |
 | Settings, System Prompt blocks, Extension settings and enabling or disabling an Extension | `references/configuration.md` |
 | Write or change an Extension's Tools, hooks, Commands or settings | `references/extensions.md`; for its own Sessions, then `references/extension-pages.md` |
 | Add or replace UI controls, build an Extension page, use product services, add a Provider or Channel platform, or add a local Desktop capability | `references/extension-platform.md`; for page lifecycle or owned Sessions, then `references/extension-pages.md` |
 | Use or configure an installed Extension, its CLI operations and setup | `references/extension-index.md`, then the guide for the requested task |
 | Channels, including Extension platforms: first setup, platform settings, tokens, allowed chats, group access | `references/channels.md` |
-| Automations: schedules, events, program tasks, server startup, and delivery | `references/cron.md` |
+| Automations, schedules, events, program tasks, startup, Run results, unread alerts and delivery | `references/cron.md` |
 | Install a Skill from a link, archive or folder; inspect, author, share, disable or pin Skills; review their history; restore deleted Skills; Librarian passes over an Agent's own Skills | `references/skills.md` |
-| Pinned Memory for an Identity Agent, its change history, restoring earlier entries | `references/memory.md` |
-| Logs, Provider traces, instance-wide usage statistics and server performance | `references/diagnostics.md` |
+| Personal Memory for an Identity Agent, shared Project Memory, change history and restoring entries | `references/memory.md` |
+| Server background activity, Recall indexing, logs, Provider traces, speech debug recordings, usage statistics and server performance | `references/diagnostics.md` |
 | Inspect or finish shared first-run setup, help the user reopen the guide, or install and manage SearXNG | `references/server.md` |
 | Server start/stop/restart, update, version selection, rollback, uninstall, Autostart, Desktop, Doctor, access mode, paired devices and user permission approvals, reaching another vBot server and signing in to it | `references/server.md` |
 | Named credentials and the Secret Store, database health, data snapshots, configuration backups and recovery | `references/data-store.md` |
-| Agent Secrets that Agents use as `{{secret:NAME}}`: which Agents may use them and where, waiting Secret requests, Secret Sources such as password managers | `references/agent-secrets.md` |
+| Agent Secrets that Agents use as `{{secret:NAME}}`: which Agents can use them and where, waiting Secret requests, Secret Sources such as password managers | `references/agent-secrets.md` |
 | Filesystem investigation, data location, backups or manual repair | `references/system-layout.md` |
 
 Read a reference with the `skill` Tool using `name: "vbot-docs"` and its relative `file_path`. When no row fits and a shell is available, use `rg` in the loaded Skill's `references` folder to find the command, flag or term.
 
 ## Inputs, credentials and failures
 
-- Pass multiline text with `--file` from a file on the CLI's computer, encoded as UTF-8 (with or without a BOM) or UTF-16 with a BOM. Pass JSON arrays or objects as one argument; when the shell breaks the quoting, pipe the value to the command's stdin option. Edit vBot's files by hand only when no command can make the change, then run `vbot doctor config`.
+- Pass multiline text with `--file` from a file on the CLI's computer, encoded as UTF-8 (with or without a BOM) or UTF-16 with a BOM. Pass JSON arrays or objects as one argument; when the shell breaks the quoting, pipe the value to the command's stdin option. For a manual repair of a user-editable configuration file, follow `references/system-layout.md` and check the result with `vbot doctor config`.
 - Pass a credential only on the stdin of the command made for it; vBot keeps it in its encrypted Secret Store and ignores `.env` files. Never put a credential in an argument, a file or a reply. When the user has not given you the value, give them `vbot data-store secrets set <NAME>` or the area's stdin command to run in their terminal; never ask for the value or offer to take it in the chat, because the chat history keeps it. A value you use yourself in a task, such as a password or an API key for a script, is an Agent Secret instead (`references/agent-secrets.md`).
-- On `[ERROR]`, the output explains the failure and prints `Next:` commands to inspect or recover; vBot never runs them itself. Inspect the target before you repeat a change, because earlier steps of a failed command can already be saved.
+- If a command fails, read its error. A syntax error points to the command's help. A `Next:` line suggests how to inspect the target or recover. Inspect the target before you repeat a change, because earlier steps of a failed command can already be saved.

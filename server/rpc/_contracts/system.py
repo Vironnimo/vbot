@@ -180,7 +180,8 @@ SERVICE_DEFINITIONS: tuple[ServiceDefinition, ...] = (
         ("providers", "models"),
         (
             "Create or replace a secret-free Custom Provider. Use expected_revision "
-            "for optimistic concurrency; configure credentials through the "
+            "for optimistic concurrency, or 'absent' to create only if the id is free; "
+            "configure credentials through the "
             "operator's credential surface."
         ),
     ),

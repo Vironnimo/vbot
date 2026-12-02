@@ -194,7 +194,7 @@ def test_resolve_instance_builds_connectable_ipv6_safe_url(
             id="loopback-no-scheme",
         ),
         pytest.param(
-            "HTTPS://VBot.Example.com:443/app/?x=1#y",
+            "HTTPS://VBot.Example.com:443/app/private-sentinel?x=1#y",
             "https://vbot.example.com",
             "vbot.example.com",
             443,
@@ -220,6 +220,7 @@ def test_a_server_address_names_the_target_by_its_origin(
 
     assert (address.origin, bool(address.notes)) == (origin, noted)
     assert (instance.url, instance.host, instance.port) == (origin, host, port)
+    assert all("private-sentinel" not in note for note in address.notes)
 
 
 @pytest.mark.parametrize(
@@ -228,6 +229,8 @@ def test_a_server_address_names_the_target_by_its_origin(
         "",
         "ftp://vbot.example.com",
         "https://user:secret@vbot.example.com",
+        "https://user:secret@vbot.example.com:bad",
+        "bad address?secret",
         "https://x:0",
         "https://",
     ],

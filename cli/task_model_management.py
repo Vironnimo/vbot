@@ -6,9 +6,10 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from cli._recovery import format_command, target_options
 from cli.config_management import coerce_config_value
 from cli.formatting import bool_text as _bool_text
-from cli.formatting import record_fields
+from cli.formatting import inline_text, record_fields
 from cli.formatting import string_or_default as _string_or_default
 from cli.rpc_client import rpc_call as _rpc_call
 from cli.server_management import CommandResult, ServerInstance
@@ -55,6 +56,96 @@ def task_model_targets(instance: ServerInstance, task_type: str) -> CommandResul
     return CommandResult(
         ok=True, message=_format_target_rows(task_type, targets), instance=instance
     )
+
+
+def task_model_local_setup(instance: ServerInstance, action: str, target: str) -> CommandResult:
+    """Show the reached engine installation state, including progress of a background job."""
+    payload = _rpc_call(instance, f"task_model.local_setup_{action}", {"target": target})
+    if not payload.ok:
+        return payload.to_command_result()
+    state = payload.data.get("state")
+    if state not in ("missing", "installing", "ready", "failed", "restart_required"):
+        return CommandResult(
+            ok=False,
+            message="The server did not return a recognized installation state.",
+            instance=instance,
+        )
+    lines = [f"{inline_text(target)}: installation {state}"]
+    for key in ("phase", "error"):
+        if payload.data.get(key):
+            lines.append(f"{key}: {inline_text(payload.data[key])}")
+    progress = payload.data.get("progress")
+    if state == "installing":
+        if isinstance(progress, Mapping):
+            lines.append(
+                f"downloaded: {inline_text(progress.get('completed'))} of "
+                f"{inline_text(progress.get('total'))} bytes"
+            )
+        command = format_command(
+            ("vbot", "task-model", "local", "status", target, *target_options(instance))
+        )
+        lines.append(f"Next: {command}")
+    elif state == "restart_required":
+        lines.append("Restart the server to finish activating this engine.")
+    if action == "cancel" and state == "missing":
+        lines.append("No installation is running. Downloaded files are kept.")
+    return CommandResult(
+        ok=action == "status" or state != "failed",
+        message="\n".join(lines),
+        instance=instance,
+        attention=(f"Installation {state}",)
+        if state in ("failed", "installing", "restart_required")
+        else (),
+    )
+
+
+def task_model_local_memory(
+    instance: ServerInstance, *, unload: str | None = None
+) -> CommandResult:
+    """Show which engines occupy server memory and whether an unload took effect."""
+    payload = (
+        _rpc_call(instance, "task_model.local_memory_status", {})
+        if unload is None
+        else _rpc_call(instance, "task_model.local_unload", {"target": unload})
+    )
+    if not payload.ok:
+        return payload.to_command_result()
+    models = payload.data.get("models")
+    if not isinstance(models, list):
+        return CommandResult(
+            ok=False,
+            message="The server did not return local Model memory usage.",
+            instance=instance,
+        )
+    if unload is not None:
+        model = next(
+            (row for row in models if isinstance(row, Mapping) and row.get("target") == unload),
+            None,
+        )
+        if model is None or not isinstance(model.get("loaded"), bool):
+            return CommandResult(
+                ok=False,
+                message=f"The server did not report whether {inline_text(unload)} is loaded.",
+                instance=instance,
+            )
+        if model["loaded"]:
+            detail = " is busy and remains loaded." if model.get("busy") else " remains loaded."
+            return CommandResult(ok=False, message=inline_text(unload) + detail, instance=instance)
+        state = "released from memory" if payload.data.get("released") else "already unloaded"
+        return CommandResult(ok=True, message=f"{inline_text(unload)}: {state}.", instance=instance)
+    lines = [f"{len(models)} local Models on the server:"]
+    for row in models:
+        if isinstance(row, Mapping):
+            lines.append(
+                record_fields(
+                    [
+                        f"- {inline_text(row.get('target'))}",
+                        f"loaded={_bool_text(row.get('loaded'))}",
+                        f"busy={_bool_text(row.get('busy'))}",
+                    ]
+                )
+            )
+    return CommandResult(ok=True, message="\n".join(lines), instance=instance)
 
 
 def task_model_options(

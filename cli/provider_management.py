@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping, Sequence
 from difflib import get_close_matches
 from typing import Any
 
 from cli._progress import Status, status_line
+from cli.formatting import inline_text
 from cli.formatting import string_or_default as _string_or_default
 from cli.formatting import value_text as _value_text
 from cli.model_management import model_refresh
@@ -65,6 +67,40 @@ def provider_custom_list(instance: ServerInstance) -> CommandResult:
     return CommandResult(ok=True, message="\n".join(lines), instance=instance)
 
 
+def _custom_definitions(instance: ServerInstance) -> dict[str, Mapping[str, Any]] | CommandResult:
+    listing = _rpc_call(instance, "provider.custom_list", {})
+    if not listing.ok:
+        return listing.to_command_result()
+    providers = listing.data.get("providers")
+    if not isinstance(providers, list) or any(
+        not isinstance(item, Mapping) or not isinstance(item.get("id"), str) for item in providers
+    ):
+        return CommandResult(
+            ok=False,
+            message="The Custom Provider definitions are unavailable. Nothing was changed.",
+            instance=instance,
+        )
+    return {item["id"]: item for item in providers}
+
+
+def provider_custom_show(instance: ServerInstance, provider_id: str) -> CommandResult:
+    definitions = _custom_definitions(instance)
+    if isinstance(definitions, CommandResult):
+        return definitions
+    if provider_id not in definitions:
+        available = ", ".join(inline_text(key) for key in definitions) or "none"
+        return CommandResult(
+            ok=False,
+            message=f"Unknown Custom Provider {inline_text(provider_id)}. Known ids: {available}",
+            instance=instance,
+        )
+    return CommandResult(
+        ok=True,
+        message=json.dumps(definitions[provider_id], sort_keys=True, indent=2),
+        instance=instance,
+    )
+
+
 def provider_custom_save(
     instance: ServerInstance,
     provider_id: str,
@@ -76,29 +112,23 @@ def provider_custom_save(
     api_key: str | None = None,
     models_endpoint: str | None = None,
     model_ids: Sequence[str] = (),
+    models: Mapping[str, Any] | None = None,
+    defaults: Mapping[str, Any] | None = None,
+    revision: str | None = None,
     wire: Mapping[str, Any] | None = None,
     clear_wire: bool = False,
 ) -> CommandResult:
     """Create or replace one Custom Provider through RPC.
 
     The command-line options replace the record's endpoint, authentication,
-    discovery path and Model list. What they cannot express survives a
-    replacement of an existing record: its sampling ``defaults``, its ``wire``
-    block (unless ``wire`` replaces or ``clear_wire`` removes it), and the
-    stored capabilities of every Model id that stays in the list.
+    discovery path and Model list. Omitted defaults and wire settings survive
+    an edit, as do the saved facts of retained Models named with --model.
     """
 
-    listing = _rpc_call(instance, "provider.custom_list", {})
-    if not listing.ok:
-        return listing.to_command_result()
-    stored = next(
-        (
-            item
-            for item in listing.data.get("providers") or ()
-            if isinstance(item, Mapping) and item.get("id") == provider_id
-        ),
-        {},
-    )
+    definitions = _custom_definitions(instance)
+    if isinstance(definitions, CommandResult):
+        return definitions
+    stored = definitions.get(provider_id, {})
     stored_models = stored.get("models")
     if not isinstance(stored_models, Mapping):
         stored_models = {}
@@ -109,7 +139,9 @@ def provider_custom_save(
         "adapter": adapter,
         "base_url": base_url,
         "auth": auth,
-        "models": {
+        "models": dict(models)
+        if models is not None
+        else {
             model_id: dict(stored_models[model_id])
             if isinstance(stored_models.get(model_id), Mapping)
             else {"name": model_id, "capabilities": {}}
@@ -118,16 +150,28 @@ def provider_custom_save(
     }
     if models_endpoint is not None:
         provider["models_endpoint"] = models_endpoint
-    if isinstance(stored.get("defaults"), Mapping) and stored["defaults"]:
+    if defaults is not None:
+        provider["defaults"] = dict(defaults)
+    elif isinstance(stored.get("defaults"), Mapping) and stored["defaults"]:
         provider["defaults"] = dict(stored["defaults"])
     if wire is not None:
         provider["wire"] = dict(wire)
     elif not clear_wire and isinstance(stored.get("wire"), Mapping):
         provider["wire"] = dict(stored["wire"])
     params: dict[str, Any] = {"provider": provider}
-    if isinstance(stored.get("revision"), str):
+    if revision is not None:
+        params["expected_revision"] = revision
+    elif provider_id not in definitions:
+        params["expected_revision"] = "absent"
+    elif isinstance(stored.get("revision"), str):
         # Refuse the save if another writer changed the record after the listing.
         params["expected_revision"] = stored["revision"]
+    else:
+        return CommandResult(
+            ok=False,
+            message="Missing saved Custom Provider revision. Nothing was changed.",
+            instance=instance,
+        )
     if api_key is not None:
         params["api_key"] = api_key
 
@@ -143,7 +187,7 @@ def provider_custom_save(
         )
     saved_id = _string_or_default(result.get("id"), provider_id)
     count = result.get("model_count")
-    model_count = count if isinstance(count, int) else len(model_ids)
+    model_count = count if isinstance(count, int) else len(provider["models"])
     usable = "usable" if result.get("usable") else "not usable"
     return CommandResult(
         ok=True,
@@ -205,6 +249,29 @@ def provider_status(
     )
 
 
+def provider_routes(instance: ServerInstance, provider: str, model: str | None) -> CommandResult:
+    params = {"provider_id": provider}
+    if model is not None:
+        native = model.partition("::")[0]
+        # OpenRouter itself is also the author of native slugs such as openrouter/auto.
+        prefix, _, remainder = native.partition("/")
+        params["model_id"] = remainder if prefix == provider and "/" in remainder else native
+    payload = _rpc_call(instance, "provider.routing_options", params)
+    if not payload.ok:
+        return payload.to_command_result()
+    options = payload.data.get("providers")
+    if not isinstance(options, list):
+        return CommandResult(
+            ok=False, message="The server did not return a routing catalog.", instance=instance
+        )
+    scope = f"{provider}/{params['model_id']}" if model is not None else provider
+    lines = [f"{len(options)} routing options for {inline_text(scope)}."]
+    for option in options:
+        if isinstance(option, Mapping):
+            lines.append(f"- {inline_text(option.get('slug'))}  {inline_text(option.get('name'))}")
+    return CommandResult(ok=True, message="\n".join(lines), instance=instance)
+
+
 def provider_usage(
     instance: ServerInstance,
     connections: Sequence[str] | None = None,
@@ -225,10 +292,30 @@ def provider_usage(
             message="RPC result missing providers list",
             instance=instance,
         )
+    failed = sum(1 for item in providers if isinstance(item, Mapping) and item.get("error"))
+    missing = sorted(
+        set(connections or ())
+        - {
+            item["connection"]
+            for item in providers
+            if isinstance(item, Mapping) and isinstance(item.get("connection"), str)
+        }
+    )
+    message = _format_usage_report(payload.data.get("generated_at"), providers)
+    if missing:
+        message += "\nNo usage report for: " + ", ".join(
+            inline_text(connection) for connection in missing
+        )
     return CommandResult(
-        ok=True,
-        message=_format_usage_report(payload.data.get("generated_at"), providers),
+        ok=failed < len(providers) or (not providers and not connections),
+        message=message,
         instance=instance,
+        attention=(
+            f"Usage unavailable for {failed + len(missing)} "
+            f"of {len(providers) + len(missing)} Connections",
+        )
+        if failed or missing
+        else (),
     )
 
 

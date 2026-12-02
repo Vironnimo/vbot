@@ -9,7 +9,8 @@ vbot channel status <channel-id>
 vbot channel update <channel-id> [--platform ...] [--agent ...] [--token-env ...] [--settings-file <path>] [--dm-scope ...] [--allow <chat-id>...] [--enabled true|false] [group flags]
 vbot channel token set <channel-id> --stdin [--slot bot|app]
 vbot channel identity <channel-id> [--user <platform-user-id>]
-vbot channel access <channel-id> --group <group-id>
+vbot channel access <channel-id> [--group <group-id>]
+vbot channel member-tools set <channel-id> <mode> [--tool <name>]... [--group <group-id>]
 vbot channel admin grant <channel-id> --group <group-id> --user <platform-user-id>
 vbot channel admin revoke <channel-id> --group <group-id> --user <platform-user-id>
 vbot channel enable <channel-id>
@@ -41,9 +42,9 @@ On update, `--settings-file` replaces the entire platform settings object; repea
 ## Groups
 
 - `--response-mode mention` answers group messages addressed to the bot, `all` every allowed message. `--mention-pattern <pattern>...` replaces the list of extra wake words; the flag without values clears it. `--observe-unaddressed true` lets the Agent read group messages it does not answer.
-- Group members are `admin` or `member`. Members use the Channel’s member Tool selection unless their group overrides it. Every selection is limited by the Agent’s own Tool access. Configure these selections under Settings > Integrations > Channels > Group access: None, Selected Tools or All Agent Tools; the initial default is `web_search` and `web_fetch`. Removing a group override restores the Channel default.
+- Group members are `admin` or `member`. Members use the Channel’s member Tool selection unless their group overrides it. Every selection is limited by the Agent’s own Tool access. Use `vbot channel member-tools set` for the Channel default, or add `--group <group-id>` for one group. Choose `all`, `none`, or `selected` with a repeated `--tool <name>` for each Tool to keep. `inherit` clears that override, restoring the Channel default for a group or the built-in selection for the Channel.
 - Admins keep the Agent's full Tool access; group Commands and Run buttons require an admin. Added access applies to new messages; removed access applies before the next Tool call of queued or active Runs.
-- `channel identity <channel-id> --user <user-id>` names the user's own account on the platform, from a participant vBot has seen; it is an admin in every group and cannot be demoted. `channel access` lists one group's participants and roles. `admin grant` and `admin revoke` change one user without restarting the Channel.
+- `channel identity <channel-id> --user <user-id>` names the user's own account on the platform, from a participant vBot has seen; it is an admin in every group and cannot be demoted. `vbot channel access <channel-id>` lists known groups. Add `--group <group-id>` to inspect that group's participants and roles. `admin grant` and `admin revoke` change one user without restarting the Channel.
 
 ```bash
 vbot channel add dc-main --platform discord --agent assistant --token-env DISCORD_BOT_TOKEN --allow 123456789012345678
