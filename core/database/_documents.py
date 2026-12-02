@@ -33,7 +33,13 @@ from typing import Any
 
 # A module import: ``core.json_documents`` imports the kernel's snapshot freeze in turn.
 import core.json_documents as json_documents
-from core.database._files import directory_sync_order, fsync_dir, fsync_file, sha256_file
+from core.database._files import (
+    RestorePathNames,
+    directory_sync_order,
+    file_digest_and_mode,
+    fsync_dir,
+    fsync_file,
+)
 from core.database._staging import restore_staging_path
 from core.database.errors import DatabaseCorruptError, DatabaseUnavailableError
 from core.utils.file_status import exists_strict, is_link_status, stat_or_none
@@ -113,7 +119,7 @@ def document_copy_path(snapshot_dir: Path, path: str) -> Path | None:
         raise DatabaseUnavailableError(f"snapshot document {path} is unavailable") from exc
 
 
-def _data_path(data_dir: Path, path: str) -> Path:
+def _data_path(data_dir: Path, path: str, *, names: RestorePathNames | None = None) -> Path:
     """The live destination, allowing missing components and regular entries only."""
     parts = _parts(path)
     current = Path(data_dir)
@@ -126,6 +132,11 @@ def _data_path(data_dir: Path, path: str) -> Path:
             if is_link_status(status):
                 raise DatabaseUnavailableError(
                     f"the destination of snapshot document {path} contains a link"
+                )
+            if names is not None and not names.contains(current):
+                raise DatabaseUnavailableError(
+                    f"the destination of snapshot document {path} has a different spelling on "
+                    f"disk; move or rename the conflicting entry before restoring: {current}"
                 )
             expected = stat.S_ISREG if depth == len(parts) else stat.S_ISDIR
             if not expected(status.st_mode):
@@ -207,7 +218,12 @@ def capture_documents(
     """
     root = Path(snapshot_dir) / DOCUMENTS_DIRECTORY_NAME
     members: dict[str, DocumentMember] = {}
-    for path in json_documents.snapshot_document_paths(data_dir):
+    paths = json_documents.snapshot_document_paths(data_dir)
+    if len(paths) != len({path.casefold() for path in paths}):
+        raise DatabaseUnavailableError(
+            "the snapshot document set contains names differing only by case"
+        )
+    for path in paths:
         if cancelled is not None and cancelled():
             return None
         try:
@@ -225,6 +241,9 @@ def capture_documents(
         )
         with os.fdopen(descriptor, "wb") as handle:
             handle.write(content)
+        if os.name == "posix":
+            # The creation umask may have removed permissions of the source.
+            destination.chmod(permissions)
         members[path] = DocumentMember(
             path=path, file_size=len(content), sha256=hashlib.sha256(content).hexdigest()
         )
@@ -243,8 +262,11 @@ def sync_documents(snapshot_dir: Path, members: Mapping[str, DocumentMember]) ->
         fsync_dir(directory)
 
 
-def verify_documents(snapshot_dir: Path, members: Mapping[str, DocumentMember]) -> None:
-    """Verify every document copy against its recorded size and hash."""
+def verify_documents(
+    snapshot_dir: Path, members: Mapping[str, DocumentMember]
+) -> dict[str, tuple[str, int]]:
+    """Verify the copies and return the content digest and permissions each will restore."""
+    verified: dict[str, tuple[str, int]] = {}
     for member in members.values():
         copy = document_copy_path(snapshot_dir, member.path)
         if copy is None:
@@ -252,14 +274,17 @@ def verify_documents(snapshot_dir: Path, members: Mapping[str, DocumentMember]) 
         try:
             if copy.stat().st_size != member.file_size:
                 raise DatabaseCorruptError(f"snapshot document {member.path} size mismatch")
-            if sha256_file(copy) != member.sha256:
+            file = file_digest_and_mode(copy)
+            if file[0] != member.sha256:
                 raise DatabaseCorruptError(f"snapshot document {member.path} hash mismatch")
+            verified[member.path] = file
         except FileNotFoundError as exc:
             raise DatabaseCorruptError(f"snapshot document {member.path} is missing") from exc
         except OSError as exc:
             raise DatabaseUnavailableError(
                 f"snapshot document {member.path} is unavailable"
             ) from exc
+    return verified
 
 
 def documents_present(snapshot_dir: Path, members: Mapping[str, DocumentMember]) -> bool:
@@ -268,6 +293,20 @@ def documents_present(snapshot_dir: Path, members: Mapping[str, DocumentMember])
         copy = document_copy_path(snapshot_dir, member.path)
         if copy is None or copy.stat().st_size != member.file_size:
             return False
+    return True
+
+
+def document_modes_match(snapshot_dir: Path, modes: Mapping[str, int]) -> bool:
+    """Whether the copies still carry the permissions recorded by an update."""
+    try:
+        for path, mode in modes.items():
+            copy = document_copy_path(snapshot_dir, path)
+            if copy is None or stat.S_IMODE(copy.stat().st_mode) != mode:
+                return False
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        raise DatabaseUnavailableError("the snapshot document permissions cannot be read") from exc
     return True
 
 
@@ -280,25 +319,25 @@ def documents_size(data_dir: Path) -> int:
     return total
 
 
-def live_documents(
+def live_document_files(
     data_dir: Path, *, excluded_kinds: frozenset[str] = frozenset()
-) -> dict[str, str]:
-    """Hash current documents by path, without accessing excluded kinds."""
+) -> dict[str, tuple[str, int]]:
+    """Content digests and permission bits, without accessing excluded document kinds."""
     patterns = (
         pattern
         for kind, pattern in json_documents.SNAPSHOT_DOCUMENTS.items()
         if kind not in excluded_kinds
     )
-    hashes: dict[str, str] = {}
+    files: dict[str, tuple[str, int]] = {}
     try:
         for path in json_documents.matching_data_paths(data_dir, patterns):
             try:
-                hashes[path] = sha256_file(Path(data_dir).joinpath(*_parts(path)))
+                files[path] = file_digest_and_mode(Path(data_dir).joinpath(*_parts(path)))
             except FileNotFoundError:
                 continue
     except OSError as exc:
         raise DatabaseUnavailableError("the JSON documents could not be read") from exc
-    return hashes
+    return files
 
 
 # ---------------------------------------------------------------------------
@@ -306,26 +345,31 @@ def live_documents(
 # ---------------------------------------------------------------------------
 
 
-def plan_document_restore(data_dir: Path, members: Mapping[str, DocumentMember]) -> DocumentRestore:
-    """What restoring ``members`` would install or remove, without changing anything.
+def plan_document_restore(
+    data_dir: Path, verified: Mapping[str, tuple[str, int]]
+) -> DocumentRestore:
+    """What restoring the verified files would install or remove, without changing anything.
 
     Documents that whole-set restores keep (the Secret Store,
     ``core.json_documents.DOCUMENTS_KEPT_BY_RESTORES``) are neither installed
     nor removed.
     """
-    current = live_documents(data_dir, excluded_kinds=json_documents.DOCUMENTS_KEPT_BY_RESTORES)
+    current = live_document_files(
+        data_dir, excluded_kinds=json_documents.DOCUMENTS_KEPT_BY_RESTORES
+    )
     restored = tuple(
         sorted(
             path
-            for path, member in members.items()
-            if current.get(path) != member.sha256 and not json_documents.is_kept_by_restores(path)
+            for path, file in verified.items()
+            if not json_documents.is_kept_by_restores(path) and current.get(path) != file
         )
     )
-    for path in restored:
-        _data_path(data_dir, path)
+    names = RestorePathNames()
+    for path in sorted(current.keys() | set(restored)):
+        _data_path(data_dir, path, names=names)
     return DocumentRestore(
         restored=restored,
-        removed=tuple(sorted(current.keys() - members.keys())),
+        removed=tuple(sorted(current.keys() - verified.keys())),
     )
 
 
@@ -334,6 +378,7 @@ def restore_documents(
     snapshot_dir: Path,
     members: Mapping[str, DocumentMember],
     *,
+    verified: Mapping[str, tuple[str, int]],
     quarantine_batch: Path,
 ) -> DocumentRestore:
     """Make the current documents exactly ``members``; the caller holds the guard.
@@ -344,7 +389,7 @@ def restore_documents(
     the guard in place; repeating the restore completes it.
     """
     data_dir = Path(data_dir)
-    plan = plan_document_restore(data_dir, members)
+    plan = plan_document_restore(data_dir, verified)
     if not plan.changed:
         return plan
     staged: dict[str, Path] = {}
@@ -361,7 +406,7 @@ def restore_documents(
             shutil.copy2(source, temporary)
             if (
                 temporary.stat().st_size != member.file_size
-                or sha256_file(temporary) != member.sha256
+                or file_digest_and_mode(temporary) != verified[path]
             ):
                 raise DatabaseCorruptError(f"snapshot document {path} changed while staged")
             fsync_file(temporary)

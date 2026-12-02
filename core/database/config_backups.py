@@ -49,7 +49,7 @@ from typing import TYPE_CHECKING, Any
 
 # A module import: ``core.json_documents`` imports the kernel's snapshot freeze in turn.
 import core.json_documents as json_documents
-from core.database._files import fsync_dir
+from core.database._files import file_digest_and_mode, fsync_dir
 from core.database.errors import (
     DatabaseCorruptError,
     DatabaseUnavailableError,
@@ -121,6 +121,15 @@ class ConfigFile:
     mode: int
     #: A JSON document that did not parse as a JSON object; never restored.
     damaged: bool = False
+
+    def matches(self, current: tuple[str, int] | None) -> bool:
+        if current is None or current[0] != self.sha256:
+            return False
+        if os.name == "nt":
+            # Windows file modes represent only the read-only attribute.
+            return (current[1] & stat.S_IWRITE) == (self.mode & stat.S_IWRITE)
+        mode = 0o600 if self.path == json_documents.SNAPSHOT_DOCUMENTS["secrets"] else self.mode
+        return current[1] == mode
 
 
 @dataclass(frozen=True)
@@ -321,6 +330,7 @@ def _parse_manifest(raw: bytes, backup_id: str) -> tuple[ConfigBackup, dict[str,
             or _HEX64_PATTERN.fullmatch(digest) is None
             or not _is_count(size)
             or not _is_count(mode)
+            or mode > 0o7777
             or not isinstance(damaged, bool)
         ):
             raise DatabaseCorruptError(f"configuration backup {backup_id}: {path} is malformed")
@@ -407,11 +417,11 @@ def describe_config_backup(data_dir: Path, backup_id: str) -> dict[str, Any]:
     lists current configuration files the backup does not hold.
     """
     backup = read_config_backup(data_dir, backup_id)
-    current = _current_hashes(data_dir)
+    current = _current_files(data_dir)
     files: dict[str, dict[str, Any]] = {}
     for path, item in sorted(backup.files.items()):
-        digest = current.get(path)
-        state = "missing" if digest is None else "same" if digest == item.sha256 else "differs"
+        live = current.get(path)
+        state = "missing" if live is None else "same" if item.matches(live) else "differs"
         files[path] = {"state": state, "damaged": item.damaged}
     return {
         "backup": backup.summary(),
@@ -420,17 +430,17 @@ def describe_config_backup(data_dir: Path, backup_id: str) -> dict[str, Any]:
     }
 
 
-def _current_hashes(data_dir: Path) -> dict[str, str]:
-    hashes: dict[str, str] = {}
+def _current_files(data_dir: Path) -> dict[str, tuple[str, int]]:
+    files: dict[str, tuple[str, int]] = {}
     try:
         for path in configuration_paths(data_dir):
             try:
-                hashes[path] = hashlib.sha256(_data_path(data_dir, path).read_bytes()).hexdigest()
+                files[path] = file_digest_and_mode(_data_path(data_dir, path))
             except FileNotFoundError:
                 continue
     except OSError as exc:
         raise DatabaseUnavailableError("the configuration files cannot be read") from exc
-    return hashes
+    return files
 
 
 # ---------------------------------------------------------------------------

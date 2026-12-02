@@ -10,6 +10,27 @@ from collections.abc import Iterable
 from pathlib import Path
 
 
+class RestorePathNames:
+    """Actual directory entry names, listed once per parent during restore planning."""
+
+    def __init__(self) -> None:
+        self._names: dict[Path, set[str]] = {}
+
+    def contains(self, path: Path) -> bool:
+        parent = path.parent
+        if parent not in self._names:
+            self._names[parent] = set(os.listdir(parent))
+        return path.name in self._names[parent]
+
+
+def file_digest_and_mode(path: Path) -> tuple[str, int]:
+    """The content digest and permission bits of the same open file."""
+    with path.open("rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest(), stat.S_IMODE(
+            os.fstat(source.fileno()).st_mode
+        )
+
+
 def sha256_file(path: Path) -> str:
     """The hex SHA-256 of one file's bytes."""
     with Path(path).open("rb") as handle:

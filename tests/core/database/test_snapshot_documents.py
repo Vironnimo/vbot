@@ -145,8 +145,8 @@ def test_a_published_snapshot_syncs_new_document_directories_and_its_root(
     "mode",
     [
         pytest.param(
-            0o600,
-            id="private",
+            0o640,
+            id="group-readable",
             marks=pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits"),
         ),
         # The read-only attribute on Windows, owner read only on POSIX.
@@ -161,7 +161,11 @@ def test_a_document_keeps_its_permissions_through_snapshots_and_restores(
     token.chmod(mode)
     permissions = stat.S_IMODE(token.stat().st_mode)
 
-    first = snapshot_with_notes(data_dir, "saved")
+    previous_umask = os.umask(0o077)
+    try:
+        first = snapshot_with_notes(data_dir, "saved")
+    finally:
+        os.umask(previous_umask)
     copy = first / "documents" / "cron" / "jobs.json"
     assert stat.S_IMODE(copy.stat().st_mode) == permissions
     # A failed attempt and retention remove copies whatever their bits.
@@ -172,6 +176,16 @@ def test_a_document_keeps_its_permissions_through_snapshots_and_restores(
     monkeypatch.setattr(snapshots_module, "SNAPSHOT_KEEP_COUNT", 1)
     second = snapshot_with_notes(data_dir)
     assert not first.exists()
+
+    token.chmod(stat.S_IREAD | stat.S_IWRITE)
+    for check_only in (True, False):
+        result = restore_data_snapshot(
+            data_dir, second, names=(), documents=True, check_only=check_only
+        )
+        assert result.documents is not None and result.documents.restored == ("cron/jobs.json",)
+    assert stat.S_IMODE(token.stat().st_mode) == permissions
+    same = restore_data_snapshot(data_dir, second, names=(), documents=True)
+    assert same.documents is not None and not same.documents.changed
 
     token.chmod(stat.S_IREAD | stat.S_IWRITE)
     token.write_text('{"format_version": 1, "changed": true}\n', encoding="utf-8")
@@ -250,6 +264,20 @@ def test_a_manifest_with_a_malformed_document_set_is_not_a_snapshot(data_dir: Pa
         (snapshot / SNAPSHOT_MANIFEST_NAME).write_text(json.dumps(payload), encoding="utf-8")
         assert list_data_snapshots(data_dir) == [], case
         assert _status_snapshot_ids(data_dir) == [], case
+
+
+def test_capture_refuses_live_document_names_its_manifest_cannot_distinguish(
+    data_dir: Path,
+) -> None:
+    # These names casefold identically, but can coexist even on ordinary NTFS.
+    first = write_document(data_dir, "agents/Straße/agent.json", "{}")
+    second = write_document(data_dir, "agents/Strasse/agent.json", "{}")
+    if first.samefile(second):
+        pytest.skip("this filesystem resolves both spellings to the same file")
+    open_database(notes_spec(data_dir)).close()
+    assert create_data_snapshot(data_dir, reason="operator") is None
+    assert data_store_status(data_dir)["snapshot_health"]["state"] == "degraded"
+    assert list_data_snapshots(data_dir) == []
 
 
 def test_an_older_vbot_ignores_documents_and_fields_a_newer_one_added(data_dir: Path) -> None:
@@ -362,6 +390,41 @@ def test_an_unchanged_document_set_moves_nothing(data_dir: Path) -> None:
     assert result.documents is not None
     assert not result.documents.changed
     assert not quarantine_root(data_dir).exists()
+
+
+@pytest.mark.parametrize(
+    "folder_path,in_snapshot", [("agents/main", True), ("cron", True), ("cron", False)]
+)
+def test_restoring_after_a_change_of_folder_spelling_respects_the_filesystem(
+    data_dir: Path, folder_path: str, in_snapshot: bool
+) -> None:
+    if in_snapshot:
+        write_document(data_dir, "cron/jobs.json", "{}")
+    snapshot = _with_documents(data_dir)
+    if not in_snapshot:
+        write_document(data_dir, "cron/jobs.json", "{}")
+    folder = data_dir / folder_path
+    filename = "jobs.json" if folder_path == "cron" else "agent.json"
+    saved = (folder / filename).read_bytes()
+    renamed = folder.with_name(folder.name.capitalize())
+    folder.rename(renamed)
+    changed = renamed / filename
+    changed.write_text('{"new":true}', encoding="utf-8")
+
+    if folder.exists():  # Case-insensitive volume: both paths reach the same folder.
+        for check_only in (True, False):
+            with pytest.raises(DatabaseUnavailableError):
+                restore_data_snapshot(data_dir, snapshot, documents=True, check_only=check_only)
+        assert changed.read_text("utf-8") == '{"new":true}'
+        assert read_incident(data_dir, "notes") is None
+        assert read_maintenance(data_dir) is None
+        renamed.rename(folder)
+
+    restore_data_snapshot(data_dir, snapshot, names=(), documents=True)
+    if in_snapshot:
+        assert (folder / filename).read_bytes() == saved
+    else:
+        assert not (folder / filename).exists()
 
 
 def test_a_failed_document_quarantine_rolls_back_and_keeps_the_guard(

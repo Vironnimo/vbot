@@ -27,10 +27,10 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
-from core.database._documents import live_documents
+from core.database._documents import DocumentMember, document_modes_match, live_document_files
 from core.database._files import sha256_file
 from core.database._snapshot_manifest import SnapshotManifest
 from core.database._snapshot_retention import retain_snapshot_locked, retained_snapshot_id
@@ -68,12 +68,19 @@ class DataStamp:
 
     ``files`` maps each registered database file and journal to its size and
     modification time (``None`` when absent or an empty journal); ``documents``
-    maps each JSON document to its SHA-256.
+    maps each JSON document to its SHA-256 and ``document_modes`` to its permission bits.
     """
 
     marker: str | None
     files: Mapping[str, tuple[int, int] | None]
     documents: Mapping[str, str]
+    document_modes: Mapping[str, int] = field(default_factory=dict)
+
+    def matches_documents(self, snapshot_dir: Path, members: Mapping[str, DocumentMember]) -> bool:
+        return self.documents == {path: member.sha256 for path, member in members.items()} and (
+            self.document_modes.keys() == self.documents.keys()
+            and document_modes_match(snapshot_dir, self.document_modes)
+        )
 
 
 @dataclass(frozen=True)
@@ -122,7 +129,13 @@ def data_stamp(data_dir: Path) -> DataStamp:
                 )
     except OSError as exc:
         raise DatabaseUnavailableError("the data directory could not be stamped") from exc
-    return DataStamp(marker=marker_hash, files=files, documents=live_documents(data_dir))
+    documents = live_document_files(data_dir)
+    return DataStamp(
+        marker=marker_hash,
+        files=files,
+        documents={path: digest for path, (digest, _mode) in documents.items()},
+        document_modes={path: mode for path, (_digest, mode) in documents.items()},
+    )
 
 
 def describe_change(before: DataStamp, after: DataStamp) -> str | None:
@@ -133,7 +146,10 @@ def describe_change(before: DataStamp, after: DataStamp) -> str | None:
         if before.files.get(path) != after.files.get(path):
             return f"{path} changed"
     for path in sorted(set(before.documents) | set(after.documents)):
-        if before.documents.get(path) != after.documents.get(path):
+        if (before.documents.get(path), before.document_modes.get(path)) != (
+            after.documents.get(path),
+            after.document_modes.get(path),
+        ):
             return f"the JSON document {path} changed"
     return None
 
@@ -196,9 +212,7 @@ def create_update_snapshot(
     if retain_as is not None and retain_as != operation_id:
         with operation_lock(data_dir):
             retain_snapshot_locked(data_dir, retain_as, manifest.snapshot_id)
-    if {path: member.sha256 for path, member in manifest.documents.items()} != dict(
-        after.documents
-    ):
+    if not after.matches_documents(created, manifest.documents):
         raise DatabaseUnavailableError(
             "the JSON documents changed while the pre-update snapshot was taken"
         )
@@ -274,9 +288,7 @@ def _require_restorable(data_dir: Path, snapshot_dir: Path, snapshot: UpdateSnap
         raise refuse("it is missing or malformed")
     if not _belongs_to_update(data_dir, manifest, snapshot.operation_id):
         raise refuse("it belongs to another operation")
-    if {path: member.sha256 for path, member in manifest.documents.items()} != dict(
-        snapshot.stamp.documents
-    ):
+    if not snapshot.stamp.matches_documents(snapshot_dir, manifest.documents):
         raise refuse("its JSON documents differ from the ones captured for this update")
     if {name: member.sha256 for name, member in manifest.members.items()} != dict(
         snapshot.member_hashes

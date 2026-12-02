@@ -28,12 +28,13 @@ from pathlib import Path
 
 # A module import: ``core.json_documents`` imports the kernel's snapshot freeze in turn.
 import core.json_documents as json_documents
+from core.database._files import RestorePathNames
 from core.database.config_backups import (
     ConfigBackup,
     ConfigBackupReservation,
     ConfigFile,
     _capture_config_backup_locked,
-    _current_hashes,
+    _current_files,
     _data_path,
     _object_path,
     _write_reservation,
@@ -162,20 +163,23 @@ def _restore_config_backup_locked(
         raise ValueError("name at least one file to restore")
     scope = {"files": selected, "all": not explicit}
     interrupted, replaced = _pending_restore(data_dir, operation, scope, complete=not explicit)
-    current = _current_hashes(data_dir)
+    current = _current_files(data_dir)
     root = config_backup_root(data_dir)
     restored: dict[str, tuple[bytes, ConfigFile]] = {}
     unchanged: list[str] = []
     skipped: dict[str, str] = {}
+    names = RestorePathNames()
     for path in selected:
         item = backup.files.get(path)
         if item is None:
             raise ValueError(f"{path} is not in configuration backup {backup_id}")
-        problem = _restore_problem(data_dir, item)
+        live = current.get(path)
+        same = item.matches(live)
+        problem = _restore_problem(data_dir, item, names=names, replace=not same)
         if (
             problem is None
             and not explicit
-            and current.get(path) != item.sha256
+            and not same
             and json_documents.is_kept_by_restores(path)
         ):
             problem = _KEPT_BY_FULL_RESTORE
@@ -183,7 +187,7 @@ def _restore_config_backup_locked(
             if explicit:
                 raise ValueError(f"{path} cannot be restored: {problem}")
             skipped[path] = problem
-        elif current.get(path) == item.sha256:
+        elif same:
             unchanged.append(path)
         else:
             restored[path] = (_verified_object(root, backup_id, item), item)
@@ -210,18 +214,7 @@ def _restore_config_backup_locked(
         scope=scope,
     ):
         for path, (content, item) in restored.items():
-            owner_only = path == json_documents.SNAPSHOT_DOCUMENTS["secrets"]
-            atomic_write_bytes(
-                _data_path(data_dir, path),
-                content,
-                # A read-only file could not be written through its own bits.
-                mode=(
-                    item.mode
-                    if not owner_only and os.name == "posix" and item.mode & stat.S_IWUSR
-                    else None
-                ),
-                owner_only=owner_only,
-            )
+            _install_config_file(_data_path(data_dir, path), item, content, current.get(path))
     _LOGGER.info(
         "Restored configuration backup (backup=%s files=%d before_restore=%s replaced=%s)",
         backup_id,
@@ -297,7 +290,31 @@ def _pending_restore(
     )
 
 
-def _restore_problem(data_dir: Path, item: ConfigFile) -> str | None:
+def _install_config_file(
+    target: Path, item: ConfigFile, content: bytes, current: tuple[str, int] | None
+) -> None:
+    owner_only = item.path == json_documents.SNAPSHOT_DOCUMENTS["secrets"]
+    read_only_target = os.name == "nt" and current is not None and not current[1] & stat.S_IWRITE
+    if read_only_target:
+        target.chmod(stat.S_IREAD | stat.S_IWRITE)
+    try:
+        atomic_write_bytes(
+            target,
+            content,
+            mode=item.mode | stat.S_IWUSR if os.name == "posix" and not owner_only else None,
+            owner_only=owner_only,
+        )
+    except BaseException:
+        if read_only_target:
+            target.chmod(stat.S_IREAD)
+        raise
+    if not owner_only or os.name == "nt":
+        target.chmod(item.mode)
+
+
+def _restore_problem(
+    data_dir: Path, item: ConfigFile, *, names: RestorePathNames, replace: bool
+) -> str | None:
     if item.damaged:
         return "it is damaged in this backup; choose an earlier backup"
     # A backup reads only regular files reached through real directories
@@ -314,12 +331,23 @@ def _restore_problem(data_dir: Path, item: ConfigFile) -> str | None:
                     return "it is a link, which configuration backups neither read nor replace"
                 folder = "/".join(parts[:depth])
                 return f"its folder {folder} is a link, which configuration backups do not follow"
+            if status is not None and not names.contains(current):
+                return f"{'/'.join(parts[:depth])} now has a different spelling"
             if depth < len(parts) and (status is None or not stat.S_ISDIR(status.st_mode)):
                 return (
                     "its folder no longer exists (a deleted or renamed Agent, Project or Channel)"
                 )
             if depth == len(parts) and status is not None and not stat.S_ISREG(status.st_mode):
                 return "its destination is occupied by an entry other than a regular file"
+            if (
+                depth == len(parts)
+                and replace
+                and os.name == "nt"
+                and status is not None
+                and status.st_nlink > 1
+                and not status.st_mode & stat.S_IWRITE
+            ):
+                return "clearing its read-only attribute would change another hard link"
     except OSError as exc:
         raise DatabaseUnavailableError(f"the folder of {item.path} cannot be checked") from exc
     return None

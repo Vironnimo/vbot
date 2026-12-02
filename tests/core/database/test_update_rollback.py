@@ -152,6 +152,7 @@ def test_changed_data_never_reuses_an_older_update_checkpoint(data_dir: Path, ch
         (data_dir / "agents/main/agent.json").unlink()
     elif change == "permissions":
         (data_dir / "settings.json").chmod(0o400)
+        assert data_changed_since(data_dir, first) == "the JSON document settings.json changed"
     elif change == "database":
         # Same-length row, same file size and restored mtime must still differ.
         raw_execute(path, "UPDATE notes SET body = 'other notes'")
@@ -167,7 +168,9 @@ def test_changed_data_never_reuses_an_older_update_checkpoint(data_dir: Path, ch
     assert data_changed_since(data_dir, second) is None
 
 
-@pytest.mark.parametrize("unusable", ["old-manifest", "database", "document", "missing"])
+@pytest.mark.parametrize(
+    "unusable", ["old-manifest", "database", "document", "permissions", "missing"]
+)
 def test_an_unusable_reuse_candidate_is_replaced(data_dir: Path, unusable: str) -> None:
     first = _snapshot(data_dir)
     directory = snapshot_root(data_dir) / first.snapshot_id
@@ -177,6 +180,11 @@ def test_an_unusable_reuse_candidate_is_replaced(data_dir: Path, unusable: str) 
         manifest = manifest_payload(directory)
         del manifest["source_fingerprint"]
         (directory / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    elif unusable == "permissions":
+        (directory / "documents" / "settings.json").chmod(0o400)
+        with pytest.raises(UpdateRollbackRefusedError):
+            restore_update_snapshot(data_dir, first)
+        assert read_maintenance(data_dir) is None
     else:
         path = directory / ("documents/settings.json" if unusable == "document" else "notes.db")
         if unusable == "missing":
