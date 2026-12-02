@@ -47,8 +47,9 @@ def test_session_list_without_agent_preserves_global_paging(rpc: FakeRpc, run_cl
 
 
 @pytest.mark.parametrize("json_output", [False, True])
+@pytest.mark.parametrize("all_pages", [False, True])
 def test_session_show_keeps_summary_details_and_continuation(
-    rpc: FakeRpc, run_cli: RunCli, json_output: bool
+    rpc: FakeRpc, run_cli: RunCli, json_output: bool, all_pages: bool
 ) -> None:
     cursor = {"generation": "g", "before": 2}
     rpc.reply(
@@ -94,25 +95,56 @@ def test_session_show_keeps_summary_details_and_continuation(
             "next_cursor": cursor,
         },
     )
-    code, out, _err = run_cli(
-        "session", "show", "one", "--summary", *(("--json",) if json_output else ())
-    )
+    if all_pages:
+        rpc.reply(
+            "session.show",
+            {
+                "session": {"id": "one", "agent_address": "coder"},
+                "summary": True,
+                "entries": [
+                    {"seq": 0, "role": "user", "text": "older"},
+                    {"seq": 1, "role": "assistant", "text": "answer"},
+                ],
+                "next_cursor": None,
+            },
+        )
+    flags = ["--summary"]
+    if json_output:
+        flags.append("--json")
+    if all_pages:
+        flags.append("--all")
+    code, out, _err = run_cli("session", "show", "one", *flags)
     assert code == 0
     assert rpc.calls[0][1] == {"session_id": "one", "summary": True, "limit": 20}
     if json_output:
         report = json.loads(out)
-        assert report["next_cursor"] == encode_cursor(cursor)
+        assert report["next_cursor"] == (None if all_pages else encode_cursor(cursor))
         assert report["subagents"][0]["id"] == "child"
+        if all_pages:
+            assert report["entry_format"] == "preview"
+            assert [row["seq"] for row in report["entries"]] == [0, 1, 2, 3]
     else:
         assert "child" in out and "[failed]" in out and "subagents=1" in out
         assert "recorded-result=running command=cmd-still-running" in out
         assert "\nNext: injected" not in out
-        follow = shlex.split(
-            next(line[6:] for line in out.splitlines() if line.startswith("Next: "))
-        )[1:]
-        args = parse_args(follow)
-        assert args.summary and args.session == "one" and args.cursor == cursor
-        assert len(out) <= SESSION_TEXT_BUDGET
+        if all_pages:
+            assert out.index("[0]") < out.index("[1]") < out.index("[2]") < out.index("[3]")
+            assert not any(line.startswith("Next:") for line in out.splitlines())
+        else:
+            follow = shlex.split(
+                next(line[6:] for line in out.splitlines() if line.startswith("Next: "))
+            )[1:]
+            args = parse_args(follow)
+            assert args.summary and args.session == "one" and args.cursor == cursor
+            assert len(out) <= SESSION_TEXT_BUDGET
+    if all_pages:
+        assert rpc.calls[-1][1] == {
+            "session_id": "one",
+            "agent_id": "coder",
+            "summary": True,
+            "limit": 20,
+            "cursor": cursor,
+        }
 
 
 def test_session_show_reduces_page_without_skipping_unseen_entries(
@@ -143,21 +175,29 @@ def test_session_show_reduces_page_without_skipping_unseen_entries(
 
 
 @pytest.mark.parametrize("json_output", [False, True])
+@pytest.mark.parametrize("server_cursor", ["bad", {"before": "bad"}, {"before": 1}, {"before": 3}])
 def test_session_show_rejects_a_malformed_server_cursor(
-    rpc: FakeRpc, run_cli: RunCli, json_output: bool
+    rpc: FakeRpc, run_cli: RunCli, json_output: bool, server_cursor: object
 ) -> None:
     rpc.reply(
         "session.show",
-        {"session": {"id": "one", "agent_address": "coder"}, "entries": [], "next_cursor": "bad"},
+        {
+            "session": {"id": "one", "agent_address": "coder"},
+            "entries": [{"seq": 3}],
+            "next_cursor": server_cursor,
+        },
     )
-    code, out, _err = run_cli("session", "show", "one", *(("--json",) if json_output else ()))
+    code, out, _err = run_cli(
+        "session", "show", "one", "--all", *(("--json",) if json_output else ())
+    )
 
     assert code == 1
     if json_output:
         assert json.loads(out)["ok"] is False
     else:
         assert "cursor" in out
-    assert rpc.methods == ["session.show"]
+    # A repeated cursor is only visible on the second fetch.
+    assert rpc.methods == ["session.show"] * (2 if server_cursor == {"before": 3} else 1)
 
 
 @pytest.mark.parametrize("json_output", [False, True])
@@ -714,6 +754,39 @@ def test_session_search_keeps_scope_and_pages_after_the_last_visible_entry(
     result = json.loads(raw)
     assert result["hits"][0]["sequence"] == after - 1 and result["complete"] is False
     assert rpc.calls[0] == rpc.calls[1]
+
+
+def test_session_search_all_crosses_empty_candidate_pages(rpc: FakeRpc, run_cli: RunCli) -> None:
+    cursor = {"scope": "selection", "time": "2026-01-01", "key": 4, "end": 5}
+    hit = {"sequence": 2, "role": "user", "snippet": "found it"}
+    rpc.reply("chat.search", {"hits": [], "complete": False, "next_cursor": cursor})
+    rpc.reply("chat.search", {"hits": [hit], "complete": True, "next_cursor": None})
+    code, raw, _ = run_cli(
+        "session", "search", "assistant", "one", "--query", "it", "--all", "--json"
+    )
+    assert code == 0 and json.loads(raw) == {
+        "ok": True,
+        "hits": [hit],
+        "complete": True,
+        "next_cursor": None,
+    }
+    assert rpc.calls[1][1] == {**rpc.calls[0][1], "cursor": cursor}
+
+
+def test_session_search_fits_escaped_rows_before_issuing_the_next_cursor(
+    rpc: FakeRpc,
+    run_cli: RunCli,
+) -> None:
+    hits = [
+        {"sequence": seq, "role": "user", "snippet": "\u202e" * 168} for seq in range(12, 0, -1)
+    ]
+    cursor = {"scope": "selection", "time": "2026-01-01", "key": 7, "end": 13}
+    rpc.reply("chat.search", {"hits": hits, "complete": True, "next_cursor": None})
+    rpc.reply("chat.search", {"hits": hits[:6], "complete": False, "next_cursor": cursor})
+    code, out, _ = run_cli("session", "search", "assistant", "one", "--query", "x", "--limit", "12")
+    assert code == 0 and len(out) <= SESSION_TEXT_BUDGET and "\u202e" not in out
+    follow = shlex.split(out.splitlines()[-1].removeprefix("Next: "))[1:]
+    assert parse_args(follow).cursor == cursor and [p["limit"] for _, p in rpc.calls] == [12, 6]
 
 
 def test_session_link_channel_links_the_conversation(rpc: FakeRpc, run_cli: RunCli) -> None:

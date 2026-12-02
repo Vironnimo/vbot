@@ -150,7 +150,10 @@ def test_task_model_commands_reject_an_unknown_task_type(rpc: FakeRpc, run_cli: 
 def test_task_model_options_prints_the_option_schema(
     rpc: FakeRpc, run_cli: RunCli, target: tuple[str, ...], params: dict[str, str]
 ) -> None:
-    schema = {"configured_options": {"voice": "Harper"}, "fields": []}
+    schema: dict[str, Any] = {
+        "configured_options": {"voice": "Harper"},
+        "fields": [{"name": "voice", "label": "Voice"}, {"name": "volume", "label": "Volume"}],
+    }
     rpc.reply("task_model.options", {"schema": schema})
 
     code, out, _err = run_cli("task-model", "options", "text_to_speech", *target)
@@ -158,6 +161,22 @@ def test_task_model_options_prints_the_option_schema(
     assert code == 0
     assert rpc.calls == [("task_model.options", params)]
     assert json.loads(out) == schema
+    code, out, _ = run_cli(
+        "task-model", "option", "list", "text_to_speech", *target, "--limit", "1"
+    )
+    page = json.loads(out)
+    assert code == 0 and page["configured_options"] == schema["configured_options"]
+    assert page["fields"] == schema["fields"][:1]
+    code, out, _ = run_cli(
+        "task-model",
+        "option",
+        "list",
+        "text_to_speech",
+        *target,
+        "--cursor",
+        page["page"]["next_cursor"],
+    )
+    assert code == 0 and json.loads(out)["fields"] == schema["fields"][1:]
 
 
 # The declared field types decide how ``--option`` text is read: a choice of digits stays text.

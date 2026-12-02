@@ -4,16 +4,109 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from difflib import get_close_matches
 from typing import Any
 
+from cli._pagination import list_result
 from cli._progress import Status, status_line
 from cli.formatting import inline_text
 from cli.formatting import string_or_default as _string_or_default
 from cli.formatting import value_text as _value_text
 from cli.model_management import model_refresh
+from cli.rpc_client import public_fields
 from cli.rpc_client import rpc_call as _rpc_call
 from cli.server_management import CommandResult, ServerInstance
+
+
+def _public_connection(row: object) -> dict[str, Any]:
+    if not isinstance(row, Mapping):
+        return {}
+    result = public_fields(
+        row,
+        "id",
+        "connection_id",
+        "provider_id",
+        "type",
+        "label",
+        "enabled",
+        "configured",
+        "usable",
+        "reachable",
+        "connected",
+        "flow_active",
+        "account",
+        "setup_command",
+        "setup_url",
+        "status",
+        "message",
+    )
+    if isinstance(auth := row.get("external_auth"), Mapping):
+        result["external_auth"] = public_fields(auth, "status", "connected", "message")
+    if isinstance(accounts := row.get("accounts"), list):
+        result["accounts"] = [
+            public_fields(account, "id", "usable", "source")
+            for account in accounts
+            if isinstance(account, Mapping)
+        ]
+    return result
+
+
+def _public_custom_provider(row: object) -> dict[str, Any]:
+    if not isinstance(row, Mapping):
+        return {}
+    return public_fields(
+        row,
+        "id",
+        "name",
+        "auth",
+        "adapter",
+        "base_url",
+        "models_endpoint",
+        "models",
+        "defaults",
+        "wire",
+        "revision",
+        "connection_id",
+        "credentials_configured",
+        "usable",
+        "model_count",
+    )
+
+
+def _public_usage(row: object) -> dict[str, Any]:
+    if not isinstance(row, Mapping):
+        return {}
+    result = public_fields(row, "connection", "account", "display_name", "plan", "error")
+    if isinstance(windows := row.get("windows"), list):
+        result["windows"] = [
+            public_fields(
+                window,
+                "label",
+                "used_percent",
+                "reset_at",
+                "window_seconds",
+                "used_units",
+                "remaining_units",
+                "total_units",
+                "unit",
+                "unlimited",
+            )
+            for window in windows
+            if isinstance(window, Mapping)
+        ]
+    if isinstance(credits := row.get("credits"), Mapping):
+        result["credits"] = public_fields(credits, "enabled", "balance", "unit")
+    return result
+
+
+def _public_sample(row: object) -> dict[str, Any]:
+    if not isinstance(row, Mapping):
+        return {}
+    result = public_fields(row, "sampled_at")
+    if isinstance(providers := row.get("providers"), list):
+        result["providers"] = [_public_usage(provider) for provider in providers]
+    return result
 
 
 def provider_list(instance: ServerInstance, *, details: bool = False) -> CommandResult:
@@ -29,8 +122,11 @@ def provider_list(instance: ServerInstance, *, details: bool = False) -> Command
             message="RPC result missing connections list",
             instance=instance,
         )
-    return CommandResult(
-        ok=True, message=_format_connection_rows(connections, details=details), instance=instance
+    return list_result(
+        instance,
+        connections,
+        lambda page: _format_connection_rows(page, details=details),
+        project=lambda page: {"connections": [_public_connection(row) for row in page]},
     )
 
 
@@ -47,8 +143,17 @@ def provider_custom_list(instance: ServerInstance) -> CommandResult:
             message="RPC result missing providers list",
             instance=instance,
         )
+    return list_result(
+        instance,
+        providers,
+        _format_custom_providers,
+        project=lambda page: {"providers": [_public_custom_provider(row) for row in page]},
+    )
+
+
+def _format_custom_providers(providers: list[Any]) -> str:
     if not providers:
-        return CommandResult(ok=True, message="no Custom Providers configured", instance=instance)
+        return "no Custom Providers configured"
     lines = ["Custom Providers:"]
     for provider in providers:
         if not isinstance(provider, Mapping):
@@ -64,7 +169,7 @@ def provider_custom_list(instance: ServerInstance) -> CommandResult:
             f"- id: {provider_id}  name: {name}  auth: {auth}  "
             f"configured: {configured}  models: {count}  endpoint: {base_url}"
         )
-    return CommandResult(ok=True, message="\n".join(lines), instance=instance)
+    return "\n".join(lines)
 
 
 def _custom_definitions(instance: ServerInstance) -> dict[str, Mapping[str, Any]] | CommandResult:
@@ -95,6 +200,7 @@ def provider_custom_show(instance: ServerInstance, provider_id: str) -> CommandR
             instance=instance,
         )
     return CommandResult(
+        data={"provider": _public_custom_provider(definitions[provider_id])},
         ok=True,
         message=json.dumps(definitions[provider_id], sort_keys=True, indent=2),
         instance=instance,
@@ -190,6 +296,7 @@ def provider_custom_save(
     model_count = count if isinstance(count, int) else len(provider["models"])
     usable = "usable" if result.get("usable") else "not usable"
     return CommandResult(
+        data={"provider": _public_custom_provider(result)},
         ok=True,
         message=f"saved Custom Provider {saved_id} ({model_count} models, {usable})",
         instance=instance,
@@ -210,6 +317,7 @@ def provider_custom_delete(
     if not payload.ok:
         return payload.to_command_result()
     return CommandResult(
+        data={"provider_id": provider_id, "deleted": True},
         ok=True,
         message=f"deleted Custom Provider {provider_id}",
         instance=instance,
@@ -242,10 +350,11 @@ def provider_status(
             message=_format_status_not_found(target, connection_id, connections),
             instance=instance,
         )
-    return CommandResult(
-        ok=True,
-        message=_format_connection_rows(filtered_connections),
-        instance=instance,
+    return list_result(
+        instance,
+        filtered_connections,
+        _format_connection_rows,
+        project=lambda page: {"connections": [_public_connection(item) for item in page]},
     )
 
 
@@ -265,11 +374,20 @@ def provider_routes(instance: ServerInstance, provider: str, model: str | None) 
             ok=False, message="The server did not return a routing catalog.", instance=instance
         )
     scope = f"{provider}/{params['model_id']}" if model is not None else provider
+    rows = [
+        {key: item[key] for key in ("slug", "name") if key in item}
+        for item in options
+        if isinstance(item, Mapping)
+    ]
+    return list_result(instance, rows, lambda page: _format_routes(scope, page), key="providers")
+
+
+def _format_routes(scope: str, options: list[Any]) -> str:
     lines = [f"{len(options)} routing options for {inline_text(scope)}."]
     for option in options:
         if isinstance(option, Mapping):
             lines.append(f"- {inline_text(option.get('slug'))}  {inline_text(option.get('name'))}")
-    return CommandResult(ok=True, message="\n".join(lines), instance=instance)
+    return "\n".join(lines)
 
 
 def provider_usage(
@@ -301,15 +419,31 @@ def provider_usage(
             if isinstance(item, Mapping) and isinstance(item.get("connection"), str)
         }
     )
-    message = _format_usage_report(payload.data.get("generated_at"), providers)
-    if missing:
-        message += "\nNo usage report for: " + ", ".join(
-            inline_text(connection) for connection in missing
-        )
-    return CommandResult(
+    generated_at = payload.data.get("generated_at")
+
+    def render(page: list[Any]) -> str:
+        message = _format_usage_report(generated_at, page)
+        if missing:
+            message += "\nNo usage report for: " + ", ".join(
+                inline_text(connection) for connection in missing
+            )
+        return message
+
+    result = list_result(
+        instance,
+        providers,
+        render,
+        project=lambda page: {
+            "generated_at": generated_at,
+            "providers": [_public_usage(row) for row in page],
+            "missing": missing,
+        },
+    )
+    if not result.ok:
+        return result
+    return replace(
+        result,
         ok=failed < len(providers) or (not providers and not connections),
-        message=message,
-        instance=instance,
         attention=(
             f"Usage unavailable for {failed + len(missing)} "
             f"of {len(providers) + len(missing)} Connections",
@@ -345,10 +479,15 @@ def provider_set_key(
     message = (
         f"set {resolved_connection_id} credential {credential_key} (account: {resolved_account})"
     )
-
+    saved = {
+        "saved": True,
+        "provider_id": provider_id,
+        **public_fields(payload.data, "connection_id", "account", "credential_key", "configured"),
+    }
     if refresh_models:
         refresh = model_refresh(instance, provider_id)
         return CommandResult(
+            data={**saved, "refresh": refresh.data},
             ok=refresh.ok,
             message=f"{message}\n{refresh.message}",
             instance=instance,
@@ -356,6 +495,7 @@ def provider_set_key(
         )
 
     return CommandResult(
+        data=saved,
         ok=True,
         message=message,
         instance=instance,
@@ -398,7 +538,20 @@ def provider_unset_key(
             f"{message}\nstill configured from the process environment; "
             "unset the variable there to fully disable the connection"
         )
-    return CommandResult(ok=True, message=message, instance=instance)
+    return CommandResult(
+        data=public_fields(
+            payload.data,
+            "provider_id",
+            "connection_id",
+            "account",
+            "credential_key",
+            "removed",
+            "configured",
+        ),
+        ok=True,
+        message=message,
+        instance=instance,
+    )
 
 
 def provider_set_enabled(
@@ -447,7 +600,9 @@ def provider_set_enabled(
             f"status {provider_id} --connection {resolved_connection_id} (keep the "
             "same target options)"
         )
-    return CommandResult(ok=True, message="\n".join(lines), instance=instance)
+    return CommandResult(
+        data=_public_connection(payload.data), ok=True, message="\n".join(lines), instance=instance
+    )
 
 
 def _resolve_single_connection_id(
@@ -539,6 +694,7 @@ def provider_connect(
     if isinstance(payload.data.get("external_auth"), Mapping):
         connected = payload.data.get("connected") is True
         return CommandResult(
+            data={"connection_id": connection_id, **_public_connection(payload.data)},
             ok=connected,
             message="\n".join([f"enabled {connection_id}", *_external_login_lines(payload.data)]),
             instance=instance,
@@ -558,6 +714,11 @@ def provider_connect(
     if resolved_account != "default":
         follow_up_command = f"{follow_up_command} --account {resolved_account}"
     return CommandResult(
+        data={
+            "provider_id": provider_id,
+            "connection_id": connection_id,
+            **public_fields(payload.data, "account", "user_code", "verification_uri", "expires_in"),
+        },
         ok=True,
         message="\n".join(
             [
@@ -596,11 +757,13 @@ def provider_disconnect(
     resolved_account = _string_or_default(payload.data.get("account"), "default")
     if payload.data.get("type") == "external":
         return CommandResult(
+            data={"connection_id": connection_id, **_public_connection(payload.data)},
             ok=True,
             message=f"disabled {connection_id} in vBot; the external login is unchanged",
             instance=instance,
         )
     return CommandResult(
+        data={"connection_id": connection_id, **_public_connection(payload.data)},
         ok=True,
         message=f"disconnected {connection_id} (account: {resolved_account})",
         instance=instance,
@@ -631,6 +794,7 @@ def provider_connect_status(
     resolved_account = _string_or_default(payload.data.get("account"), "default")
     if payload.data.get("type") == "external":
         return CommandResult(
+            data={"connection_id": connection_id, **_public_connection(payload.data)},
             ok=True,
             message="\n".join(
                 [f"{connection_id}: connected={connected}", *_external_login_lines(payload.data)]
@@ -642,6 +806,7 @@ def provider_connect_status(
             else (f"Complete the {provider_id} login on the server computer",),
         )
     return CommandResult(
+        data={"connection_id": connection_id, **_public_connection(payload.data)},
         ok=True,
         message=(
             f"{connection_id}: account={resolved_account} "
@@ -684,10 +849,18 @@ def provider_usage_history(
     payload = _rpc_call(instance, "provider.usage_history", params)
     if not payload.ok:
         return payload.to_command_result()
-    return CommandResult(
-        ok=True,
-        message=_format_usage_history(payload.data),
-        instance=instance,
+    samples = payload.data.get("samples")
+    if not isinstance(samples, list):
+        return CommandResult(False, "RPC result missing usage samples list", instance)
+    generated_at = payload.data.get("generated_at")
+    return list_result(
+        instance,
+        samples,
+        lambda page: _format_usage_history({"generated_at": generated_at, "samples": page}),
+        project=lambda page: {
+            "generated_at": generated_at,
+            "samples": [_public_sample(row) for row in page],
+        },
     )
 
 
@@ -709,6 +882,7 @@ def provider_usage_history_clear(instance: ServerInstance, confirm: bool) -> Com
         return payload.to_command_result()
     deleted_samples = _value_text(payload.data.get("deleted_samples"))
     return CommandResult(
+        data=public_fields(payload.data, "deleted_samples"),
         ok=True,
         message=f"deleted provider usage history: {deleted_samples} samples",
         instance=instance,

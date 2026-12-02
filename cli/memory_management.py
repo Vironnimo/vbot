@@ -6,9 +6,11 @@ from collections.abc import Mapping
 from difflib import get_close_matches
 from typing import Any
 
+from cli._pagination import grouped_list_result, revision_pages, revision_result
 from cli._recovery import format_command, target_options
 from cli.formatting import inline_text
 from cli.formatting import string_or_default as _string_or_default
+from cli.rpc_client import public_fields
 from cli.rpc_client import rpc_call as _rpc_call
 from cli.server_management import CommandResult, ServerInstance
 
@@ -45,10 +47,17 @@ def memory_list(
             instance=instance,
             message="The server returned no valid Memory entries for the requested scopes.",
         )
-    return CommandResult(
-        ok=True,
-        message=_format_memory_response(payload.data, verb="pinned memory for", scope=scope),
-        instance=instance,
+
+    def project_page(groups: dict[str, list[Any]]) -> dict[str, Any]:
+        return {**payload.data, "scopes": groups}
+
+    return grouped_list_result(
+        instance,
+        {name: available[name] for name in selected},
+        lambda groups: _format_memory_response(
+            project_page(groups), verb="pinned memory for", scope=scope, available=available
+        ),
+        project=project_page,
     )
 
 
@@ -214,10 +223,17 @@ def _memory_mutation(
             "The server returned no revision for this removal. Inspect the Memory history."
         )
         lines.append("Next: " + format_command((*history, *target_options(instance))))
-    return CommandResult(ok=True, message="\n".join(lines), instance=instance)
+    return CommandResult(
+        ok=True,
+        message="\n".join(lines),
+        instance=instance,
+        data=public_fields(payload.data, "agent_id", "project_id", "entry", "revision"),
+    )
 
 
-def _format_memory_response(data: object, *, verb: str, scope: str | None = None) -> str:
+def _format_memory_response(
+    data: object, *, verb: str, scope: str | None = None, available: Mapping[str, Any] | None = None
+) -> str:
     if not isinstance(data, dict):
         return "memory unavailable: unexpected RPC result"
     agent_id = _string_or_default(data.get("project_id", data.get("agent_id")), "?")
@@ -232,6 +248,8 @@ def _format_memory_response(data: object, *, verb: str, scope: str | None = None
         if not isinstance(entries, list):
             entries = []
         total += len(entries)
+        if not entries and available and available.get(scope_name):
+            continue
         lines.append(f"{scope_name} scope:")
         if not entries:
             lines.append("  (no entries)")
@@ -305,32 +323,58 @@ def memory_history(
     limit: int,
     *,
     project: bool = False,
+    before: int | None = None,
+    all_pages: bool = False,
 ) -> CommandResult:
     """Return the newest Memory revisions from `memory.history` RPC."""
 
     params: dict[str, Any] = {**_owner_params(agent_id, project), "limit": limit}
     if scope is not None:
         params["scope"] = scope
-    payload = _rpc_call(instance, "memory.history", params)
-    if not payload.ok:
-        return _memory_failure_result(
-            instance, agent_id, payload.to_command_result(), project=project
-        )
-    revisions = _records(payload.data.get("revisions"))
-    total = payload.data.get("total")
+    data = revision_pages(
+        instance,
+        lambda anchor: _rpc_call(
+            instance,
+            "memory.history",
+            {**params, **({"before": anchor} if anchor is not None else {})},
+        ),
+        limit=limit,
+        before=before,
+        all_pages=all_pages,
+    )
+    if isinstance(data, CommandResult):
+        return _memory_failure_result(instance, agent_id, data, project=project)
+    total = data.get("total")
     scope_text = f" ({scope} scope)" if scope is not None else ""
-    if not revisions:
-        message = f"no Memory changes recorded for {agent_id}{scope_text}"
-        return CommandResult(ok=True, message=message, instance=instance)
-    lines = [
-        f"Memory history of {agent_id}{scope_text}: {len(revisions)} of {total} revisions, "
-        "newest first"
-    ]
-    for revision in revisions:
-        lines.extend(_format_revision(revision))
-    if isinstance(total, int) and total > len(revisions):
-        lines.append(f"older revisions: re-run with --limit {total}")
-    return CommandResult(ok=True, message="\n".join(lines), instance=instance)
+
+    def render(revisions: list[dict[str, Any]]) -> str:
+        if not revisions:
+            scope_note = f" before revision {before}" if before is not None else ""
+            return f"no Memory changes recorded for {agent_id}{scope_text}{scope_note}"
+        lines = [
+            f"Memory history of {agent_id}{scope_text}: {len(revisions)} of {total} revisions, "
+            "newest first"
+        ]
+        for revision in revisions:
+            lines.extend(_format_revision(revision))
+        if (
+            "next_before" not in data
+            and len(revisions) == len(data["revisions"])
+            and isinstance(total, int)
+            and total > len(revisions)
+        ):
+            lines.append(f"older revisions: re-run with --limit {total}")
+        return "\n".join(lines)
+
+    command = (
+        "vbot",
+        "memory",
+        "history",
+        agent_id,
+        *(("--project",) if project else ()),
+        *(("--scope", scope) if scope is not None else ()),
+    )
+    return revision_result(instance, data, render, command, limit=limit, all_pages=all_pages)
 
 
 def memory_show(
@@ -354,7 +398,12 @@ def memory_show(
             lines.append("  (no entries)")
             continue
         lines.extend(f"  - {inline_text(_string_or_default(entry, ''))}" for entry in entries)
-    return CommandResult(ok=True, message="\n".join(lines), instance=instance)
+    return CommandResult(
+        ok=True,
+        message="\n".join(lines),
+        instance=instance,
+        data=public_fields(payload.data, "agent_id", "project_id", "revision", "scopes"),
+    )
 
 
 def memory_diff(
@@ -388,7 +437,12 @@ def memory_diff(
         lines.extend(_format_change(change) for change in scope_changes)
     if not changed:
         lines.append("no differences")
-    return CommandResult(ok=True, message="\n".join(lines), instance=instance)
+    return CommandResult(
+        ok=True,
+        message="\n".join(lines),
+        instance=instance,
+        data=public_fields(payload.data, "agent_id", "project_id", "from", "to", "changes"),
+    )
 
 
 def memory_revert(
@@ -408,14 +462,24 @@ def memory_revert(
     recorded = _records(payload.data.get("revisions"))
     if not recorded:
         message = f"nothing to revert in {agent_id}: the changes of {noun} {named} are already gone"
-        return CommandResult(ok=True, message=message, instance=instance)
+        return CommandResult(
+            ok=True,
+            message=message,
+            instance=instance,
+            data=public_fields(payload.data, "agent_id", "project_id", "revisions"),
+        )
     lines = [f"reverted {noun} {named} in {agent_id}"]
     for revision in recorded:
         lines.extend(_format_revision(revision))
     counts = _scope_counts(payload.data)
     if counts is not None:
         lines.append(f"entries now: {counts}")
-    return CommandResult(ok=True, message="\n".join(lines), instance=instance)
+    return CommandResult(
+        ok=True,
+        message="\n".join(lines),
+        instance=instance,
+        data=public_fields(payload.data, "agent_id", "project_id", "revisions"),
+    )
 
 
 _REVISION_KIND_TEXT = {

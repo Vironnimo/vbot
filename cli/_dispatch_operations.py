@@ -211,9 +211,32 @@ def dispatch_log_command(
                 instance=instance,
                 refused=True,
             )
-        if args.limit != 100 or args.level is not None or args.query is not None:
+        if args.page_size is not None and args.page_size < 1:
+            return CommandResult(
+                False, "--page-size requires a positive entry count.", instance, refused=True
+            )
+        if args.before is not None and args.before <= 0:
+            return CommandResult(
+                False, "--before requires a positive byte offset.", instance, refused=True
+            )
+        from cli._output import json_requested
+
+        paged = (
+            args.page_size is not None
+            or args.before is not None
+            or args.all
+            or json_requested(args)
+        )
+        if paged or args.limit != 100 or args.level is not None or args.query is not None:
             return log_read(
-                instance, args.file, limit=args.limit, level=args.level, query=args.query
+                instance,
+                args.file,
+                limit=0 if args.all else args.page_size or args.limit,
+                level=args.level,
+                query=args.query,
+                before=args.before,
+                json_output=json_requested(args),
+                paged=paged,
             )
         return read_log_fn(instance, args.file)
     raise ValueError(f"Unsupported log command: {args.command}")
@@ -297,7 +320,9 @@ def dispatch_skill_command(
     if args.command == "remove-file":
         return remove_skill_file_fn(instance, args.scope, args.name, args.path, args.yes)
     if args.command == "history":
-        return skill_history(instance, args.scope, args.name, args.limit)
+        return skill_history(
+            instance, args.scope, args.name, args.limit, before=args.before, all_pages=args.all
+        )
     if args.command == "revert":
         return skill_revert(instance, args.scope, args.revisions)
     if args.command == "archived":
@@ -353,7 +378,15 @@ def dispatch_memory_command(
     if args.command == "remove":
         return memory_remove(instance, args.agent, scope or "agent", args.entry_id, project=project)
     if args.command == "history":
-        return memory_history(instance, args.agent, scope, args.limit, project=project)
+        return memory_history(
+            instance,
+            args.agent,
+            scope,
+            args.limit,
+            project=project,
+            before=args.before,
+            all_pages=args.all,
+        )
     if args.command == "show":
         return memory_show(instance, args.agent, args.revision, project=project)
     if args.command == "diff":
@@ -400,11 +433,15 @@ def dispatch_automation_command(
     if args.command == "show":
         return cron_show(instance, args.id)
     if args.command in {"activity", "overview"}:
-        return cron_report(instance, args.command, args.cursor, args.json)
+        return cron_report(instance, args.command, args.cursor, args.json, args.limit, args.all)
     if args.command == "events":
-        return cron_events(instance, args.start, args.end, args.cursor, args.json)
+        return cron_events(
+            instance, args.start, args.end, args.cursor, args.json, args.limit, args.all
+        )
     if args.command == "runs":
-        return cron_runs(instance, args.id, args.before, args.limit, args.failed, args.json)
+        return cron_runs(
+            instance, args.id, args.before, args.limit, args.failed, args.json, args.all
+        )
     if args.command == "mark-read":
         return cron_mark_read(instance, args.id, args.through, args.alert_at)
     if args.command == "convert-to-reminder":
@@ -711,6 +748,18 @@ def dispatch_statistics_command(
 
     if args.command.startswith("period-"):
         return statistics_period(instance, args.command)
+    if args.command == "run-activity" and (args.limit is not None or args.offset or args.all):
+        from cli.statistics_management import statistics_run_activity
+
+        return statistics_run_activity(
+            instance,
+            args.since,
+            args.until,
+            limit=args.limit,
+            offset=args.offset,
+            all_rows=args.all,
+            json_output=args.json,
+        )
     if args.period or args.json:
         return statistics_report(
             instance,
@@ -740,7 +789,9 @@ def dispatch_debug_command(
     if args.command == "traces":
         return trace_list_fn(instance)
     if args.command == "speech-list":
-        return debug_speech_recordings(instance, limit=args.limit, offset=args.offset)
+        return debug_speech_recordings(
+            instance, limit=args.limit, offset=args.offset, all_rows=args.all
+        )
     if args.command == "speech-show":
         return debug_speech_recordings(instance, recording_id=args.recording_id)
     if args.command == "speech-clear":

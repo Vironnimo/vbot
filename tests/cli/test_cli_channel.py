@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -543,6 +544,16 @@ def test_channel_whatsapp_status_omits_the_private_qr_and_reports_setup_attentio
     assert "private-qr" not in out + err
     assert "Install Node.js" in out
     assert "WhatsApp needs attention" in err
+
+    code, out, err = run_cli("channel", "whatsapp", "status", "wa", "--json")
+    assert code == 0
+    assert json.loads(out)["result"] == {
+        "id": "wa",
+        "installed": False,
+        "setup": "failed",
+        "error": "Install Node.js",
+    }
+    assert "private-qr" not in out + err
 
 
 def test_channel_whatsapp_pair_can_reset_the_linked_account(rpc: FakeRpc, run_cli: RunCli) -> None:

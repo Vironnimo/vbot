@@ -442,7 +442,12 @@ def devices_logout(
                 message = f"Deleted this computer's unusable sign-in or pairing for {origin}."
             else:
                 message = f"This computer has no sign-in for {origin}; nothing was changed."
-            return CommandResult(ok=True, message=message, instance=instance)
+            return CommandResult(
+                ok=True,
+                message=message,
+                instance=instance,
+                data={"origin": origin, "local": local, "revocation": "not_requested"},
+            )
     except SignInStoreError as exc:
         return CommandResult(ok=False, message=f"{exc}. Nothing was changed.", instance=instance)
     device = f'"{_shown(sign_in.device_name)}" (device {_shown(sign_in.device_id)})'
@@ -467,6 +472,12 @@ def devices_logout(
             f"After fixing the store, use vbot devices logout {origin} if you still want "
             "to remove this computer's current sign-in.",
             instance=instance,
+            data={
+                "origin": origin,
+                "device_id": sign_in.device_id,
+                "local": "unconfirmed",
+                "revocation": revoked,
+            },
         )
     if local == "replaced":
         local_result = f"Kept this computer's newer sign-in or pairing for {origin}."
@@ -478,6 +489,12 @@ def devices_logout(
         ok=True,
         message=f"{local_result} {remote_result}",
         instance=instance,
+        data={
+            "origin": origin,
+            "device_id": sign_in.device_id,
+            "local": local,
+            "revocation": revoked,
+        },
         attention=() if revoked != "unconfirmed" else ("server-side revocation is unconfirmed",),
     )
 

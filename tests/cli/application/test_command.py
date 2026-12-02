@@ -429,6 +429,13 @@ def test_native_update_readable_output_uses_shared_status_markers(
         assert "vbot update activate upd_output" in output
     if code:
         assert "test-error" in output
+    monkeypatch.setattr(operations, "wait", lambda *_: terminal)
+    assert run(["update", "--json"]) == code
+    document = json.loads(capsys.readouterr().out)
+    assert document["ok"] is (code == 0)
+    assert document["result"] == operations.public_result(terminal)
+    if code:
+        assert document["error"]["message"] == "test-error"
 
 
 @pytest.mark.parametrize("kind", ["channel", "release", "restoring"])
@@ -661,6 +668,7 @@ def test_access_mode_change_refuses_what_the_server_could_not_start_with(
         (True, [], "", False),
         (True, [], "y", True),
         (True, ["--yes"], None, True),
+        (True, ["--json"], None, True),
         (False, [], None, True),
     ],
 )
@@ -694,7 +702,13 @@ def test_update_prints_skipped_warnings_before_acceptance(
 
     monkeypatch.setattr(operations, "request_update", accept)
     assert run(["update", "--detach", *args]) == 0
-    output = capsys.readouterr().out
+    captured = capsys.readouterr()
+    output = captured.out
+    if "--json" in args:
+        document = json.loads(captured.out)
+        assert document["ok"] and document["result"]["phase"] == "queued"
+        assert not document["result"]["complete"]
+        output = captured.err
     assert output.index("Back up 1.2.5.") < output.index("Back up 1.2.4.")
     assert bool(accepted) == proceed
 

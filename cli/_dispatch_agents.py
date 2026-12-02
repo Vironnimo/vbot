@@ -8,9 +8,9 @@ from collections.abc import Callable
 from typing import Any, Literal
 
 from cli import agent_secret_management as secrets
-from cli._input import _read_secret
+from cli._input import _read_secret, _read_stdin_utf8, _read_text_file, stdin_is_terminal
 from cli._roster_order import reorder_roster
-from cli.agent_management import PermissionEdit
+from cli.agent_management import PermissionEdit, agent_soul
 from cli.archive_management import archive_list, archive_purge, archive_restore, archive_show
 from cli.chat_management import ChatRequest, chat
 from cli.data_store_management import (
@@ -32,6 +32,7 @@ from cli.data_store_management import (
     data_store_status,
     data_store_unregister,
 )
+from cli.formatting import inline_text
 from cli.project_management import (
     project_add,
     project_clear_override,
@@ -75,6 +76,30 @@ def dispatch_agent_command(
         return list_agents(instance)
     if args.command == "show":
         return show_agent(instance, args.id)
+    if args.command == "soul":
+        content = None
+        if args.soul_command == "set":
+            try:
+                if args.stdin:
+                    if stdin_is_terminal():
+                        raise ValueError("Pipe UTF-8 text into --stdin or pass --file <path>.")
+                    content = _read_stdin_utf8(preserve_newlines=True)
+                else:
+                    content = _read_text_file(args.content_file, preserve_newlines=True)
+            except UnicodeDecodeError:
+                return CommandResult(
+                    False, "SOUL.md input must be UTF-8 on stdin.", instance, refused=True
+                )
+            except (OSError, ValueError) as error:
+                return CommandResult(
+                    False,
+                    f"Cannot read SOUL.md input: {inline_text(error)}",
+                    instance,
+                    refused=True,
+                )
+        return agent_soul(
+            instance, args.id, revision=getattr(args, "revision", None), content=content
+        )
     placement = getattr(args, "placement", None)
     owner = getattr(args, "owner", None)
     if (placement == "private") != bool(owner) or (owner is not None and placement != "private"):
@@ -435,6 +460,7 @@ def dispatch_session_command(
             run_id=args.run,
             entry=args.entry,
             offset=args.offset,
+            all_pages=args.all,
             json_output=args.json,
         )
     if args.command == "usage":
@@ -447,6 +473,9 @@ def dispatch_session_command(
             args.query,
             own=args.own,
             after_entry=args.after_entry,
+            limit=args.limit,
+            cursor=args.cursor,
+            all_pages=args.all,
             json_output=args.json,
         )
     if args.command == "list":
@@ -550,7 +579,9 @@ def dispatch_archive_command(args: argparse.Namespace, instance: ServerInstance)
             all_pages=args.all,
         )
     if args.command == "show":
-        return archive_show(instance, args.entry_id)
+        return archive_show(
+            instance, args.entry_id, limit=args.limit, offset=args.offset, all_pages=args.all
+        )
     if args.command == "restore":
         return archive_restore(instance, args.entry_id, args.target_id)
     if args.command == "purge":
@@ -590,6 +621,7 @@ def dispatch_chat_command(
             agent=args.agent,
             prompt=args.prompt,
             prompt_file=args.prompt_file,
+            wait_seconds=args.wait,
             content_mode=content_mode,
             session_id=args.session,
             continue_latest=args.continue_latest,
@@ -775,5 +807,7 @@ def dispatch_agent_secrets_command(
                 container=args.container,
                 query=args.query,
                 offset=args.offset,
+                limit=args.limit,
+                all_pages=args.all,
             )
     raise ValueError(f"Unsupported agent-secrets command: {args.command}")

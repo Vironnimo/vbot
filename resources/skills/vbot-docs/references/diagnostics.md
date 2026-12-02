@@ -2,16 +2,16 @@
 
 ## Server activity and Recall
 
-Use `vbot activity list` to see background operations, their progress and any reported failure or required action. Use `vbot recall status` for the server's conversation-search backend, semantic indexing progress and its last error.
+Use `vbot activity list` to see background operations, their progress and any reported failure or required action. Add `--all` for every reported operation. Use `vbot recall status` for the server's conversation-search backend, semantic indexing progress and its last error. If the user wants to rebuild the search index, the WebUI offers Rebuild under Settings > Conversation search when a rebuild is available.
 
 ## Logs
 
 ```bash
 vbot log list
-vbot log read <daily-log-name> [--limit <count>] [--level error] [--query <text>]
+vbot log read <daily-log-name> --page-size 20 --level error
 ```
 
-- `list` shows daily log files newest-first. `read` takes the name exactly as listed (`<date>.log`) and prints the newest 100 parsed entries by default, in chronological order. `--query` searches timestamps, levels, logger names, messages and continuation lines without matching case. Combine it with `--level` to narrow the matches; `--limit 0` prints all matches. The summary states how many matches are shown; a `+` means older pages were not needed to fill the limit. This is a snapshot, not a live tail.
+- Use the file name from `log list`. With `--page-size`, follow `Next:` to read older entries. Add `--json` for complete entries on a page. Without paging flags, `log read` prints the newest 100 matches in full, in file order. `--limit N` sets the count. `--query` matches timestamps, levels, logger names, messages and continuation lines without matching case. Use `--all` or `--limit 0` to read every match.
 
 ## Debug traces: raw Provider traffic
 
@@ -30,7 +30,7 @@ vbot debug clear
 
 ## Speech debug recordings
 
-Use `vbot debug speech list` to find a recording id on the selected server. `vbot debug speech show <recording-id>` gives the full stored transcript or error. To remove all speech debug recordings there, use `vbot debug speech clear --yes`; Provider traces are managed separately.
+Use `vbot debug speech list` to find a recording by timestamp, duration and size on the selected server. Add `--all` to list every retained recording. `vbot debug speech show <recording-id>` gives its metadata and full stored transcript or error. To listen to the original audio, open the recording in the WebUI under Settings > Debug > Speech recognition with Debug mode enabled. To remove all speech debug recordings there, use `vbot debug speech clear --yes`; Provider traces are managed separately.
 
 ## Performance: server responsiveness and timelines
 
@@ -75,7 +75,7 @@ vbot statistics skills   [--since <iso>] [--until <iso>]
 
 - `--since` and `--until` take ISO timestamps with a UTC offset (e.g. `2026-06-01T00:00:00Z`); the server rounds them down and up to whole hours. Omit both for all time or use `--period` for the shared period.
 - `activity` shows active days, streaks and user-initiated Runs, and `extensions` shows activity and usage by Extension. Use `--json` when processing the complete underlying report section in code.
-- To find Runs that overlapped a change in Provider usage, use `vbot statistics run-activity --since <start> --until <end>` with the exact timestamps and their UTC offsets. Token counts describe the whole Run, including work outside that interval.
+- To find Runs that overlapped a change in Provider usage, use `vbot statistics run-activity --since <start> --until <end>` with the exact timestamps and their UTC offsets. Add `--all` when the task needs every overlapping Run. Token counts describe the whole Run, including work outside that interval.
 - Ranked Provider/Model/Run/error/Tool breakdowns show at most the top 20 rows; totals cover the selected window.
 - `overview` = totals and activity; `usage` = tokens per provider/model incl. cache figures; `runs` = durations and cancel/failure rates; `compactions` = checkpoints, reclaimed context, and per-Session breakdowns; `errors` = Run errors by kind/provider/model; `failures` = failed Model requests by failure class; `tools` = per-tool call counts and error rates.
 - `skills` reports Skill usage for delete/improve decisions: it separates Skills whose recorded offers produced no conversion from Skills with no offer data, then per Skill shows origins, `offered` (Sessions whose catalog recorded it), `activated` (all Sessions that loaded it), `activated_after_offer`, `offer_conversion`, and last activation.

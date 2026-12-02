@@ -75,7 +75,7 @@ def test_debug_probe_prints_the_model_preview_and_the_trace_hint(
             "trace_id": "abc123",
             "status_code": 200,
             "duration_ms": 412,
-            "raw_response": "{}",
+            "raw_response": "private-provider-response",
             "model_preview": {
                 "model_count": 2,
                 "models": [
@@ -100,6 +100,11 @@ def test_debug_probe_prints_the_model_preview_and_the_trace_hint(
         "debug trace abc123",
     ):
         assert line in out
+    code, out, _ = run_cli("debug", "probe", "openai", "--connection", "openai:api-key", "--json")
+    assert code == 0
+    result = json.loads(out)["result"]
+    assert result["model_preview"]["model_count"] == 2
+    assert result["trace_id"] == "abc123" and "private-provider-response" not in out
     rpc.reply(
         "debug.model_probe",
         {
@@ -131,6 +136,9 @@ def test_debug_speech_lists_metadata_and_shows_the_selected_recording(
     code, out, _ = run_cli("debug", "speech", "list", "--limit", "1")
     assert code == 0 and "two" in out and "private transcript" not in out
     assert "debug speech list --offset 1 --limit 1 --host" in out
+    code, out, _ = run_cli("debug", "speech", "list", "--limit", "1", "--all", "--json")
+    assert code == 0 and "private transcript" not in out
+    assert [r["recording_id"] for r in json.loads(out)["result"]["recordings"]] == ["two", "one"]
     code, out, _ = run_cli("debug", "speech", "show", "one")
     assert code == 0 and json.loads(out) == recordings[1]
     code, out, _ = run_cli("debug", "speech", "show", "absent")

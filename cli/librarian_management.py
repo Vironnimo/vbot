@@ -7,9 +7,11 @@ from collections.abc import Mapping
 from dataclasses import replace
 from typing import Any
 
+from cli._pagination import list_result, paging_requested
 from cli._recovery import format_command, target_options
 from cli.formatting import inline_text
 from cli.formatting import string_or_default as _string_or_default
+from cli.rpc_client import public_fields
 from cli.rpc_client import rpc_call as _rpc_call
 from cli.server_management import CommandResult, ServerInstance
 from cli.skill_management import format_skill_revision
@@ -66,11 +68,20 @@ _MODEL_HINT = (
 def librarian_overview(instance: ServerInstance) -> CommandResult:
     """Show whether the Librarian is available and its recent passes (`librarian.overview`)."""
 
-    payload = _rpc_call(instance, "librarian.overview", {})
+    params = {"all_retained": True} if paging_requested() else {}
+    payload = _rpc_call(instance, "librarian.overview", params)
     if not payload.ok:
         return payload.to_command_result()
-    return CommandResult(
-        ok=True, message="\n".join(_format_overview(payload.data)), instance=instance
+    passes = payload.data.get("passes")
+    if not isinstance(passes, list) or not all(isinstance(row, dict) for row in passes):
+        return CommandResult(
+            False, "The server returned no valid Librarian pass history.", instance
+        )
+    return list_result(
+        instance,
+        passes,
+        lambda page: "\n".join(_format_overview({**payload.data, "passes": page})),
+        project=lambda page: {**payload.data, "passes": page},
     )
 
 
@@ -80,10 +91,21 @@ def librarian_status(instance: ServerInstance, agent_id: str) -> CommandResult:
     payload = _rpc_call(instance, "librarian.status", {"agent_id": agent_id})
     if not payload.ok:
         return payload.to_command_result()
-    return CommandResult(
-        ok=True,
-        message="\n".join(_format_status(instance, agent_id, payload.data)),
-        instance=instance,
+    passes = payload.data.get("passes", [])
+    if not isinstance(passes, list) or not all(isinstance(row, dict) for row in passes):
+        return CommandResult(
+            False, "The server returned no valid Librarian pass history.", instance
+        )
+
+    def render(page: list[dict[str, Any]]) -> str:
+        if page and passes and page[0] != passes[0]:
+            lines = [f"Earlier Librarian passes of {agent_id}, newest first:"]
+            lines.extend(f"- {_pass_line(record, agent=False)}" for record in page)
+            return "\n".join(lines)
+        return "\n".join(_format_status(instance, agent_id, {**payload.data, "passes": page}))
+
+    return list_result(
+        instance, passes, render, project=lambda page: {**payload.data, "passes": page}
     )
 
 
@@ -98,7 +120,15 @@ def librarian_run(instance: ServerInstance, agent_id: str) -> CommandResult:
         "see its result with: "
         + format_command(("vbot", "librarian", "status", agent_id, *target_options(instance))),
     ]
-    return CommandResult(ok=True, message="\n".join(lines), instance=instance)
+    return CommandResult(
+        ok=True,
+        message="\n".join(lines),
+        instance=instance,
+        data={
+            "agent_id": agent_id,
+            **public_fields(payload.data, "running", "running_session_id", "running_since"),
+        },
+    )
 
 
 def librarian_undo(
@@ -126,7 +156,7 @@ def librarian_undo(
             ]
         )
     )
-    return CommandResult(ok=True, message=message, instance=instance)
+    return CommandResult(ok=True, message=message, instance=instance, data=payload.data)
 
 
 def _format_overview(data: Mapping[str, Any]) -> list[str]:

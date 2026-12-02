@@ -5,10 +5,12 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Iterable, Mapping
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from cli.rpc_client import RpcPayload, rpc_call
+from cli._pagination import list_result
+from cli.rpc_client import RpcPayload, public_fields, rpc_call
 from cli.server_management import (
     CommandResult,
     HealthProbeResult,
@@ -63,6 +65,7 @@ def data_store_status(instance: ServerInstance, *, verify_search: bool = False) 
         return CommandResult(
             ok=payload.data.get("state") not in _FAILED_STATES,
             message=_dump(payload.data),
+            data=payload.data,
             instance=instance,
         )
     if (
@@ -78,6 +81,7 @@ def data_store_status(instance: ServerInstance, *, verify_search: bool = False) 
     return CommandResult(
         ok=projection["state"] not in _FAILED_STATES,
         message=_dump(projection),
+        data=projection,
         instance=instance,
         health=health,
     )
@@ -126,9 +130,11 @@ def data_store_unregister(instance: ServerInstance, name: str, confirm: bool) ->
             released = unregister_database(instance.data_dir, name)
     except (OSError, ValueError, DatabaseError) as exc:
         return CommandResult(ok=False, message=str(exc), instance=instance, health=health)
+    result = {"unregistered": _released_projection(released), "source": "local"}
     return CommandResult(
         ok=True,
-        message=_dump({"unregistered": _released_projection(released), "source": "local"}),
+        message=_dump(result),
+        data=result,
         instance=instance,
         health=health,
     )
@@ -196,7 +202,7 @@ def data_store_snapshot_list(instance: ServerInstance) -> CommandResult:
         )
     except DatabaseError as exc:
         return CommandResult(ok=False, message=str(exc), instance=instance)
-    return _json_result(instance, {"snapshots": summaries})
+    return _json_list(instance, "snapshots", summaries)
 
 
 def data_store_snapshot_verify(instance: ServerInstance, snapshot_id: str) -> CommandResult:
@@ -287,9 +293,17 @@ def data_store_snapshot_restore(
             message=f"snapshot cannot be restored: {snapshot_id}: {exc}",
             instance=instance,
         )
+
+    def apply() -> tuple[str, dict[str, Any]]:
+        restored = restore_and_verify(snapshot)
+        details = asdict(restored)
+        if restored.documents and restored.documents.quarantine is not None:
+            details["documents"]["quarantine"] = restored.documents.quarantine.as_posix()
+        return _describe_restore(restored), details
+
     return _change_while_stopped(
         instance,
-        lambda: _describe_restore(restore_and_verify(snapshot)),
+        apply,
         action="restore",
         subject=f"data snapshot {snapshot_id}",
         done=f"restored data snapshot {snapshot_id}",
@@ -314,7 +328,7 @@ def data_store_config_backup_list(instance: ServerInstance) -> CommandResult:
             if backup.files.get(path) != older.get(path)
         )
         items.append(item)
-    return _json_result(instance, {"config_backups": items})
+    return _json_list(instance, "config_backups", items)
 
 
 def data_store_config_backup_show(instance: ServerInstance, backup_id: str) -> CommandResult:
@@ -394,10 +408,16 @@ def data_store_config_backup_restore(
                 + _describe_config_restore(plan)
                 + ")",
                 instance=instance,
+                data=asdict(plan),
             )
+
+        def apply() -> tuple[str, dict[str, Any]]:
+            restored = restore(check_only=False)
+            return _describe_config_restore(restored), asdict(restored)
+
         return _change_while_stopped(
             instance,
-            lambda: _describe_config_restore(restore(check_only=False)),
+            apply,
             action="restore",
             subject=f"configuration backup {backup_id}",
             done=f"restored configuration backup {backup_id}",
@@ -439,6 +459,7 @@ def data_store_secrets_status(instance: ServerInstance) -> CommandResult:
     return CommandResult(
         ok=projection["state"] != "unavailable",
         message=_dump(projection),
+        data=projection,
         instance=instance,
     )
 
@@ -453,7 +474,17 @@ def data_store_secrets_list(instance: ServerInstance) -> CommandResult:
     """
     payload = rpc_call(instance, "secrets.list", {})
     if payload.ok:
-        return _json_result(instance, payload.data)
+        credentials = payload.data.get("credentials")
+        if not isinstance(credentials, list):
+            return CommandResult(False, "RPC result missing credentials list", instance)
+        public = [
+            public_fields(row, "name", "configured", "source", "damaged")
+            for row in credentials
+            if isinstance(row, Mapping)
+        ]
+        return _json_list(
+            instance, "credentials", public, public_fields(payload.data, "state", "reason")
+        )
     health = _stopped_server_health(instance, payload)
     if isinstance(health, CommandResult):
         return health
@@ -465,25 +496,32 @@ def data_store_secrets_list(instance: ServerInstance) -> CommandResult:
     damaged = {
         entry.partition("/")[2] for entry in status.damaged if entry.startswith(f"{CREDENTIALS}/")
     }
-    projection = {
-        "state": status.state,
-        "reason": status.reason,
-        "credentials": [
-            {
-                "name": name,
-                "configured": bool(values.get(name, "").strip()),
-                "source": "data_dir" if name in values else None,
-                "damaged": name in damaged,
-            }
-            for name in store.entry_names(CREDENTIALS)
-        ],
-        "local": True,
-    }
-    return CommandResult(
-        ok=status.state != "unavailable",
-        message=_dump(projection),
-        instance=instance,
-        health=health,
+    credentials = [
+        {
+            "name": name,
+            "configured": bool(values.get(name, "").strip()),
+            "source": "data_dir" if name in values else None,
+            "damaged": name in damaged,
+        }
+        for name in store.entry_names(CREDENTIALS)
+    ]
+    result = _json_list(
+        instance,
+        "credentials",
+        credentials,
+        {"state": status.state, "reason": status.reason, "local": True},
+    )
+    return replace(result, ok=result.ok and status.state != "unavailable", health=health)
+
+
+def _json_list(
+    instance: ServerInstance, key: str, items: list[Any], context: Mapping[str, Any] | None = None
+) -> CommandResult:
+    def project(page: list[Any]) -> dict[str, Any]:
+        return {**(context or {}), key: page}
+
+    return list_result(
+        instance, items, lambda page: _dump(project(page)), project=project, json_text=True
     )
 
 
@@ -501,7 +539,9 @@ def data_store_secrets_set(instance: ServerInstance, name: str, value: str) -> C
         )
     payload = rpc_call(instance, "secrets.set", {"name": name, "value": value})
     if payload.ok:
-        return _json_result(instance, payload.data)
+        return _json_result(
+            instance, public_fields(payload.data, "name", "configured", "source", "changed")
+        )
     health = _stopped_server_health(instance, payload)
     if isinstance(health, CommandResult):
         return health
@@ -524,7 +564,9 @@ def data_store_secrets_unset(instance: ServerInstance, name: str) -> CommandResu
         )
     payload = rpc_call(instance, "secrets.unset", {"name": name})
     if payload.ok:
-        return _json_result(instance, payload.data)
+        return _json_result(
+            instance, public_fields(payload.data, "name", "configured", "source", "removed")
+        )
     health = _stopped_server_health(instance, payload)
     if isinstance(health, CommandResult):
         return health
@@ -554,8 +596,9 @@ def _change_credential_locally(
             result = change(StorageManager(instance.data_dir))
     except (OSError, StorageError) as exc:
         return CommandResult(ok=False, message=str(exc), instance=instance, health=health)
+    result["local"] = True
     return CommandResult(
-        ok=True, message=_dump({**result, "local": True}), instance=instance, health=health
+        ok=True, message=_dump(result), data=result, instance=instance, health=health
     )
 
 
@@ -619,6 +662,7 @@ def data_store_secrets_convert(instance: ServerInstance, confirm: bool) -> Comma
         return CommandResult(
             ok=True,
             message="no plaintext credential files; nothing to convert",
+            data={"changed": False},
             instance=instance,
         )
     if status.state == "unavailable":
@@ -631,7 +675,7 @@ def data_store_secrets_convert(instance: ServerInstance, confirm: bool) -> Comma
             instance=instance,
         )
 
-    def convert() -> str:
+    def convert() -> tuple[str, dict[str, Any]]:
         # An explicit import never removes an entry; only a pending update's does.
         imported = import_plaintext_credentials(store, remove_missing=False)
         retired = retire_plaintext_credentials(store)
@@ -665,7 +709,10 @@ def data_store_secrets_convert(instance: ServerInstance, confirm: bool) -> Comma
                 parts.append(
                     "some configuration-backup copies remain until a later start purges them"
                 )
-        return "; ".join(parts) or "nothing changed"
+        return "; ".join(parts) or "nothing changed", {
+            "imported": asdict(imported) if imported is not None else None,
+            "retired": asdict(retired) if retired is not None else None,
+        }
 
     return _change_while_stopped(
         instance,
@@ -725,10 +772,11 @@ def data_store_convert(instance: ServerInstance, confirm: bool) -> CommandResult
         return CommandResult(
             ok=True,
             message="every document has the current format; nothing to convert",
+            data={"changed": False},
             instance=instance,
         )
 
-    def convert() -> str:
+    def convert() -> tuple[str, dict[str, Any]]:
         automation = pending_automation_documents(data_dir)
         if automation:
             marker = read_marker(data_dir)
@@ -768,7 +816,12 @@ def data_store_convert(instance: ServerInstance, confirm: bool) -> CommandResult
                 + ", ".join(live.invalid)
                 + " unchanged: not readable as JSON; `vbot doctor config` names the problem"
             )
-        return "; ".join(parts) or "nothing changed"
+        return "; ".join(parts) or "nothing changed", {
+            "automation_converted": bool(automation),
+            "projects_converted": live.converted,
+            "archived_projects_converted": archived,
+            "invalid": live.invalid,
+        }
 
     return _change_while_stopped(
         instance,
@@ -845,7 +898,7 @@ def data_store_secrets_reset(instance: ServerInstance, confirm: bool) -> Command
                 instance=instance,
             )
 
-    def reset() -> str:
+    def reset() -> tuple[str, dict[str, Any]]:
         replaced = store.reset()
         kept = (
             "the old store was already gone"
@@ -855,7 +908,11 @@ def data_store_secrets_reset(instance: ServerInstance, confirm: bool) -> Command
         )
         return (
             f"{kept}; the new key is at {replaced.status.key_location}; enter the "
-            "credentials and OAuth logins again"
+            "credentials and OAuth logins again",
+            {
+                "quarantine": replaced.quarantine.as_posix() if replaced.quarantine else None,
+                "key_location": replaced.status.key_location,
+            },
         )
 
     return _change_while_stopped(
@@ -896,6 +953,7 @@ def _server_secret_store(instance: ServerInstance) -> dict[str, Any] | CommandRe
             ),
             instance=instance,
             health=health,
+            failure=payload.failure,
         )
     try:
         ports = live_server_ports(instance.data_dir)
@@ -923,7 +981,7 @@ def _server_secret_store(instance: ServerInstance) -> dict[str, Any] | CommandRe
 
 def _change_while_stopped(
     instance: ServerInstance,
-    change: Callable[[], str],
+    change: Callable[[], tuple[str, dict[str, Any]]],
     *,
     action: str,
     subject: str,
@@ -965,7 +1023,7 @@ def _change_while_stopped(
         )
     try:
         with offline_data_change(instance.data_dir):
-            described = change()
+            described, details = change()
     except (OSError, ValueError, DatabaseError, StorageError) as exc:
         # The server stays stopped: the data directory may be part-way changed.
         return CommandResult(
@@ -973,6 +1031,11 @@ def _change_while_stopped(
             message=f"{subject} {action} failed: {exc}",
             instance=instance,
             health=health,
+            data={
+                "change_status": "unknown",
+                "server_was_running": was_running,
+                "restart_status": "not_attempted",
+            },
         )
     restarted: CommandResult | None = None
     if was_running:
@@ -985,6 +1048,13 @@ def _change_while_stopped(
                 ),
                 instance=instance,
                 health=restarted.health,
+                failure=restarted.failure,
+                data={
+                    **details,
+                    "change_status": "completed",
+                    "server_was_running": True,
+                    "restart_status": "failed",
+                },
             )
     return CommandResult(
         ok=True,
@@ -993,6 +1063,12 @@ def _change_while_stopped(
         ),
         instance=instance,
         health=health,
+        data={
+            **details,
+            "change_status": "completed",
+            "server_was_running": was_running,
+            "restart_status": "completed" if was_running else "not_needed",
+        },
     )
 
 
@@ -1102,7 +1178,7 @@ def _snapshot_path(instance: ServerInstance, snapshot_id: str) -> Path:
 
 
 def _json_result(instance: ServerInstance, data: Any) -> CommandResult:
-    return CommandResult(ok=True, message=_dump(data), instance=instance)
+    return CommandResult(ok=True, message=_dump(data), data=data, instance=instance)
 
 
 def _dump(data: Any) -> str:

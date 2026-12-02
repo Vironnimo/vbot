@@ -14,11 +14,14 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Sequence
+from dataclasses import replace
 from difflib import get_close_matches
 from typing import Any
 
 from cli._input import _read_stdin_utf8, _read_text_file, document_file_review
+from cli._pagination import list_result
 from cli.formatting import string_or_default as _string_or_default
+from cli.rpc_client import public_fields
 from cli.rpc_client import rpc_call as _rpc_call
 from cli.server_management import CommandResult, ServerInstance
 
@@ -37,10 +40,14 @@ def extensions_list(instance: ServerInstance) -> CommandResult:
     extensions = _load_extensions(instance)
     if isinstance(extensions, CommandResult):
         return extensions
-    return CommandResult(
-        ok=True,
-        message=_format_extension_rows(extensions),
-        instance=instance,
+    result = list_result(
+        instance,
+        extensions,
+        _format_extension_rows,
+        project=lambda page: {"extensions": [_public_extension(row) for row in page]},
+    )
+    return replace(
+        result,
         attention=("Some Extensions failed to load; see their diagnostics",)
         if any(isinstance(item, dict) and item.get("status") == "failed" for item in extensions)
         else (),
@@ -63,6 +70,7 @@ def extensions_reload(instance: ServerInstance) -> CommandResult:
             ok=False, message="RPC result missing extensions list", instance=instance
         )
     return CommandResult(
+        data={"extensions": [_public_extension(ext) for ext in extensions]},
         ok=not any(isinstance(ext, dict) and ext.get("status") == "failed" for ext in extensions),
         message=_format_reload_summary(extensions),
         instance=instance,
@@ -118,6 +126,7 @@ def _set_disabled(instance: ServerInstance, name: str, *, disable: bool) -> Comm
         disabled = section["disabled"]
         if disable and name in disabled:
             return CommandResult(
+                data={"name": name, "enabled": False, "changed": False},
                 ok=True,
                 message=f"extension '{name}' is already disabled (no change)",
                 instance=instance,
@@ -137,7 +146,10 @@ def _set_disabled(instance: ServerInstance, name: str, *, disable: bool) -> Comm
         if update.ok:
             if disable:
                 return CommandResult(
-                    ok=True, message=f"extension '{name}' disabled", instance=instance
+                    data={"name": name, "enabled": False, "changed": True},
+                    ok=True,
+                    message=f"extension '{name}' disabled",
+                    instance=instance,
                 )
             return _enabled_result(instance, name)
         if update.failure is None or update.failure.code != _SETTINGS_CONFLICT:
@@ -183,14 +195,29 @@ def _enabled_result(instance: ServerInstance, name: str) -> CommandResult:
             "setting is already saved."
         )
         return CommandResult(
-            ok=False, message="\n".join(lines), instance=instance, failure=extensions.failure
+            data={"name": name, "enabled": True, "saved": True},
+            ok=False,
+            message="\n".join(lines),
+            instance=instance,
+            failure=extensions.failure,
         )
     record = _find_extension(extensions, name)
     loaded = record is not None and record.get("status") == "loaded"
     lines.append(f"status: {record.get('status', 'unknown') if record else 'missing'}")
     if record and record.get("error"):
         lines.append(f"error: {record['error']}")
-    return CommandResult(ok=loaded, message="\n".join(lines), instance=instance)
+    return CommandResult(
+        data={
+            "name": name,
+            "enabled": True,
+            "saved": True,
+            "status": record.get("status", "unknown") if record else "missing",
+            **(public_fields(record, "error") if record else {}),
+        },
+        ok=loaded,
+        message="\n".join(lines),
+        instance=instance,
+    )
 
 
 def extensions_show(instance: ServerInstance, name: str) -> CommandResult:
@@ -213,7 +240,12 @@ def extensions_show(instance: ServerInstance, name: str) -> CommandResult:
             message=_format_unknown_extension(name, _known_names(extensions)),
             instance=instance,
         )
-    return CommandResult(ok=True, message=_format_extension_settings(record), instance=instance)
+    return CommandResult(
+        data=_public_settings(record),
+        ok=True,
+        message=_format_extension_settings(record),
+        instance=instance,
+    )
 
 
 def extensions_set(instance: ServerInstance, name: str, field: str, value: str) -> CommandResult:
@@ -278,7 +310,12 @@ def _set_secret(instance: ServerInstance, name: str, field: str, value: str) -> 
         message = f"secret '{field}' set for '{name}' (stored in the Secret Store, applied live)"
     else:
         message = f"secret '{field}' cleared for '{name}'"
-    return CommandResult(ok=True, message=message, instance=instance)
+    return CommandResult(
+        data={"name": name, "field": field, "set": bool(result.data.get("set"))},
+        ok=True,
+        message=message,
+        instance=instance,
+    )
 
 
 def _set_config_value(instance: ServerInstance, name: str, field: str, value: Any) -> CommandResult:
@@ -293,7 +330,12 @@ def _set_config_value(instance: ServerInstance, name: str, field: str, value: An
         return update.to_command_result()
 
     message = f"set '{name}.{field}' = {json.dumps(value)} (applied live)"
-    return CommandResult(ok=True, message=message, instance=instance)
+    return CommandResult(
+        data={"name": name, "field": field, "value": value},
+        ok=True,
+        message=message,
+        instance=instance,
+    )
 
 
 def _coerce_value(field_type: str, value: str) -> tuple[Any, str | None]:
@@ -362,6 +404,66 @@ def _format_extension_settings(record: dict[str, Any]) -> str:
             lines.append(_format_settings_field(declaration, config))
     lines.append(f"set with: vbot extensions set {name} <field> <value>")
     return "\n".join(lines)
+
+
+def _public_extension(row: object) -> dict[str, Any]:
+    if not isinstance(row, dict):
+        return {}
+    result = public_fields(
+        row,
+        "name",
+        "status",
+        "version",
+        "description",
+        "error",
+        "overridden_by",
+        "ready_state",
+        "capability_errors",
+    )
+    if isinstance(capabilities := row.get("capabilities"), dict):
+        result["capabilities"] = public_fields(
+            capabilities, "hooks", "recall_backends", "startup", "shutdown"
+        )
+        if isinstance(tools := capabilities.get("tools"), list):
+            result["capabilities"]["tools"] = [
+                public_fields(tool, "name", "ready") for tool in tools if isinstance(tool, dict)
+            ]
+    return result
+
+
+def _public_settings(record: dict[str, Any]) -> dict[str, Any]:
+    result = public_fields(record, "name", "status")
+    config = record.get("config")
+    schema = record.get("settings_schema")
+    if not isinstance(schema, list):
+        if isinstance(config, dict) and record.get("status") == "loaded":
+            result["config"] = config
+        return result
+    fields = []
+    for declaration in schema:
+        if not isinstance(declaration, dict):
+            continue
+        field = public_fields(
+            declaration,
+            "key",
+            "type",
+            "label",
+            "description",
+            "options",
+            "min",
+            "max",
+            "step",
+            "required",
+        )
+        if field.get("type") == "secret":
+            field["set"] = bool(declaration.get("set"))
+        else:
+            field.update(public_fields(declaration, "default"))
+            if isinstance(config, dict) and field.get("key") in config:
+                field["value"] = config[field["key"]]
+        fields.append(field)
+    result["fields"] = fields
+    return result
 
 
 def _format_settings_field(declaration: dict[str, Any], config: dict[str, Any]) -> str:
@@ -557,20 +659,20 @@ def extensions_operation(instance: ServerInstance, name: str, tokens: list[str])
         summary = [
             {key: item.get(key) for key in ("name", "description", "secret")} for item in operations
         ]
-        return CommandResult(
-            ok=True,
-            message=json.dumps(
-                {
-                    "operations": summary,
-                    "next": (
-                        f"vbot extensions run {name} <operation> --help for the complete argument "
-                        "schema; keep the same target options"
-                    ),
-                },
-                indent=2,
-                ensure_ascii=False,
-            ),
-            instance=instance,
+        next_step = (
+            f"vbot extensions run {name} <operation> --help for the complete argument "
+            "schema; keep the same target options"
+        )
+
+        def project(page: list[dict[str, Any]]) -> dict[str, Any]:
+            return {"operations": page, "next": next_step}
+
+        return list_result(
+            instance,
+            summary,
+            lambda page: json.dumps(project(page), indent=2, ensure_ascii=False),
+            project=project,
+            json_text=True,
         )
     operation = next((item for item in operations if item["name"] == tokens[0]), None)
     if operation is None:
@@ -588,7 +690,9 @@ def extensions_operation(instance: ServerInstance, name: str, tokens: list[str])
             refused=True,
         )
     if "--help" in tokens[1:]:
-        return CommandResult(ok=True, message=json.dumps(operation, indent=2), instance=instance)
+        return CommandResult(
+            data=operation, ok=True, message=json.dumps(operation, indent=2), instance=instance
+        )
     try:
         arguments = _operation_arguments(operation, tokens[1:])
     except (ValueError, UnicodeError) as error:
@@ -602,6 +706,7 @@ def extensions_operation(instance: ServerInstance, name: str, tokens: list[str])
         return payload.to_command_result()
     failed = payload.data.get("state") in {"failed", "cancelled"}
     return CommandResult(
+        data=dict(payload.data),
         ok=not failed,
         message=json.dumps(dict(payload.data), ensure_ascii=False, indent=2),
         instance=instance,

@@ -12,12 +12,24 @@ import sys
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from cli._pagination import list_result
 from cli.formatting import inline_text, record_fields
 from cli.rpc_client import rpc_call as _rpc_call
 from cli.server_management import CommandResult, ServerInstance
 
 _RUN_AGENT_ENV = "VBOT_RUN_AGENT_ID"
 _KIND_LABELS = {"browser": "browser", "desktop": "Desktop app", "cli": "CLI"}
+_DEVICE_FIELDS = (
+    "id",
+    "name",
+    "kind",
+    "created_at",
+    "last_used_at",
+    "last_client",
+    "approved_by",
+    "via",
+    "current",
+)
 
 
 def run_refusal(action: str, instead: str) -> str | None:
@@ -42,17 +54,25 @@ def devices_list(instance: ServerInstance) -> CommandResult:
     devices = payload.data.get("devices")
     if not isinstance(devices, list):
         return CommandResult(ok=False, message="RPC result missing devices list", instance=instance)
-    if not devices:
-        return CommandResult(ok=True, message="No paired devices.", instance=instance)
-    rows = [_device_row(device) for device in devices if isinstance(device, Mapping)]
-    return CommandResult(ok=True, message="\n".join(rows), instance=instance)
+    return list_result(
+        instance,
+        [_device_record(device) for device in devices if isinstance(device, Mapping)],
+        lambda page: "\n".join(_device_row(device) for device in page) or "No paired devices.",
+        key="devices",
+    )
 
 
 def devices_pending(instance: ServerInstance, code: str) -> CommandResult:
     pending = _rpc_call(instance, "devices.pending", {"code": code})
     if not pending.ok:
         return pending.to_command_result()
-    return CommandResult(ok=True, message=_pending_text(pending.data), instance=instance)
+    fields = ("code", "name", "kind", "client", "requested_at", "expires_in")
+    return CommandResult(
+        ok=True,
+        message=_pending_text(pending.data),
+        instance=instance,
+        data={key: pending.data[key] for key in fields if key in pending.data},
+    )
 
 
 def devices_approve(
@@ -90,6 +110,7 @@ def devices_approve(
         ok=True,
         message=f"Approved {inline_text(approved.data.get('name'))}; the device signs in now.",
         instance=instance,
+        data={"status": approved.data.get("status"), "name": approved.data.get("name")},
     )
 
 
@@ -98,7 +119,10 @@ def devices_deny(instance: ServerInstance, code: str) -> CommandResult:
     if not denied.ok:
         return denied.to_command_result()
     return CommandResult(
-        ok=True, message=f"Denied {inline_text(denied.data.get('name'))}.", instance=instance
+        ok=True,
+        message=f"Denied {inline_text(denied.data.get('name'))}.",
+        instance=instance,
+        data={"status": denied.data.get("status"), "name": denied.data.get("name")},
     )
 
 
@@ -111,6 +135,7 @@ def devices_rename(instance: ServerInstance, device_id: str, name: str) -> Comma
         ok=True,
         message=_device_row(device) if isinstance(device, Mapping) else f"renamed {device_id}",
         instance=instance,
+        data={"device": _device_record(device) if isinstance(device, Mapping) else None},
     )
 
 
@@ -129,7 +154,11 @@ def devices_revoke(instance: ServerInstance, device_id: str) -> CommandResult:
     message = f"Revoked {device_id}; its open connections are closed."
     if with_it:
         message += f" Also revoked the browsers it signed in by link: {', '.join(with_it)}."
-    return CommandResult(ok=True, message=message, instance=instance)
+    return CommandResult(ok=True, message=message, instance=instance, data={"revoked": ids})
+
+
+def _device_record(device: Mapping[str, Any]) -> dict[str, Any]:
+    return {key: device[key] for key in _DEVICE_FIELDS if key in device}
 
 
 def _device_row(device: Mapping[str, Any]) -> str:

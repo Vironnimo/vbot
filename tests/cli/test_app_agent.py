@@ -458,6 +458,25 @@ def test_shell_cli_reviews_the_actual_stdin_before_a_shared_permissions_change(
         assert "settings.patch" not in rpc.methods
 
 
+@pytest.mark.parametrize(
+    "argv,machine",
+    [
+        (["--json", "home"], True),
+        (["extensions", "example", "op", "--json"], False),
+    ],
+)
+def test_invalid_shell_scope_honors_the_requested_output(argv, machine, monkeypatch, capsys):
+    monkeypatch.setenv("VBOT_SHELL_CLI", "invalid scope")
+    with pytest.raises(SystemExit) as done:
+        cli_main.main(argv)
+    out, err = capsys.readouterr()
+    assert done.value.code == 1 and "CLI access is invalid" in err
+    if machine:
+        assert json.loads(out)["error"]["code"] == "shell_access_failed"
+    else:
+        assert not out
+
+
 def test_shell_cli_refuses_an_expired_call_before_an_ordinary_command(
     restricted_cli, rpc: FakeRpc
 ) -> None:

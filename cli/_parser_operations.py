@@ -45,6 +45,7 @@ def add_background_status_parsers(
         parser = _add_command_parser(actions, command, description, example=f"{area} {command}")
         parser.add_argument("--json", action="store_true", help="Print the result or error as JSON")
         if area == "activity":
+            parser.add_argument("--all", action="store_true", help="Show every reported activity.")
             parser.add_argument(
                 "--limit", type=int, default=20, help="Activities per page, 1-100. Omit for 20."
             )
@@ -65,6 +66,16 @@ def _add_automation_report_options(parser: argparse.ArgumentParser) -> None:
         "--cursor",
         type=partial(decode_cursor, scope="Automation report"),
         help="Continue the text report after the last shown row. Omit for the first page.",
+    )
+    parser.add_argument(
+        "--all",
+        action="store_true",
+        help="Return every report row without shortening. Output can be large.",
+    )
+    parser.add_argument(
+        "--limit",
+        type=int,
+        help="Text rows per page, 1 to 40. Omit for 40.",
     )
 
 
@@ -122,6 +133,9 @@ def _add_cron_parsers(subparsers: argparse._SubParsersAction[argparse.ArgumentPa
         help="Show failed and interrupted Runs across all Automations. Omit for all outcomes.",
     )
     runs.add_argument("--limit", type=int, default=20, help="Runs per page, 1-50. Omit for 20.")
+    runs.add_argument(
+        "--all", action="store_true", help="Read every page of matching Runs, newest first."
+    )
     runs.add_argument(
         "--before",
         type=int,
@@ -632,6 +646,11 @@ def _add_statistics_parsers(
         help="Print the interval and its complete retained Run details as JSON",
     )
     overlap.set_defaults(period=False)
+    overlap.add_argument("--limit", type=int, help="Runs per page, 1–200. Omit for 200.")
+    overlap.add_argument("--offset", type=int, default=0, help="Number of matching Runs to skip.")
+    overlap.add_argument(
+        "--all", action="store_true", help="Read every overlapping Run in the interval."
+    )
     for action, description in (
         ("show", "Show the start of the shared measurement period"),
         ("start", "Set the shared measurement start to the server's current time"),
@@ -805,6 +824,7 @@ def _add_debug_parsers(subparsers: argparse._SubParsersAction[argparse.ArgumentP
         "List retained speech recordings, newest first",
         example="debug speech list",
     )
+    speech_list.add_argument("--all", action="store_true", help="Show every retained recording.")
     speech_list.add_argument(
         "--limit", type=int, default=20, help="Rows per page, 1-100. Omit for 20."
     )

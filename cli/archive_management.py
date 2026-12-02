@@ -16,7 +16,7 @@ from cli._pagination import encode_cursor
 from cli._recovery import format_command, target_options
 from cli.formatting import record_fields
 from cli.formatting import string_or_default as _string_or_default
-from cli.rpc_client import RpcPayload
+from cli.rpc_client import RpcPayload, public_fields
 from cli.rpc_client import rpc_call as _rpc_call
 from cli.server_management import CommandResult, ServerInstance
 
@@ -56,7 +56,10 @@ def archive_list(
         if not payload.ok:
             return payload.to_command_result()
         page = payload.data.get("entries")
-        if not isinstance(page, list):
+        if not isinstance(page, list) or not all(
+            isinstance(row, dict) and isinstance(row.get("entry_id"), str) and row["entry_id"]
+            for row in page
+        ):
             return CommandResult(
                 ok=False, message="RPC result missing archive entries list", instance=instance
             )
@@ -105,15 +108,90 @@ def archive_list(
         if retention_unknown
         else ()
     )
-    return CommandResult(ok=True, message="\n".join(lines), instance=instance, attention=attention)
+    return CommandResult(
+        ok=True,
+        message="\n".join(lines),
+        instance=instance,
+        attention=attention,
+        data={
+            "retention_days": retention_days,
+            "retention_unknown": retention_unknown,
+            "entries": entries,
+            "next_cursor": encode_cursor(cursor) if cursor is not None else None,
+        },
+    )
 
 
-def archive_show(instance: ServerInstance, entry_id: str) -> CommandResult:
-    """Show one entry's facts, Sessions, files and whether it can be restored."""
-    payload = _rpc_call(instance, "archive.show", {"entry_id": entry_id})
-    if not payload.ok:
-        return payload.to_command_result()
-    return CommandResult(ok=True, message=_format_detail(payload.data, instance), instance=instance)
+def archive_show(
+    instance: ServerInstance,
+    entry_id: str,
+    *,
+    limit: int | None = None,
+    offset: int = 0,
+    all_pages: bool = False,
+) -> CommandResult:
+    """Read archive details and the requested member Sessions in archive order."""
+    if (limit is not None and not 1 <= limit <= 500) or not 0 <= offset <= 2**63 - 1:
+        return CommandResult(
+            False,
+            "--limit takes 1–500; --offset takes a nonnegative 64-bit integer.",
+            instance,
+            refused=True,
+        )
+    params: dict[str, object] = {"entry_id": entry_id}
+    if limit is not None or all_pages:
+        params["session_limit"] = limit or 500
+    members: list[object] = []
+    current = offset
+    while True:
+        if current:
+            params["session_offset"] = current
+        payload = _rpc_call(instance, "archive.show", params)
+        if not payload.ok:
+            return payload.to_command_result()
+        page = payload.data.get("sessions")
+        total = payload.data.get("session_count")
+        if (
+            not isinstance(page, list)
+            or type(total) is not int
+            or total < 0
+            or not all(
+                isinstance(member, dict) and isinstance(member.get("session_id"), str)
+                for member in page
+            )
+        ):
+            return CommandResult(
+                False, "The server returned no valid archived Session page.", instance
+            )
+        current += len(page)
+        members.extend(page)
+        if current < total and not page:
+            return CommandResult(
+                False,
+                "The archived Session page did not advance. Read the archive entry again.",
+                instance,
+            )
+        if current >= total or not all_pages:
+            break
+    data = public_fields(
+        payload.data, "entry", "session_count", "files", "details", "restore", "restores_access"
+    )
+    data["sessions"] = members
+    data["next_offset"] = current if current < total else None
+    message = _format_detail(data, instance)
+    if current < total:
+        command = (
+            "vbot",
+            "archive",
+            "show",
+            entry_id,
+            "--offset",
+            str(current),
+            *(("--limit", str(limit)) if limit is not None else ()),
+            *target_options(instance),
+        )
+        message += "\nNext: " + format_command(command)
+    return CommandResult(True, message, instance, data=data)
 
 
 def archive_restore(
@@ -152,7 +230,20 @@ def archive_restore(
     ]
     lines.extend(f"warning: {warning}" for warning in warnings)
     return CommandResult(
-        ok=True, message="\n".join(lines), instance=instance, attention=tuple(warnings)
+        ok=True,
+        message="\n".join(lines),
+        instance=instance,
+        attention=tuple(warnings),
+        data=public_fields(
+            data,
+            "entry_id",
+            "kind",
+            "subject_id",
+            "restored",
+            "session_count",
+            "grant_agent_ids",
+            "warnings",
+        ),
     )
 
 
@@ -314,6 +405,7 @@ def archive_purge(
         message="\n".join(lines),
         instance=instance,
         attention=tuple(attention),
+        data={"purged": purged, "pending": pending, "skipped": skipped, "gone": gone, "kept": kept},
     )
 
 

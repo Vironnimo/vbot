@@ -6,6 +6,7 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from cli._pagination import list_result
 from cli.formatting import bool_text as _bool_text
 from cli.formatting import string_or_default as _string_or_default
 from cli.formatting import value_text as _value_text
@@ -31,10 +32,17 @@ def prompt_list(instance: ServerInstance, scope: str = "default") -> CommandResu
             instance=instance,
         )
     scopes = payload.data.get("scopes")
-    message = _format_prompt_rows(blocks)
-    if isinstance(scopes, list) and scopes:
-        message = f"scope: {scope}\navailable_scopes: {_scope_list_text(scopes)}\n{message}"
-    return CommandResult(ok=True, message=message, instance=instance)
+    heading = (
+        f"scope: {scope}\navailable_scopes: {_scope_list_text(scopes)}\n"
+        if isinstance(scopes, list) and scopes
+        else ""
+    )
+    return list_result(
+        instance,
+        blocks,
+        lambda page: heading + _format_prompt_rows(page),
+        project=lambda page: {"scope": scope, "scopes": scopes, "blocks": page},
+    )
 
 
 def prompt_show(instance: ServerInstance, block_id: str, scope: str = "default") -> CommandResult:
@@ -66,6 +74,7 @@ def prompt_show(instance: ServerInstance, block_id: str, scope: str = "default")
     return CommandResult(
         ok=True,
         message=json.dumps({"scope": scope, **block}, ensure_ascii=False, indent=2),
+        data={"scope": scope, **block},
         instance=instance,
     )
 
@@ -85,6 +94,7 @@ def prompt_update(
     return CommandResult(
         ok=True,
         message=_format_prompt_mutation("updated", payload.data, block_id),
+        data=payload.data,
         instance=instance,
     )
 
@@ -100,7 +110,10 @@ def prompt_reset(instance: ServerInstance, block_id: str, scope: str = "default"
     if not payload.ok:
         return payload.to_command_result()
     return CommandResult(
-        ok=True, message=_format_prompt_mutation("reset", payload.data, block_id), instance=instance
+        ok=True,
+        message=_format_prompt_mutation("reset", payload.data, block_id),
+        instance=instance,
+        data=payload.data,
     )
 
 
@@ -127,6 +140,7 @@ def prompt_create(
     return CommandResult(
         ok=True,
         message=_format_prompt_mutation("created", payload.data, f"user:{slug}"),
+        data=payload.data,
         instance=instance,
     )
 
@@ -144,6 +158,7 @@ def prompt_remove(instance: ServerInstance, block_id: str, scope: str = "default
     return CommandResult(
         ok=True,
         message=f"removed {block_id}\n{_format_layout(payload.data.get('layout'))}",
+        data={"id": block_id, "scope": scope, "layout": payload.data.get("layout")},
         instance=instance,
     )
 
@@ -163,6 +178,7 @@ def prompt_set_layout(
     return CommandResult(
         ok=True,
         message=f"updated prompt layout for {scope}\n{_format_layout(payload.data.get('layout'))}",
+        data={"scope": scope, "layout": payload.data.get("layout")},
         instance=instance,
     )
 
@@ -180,6 +196,7 @@ def prompt_reset_layout(instance: ServerInstance, scope: str = "default") -> Com
     return CommandResult(
         ok=True,
         message=f"reset prompt layout for {scope}\n{_format_layout(payload.data.get('layout'))}",
+        data={"scope": scope, "layout": payload.data.get("layout")},
         instance=instance,
     )
 
@@ -210,6 +227,7 @@ def prompt_preview(
     return CommandResult(
         ok=True,
         message=(f"tokens: {tokens}{tool_text} estimated={estimated}\n---\n{text}"),
+        data=payload.data,
         instance=instance,
     )
 

@@ -41,6 +41,11 @@ def add_external_parsers(subparsers: argparse._SubParsersAction[argparse.Argumen
             command.add_argument("session", help="Exact Session id from external list")
         if name in {"list", "show", "memories"}:
             command.add_argument(
+                "--all",
+                action="store_true",
+                help="Fetch every matching item, including complete entry text.",
+            )
+            command.add_argument(
                 "--limit", type=int, default=30, help="Items per page, 1-100. Omit for 30."
             )
             command.add_argument("--offset", type=int, default=0, help="Items to skip. Omit for 0.")

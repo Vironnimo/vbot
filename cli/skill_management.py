@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from difflib import get_close_matches
 from pathlib import Path
 from typing import Any
 
+from cli._pagination import grouped_list_result, list_result, revision_pages, revision_result
 from cli._recovery import format_command, target_options
 from cli.formatting import record_fields
 from cli.formatting import string_or_default as _string_or_default
+from cli.rpc_client import public_fields
 from cli.rpc_client import rpc_call as _rpc_call
 from cli.server_management import CommandResult, ServerInstance
 
@@ -128,7 +131,23 @@ def skill_install(
     warnings = _string_list(data.get("warnings"))
     lines.extend(f"warning: {warning}" for warning in warnings)
     return CommandResult(
-        ok=True, instance=instance, message="\n".join(lines), attention=tuple(warnings)
+        ok=True,
+        instance=instance,
+        message="\n".join(lines),
+        attention=tuple(warnings),
+        data=public_fields(
+            data,
+            "operation",
+            "scope",
+            "source",
+            "name",
+            "package_path",
+            "files",
+            "sha256",
+            "warnings",
+            "candidates",
+            "revision",
+        ),
     )
 
 
@@ -139,15 +158,19 @@ def list_skills(instance: ServerInstance) -> CommandResult:
     if not payload.ok:
         return payload.to_command_result()
     skills = payload.data.get("skills")
-    invalid = payload.data.get("invalid_skills")
+    invalid = payload.data.get("invalid_skills", [])
+    if not isinstance(invalid, list):
+        return CommandResult(False, "The server returned no valid Skill diagnostics.", instance)
     if not isinstance(skills, list):
         return CommandResult(ok=False, message="RPC result missing skills list", instance=instance)
-    return CommandResult(
-        ok=True,
-        message=_format_skill_output(skills, invalid or []),
-        instance=instance,
-        attention=("Some Skills could not be loaded; see diagnostics",) if invalid else (),
+    result = grouped_list_result(
+        instance,
+        {"skills": skills, "invalid_skills": invalid or []},
+        lambda groups: _format_skill_output(groups["skills"], groups["invalid_skills"]),
     )
+    if invalid and result.ok:
+        return replace(result, attention=("Some Skills could not be loaded; see diagnostics",))
+    return result
 
 
 def skill_read(instance: ServerInstance, scope: str, name: str | None = None) -> CommandResult:
@@ -167,7 +190,12 @@ def skill_read(instance: ServerInstance, scope: str, name: str | None = None) ->
                 message=f"skill not found in {scope}: {name}; use vbot skill inventory",
                 instance=instance,
             )
-    return CommandResult(ok=True, message=_format_editable_skills(scope, skills), instance=instance)
+    return list_result(
+        instance,
+        skills,
+        lambda rows: _format_editable_skills(scope, rows),
+        project=lambda rows: {**payload.data, "scope": scope, "skills": rows},
+    )
 
 
 def skill_inspect(instance: ServerInstance, entry_id: str) -> CommandResult:
@@ -180,7 +208,12 @@ def skill_inspect(instance: ServerInstance, entry_id: str) -> CommandResult:
         return CommandResult(
             ok=False, message="RPC result missing Skill content", instance=instance
         )
-    return CommandResult(ok=True, message=f"id: {entry_id}\n{content}", instance=instance)
+    return CommandResult(
+        ok=True,
+        message=f"id: {entry_id}\n{content}",
+        instance=instance,
+        data={"id": entry_id, "content": content},
+    )
 
 
 def skill_create(
@@ -230,29 +263,55 @@ def skill_set_pinned(
 
 
 def skill_history(
-    instance: ServerInstance, scope: str, name: str | None, limit: int
+    instance: ServerInstance,
+    scope: str,
+    name: str | None,
+    limit: int,
+    *,
+    before: int | None = None,
+    all_pages: bool = False,
 ) -> CommandResult:
     """Return the newest recorded Skill revisions of one scope (`skill.history` RPC)."""
 
     params: dict[str, Any] = {"scope": scope, "limit": limit}
     if name is not None:
         params["name"] = name
-    payload = _rpc_call(instance, "skill.history", params)
-    if not payload.ok:
-        return payload.to_command_result()
-    revisions = _records(payload.data.get("revisions"))
-    target = f"skill {name} in {scope}" if name is not None else scope
-    if not revisions:
+    if limit > 500:
         return CommandResult(
-            ok=True, message=f"no Skill changes recorded for {target}", instance=instance
+            False,
+            "--limit takes 1 to 500 revisions per page. Use --all for every revision.",
+            instance,
+            refused=True,
         )
-    lines = [f"Skill history of {target}: {len(revisions)} revisions, newest first"]
-    for revision in revisions:
-        lines.extend(format_skill_revision(revision))
-    if len(revisions) >= limit:
-        lines.append(f"older revisions: re-run with a larger --limit than {limit}")
-    lines.append(f"undo with: vbot skill revert <revision>... --scope {scope}")
-    return CommandResult(ok=True, message="\n".join(lines), instance=instance)
+    data = revision_pages(
+        instance,
+        lambda anchor: _rpc_call(
+            instance,
+            "skill.history",
+            {**params, **({"before": anchor} if anchor is not None else {})},
+        ),
+        limit=limit,
+        before=before,
+        all_pages=all_pages,
+    )
+    if isinstance(data, CommandResult):
+        return data
+    target = f"skill {name} in {scope}" if name is not None else scope
+
+    def render(revisions: list[dict[str, Any]]) -> str:
+        if not revisions:
+            scope_note = f" before revision {before}" if before is not None else ""
+            return f"no Skill changes recorded for {target}{scope_note}"
+        lines = [f"Skill history of {target}: {len(revisions)} revisions, newest first"]
+        for revision in revisions:
+            lines.extend(format_skill_revision(revision))
+        if "next_before" not in data and len(revisions) >= limit:
+            lines.append(f"older revisions: re-run with a larger --limit than {limit}")
+        lines.append(f"undo with: vbot skill revert <revision>... --scope {scope}")
+        return "\n".join(lines)
+
+    command = ("vbot", "skill", "history", *((name,) if name is not None else ()), "--scope", scope)
+    return revision_result(instance, data, render, command, limit=limit, all_pages=all_pages)
 
 
 def skill_revert(instance: ServerInstance, scope: str, revisions: list[int]) -> CommandResult:
@@ -266,7 +325,12 @@ def skill_revert(instance: ServerInstance, scope: str, revisions: list[int]) -> 
     lines = [f"reverted {noun} {named} in {scope}"]
     for revision in _records(payload.data.get("revisions")):
         lines.extend(format_skill_revision(revision))
-    return CommandResult(ok=True, message="\n".join(lines), instance=instance)
+    return CommandResult(
+        ok=True,
+        message="\n".join(lines),
+        instance=instance,
+        data=public_fields(payload.data, "scope", "revisions"),
+    )
 
 
 def skill_archived(instance: ServerInstance, scope: str) -> CommandResult:
@@ -275,14 +339,25 @@ def skill_archived(instance: ServerInstance, scope: str) -> CommandResult:
     payload = _rpc_call(instance, "skill.archived", {"scope": scope})
     if not payload.ok:
         return payload.to_command_result()
-    archived = _records(payload.data.get("archived"))
+    archived = payload.data.get("archived")
+    if not isinstance(archived, list) or not all(isinstance(row, dict) for row in archived):
+        return CommandResult(False, "The server returned no valid archived Skills.", instance)
+    return list_result(
+        instance,
+        archived,
+        lambda rows: _archived_text(scope, rows),
+        project=lambda rows: {**payload.data, "archived": rows},
+    )
+
+
+def _archived_text(scope: str, archived: list[dict[str, Any]]) -> str:
     if not archived:
-        return CommandResult(ok=True, message=f"no archived skills in {scope}", instance=instance)
+        return f"no archived skills in {scope}"
     lines = [f"archived skills in {scope}, newest first:"]
     lines.extend(_format_archived(entry) for entry in archived)
     lines.append(f"restore with: vbot skill restore <archive-id> --scope {scope}")
     lines.append(f"delete permanently with: vbot skill purge <archive-id> --scope {scope} --yes")
-    return CommandResult(ok=True, message="\n".join(lines), instance=instance)
+    return "\n".join(lines)
 
 
 def skill_restore(instance: ServerInstance, scope: str, archive_id: str) -> CommandResult:
@@ -317,6 +392,7 @@ def skill_purge(
         ok=True,
         message=f"permanently deleted archived skill {name} ({archive_id}) from {scope}",
         instance=instance,
+        data={"scope": scope, "archive_id": archive_id, "name": name},
     )
 
 
@@ -368,10 +444,16 @@ def skill_inventory(instance: ServerInstance) -> CommandResult:
     payload = _rpc_call(instance, "skill.inventory", {})
     if not payload.ok:
         return payload.to_command_result()
-    return CommandResult(
-        ok=True,
-        message=_format_inventory(payload.data),
-        instance=instance,
+    groups = {
+        name: payload.data.get(name, [])
+        for name in ("skills", "archived", "stale_shared", "policy_diagnostics")
+    }
+    if "skills" not in payload.data or not all(isinstance(rows, list) for rows in groups.values()):
+        return CommandResult(False, "The server returned no valid Skill inventory.", instance)
+    return grouped_list_result(
+        instance,
+        groups,
+        lambda page: _format_inventory(page, has_skills=bool(groups["skills"])),
     )
 
 
@@ -414,7 +496,12 @@ def skill_set_disabled(instance: ServerInstance, target: str, disabled: bool) ->
         return failed
     state = "disabled" if disabled else "enabled"
     name = _string_or_default(payload.data.get("name"), target)
-    return CommandResult(ok=True, message=f"{state} skill {name}", instance=instance)
+    return CommandResult(
+        ok=True,
+        message=f"{state} skill {name}",
+        instance=instance,
+        data={"id": entry_id, "name": name, "disabled": disabled},
+    )
 
 
 def _failure_code(failed: CommandResult) -> str | None:
@@ -499,6 +586,7 @@ def skill_share(
             f"{_format_receiver_list(payload.data.get('receivers'), receivers)}"
         ),
         instance=instance,
+        data=public_fields(payload.data, "agent_id", "name", "shared", "receivers"),
     )
 
 
@@ -565,7 +653,10 @@ def skill_unshare(instance: ServerInstance, agent_id: str, name: str) -> Command
     if not payload.ok:
         return _share_failure_result(instance, agent_id, name, payload.to_command_result())
     return CommandResult(
-        ok=True, message=f"unshared skill {name} from {agent_id}", instance=instance
+        ok=True,
+        message=f"unshared skill {name} from {agent_id}",
+        instance=instance,
+        data=public_fields(payload.data, "agent_id", "name", "shared", "receivers"),
     )
 
 
@@ -595,7 +686,16 @@ def _skill_write_result(
         )
         lines.append(f"Undo: {format_command(restore)}")
     return CommandResult(
-        ok=True, message="\n".join(lines), instance=instance, attention=tuple(warnings)
+        ok=True,
+        message="\n".join(lines),
+        instance=instance,
+        attention=tuple(warnings),
+        data={
+            "scope": scope,
+            "name": name,
+            "operation": operation,
+            **public_fields(payload.data, "archive_id", "path", "revision", "warnings"),
+        },
     )
 
 
@@ -687,7 +787,7 @@ def _format_archived(entry: Mapping[str, Any]) -> str:
     )
 
 
-def _format_inventory(data: object) -> str:
+def _format_inventory(data: object, *, has_skills: bool = False) -> str:
     """Render the manager inventory payload as deterministic plain text."""
 
     if not isinstance(data, dict):
@@ -696,12 +796,12 @@ def _format_inventory(data: object) -> str:
     if not isinstance(skills, list):
         skills = []
     lines: list[str] = []
-    if not skills:
-        lines.append("no skills found in any source")
-    else:
+    if skills:
         lines.append("skills:")
         for skill in skills:
             lines.append(_format_inventory_row(skill))
+    elif not has_skills:
+        lines.append("no skills found in any source")
     archived = _records(data.get("archived"))
     if archived:
         lines.append("")

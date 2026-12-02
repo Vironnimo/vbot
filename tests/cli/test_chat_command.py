@@ -769,7 +769,9 @@ def test_chat_reconciles_a_historical_receipt_without_new_work(
         rpc.reply("chat.timeline", {"items": []})
     rpc.reply("chat.queue_list", {"items": []})
 
-    code, out, err = run_cli("chat", "--json", "--session", "previous-address", "Hello")
+    code, out, err = run_cli(
+        "chat", "--json", "--wait", "0", "--session", "previous-address", "Hello"
+    )
 
     assert code == (1 if failed_read else 0)
     assert "previous-address" not in err
@@ -787,6 +789,12 @@ def test_chat_reconciles_a_historical_receipt_without_new_work(
     assert report["agent_id"] == "renamed"
     assert report["session_id"] == "s-new"
     assert report["session_available"] is available
+    if available and run_id:
+        assert report["next_command"].startswith(
+            f"vbot session wait s-new --agent renamed --run {run_id} "
+        )
+    else:
+        assert "next_command" not in report
     if available:
         assert rpc.params("chat.timeline")["agent_id"] == "renamed"
         assert rpc.params("chat.timeline")["session_id"] == "s-new"
@@ -955,18 +963,138 @@ def test_chat_reports_a_lost_run_stream_without_resending(
     )
     assert rpc.methods == ["chat.stream"]
     assert f"lost the event stream of Run {RUN_ID}" in err
-    assert "check it with vbot chat --session s-new " in err
-    assert "/status" in err
+    assert "Next: vbot session wait s-new --agent main --run run-1" in err
 
 
+def test_chat_wait_deadline_detaches_and_continuation_reads_the_exact_run(
+    rpc: FakeRpc,
+    run_cli: RunCli,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    release = threading.Event()
+    reads: list[str] = []
+
+    def quiet(*args: Any, **kwargs: Any) -> Iterator[dict[str, Any]]:
+        reads.append(kwargs["run_id"])
+        release.wait(2)
+        yield from ()
+
+    monkeypatch.setattr(chat_management, "stream_run_events", quiet)
+    reply_run(rpc, "s-new")
+    try:
+        code, out, _err = run_cli(
+            "chat", "Hello", "--agent", "coder@project", "--wait", "0.05", "--json"
+        )
+        pending = json.loads(out)
+        assert code == 0 and pending["status"] == "pending"
+        assert (pending["session_id"], pending["run_id"]) == ("s-new", RUN_ID)
+        assert reads == [RUN_ID] and rpc.methods == ["chat.stream"]
+    finally:
+        release.set()
+
+    import shlex
+
+    next_args = shlex.split(pending["next_command"].replace("\\", "/"))[1:]
+    assert next_args[:6] == ["session", "wait", "s-new", "--agent", "coder@project", "--run"]
+    assert next_args[6] == RUN_ID and "--json" in next_args
+    # Another Run may already be using the Session. Only the requested Run is read.
+    rpc.reply(
+        "chat.run_result",
+        {
+            "run_id": RUN_ID,
+            "found": True,
+            "status": "completed",
+            "content": "saved answer",
+            "truncated": False,
+            "timing": {"duration_ms": 12},
+            "model": MODEL,
+        },
+    )
+    for _ in range(2):
+        code, out, _err = run_cli(*next_args)
+        saved = json.loads(out)
+        assert code == 0 and saved["status"] == "completed"
+        assert saved["message"] == "saved answer" and saved["duration_ms"] == 12
+        assert rpc.calls[-1][1] == {
+            "agent_id": "coder@project",
+            "session_id": "s-new",
+            "run_id": RUN_ID,
+            "include_live": True,
+        }
+    assert rpc.methods == ["chat.stream", "chat.run_result", "chat.run_result"]
+
+
+def test_session_wait_reports_current_state_without_sending_or_cancelling(
+    rpc: FakeRpc,
+    run_cli: RunCli,
+    run_stream: FakeRunStream,
+) -> None:
+    args = ["session", "wait", "s-new", "--run", RUN_ID]
+    live = {"run_id": RUN_ID, "sse_url": SSE_URL, "events": STARTED}
+    rpc.reply("chat.run_result", live)
+    terminal = completed(27)
+    terminal["payload"]["run_usage"] = {"output_tokens": 1800}
+    rpc.reply(
+        "chat.run_result",
+        {
+            **live,
+            "events": [terminal],
+            "message": {"role": "assistant", "model": MODEL, "content": "x" * 7000},
+        },
+    )
+    rpc.reply("chat.run_result", live)
+    rpc.reply(
+        "chat.run_result", {"run_id": RUN_ID, "found": True, "status": "failed", "content": ""}
+    )
+    code, out, _err = run_cli(*args, "--wait", "0", "--output", "plain")
+    assert code == 0 and "Not finished: Run run-1" in out and "Next: vbot session wait" in out
+    # A terminal snapshot wins even with no wait budget.
+    code, out, _err = run_cli(*args, "--wait", "0", "--json")
+    report = json.loads(out)
+    assert code == 0 and report["message"] == "x" * 7000
+    assert report["usage"] == {"output_tokens": 1800} and report["events_truncated"]
+    run_stream.connection(interrupt=True)
+    code, _out, _err = run_cli(*args)
+    assert code == 130 and set(rpc.methods) == {"chat.run_result"}
+    code, out, _err = run_cli(*args, "--json")
+    saved = json.loads(out)
+    assert code == 1 and saved["status"] == "failed" and saved["source"] == "history"
+    assert "no failure details" in saved["error"]
+    assert saved["next_command"].startswith("vbot session show s-new --agent main --run run-1 ")
+
+
+@pytest.mark.parametrize("old_server", [True, False])
+def test_session_wait_read_failure_offers_a_safe_command(
+    old_server: bool, rpc: FakeRpc, run_cli: RunCli
+) -> None:
+    if old_server:
+        rpc.fail(
+            "chat.run_result", "invalid_request", "unsupported chat.run_result fields: include_live"
+        )
+    else:
+        rpc.respond("chat.run_result", [])
+    code, out, err = run_cli(
+        "session", "wait", "s-existing", "--agent", "coder@project", "--run", RUN_ID, "--json"
+    )
+    report = json.loads(out)
+    command = "show" if old_server else "wait"
+    assert code == 1 and report["next_command"].startswith(
+        f"vbot session {command} s-existing --agent coder@project --run run-1 "
+    )
+    assert ("Update the target server" if old_server else "Could not read Run") in report["error"]
+    assert "may have taken effect" not in err and "Check the arguments" not in err
+    assert rpc.methods == ["chat.run_result"]
+
+
+@pytest.mark.parametrize("wait", [[], ["--wait", "0"]])
 def test_chat_follows_only_the_returned_runs_own_stream(
-    rpc: FakeRpc, run_stream: FakeRunStream, run_cli: RunCli
+    rpc: FakeRpc, run_stream: FakeRunStream, run_cli: RunCli, wait: list[str]
 ) -> None:
     rpc.reply(
         "chat.stream",
         {"session_id": "s-new", "run_id": RUN_ID, "sse_url": "/api/runs/run-2/events"},
     )
-    code, out, _err = run_cli("chat", "--json", "Hello")
+    code, out, _err = run_cli("chat", "--json", "Hello", *wait)
     report = json.loads(out)
     assert code == 1 and report["status"] == "unknown" and report["run_id"] == RUN_ID
     assert run_stream.queries == []
@@ -1030,7 +1158,7 @@ def test_chat_followup_preserves_the_resolved_target(
     )
     assert followup.session == {"handled": "s-other", "new": None}.get(outcome, "s-new")
     if outcome == "lost":
-        assert followup.slash_command and followup.prompt == "/status"
+        assert followup.command == "wait" and followup.run == RUN_ID
     monkeypatch.setenv("VBOT_SERVER_URL", "https://another.example")
     assert (
         resolve_instance(

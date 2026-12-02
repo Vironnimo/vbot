@@ -257,13 +257,52 @@ def test_statistics_covers_user_and_extension_activity(
 def test_statistics_overlapping_runs_keep_the_exact_interval(rpc: FakeRpc, run_cli: RunCli) -> None:
     bounds = {"since": "2026-06-01T14:32:01Z", "until": "2026-06-01T14:34:59Z"}
     report = {"total_runs": 1, "runs": [{"run_id": "run1", "status": "running"}], "window": bounds}
-    rpc.reply("statistics.run_activity", report)
+    method = "statistics.run_activity"
+    first = {**report, "total_runs": 2, "truncated": True}
+    last = {**report, "runs": [{"run_id": "run0"}], "total_runs": 2, "truncated": False}
+    rpc.reply(method, report).reply(method, report).reply(method, first).reply(method, last)
     args = ("statistics", "run-activity", "--since", bounds["since"], "--until", bounds["until"])
     code, out, _ = run_cli(*args)
     assert code == 0 and "run1" in out and "1 of 1" in out
     assert rpc.params("statistics.run_activity") == bounds
     code, out, _ = run_cli(*args, "--json")
     assert code == 0 and json.loads(out) == report
+    code, out, _ = run_cli(*args, "--limit", "1", "--all", "--json")
+    assert code == 0 and [row["run_id"] for row in json.loads(out)["runs"]] == ["run1", "run0"]
+    assert rpc.calls[-1][1] == {**bounds, "limit": 1, "offset": 1}
+
+
+def test_statistics_run_activity_detects_drift_and_keeps_oversized_runs_reachable(
+    rpc: FakeRpc, run_cli: RunCli
+) -> None:
+    method = "statistics.run_activity"
+    first = {
+        "total_runs": 3,
+        "runs": [{"run_id": "a", "session_id": "x" * 12_000}],
+        "truncated": True,
+    }
+    rpc.reply(method, first).reply(method, first).reply(
+        method, {"total_runs": 2, "runs": [{"run_id": "c"}], "truncated": False}
+    )
+    args = (
+        "statistics",
+        "run-activity",
+        "--since",
+        "2026-06-01T13:00Z",
+        "--until",
+        "2026-06-01T14:00Z",
+        "--limit",
+        "1",
+    )
+    code, out, _ = run_cli(*args)
+    assert (
+        code == 0
+        and len(out) <= 10_000
+        and "--offset 0 --limit 1 --json" in out
+        and "--offset 1 --limit 1" in out
+    )
+    code, out, _ = run_cli(*args, "--all", "--json")
+    assert code == 1 and "changed" in json.loads(out)["error"]["message"]
 
 
 def test_statistics_overview_prints_cost_runs_leaders_and_insights(

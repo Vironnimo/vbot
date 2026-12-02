@@ -19,6 +19,7 @@ from collections.abc import Generator, Iterator, Mapping, Sequence
 from contextlib import closing, suppress
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from time import monotonic
 from typing import Any, Literal, TextIO
 
 from cli._input import _read_stdin_utf8, _read_text_file, stdin_is_terminal
@@ -92,6 +93,7 @@ class ChatRequest:
     ephemeral: bool = False
     attachments: tuple[str, ...] = ()
     json_output: bool = False
+    wait_seconds: float | None = None
     content_mode: Literal["command", "message"] | None = None
 
 
@@ -255,18 +257,188 @@ def chat(instance: ServerInstance, request: ChatRequest) -> CommandResult:
             ),
             unknown=True,
         )
+    return _wait_for_events(
+        instance, request, report, run_id, sse_path, data, cancel_on_interrupt=True
+    )
+
+
+def wait_for_run(
+    instance: ServerInstance,
+    agent: str,
+    session_id: str,
+    run_id: str,
+    seconds: float | None,
+    json_output: bool,
+) -> CommandResult:
+    """Read the exact admitted Run, including after server restart or later Session activity."""
+    request = ChatRequest(
+        agent, None, session_id=session_id, wait_seconds=seconds, json_output=json_output
+    )
+    report = _Report(agent, session_id, None)
+    payload = _rpc_call(
+        instance,
+        "chat.run_result",
+        {
+            "agent_id": agent,
+            "session_id": session_id,
+            "run_id": run_id,
+            "include_live": True,
+        },
+    )
+    data = payload.data
+    next_command = None
+    if (
+        not payload.ok
+        and payload.failure
+        and payload.failure.code == "invalid_request"
+        and payload.message == "invalid_request: unsupported chat.run_result fields: include_live"
+    ):
+        message = (
+            "Update the target server to enable session wait. Use the transcript command below."
+        )
+        next_command = _transcript_command(instance, request, session_id, run_id)
+    elif payload.failure and payload.failure.request_state in {"not_sent", "unknown"}:
+        detail = payload.message.partition("\n")[0]
+        message = f"Could not read Run {inline_text(run_id)} on {instance.url}: {detail}."
+        next_command = _wait_command(instance, request, session_id, run_id)
+    elif not payload.ok or data.get("run_id") != run_id:
+        message = (
+            payload.message if not payload.ok else "The server did not identify the requested Run."
+        )
+    elif isinstance(data.get("sse_url"), str):
+        return _wait_for_events(
+            instance, request, report, run_id, data["sse_url"], data, cancel_on_interrupt=False
+        )
+    elif data.get("found") is True and data.get("status") in {
+        "completed",
+        "failed",
+        "cancelled",
+        "interrupted",
+    }:
+        return _saved_run_result(instance, request, report, run_id, data)
+    elif data.get("found") is False:
+        message = (
+            f"No live or saved result for Run {inline_text(run_id)} "
+            f"in Session {inline_text(session_id)} (Agent {inline_text(agent)})."
+        )
+    else:
+        message = "The server returned no live events or final status for this Run."
+    if json_output:
+        _print_json(
+            report.json_object(
+                run_id=run_id,
+                status="unknown",
+                error=message,
+                **({"next_command": next_command} if next_command else {}),
+            )
+        )
+    if next_command:
+        message += f"\nNext: {next_command}"
+    return CommandResult(ok=False, message=message, instance=instance, failure=payload.failure)
+
+
+def _saved_run_result(
+    instance: ServerInstance,
+    request: ChatRequest,
+    report: _Report,
+    run_id: str,
+    data: Mapping[str, Any],
+) -> CommandResult:
+    assert report.session_id is not None
+    status = data["status"]
+    answer = _text(data.get("content")) or ""
+    if is_silent_answer(answer):
+        answer = ""
+    error = _text(data.get("completion_reason")) if status != "completed" else None
+    lines = [
+        f"Run {inline_text(run_id)} {status} in Session {inline_text(report.session_id)} "
+        f"(Agent {inline_text(report.agent)})."
+    ]
+    if status in {"failed", "interrupted"} and not error:
+        error = "The saved Run has no failure details. Inspect its transcript."
+    if error:
+        lines.append(inline_text(error))
+    truncated = data.get("truncated") is True
+    next_command = None
+    if truncated or error:
+        next_command = _transcript_command(instance, request, report.session_id, run_id)
+        if truncated:
+            lines.append("Note: the saved answer shows its last 6000 characters.")
+        lines.append(f"Next: {next_command}")
+    if request.json_output:
+        _print_json(
+            report.json_object(
+                run_id=run_id,
+                status=status,
+                message=answer,
+                model=data.get("model"),
+                duration_ms=_duration_ms(dict(data)),
+                source="history",
+                tool_calls=None,
+                truncated=truncated,
+                **({"next_command": next_command} if next_command else {}),
+                error=error,
+            )
+        )
+    elif answer:
+        print(answer, flush=True)
+        if truncated and status == "completed" and output_mode.get() == "plain":
+            print("\n".join(lines[-2:]), file=sys.stderr, flush=True)
+    return CommandResult(ok=status == "completed", message="\n".join(lines), instance=instance)
+
+
+def _wait_for_events(
+    instance: ServerInstance,
+    request: ChatRequest,
+    report: _Report,
+    run_id: str,
+    sse_path: str,
+    data: Mapping[str, Any],
+    *,
+    cancel_on_interrupt: bool,
+) -> CommandResult:
+    assert report.session_id is not None
+    deadline = None if request.wait_seconds is None else monotonic() + request.wait_seconds
     mode = output_mode.get()
+    final_message = data.get("message")
     timeline = _RunTimeline(
-        stream_text=not request.json_output and mode != "plain" and _is_terminal(sys.stdout),
+        stream_text=not request.json_output
+        and not isinstance(final_message, dict)
+        and mode != "plain"
+        and _is_terminal(sys.stdout),
         show_progress=mode == "human" or (mode == "auto" and _is_terminal(sys.stderr)),
     )
     try:
         for event in data.get("events") or ():
             if isinstance(event, dict) and timeline.apply(event):
                 break
-        lost = None if timeline.finished else _follow(instance, run_id, sse_path, timeline)
+        if timeline.finished and isinstance(final_message, dict):
+            timeline.message = ""
+            timeline.apply_answer(final_message)
+        lost = (
+            None if timeline.finished else _follow(instance, run_id, sse_path, timeline, deadline)
+        )
+    except _WaitExpiredError:
+        timeline.finish_text()
+        next_command = _wait_command(instance, request, report.session_id, run_id)
+        message = (
+            f"Not finished: Run {inline_text(run_id)} in Session {inline_text(report.session_id)} "
+            f"(Agent {inline_text(report.agent)}). "
+            "The wait ended before the final result arrived.\n"
+            f"Next: {next_command}"
+        )
+        if request.json_output:
+            _print_json(
+                report.json_object(status="pending", run_id=run_id, next_command=next_command)
+            )
+        elif mode == "plain":
+            print(message, flush=True)
+        return CommandResult(ok=True, message=message, instance=instance)
     except KeyboardInterrupt:
-        _cancel_after_interrupt(instance, run_id, timeline)
+        if cancel_on_interrupt:
+            _cancel_after_interrupt(instance, run_id, timeline)
+        else:
+            timeline.finish_text()
         raise
     return _run_outcome(instance, request, report, report.session_id, run_id, timeline, lost)
 
@@ -482,12 +654,18 @@ def _accepted_receipt(
     message = _text(result.data.get("content")) if result and result.ok else None
     truncated = bool(result and result.ok and result.data.get("truncated"))
     errors = [f"{name}: {payload.message}" for name, payload in reads.items() if not payload.ok]
+    next_wait = (
+        _wait_command(instance, replace(request, agent=report.agent), report.session_id, run_id)
+        if available and run_id and request.wait_seconds is not None
+        else None
+    )
     if request.json_output:
         _print_json(
             report.json_object(
                 status="accepted",
                 run_id=run_id,
                 input_state=data.get("input_state"),
+                **({"next_command": next_wait} if next_wait else {}),
                 session_available=available,
                 message=message or "",
                 error="\n".join(errors) or None,
@@ -513,7 +691,9 @@ def _accepted_receipt(
     if failed is not None:
         lines.append("Message acceptance is confirmed. Some inspection requests failed:")
         lines.extend(errors)
-    if available:
+    if next_wait:
+        lines.append(f"Next: {next_wait}")
+    elif available:
         status_command = _chat_command(
             instance, report.agent, report.session_id, "--command", "/status"
         )
@@ -583,14 +763,19 @@ def _run_outcome(
     terminal = timeline.terminal or {}
     status = timeline.status if lost is None else "unknown"
     error = _run_error(timeline) if status in {"failed", "interrupted"} else lost
+    next_command = (
+        _wait_command(instance, request, session_id, run_id) if lost is not None else None
+    )
     if request.json_output:
         _print_json(
             report.json_object(
+                **({"next_command": next_command} if next_command else {}),
                 run_id=run_id,
                 status=status,
                 model=timeline.model,
                 message=timeline.message,
                 tool_calls=list(timeline.tool_calls.values()),
+                **({"events_truncated": True} if timeline.events_truncated else {}),
                 usage=timeline.usage or None,
                 duration_ms=_duration_ms(terminal),
                 error=error,
@@ -603,17 +788,19 @@ def _run_outcome(
     kind = "Ephemeral Session" if report.ephemeral else "Session"
     where = f"in {kind} {session_id} (Agent {request.agent}, Model {model})"
     if lost is not None:
-        status_command = _chat_command(instance, request.agent, session_id, "--command", "/status")
         return CommandResult(
             ok=False,
             message=(
-                f"lost the event stream of Run {run_id} {where}: {lost}. The Run can still be "
-                f"running; check it with {status_command} before sending the message again."
+                f"lost the event stream of Run {run_id} {where}: {lost}.\nNext: {next_command}"
             ),
             instance=instance,
         )
     if status == "completed":
         lines = [f"completed {where}"]
+        if timeline.events_truncated:
+            lines.append(
+                "Note: earlier Run events are no longer retained; Tool details may be incomplete."
+            )
         if report.ignored_ephemeral:
             lines.append(
                 f"Note: Session {session_id} is not ephemeral; --ephemeral applies only "
@@ -653,6 +840,47 @@ def _duration_ms(terminal: JsonObject) -> int | None:
     return duration if isinstance(duration, int) and not isinstance(duration, bool) else None
 
 
+def _transcript_command(
+    instance: ServerInstance, request: ChatRequest, session_id: str, run_id: str
+) -> str:
+    return format_command(
+        (
+            "vbot",
+            "session",
+            "show",
+            session_id,
+            "--agent",
+            request.agent,
+            "--run",
+            run_id,
+            *target_options(instance),
+            *(("--json",) if request.json_output else ()),
+        )
+    )
+
+
+def _wait_command(
+    instance: ServerInstance, request: ChatRequest, session_id: str, run_id: str
+) -> str:
+    seconds = request.wait_seconds or 50
+    return format_command(
+        (
+            "vbot",
+            "session",
+            "wait",
+            session_id,
+            "--agent",
+            request.agent,
+            "--run",
+            run_id,
+            "--wait",
+            str(seconds),
+            *target_options(instance),
+            *(("--json",) if request.json_output else ()),
+        )
+    )
+
+
 def _continue_line(instance: ServerInstance, agent: str, session_id: str | None) -> str:
     return f"Continue: {_chat_command(instance, agent, session_id)} <message>"
 
@@ -677,16 +905,29 @@ def _cancel_after_interrupt(instance: ServerInstance, run_id: str, timeline: _Ru
     print(status_line("warning", note, stream=sys.stderr), file=sys.stderr, flush=True)
 
 
+class _WaitExpiredError(Exception):
+    """The caller's local wait expired after the server identified the Run."""
+
+
 def _follow(
-    instance: ServerInstance, run_id: str, sse_path: str, timeline: _RunTimeline
+    instance: ServerInstance,
+    run_id: str,
+    sse_path: str,
+    timeline: _RunTimeline,
+    deadline: float | None = None,
 ) -> str | None:
     """Apply streamed events until the terminal one; return why the stream was lost."""
     stalled = 0
     while True:
         before = timeline.last_sequence
-        events = stream_run_events(instance, sse_path, run_id=run_id, after_sequence=before)
         try:
-            with closing(_in_background(events)) as received:
+            # Validate the returned path even when the caller only requests a snapshot.
+            events = stream_run_events(
+                instance, sse_path, run_id=run_id, after_sequence=before, deadline=deadline
+            )
+            if deadline is not None and monotonic() >= deadline:
+                raise _WaitExpiredError
+            with closing(_in_background(events, deadline)) as received:
                 for event in received:
                     if timeline.apply(event):
                         return None
@@ -700,7 +941,9 @@ def _follow(
             return problem
 
 
-def _in_background(events: Iterator[JsonObject]) -> Generator[JsonObject]:
+def _in_background(
+    events: Iterator[JsonObject], deadline: float | None = None
+) -> Generator[JsonObject]:
     """Iterate ``events`` on a worker thread while this thread waits in short polls.
 
     A blocking socket read does not see Ctrl-C on Windows until data arrives;
@@ -727,7 +970,13 @@ def _in_background(events: Iterator[JsonObject]) -> Generator[JsonObject]:
     try:
         while True:
             try:
-                kind, value = handoff.get(timeout=_POLL_SECONDS)
+                timeout = _POLL_SECONDS
+                if deadline is not None:
+                    remaining = deadline - monotonic()
+                    if remaining <= 0:
+                        raise _WaitExpiredError
+                    timeout = min(timeout, remaining)
+                kind, value = handoff.get(timeout=timeout)
             except queue.Empty:
                 continue
             if kind == "item":
@@ -747,6 +996,7 @@ class _RunTimeline:
         self.stream_text = stream_text
         self.show_progress = show_progress
         self.last_sequence = 0
+        self.events_truncated = False
         self.terminal: JsonObject | None = None
         self.status: str | None = None
         self.message = ""
@@ -774,6 +1024,8 @@ class _RunTimeline:
         if isinstance(sequence, int) and not isinstance(sequence, bool):
             if sequence <= self.last_sequence:
                 return self.finished
+            if not self.last_sequence and sequence > 1:
+                self.events_truncated = True
             self.last_sequence = sequence
         kind = event.get("type")
         payload = event.get("payload")
@@ -790,7 +1042,7 @@ class _RunTimeline:
                         self._pending_text = ""
                         self._step_streamed = True
         elif kind == ASSISTANT_OUTPUT_EVENT:
-            self._assistant_output(payload.get("message"))
+            self.apply_answer(payload.get("message"))
         elif kind == STREAM_ATTEMPT_RESTARTED_EVENT:
             if self._step_streamed and self.stream_text:
                 self._progress(
@@ -826,6 +1078,16 @@ class _RunTimeline:
         elif kind == COMPACTION_STARTED_EVENT:
             self._progress("info", "Compacting the Session context")
         elif kind in TERMINAL_EVENT_TYPES:
+            totals = payload.get("run_usage")
+            if isinstance(totals, dict):
+                self.usage.update(
+                    {
+                        name: value
+                        for name in _USAGE_FIELDS
+                        if isinstance(value := totals.get(name), int)
+                        and not isinstance(value, bool)
+                    }
+                )
             self.terminal = payload
             status = payload.get("status")
             self.status = status if isinstance(status, str) else str(kind).removeprefix("run_")
@@ -844,7 +1106,7 @@ class _RunTimeline:
         if self._line_open:
             self._write("\n")
 
-    def _assistant_output(self, message: Any) -> None:
+    def apply_answer(self, message: Any) -> None:
         if isinstance(message, dict):
             model = message.get("model")
             if isinstance(model, str) and model:

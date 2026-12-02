@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from cli._pagination import list_result
 from cli.permission_notes import permission_notes
 from cli.rpc_client import rpc_call as _rpc_call
 from cli.server_management import CommandResult, ServerInstance
@@ -25,7 +26,9 @@ def config_raw(instance: ServerInstance) -> CommandResult:
             ok=False, message="RPC result missing Settings document", instance=instance
         )
 
-    return CommandResult(ok=True, message=json.dumps(settings, indent=2), instance=instance)
+    return CommandResult(
+        ok=True, message=json.dumps(settings, indent=2), instance=instance, data=settings
+    )
 
 
 def config_effective(instance: ServerInstance) -> CommandResult:
@@ -42,6 +45,7 @@ def config_effective(instance: ServerInstance) -> CommandResult:
     return CommandResult(
         ok=True,
         message=json.dumps(settings, ensure_ascii=False, indent=2, sort_keys=True),
+        data=settings,
         instance=instance,
     )
 
@@ -60,11 +64,13 @@ def config_list(instance: ServerInstance, prefix: str | None = None) -> CommandR
             message="RPC result missing settings catalog",
             instance=instance,
         )
-    lines = [_format_catalog_entry(entry) for entry in settings if isinstance(entry, dict)]
-    return CommandResult(
-        ok=True,
-        message="\n".join(lines) if lines else "no settings paths",
-        instance=instance,
+    return list_result(
+        instance,
+        [entry for entry in settings if isinstance(entry, dict)],
+        lambda page: (
+            "\n".join(_format_catalog_entry(entry) for entry in page) or "no settings paths"
+        ),
+        key="settings",
     )
 
 
@@ -88,6 +94,7 @@ def config_describe(instance: ServerInstance, path: str) -> CommandResult:
     return CommandResult(
         ok=True,
         message=_format_setting_details(setting),
+        data=setting,
         instance=instance,
     )
 
@@ -111,7 +118,7 @@ def config_get(
             instance=instance,
         )
     message = _format_setting_details(setting) if details else _json_value(setting["value"])
-    return CommandResult(ok=True, message=message, instance=instance)
+    return CommandResult(ok=True, message=message, instance=instance, data=setting)
 
 
 def config_set(instance: ServerInstance, path: str, value: Any) -> CommandResult:
@@ -149,6 +156,7 @@ def config_patch(instance: ServerInstance, operations: list[dict[str, Any]]) -> 
         if operation.get("op") == "set" and operation.get("path") == PERMISSION_RULES_DEFAULT_PATH
     }
     lines = []
+    notes: list[str] = []
     for item in changes:
         if not isinstance(item, dict):
             continue
@@ -157,7 +165,9 @@ def config_patch(instance: ServerInstance, operations: list[dict[str, Any]]) -> 
         value = _json_value(item.get("value"))
         lines.append(f"{status}: {path} = {value}")
         if path in rule_sets:
-            lines.extend(permission_notes(instance, rule_sets[path]))
+            checked = permission_notes(instance, rule_sets[path])
+            lines.extend(checked)
+            notes.extend(checked)
         if "pending_value" in item:
             lines.append(f"  pending: {_json_value(item['pending_value'])}")
         lines.append(f"  application: {item.get('application', 'unknown')}")
@@ -170,6 +180,12 @@ def config_patch(instance: ServerInstance, operations: list[dict[str, Any]]) -> 
         attention=("Settings saved; restart required for pending values",)
         if restart_required
         else (),
+        data={
+            "changed": changed,
+            "changes": changes,
+            "restart_required": restart_required,
+            "notes": notes,
+        },
     )
 
 

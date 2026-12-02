@@ -25,6 +25,8 @@ An Agent's display name is how the user and other Agents refer to it; its id add
 
 ## Commands
 
+In a Run, use your file Tools on `<workspace>/SOUL.md` with your existing permissions. For the user's terminal, `vbot agent soul get <agent-id> --json` returns the full text in `result.content` and the token for that Agent in `result.revision`. The user can pass that token unchanged when saving the edited text with `vbot agent soul set <agent-id> --revision <revision> --file <path>` or pipe UTF-8 into `--stdin` in place of `--file`.
+
 ```bash
 vbot agent list
 vbot agent show <agent-id>

@@ -14,6 +14,7 @@ from cli.archive_management import (
 )
 from cli.formatting import inline_text, record_fields
 from cli.formatting import string_or_default as _string_or_default
+from cli.rpc_client import public_fields
 from cli.rpc_client import rpc_call as _rpc_call
 from cli.server_management import CommandResult, ServerInstance
 
@@ -214,6 +215,18 @@ def session_create(
             f"{where}{current_suffix}{model_state}"
         ),
         instance=instance,
+        data={
+            **public_fields(
+                payload.data,
+                "agent_id",
+                "session_id",
+                "working_project_id",
+                "ssh_directory",
+                "execution",
+                "agent_overrides",
+            ),
+            "made_current": make_current,
+        },
     )
 
 
@@ -249,7 +262,21 @@ def session_delete(
     next_session = f"next session: {inline_text(next_id) if next_id else 'none'}"
     subject = f"session {inline_text(session_id)} for {inline_text(agent_id)}"
     if payload.data.get("purged") is True:
-        return CommandResult(True, f"deleted {subject} permanently; {next_session}", instance)
+        return CommandResult(
+            True,
+            f"deleted {subject} permanently; {next_session}",
+            instance,
+            data=public_fields(
+                payload.data,
+                "agent_id",
+                "session_id",
+                "next_session_id",
+                "archive_entry_id",
+                "purged",
+                "purge_pending",
+                "purge_reason",
+            ),
+        )
     entry_id = payload.data.get("archive_entry_id")
     if not isinstance(entry_id, str) or not entry_id or inline_text(entry_id) != entry_id:
         return CommandResult(
@@ -268,7 +295,22 @@ def session_delete(
             f"{entry_id}); {next_session}; restore with: "
             f"{format_command(('vbot', 'archive', 'restore', entry_id, *target_options(instance)))}"
         )
-    return CommandResult(ok=ok, message=message, instance=instance, attention=attention)
+    return CommandResult(
+        ok=ok,
+        message=message,
+        instance=instance,
+        attention=attention,
+        data=public_fields(
+            payload.data,
+            "agent_id",
+            "session_id",
+            "next_session_id",
+            "archive_entry_id",
+            "purged",
+            "purge_pending",
+            "purge_reason",
+        ),
+    )
 
 
 def session_link_channel(
@@ -296,6 +338,7 @@ def session_link_channel(
             f"({inline_text(platform_conv_id)})"
         ),
         instance=instance,
+        data=params,
     )
 
 
@@ -328,6 +371,11 @@ def session_fork(
             f"\nfork_source: {source}"
         ),
         instance=instance,
+        data={
+            "agent_id": destination,
+            "session_id": session["id"],
+            "fork_source": session.get("fork_source"),
+        },
     )
 
 
@@ -356,6 +404,7 @@ def session_rename(
             f"\ntitle: {inline_text(title_text)}"
         ),
         instance=instance,
+        data={"agent_id": resolved_agent, "session_id": session_id, "title": stored_title},
     )
 
 
@@ -417,7 +466,24 @@ def session_preferences(
         return CommandResult(
             False, f"The server did not return the requested settings for {subject}.", instance
         )
-    return CommandResult(True, message, instance)
+    return CommandResult(
+        True,
+        message,
+        instance,
+        data={
+            "agent_id": agent_id,
+            "session_id": session_id,
+            **public_fields(
+                session if isinstance(session, dict) else data,
+                "pinned_at",
+                "fast_mode",
+                "notification_policy",
+                "working_project_id",
+                "agent_overrides",
+                "execution",
+            ),
+        },
+    )
 
 
 def session_set_model(
@@ -470,6 +536,10 @@ def session_set_model(
         f"{scope}\nModel overrides: {_model_settings_text(payload.data['agent_overrides'])}"
         f"\nEffective: {_json_text(payload.data['effective'])}",
         instance,
+        data={
+            **public_fields(payload.data, "agent_id", "session_id", "agent_overrides", "effective"),
+            "remembered": remember,
+        },
     )
 
 
@@ -497,6 +567,9 @@ def session_set_compaction_policy(
             f"source: {_string_or_default(payload.data.get('source'), '?')}"
         ),
         instance=instance,
+        data=public_fields(
+            payload.data, "agent_id", "session_id", "override", "effective", "source"
+        ),
     )
 
 

@@ -24,6 +24,14 @@ def read_background_status(args: argparse.Namespace, instance: ServerInstance) -
             "invalid_arguments",
             args.json,
         )
+    if args.area == "activity" and args.all and args.offset:
+        return _failure(
+            CommandResult(
+                False, "--all starts at the beginning. Omit --offset.", instance, refused=True
+            ),
+            "invalid_arguments",
+            args.json,
+        )
     method = f"{args.area}.{args.command}"
     payload = rpc_call(instance, method, {})
     if not payload.ok:
@@ -103,13 +111,13 @@ def _activity_page(
             args.json,
         )
     total = len(activities)
-    page = activities[args.offset : args.offset + args.limit]
+    page = activities if args.all else activities[args.offset : args.offset + args.limit]
     rows: list[str] = []
     if not args.json:
         size = 0
         for item in page:
-            row = _activity_row(item)
-            if rows and size + len(row) > 8800:
+            row = _activity_row(item, full=args.all)
+            if not args.all and rows and size + len(row) > 8800:
                 break
             rows.append(row)
             size += len(row) + 1
@@ -158,7 +166,7 @@ def _activity_page(
     )
 
 
-def _activity_row(item: dict[str, Any]) -> str:
+def _activity_row(item: dict[str, Any], *, full: bool = False) -> str:
     fields = [inline_text(item["id"]), inline_text(item["state"]).replace("_", " ")]
     for key in ("label", "phase", "error", "message"):
         if value := item.get(key):
@@ -172,7 +180,9 @@ def _activity_row(item: dict[str, Any]) -> str:
         fields.append(f"estimated time remaining={inline_text(item['eta_seconds'])} seconds")
     row = "  " + "  ".join(fields)
     return (
-        row if len(row) <= 2000 else row[:1940] + " ... [preview; --json shows the full activity]"
+        row
+        if full or len(row) <= 2000
+        else row[:1940] + " ... [preview; --json shows the full activity]"
     )
 
 

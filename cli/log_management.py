@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+from cli._pagination import list_result
 from cli.formatting import inline_text
 from cli.formatting import string_or_default as _string_or_default
 from cli.rpc_client import rpc_call as _rpc_call
@@ -19,10 +20,12 @@ def log_list(instance: ServerInstance) -> CommandResult:
     files = payload.data.get("files")
     if not isinstance(files, list):
         return CommandResult(ok=False, message="RPC result missing files list", instance=instance)
-    return CommandResult(
-        ok=True,
-        message=_format_log_files(files, payload.data.get("default_file")),
-        instance=instance,
+    default_file = payload.data.get("default_file")
+    return list_result(
+        instance,
+        files,
+        lambda page: _format_log_files(page, default_file),
+        project=lambda page: {"files": page, "default_file": default_file},
     )
 
 
@@ -33,6 +36,9 @@ def log_read(
     limit: int = 100,
     level: str | None = None,
     query: str | None = None,
+    before: int | None = None,
+    json_output: bool = False,
+    paged: bool = False,
 ) -> CommandResult:
     """Read one log file via `log.read` RPC.
 
@@ -40,12 +46,37 @@ def log_read(
     ``limit`` entries match, or the whole file for ``limit`` 0.
     """
 
-    before: int | None = None
+    from cli._recovery import format_command, target_options
+
+    # Read newest to oldest, then present each page in file order. The byte
+    # offset of the oldest displayed entry survives appends and skipped matches.
+    options: tuple[str, ...] = ("--level", level) if level is not None else ()
+    if query is not None:
+        options += (f"--query={query}",)
+    if json_output:
+        options += ("--json",)
+    base = ("vbot", "log", "read", *target_options(instance), *options, "--page-size", str(limit))
+
+    def continuation(offset: int) -> str:
+        operand = ("--", file_name) if file_name.startswith("-") else (file_name,)
+        return format_command((*base, "--before", str(offset), *operand))
+
+    def next_line(offset: int) -> str:
+        command = continuation(offset)
+        if len(command) > 5_000 or inline_text(command) != command:
+            return f"Continue the same log read with --before {offset}."
+        return "Next: " + command
+
     needle = query.strip().casefold() if query else ""
-    resolved_file = file_name
-    matching: list[object] = []
+    selected: list[object] = []
+    rendered: list[str] = []
+    # Reserve the command, summary and byte offset before taking whole rows.
+    budget = 10_000 - len(next_line(2**63 - 1)) - len(inline_text(file_name)) - 150
+    page_end = before
+    following: int | None = None
+    matched = 0
     while True:
-        params: dict[str, object] = {"file": resolved_file}
+        params: dict[str, object] = {"file": file_name}
         if before is not None:
             params["before"] = before
         payload = _rpc_call(instance, "log.read", params)
@@ -53,53 +84,95 @@ def log_read(
             return payload.to_command_result()
         entries = payload.data.get("entries")
         if not isinstance(entries, list):
+            return CommandResult(False, "RPC result missing log entries", instance)
+        resolved_file = _string_or_default(payload.data.get("file"), file_name)
+        if paged and resolved_file != file_name:
             return CommandResult(
-                ok=False, message="RPC result missing log entries", instance=instance
+                False, "The server returned a page from a different log file.", instance
             )
-        resolved_file = _string_or_default(payload.data.get("file"), resolved_file)
-        if level is not None:
-            entries = [
-                entry
-                for entry in entries
-                if isinstance(entry, dict) and entry.get("level") == level
-            ]
-        if needle:
-            entries = [
-                entry
-                for entry in entries
-                if isinstance(entry, dict)
-                and needle
-                in " ".join(
-                    str(entry.get(key) or "")
-                    for key in ("timestamp", "level", "logger_name", "message", "continuation")
-                ).casefold()
-            ]
-        matching = entries + matching
+        file_name = resolved_file
         next_before = payload.data.get("next_before")
-        more = next_before is not None
-        if more and (
+        if next_before is not None and (
             type(next_before) is not int
             or next_before <= 0
             or (before is not None and next_before >= before)
         ):
             return CommandResult(
-                ok=False,
-                message="The server returned an invalid cursor for older log entries.",
-                instance=instance,
+                False, "The server returned an invalid cursor for older log entries.", instance
             )
-        if not more or 0 < limit <= len(matching):
+
+        matches = [entry for entry in entries if _matches_entry(entry, level, needle)]
+        matched += len(matches)
+        for entry in reversed(matches):
+            line = _format_log_entry(entry)
+            if (
+                limit
+                and selected
+                and (len(selected) >= limit or (paged and len(line) + 1 > budget))
+            ):
+                break
+            if paged and limit and len(line) > budget:
+                line = (
+                    line[: max(0, budget - 58)]
+                    + " ... [preview; --json returns the complete entry]"
+                )
+            selected.append(entry)
+            rendered.append(line)
+            budget -= len(line) + 1
+        else:
+            if next_before is None:
+                break
+            if not limit or len(selected) < limit:
+                before = next_before
+                continue
+        if not paged:
             break
-        before = next_before
-    selected = matching[-limit:] if limit > 0 else matching
-    total = f"{len(matching)}+" if more else str(len(matching))
+        oldest = selected[-1]
+        offset = oldest.get("offset") if isinstance(oldest, dict) else None
+        if type(offset) is not int or offset <= 0 or (page_end is not None and offset >= page_end):
+            return CommandResult(
+                False, "The server returned no valid byte offset for the next log page.", instance
+            )
+        following = offset
+        break
+
+    selected.reverse()
+    next_command = continuation(following) if following is not None else None
+    total = f"{matched}+" if next_before is not None else str(matched)
+    lines = [
+        f"log: {inline_text(file_name)}",
+        f"Showing {len(selected)} matching entries, in file order."
+        if paged
+        else f"showing {len(selected)} of {total} matching entries; --limit 0 reads all",
+    ]
+    lines.extend(reversed(rendered) if rendered else ["no entries"])
+    if following is not None:
+        lines.append(next_line(following))
     return CommandResult(
         ok=True,
-        message=_format_log_entries(
-            resolved_file,
-            selected,
-            f"showing {len(selected)} of {total} matching entries; --limit 0 reads all",
-        ),
+        message="\n".join(lines),
         instance=instance,
+        data={
+            "file": file_name,
+            "entries": selected,
+            "next_before": following,
+            "next_command": next_command,
+        },
+    )
+
+
+def _matches_entry(entry: object, level: str | None, needle: str) -> bool:
+    if not isinstance(entry, dict):
+        return level is None and not needle
+    if level is not None and entry.get("level") != level:
+        return False
+    return (
+        not needle
+        or needle
+        in " ".join(
+            str(entry.get(key) or "")
+            for key in ("timestamp", "level", "logger_name", "message", "continuation")
+        ).casefold()
     )
 
 
@@ -111,17 +184,6 @@ def _format_log_files(files: Sequence[object], default_file: object) -> str:
     lines = [f"logs: default={inline_text(default_text)}"]
     for file_name in files:
         lines.append(f"- {inline_text(_string_or_default(file_name, '?'))}")
-    return "\n".join(lines)
-
-
-def _format_log_entries(file_name: str, entries: Sequence[object], cursor: str) -> str:
-    lines = [f"log: {inline_text(file_name)}", cursor]
-    if not entries:
-        lines.append("no entries")
-        return "\n".join(lines)
-
-    for entry in entries:
-        lines.append(_format_log_entry(entry))
     return "\n".join(lines)
 
 

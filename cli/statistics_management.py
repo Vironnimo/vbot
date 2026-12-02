@@ -15,6 +15,8 @@ import json
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
+from cli._pagination import PAGE_CHARACTERS, fitting_count
+from cli._recovery import format_command, target_options
 from cli.formatting import inline_text
 from cli.rpc_client import rpc_call as _rpc_call
 from cli.server_management import CommandResult, ServerInstance
@@ -49,6 +51,7 @@ def statistics_period(instance: ServerInstance, command: str) -> CommandResult:
         message=f"Shared measurement period started at {inline_text(start)}."
         if start is not None
         else "No shared measurement period is active. Reports with --period show all time.",
+        data={"started_at": start},
         instance=instance,
     )
 
@@ -86,12 +89,11 @@ def statistics_report(
             message=_report_error(message, json_output, "invalid_request"),
         )
     if section == "run-activity":
-        payload = _rpc_call(instance, "statistics.run_activity", {"since": since, "until": until})
-    else:
-        params = _report_params(path[0], since, until)
-        if period:
-            params["period"] = True
-        payload = _rpc_call(instance, "statistics.report", params)
+        return statistics_run_activity(instance, since, until, json_output=json_output)
+    params = _report_params(path[0], since, until)
+    if period:
+        params["period"] = True
+    payload = _rpc_call(instance, "statistics.report", params)
     if not payload.ok:
         return CommandResult(
             ok=False,
@@ -105,9 +107,7 @@ def statistics_report(
     section_data: object = payload.data
     for key in path:
         section_data = section_data.get(key) if isinstance(section_data, dict) else None
-    if not isinstance(section_data, dict) or (
-        section == "run-activity" and not isinstance(section_data.get("runs"), list)
-    ):
+    if not isinstance(section_data, dict):
         return CommandResult(
             ok=False,
             message=_report_error(
@@ -162,9 +162,142 @@ def _format_overlapping_runs(section: Section, window: object) -> str:
             f"started={inline_text(row.get('started_at'))} "
             f"completed={inline_text(row.get('completed_at'))}"
         )
-    if section.get("truncated"):
-        lines.append("Note: Narrow the interval to see more matching Runs.")
     return "\n".join(lines)
+
+
+def statistics_run_activity(
+    instance: ServerInstance,
+    since: str | None,
+    until: str | None,
+    *,
+    limit: int | None = None,
+    offset: int = 0,
+    all_rows: bool = False,
+    json_output: bool = False,
+) -> CommandResult:
+    if (
+        (limit is not None and not 1 <= limit <= 200)
+        or not 0 <= offset < 2**63
+        or (all_rows and offset)
+    ):
+        problem = (
+            "--all starts at the beginning. Omit --offset."
+            if all_rows and offset
+            else "Use --limit 1–200 and a non-negative 64-bit --offset."
+        )
+        return CommandResult(
+            False, _report_error(problem, json_output, "invalid_arguments"), instance, refused=True
+        )
+    params: dict[str, Any] = {"since": since, "until": until}
+    if limit is not None:
+        params["limit"] = limit
+    if offset:
+        params["offset"] = offset
+
+    def invalid(message: str) -> CommandResult:
+        return CommandResult(
+            False, _report_error(message, json_output, "invalid_response"), instance
+        )
+
+    def command(start: int, count: int | None, *, as_json: bool = False) -> str:
+        tokens = [
+            "vbot",
+            "statistics",
+            "run-activity",
+            "--since",
+            str(since),
+            "--until",
+            str(until),
+            "--offset",
+            str(start),
+        ]
+        if count is not None:
+            tokens.extend(("--limit", str(count)))
+        if as_json:
+            tokens.append("--json")
+        return format_command((*tokens, *target_options(instance)))
+
+    runs: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str]] = set()
+    expected_total: int | None = None
+    while True:
+        payload = _rpc_call(instance, "statistics.run_activity", params)
+        if not payload.ok:
+            return CommandResult(
+                False,
+                _report_error(
+                    payload.message, json_output, payload.failure.code if payload.failure else None
+                ),
+                instance,
+                failure=payload.failure,
+            )
+        batch = payload.data.get("runs")
+        total = payload.data.get("total_runs")
+        if (
+            not isinstance(batch, list)
+            or type(total) is not int
+            or total < 0
+            or any(
+                not isinstance(row, dict) or not isinstance(row.get("run_id"), str) for row in batch
+            )
+        ):
+            return invalid("The server returned an invalid Run activity page.")
+        if expected_total is not None and total != expected_total:
+            return invalid(
+                "The number of overlapping Runs changed while reading pages. Repeat the query."
+            )
+        expected_total = total
+        remaining = max(0, total - offset - len(runs))
+        more = len(batch) < remaining
+        if (
+            len(batch) > min(limit or 200, remaining)
+            or (more and not batch)
+            or ("truncated" in payload.data and payload.data["truncated"] is not more)
+        ):
+            return invalid("The server returned a Run activity page that disagrees with its total.")
+        for row in batch:
+            identity = (str(row.get("agent_id", "")), str(row.get("session_id", "")), row["run_id"])
+            if identity in seen:
+                return invalid(
+                    "The overlapping Runs changed while reading pages. Repeat the query."
+                )
+            seen.add(identity)
+        runs.extend(batch)
+        if not all_rows or not more:
+            break
+        params["offset"] = offset + len(runs)
+
+    def present(rows: list[dict[str, Any]]) -> tuple[str, dict[str, Any]]:
+        following = offset + len(rows) if offset + len(rows) < total else None
+        result = {**payload.data, "runs": rows}
+        if limit is not None or offset or all_rows:
+            result.update(offset=offset, next_offset=following, truncated=following is not None)
+        if json_output:
+            return json.dumps(result, ensure_ascii=True), result
+        message = _format_overlapping_runs(result, result.get("window"))
+        if following is not None:
+            message += "\nNext: " + command(following, limit)
+        return message, result
+
+    message, result = present(runs)
+    if (
+        not all_rows
+        and not json_output
+        and (limit is not None or offset)
+        and len(message) + 1 > PAGE_CHARACTERS
+    ):
+        if len(runs) > 1:
+            count = fitting_count(
+                len(runs), lambda n: len(present(runs[:n])[0]) + 1, PAGE_CHARACTERS
+            )
+            message, result = present(runs[:count])
+        if len(message) + 1 > PAGE_CHARACTERS:
+            message = "This Run exceeds the text page size. Read its full record: " + command(
+                offset, 1, as_json=True
+            )
+            if (next_offset := result.get("next_offset")) is not None:
+                message += "\nNext: " + command(next_offset, limit)
+    return CommandResult(True, message, instance, data=result)
 
 
 def _format_extensions(section: Section, window: object) -> str:

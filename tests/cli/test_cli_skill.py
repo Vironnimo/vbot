@@ -281,6 +281,8 @@ def test_skill_history_archive_and_pin_commands_send_their_requests(
         "archived_by": "human",
     }
     rpc.reply("skill.history", {"scope": "global", "revisions": [revision]})
+    rpc.reply("skill.history", {"revisions": [revision], "next_before": 7})
+    rpc.reply("skill.history", {"revisions": [{**revision, "id": 6}], "next_before": None})
     rpc.reply(
         "skill.revert",
         {"scope": "global", "revisions": [{**revision, "id": 8, "kind": "revert", "reverts": [7]}]},
@@ -326,6 +328,13 @@ def test_skill_history_archive_and_pin_commands_send_their_requests(
         "- librarian_01  librarian  archived 2026-09-30T08:00:00.000000Z (deleted) by human"
     ) in outputs["archived"][1]
     assert "permanently deleted archived skill librarian (librarian_01)" in outputs["purge"][1]
+
+    code, out, _ = run_cli("skill", "history", "librarian", *scope, "--limit", "1", "--all")
+    assert code == 0 and "revision 7 " in out and "revision 6 " in out and "Next:" not in out
+    assert rpc.calls[-1] == (
+        "skill.history",
+        {"scope": "global", "limit": 1, "name": "librarian", "before": 7},
+    )
 
 
 @pytest.mark.parametrize(

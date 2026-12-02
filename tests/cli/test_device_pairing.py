@@ -421,6 +421,8 @@ def test_logout_revokes_the_device_and_always_deletes_the_sign_in(
     result = devices_logout(remote, transport=server.transport())
 
     assert result.ok and outcome in result.message
+    assert isinstance(result.data, dict) and result.data["local"] == "removed"
+    assert TOKEN not in repr(result.data)
     assert TOKEN not in result.message
     if origin.startswith("https:"):
         assert server.requests[0][1:] == (
@@ -448,6 +450,12 @@ def test_logout_keeps_the_server_result_when_local_cleanup_fails(
     result = devices_logout(remote, transport=FakeServer().transport())
 
     assert not result.ok and "revoked" in result.message and "dev7" in result.message
+    assert result.data == {
+        "origin": ORIGIN,
+        "device_id": "dev7",
+        "local": "unconfirmed",
+        "revocation": "revoked",
+    }
     assert f"vbot devices logout {ORIGIN}" in result.message
     assert TOKEN not in result.message and store.sign_in(ORIGIN) is not None
 

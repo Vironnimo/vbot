@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
+import io
+import json
+import sys
+from pathlib import Path
 from typing import Any
 
 import pytest
 
+from cli import main as cli_main
+from cli._server_target import ServerInstance
 from tests.cli.cli_test_support import FakeRpc, RunCli
 
 
@@ -54,6 +60,108 @@ def test_agent_list_prints_one_row_per_agent(rpc: FakeRpc, run_cli: RunCli) -> N
         "context_window=256000"
     )
     assert out.splitlines()[1:] == [f"- id=writer {row}", f"- id=coder {row}"]
+
+
+def test_soul_edit_uses_the_read_revision_and_preserves_text(
+    rpc: FakeRpc,
+    run_cli: RunCli,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    draft = "Prüfe résumé.\r\n\n  "
+    document = {
+        "path": "/coder/SOUL.md",
+        "content": "",
+        "revision": "",
+        "prompt_limit_bytes": 65536,
+    }
+    incarnation = "2026-10-01T00:00:00.000001Z"
+    rpc.reply("agent.soul.get", {**document, "incarnation": incarnation})
+    code, out, _ = run_cli("agent", "soul", "get", "coder", "--json")
+    assert code == 0
+    original = json.loads(out)["result"]
+    token = original["revision"]
+    assert token and original == {"agent_id": "coder", **document, "revision": token}
+
+    source = tmp_path / "draft.md"
+    source.write_bytes(draft.encode("utf-16"))
+    saved = document | {"content": draft, "revision": "saved"}
+    rpc.reply("agent.soul.set", saved)
+    rpc.fail("agent.soul.set", "soul_conflict", "another editor changed the file")
+    code, out, _ = run_cli(
+        "agent", "soul", "set", "coder", "--revision", token, "--file", str(source), "--json"
+    )
+    assert code == 0
+    result = json.loads(out)["result"]
+    assert token != result["revision"]
+    assert result == {"agent_id": "coder", **saved, "revision": result["revision"]}
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO("\n"))
+    code, out, err = run_cli("agent", "soul", "set", "coder", "--revision", token, "--stdin")
+    assert code == 1
+    assert "soul_conflict" in out and "vbot agent soul get coder --host" in err
+    assert rpc.calls == [
+        ("agent.soul.get", {"id": "coder"}),
+        (
+            "agent.soul.set",
+            {"id": "coder", "content": draft, "revision": "", "expected_incarnation": incarnation},
+        ),
+        (
+            "agent.soul.set",
+            {"id": "coder", "content": "\n", "revision": "", "expected_incarnation": incarnation},
+        ),
+    ]
+
+    # A token belongs to the read Agent. Neither a different id nor a bare file
+    # hash supplies the binding needed for an edit.
+    for target, value in (("other", token), ("coder", "f" * 64)):
+        code, _, _ = run_cli(
+            "agent", "soul", "set", target, "--revision", value, "--file", str(source)
+        )
+        assert code == 2
+    assert len(rpc.calls) == 3
+
+
+def test_soul_get_refuses_an_unbound_revision_from_an_older_server(
+    rpc: FakeRpc,
+    run_cli: RunCli,
+) -> None:
+    rpc.reply(
+        "agent.soul.get",
+        {
+            "content": "old",
+            "revision": "hash",
+            "path": "/agent/SOUL.md",
+            "prompt_limit_bytes": 65536,
+        },
+    )
+    code, out, _ = run_cli("agent", "soul", "get", "coder", "--json")
+    assert code == 1 and "Update" in json.loads(out)["error"]["message"]
+    assert "result" not in json.loads(out)
+
+
+@pytest.mark.parametrize("bound", [True, False])
+def test_run_refuses_operator_soul_access_before_file_review_or_rpc(
+    bound: bool,
+    instance: ServerInstance,
+    rpc: FakeRpc,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    if bound:
+        monkeypatch.delenv("VBOT_RUN_AGENT_ID", raising=False)
+    else:
+        monkeypatch.setenv("VBOT_RUN_AGENT_ID", "worker")
+    for operation in [["get", "other"], ["set", "other", "--file", "missing", "--revision=base"]]:
+        code = cli_main.run(
+            ["agent", "soul", *operation, "--json"],
+            app_instance=instance if bound else None,
+            check_app_command=lambda _: pytest.fail("Run requested a file review"),
+            resolve=lambda **_: pytest.fail("Run resolved an operator target"),
+        )
+        assert code == 2
+        assert "Workspace" in json.loads(capsys.readouterr().out)["error"]["message"]
+    assert rpc.calls == []
 
 
 def test_agent_show_prints_every_agent_field(rpc: FakeRpc, run_cli: RunCli) -> None:

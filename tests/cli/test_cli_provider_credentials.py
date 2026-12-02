@@ -98,7 +98,12 @@ def test_provider_key_set_can_refresh_the_model_catalog(
     rpc: FakeRpc, run_cli: RunCli, refresh: dict[str, Any], code: int, shown: str
 ) -> None:
     rpc.reply(
-        "provider.set_key", {"connection_id": "openai:api-key", "credential_key": "OPENAI_API_KEY"}
+        "provider.set_key",
+        {
+            "connection_id": "openai:api-key",
+            "credential_key": "OPENAI_API_KEY",
+            "private_value": "secret-sentinel",
+        },
     )
     rpc.reply("model.refresh_db", refresh)
 
@@ -113,6 +118,16 @@ def test_provider_key_set_can_refresh_the_model_catalog(
     ]
     assert "set openai:api-key credential OPENAI_API_KEY (account: default)" in out
     assert shown in out
+    assert "secret-sentinel" not in out + err
+
+    exit_code, out, err = run_cli(
+        "provider", "key", "set", "openai", "secret-sentinel", "--refresh-models", "--json"
+    )
+    report = json.loads(out)
+    assert exit_code == code and report["ok"] == (code == 0)
+    assert report["result"]["saved"] is True
+    assert report["result"]["connection_id"] == "openai:api-key"
+    assert shown in json.dumps(report["result"]["refresh"])
     assert "secret-sentinel" not in out + err
 
 

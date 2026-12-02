@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import shlex
 import sys
 from pathlib import Path
 from typing import Any
@@ -122,6 +123,16 @@ def test_catalog_is_bounded_and_operation_help_keeps_the_complete_schema(
     )
     assert json.loads(detail[1]) == save
     assert _operation_calls(rpc) == ["describe", "describe"]
+
+
+def test_oversized_operation_has_a_complete_json_read(rpc: FakeRpc, run_cli: RunCli) -> None:
+    large = _operation("export", {}, description="x" * 20_000)
+    rpc.reply("extensions.operation", {"operations": [large]})
+    code, compact, _ = run_cli("extensions", "mcp", "operations", "--limit", "1")
+    assert code == 0 and len(compact) < 10_000
+    code, full, _ = run_cli(*shlex.split(json.loads(compact)["read_command"])[1:])
+    assert code == 0
+    assert json.loads(full)["result"]["operations"][0]["description"] == large["description"]
 
 
 @pytest.mark.parametrize(

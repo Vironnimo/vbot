@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from cli._pagination import decode_cursor, encode_cursor, list_result
 from cli._profile_review import profile_write_condition
 from cli._recovery import format_command, target_options
 from cli.archive_management import (
@@ -20,6 +22,7 @@ from cli.formatting import inline_text, record_fields
 from cli.formatting import string_or_default as _string_or_default
 from cli.formatting import value_text as _value_text
 from cli.permission_notes import permission_notes, with_notes
+from cli.rpc_client import public_fields
 from cli.rpc_client import rpc_call as _rpc_call
 from cli.server_management import CommandResult, ServerInstance
 from core.permissions import (
@@ -148,7 +151,32 @@ def agent_list(instance: ServerInstance) -> CommandResult:
     agents = payload.data.get("agents")
     if not isinstance(agents, list):
         return CommandResult(ok=False, message="RPC result missing agents list", instance=instance)
-    return CommandResult(ok=True, message=_format_agent_rows(agents), instance=instance)
+    if not all(isinstance(row, dict) for row in agents):
+        return CommandResult(False, "RPC result contains an invalid Agent record.", instance)
+    return list_result(
+        instance,
+        agents,
+        _format_agent_rows,
+        project=lambda rows: {
+            "agents": [
+                public_fields(
+                    row,
+                    "id",
+                    "name",
+                    "model",
+                    "fallback_models",
+                    "temperature",
+                    "top_p",
+                    "thinking_effort",
+                    "current_session_id",
+                    "context_window",
+                    "placement",
+                )
+                for row in rows
+            ],
+            **public_fields(payload.data, "order_revision"),
+        },
+    )
 
 
 def agent_show(instance: ServerInstance, agent_id: str) -> CommandResult:
@@ -162,6 +190,84 @@ def agent_show(instance: ServerInstance, agent_id: str) -> CommandResult:
         message=_format_agent_detail(instance, payload.data),
         instance=instance,
         attention=_agent_attention(payload.data),
+        data=_agent_data(payload.data),
+    )
+
+
+def agent_soul(
+    instance: ServerInstance, agent_id: str, *, revision: str | None, content: str | None
+) -> CommandResult:
+    """Read the operator's document or replace the exact revision they edited."""
+    params: dict[str, Any] = {"id": agent_id}
+    if content is not None:
+        try:
+            binding = decode_cursor(revision or "")
+        except argparse.ArgumentTypeError:
+            binding = {}
+        incarnation = binding.get("incarnation")
+        file_revision = binding.get("revision")
+        if (
+            binding.get("agent_id") != agent_id
+            or not isinstance(incarnation, str)
+            or not incarnation.strip()
+            or not isinstance(file_revision, str)
+        ):
+            return CommandResult(
+                False,
+                "Pass the revision token from agent soul get for this Agent.",
+                instance,
+                refused=True,
+            )
+        params.update(revision=file_revision, expected_incarnation=incarnation, content=content)
+    method = "agent.soul.get" if content is None else "agent.soul.set"
+    payload = _rpc_call(instance, method, params)
+    if not payload.ok:
+        return payload.to_command_result()
+    saved = payload.data
+    if content is None:
+        incarnation = saved.get("incarnation")
+        if not isinstance(incarnation, str) or not incarnation.strip():
+            return CommandResult(
+                False,
+                "The server did not identify the Agent that owns this SOUL.md. "
+                "Update the target server and run agent soul get again.",
+                instance,
+            )
+    text, rev, path = saved.get("content"), saved.get("revision"), saved.get("path")
+    limit = saved.get("prompt_limit_bytes")
+    if not (
+        isinstance(text, str)
+        and isinstance(rev, str)
+        and isinstance(path, str)
+        and type(limit) is int
+        and limit > 0
+    ):
+        return CommandResult(False, "The server returned an incomplete SOUL.md document.", instance)
+    verb = "Read" if content is None else "Saved"
+    token = encode_cursor({"agent_id": agent_id, "incarnation": incarnation, "revision": rev})
+    lines = [
+        f"{verb} SOUL.md for Agent {inline_text(agent_id)}.",
+        f"path: {inline_text(path)}",
+        f"revision: {token}",
+    ]
+    if len(text.encode("utf-8")) > limit:
+        lines.append(
+            f"Note: SOUL.md exceeds {limit} bytes and will be omitted from the System Prompt."
+        )
+    if content is None:
+        lines.append("content:")
+        lines.extend("  " + inline_text(line) for line in text.replace("\r\n", "\n").split("\n"))
+    return CommandResult(
+        True,
+        "\n".join(lines),
+        instance,
+        data={
+            "agent_id": agent_id,
+            "content": text,
+            "revision": token,
+            "path": path,
+            "prompt_limit_bytes": limit,
+        },
     )
 
 
@@ -192,6 +298,7 @@ def agent_create(
         ),
         instance=instance,
         attention=_agent_attention(payload.data),
+        data={**_agent_data(payload.data), "notes": notes},
     )
 
 
@@ -231,6 +338,7 @@ def agent_update(
         ),
         instance=instance,
         attention=_agent_attention(payload.data),
+        data={**_agent_data(payload.data), "notes": notes},
     )
 
 
@@ -259,6 +367,7 @@ def agent_rename(
         ok=True,
         message=f"renamed {agent_id} -> {resolved_id}",
         instance=instance,
+        data={"previous_id": agent_id, "id": resolved_id},
     )
 
 
@@ -307,7 +416,22 @@ def agent_delete(
     workspace = data.get("external_workspace")
     if isinstance(workspace, str) and workspace:
         lines.append(f"external Workspace left in place: {workspace}")
-    return CommandResult(ok=ok, message="\n".join(lines), instance=instance, attention=attention)
+    return CommandResult(
+        ok=ok,
+        message="\n".join(lines),
+        instance=instance,
+        attention=attention,
+        data=public_fields(
+            data,
+            "agent_id",
+            "external_workspace",
+            "session_count",
+            "archive_entry_id",
+            "purged",
+            "purge_pending",
+            "purge_reason",
+        ),
+    )
 
 
 def _format_agent_rows(agents: Sequence[object]) -> str:
@@ -368,6 +492,67 @@ def _placement_text(agent: Mapping[str, Any]) -> str:
         missing = ", owner missing" if placement.get("orphaned") else ""
         return f"private (owner: {owner}{missing})"
     return ""
+
+
+def _agent_data(agent: Mapping[str, Any]) -> dict[str, Any]:
+    result = public_fields(
+        agent,
+        "id",
+        "name",
+        "description",
+        "placement",
+        "builtin",
+        "model",
+        "fallback_models",
+        "temperature",
+        "top_p",
+        "thinking_effort",
+        "workspace",
+        "default_workspace",
+        "root_project_id",
+        "context_window",
+        "memory_prompt_mode",
+        "project_memory_enabled",
+        "custom_system_prompt_enabled",
+        "librarian_enabled",
+        "tool_access",
+        "tool_loading",
+        "allowed_skills",
+        "excluded_skills",
+        "context_commands",
+        "compaction_policy",
+        "effective_compaction_policy",
+        "permission_profile",
+        "permission_rules",
+        "permission_rules_default",
+        "current_session_id",
+        "created_at",
+        "updated_at",
+        "workspace_relocation",
+    )
+    if isinstance(config := agent.get("config"), dict):
+        result["config"] = public_fields(
+            config,
+            "model",
+            "fallback_models",
+            "temperature",
+            "top_p",
+            "thinking_effort",
+            "compaction_policy",
+            "tool_loading",
+            "permission_rules",
+            "permission_profile",
+            "tool_access",
+            "allowed_skills",
+        )
+    if isinstance(effective := agent.get("effective"), dict):
+        result["effective_sources"] = {
+            key: item.get("source") for key, item in effective.items() if isinstance(item, dict)
+        }
+    tools = agent.get("tools")
+    if isinstance(tools, dict) and isinstance(tools.get("subagent"), dict):
+        result["subagent_allowed_agents"] = tools["subagent"].get("allowed_agents")
+    return result
 
 
 def _format_agent_detail(instance: ServerInstance, agent: Mapping[str, Any]) -> str:

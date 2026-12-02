@@ -345,11 +345,24 @@ def test_archive_show_prints_facts_sessions_files_and_the_restore_check(
         },
     )
 
+    for member in ("ses_first", "ses_second"):
+        rpc.reply(
+            "archive.show",
+            {
+                "entry": AGENT_ENTRY,
+                "sessions": [{"session_id": member}],
+                "session_count": 2,
+                "restores_access": True,
+            },
+        )
     code, out, _err = run_cli("archive", "show", "arc_7k2m9q4xw1ab")
 
     assert code == 0
     assert rpc.calls == [("archive.show", {"entry_id": "arc_7k2m9q4xw1ab"})]
-    assert out.splitlines() == [
+    assert out.splitlines()[-1].startswith(
+        "Next: vbot archive show arc_7k2m9q4xw1ab --offset 1 --host"
+    )
+    assert out.splitlines()[:-1] == [
         "archive entry arc_7k2m9q4xw1ab",
         "kind: agent",
         'subject: coder ("Coder")',
@@ -366,6 +379,17 @@ def test_archive_show_prints_facts_sessions_files_and_the_restore_check(
         "- agent_id_taken: an Agent with id coder exists; restore it under a new id with "
         "--as <new-agent-id>",
     ]
+
+    code, out, _ = run_cli(
+        "archive", "show", str(AGENT_ENTRY["entry_id"]), "--all", "--limit", "1", "--json"
+    )
+    data = json.loads(out)["result"]
+    assert code == 0 and data["restores_access"] and data["next_offset"] is None
+    assert [row["session_id"] for row in data["sessions"]] == ["ses_first", "ses_second"]
+    assert rpc.calls[-1] == (
+        "archive.show",
+        {"entry_id": AGENT_ENTRY["entry_id"], "session_limit": 1, "session_offset": 1},
+    )
 
 
 @pytest.mark.parametrize(
@@ -669,6 +693,10 @@ def test_a_pending_purge_fails_and_names_the_call_that_continues_it(
         {"purged": [], "pending": [{"entry_id": "arc_7k2m9q4xw1ab", "reason": "PermissionError"}]},
     )
 
+    pending = {"entry_id": "arc_7k2m9q4xw1ab", "reason": "PermissionError"}
+    purged = {"entry_id": "arc_second", "session_count": 1}
+    rpc.reply("archive.purge", {"pending": [pending], "purged": [purged]})
+
     code, out, err = run_cli("archive", "purge", "arc_7k2m9q4xw1ab", "--yes")
 
     assert code == 1
@@ -680,6 +708,12 @@ def test_a_pending_purge_fails_and_names_the_call_that_continues_it(
         "deletion of arc_7k2m9q4xw1ab is pending (PermissionError); vBot retries it "
         "automatically, or run 'vbot archive purge arc_7k2m9q4xw1ab --yes "
     ) in err
+    code, out, _ = run_cli("archive", "purge", pending["entry_id"], "arc_second", "--yes", "--json")
+    assert code == 1
+    report = json.loads(out)
+    assert report["ok"] is False
+    assert report["result"]["pending"] == [pending]
+    assert report["result"]["purged"] == [purged]
 
 
 @pytest.mark.parametrize(

@@ -53,11 +53,17 @@ def dispatch_doctor_command(
 
     if args.command == "settings":
         return doctor_settings_fn(
-            args.data_dir, json_output=args.json_output, limit=args.limit, offset=args.offset
+            args.data_dir,
+            json_output=args.json_output,
+            limit=None if args.all else args.limit,
+            offset=args.offset,
         )
     if args.command == "config":
         return doctor_config_fn(
-            args.data_dir, json_output=args.json_output, limit=args.limit, offset=args.offset
+            args.data_dir,
+            json_output=args.json_output,
+            limit=None if args.all else args.limit,
+            offset=args.offset,
         )
     if args.command == "report":
         return doctor_report_fn(args.data_dir, json_output=args.json_output)

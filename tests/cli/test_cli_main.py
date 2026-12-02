@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -102,6 +103,11 @@ def test_home_prints_app_and_data_directories_without_a_server(
         f"vbot_root: {VBOT_ROOT}",
         f"data_dir: {tmp_path / 'runtime-data'}",
     ]
+    assert cli_main.run([*argv, "--json"], resolve=fail_resolve) == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "ok": True,
+        "result": {"vbot_root": str(VBOT_ROOT), "data_dir": str(tmp_path / "runtime-data")},
+    }
 
 
 @pytest.mark.parametrize(
@@ -355,6 +361,24 @@ def test_server_commands_resolve_the_target_and_print_the_status_frame(
     webui_shown = any(line.startswith("webui:") for line in lines)
     assert webui_shown is (command == "status" or "webui" in result)
     assert lines[-1] == completion
+
+    assert (
+        cli_main.run(
+            ["server", command, *flags, "--json"],
+            resolve=resolve,
+            start=service("start"),
+            stop=service("stop"),
+            status=service("status"),
+        )
+        == code
+    )
+    document = json.loads(capsys.readouterr().out)
+    assert document["ok"] is (code == 0)
+    assert document["result"]["url"] == URL
+    if code == 0:
+        assert document["result"]["running"] is (command != "stop" and "running: yes" in shown)
+    elif result["message"] == UNRESPONSIVE_LISTENER_MESSAGE:
+        assert document["result"]["running"] is None
 
 
 def test_server_command_announces_the_action_before_dispatch(

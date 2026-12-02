@@ -18,6 +18,21 @@ from cli._parser_common import (
 )
 
 
+def _add_history_paging(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--limit", type=int, default=20, metavar="N", help="Revisions per page. Omit for 20."
+    )
+    parser.add_argument(
+        "--before",
+        type=int,
+        metavar="REVISION",
+        help="Continue before the revision from the previous page.",
+    )
+    parser.add_argument(
+        "--all", action="store_true", help="Read every matching revision, including older pages."
+    )
+
+
 def _add_tool_parsers(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     tool_parser = subparsers.add_parser(
         "tool",
@@ -213,11 +228,30 @@ def _add_log_parsers(subparsers: argparse._SubParsersAction[argparse.ArgumentPar
         "--query",
         help="Match text in the timestamp, level, logger, message or continuation, ignoring case",
     )
-    read_parser.add_argument(
+    count = read_parser.add_mutually_exclusive_group()
+    count.add_argument(
         "--limit",
         type=int,
         default=100,
-        help="Print the newest N matching entries (default: 100; 0 prints all)",
+        help="Print the newest N matching entries. Omit for 100. Zero reads all entries.",
+    )
+    count.add_argument(
+        "--page-size",
+        type=int,
+        metavar="N",
+        help="Show up to N matches on a text-sized page with a continuation for older entries.",
+    )
+    selection = read_parser.add_mutually_exclusive_group()
+    selection.add_argument(
+        "--all",
+        action="store_true",
+        help="Read all matching entries, including full continuations.",
+    )
+    selection.add_argument(
+        "--before",
+        type=int,
+        metavar="BYTE",
+        help="Continue before the byte offset from the previous page.",
     )
     read_parser.add_argument(
         "--level",
@@ -399,13 +433,7 @@ def _add_skill_parsers(subparsers: argparse._SubParsersAction[argparse.ArgumentP
     history_parser.add_argument(
         "name", nargs="?", metavar="<skill-name>", help="Only changes of this Skill"
     )
-    history_parser.add_argument(
-        "--limit",
-        type=int,
-        default=20,
-        metavar="<n>",
-        help="Newest revisions to show (default: 20)",
-    )
+    _add_history_paging(history_parser)
     _add_skill_scope_argument(history_parser)
 
     revert_parser = _add_command_parser(
@@ -529,13 +557,7 @@ def _add_memory_parsers(subparsers: argparse._SubParsersAction[argparse.Argument
     history_parser.add_argument(
         "--scope", choices=("agent", "user", "project"), help="Only changes of this memory scope"
     )
-    history_parser.add_argument(
-        "--limit",
-        type=int,
-        default=20,
-        metavar="<n>",
-        help="Newest revisions to show (default: 20)",
-    )
+    _add_history_paging(history_parser)
 
     show_parser = _add_command_parser(
         memory_subparsers, "show", MEMORY_HELP["show"], example="memory show assistant 12"

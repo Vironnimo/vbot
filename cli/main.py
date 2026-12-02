@@ -42,6 +42,15 @@ def main(argv: Sequence[str] | None = None) -> None:
         try:
             sys.exit(run_shell_cli(arguments, scope))
         except (ValueError, OSError) as error:
+            if "--json" in arguments:
+                # Use the real grammar: --json after an Extension operation or
+                # after a literal -- belongs to that command's operands.
+                from cli._output import json_requested, local_error_output
+                from cli.parser import parse_args
+
+                parsed = parse_args(arguments)
+                if json_requested(parsed):
+                    print(local_error_output(parsed, str(error), "shell_access_failed"))
             print(f"error: {error}", file=sys.stderr)
             sys.exit(1)
     # The installer owns exactly this shortcut. All other invocations retain

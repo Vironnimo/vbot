@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 from tests.cli.cli_test_support import FakeRpc, RunCli
 
 
@@ -39,8 +41,13 @@ def test_log_read_prints_every_entry_field_and_its_continuation(
 def test_log_read_filters_the_level_before_keeping_the_last_entries(
     rpc: FakeRpc, run_cli: RunCli
 ) -> None:
-    entries: list[dict[str, str]] = [
-        {"level": "error", "message": f"sentinel-{i}", "continuation": "traceback-sentinel"}
+    entries = [
+        {
+            "offset": i * 10,
+            "level": "error",
+            "message": f"sentinel-{i}",
+            "continuation": "traceback-sentinel",
+        }
         for i in range(120)
     ]
     newest_page = [
@@ -51,23 +58,66 @@ def test_log_read_filters_the_level_before_keeping_the_last_entries(
     # The newest page holds one match; the older page completes the requested two.
     rpc.reply(
         "log.read",
-        {"entries": newest_page, "file": "test.log", "cursor": "unused-handoff", "next_before": 90},
+        {
+            "entries": newest_page,
+            "file": "test.log",
+            "cursor": "unused-handoff",
+            "next_before": 1190,
+        },
     )
     rpc.reply("log.read", {"entries": entries[:-1], "file": "test.log", "next_before": None})
 
     code, out, _err = run_cli(
-        "log", "read", "test.log", "--limit", "2", "--level", "error", "--query", "TRACEBACK"
+        "log", "read", "test.log", "--page-size", "2", "--level", "error", "--query", "TRACEBACK"
     )
 
     assert code == 0
     assert rpc.calls == [
         ("log.read", {"file": "test.log"}),
-        ("log.read", {"file": "test.log", "before": 90}),
+        ("log.read", {"file": "test.log", "before": 1190}),
     ]
     assert "sentinel-118" in out and "sentinel-119" in out
     assert "sentinel-117" not in out and "excluded-" not in out
     assert "traceback-sentinel" in out
     assert "unused-handoff" not in out
+    continuation = out.split("Next: ", 1)[1]
+    assert "--before 1180" in continuation
+    assert (
+        "--query=TRACEBACK" in continuation
+        and "--level error" in continuation
+        and "--host " in continuation
+    )
+
+
+def test_log_read_resumes_at_the_oldest_shown_byte_offset_and_can_read_all(
+    rpc: FakeRpc, run_cli: RunCli
+) -> None:
+    messages = [str(i) + "x" * 6000 for i in range(3)]
+    rows = [{"offset": i * 100, "message": message} for i, message in enumerate(messages)]
+    rpc.reply("log.read", {"file": "test.log", "entries": rows})
+    for options, shown in (
+        ((), 3),
+        (("--limit", "2", "--output", "plain"), 2),
+        (("--limit", "0", "--query", "xxx"), 3),
+    ):
+        code, out, _ = run_cli("log", "read", "test.log", *options)
+        assert code == 0 and f"showing {shown} of 3 matching entries; --limit 0 reads all" in out
+        assert all(message in out for message in messages[-shown:])
+        assert "Next:" not in out
+    rpc.reply("log.read", {"file": "test.log", "entries": rows[:2]})
+    rpc.reply("log.read", {"file": "test.log", "entries": rows})
+    code, out, _ = run_cli("log", "read", "test.log", "--page-size", "100")
+    assert code == 0 and len(out) <= 10_000 and "--before 200" in out
+    assert "2xxxxx" in out and "1xxxxx" not in out
+    code, out, _ = run_cli("log", "read", "test.log", "--before", "200", "--json")
+    result = json.loads(out)["result"]
+    assert code == 0 and result["entries"] == rows[1:2] and result["next_before"] == 100
+    assert "--json" in result["next_command"]
+    assert rpc.calls[-1] == ("log.read", {"file": "test.log", "before": 200})
+    for all_matches in (("--all",), ("--limit", "0")):
+        code, out, _ = run_cli("log", "read", "test.log", *all_matches, "--json")
+        result = json.loads(out)["result"]
+        assert code == 0 and result["entries"] == rows and result["next_before"] is None
 
 
 def test_log_read_rejects_a_stalled_cursor(rpc: FakeRpc, run_cli: RunCli) -> None:

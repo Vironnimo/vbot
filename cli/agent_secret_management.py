@@ -22,11 +22,12 @@ from difflib import get_close_matches
 from typing import Any
 
 from cli._input import _read_stdin_utf8
+from cli._output import json_requested
+from cli._pagination import grouped_list_result, list_result
 from cli._recovery import format_command, target_options
-from cli._server_target import is_url_target
 from cli.device_management import run_refusal
 from cli.formatting import inline_text, record_fields
-from cli.rpc_client import rpc_call
+from cli.rpc_client import public_fields, rpc_call
 from cli.server_management import CommandResult, ServerInstance
 
 JsonObject = Mapping[str, Any]
@@ -58,21 +59,34 @@ def agent_secrets_list(instance: ServerInstance) -> CommandResult:
     overview = _overview(instance)
     if isinstance(overview, CommandResult):
         return overview
-    secrets = _items(overview, "secrets")
-    requests = _items(overview, "requests")
-    lines = [
-        "No Agent Secrets."
-        if not secrets
-        else f"{_count(len(secrets), 'Agent Secret')}{', by name' if len(secrets) > 1 else ''}:"
-    ]
-    lines.extend(_secret_row(secret) for secret in secrets)
+    return grouped_list_result(
+        instance,
+        {key: _items(overview, key) for key in ("secrets", "requests")},
+        lambda groups: _format_secret_catalog(groups, overview),
+        project=lambda rows: {
+            "secrets": [_public_secret(item) for item in rows["secrets"]],
+            "requests": [_public_request(item) for item in rows["requests"]],
+        },
+    )
+
+
+def _format_secret_catalog(groups: dict[str, list[Any]], overview: JsonObject) -> str:
+    secrets, requests = groups["secrets"], groups["requests"]
+    lines: list[str] = []
+    if secrets:
+        lines.append(
+            f"{_count(len(secrets), 'Agent Secret')}{', by name' if len(secrets) > 1 else ''}:"
+        )
+        lines.extend(_secret_row(secret) for secret in secrets)
+    elif not overview["secrets"]:
+        lines.append("No Agent Secrets.")
     if requests:
         waits = "waits" if len(requests) == 1 else "wait"
         lines.append(f"{_count(len(requests), 'Secret request')} {waits} for the user's answer:")
         lines.extend(_request_row(request) for request in requests)
-    else:
+    elif not overview["requests"]:
         lines.append("No Secret request waits for the user.")
-    return CommandResult(ok=True, message="\n".join(lines), instance=instance)
+    return "\n".join(lines)
 
 
 def agent_secrets_add(
@@ -154,6 +168,7 @@ def agent_secrets_add(
         message=f"Stored the Agent Secret {_name(secret)}{_grant_clause(secret)}\n"
         + _secret_row(secret),
         instance=instance,
+        data={"secret": _public_secret(secret)},
     )
 
 
@@ -245,7 +260,12 @@ def agent_secrets_update(
         if changed
         else f"{name} already had these settings; nothing was changed."
     )
-    return CommandResult(ok=True, message=f"{first}\n{_secret_row(updated)}", instance=instance)
+    return CommandResult(
+        ok=True,
+        message=f"{first}\n{_secret_row(updated)}",
+        instance=instance,
+        data={"secret": _public_secret(updated), "changed": changed},
+    )
 
 
 def agent_secrets_delete(instance: ServerInstance, target: str) -> CommandResult:
@@ -260,6 +280,7 @@ def agent_secrets_delete(instance: ServerInstance, target: str) -> CommandResult
             message=f"{_absent(overview, target)} Nothing was deleted.",
             instance=instance,
             attention=("nothing was deleted",),
+            data={"target": target, "deleted": False},
         )
     secret = _resolve_secret(instance, overview, target, nothing="Nothing was deleted.")
     if isinstance(secret, CommandResult):
@@ -277,6 +298,7 @@ def agent_secrets_delete(instance: ServerInstance, target: str) -> CommandResult
         ok=True,
         message=f"Deleted the Agent Secret {name} ({secret_id}); {after}",
         instance=instance,
+        data={"id": secret.get("id"), "name": secret.get("name"), "deleted": True},
     )
 
 
@@ -310,7 +332,12 @@ def agent_secrets_reveal(instance: ServerInstance, target: str, field: str | Non
     value = payload.data.get("value")
     if not isinstance(value, str):
         return _missing(instance, "value")
-    return CommandResult(ok=True, message=value, instance=instance)
+    return CommandResult(
+        ok=True,
+        message=value,
+        instance=instance,
+        data={"id": secret.get("id"), "field": chosen, "value": value},
+    )
 
 
 def agent_secrets_answer(
@@ -373,6 +400,7 @@ def agent_secrets_answer(
         message=f"Answered the request of {agent} for {name}; the Agent continues with it.\n"
         + _secret_row(secret),
         instance=instance,
+        data={"request_id": request.get("id"), "secret": _public_secret(secret)},
     )
 
 
@@ -400,6 +428,7 @@ def agent_secrets_decline(instance: ServerInstance, target: str) -> CommandResul
             f"{inline_text(request.get('name'))}; the Agent continues without it."
         ),
         instance=instance,
+        data={"request_id": request.get("id"), "declined": True},
     )
 
 
@@ -407,16 +436,20 @@ def agent_secrets_sources(instance: ServerInstance) -> CommandResult:
     overview = _overview(instance)
     if isinstance(overview, CommandResult):
         return overview
-    sources = _items(overview, "sources")
+    return list_result(
+        instance,
+        _items(overview, "sources"),
+        _format_sources,
+        project=lambda rows: {"sources": [_public_source(item) for item in rows]},
+    )
+
+
+def _format_sources(sources: list[JsonObject]) -> str:
     if not sources:
-        return CommandResult(
-            ok=True,
-            message="No Secret Sources: no enabled Extension provides one.",
-            instance=instance,
-        )
+        return "No Secret Sources: no enabled Extension provides one."
     lines = [f"{_count(len(sources), 'Secret Source')}:"]
     lines.extend(_source_row(source) for source in sources)
-    return CommandResult(ok=True, message="\n".join(lines), instance=instance)
+    return "\n".join(lines)
 
 
 def agent_secrets_source_unlock(
@@ -470,7 +503,10 @@ def agent_secrets_source_unlock(
             instance=instance,
         )
     return CommandResult(
-        ok=True, message=f"Unlocked {label}.\n{_source_row(payload.data)}", instance=instance
+        ok=True,
+        message=f"Unlocked {label}.\n{_source_row(payload.data)}",
+        instance=instance,
+        data=_public_source(payload.data),
     )
 
 
@@ -490,6 +526,7 @@ def agent_secrets_source_lock(instance: ServerInstance, target: str) -> CommandR
         message=f"Locked {label}; Secrets from it fail until the user unlocks it again.\n"
         + _source_row(payload.data),
         instance=instance,
+        data=_public_source(payload.data),
     )
 
 
@@ -500,7 +537,11 @@ def agent_secrets_source_entries(
     container: str | None,
     query: str | None,
     offset: int = 0,
+    limit: int = ENTRY_LIMIT,
+    all_pages: bool = False,
 ) -> CommandResult:
+    if limit < 1:
+        return CommandResult(False, "--limit needs a positive integer.", instance, refused=True)
     if offset < 0:
         return CommandResult(
             ok=False, instance=instance, refused=True, message="--offset needs 0 or more."
@@ -530,7 +571,7 @@ def agent_secrets_source_entries(
             f" whose title contains {inline_text(query)!r}" if query else "",
         ]
     )
-    page = entries[offset : offset + ENTRY_LIMIT]
+    page = entries[offset : None if all_pages else offset + limit]
     total = len(entries)
     if not entries:
         heading = f"{label} has no entries{scope}."
@@ -551,13 +592,24 @@ def agent_secrets_source_entries(
             "source",
             "entries",
             str(source.get("name")),
-            *(("--container", container) if container is not None else ()),
-            *(("--query", query) if query is not None else ()),
+            *((f"--container={container}",) if container is not None else ()),
+            *((f"--query={query}",) if query is not None else ()),
+            *(("--limit", str(limit)) if limit != ENTRY_LIMIT else ()),
             "--offset",
             str(offset + len(page)),
         )
         lines.append(f"Next: {command}")
-    return CommandResult(ok=True, message="\n".join(lines), instance=instance)
+    return CommandResult(
+        ok=True,
+        message="\n".join(lines),
+        instance=instance,
+        data={
+            **public_fields(payload.data, "source", "containers"),
+            "entries": [_public_entry(item) for item in page],
+            "total": total,
+            "next_offset": offset + len(page) if offset + len(page) < total else None,
+        },
+    )
 
 
 # -- resolution --------------------------------------------------------------------------
@@ -747,6 +799,8 @@ def _read_fields(
     """
     stdin = sys.stdin
     if stdin is not None and stdin.isatty():
+        if json_requested():
+            raise _InputError("Pipe the Secret input to this command with --value-stdin.")
         if multiline:
             raise _InputError(
                 "A text Secret holds several lines, which a hidden prompt cannot take. Pipe "
@@ -832,6 +886,72 @@ def _read_stdin_exact() -> str:
 # -- output -------------------------------------------------------------------------------
 
 
+def _public_fields(record: JsonObject) -> list[dict[str, Any]]:
+    fields = []
+    for field in _items(record, "fields"):
+        metadata = public_fields(field, "name", "concealed", "optional", "reference")
+        if field.get("concealed") is False and isinstance(field.get("value"), str):
+            metadata["value"] = field["value"]
+        fields.append(metadata)
+    return fields
+
+
+def _public_secret(secret: JsonObject) -> dict[str, Any]:
+    metadata = public_fields(
+        secret,
+        "id",
+        "name",
+        "kind",
+        "lifetime",
+        "expires_at",
+        "session_id",
+        "agents",
+        "sinks",
+        "description",
+        "reference",
+    )
+    metadata["fields"] = _public_fields(secret)
+    if isinstance(source := secret.get("source"), Mapping):
+        metadata["source"] = public_fields(source, "source", "state", "reference")
+    return metadata
+
+
+def _public_request(request: JsonObject) -> dict[str, Any]:
+    return {
+        **public_fields(
+            request,
+            "id",
+            "name",
+            "kind",
+            "agent_id",
+            "project_id",
+            "session_id",
+            "lifetime",
+            "replaces",
+            "expires_at",
+            "description",
+        ),
+        "fields": _public_fields(request),
+    }
+
+
+def _public_source(source: JsonObject) -> dict[str, Any]:
+    return {
+        **public_fields(source, "name", "label", "state", "reason", "capabilities"),
+        "unlock_fields": [
+            public_fields(item, "name", "label", "concealed", "required")
+            for item in _items(source, "unlock_fields")
+        ],
+    }
+
+
+def _public_entry(entry: JsonObject) -> dict[str, Any]:
+    return {
+        **public_fields(entry, "reference", "title", "kind", "container"),
+        "fields": _public_fields(entry),
+    }
+
+
 def _secret_row(secret: JsonObject) -> str:
     lifetime = str(secret.get("lifetime"))
     fields = [
@@ -908,7 +1028,11 @@ def _entry_row(entry: JsonObject) -> str:
 def _field_text(item: JsonObject) -> str:
     name = inline_text(item.get("name"))
     value = item.get("value")
-    return f"{name}:{inline_text(value)}" if isinstance(value, str) else name
+    return (
+        f"{name}:{inline_text(value)}"
+        if item.get("concealed") is False and isinstance(value, str)
+        else name
+    )
 
 
 def _grant_clause(secret: JsonObject) -> str:
@@ -975,7 +1099,7 @@ def _command(instance: ServerInstance, *tokens: str) -> str:
             "vbot",
             "agent-secrets",
             *tokens,
-            *target_options(instance, include_data_dir=not is_url_target(instance)),
+            *target_options(instance),
         )
     )
 

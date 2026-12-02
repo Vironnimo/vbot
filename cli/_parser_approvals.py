@@ -28,6 +28,9 @@ def add_permission_profile_parsers(
                 "--limit", type=int, default=40, help="Profiles per page, 1-200. Omit for 40."
             )
             parser.add_argument(
+                "--all", action="store_true", help="Show every profile from this offset."
+            )
+            parser.add_argument(
                 "--offset", type=int, default=0, help="Profiles to skip. Omit for 0."
             )
         if action == "save":
@@ -55,6 +58,9 @@ def _add_approval_parsers(subparsers: argparse._SubParsersAction[argparse.Argume
     )
     listing.add_argument(
         "--limit", type=int, default=20, help="Requests per page, 1-200. Omit for 20."
+    )
+    listing.add_argument(
+        "--all", action="store_true", help="Show every pending request from this offset."
     )
     listing.add_argument("--offset", type=int, default=0, help="Requests to skip. Omit for 0.")
     listing.add_argument("--json", action="store_true", help="Print the snapshot page as JSON")

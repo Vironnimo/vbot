@@ -6,6 +6,7 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from cli._pagination import list_result, paging_requested
 from cli._recovery import format_command, target_options
 from cli.formatting import bool_text as _bool_text
 from cli.formatting import inline_text
@@ -13,7 +14,7 @@ from cli.formatting import string_or_default as _string_or_default
 from cli.formatting import value_text as _value_text
 from cli.rpc_client import rpc_call as _rpc_call
 from cli.server_management import CommandResult, ServerInstance
-from core.performance import HISTORY_RETENTION_DAYS, MAX_HISTORY_WINDOWS
+from core.performance import HISTORY_RETENTION_DAYS, MAX_HISTORY_WINDOWS, RETAINED_RECORDINGS
 
 PERFETTO_URL = "https://ui.perfetto.dev"
 _TOP_METRICS = 10
@@ -67,7 +68,7 @@ def performance_status(instance: ServerInstance) -> CommandResult:
         *_counter_section(_mapping(payload.data.get("counters"))),
         *_stall_section(stalls, f"recent stalls (newest first, {len(stalls)} retained):"),
     ]
-    return CommandResult(ok=True, message="\n".join(lines), instance=instance)
+    return CommandResult(ok=True, message="\n".join(lines), instance=instance, data=payload.data)
 
 
 def performance_record_start(
@@ -91,6 +92,7 @@ def performance_record_start(
             "stop it with: "
             + format_command(("vbot", "performance", "record", "stop", *target_options(instance)))
         ),
+        data=payload.data,
         instance=instance,
     )
 
@@ -116,13 +118,17 @@ def performance_record_stop(instance: ServerInstance) -> CommandResult:
         f"open the trace file at {PERFETTO_URL}",
         *_metric_section("top metrics by p99", metrics, "p99_ms", _SUMMARY_METRICS),
     ]
-    return CommandResult(ok=True, message="\n".join(lines), instance=instance)
+    return CommandResult(ok=True, message="\n".join(lines), instance=instance, data=data)
 
 
 def performance_recordings(instance: ServerInstance, limit: int) -> CommandResult:
     """List stored recordings via `performance.recording_list` RPC."""
 
-    payload = _rpc_call(instance, "performance.recording_list", {"limit": limit})
+    if not 1 <= limit <= 100:
+        return CommandResult(False, "Use --limit between 1 and 100.", instance, refused=True)
+    # The server prunes the catalog to RETAINED_RECORDINGS after each save.
+    request_limit = max(limit, RETAINED_RECORDINGS) if paging_requested() else limit
+    payload = _rpc_call(instance, "performance.recording_list", {"limit": request_limit})
     if not payload.ok:
         return payload.to_command_result()
     recordings = payload.data.get("recordings")
@@ -130,10 +136,16 @@ def performance_recordings(instance: ServerInstance, limit: int) -> CommandResul
         return CommandResult(
             ok=False, message="RPC result missing recordings list", instance=instance
         )
-    if not recordings:
-        return CommandResult(ok=True, message="no performance recordings stored", instance=instance)
-    lines = ["recordings:", *(_recording_row(entry) for entry in recordings)]
-    return CommandResult(ok=True, message="\n".join(lines), instance=instance)
+    return list_result(
+        instance,
+        recordings,
+        lambda page: (
+            "\n".join(["recordings:", *(_recording_row(entry) for entry in page)])
+            if page
+            else "no performance recordings stored"
+        ),
+        key="recordings",
+    )
 
 
 def performance_heap(instance: ServerInstance, top: int) -> CommandResult:
@@ -168,7 +180,7 @@ def performance_heap(instance: ServerInstance, top: int) -> CommandResult:
         lines.extend(
             _census_section(f"largest growth since {_string_or_default(previous, '-')}", growth)
         )
-    return CommandResult(ok=True, message="\n".join(lines), instance=instance)
+    return CommandResult(ok=True, message="\n".join(lines), instance=instance, data=data)
 
 
 def performance_history(
@@ -204,17 +216,55 @@ def performance_history(
         params["since"] = (datetime.now(UTC) - timedelta(hours=hours)).isoformat()
     if metrics or at is None:
         params["names"] = list(metrics or _HISTORY_NAMES)
-    payload = _rpc_call(instance, "performance.history", params)
-    if not payload.ok:
-        return payload.to_command_result()
-    windows = [entry for entry in _sequence(payload.data.get("windows")) if isinstance(entry, dict)]
+    windows: list[dict[str, Any]] = []
+    overlap = 0
+    while True:
+        payload = _rpc_call(instance, "performance.history", params)
+        if not payload.ok:
+            return payload.to_command_result()
+        batch = payload.data.get("windows")
+        if not isinstance(batch, list) or any(not isinstance(window, dict) for window in batch):
+            return CommandResult(
+                False, "The server returned an invalid performance history.", instance
+            )
+        if overlap:
+            if batch[-overlap:] != windows[:overlap]:
+                return CommandResult(
+                    False,
+                    "The performance history changed while reading older windows. Read it again.",
+                    instance,
+                )
+            windows = batch[:-overlap] + windows
+        else:
+            windows = batch
+        if len(batch) < MAX_HISTORY_WINDOWS:
+            break
+        # The RPC takes an inclusive upper bound on window start times. Keep its
+        # overlapping boundary rows exactly once, including equal timestamps.
+        first_start = batch[0].get("started_at")
+        if not isinstance(first_start, str) or first_start == params.get("until"):
+            return CommandResult(
+                False, "The server could not advance to older performance windows.", instance
+            )
+        params["until"] = first_start
+        overlap = sum(window.get("started_at") == first_start for window in batch)
+    interval = payload.data.get("interval_seconds")
+    return list_result(
+        instance,
+        windows,
+        lambda page: _format_history(page, interval, metrics, at),
+        project=lambda page: {"windows": page, "interval_seconds": interval},
+    )
+
+
+def _format_history(
+    windows: list[Any], interval: object, metrics: Sequence[str], at: str | None
+) -> str:
     if not windows:
-        return CommandResult(
-            ok=True, message="no performance history stored for this period", instance=instance
-        )
+        return "no performance history stored for this period"
     lines = [
         f"performance history: {len(windows)} windows of "
-        f"{_value_text(payload.data.get('interval_seconds'))} s, oldest first, "
+        f"{_value_text(interval)} s, oldest first, "
         "window times in local time with UTC offsets"
     ]
     previous_process: object = None
@@ -229,7 +279,7 @@ def performance_history(
             lines.extend(_window_details(window))
         else:
             lines.append(_window_health(window))
-    return CommandResult(ok=True, message="\n".join(lines), instance=instance)
+    return "\n".join(lines)
 
 
 def _window_health(window: Mapping[str, Any]) -> str:

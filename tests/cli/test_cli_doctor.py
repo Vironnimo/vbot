@@ -213,6 +213,12 @@ def test_doctor_pages_findings_with_global_verdict_and_exact_json(
     assert len(found) == len({finding["path"] for finding in found}) == 76
     assert all(finding["code"] == "unknown_field" for finding in found[1:])
     assert all(finding["recommendation"] for finding in found)
+    assert cli_main.run([*args[:-2], "--all", "--limit", "1", "--json"]) == 1
+    complete = json.loads(capsys.readouterr().out)
+    assert complete["findings"] == found
+    assert complete["next_offset"] is None and complete["next_command"] is None
+    assert cli_main.run([*args[:-2], "--all"]) == 1
+    assert "findings: 1-76 of 76" in capsys.readouterr().out
     assert "secret-value" not in str(found)
     assert path.read_text() == content
 
@@ -233,7 +239,14 @@ def test_doctor_escapes_terminal_control_characters_but_json_keeps_exact_paths(
 
 
 @pytest.mark.parametrize(
-    "arguments", [["--limit", "0"], ["--limit", "101"], ["--offset", "-1"], ["--host", "localhost"]]
+    "arguments",
+    [
+        ["--limit", "0"],
+        ["--limit", "101"],
+        ["--offset", "-1"],
+        ["--host", "localhost"],
+        ["--all", "--offset", "3"],
+    ],
 )
 def test_doctor_rejects_invalid_options(arguments: list[str]) -> None:
     with pytest.raises(SystemExit) as stopped:

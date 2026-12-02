@@ -6,9 +6,11 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from cli._pagination import list_result
 from cli.formatting import bool_text as _bool_text
 from cli.formatting import inline_text, record_fields
 from cli.formatting import string_or_default as _string_or_default
+from cli.rpc_client import public_fields
 from cli.rpc_client import rpc_call as _rpc_call
 from cli.server_management import CommandResult, ServerInstance
 from core.channels._choices import ALLOWED_CHANNEL_PLATFORMS
@@ -37,6 +39,53 @@ CHANNEL_UPDATE_FLAGS = (
     "--require-sender-authentication",
     "--trusted-authserv-id",
 )
+
+
+def _public_channel(row: object) -> dict[str, Any]:
+    if not isinstance(row, Mapping):
+        return {}
+    result = public_fields(
+        row,
+        "id",
+        "platform",
+        "agent_id",
+        "dm_scope",
+        "enabled",
+        "allowed_chat_ids",
+        "token_env_var",
+        "app_token_env_var",
+        "response_mode",
+        "mention_patterns",
+        "observe_unaddressed",
+        "server_url",
+        "running",
+        "failed",
+        "connected",
+        "failure_reason",
+        "adapter_restart_requested",
+    )
+    if isinstance(email := row.get("email"), Mapping):
+        result["email"] = public_fields(
+            email,
+            "address",
+            "imap_host",
+            "imap_port",
+            "smtp_host",
+            "smtp_port",
+            "smtp_security",
+            "folders",
+            "trusted_authserv_ids",
+            "require_sender_authentication",
+        )
+    if isinstance(credential := row.get("credential"), Mapping):
+        result["credential"] = public_fields(credential, "key", "effective_source", "applied")
+    if isinstance(denied := row.get("denied_chats"), list):
+        result["denied_chats"] = [
+            public_fields(entry, "chat_id", "kind", "display_name", "last_seen_at", "count")
+            for entry in denied
+            if isinstance(entry, Mapping)
+        ]
+    return result
 
 
 def channel_add(
@@ -104,6 +153,7 @@ def channel_add(
     if not payload.ok:
         return payload.to_command_result()
     return CommandResult(
+        data={"id": channel_id, **_public_channel(payload.data)},
         ok=True,
         message=_format_channel_operation("created", payload.data, channel_id),
         instance=instance,
@@ -128,6 +178,7 @@ def channel_whatsapp(
     message = "\n".join(f"{key}: {value}" for key, value in fields.items())
     message += "\nOpen Settings > Channels for the private pairing QR code."
     return CommandResult(
+        data=fields,
         ok=True,
         message=message,
         instance=instance,
@@ -148,6 +199,7 @@ def channel_set_app_token(instance: ServerInstance, channel_id: str, token: str)
     if not payload.ok:
         return payload.to_command_result()
     return CommandResult(
+        data={"id": channel_id, **_public_channel(payload.data)},
         ok=True,
         message=_format_channel_token_result(payload.data, channel_id),
         instance=instance,
@@ -166,8 +218,26 @@ def channel_list(instance: ServerInstance) -> CommandResult:
         return CommandResult(
             ok=False, message="RPC result missing channels list", instance=instance
         )
-    message = _format_channel_rows(channels)
     platforms = payload.data.get("platforms")
+    return list_result(
+        instance,
+        channels,
+        lambda page: _format_channels_and_platforms(page, platforms),
+        project=lambda page: {
+            "channels": [_public_channel(row) for row in page],
+            "platforms": [
+                public_fields(row, "id", "label", "settings_schema")
+                for row in platforms
+                if isinstance(row, Mapping)
+            ]
+            if isinstance(platforms, list)
+            else [],
+        },
+    )
+
+
+def _format_channels_and_platforms(channels: list[Any], platforms: object) -> str:
+    message = _format_channel_rows(channels)
     if isinstance(platforms, list):
         message += "\n\navailable platforms:"
         for platform in platforms:
@@ -180,7 +250,7 @@ def channel_list(instance: ServerInstance) -> CommandResult:
                         f"settings_schema={schema}",
                     ]
                 )
-    return CommandResult(ok=True, message=message, instance=instance)
+    return message
 
 
 def channel_remove(instance: ServerInstance, channel_id: str) -> CommandResult:
@@ -189,7 +259,12 @@ def channel_remove(instance: ServerInstance, channel_id: str) -> CommandResult:
     payload = _rpc_call(instance, "channel.delete", {"id": channel_id})
     if not payload.ok:
         return payload.to_command_result()
-    return CommandResult(ok=True, message=f"removed {channel_id}", instance=instance)
+    return CommandResult(
+        data={"id": channel_id, "removed": True},
+        ok=True,
+        message=f"removed {channel_id}",
+        instance=instance,
+    )
 
 
 def channel_update(
@@ -211,6 +286,7 @@ def channel_update(
     if not payload.ok:
         return payload.to_command_result()
     return CommandResult(
+        data={"id": channel_id, **_public_channel(payload.data)},
         ok=True,
         message=_format_channel_operation("updated", payload.data, channel_id),
         instance=instance,
@@ -225,6 +301,7 @@ def channel_enable(instance: ServerInstance, channel_id: str) -> CommandResult:
     if not payload.ok:
         return payload.to_command_result()
     return CommandResult(
+        data={"id": channel_id, **_public_channel(payload.data)},
         ok=True,
         message=_format_channel_operation("enabled", payload.data, channel_id),
         instance=instance,
@@ -239,6 +316,7 @@ def channel_disable(instance: ServerInstance, channel_id: str) -> CommandResult:
     if not payload.ok:
         return payload.to_command_result()
     return CommandResult(
+        data={"id": channel_id, **_public_channel(payload.data)},
         ok=True,
         message=_format_channel_operation("disabled", payload.data, channel_id),
         instance=instance,
@@ -270,6 +348,7 @@ def channel_status(instance: ServerInstance, channel_id: str) -> CommandResult:
         lines.append(f"connected={_bool_text(payload.data['connected'])}")
     lines.extend(_format_denied_chats(resolved_id, payload.data.get("denied_chats")))
     return CommandResult(
+        data={"id": channel_id, **_public_channel(payload.data)},
         ok=True,
         message="\n".join(lines),
         instance=instance,
@@ -296,6 +375,7 @@ def channel_set_token(
     if not payload.ok:
         return payload.to_command_result()
     return CommandResult(
+        data={"id": channel_id, **_public_channel(payload.data)},
         ok=True,
         message=_format_channel_token_result(payload.data, channel_id),
         instance=instance,
@@ -317,6 +397,7 @@ def channel_identity(
     if not payload.ok:
         return payload.to_command_result()
     return CommandResult(
+        data={"channel_id": channel_id, **public_fields(payload.data, "self_user_id")},
         ok=True,
         message=_format_channel_identity(payload.data, channel_id),
         instance=instance,
@@ -343,11 +424,22 @@ def channel_access(
         if isinstance(g, Mapping) and isinstance(g.get("access_scope_id"), str)
     ]
     if access_scope_id is None:
-        lines = [f"{len(ids)} saved groups for Channel {inline_text(channel_id)}"]
-        if isinstance((default := payload.data.get("member_tools")), Mapping):
-            lines.append(f"default member Tools: {_member_tool_names(default)}")
-        lines.extend(f"- {inline_text(group_id)}" for group_id in ids)
-        return CommandResult(ok=True, message="\n".join(lines), instance=instance)
+        default = payload.data.get("member_tools")
+        heading = f"{len(ids)} saved groups for Channel {inline_text(channel_id)}"
+        if isinstance(default, Mapping):
+            heading += f"\ndefault member Tools: {_member_tool_names(default)}"
+        return list_result(
+            instance,
+            ids,
+            lambda page: "\n".join([heading, *(f"- {inline_text(g)}" for g in page)]),
+            project=lambda page: {
+                "channel_id": channel_id,
+                "groups": page,
+                "member_tools": public_fields(default, "mode", "allowed")
+                if isinstance(default, Mapping)
+                else None,
+            },
+        )
     if access_scope_id not in ids:
         available = ", ".join(inline_text(group_id) for group_id in ids) or "none"
         return CommandResult(
@@ -358,10 +450,18 @@ def channel_access(
             ),
             instance=instance,
         )
-    return CommandResult(
-        ok=True,
-        message=_format_group_access(payload.data, channel_id, access_scope_id),
-        instance=instance,
+    group = next(
+        g for g in groups if isinstance(g, Mapping) and g.get("access_scope_id") == access_scope_id
+    )
+    public = _public_group(group)
+    participants = public.get("participants", [])
+    return list_result(
+        instance,
+        participants,
+        lambda page: _format_group_access(
+            {"groups": [{**public, "participants": page}]}, channel_id, access_scope_id
+        ),
+        project=lambda page: {"channel_id": channel_id, "group": {**public, "participants": page}},
     )
 
 
@@ -416,6 +516,12 @@ def channel_set_member_tools(
             instance=instance,
         )
     return CommandResult(
+        data={
+            "channel_id": channel_id,
+            "access_scope_id": access_scope_id,
+            "inherited": mode == "inherit",
+            "member_tools": public_fields(effective, "mode", "allowed"),
+        },
         ok=True,
         message=f"{scope}: member Tools {_member_tool_names(effective)}"
         + (" (inherited)" if mode == "inherit" else ""),
@@ -427,6 +533,34 @@ def _member_tool_names(policy: Mapping[str, Any]) -> str:
     if policy.get("mode") == "selected":
         return "selected: " + ", ".join(inline_text(name) for name in policy.get("allowed", []))
     return inline_text(policy.get("mode"))
+
+
+def _public_group(row: object) -> dict[str, Any]:
+    if not isinstance(row, Mapping):
+        return {}
+    group = public_fields(row, "access_scope_id", "admin_user_ids")
+    for key in ("member_tools", "effective_member_tools"):
+        policy = row.get(key)
+        if isinstance(policy, Mapping):
+            group[key] = public_fields(policy, "mode", "allowed")
+        elif key in row:
+            group[key] = None
+    if isinstance(participants := row.get("participants"), list):
+        group["participants"] = [
+            public_fields(person, "user_id", "display_name", "role")
+            for person in participants
+            if isinstance(person, Mapping)
+        ]
+    return group
+
+
+def _group_by_scope(value: Mapping[str, Any], access_scope_id: str) -> dict[str, Any]:
+    groups = value.get("groups")
+    if isinstance(groups, list):
+        for group in groups:
+            if isinstance(group, Mapping) and group.get("access_scope_id") == access_scope_id:
+                return _public_group(group)
+    return {"access_scope_id": access_scope_id, "admin_user_ids": [], "participants": []}
 
 
 def channel_grant_admin(
@@ -480,6 +614,7 @@ def _mutate_channel_admin(
     if not payload.ok:
         return payload.to_command_result()
     return CommandResult(
+        data={"channel_id": channel_id, "group": _group_by_scope(payload.data, access_scope_id)},
         ok=True,
         message=_format_group_access(payload.data, channel_id, access_scope_id),
         instance=instance,
@@ -501,22 +636,8 @@ def _format_group_access(
     access_scope_id: str,
 ) -> str:
     channel_id = _string_or_default(value.get("channel_id"), fallback_id)
-    groups = value.get("groups")
-    group = (
-        next(
-            (
-                item
-                for item in groups
-                if isinstance(item, Mapping) and item.get("access_scope_id") == access_scope_id
-            ),
-            None,
-        )
-        if isinstance(groups, list)
-        else None
-    )
+    group = _group_by_scope(value, access_scope_id)
     header = f"channel={inline_text(channel_id)} group={inline_text(access_scope_id)}"
-    if group is None:
-        return f"{header}\nadmins=-\nparticipants: none"
     admin_ids = _format_allowed_chat_ids(group.get("admin_user_ids"))
     lines = [
         header,

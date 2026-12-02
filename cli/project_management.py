@@ -19,6 +19,7 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from cli._pagination import list_result
 from cli._profile_review import profile_write_condition
 from cli._recovery import format_command, target_options
 from cli.archive_management import (
@@ -31,6 +32,7 @@ from cli.formatting import format_string_list as _format_string_list
 from cli.formatting import record_fields, ssh_location
 from cli.formatting import string_or_default as _string_or_default
 from cli.permission_notes import permission_notes, with_notes
+from cli.rpc_client import public_fields
 from cli.rpc_client import rpc_call as _rpc_call
 from cli.server_management import CommandResult, ServerInstance
 from core.permissions import PermissionRulesError, apply_preset, preset_name
@@ -79,6 +81,7 @@ def project_add(
         ok=True,
         message=_format_project_added(payload.data),
         instance=instance,
+        data=public_fields(payload.data, "project", "scan"),
     )
 
 
@@ -93,7 +96,28 @@ def project_list(instance: ServerInstance) -> CommandResult:
         return CommandResult(
             ok=False, message="RPC result missing projects list", instance=instance
         )
-    return CommandResult(ok=True, message=_format_project_rows(projects), instance=instance)
+    if not all(isinstance(row, dict) for row in projects):
+        return CommandResult(False, "RPC result contains an invalid Project record.", instance)
+    return list_result(
+        instance,
+        projects,
+        _format_project_rows,
+        project=lambda rows: {
+            "projects": [
+                public_fields(
+                    row,
+                    "project_id",
+                    "display_name",
+                    "cwd",
+                    "cwd_exists",
+                    "ssh_directory",
+                    "default_agent",
+                )
+                for row in rows
+            ],
+            **public_fields(payload.data, "order_revision"),
+        },
+    )
 
 
 def project_show(instance: ServerInstance, project_id: str) -> CommandResult:
@@ -102,7 +126,12 @@ def project_show(instance: ServerInstance, project_id: str) -> CommandResult:
     payload = _rpc_call(instance, "project.show", {"project_id": project_id})
     if not payload.ok:
         return payload.to_command_result()
-    return CommandResult(ok=True, message=_format_project_detail(payload.data), instance=instance)
+    return CommandResult(
+        ok=True,
+        message=_format_project_detail(payload.data),
+        instance=instance,
+        data=public_fields(payload.data, "project", "scan"),
+    )
 
 
 def project_set(
@@ -127,6 +156,7 @@ def project_set(
         ok=True,
         message=_format_project_operation("updated", payload.data, project_id),
         instance=instance,
+        data=public_fields(payload.data, "project", "scan"),
     )
 
 
@@ -167,6 +197,7 @@ def project_set_override(
             notes,
         ),
         instance=instance,
+        data={**public_fields(payload.data, "project", "scan"), "notes": notes},
     )
 
 
@@ -196,6 +227,7 @@ def project_clear_override(
             f"cleared {agent_id}.{field} override on", payload.data, project_id
         ),
         instance=instance,
+        data=public_fields(payload.data, "project", "scan"),
     )
 
 
@@ -264,7 +296,24 @@ def project_remove(
         lines.extend(
             _format_agent_file_effects("backed_up_files", payload.data.get("backed_up_files"))
         )
-    return CommandResult(ok=ok, message="\n".join(lines), instance=instance, attention=attention)
+    return CommandResult(
+        ok=ok,
+        message="\n".join(lines),
+        instance=instance,
+        attention=attention,
+        data=public_fields(
+            payload.data,
+            "project_id",
+            "affected_agent_ids",
+            "copied_files",
+            "backed_up_files",
+            "session_count",
+            "archive_entry_id",
+            "purged",
+            "purge_pending",
+            "purge_reason",
+        ),
+    )
 
 
 def project_detect(
@@ -286,6 +335,7 @@ def project_detect(
                 f"no directory at {target}; nothing to detect (a nonexistent path is not an error)"
             ),
             instance=instance,
+            data=public_fields(payload.data, "cwd_exists", "sources"),
         )
     lines = [f"detected project facts for {target}:"]
     for source in payload.data.get("sources", []):
@@ -297,7 +347,12 @@ def project_detect(
         )
         if source.get("problem"):
             lines.append(f"  problem: {source['problem']}")
-    return CommandResult(ok=True, message="\n".join(lines), instance=instance)
+    return CommandResult(
+        ok=True,
+        message="\n".join(lines),
+        instance=instance,
+        data=public_fields(payload.data, "cwd_exists", "sources"),
+    )
 
 
 def _format_project_added(data: Mapping[str, Any]) -> str:

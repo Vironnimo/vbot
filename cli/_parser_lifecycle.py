@@ -266,7 +266,13 @@ def _add_doctor_parsers(subparsers: argparse._SubParsersAction[argparse.Argument
             default=20,
             help="Findings per page (1-100); omit for up to 20 within the text size budget",
         )
-        doctor_command_parser.add_argument(
+        position = doctor_command_parser.add_mutually_exclusive_group()
+        position.add_argument(
+            "--all",
+            action="store_true",
+            help="Report every finding, overriding --limit and the text size budget.",
+        )
+        position.add_argument(
             "--offset",
             type=_doctor_offset,
             default=0,
