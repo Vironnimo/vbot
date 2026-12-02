@@ -9,20 +9,27 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
+from core.projects import ProjectNotFoundError
 from core.runs import RunKind
 from core.skills.authoring import (
     SkillAuthoringError,
     SkillAuthoringService,
+    SkillFileMissingError,
     SkillMergeAccessError,
     SkillProtectedError,
     SkillReference,
     SkillWriter,
     SkillWriteResult,
 )
+from core.skills.requirements import RequirementParseError
+from core.skills.skill_validator import MALFORMED_YAML_FALLBACK_WARNING
 from core.skills.skills import (
+    RESOURCE_DIRECTORIES,
     SKILL_FILENAME,
+    SKILL_ORIGIN_AGENT,
     find_skill_package_dir,
     scan_skill_names,
+    scan_skill_resources,
 )
 from core.tools._skill_conventions import skill_manage_hints
 from core.tools._skill_manage_calls import (
@@ -30,6 +37,7 @@ from core.tools._skill_manage_calls import (
     _UNADVERTISED_PARAMETERS,
     _Call,
     _normalize_skill_manage_arguments,
+    _outside_package,
     _read_call,
     _RefusalError,
 )
@@ -40,6 +48,7 @@ from core.tools._skill_manage_patch import _apply
 from core.tools.availability import SKILL_MANAGE_TOOL_NAME
 from core.tools.skill import (
     LIBRARIAN_SKILL_ACTOR,
+    SkillRegistryResolver,
     similar_skill_names,
     skill_writer,
 )
@@ -200,7 +209,8 @@ def make_skill_manage_handler(
     resolve_subject_created_at: Callable[[str], str | None] | None = None,
     resolve_global_skills_dir: Callable[[], Path] | None = None,
     publish_skill: Callable[[str, str, SkillWriter], SkillWriteResult] | None = None,
-) -> Callable[[ToolContext, JsonObject, str | None, tuple[SkillReference, ...]], _Outcome]:
+    resolve_registry: SkillRegistryResolver | None = None,
+) -> Callable[[ToolContext, JsonObject, str | None, tuple[SkillReference, ...], bool], _Outcome]:
     """Return the direct Skill-management handler.
 
     A background writer (a Reflection or the Librarian) never changes a Skill
@@ -245,12 +255,13 @@ def make_skill_manage_handler(
     reported_changes: dict[tuple[str, str], int] = {}
     reported_lock = threading.Lock()
 
-    def check_unchanged_since(root: Path, name: str, writer: SkillWriter, started: str) -> None:
+    def check_unchanged_since(root: Path, call: _Call, writer: SkillWriter, started: str) -> None:
         """Refuse once per outside change to ``name`` after the Run started."""
         try:
             since = parse_timestamp(started)
         except ValueError:
             return
+        name = call.name
         outside = [
             revision.id
             for revision in authoring.history(root, name, limit=_CHANGE_CHECK_REVISIONS)
@@ -265,15 +276,21 @@ def make_skill_manage_handler(
             reported_changes[key] = max(outside)
             while len(reported_changes) > _REPORTED_CHANGES_LIMIT:
                 del reported_changes[next(iter(reported_changes))]
-        raise _RefusalError(
-            "skill_changed", SKILL_MANAGE_CHANGED_DURING_PASS_REFUSAL.format(name=name)
-        )
+        if call.can_read:
+            message = SKILL_MANAGE_CHANGED_DURING_PASS_REFUSAL.format(name=name)
+        else:
+            message = (
+                f"Nothing was changed. Skill '{name}' changed outside this pass. "
+                "Use its current text to prepare the change, or leave it as it is."
+            )
+        raise _RefusalError("skill_changed", message)
 
     def skill_manage_handler(
         context: ToolContext,
         arguments: JsonObject,
         run_started_at: str | None = None,
         followed: tuple[SkillReference, ...] = (),
+        validate_delete_only: bool = False,
     ) -> _Outcome:
         writer = skill_writer(context)
         # The Skills of the calling Agent, or of the Agent a Librarian Session maintains.
@@ -281,7 +298,7 @@ def make_skill_manage_handler(
         if resolve_subject_created_at is not None:
             writer = replace(writer, subject_created_at=resolve_subject_created_at(owner_id))
         try:
-            call = _read_call(arguments)
+            call = _read_call(arguments, can_read=context.can_call("skill"))
             own_root = resolve_agent_skills_dir(owner_id)
             global_root = (
                 resolve_global_skills_dir() if resolve_global_skills_dir is not None else None
@@ -318,9 +335,24 @@ def make_skill_manage_handler(
             ):
                 if target == "global":
                     raise _RefusalError(
-                        "skill_not_found", _unknown_skill_message(call.name, target_root, own=False)
+                        "skill_not_found",
+                        _unknown_skill_message(
+                            call, own_root, global_root, context, resolve_registry
+                        ),
                     )
                 scope = visible_scope
+                if scope == "global" and call.scope == "own":
+                    guidance = "Choose one of your own Skills."
+                    if (
+                        call.action in _SHARED_TARGET_ACTIONS
+                        and not writer.background
+                        and not context.permissions.limits_writes
+                    ):
+                        guidance += " For an intended global change, use scope global."
+                    raise _RefusalError(
+                        "skill_write_rejected",
+                        f"Skill '{call.name}' resolves to a global Skill. {guidance}",
+                    )
                 if scope == "global" and call.action in _SHARED_TARGET_ACTIONS:
                     target_root, target = _global_target(call, writer, global_root), "global"
                 elif scope not in (None, "own"):
@@ -333,8 +365,16 @@ def make_skill_manage_handler(
                     )
                 else:
                     raise _RefusalError(
-                        "skill_not_found", _unknown_skill_message(call.name, own_root)
+                        "skill_not_found",
+                        _unknown_skill_message(
+                            call, own_root, global_root, context, resolve_registry
+                        ),
                     )
+            if (
+                call.addressed_package is not None
+                and call.addressed_package != target_root / call.name
+            ):
+                raise _RefusalError("invalid_arguments", _outside_package(call.name))
             if context.permissions.limits_writes and (target != "own" or call.action == "publish"):
                 refusal = (
                     SKILL_MANAGE_PUBLISH_LIMITED_REFUSAL
@@ -365,9 +405,11 @@ def make_skill_manage_handler(
                         and run_started_at is not None
                         and call.action != "create"
                     ):
-                        check_unchanged_since(target_root, call.name, writer, run_started_at)
+                        check_unchanged_since(target_root, call, writer, run_started_at)
                     if call.action == "delete":
                         _check_absorbed_into(call, own_root)
+                        if validate_delete_only:
+                            return _Outcome(tool_success({}))
                     result, summary = _apply(authoring, target_root, call, writer, followed)
                     hints = _hints(authoring, target_root, call, result)
         except _RefusalError as refusal:
@@ -384,12 +426,12 @@ def make_skill_manage_handler(
             return _Outcome(
                 tool_failure(
                     "skill_write_rejected",
-                    "; ".join(error.diagnostics),
+                    _authoring_failure(error, call, target_root),
                     retryable=False,
                 )
             )
         except OSError as error:
-            return _Outcome(tool_failure("skill_write_error", str(error)))
+            return _Outcome(tool_failure("skill_write_error", _write_failure(arguments, error)))
 
         global_changed = target == "global" or call.action == "publish"
         # An own-home invalidation also reaches its shared receivers. Receiver
@@ -409,7 +451,9 @@ def make_skill_manage_handler(
         # Deliberately identical for own and shared targets: a receiving Agent
         # must not be able to tell a shared Skill apart from its own.
         lines = [summary]
-        lines.extend(f"Warning: {warning}" for warning in result.warnings)
+        for warning in result.warnings:
+            label = "Note" if warning == MALFORMED_YAML_FALLBACK_WARNING else "Warning"
+            lines.append(f"{label}: {warning}")
         lines.extend(f"Note: {note}" for note in call.notes)
         lines.extend(f"Hint: {hint}" for hint in hints)
         return _Outcome(tool_success({"content": "\n".join(lines)}), global_changed)
@@ -448,9 +492,14 @@ def _publish(
     publish_skill: Callable[[str, str, SkillWriter], SkillWriteResult] | None,
 ) -> tuple[SkillWriteResult, str]:
     """Make the caller's own Skill ``call.name`` a global Skill."""
-    if writer.background or publish_skill is None or global_root is None:
+    if writer.background:
         raise _RefusalError(
-            "skill_write_rejected", SKILL_MANAGE_PUBLISH_BACKGROUND_REFUSAL.format(name=call.name)
+            "skill_protected", SKILL_MANAGE_PUBLISH_BACKGROUND_REFUSAL.format(name=call.name)
+        )
+    if publish_skill is None or global_root is None:
+        raise _RefusalError(
+            "skill_write_rejected",
+            "Publishing is unavailable here. Ask the user to publish the Skill.",
         )
     if (global_root / call.name).exists() or find_skill_package_dir(global_root, call.name):
         raise _RefusalError(
@@ -468,6 +517,72 @@ def _after(timestamp: str, moment: datetime) -> bool:
         return False
 
 
+def _write_failure(arguments: JsonObject, error: OSError) -> str:
+    name = arguments.get("name")
+    if getattr(error, "winerror", None) in (32, 33):
+        detail = "A Skill file is locked. Close the program using it."
+    elif isinstance(error, PermissionError):
+        detail = "Access to a Skill file was denied. Ask the user to restore access."
+    elif isinstance(error, FileNotFoundError):
+        detail = "A file needed for the operation is missing."
+    elif isinstance(error, IsADirectoryError):
+        detail = "A directory occupies the requested file path."
+    else:
+        detail = "The filesystem could not complete the operation."
+    return (
+        f"The final state of Skill {name!r} is unconfirmed. {detail} "
+        "Check the Skill before retrying."
+    )
+
+
+def _authoring_failure(error: SkillAuthoringError, call: _Call, target_root: Path) -> str:
+    detail = "; ".join(error.diagnostics)
+    if isinstance(error, SkillFileMissingError):
+        try:
+            paths = [
+                path
+                for path in scan_skill_resources(target_root / call.name)
+                if path.split("/", 1)[0] in RESOURCE_DIRECTORIES
+            ]
+        except OSError:
+            paths = []
+        suggestions = similar_skill_names(
+            Path(error.relative_path).stem, [Path(p).stem for p in paths]
+        )
+        choices = [p for p in paths if Path(p).stem in suggestions] or paths
+        next_step = (
+            f"Available support files include {', '.join(choices[:8])}. Use the intended file_path."
+            if choices
+            else "No support files were found. Use write_file if you intend to add one."
+        )
+        return (
+            f"Nothing was changed. Skill '{call.name}' has no file {error.relative_path!r}. "
+            f"{next_step}"
+        )
+    if isinstance(error.__cause__, UnicodeDecodeError):
+        action = "edit" if call.file_path in (None, SKILL_FILENAME) else "write_file"
+        return (
+            f"Nothing was changed. {detail}. To replace this file, "
+            f"use {action} with its complete text."
+        )
+    if isinstance(error.__cause__, RequirementParseError):
+        return (
+            f"Nothing was changed. {detail}. Use one of all, any, binary, env or skill "
+            "for each requirement, with optional at the root."
+        )
+    if call.action == "create" and detail == f"Skill '{call.name}' already exists.":
+        return f"Nothing was changed. {detail} Use patch or edit, or choose another name."
+    # Publication failures name the preserved source and the operator recovery
+    # for a partially published destination. Keep that verified state intact.
+    if detail.startswith(f"Skill '{call.name}' is still at its source.") or detail.startswith(
+        "Nothing changed."
+    ):
+        return detail
+    if isinstance(error.__cause__, OSError):
+        return _write_failure({"name": call.name}, error.__cause__)
+    return f"Nothing was changed. {detail.rstrip('.')}. Check the Skill and the requested change."
+
+
 def _check_absorbed_into(call: _Call, own_root: Path) -> None:
     """A delete's ``absorbed_into``, when given, names another own Skill."""
     target = call.absorbed_into
@@ -478,9 +593,11 @@ def _check_absorbed_into(call: _Call, own_root: Path) -> None:
             "invalid_arguments", SKILL_MANAGE_ABSORBED_INTO_SELF.format(name=call.name)
         )
     if find_skill_package_dir(own_root, target) is None:
+        names = sorted(scan_skill_names(own_root) - {call.name})
         raise _RefusalError(
             "invalid_arguments",
-            SKILL_MANAGE_ABSORBED_INTO_UNKNOWN.format(target=target, name=call.name),
+            SKILL_MANAGE_ABSORBED_INTO_UNKNOWN.format(target=target, name=call.name)
+            + _name_choices(target, names),
         )
 
 
@@ -491,11 +608,16 @@ def _hints(
     if call.action not in _HINTED_ACTIONS or len(result.changes) != 1:
         return []
     change = result.changes[0]
+    if change.before == change.after:
+        return []
     try:
         files = _package_texts(authoring, target_root, call.name)
         files[change.path] = change.after
         return skill_manage_hints(
-            files, change.path, change.before, whole=call.action in _WHOLE_FILE_ACTIONS
+            files,
+            change.path,
+            change.before,
+            whole=call.action in _WHOLE_FILE_ACTIONS and call.content is not None,
         )
     except Exception:
         # The write succeeded; a defect in the advice must not report it as failed.
@@ -539,28 +661,64 @@ def _record_display_details(context: ToolContext, result: SkillWriteResult) -> N
     if result.changes and all(change.before == change.after for change in result.changes):
         context.add_display_notice("info", "Nothing changed; the file already had this text.")
     for warning in result.warnings:
-        context.add_display_notice("warning", warning)
+        context.add_display_notice(
+            "info" if warning == MALFORMED_YAML_FALLBACK_WARNING else "warning", warning
+        )
 
 
-def _unknown_skill_message(name: str, root: Path, *, own: bool = True) -> str:
-    names = sorted(scan_skill_names(root))
-    if not own:
-        lead = f"There is no global Skill named '{name}'; nothing changed."
-        suggestions = similar_skill_names(name, names)
-        if suggestions:
-            quoted = ", ".join(f"'{candidate}'" for candidate in suggestions)
-            return f"{lead} Did you mean {quoted}?"
-        return lead
-    lead = f"You have no Skill named '{name}'; nothing changed."
+def _name_choices(name: str, names: list[str]) -> str:
     suggestions = similar_skill_names(name, names)
     if suggestions:
         quoted = ", ".join(f"'{candidate}'" for candidate in suggestions)
-        return f"{lead} Did you mean {quoted}?"
-    if not names:
-        return f"{lead} You have no Skills of your own yet; use action create to add one."
-    if len(names) <= _LISTED_NAME_LIMIT:
-        return f"{lead} Your own Skills: {', '.join(names)}."
-    return f"{lead} List your own Skills with the skill Tool."
+        return f" Did you mean {quoted}?"
+    if names:
+        return f" Available names include {', '.join(names[:_LISTED_NAME_LIMIT])}."
+    return ""
+
+
+def _unknown_skill_message(
+    call: _Call,
+    own_root: Path,
+    global_root: Path | None,
+    context: ToolContext,
+    resolve_registry: SkillRegistryResolver | None,
+) -> str:
+    own_names = scan_skill_names(own_root)
+    if call.scope == "global":
+        lead = f"There is no global Skill named '{call.name}'; nothing changed."
+        if call.name in own_names:
+            return f"{lead} Omit scope to address your own Skill of that name."
+        names = scan_skill_names(global_root) if global_root is not None else frozenset()
+    else:
+        lead = f"You have no Skill named '{call.name}'; nothing changed."
+        names = own_names
+        if (
+            call.action in _SHARED_TARGET_ACTIONS
+            and resolve_registry is not None
+            and not context.permissions.limits_writes
+        ):
+            try:
+                registry = resolve_registry(context.skill_project_id, context.skill_subject_id)
+            except ProjectNotFoundError:
+                pass  # The missing Project has no visible packages to suggest.
+            else:
+                allowed = ["*"] if context.allowed_skills is None else list(context.allowed_skills)
+                include_global = call.scope != "own" and not skill_writer(context).background
+                names |= {
+                    skill.name
+                    for skill in registry.filter_allowed(allowed)
+                    if skill.origin == SKILL_ORIGIN_AGENT
+                    or include_global
+                    and skill.path.parent.parent == global_root
+                }
+    return lead + (
+        _name_choices(call.name, sorted(names))
+        or (
+            " Check the intended name with the skill Tool."
+            if call.can_read
+            else " Check the intended name in your Skill list."
+        )
+    )
 
 
 def _scope_rejection_message(name: str, scope: str, action: str = "delete") -> str:
@@ -579,10 +737,13 @@ def _scope_rejection_message(name: str, scope: str, action: str = "delete") -> s
         )
     if scope == "shared":
         if action == "publish":
-            return f"Skill '{name}' is shared with you; only its owner can make it global."
+            return (
+                f"Nothing was changed. Skill '{name}' is shared with you. "
+                "Only its owner can make it global."
+            )
         return (
-            f"Skill '{name}' is shared with you — only its owner or the user can "
-            f"delete it. Edits still go through skill_manage."
+            f"Nothing was changed. Skill '{name}' is shared with you. "
+            "Only its owner or the user can delete it."
         )
     if scope == "global":
         if action == "publish":
@@ -597,16 +758,14 @@ def _scope_rejection_message(name: str, scope: str, action: str = "delete") -> s
             "nothing changed. Tell the user which change it needs; do not edit its files "
             "with file or shell Tools."
         )
-    labels = {
-        "bundled": "is a bundled Skill — read-only here.",
-        "project": "is a Project Skill — read-only here.",
-    }
-    lead = labels.get(scope)
-    if lead is None:
-        return f"Skill '{name}' not found."
+    if scope == "project":
+        return (
+            f"Nothing was changed. Skill '{name}' is a Project Skill. "
+            "Ask the user to update its Project source."
+        )
     return (
-        f"Skill '{name}' {lead} Non-private Skills are managed through the "
-        f"user-facing Skill controls; do not edit the package with file or shell tools."
+        f"Nothing was changed. Skill '{name}' is a bundled Skill and is read-only here. "
+        "Tell the user which change it needs."
     )
 
 
@@ -626,6 +785,7 @@ def register_skill_manage_tool(
     resolve_global_skills_dir: Callable[[], Path] | None = None,
     publish_skill: Callable[[str, str, SkillWriter], SkillWriteResult] | None = None,
     refresh_global_skills: Callable[[], Awaitable[None]] | None = None,
+    resolve_registry: SkillRegistryResolver | None = None,
 ) -> None:
     """Register identity-only direct Skill management.
 
@@ -653,6 +813,7 @@ def register_skill_manage_tool(
         resolve_subject_created_at=resolve_subject_created_at,
         resolve_global_skills_dir=resolve_global_skills_dir,
         publish_skill=publish_skill,
+        resolve_registry=resolve_registry,
     )
 
     def guarded_handler(
@@ -661,9 +822,10 @@ def register_skill_manage_tool(
         started: str | None,
         followed: tuple[SkillReference, ...],
         global_changes: list[bool],
+        validate_delete_only: bool = False,
     ) -> JsonObject:
         with lifecycle_guard():
-            outcome = handler(context, arguments, started, followed)
+            outcome = handler(context, arguments, started, followed, validate_delete_only)
         global_changes.append(outcome.global_changed)
         return outcome.result
 
@@ -699,6 +861,14 @@ def register_skill_manage_tool(
             if context.ssh_directory is not None:
                 context.permissions.require_ssh_access()
             with ssh_work_scope(context.ssh_directory or False):
+                if target is not None:
+                    # Diagnose invalid or protected targets before the access simulation.
+                    # The delete checks again under the mutation lock.
+                    checked = await run_tool_worker(
+                        guarded_handler, context, arguments, started, (), global_changes, True
+                    )
+                    if not checked["ok"]:
+                        return checked
                 failed = await follow_merge(context.skill_subject_id, name, target, delete)
         except SkillMergeAccessError as error:
             blocked = "; ".join(
@@ -710,7 +880,10 @@ def register_skill_manage_tool(
             return tool_failure(
                 "skill_merge_blocked",
                 SKILL_MANAGE_MERGE_ACCESS_REFUSAL.format(name=name, target=target, blocked=blocked),
+                retryable=False,
             )
+        except OSError as error:
+            return tool_failure("skill_write_error", _write_failure(arguments, error))
         result = results[0]
         if result.get("ok") is True and target is None and failed:
             _note_orphaned(result, name, failed)

@@ -5,13 +5,16 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import yaml
 
+from core.skills.authoring import SkillAuthoringError, normalize_skill_file_path
 from core.skills.skill_validator import (
     MAX_SKILL_NAME_LENGTH,
-    SKILL_NAME_CHARSET_FRAGMENT,
+    SIMPLE_KEY_VALUE_FALLBACK_WARNING,
+    SKILL_NAME_TRIGGER_PATTERN,
     parse_skill_front_matter,
     split_skill_document,
 )
@@ -20,7 +23,7 @@ from core.skills.skills import (
     SKILL_FILENAME,
 )
 from core.tools.availability import SKILL_MANAGE_TOOL_NAME
-from core.tools.call_syntax import normalize_call_arguments, spelling
+from core.tools.call_syntax import PLACEHOLDER_WORDS, normalize_call_arguments, spelling
 from core.tools.contracts import ToolContractError, compile_tool_contract
 from core.tools.skill import (
     clean_skill_file_path,
@@ -30,8 +33,8 @@ from core.tools.tools import (
 )
 
 SKILL_MANAGE_UNKNOWN_SCOPE = (
-    "skill_manage changes your own Skills and global Skills; Project and bundled Skills are "
-    "read-only here, and nothing changed. Omit scope to change a Skill by its name."
+    "Unknown scope {scope!r}. Omit scope to address the Skill by name, "
+    "or use global to address the global Skill."
 )
 # ``absorbed_into`` names the Skill that now holds a deleted Skill's instructions.
 SKILL_MANAGE_ABSORBED_INTO_ACTION = (
@@ -52,7 +55,6 @@ SKILL_MANAGE_TOOL_PARAMETERS: JsonObject = {
             "type": "string",
             "minLength": 1,
             "maxLength": MAX_SKILL_NAME_LENGTH,
-            "pattern": f"^{SKILL_NAME_CHARSET_FRAGMENT}$",
             "description": (
                 "The Skill's name. A new name starts with a letter or digit and uses only "
                 "letters, digits, '-' and '_'."
@@ -140,6 +142,10 @@ class _RefusalError(Exception):
     """A call that is refused before any write; rendered as a Tool failure."""
 
     def __init__(self, code: str, message: str) -> None:
+        if not any(
+            phrase in message.lower() for phrase in ("nothing changed", "nothing was changed")
+        ):
+            message = f"Nothing was changed. {message}"
         super().__init__(message)
         self.code = code
         self.message = message
@@ -156,13 +162,15 @@ class _Call:
     file_path: str | None = None
     description: str | None = None
     absorbed_into: str | None = None
-    # ``global`` when the call names the global home explicitly, else ``None``.
+    # An explicit home, or None to resolve the effective package.
     scope: str | None = None
     create_only: bool = False
     notes: list[str] = field(default_factory=list)
+    can_read: bool = False
+    addressed_package: Path | None = None
 
 
-def _read_call(arguments: JsonObject) -> _Call:
+def _read_call(arguments: JsonObject, *, can_read: bool) -> _Call:
     """Validate the action's fields and resolve what the call asks for."""
     action = arguments.get("action")
     name = arguments.get("name")
@@ -178,6 +186,7 @@ def _read_call(arguments: JsonObject) -> _Call:
         file_path=_text(arguments, "file_path"),
         description=_text(arguments, "description"),
         absorbed_into=_text(arguments, "absorbed_into"),
+        can_read=can_read,
     )
     if call.absorbed_into is not None and call.action != "delete":
         raise _RefusalError(
@@ -188,6 +197,23 @@ def _read_call(arguments: JsonObject) -> _Call:
         call.notes.append("category is not used; Skills have no categories.")
     if call.file_path is not None:
         call.file_path = _package_path(call.file_path, call.name)
+        supplied = Path(call.file_path)
+        if supplied.is_absolute():
+            for parent in supplied.parents:
+                if parent.name == call.name:
+                    call.addressed_package = parent
+                    call.file_path = supplied.relative_to(parent).as_posix()
+                    break
+            else:
+                raise _RefusalError("invalid_arguments", _outside_package(call.name))
+        try:
+            normalize_skill_file_path(call.file_path)
+        except SkillAuthoringError as error:
+            raise _RefusalError(
+                "invalid_arguments",
+                f"Invalid file_path {call.file_path!r}. Use SKILL.md or a file under "
+                "references/, scripts/ or assets/ within the Skill.",
+            ) from error
     if call.description is not None and call.action not in ("create", "edit", "patch"):
         raise _RefusalError(
             "invalid_arguments",
@@ -195,6 +221,13 @@ def _read_call(arguments: JsonObject) -> _Call:
             "existing Skill's description, use edit with name and description.",
         )
     return _ACTION_READERS[call.action](call)
+
+
+def _outside_package(name: str) -> str:
+    return (
+        f"The absolute path is outside the addressed package for Skill '{name}'. "
+        "Use a file_path relative to the intended Skill."
+    )
 
 
 def _read_create(call: _Call) -> _Call:
@@ -210,6 +243,12 @@ def _read_create(call: _Call) -> _Call:
         call.action = "write_file"
         call.create_only = True
         return _read_write_file(call)
+    if not SKILL_NAME_TRIGGER_PATTERN.fullmatch(call.name):
+        raise _RefusalError(
+            "invalid_arguments",
+            f"Invalid new Skill name {call.name!r}. Start with a letter or digit and use "
+            "only letters, digits, '-' and '_'.",
+        )
     if call.content is None:
         raise _RefusalError(
             "invalid_arguments", _document_needed(call.name, "create needs content")
@@ -219,14 +258,19 @@ def _read_create(call: _Call) -> _Call:
 
 
 def _read_edit(call: _Call) -> _Call:
-    _refuse_support_file(call, "write_file")
+    if call.old_string is None:
+        _refuse_support_file(call, "write_file")
     if call.content is None:
         if call.description is not None and call.old_string is None:
             call.file_path = SKILL_FILENAME
             return call
+        if call.old_string is not None:
+            raise _RefusalError(
+                "invalid_arguments", "Provide new_string, the text to put in place of old_string."
+            )
         raise _RefusalError("invalid_arguments", _document_needed(call.name, "edit needs content"))
     if call.old_string is not None:
-        if _has_front_matter(call.content):
+        if call.file_path in (None, SKILL_FILENAME) and _has_front_matter(call.content):
             raise _RefusalError(
                 "invalid_arguments",
                 "edit replaces the complete SKILL.md and takes no old_string. Omit old_string "
@@ -235,7 +279,7 @@ def _read_edit(call: _Call) -> _Call:
             )
         call.notes.append("edit with old_string changed only that text, as patch does.")
         call.action, call.new_string, call.content = "patch", call.content, None
-        call.file_path = SKILL_FILENAME
+        call.file_path = call.file_path or SKILL_FILENAME
         return _read_patch(call)
     call.content = _complete_document(call)
     call.file_path = SKILL_FILENAME
@@ -254,13 +298,8 @@ def _read_patch(call: _Call) -> _Call:
             )
         raise _RefusalError(
             "invalid_arguments",
-            "patch needs old_string, the exact current text to replace, and new_string. "
-            f"{_read_hint(call.name, call.file_path or SKILL_FILENAME)}",
-        )
-    if call.old_string == "":
-        raise _RefusalError(
-            "invalid_arguments",
-            "old_string is empty; give the exact current text to replace.",
+            "patch needs old_string, the exact current text to replace. "
+            f"{_read_hint(call.name, call.file_path or SKILL_FILENAME, can_read=call.can_read)}",
         )
     if call.new_string is None:
         raise _RefusalError(
@@ -354,14 +393,14 @@ def _text(arguments: JsonObject, key: str) -> str | None:
 
 
 def _check_scope(scope: object) -> str | None:
-    """``global`` for a call that names the global home, ``None`` for the own one."""
+    """Keep an explicit home distinct from an unscoped effective name."""
     if scope is None:
         return None
     if isinstance(scope, str) and spelling(scope) in _OWN_SCOPES:
-        return None
+        return "own"
     if isinstance(scope, str) and spelling(scope) in _GLOBAL_SCOPES:
         return "global"
-    raise _RefusalError("invalid_arguments", SKILL_MANAGE_UNKNOWN_SCOPE)
+    raise _RefusalError("invalid_arguments", SKILL_MANAGE_UNKNOWN_SCOPE.format(scope=scope))
 
 
 def _refuse_support_file(call: _Call, suggestion: str) -> None:
@@ -374,8 +413,10 @@ def _refuse_support_file(call: _Call, suggestion: str) -> None:
 
 
 def _package_path(path: str, name: str) -> str:
-    """Remove quoting, a leading slash and a leading ``<name>/`` from a package path."""
-    text = clean_skill_file_path(path).lstrip("/")
+    """Clean a package path while preserving an absolute target for the owner check."""
+    text = clean_skill_file_path(path)
+    if text.startswith(f"skills/{name}/"):
+        text = text.removeprefix("skills/")
     first, _, rest = text.partition("/")
     if first == name and (rest == SKILL_FILENAME or rest.split("/", 1)[0] in RESOURCE_DIRECTORIES):
         return rest
@@ -399,22 +440,44 @@ def _unwrapped_document(text: str) -> str:
     return text
 
 
-def _complete_document(call: _Call) -> str:
-    """Return the SKILL.md to write, or refuse when name or description is unresolved."""
+def _complete_document(call: _Call, *, patched: str | None = None) -> str:
+    """Validate the document, completing whole-file calls only from explicit fields."""
     content = call.content or ""
-    document = _unwrapped_document(content)
+    document = _unwrapped_document(content) if patched is None else patched
     front_matter, body, _ = split_skill_document(document)
+    if not body.strip():
+        raise _RefusalError(
+            "invalid_arguments",
+            "Nothing was changed. SKILL.md needs instructions after its YAML front matter. "
+            "Add the steps an Agent should follow.",
+        )
     if not front_matter.strip():
-        if call.action == "create" and call.description and call.description.strip():
+        if (
+            call.action == "create"
+            and call.description
+            and call.description.strip()
+            and document.lstrip().partition("\n")[0].strip() != "---"
+        ):
             fields: dict[str, Any] = {"name": call.name}
             return _assemble(fields, call.description.strip(), content)
         raise _RefusalError(
             "invalid_arguments",
             _document_needed(call.name, "SKILL.md must start with YAML front matter"),
         )
-    parsed, _ = parse_skill_front_matter(front_matter)
-    fields = dict(parsed) if isinstance(parsed, dict) else {}
+    parsed, diagnostics = parse_skill_front_matter(front_matter)
+    if not isinstance(parsed, dict) or SIMPLE_KEY_VALUE_FALLBACK_WARNING in diagnostics:
+        raise _RefusalError(
+            "invalid_arguments",
+            "Nothing was changed. The YAML front matter in SKILL.md is invalid. "
+            "Correct the fields between the two --- lines and try again.",
+        )
+    fields = dict(parsed)
     declared_name = fields.get("name")
+    if patched is not None and declared_name is None:
+        raise _RefusalError(
+            "invalid_arguments",
+            f"Nothing was changed. Keep the name field set to '{call.name}' in SKILL.md.",
+        )
     if declared_name is not None and str(declared_name).strip() != call.name:
         raise _RefusalError(
             "invalid_arguments",
@@ -429,7 +492,7 @@ def _complete_document(call: _Call) -> str:
             "invalid_arguments",
             "description differs from the description in the front matter; give it once.",
         )
-    if not declared_text and not wanted:
+    if not declared_text and (not wanted or patched is not None):
         raise _RefusalError(
             "invalid_arguments",
             _document_needed(call.name, "The front matter needs a description"),
@@ -457,7 +520,9 @@ def _document_needed(name: str, lead: str) -> str:
     )
 
 
-def _read_hint(name: str, file_path: str) -> str:
+def _read_hint(name: str, file_path: str, *, can_read: bool) -> str:
+    if not can_read:
+        return f"Use the current text of {file_path} in Skill '{name}'."
     call = json.dumps({"name": name, "file_path": file_path})
     return f"Read the current text with skill {call}."
 
@@ -472,7 +537,15 @@ def _normalize_skill_manage_arguments(arguments: Any) -> Any:
         field_normalizers={
             "action": lambda value: (
                 _ACTION_SYNONYMS.get(spelling(value), value) if isinstance(value, str) else value
-            )
+            ),
+            "replace_all": _optional_value,
+            "scope": _optional_value,
+            "file_path": lambda value: value.strip() if isinstance(value, str) else value,
+            "absorbed_into": lambda value: (
+                clean_skill_file_path(value).lstrip(_NAME_MARKS)
+                if isinstance(value, str) and clean_skill_file_path(value).lstrip(_NAME_MARKS)
+                else value
+            ),
         },
         empty_as_omitted=(
             "name",
@@ -482,7 +555,9 @@ def _normalize_skill_manage_arguments(arguments: Any) -> Any:
             "category",
             "description",
             "absorbed_into",
+            "replace_all",
         ),
+        placeholder_as_omitted=("replace_all", "scope"),
     )
     if not isinstance(repaired, dict):
         return repaired
@@ -490,6 +565,14 @@ def _normalize_skill_manage_arguments(arguments: Any) -> Any:
     _repair_file_path(repaired)
     _resolve_text(repaired)
     return repaired
+
+
+def _optional_value(value: Any) -> Any:
+    if isinstance(value, str) and (
+        not value.strip() or value.strip().casefold() in PLACEHOLDER_WORDS
+    ):
+        return None
+    return value
 
 
 def _repair_file_path(arguments: dict[str, Any]) -> None:
@@ -506,24 +589,35 @@ def _repair_name(arguments: dict[str, Any]) -> None:
     name = arguments.get("name")
     if not isinstance(name, str):
         return
-    text = clean_skill_file_path(name).lstrip(_NAME_MARKS)
+    cleaned = clean_skill_file_path(name)
+    text = cleaned.lstrip(_NAME_MARKS)
     segments = [segment for segment in text.split("/") if segment]
     path: str | None = None
     for index, segment in enumerate(segments[1:], start=1):
         if segment == SKILL_FILENAME or (
             segment in RESOURCE_DIRECTORIES and index < len(segments) - 1
         ):
+            if (
+                not Path(cleaned).is_absolute()
+                and index != 1
+                and not (index == 2 and segments[0] == "skills")
+            ):
+                break
             text, path = segments[index - 1], "/".join(segments[index:])
             break
     arguments["name"] = text
-    if path is None or path == SKILL_FILENAME:
+    if path is None:
         return
+    absolute = Path(cleaned).is_absolute()
     current = arguments.get("file_path")
-    if isinstance(current, str) and _package_path(current, text) != path:
+    if isinstance(current, str) and _package_path(current, text) not in (path, cleaned):
         raise ToolContractError.conflicting_values(
             "file_path", ("file_path", current), ("name", name), tool_name=SKILL_MANAGE_TOOL_NAME
         )
-    arguments["file_path"] = path
+    if absolute:
+        arguments["file_path"] = cleaned
+    elif path != SKILL_FILENAME or arguments.get("action") not in ("create", "delete", "publish"):
+        arguments["file_path"] = path
 
 
 def _resolve_text(arguments: dict[str, Any]) -> None:
@@ -533,6 +627,7 @@ def _resolve_text(arguments: dict[str, Any]) -> None:
         action if isinstance(action, str) else "", "content"
     )
     supplied = {key: arguments.pop(key) for key in _TEXT_FIELDS if key in arguments}
+    supplied = {key: value for key, value in supplied.items() if value is not None}
     if not supplied:
         return
     texts = [value for value in supplied.values() if isinstance(value, str)]
@@ -551,6 +646,7 @@ def _resolve_text(arguments: dict[str, Any]) -> None:
     if distinct:
         arguments[target] = distinct[0]
     elif texts:
-        arguments[target] = ""
+        if action != "edit" or "old_string" in arguments or not arguments.get("description"):
+            arguments[target] = ""
     else:
         arguments[target] = next(iter(supplied.values()))

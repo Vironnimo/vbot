@@ -636,6 +636,7 @@ def bootstrap(runtime: Runtime) -> None:
             resolve_global_skills_dir=lambda: runtime.global_skills_dir,
             publish_skill=runtime._publish_agent_skill,
             refresh_global_skills=runtime.reload_skills_async,
+            resolve_registry=runtime.skills_for,
         )
         runtime._projects = ProjectStore(
             runtime._storage.data_dir,
