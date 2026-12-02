@@ -144,6 +144,19 @@ def _discovery_errors(provider_id: str) -> Iterator[None]:
         ) from exc
 
 
+def published_catalog_summary(resources_dir: Path, provider_id: str) -> dict[str, Any]:
+    """Report the effective staged catalog when another refresh already published it."""
+    path = resources_dir / "models" / provider_catalog_filename(provider_id)
+    with _discovery_errors(provider_id):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or not isinstance(data.get("models"), dict):
+            raise ValueError("Expected a Provider catalog with a models object")
+        summary = {"provider_id": provider_id, "model_count": len(data["models"])}
+        if isinstance(fetched_at := data.get("fetched_at"), str):
+            summary["fetched_at"] = fetched_at
+        return summary
+
+
 @dataclass(frozen=True, slots=True)
 class _FetchedModelCatalog:
     provider: ProviderConfig

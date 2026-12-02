@@ -69,12 +69,14 @@ class CatalogSource:
     issued: int = 0
     published: dict[str, int] = field(default_factory=dict)
 
-    def observe(self, provider_id: str | None) -> _Observation:
+    def observe(
+        self, provider_id: str | None, *, external_connection: str | None = None
+    ) -> _Observation:
         self.issued += 1
         catalog = (
             CANONICAL_FILE_NAME if provider_id is None else provider_catalog_filename(provider_id)
         )
-        return _Observation(self, self.issued, catalog, datetime.now(UTC))
+        return _Observation(self, self.issued, catalog, datetime.now(UTC), external_connection)
 
 
 @dataclass(frozen=True)
@@ -83,6 +85,7 @@ class _Observation:
     number: int
     catalog_file: str
     fetched_at: datetime
+    external_connection: str | None
 
     def current(self, target: str) -> bool:
         return self.number >= self.source.published.get(target, 0)
@@ -118,6 +121,7 @@ class _RefreshOutcome:
     providers: frozenset[str]
     canonical: bool
     observations: tuple[_Observation, ...] = ()
+    already_published: bool = False
 
 
 async def refresh_model_database(
@@ -161,7 +165,7 @@ async def refresh_model_database(
         successes, observations = await _write_connections(
             updates, errors, resources_dir, target=target
         )
-        if provider_id is not None and not successes:
+        if provider_id is not None and not successes and errors:
             raise ConfigError(str(errors[0]["error"]))
         canonical_result = None
         if catalog is not None and canonical.current(target):
@@ -177,8 +181,13 @@ async def refresh_model_database(
                 "model_count": models,
                 "canonical": canonical_result,
             }
-        else:
+        elif successes:
             result = dict(successes[0])
+        else:
+            # Every observed Connection already has a newer publication in this root.
+            result = await MODEL_DB_WORKERS.run(
+                discovery.published_catalog_summary, resources_dir, provider_id
+            )
         if errors:
             result["errors"] = errors
         return _RefreshOutcome(
@@ -186,6 +195,7 @@ async def refresh_model_database(
             _refreshed_provider_ids(successes),
             canonical_result is not None,
             tuple(observations),
+            already_published=bool(updates) and not observations and not errors,
         )
 
     begin = (
@@ -554,8 +564,7 @@ async def refresh_external_connection(
     """Probe before taking Model-DB admission, then publish the completed catalog."""
     if ":" not in connection_id:
         connection_id = f"{provider_id}:{connection_id}"
-    providers = runtime._providers
-    provider = providers.get(provider_id)
+    provider = runtime._providers.get(provider_id)
     connection, _account = runtime._connection_config(provider, connection_id)
     if connection.type != "external":
         raise ConfigError("Connection does not use an external login")
@@ -565,16 +574,11 @@ async def refresh_external_connection(
     async with source.lock:
         if runtime._catalog_refresh_closed:
             raise ConfigError("Provider catalog refresh is shutting down")
-        sessions = runtime._claude_sessions
         if not await connection_access_workers(runtime, key).run(
             runtime._credentials.is_usable, provider_id, connection_id
         ):
             return {"connected": False, "status": "disabled"}
-        if (
-            sessions is not runtime._claude_sessions
-            or runtime._providers.get(provider_id) is not provider
-        ):
-            raise ConfigError("External Connection changed during login check; retry the check")
+        ensure_current()
         previous_check = runtime._external_refresh_at.get(key)
         if (
             not force
@@ -582,51 +586,51 @@ async def refresh_external_connection(
             and _external_now() - previous_check < EXTERNAL_CATALOG_REFRESH_TTL_SECONDS
         ):
             return runtime.external_connection_status(provider_id, connection_id)
-        checked = False
-        try:
-            # Starting native code and querying every Model can take tens of
-            # seconds. Ollama/LM Studio publication remains available meanwhile.
-            probe = await runtime._probe_external_connection(provider_id, connection)
-            status = runtime.external_connection_status(provider_id, connection_id)
-            if probe.get("status") == "busy":
-                return status
-            checked = True
-            if not probe.get("connected"):
-                previous = runtime._connection_reachability.get(key)
-                runtime._connection_reachability[key] = False
-                if previous is True:
-                    _LOGGER.warning(
-                        "Native Provider connection became unavailable "
-                        "(provider=%s connection=%s status=%s)",
-                        provider_id,
-                        connection.id,
-                        status.get("status"),
-                    )
-                return status
-            ensure_current()
-            prepared = await _fetch_connection_catalog(
-                runtime, provider, connection, "", native_probe=probe
-            )
-            await _publish_connection(
-                runtime, provider_id, prepared, source.observe(provider_id), ensure_current
-            )
-            # A concurrent Run may reject the login while catalog files are
-            # publishing. Its newer auth evidence must not become ready again.
-            status = runtime.external_connection_status(provider_id, connection_id)
-            if not status.get("connected"):
-                return status
+        # Starting native code and querying every Model can take tens of
+        # seconds. Ollama/LM Studio publication remains available meanwhile.
+        probe = await runtime._probe_external_connection(provider, connection)
+        status = runtime.external_connection_status(provider_id, connection_id)
+        if probe.get("status") == "busy":
+            return status
+        ensure_current()
+        if not probe.get("connected"):
             previous = runtime._connection_reachability.get(key)
-            runtime._connection_reachability[key] = True
-            if previous is False:
-                _LOGGER.info(
-                    "Native Provider connection recovered (provider=%s connection=%s)",
+            runtime._connection_reachability[key] = False
+            if previous is True:
+                _LOGGER.warning(
+                    "Native Provider connection became unavailable "
+                    "(provider=%s connection=%s status=%s)",
                     provider_id,
                     connection.id,
+                    status.get("status"),
                 )
+            runtime._external_refresh_at[key] = _external_now()
             return status
-        finally:
-            if checked and sessions is runtime._claude_sessions and providers is runtime._providers:
-                runtime._external_refresh_at[key] = _external_now()
+        prepared = await _fetch_connection_catalog(
+            runtime, provider, connection, "", native_probe=probe
+        )
+        await _publish_connection(
+            runtime,
+            provider_id,
+            prepared,
+            source.observe(provider_id, external_connection=key),
+            ensure_current,
+        )
+        ensure_current()
+        # A concurrent Run may reject the login while catalog files are
+        # publishing. Its newer auth evidence must not become ready again.
+        status = runtime.external_connection_status(provider_id, connection_id)
+        if not status.get("connected"):
+            return status
+        previous = runtime._connection_reachability.get(key)
+        runtime._connection_reachability[key] = True
+        if previous is False:
+            _LOGGER.info(
+                "Native Provider connection recovered (provider=%s connection=%s)",
+                provider_id,
+                connection.id,
+            )
+        return status
 
 
 def _runtime_refresh_beginner(runtime: ProviderRuntime) -> Callable[[], ModelDatabaseRefresh]:
@@ -694,10 +698,20 @@ async def _publish_model_db_refresh(
 
     async def publish(database_refresh: ModelDatabaseRefresh, outcome: _RefreshOutcome) -> None:
         async with runtime.model_configuration_publication_async():
-            await MODEL_DB_WORKERS.run(commit, database_refresh, outcome)
-            for observation in outcome.observations:
-                observation.source.published[database_refresh.source] = observation.number
+            sessions = runtime._claude_sessions
+            if outcome.already_published:
+                ensure_current()
+            else:
+                await MODEL_DB_WORKERS.run(commit, database_refresh, outcome)
+                for observation in outcome.observations:
+                    observation.source.published[database_refresh.source] = observation.number
+            # A newer commit can supersede this one even when its live reload failed.
             changed = await _reload_runtime_model_registry(runtime, runtime._storage.resources_dir)
+            if sessions is runtime._claude_sessions:
+                for observation in outcome.observations:
+                    key = observation.external_connection
+                    if key is not None and runtime._external_status.get(key, {}).get("connected"):
+                        runtime._external_refresh_at[key] = _external_now()
         if notify_changed and changed:
             runtime._notify_catalog_changed()
 
@@ -861,9 +875,9 @@ async def _write_connections(
 ) -> tuple[list[JsonObject], list[_Observation]]:
     successes, observations = [], []
     for update in updates:
+        if not update.observation.current(target):
+            continue
         try:
-            if not update.observation.current(target):
-                raise ModelDiscoveryError("A newer catalog for this Connection was published")
             result = await MODEL_DB_WORKERS.run(update.catalog.write, resources_dir)
         except ModelDiscoveryError as error:
             errors.append(_connection_error(update.provider_id, update.connection_id, error))
@@ -1029,7 +1043,9 @@ async def _fetch_connection(
                 runtime._credentials.is_usable, provider_id, key
             ):
                 return None
-            observation = source.observe(provider_id)
+            observation = source.observe(
+                provider_id, external_connection=key if connection.type == "external" else None
+            )
             async with discovery_credential(runtime, provider_id, key, connection) as (
                 discovery_connection,
                 credential,
@@ -1056,18 +1072,11 @@ async def _fetch_connection_catalog(
     if connection.type == "external":
         probe = native_probe
         if probe is None:
-            sessions = runtime._claude_sessions
-            providers = runtime._providers
-            probe = await runtime._probe_external_connection(provider.id, connection)
-            if (
-                probe.get("status") != "busy"
-                and sessions is runtime._claude_sessions
-                and providers is runtime._providers
-            ):
-                runtime._external_refresh_at[f"{provider.id}:{connection.id}"] = _external_now()
+            probe = await runtime._probe_external_connection(provider, connection)
         if probe.get("status") == "busy":
             raise ModelDiscoveryError(str(probe.get("message") or "Native Provider is busy"))
         if not probe.get("connected"):
+            runtime._external_refresh_at[f"{provider.id}:{connection.id}"] = _external_now()
             raise ModelDiscoveryError(str(probe.get("message") or "External login is not ready"))
         raw_models = probe.get("models", [])
     return await discovery.fetch_model_catalog(

@@ -625,9 +625,9 @@ class ProviderRuntime:
         )
 
     async def _probe_external_connection(
-        self, provider_id: str, connection: ConnectionConfig
+        self, provider: ProviderConfig, connection: ConnectionConfig
     ) -> dict[str, Any]:
-        provider = self._providers.get(provider_id)
+        provider_id = provider.id
         if provider.adapter != "claude_agent" or connection.type != "external":
             raise ConfigError("Provider does not support an external login")
         sessions = self._claude_sessions
@@ -636,7 +636,12 @@ class ProviderRuntime:
         usable = await _catalog_refresh.connection_access_workers(self, key).run(
             self._credentials.is_usable, provider_id, key
         )
-        if sessions is not self._claude_sessions or not usable:
+        if (
+            sessions is not self._claude_sessions
+            or provider_id not in self._providers.list_ids()
+            or self._providers.get(provider_id) is not provider
+            or not usable
+        ):
             raise ConfigError("External Connection changed during login check; retry the check")
         if result.get("status") == "busy":
             previous = self._external_status.get(f"{provider_id}:{connection.id}", {})
