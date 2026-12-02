@@ -226,7 +226,7 @@ class RunReply:
         self._assistant_text: str | None = None
         # The latest output while it is a complete answer: a Run stopped after it
         # (for example during post-answer Compaction) still delivers it.
-        self._final_answer: str | None = None
+        self._has_final_answer = False
         self._interrupted_segments: list[str] = []
         self._compaction_completed = False
 
@@ -244,14 +244,17 @@ class RunReply:
             else:
                 self._assistant_text = extracted
         is_answer = not interrupted and not message.get("tool_calls")
-        self._final_answer = extracted if is_answer and not self._interrupted_segments else None
+        self._has_final_answer = is_answer and extracted is not None
 
     def observe_input(self) -> None:
         """Take a user input the Run received after it started (a steered message).
 
         An answer given before it no longer answers the Run's latest input.
         """
-        self._final_answer = None
+        self._has_final_answer = False
+        self._assistant_text = None
+        self._interrupted_segments.clear()
+        self._compaction_completed = False
 
     def observe_compaction(self) -> None:
         self._compaction_completed = True
@@ -265,7 +268,9 @@ class RunReply:
         return None if is_silent_answer(reply) else reply
 
     def _reply(self, status: str, reason: str | None) -> str:
-        if status == "completed":
+        # Failure or cancellation after the final answer (for example in
+        # post-answer Compaction) still delivers it, including recovered fragments.
+        if status == "completed" or self._has_final_answer:
             return (
                 self._partial_answer()
                 or self._assistant_text
@@ -273,11 +278,9 @@ class RunReply:
                 or _EMPTY_ASSISTANT_REPLY
             )
         if status == "failed":
-            # A failure after the complete answer (for example while recording the
-            # Run's end) does not take back the answer the chat is owed.
-            return self._final_answer or _FAILED_REPLY
+            return _FAILED_REPLY
         if status == "cancelled" and reason != "shutdown":
-            return self._final_answer or _CANCELLED_REPLY
+            return _CANCELLED_REPLY
         # Interrupted, or stopped because vBot shut down: what the Run kept.
         return self._partial_answer() or self._assistant_text or _INTERRUPTED_REPLY
 

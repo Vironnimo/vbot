@@ -40,9 +40,16 @@ class _FakeServerError(Exception):
 
 
 class _FakeHTTPError(Exception):
-    def __init__(self, status: int, retry_after: float | None = None) -> None:
+    def __init__(self, status: int, retry_after: float | None = None, *, headers=None) -> None:
         super().__init__(f"http {status}")
         self.status = status
+        self.retry_after = retry_after
+        self.response = SimpleNamespace(headers=headers or {})
+
+
+class _FakeRateLimitError(Exception):
+    def __init__(self, retry_after: float):
+        super().__init__("Too many requests")
         self.retry_after = retry_after
 
 
@@ -52,7 +59,10 @@ def _fake_discord_errors(monkeypatch: pytest.MonkeyPatch) -> None:
         discord_module,
         "_load_discord",
         lambda: SimpleNamespace(
-            DiscordServerError=_FakeServerError, HTTPException=_FakeHTTPError, File=discord.File
+            DiscordServerError=_FakeServerError,
+            HTTPException=_FakeHTTPError,
+            File=discord.File,
+            RateLimited=_FakeRateLimitError,
         ),
     )
 
@@ -301,8 +311,18 @@ async def test_uncached_target_lookup_can_retry_transient_failure(tmp_path: Path
         (_FakeHTTPError(403), False, False, None, False),
         (_FakeHTTPError(500), True, False, None, True),
         (_FakeHTTPError(429, retry_after=3.0), True, True, 3.0, False),
+        (_FakeHTTPError(429, headers={"retry-after": "120"}), True, True, 120.0, False),
+        (_FakeRateLimitError(120.0), True, True, 120.0, False),
     ],
-    ids=["timeout", "server-error", "http-403", "http-500", "rate-limit"],
+    ids=[
+        "timeout",
+        "server-error",
+        "http-403",
+        "http-500",
+        "rate-limit",
+        "retry-header",
+        "long-sdk-wait",
+    ],
 )
 async def test_sdk_failures_are_classified_for_retry(
     tmp_path: Path,
@@ -336,6 +356,7 @@ async def test_sdk_failures_are_classified_for_retry(
 
     assert posts.await_count == (1 + MAX_RETRIES if post_retryable else 1)
     assert failure.value.possibly_delivered is post_maybe_shown
+    assert failure.value.retry_after == retry_after
     await h.adapter.stop()
 
 

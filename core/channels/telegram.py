@@ -745,14 +745,16 @@ class TelegramChannelAdapter(ChannelAdapter):
             await self._best_effort_ack(callback)
             return
 
+        reply_markup = getattr(message, "reply_markup", None)
         responder = _TelegramInteractionResponder(
             self._require_bot(),
             callback_id=str(getattr(callback, "id", "")),
             chat_id=int(conversation.chat_id),
             message_id=int(conversation.message_id),
             channel_id=self._config.id,
+            reply_markup=reply_markup,
         )
-        inline_keyboard = getattr(getattr(message, "reply_markup", None), "inline_keyboard", None)
+        inline_keyboard = getattr(reply_markup, "inline_keyboard", None)
         text_value = getattr(message, "text", None)
         event = InteractionEvent(
             platform=self.platform,

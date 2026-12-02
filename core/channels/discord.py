@@ -32,6 +32,7 @@ from core.channels.config import ChannelConfig, ChannelConfigError, ChannelError
 from core.channels.engine import ChannelConversationEngine
 from core.chat.content_blocks import ContentBlock, TextBlock
 from core.extensions import InteractionButton
+from core.utils.http_status import parse_retry_after
 from core.utils.logging import get_logger
 
 _LOGGER = get_logger("channels.discord")
@@ -99,7 +100,9 @@ class DiscordChannelAdapter(ChannelAdapter):
         discord = _load_discord()
         intents = discord.Intents.default()
         intents.message_content = True
-        client = discord.Client(intents=intents)
+        # Let the owed reply release its durable send claim before long rate waits.
+        # Thirty seconds is the SDK's shortest supported threshold.
+        client = discord.Client(intents=intents, max_ratelimit_timeout=30.0)
 
         async def on_ready() -> None:
             if self._stopping or self._client is not client:
@@ -921,6 +924,12 @@ def _classify_discord_send_error(error: Exception, *, write: bool = False) -> Ch
         return channel_error
 
     discord = _load_discord()
+    rate_limited = getattr(discord, "RateLimited", None)
+    if rate_limited is not None and isinstance(error, rate_limited):
+        # The SDK refused before sending or Discord explicitly refused the write.
+        channel_error.retryable = True
+        channel_error.retry_after = error.retry_after
+        return channel_error
     server_error = getattr(discord, "DiscordServerError", None)
     if server_error is not None and isinstance(error, server_error):
         channel_error.retryable = not write
@@ -944,6 +953,9 @@ def _classify_discord_send_error(error: Exception, *, write: bool = False) -> Ch
         retry_after = getattr(error, "retry_after", None)
         if isinstance(retry_after, (int, float)) and not isinstance(retry_after, bool):
             channel_error.retry_after = float(retry_after)
+        else:
+            headers = getattr(getattr(error, "response", None), "headers", {})
+            channel_error.retry_after = parse_retry_after(headers)
     return channel_error
 
 
