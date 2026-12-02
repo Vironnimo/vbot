@@ -146,4 +146,6 @@ and browser binaries are installed separately and are not bundled with vBot.
 
 ## Inline widgets
 
-The WebUI distributes Vega, Vega-Lite, the Vega expression interpreter, Mermaid and Lucide locally. Their licenses and those of WebUI dependencies accompany the built scripts in `webui/dist/assets/widgets/third-party-notices.txt`.
+The WebUI distributes Vega 6.4.0, Vega-Lite 6.5.0 and vega-interpreter 2.3.2 under BSD-3-Clause, Mermaid 12.4.1 under MIT, and Lucide 1.85.0 under ISC with Feather-derived icons under MIT. The [WebUI package lock](webui/package-lock.json) records the dependency versions. The build collects the packages' license texts in `webui/dist/assets/widgets/third-party-notices.txt`.
+
+Widgets also use the bundled Geist Sans font, copyright 2023 Vercel in collaboration with basement.studio, under the [SIL Open Font License 1.1](webui/public/fonts/OFL.txt).

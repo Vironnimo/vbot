@@ -28,7 +28,12 @@ it('keeps a sent render error when the widget mounts again', async () => {
     window.dispatchEvent(
       new window.MessageEvent('message', {
         source: window,
-        data: { type: 'vbot-widget-init', nonce: 'n', state: sent },
+        data: {
+          type: 'vbot-widget-init',
+          nonce: 'n',
+          state: sent,
+          labels: { unknownError: 'Render diagnostic' },
+        },
       }),
     );
     await new Promise((resolve) => window.requestAnimationFrame(resolve));
@@ -37,12 +42,10 @@ it('keeps a sent render error when the widget mounts again', async () => {
     // The store holds the error as sent; a report without it would count as a
     // change the user never made.
     expect(reports.at(-1).state).toEqual(sent);
-    window.dispatchEvent(
-      new window.CustomEvent('vbot-widget-error', { detail: 'Diagram failed' }),
-    );
+    window.dispatchEvent(new window.Event('unhandledrejection'));
     await new Promise((resolve) => window.setTimeout(resolve, 40));
     expect(posts.at(-1).state.widget_error).toBe(
-      'Chart failed\nDiagram failed',
+      'Chart failed\nRender diagnostic',
     );
   } finally {
     dom.window.close();

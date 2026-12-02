@@ -109,6 +109,9 @@
       ? 'settings'
       : 'runs',
   );
+  let showRunHistory = $derived(
+    !editor.isCreating && editor.selectedJob && detailTab === 'runs',
+  );
   let deliveryRepairJob = $state(null);
 
   // Project teams power the project-agent options in the cron dropdown. They are
@@ -625,7 +628,7 @@
                 <h2 class="detail-heading view-header__title">
                   {editor.detailTitle}
                 </h2>
-                {#if !editor.isCreating && editor.selectedJob && detailTab === 'runs'}
+                {#if showRunHistory}
                   <div class="detail-sub">
                     {agentLabel(editor.selectedJob.agent_id)} · {scheduleSummary(
                       editor.selectedJob,
@@ -704,30 +707,33 @@
                       : [editor.selectedJobId],
                   )}
               />
-            {/if}
-            {#if !editor.isCreating && editor.selectedJob && detailTab === 'runs'}
               <div
                 role="tabpanel"
                 id="cron-detail-panel-runs"
                 aria-labelledby="cron-detail-tab-runs"
+                hidden={!showRunHistory}
               >
-                <CronRunHistory
-                  jobId={editor.selectedJobId}
-                  activity={scheduleActivity[editor.selectedJobId]}
-                  {onOpenSession}
-                  onRead={onRefreshActivity}
-                />
+                {#if showRunHistory}
+                  <CronRunHistory
+                    jobId={editor.selectedJobId}
+                    activity={scheduleActivity[editor.selectedJobId]}
+                    {onOpenSession}
+                    onRead={onRefreshActivity}
+                  />
+                {/if}
               </div>
-            {:else}
-              <div
-                role={editor.isCreating ? undefined : 'tabpanel'}
-                inert={editor.convertingSelected}
-                aria-busy={editor.convertingSelected}
-                id="cron-detail-panel-settings"
-                aria-labelledby={editor.isCreating
-                  ? undefined
-                  : 'cron-detail-tab-settings'}
-              >
+            {/if}
+            <div
+              role={editor.isCreating ? undefined : 'tabpanel'}
+              inert={editor.convertingSelected}
+              aria-busy={editor.convertingSelected}
+              hidden={showRunHistory}
+              id="cron-detail-panel-settings"
+              aria-labelledby={editor.isCreating
+                ? undefined
+                : 'cron-detail-tab-settings'}
+            >
+              {#if !showRunHistory}
                 <CronJobSettings
                   {editor}
                   systemTimezone={viewState.systemTimezone}
@@ -738,8 +744,8 @@
                   {agentLabel}
                   onRepairDelivery={(job) => (deliveryRepairJob = job)}
                 />
-              </div>
-            {/if}
+              {/if}
+            </div>
           </div>
         </div>
       {/key}

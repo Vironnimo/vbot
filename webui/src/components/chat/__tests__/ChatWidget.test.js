@@ -122,7 +122,18 @@ describe('ChatWidget', () => {
       nonce: expect.stringMatching(/^[0-9a-f]{32}$/),
       state: stored,
       view: [],
-      lang: expect.any(String),
+      lang: 'en',
+      labels: expect.objectContaining({
+        alternatives: t('chat.widget.alternatives'),
+        libraries: expect.objectContaining({
+          chart: {
+            missing: t('chat.widget.libraryMissing', { library: 'chart' }),
+            loadFailed: t('chat.widget.libraryLoadFailed', {
+              library: 'chart',
+            }),
+          },
+        }),
+      }),
       theme: expect.objectContaining({ '--text': expect.any(String) }),
     });
   });

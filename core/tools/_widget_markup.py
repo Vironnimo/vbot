@@ -123,16 +123,16 @@ class _WidgetParser(HTMLParser):
             # Like the browser, a closing tag also closes the groups opened inside it.
             while self.groups.pop() != tag:
                 pass
-        if tag == "vbot-compare" and self.active_comparison is not None:
-            if not self.active_comparison:
-                raise _invalid(
-                    self.compare_line,
-                    "<vbot-compare> holds no design with a data-variant name; give each "
-                    'design one, such as <section data-variant="Timeline">, or leave out '
-                    "<vbot-compare> for a single design.",
-                )
-            self.active_comparison = None
-            self.panel = None
+            if self.active_comparison is not None and "vbot-compare" not in self.groups:
+                if not self.active_comparison:
+                    raise _invalid(
+                        self.compare_line,
+                        "<vbot-compare> holds no design with a data-variant name; give each "
+                        'design one, such as <section data-variant="Timeline">, or leave out '
+                        "<vbot-compare> for a single design.",
+                    )
+                self.active_comparison = None
+                self.panel = None
         if tag != "script" or self.block is None:
             return
         try:

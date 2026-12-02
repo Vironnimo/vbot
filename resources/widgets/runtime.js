@@ -5,6 +5,8 @@
   const sources = embedded ? JSON.parse(embedded.textContent) : null;
   const loading = new Map();
   const view = [];
+  let labels;
+  let pendingUnknownError = false;
   let sequence = 0;
   const uid = () => 'vbot-widget-' + ++sequence;
   const el = (tag, text) => {
@@ -18,9 +20,7 @@
         name,
         new Promise((resolve, reject) => {
           if (!urls[name])
-            return reject(
-              new Error('Missing ' + name + ' library in the WebUI build.'),
-            );
+            return reject(new Error(labels.libraries?.[name]?.missing ?? name));
           const script = el('script');
           if (sources?.[name]) {
             script.textContent = sources[name];
@@ -30,7 +30,7 @@
           }
           script.onload = resolve;
           script.onerror = () =>
-            reject(new Error('Could not load the local ' + name + ' library.'));
+            reject(new Error(labels.libraries?.[name]?.loadFailed ?? name));
           script.src = urls[name];
           document.head.append(script);
         }),
@@ -40,7 +40,7 @@
   }
   function errorAt(target, error) {
     const message = String(
-      error?.message || error || 'Unknown widget error',
+      error?.message || error || labels?.unknownError || new Error().name,
     ).slice(0, 500);
     const alert = el('div', message);
     alert.className = 'widget-error';
@@ -50,9 +50,11 @@
       new CustomEvent('vbot-widget-error', { detail: message }),
     );
   }
-  // Authored scripts may run before the document has a body.
+  // Authored scripts may run before there is a body or a localized default error.
   function scriptError(error) {
-    if (document.body) errorAt(document.body, error);
+    if (!error && !labels) {
+      pendingUnknownError = true;
+    } else if (document.body) errorAt(document.body, error);
     else
       document.addEventListener(
         'DOMContentLoaded',
@@ -97,7 +99,10 @@
     nav.setAttribute('role', 'tablist');
     nav.setAttribute(
       'aria-label',
-      group?.getAttribute('aria-label') || (compare ? 'Alternatives' : 'Tabs'),
+      group?.getAttribute('aria-label') ||
+        (compare ? labels.alternatives : labels.tabs) ||
+        group?.localName ||
+        'vbot-compare',
     );
     const buttons = sections.map((section, i) => {
       const name = section.getAttribute(attribute).trim();
@@ -205,8 +210,13 @@
     });
     observer.observe(target);
   }
-  function start({ theme, view: previous, lang }) {
+  function start({ theme, view: previous, lang, labels: hostLabels }) {
     const root = document.documentElement;
+    labels = hostLabels ?? {};
+    if (pendingUnknownError) {
+      pendingUnknownError = false;
+      errorAt(document.body);
+    }
     if (lang) root.lang = lang;
     for (const [name, value] of Object.entries(theme || {})) {
       if (name.startsWith('--') && typeof value === 'string' && value)

@@ -27,7 +27,7 @@ const result = await build({
       name: 'vbotChart',
       formats: ['iife'],
     },
-    minify: 'oxc',
+    minify: 'terser',
   },
 });
 await publish(

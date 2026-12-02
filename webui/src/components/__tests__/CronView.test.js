@@ -643,6 +643,14 @@ describe('CronView', () => {
     expect(onOpenSession).toHaveBeenCalledWith('coder@work', 'review');
     document.querySelector('.cron-dashboard .entry').click();
     flushSync();
+    const panels = ['runs', 'settings'].map((id) =>
+      document.getElementById(
+        document
+          .getElementById('cron-detail-tab-' + id)
+          .getAttribute('aria-controls'),
+      ),
+    );
+    expect(panels.map((panel) => panel.hidden)).toEqual([false, true]);
     expect(
       document
         .querySelector('#cron-detail-tab-runs')
@@ -650,6 +658,7 @@ describe('CronView', () => {
     ).toBe('true');
     document.querySelector('#cron-detail-tab-settings').click();
     flushSync();
+    expect(panels.map((panel) => panel.hidden)).toEqual([true, false]);
     expect(
       document.querySelector('[data-testid="cron-toggle-job-first"]'),
     ).toBeTruthy();
