@@ -13,6 +13,7 @@ from typing import Any, override
 
 from textual.app import ComposeResult
 from textual.containers import Vertical
+from textual.content import Content
 from textual.widgets import OptionList, Static
 from textual.widgets.option_list import Option
 
@@ -140,16 +141,49 @@ def file_suggestions(paths: list[str]) -> list[Suggestion]:
     ]
 
 
+def _format_suggestion(item: Suggestion, col_width: int) -> Content:
+    """Two-column typography for docked suggestions without altering `item.label`."""
+    label = terminal_text(item.label)
+    if item.kind in {"command", "skill"}:
+        head, sep, desc = label.partition(" · ")
+        head_style = "bold $accent" if item.kind == "command" else "bold $foreground"
+        if sep:
+            padded = head.ljust(col_width)
+            return Content.assemble((padded, head_style), ("  ", ""), (desc, "$text-muted"))
+        return Content.assemble((head, head_style))
+    if item.kind == "model":
+        parts = label.split(" · ")
+        if len(parts) >= 2:
+            segments: list[str | tuple[str, str]] = [
+                (parts[0].ljust(col_width), "$foreground"),
+                ("  ", ""),
+                (parts[1], "$text-muted"),
+            ]
+            for extra in parts[2:]:
+                style = "bold $accent" if extra == "current" else "$text-dim"
+                segments.extend([(" · ", "$text-dim"), (extra, style)])
+            return Content.assemble(*segments)
+        return Content.assemble((label, "$foreground"))
+    if item.kind == "file":
+        folder, slash, name = label.rpartition("/")
+        if slash:
+            return Content.assemble((f"{folder}/", "$text-muted"), (name, "$foreground"))
+        return Content.assemble((label, "$foreground"))
+    return Content.assemble((label, "$foreground"))
+
+
 class CompletionBar(Vertical):
-    """The suggestion popup, shown directly above the composer."""
+    """The suggestion sheet, docked seamlessly above the composer."""
 
     DEFAULT_CSS = """
-    CompletionBar { display: none; height: auto; max-height: 10; margin: 0 1;
-        border: round $rule-strong; background: $surface; padding: 0 1; }
+    CompletionBar { display: none; height: auto; max-height: 11; margin: 0 1;
+        border: none; border-left: heavy $accent; border-bottom: solid $rule;
+        background: $surface; padding: 0 1 0 1; }
     CompletionBar.visible { display: block; }
-    CompletionBar #completion-title { height: 1; color: $text-muted; }
+    CompletionBar #completion-title { height: 1; color: $text-dim; padding: 0 1; }
     CompletionBar OptionList { height: auto; max-height: 8; background: transparent;
         border: none; padding: 0; }
+    CompletionBar OptionList > .option-list--option { padding: 0 1; }
     """
 
     def __init__(self, **kwargs: Any) -> None:
@@ -166,15 +200,20 @@ class CompletionBar(Vertical):
         yield OptionList(id="completion-options")
 
     def show(self, title: str, suggestions: list[Suggestion], index: int) -> None:
-        """Render the popup, reusing the option rows when they did not change."""
+        """Render the sheet, reusing the option rows when they did not change."""
         self.query_one("#completion-title", Static).update(terminal_text(title), layout=False)
         labels = [item.label for item in suggestions]
         options = self.options
         if labels != self._labels:
             self._labels = labels
+            col_width = min(
+                24,
+                max((len(item.label.partition(" · ")[0]) for item in suggestions), default=12),
+            )
             options.clear_options()
             options.add_options(
-                Option(label, id=str(position)) for position, label in enumerate(labels)
+                Option(_format_suggestion(item, col_width), id=str(position))
+                for position, item in enumerate(suggestions)
             )
         options.highlighted = index
         self.add_class("visible")

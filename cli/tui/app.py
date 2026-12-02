@@ -12,7 +12,8 @@ from typing import Any, override
 from textual import events, on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal
+from textual.containers import Horizontal, Vertical
+from textual.content import Content
 from textual.css.query import NoMatches
 from textual.markup import escape
 from textual.screen import ModalScreen
@@ -73,34 +74,73 @@ def compact_tokens(value: int) -> str:
     return str(value)
 
 
+# Maximum reading-column width so wide terminals stay calm and scannable.
+_SHELL_MAX_WIDTH = 110
+
+_STATUS_HINTS = (
+    (" · Ctrl+X stops", "ctrl+x stop"),
+    (" · F10 stops all", "f10 stop all"),
+    (" · Ctrl+B returns to the parent", "ctrl+b parent"),
+    (" · F6", "f6 queue"),
+    (" · F7", "f7 open"),
+)
+
+
+def _split_status_hint(message: str) -> tuple[str, str]:
+    for suffix, label in _STATUS_HINTS:
+        if message.endswith(suffix):
+            return message.removesuffix(suffix), label
+    return message, ""
+
+
+def _context_bar(used: int, window: int) -> tuple[str, int, str]:
+    pct = max(0, used * 100 // window)
+    filled = min(5, max(1 if used > 0 else 0, round(used * 5 / window)))
+    bar = "▰" * filled + "▱" * (5 - filled)
+    style = "$error" if pct >= 90 else "$warning" if pct >= 75 else "$text-muted"
+    return bar, pct, style
+
+
 class ConversationApp(App[int]):
     """Keep navigation and drafts local; all conversation decisions use server APIs."""
 
     TITLE = "vBot"
-    # One header row, the transcript, a status row that shows only while it has
-    # something to say, the composer and the settings row the WebUI puts under its
-    # input. There is no key footer: the composer's placeholder names the entry
-    # points, every action is reachable by name through Ctrl+K and F1 lists the
-    # keys.
+    # Centered reading column (~110 cols max): calm header with hairline,
+    # transcript, reserved 1-line activity zone, borderless surface composer
+    # with thin left accent rail, and structured settings footer.
     CSS = """
-    Screen { background: $background; }
-    #header { height: 1; padding: 0 2; background: $background; }
-    #header-title { width: 1fr; height: 1; color: $foreground; text-style: bold; }
+    Screen { background: $background; align-horizontal: center; }
+    #shell { width: 100%; max-width: 110; height: 1fr; background: $background; }
+    #header { height: 2; padding: 0 2; border-bottom: solid $rule; background: $background; }
+    #header-brand { width: auto; height: 1; margin-right: 2; color: $accent; text-style: bold; }
+    #header-title { width: 1fr; height: 1; color: $foreground; text-style: bold;
+                    text-overflow: ellipsis; }
+    #header-dot { width: auto; height: 1; margin-left: 2; margin-right: 1; color: $success; }
+    #header-dot.working { color: $accent; }
+    #header-dot.waiting { color: $warning; }
+    #header-dot.disconnected { color: $error; }
     #header-agent { width: auto; height: 1; color: $text-muted; }
     #timeline { height: 1fr; padding: 1 1 0 1; scrollbar-size-vertical: 1; }
-    #status { height: 1; padding: 0 2; color: $text-muted; }
-    #status.idle { display: none; }
+    #status-bar { height: 1; padding: 0 2; background: $background; }
+    #status { width: 1fr; height: 1; color: $text-muted; text-overflow: ellipsis; }
+    #status.working { color: $foreground; }
     #status.alert { color: $warning; }
     #status.error { color: $error; }
+    #status-hint { width: auto; height: 1; margin-left: 2; color: $text-dim; }
     #draft-info { height: auto; padding: 0 2; color: $warning; }
     #draft-info.empty { display: none; }
-    #composer { height: auto; min-height: 3; max-height: 12; margin: 0 1; padding: 0 1;
-                border: round $panel-lighten-2; background: $background; }
-    #composer:focus { border: round $accent; }
-    #composer .text-area--cursor-line { background: $background; }
-    #settings { height: 1; padding: 0 2; }
+    #composer-dock { height: auto; min-height: 3; max-height: 12; margin: 0 1;
+                     padding: 1 1 1 0; background: $surface; border-left: heavy $rule-strong; }
+    #composer-dock:focus-within { border-left: heavy $accent; }
+    #composer-prompt { width: 3; height: 1; padding: 0 0 0 1; color: $accent; text-style: bold; }
+    #composer { width: 1fr; height: auto; min-height: 1; max-height: 10; border: none;
+                padding: 0; background: transparent; }
+    #composer .text-area--cursor-line { background: transparent; }
+    #settings { height: 1; padding: 0 2; background: $background; }
     #settings-where { width: 1fr; height: 1; color: $text-muted; text-overflow: ellipsis; }
     #settings-model { width: auto; height: 1; color: $text-muted; }
+    #settings-hint { width: auto; height: 1; margin-left: 2; color: $text-dim; }
+    #settings-hint.hidden { display: none; }
     """
     BINDINGS = [
         Binding("enter", "send", "Send", priority=True),
@@ -190,22 +230,30 @@ class ConversationApp(App[int]):
 
     @override
     def compose(self) -> ComposeResult:
-        with Horizontal(id="header"):
-            yield Static("", id="header-title", markup=False)
-            yield Static("", id="header-agent", markup=False)
-        yield Transcript(id="timeline")
-        yield Static("", id="status", markup=False, classes="idle")
-        yield Static("", id="draft-info", markup=False, classes="empty")
-        yield CompletionBar(id="completion")
-        yield TextArea(
-            placeholder="Message · / commands · @ files · Ctrl+K actions · F1 keys",
-            id="composer",
-            soft_wrap=True,
-            show_line_numbers=False,
-        )
-        with Horizontal(id="settings"):
-            yield Static("", id="settings-where", markup=False)
-            yield Static("", id="settings-model", markup=False)
+        with Vertical(id="shell"):
+            with Horizontal(id="header"):
+                yield Static("vBot", id="header-brand", markup=False)
+                yield Static("", id="header-title", markup=False)
+                yield Static("●", id="header-dot", markup=False)
+                yield Static("", id="header-agent", markup=False)
+            yield Transcript(id="timeline")
+            with Horizontal(id="status-bar"):
+                yield Static("", id="status", markup=False)
+                yield Static("", id="status-hint", markup=False)
+            yield Static("", id="draft-info", markup=False, classes="empty")
+            yield CompletionBar(id="completion")
+            with Horizontal(id="composer-dock"):
+                yield Static("❯", id="composer-prompt", markup=False)
+                yield TextArea(
+                    placeholder="Ask anything…  (/ commands · @ files)",
+                    id="composer",
+                    soft_wrap=True,
+                    show_line_numbers=False,
+                )
+            with Horizontal(id="settings"):
+                yield Static("", id="settings-where", markup=False)
+                yield Static("", id="settings-model", markup=False)
+                yield Static("ctrl+k", id="settings-hint", markup=False)
 
     def on_mount(self) -> None:
         # Cached once: the suggestion popup and the read receipt reach for these on
@@ -338,31 +386,50 @@ class ConversationApp(App[int]):
         finally:
             self.rendering = False
 
+    def _shell_width(self) -> int:
+        return min(self.size.width or _SHELL_MAX_WIDTH, _SHELL_MAX_WIDTH)
+
     def _header(self) -> None:
         view = self.conversation
         if view is None:
             return
         # The Project belongs to the row under the composer (as in the WebUI), so
         # the header names the conversation and its Agent alone. These rows are one
-        # line tall whatever they say, so their update must not ask for a layout: a
-        # reflow costs as much work as the transcript is long.
-        title = view.title or "Untitled conversation"
-        width = self.size.width
+        # line tall whatever they say, so full-width rows skip layout to keep
+        # transcript updates cheap.
+        title = view.title or "New conversation"
+        width = self._shell_width()
         agent = truncated(view.agent, max(8, width // 3))
         self._show("#header-agent", agent)
-        self._show("#header-title", truncated(title, max(8, width - len(agent) - 6)), layout=False)
-        # The Project and directory give way to the Model row and never wrap: the
-        # row is one line tall, so a wrapped path would hide below it.
-        context = truncated(self._context_text(view), max(12, width - 16))
         self._show(
-            "#settings-where",
-            truncated(self._where_text(view), max(12, width - len(context) - 6)),
+            "#header-title",
+            truncated(title, max(8, width - len(agent) - 14)),
             layout=False,
         )
-        # The Model row has an automatic width, so it needs its layout to become
-        # visible at all: only the full-width rows can be updated without one.
-        self._show("#settings-model", context)
+        self._update_header_dot(view)
+        # Footer: Project/directory left, Model + effort + context bar right,
+        # quiet `ctrl+k` hint on comfortable widths.
+        show_hint = width >= 72
+        hint_widget = self.query_one("#settings-hint", Static)
+        hint_widget.set_class(not show_hint, "hidden")
+        hint_room = 8 if show_hint else 0
+        context_plain, context_content = self._context_display(view, width)
+        context_limit = max(12, width - 16 - hint_room)
+        if len(context_plain) > context_limit:
+            context_plain = truncated(context_plain, context_limit)
+            context_content = Content(context_plain)
+        where_plain = truncated(
+            self._where_text(view), max(12, width - len(context_plain) - 8 - hint_room)
+        )
+        self._show(
+            "#settings-where",
+            self._where_content(where_plain),
+            key=where_plain,
+            layout=False,
+        )
+        self._show("#settings-model", context_content, key=context_plain)
         self._update_status(view)
+        self._sync_welcome(view)
         draft: list[str] = []
         if view.attachments:
             draft.append(
@@ -373,14 +440,60 @@ class ConversationApp(App[int]):
         info = self._show("#draft-info", " · ".join(draft))
         info.set_class(not draft, "empty")
 
-    def _show(self, selector: str, text: str, *, layout: bool = True) -> Static:
-        """Update one chrome row only when its text changed."""
+    def _update_header_dot(self, view: Conversation) -> None:
+        dot = self.query_one("#header-dot", Static)
+        activity = self.navigation.activity.of(view)
+        working = (activity is not None and activity.state == "working") or bool(
+            view.facts.get("active_run")
+        )
+        waiting = activity is not None and activity.state == "waiting"
+        disconnected = not self.navigation.connected
+        glyph = "○" if waiting or disconnected else "●"
+        self._show("#header-dot", glyph, layout=False)
+        dot.set_class(disconnected, "disconnected")
+        dot.set_class(working and not disconnected, "working")
+        dot.set_class(waiting and not working and not disconnected, "waiting")
+
+    def _sync_welcome(self, view: Conversation) -> None:
+        if not hasattr(self, "transcript"):
+            return
+        model = effective_value(self, view, "model")
+        effort = effective_value(self, view, "thinking_effort")
+        meta = [view.agent]
+        if isinstance(model, str) and model:
+            meta.append(short_model(model))
+        if isinstance(effort, str) and effort:
+            meta.append(effort)
+        self.transcript.set_welcome(
+            subtitle=" · ".join(meta),
+            location=self._where_text(view),
+        )
+
+    def _show(
+        self,
+        selector: str,
+        value: str | Content,
+        *,
+        key: str | None = None,
+        layout: bool = True,
+    ) -> Static:
+        """Update one chrome row only when its content changed."""
         widget = self.query_one(selector, Static)
-        text = terminal_text(text)
-        if getattr(widget, "_shown_text", None) != text:
-            widget._shown_text = text  # type: ignore[attr-defined]
-            widget.update(text, layout=layout)
+        if isinstance(value, str):
+            value = terminal_text(value)
+        shown_key = key if key is not None else str(value)
+        if getattr(widget, "_shown_text", None) != shown_key:
+            widget._shown_text = shown_key  # type: ignore[attr-defined]
+            widget.update(value, layout=layout)
         return widget
+
+    @staticmethod
+    def _where_content(where: str) -> Content:
+        """Highlight the Project/Workspace name while keeping the path quiet."""
+        head, sep, rest = where.partition(" · ")
+        if not sep:
+            return Content.assemble((head, "$foreground"))
+        return Content.assemble((head, "$foreground"), (" · ", "$text-dim"), (rest, "$text-muted"))
 
     def _where_text(self, view: Conversation) -> str:
         """The Project the conversation works in and its server-side directory.
@@ -429,31 +542,60 @@ class ConversationApp(App[int]):
         return value if isinstance(value, str) and value else None
 
     def _context_text(self, view: Conversation) -> str:
-        """The lasting settings and context load, so the status row stays transient."""
-        parts: list[str] = []
+        """Plain summary of Model, thinking effort and context load."""
+        plain, _ = self._context_display(view, self._shell_width())
+        return plain
+
+    def _context_display(self, view: Conversation, width: int) -> tuple[str, Content]:
+        """Styled Model, thinking effort and color-coded context meter."""
+        segments: list[str | tuple[str, str]] = []
+        plain_parts: list[str] = []
+
+        def add_sep() -> None:
+            if segments:
+                segments.append((" · ", "$text-dim"))
+
         model = effective_value(self, view, "model")
         if isinstance(model, str) and model:
-            parts.append(short_model(model))
+            name = short_model(model)
+            add_sep()
+            segments.append((name, "$foreground"))
+            plain_parts.append(name)
         effort = effective_value(self, view, "thinking_effort")
         if isinstance(effort, str) and effort:
-            parts.append(effort)
+            add_sep()
+            segments.append((effort, "$text-muted"))
+            plain_parts.append(effort)
         context = view.facts.get("context_usage") or {}
         used = context.get("input_tokens", context.get("total_tokens", context.get("tokens")))
         window = context.get("context_window")
         if isinstance(used, int):
-            usage = f"{compact_tokens(used)} context"
+            add_sep()
             if isinstance(window, int) and window > 0:
-                usage = f"{compact_tokens(used)}/{compact_tokens(window)} ({used * 100 // window}%)"
-            parts.append(usage)
-        return " · ".join(parts)
+                bar, pct, bar_style = _context_bar(used, window)
+                if width >= 92:
+                    usage = f"{bar} {pct}% ({compact_tokens(used)}/{compact_tokens(window)})"
+                else:
+                    usage = f"{bar} {pct}%"
+                segments.append((usage, bar_style))
+                plain_parts.append(usage)
+            else:
+                usage = f"{compact_tokens(used)} context"
+                segments.append((usage, "$text-muted"))
+                plain_parts.append(usage)
+        plain = " · ".join(plain_parts)
+        return plain, Content.assemble(*segments) if segments else Content("")
 
     def _update_status(self, view: Conversation) -> None:
-        """One row carries the single most urgent message instead of every fact."""
+        """One reserved row carries the single most urgent status without layout jump."""
         message, level = self._status_message(view)
-        status = self._show("#status", message, layout=False)
-        status.set_class(not message, "idle")
+        lead, hint = _split_status_hint(message)
+        status = self._show("#status", lead, layout=False)
         status.set_class(level == "alert", "alert")
         status.set_class(level == "error", "error")
+        working = bool(lead) and level == "info" and (lead[0] in "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏○")
+        status.set_class(working, "working")
+        self._show("#status-hint", hint)
 
     def _status_message(self, view: Conversation) -> tuple[str, str]:
         if self.last_notice and monotonic() < self.notice_expires:
@@ -557,10 +699,15 @@ class ConversationApp(App[int]):
         self.query_one("#composer", TextArea).insert("\n")
 
     def _grow_composer(self, editor: TextArea) -> None:
-        """Follow the draft instead of keeping a fixed block of empty rows."""
-        wanted = max(3, min(10, editor.text.count("\n") + 3))
+        """Follow the draft's visual lines without keeping empty box rows."""
+        visual = editor.wrapped_document.height if editor.text else 1
+        wanted = max(1, min(10, visual))
         if editor.styles.height != wanted:
             editor.styles.height = wanted
+
+    def on_resize(self, event: events.Resize) -> None:
+        if self.conversation is not None:
+            self._header()
 
     @on(Markdown.LinkClicked)
     @on(Transcript.LinkClicked)

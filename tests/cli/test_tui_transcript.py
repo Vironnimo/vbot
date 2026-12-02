@@ -433,3 +433,91 @@ async def test_double_and_triple_click_select_and_copy_a_word_and_its_paragraph(
         await pilot.pause()
         assert copied[-1] == "Open cli/tui/app.py now."
         assert copied.count("Open cli/tui/app.py now.") == 1
+
+
+@pytest.mark.asyncio
+async def test_transcript_paints_welcome_shell_preview_and_colored_diff_disclosure() -> None:
+    server = Server()
+    server.queued = []
+    server.items = []
+    app = ConversationApp(server, agent_id="main", session_id="session-one")
+    async with app.run_test(size=(110, 32)) as pilot:
+        await pilot.pause()
+        empty_screen = "\n".join(
+            app.transcript.render_line(y).text for y in range(app.transcript.size.height)
+        )
+        assert "vBot" in empty_screen
+        assert "main" in empty_screen
+
+        assert app.conversation is not None
+        app.conversation.items = [
+            {
+                "id": "run-1",
+                "type": "assistant_run",
+                "status": "completed",
+                "items": [
+                    {
+                        "id": "shell-1",
+                        "type": "tool_call",
+                        "name": "run_shell",
+                        "status": "success",
+                        "display": {
+                            "primary": [{"kind": "command", "value": "pytest"}],
+                            "details": [{"type": "text", "label": "stdout", "text": "4 passed"}],
+                        },
+                    },
+                    {
+                        "id": "edit-1",
+                        "type": "tool_call",
+                        "name": "edit_file",
+                        "status": "success",
+                        "display": {
+                            "primary": [{"kind": "path", "value": "core/auth.py"}],
+                            "facts": [
+                                {"kind": "line_change", "change": "added", "value": 1},
+                                {"kind": "line_change", "change": "removed", "value": 1},
+                            ],
+                            "details": [
+                                {
+                                    "type": "file_changes",
+                                    "files": [
+                                        {
+                                            "change": "modified",
+                                            "path": "core/auth.py",
+                                            "hunks": [
+                                                {
+                                                    "old_start": 10,
+                                                    "new_start": 10,
+                                                    "lines": ["-old()", "+new()"],
+                                                }
+                                            ],
+                                        }
+                                    ],
+                                }
+                            ],
+                        },
+                    },
+                ],
+            }
+        ]
+        await app._render()
+        await pilot.pause()
+
+        shell_row = app.transcript._rows[app.transcript._index["shell-1"]]
+        assert shell_row.lines is not None and len(shell_row.lines) == 2
+        assert "⎿  4 passed" in shell_row.lines[1].text
+
+        edit_row = app.transcript._rows[app.transcript._index["edit-1"]]
+        assert edit_row.lines is not None and len(edit_row.lines) == 1
+        assert "▸" in edit_row.lines[0].text
+
+        app.transcript.toggle("edit-1")
+        await pilot.pause()
+        assert edit_row.lines is not None
+        assert "▾" in edit_row.lines[0].text
+        rendered = "\n".join(strip.text for strip in edit_row.lines)
+        assert "-old()" in rendered and "+new()" in rendered
+        add_strip = next(strip for strip in edit_row.lines if "+new()" in strip.text)
+        del_strip = next(strip for strip in edit_row.lines if "-old()" in strip.text)
+        assert any(seg.style == app.transcript._painter.style("diff-add") for seg in add_strip)
+        assert any(seg.style == app.transcript._painter.style("diff-del") for seg in del_strip)
