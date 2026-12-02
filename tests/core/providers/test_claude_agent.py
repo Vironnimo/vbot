@@ -874,9 +874,11 @@ async def test_concurrent_native_stop_and_cancelled_waiter_finish_one_disconnect
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("num_turns,expected", [(1, (12, 40)), (2, (10, 1))])
+@pytest.mark.parametrize(
+    "num_turns,failed,expected", [(1, False, (12, 40)), (1, True, (12, 40)), (2, False, (10, 1))]
+)
 async def test_final_usage_completes_one_model_call_without_recounting_prior_tool_steps(
-    native_registry: ClaudeAgentSessions, num_turns: int, expected: tuple[int, int]
+    native_registry: ClaudeAgentSessions, num_turns: int, failed: bool, expected: tuple[int, int]
 ) -> None:
     from claude_agent_sdk import ResultMessage
 
@@ -892,7 +894,7 @@ async def test_final_usage_completes_one_model_call_without_recounting_prior_too
                         subtype="success",
                         duration_ms=1,
                         duration_api_ms=1,
-                        is_error=False,
+                        is_error=failed,
                         num_turns=num_turns,
                         session_id="native",
                         usage={"input_tokens": 12, "output_tokens": 40},
@@ -902,8 +904,15 @@ async def test_final_usage_completes_one_model_call_without_recounting_prior_too
 
     registry = ClaudeAgentSessions(native_factory=FinalUsageNative)  # type: ignore[arg-type]
     try:
-        parts = await collect(adapter(registry), MESSAGES)
-        assert parts[-1] == {"type": "finish", "reason": "stop"}
+        client = adapter(registry)
+        if failed:
+            parts = []
+            with pytest.raises(ProviderError):
+                async for part in client.stream(MESSAGES, model_id="opus"):
+                    parts.append(part)
+        else:
+            parts = await collect(client, MESSAGES)
+            assert parts[-1] == {"type": "finish", "reason": "stop"}
         usage = [part for part in parts if part["type"] == "usage"][-1]
         assert (usage["input_tokens"], usage["output_tokens"]) == expected
     finally:
@@ -989,7 +998,7 @@ async def test_unoffered_calls_are_denied_natively_and_can_recover_without_vbot_
             await self.response(
                 "guess",
                 [ToolUseBlock("unknown", native_name, {})],
-                {"input_tokens": 10, "output_tokens": 999_999_998},
+                {"input_tokens": 10, "cache_read_input_tokens": 5, "output_tokens": 999_999_998},
                 "tool_use",
             )
             await self.answer()
@@ -1001,7 +1010,10 @@ async def test_unoffered_calls_are_denied_natively_and_can_recover_without_vbot_
         assert not any(part["type"] == "tool_call_delta" for part in parts)
         assert [part["text"] for part in parts if part["type"] == "content_delta"] == ["Done"]
         usage = [part for part in parts if part["type"] == "usage"][-1]
-        assert usage["input_tokens"] == 12 and usage["output_tokens"] == 1_000_000_002
+        assert usage["input_tokens"] == 27 and usage["output_tokens"] == 1_000_000_002
+        assert usage["cache_read_tokens"] == 5
+        assert usage["last_request_usage"]["input_tokens"] == 12
+        assert "cache_read_tokens" not in usage["last_request_usage"]
         assert usage["last_request_usage"]["output_tokens"] == 4
         # A change of native API message clears the last physical snapshot even
         # when the new response initially supplies no Usage counters.

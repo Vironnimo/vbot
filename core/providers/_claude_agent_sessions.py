@@ -626,6 +626,10 @@ class ClaudeAgentSessions:
                                 "Claude Code could not connect to vBot's Tool bridge.",
                                 retryable=False,
                             )
+                    if kind(native_message) == "result" and (
+                        usage := state.result_usage(native_message)
+                    ):
+                        yield usage
                     deltas = state.consume(native_message)
                     if state.calls and state.message_stopped:
                         # AssistantMessages are content blocks, not API-message boundaries.
