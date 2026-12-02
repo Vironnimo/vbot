@@ -97,8 +97,28 @@ class _HeldRun:
     kind: str
     event_type: str
     payload: dict[str, Any]
-    # The span's ``work_started_at``; a different one means the span ended unseen.
-    span: str
+
+
+@dataclass
+class _SpanNotices:
+    """Order independently bridged Runs and remember a span closed by an idle report."""
+
+    terminal_sequence: int = -1
+    last_outcome: str | None = None
+    finished: bool = False
+    duration_ms: float | None = None
+
+    def accept_outcome(self, kind: str, sequence: object) -> bool:
+        if isinstance(sequence, int):
+            if sequence < self.terminal_sequence:
+                return False
+            self.terminal_sequence = sequence
+        elif self.finished and self.last_outcome is not None:
+            return False
+        if self.finished and self.last_outcome == "run_completed":
+            return False
+        self.last_outcome = kind
+        return True
 
 
 def run_toast_kind(event_type: object, payload: dict[str, Any]) -> str | None:
@@ -156,7 +176,9 @@ class Notifier:
         # Session activity, touched only on the monitor's thread: the Sessions the
         # server reports as not idle (with their span start) and the held toasts.
         self._busy: dict[SessionKey, str] = {}
-        self._held: dict[SessionKey, _HeldRun] = {}
+        self._reports_activity = False
+        self._span_notices: OrderedDict[tuple[SessionKey, str], _SpanNotices] = OrderedDict()
+        self._held: dict[SessionKey, dict[str, _HeldRun]] = {}
         self._approval_revision = -1
         # Pending requests by ``approval:<id>`` and the requests a server restart
         # dropped unanswered by ``unanswered:<id>``, each keyed by its toast.
@@ -269,6 +291,9 @@ class Notifier:
                 )
             )
             return
+        self._run_outcome(str(event_type), payload)
+
+    def _run_outcome(self, event_type: str, payload: dict[str, Any]) -> None:
         kind = run_toast_kind(event_type, payload)
         run_id = payload.get("run_id")
         if kind is None or not isinstance(run_id, str) or run_id in self._pending:
@@ -277,13 +302,32 @@ class Notifier:
             if run_id in self._acknowledged or run_id in self._shown:
                 return
         session = _session_key(payload)
-        if kind == "run_completed" and session in self._busy:
-            # Finished means finished: the toast waits until the Session is idle.
-            self._held[session] = _HeldRun(
-                run_id, kind, str(event_type), payload, self._busy[session]
-            )
+        timing = payload.get("timing")
+        recorded = _text(timing.get("work_started_at")) if isinstance(timing, dict) else ""
+        busy = self._busy.get(session)
+        span = recorded if self._reports_activity and recorded else busy
+        notices = self._notices_for(session, span) if span else None
+        if notices is not None and not notices.accept_outcome(
+            kind, payload.get("terminal_sequence")
+        ):
+            if kind != "run_completed":
+                self._deliver(run_id, kind, event_type, payload)
             return
-        self._deliver(run_id, kind, str(event_type), payload)
+        if span is not None:
+            if kind == "run_completed":
+                if notices is not None and notices.finished:
+                    self._deliver(run_id, kind, event_type, payload, notices.duration_ms)
+                    return
+                if busy is None or not span or busy <= span:
+                    # A fast Run can finish before its working event arrives.
+                    self._held.setdefault(session, {})[span] = _HeldRun(
+                        run_id, kind, event_type, payload
+                    )
+                    return
+            else:
+                # A later failure in the same span supersedes its earlier success.
+                self._pop_held(session, span)
+        self._deliver(run_id, kind, event_type, payload)
 
     # Facade observations, delivered from the tray worker thread.
 
@@ -390,14 +434,21 @@ class Notifier:
             # this tray saw, idle reports included, so its activity stays valid.
             return
         rows = hello.get("session_activity")
+        self._reports_activity = isinstance(rows, list)
+        previous = self._busy
         self._busy = {}
         for row in rows if isinstance(rows, list) else []:
             if isinstance(row, dict) and row.get("state") in _BUSY_STATES:
                 self._busy[_session_key(row)] = _text(row.get("work_started_at"))
+        for key, span in previous.items():
+            if span and self._busy.get(key) != span:
+                self._notices_for(key, span).finished = True
         # The idle report may have been lost with the connection, or the server
         # does not report activity: a span that is over releases its toast.
-        for session in [key for key in self._held if not self._held_span_runs(key)]:
-            self._release(session, None)
+        for session, spans in list(self._held.items()):
+            for span in list(spans):
+                if self._busy.get(session) != span:
+                    self._release(session, span, None)
 
     def _approvals_changed(self, snapshot: dict[str, Any]) -> None:
         """Notify once per request and retire it with the authoritative snapshot.
@@ -495,21 +546,46 @@ class Notifier:
         if payload.get("state") not in _BUSY_STATES:
             self._busy.pop(session, None)
             finished = payload.get("finished_work")
-            duration = finished.get("duration_ms") if isinstance(finished, dict) else None
-            self._release(session, _milliseconds(duration))
+            duration = (
+                _milliseconds(finished.get("duration_ms")) if isinstance(finished, dict) else None
+            )
+            span = _text(finished.get("started_at")) if isinstance(finished, dict) else ""
+            if span:
+                notices = self._notices_for(session, span)
+                notices.finished = True
+                notices.duration_ms = duration
+            for held_span in list(self._held.get(session, {})):
+                if not span or held_span <= span:
+                    self._release(
+                        session, held_span, duration if not span or held_span == span else None
+                    )
             return
         self._busy[session] = _text(payload.get("work_started_at"))
-        if session in self._held and not self._held_span_runs(session):
-            self._release(session, None)
+        for held_span in list(self._held.get(session, {})):
+            if held_span < self._busy[session]:
+                self._release(session, held_span, None)
 
-    def _held_span_runs(self, session: SessionKey) -> bool:
-        """Whether the span a held toast waits for still runs, as far as the tray knows."""
+    def _notices_for(self, session: SessionKey, span: str) -> _SpanNotices:
+        key = (session, span)
+        notices = self._span_notices.setdefault(key, _SpanNotices())
+        self._span_notices.move_to_end(key)
+        _trim(self._span_notices)
+        return notices
 
-        return session in self._busy and self._busy[session] == self._held[session].span
+    def _pop_held(self, session: SessionKey, span: str) -> _HeldRun | None:
+        spans = self._held.get(session)
+        if spans is None:
+            return None
+        held = spans.pop(span, None)
+        if not spans:
+            del self._held[session]
+        return held
 
-    def _release(self, session: SessionKey, finished_ms: float | None) -> None:
-        held = self._held.pop(session, None)
+    def _release(self, session: SessionKey, span: str, finished_ms: float | None) -> None:
+        held = self._pop_held(session, span)
         if held is not None:
+            if span:
+                self._notices_for(session, span).finished = True
             self._deliver(held.run_id, held.kind, held.event_type, held.payload, finished_ms)
 
     def _deliver(
@@ -534,9 +610,10 @@ class Notifier:
             self._acknowledged[run_id] = None
             _trim(self._acknowledged)
             shown = run_id in self._shown
-        for session, held in list(self._held.items()):
-            if held.run_id == run_id:
-                del self._held[session]
+        for session, spans in list(self._held.items()):
+            for span, held in list(spans.items()):
+                if held.run_id == run_id:
+                    self._pop_held(session, span)
         task = self._pending.pop(run_id, None)
         if task is not None:
             task.cancel()
@@ -704,7 +781,7 @@ def _milliseconds(value: object) -> float | None:
     return float(value)
 
 
-def _trim[T](values: OrderedDict[str, T]) -> None:
+def _trim[K, T](values: OrderedDict[K, T]) -> None:
     while len(values) > _REMEMBERED_RUNS:
         values.popitem(last=False)
 
