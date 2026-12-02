@@ -836,6 +836,10 @@ def test_custom_provider_registries_do_not_share_the_path_cache(tmp_path: Path) 
     assert bundled_only.list_for_provider("first") == []
     assert bundled_only.list_for_provider("second") == []
 
+    bundled_only.reload(tmp_path, custom_providers=_custom_provider("edited"))
+    assert bundled_only.get("edited", "chat-model").name == "edited"
+    assert ModelRegistry.load(tmp_path).list_for_provider("edited") == []
+
 
 def test_manual_custom_model_overlays_discovered_record(tmp_path: Path) -> None:
     models_dir = tmp_path / "models"

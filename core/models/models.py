@@ -86,6 +86,12 @@ class _AssembledCatalog:
 
     models: dict[tuple[str, str], Model]
     cache_key: tuple[Path, Path | None] | None
+    cache_entry: _CacheEntry | None
+
+
+@dataclass
+class _CacheEntry:
+    registry: ModelRegistry | None = None
 
 
 class ModelRegistry:
@@ -101,10 +107,12 @@ class ModelRegistry:
     new database root).
     """
 
-    _cache: ClassVar[dict[tuple[Path, Path | None], ModelRegistry]] = {}
+    _cache: ClassVar[dict[tuple[Path, Path | None], _CacheEntry]] = {}
+    _cache_lock: ClassVar = threading.Lock()
 
     def __init__(self, models: dict[tuple[str, str], Model]) -> None:
         self._models = models
+        self._cache_key: tuple[Path, Path | None] | None = None
         self._reload_lock = threading.Lock()
         self._reload_generation = 0
 
@@ -150,12 +158,18 @@ class ModelRegistry:
             return cls(cls._assemble_models(resolved, resolved_runtime, custom_providers))
 
         cache_key = (resolved, resolved_runtime)
-        if cache_key in cls._cache:
-            return cls._cache[cache_key]
-
-        registry = cls(cls._assemble_models(resolved, resolved_runtime, {}))
-        cls._cache[cache_key] = registry
-        return registry
+        while True:
+            with cls._cache_lock:
+                entry = cls._cache.setdefault(cache_key, _CacheEntry())
+                if entry.registry is not None:
+                    return entry.registry
+            registry = cls(cls._assemble_models(resolved, resolved_runtime, {}))
+            with cls._cache_lock:
+                if cls._cache.get(cache_key) is entry:
+                    if entry.registry is None:
+                        registry._cache_key = cache_key
+                        entry.registry = registry
+                    return entry.registry
 
     @classmethod
     def validate(cls, resources_dir: Path) -> list[str]:
@@ -234,20 +248,32 @@ class ModelRegistry:
     ) -> _AssembledCatalog:
         resolved = resources_dir.resolve()
         resolved_runtime = runtime_models_dir.resolve() if runtime_models_dir is not None else None
+        cache_key = (resolved, resolved_runtime) if custom_providers is None else None
+        with cls._cache_lock:
+            entry = cls._cache.setdefault(cache_key, _CacheEntry()) if cache_key else None
         models = cls._assemble_models(resolved, resolved_runtime, custom_providers or {})
-        return _AssembledCatalog(
-            models=models,
-            cache_key=(resolved, resolved_runtime) if custom_providers is None else None,
-        )
+        return _AssembledCatalog(models=models, cache_key=cache_key, cache_entry=entry)
 
     def _adopt(self, assembled: _AssembledCatalog, generation: int) -> bool:
         with self._reload_lock:
             if generation != self._reload_generation:
                 return False
             changed = assembled.models != self._models
-            self._models = assembled.models
-            if assembled.cache_key is not None:
-                type(self)._cache[assembled.cache_key] = self
+            cls = type(self)
+            with cls._cache_lock:
+                if (
+                    assembled.cache_key
+                    and cls._cache.get(assembled.cache_key) is not assembled.cache_entry
+                ):
+                    return False
+                if self._cache_key is not None and self._cache_key != assembled.cache_key:
+                    prior = cls._cache.get(self._cache_key)
+                    if prior is not None and prior.registry is self:
+                        del cls._cache[self._cache_key]
+                self._models = assembled.models
+                self._cache_key = assembled.cache_key
+                if assembled.cache_entry is not None:
+                    assembled.cache_entry.registry = self
             return changed
 
     @classmethod
@@ -469,13 +495,15 @@ class ModelRegistry:
         """Remove cached registries that use the supplied system/runtime root."""
 
         resolved = resources_dir.resolve()
-        if runtime_models_dir is not None:
-            cls._cache.pop((resolved, runtime_models_dir.resolve()), None)
-            return
-        for cache_key in list(cls._cache):
-            system_root, cached_runtime = cache_key
-            if system_root == resolved or cached_runtime in {resolved, resolved / "models"}:
-                cls._cache.pop(cache_key, None)
+        resolved_runtime = runtime_models_dir.resolve() if runtime_models_dir is not None else None
+        with cls._cache_lock:
+            if resolved_runtime is not None:
+                cls._cache.pop((resolved, resolved_runtime), None)
+                return
+            for cache_key in list(cls._cache):
+                system_root, cached_runtime = cache_key
+                if system_root == resolved or cached_runtime in {resolved, resolved / "models"}:
+                    cls._cache.pop(cache_key, None)
 
     def get(self, provider_id: str, model_id: str) -> Model:
         """Look up a model by provider ID and model ID.
