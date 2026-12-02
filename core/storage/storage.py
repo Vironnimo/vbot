@@ -638,7 +638,7 @@ class StorageManager:
         With ``expected_revision`` (the ``custom_provider_revision()`` of the
         record the caller read), the write is refused with
         :class:`SettingsConflictError` when the stored record has changed or
-        is gone.
+        is gone. The reserved revision "absent" creates only if the id is still free.
         """
 
         normalized_id = normalize_custom_provider_id(provider_id)
@@ -649,7 +649,8 @@ class StorageManager:
             custom = dict(current["custom"])
             if expected_revision is not None:
                 stored = custom.get(normalized_id)
-                if stored is None or custom_provider_revision(stored) != expected_revision:
+                revision = "absent" if stored is None else custom_provider_revision(stored)
+                if revision != expected_revision:
                     raise SettingsConflictError((f"providers.custom.{normalized_id}",))
             custom[normalized_id] = normalized_provider
             connections = dict(current["connections"])
