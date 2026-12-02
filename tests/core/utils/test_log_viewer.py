@@ -594,8 +594,19 @@ async def test_subscribe_resets_when_the_file_no_longer_starts_with_the_read(
     monkeypatch.setattr(watchfiles, "awatch", _FakeWatch().awatch)
     viewer = LogViewer(tmp_path)
     (logs_dir / read_name).write_bytes(read_text.encode())
-    cursor = (await viewer.read_file(read_name))["cursor"]
-    (logs_dir / "2026-05-11").write_bytes(current_text.encode())
+    # Rotate after the page's bytes are in memory but before its cursor is issued.
+    parse = log_reader_module._parse_lines
+
+    def rewrite_during_read(*args: Any, **kwargs: Any) -> Any:
+        parsed = parse(*args, **kwargs)
+        (logs_dir / "2026-05-11").write_bytes(current_text.encode())
+        return parsed
+
+    with monkeypatch.context() as during_read:
+        during_read.setattr(log_reader_module, "_parse_lines", rewrite_during_read)
+        page = await viewer.read_file(read_name)
+    assert page["entries"] == parse_log_entries(read_text)
+    cursor = page["cursor"]
 
     async with aclosing(viewer.subscribe("2026-05-11", cursor=cursor)) as stream:
         event = await asyncio.wait_for(stream.__anext__(), timeout=1)
@@ -659,7 +670,9 @@ async def test_subscribe_tails_only_the_open_entry_and_the_appended_bytes(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("change", ["truncated", "rewritten", "replaced", "replaced_same_stamp"])
+@pytest.mark.parametrize(
+    "change", ["truncated", "refilled", "rewritten", "replaced", "replaced_same_stamp"]
+)
 async def test_subscribe_resets_when_the_file_shrinks_or_is_replaced(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
@@ -669,6 +682,9 @@ async def test_subscribe_resets_when_the_file_shrinks_or_is_replaced(
     def rewrite() -> None:
         if change == "truncated":
             live.replace(_text(_line(5, "Restarted")))
+            return
+        if change == "refilled":
+            live.replace(_text(_line(5, "Restarted"), _line(6, "A new longer log entry")))
             return
         if change == "rewritten":
             original = live.path.stat()
@@ -1124,10 +1140,13 @@ async def test_registered_log_source_reads_and_replays_without_colliding(tmp_pat
     server_logs, app_logs = tmp_path / "logs", tmp_path / "application-logs"
     server_logs.mkdir()
     app_logs.mkdir()
-    name = "2026-05-11.log"
+    name = "2026-05-11\ufffd.log"
     (server_logs / name).write_text(_text(_line(0, "Server")), encoding="utf-8")
     path = app_logs / name
     path.write_text(_text(_line(0, "Update")), encoding="utf-8")
+    # RPC would render this sibling's lone surrogate as the valid file's U+FFFD.
+    unaddressable = "2026-05-11\udcff.log"
+    (app_logs / unaddressable).touch()
     viewer = LogViewer(tmp_path, additional_directories={"application": app_logs})
     source = f"application/{name}"
     try:
@@ -1149,6 +1168,7 @@ async def test_registered_log_source_reads_and_replays_without_colliding(tmp_pat
             "application/../secret",
             "application/file:stream",
             "/2026-05-11.log",
+            f"application/{unaddressable}",
         ):
             with pytest.raises(ValueError):
                 await viewer.read_file(invalid)

@@ -43,7 +43,7 @@ The logs subsystem exposes server log files from `<data_dir>/logs/` for inspecti
 ## Conventions
 
 - Treat the log format `timestamp [LEVEL] name - message` as the canonical parse contract.
-- Validate file names strictly; only configured namespace prefixes are accepted. Never allow path traversal, absolute paths, Windows alternate streams, linked files or linked log directories. Cursors include the full namespace-qualified name, so identical basenames in different sources never share a cursor.
+- Validate file names strictly; only configured namespace prefixes are accepted. The catalog and direct reads require UTF-8-representable basenames so an accessor can address each listed file by its exact name. Never allow path traversal, absolute paths, Windows alternate streams, linked files or linked log directories. Cursors include the full namespace-qualified name, so identical basenames in different sources never share a cursor.
 - If a line does not match the header format, append it to the previous entry's `continuation` when possible; otherwise keep it visible as an `unknown` entry.
 - The level filter is based only on parsed `level`. Logger names are searchable through free-text search, not separate filter UI.
 - Entry ordering is accessor-local UI state. Switching between newest-first and oldest-first must not trigger another `log.read` call for the same file.
