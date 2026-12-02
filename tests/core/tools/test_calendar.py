@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from core.automation.conversion import convert_automation_documents
 from core.automation.cron import CronStorageError
 from core.calendar import CalendarService, CalendarStorageError, occurrence_id
 from core.permissions import BoundaryContext, PermissionBoundary, normalize_permission_rules
@@ -696,22 +697,32 @@ def test_a_calendar_that_cannot_be_saved_changes_nothing(
     assert [event.to_dict() for event in reloaded] == before
 
 
+@pytest.mark.parametrize("failure", ["write", "older-catalog", "newer-catalog"])
 def test_failed_notification_storage_does_not_leave_the_requested_reminder(
-    tool: CalendarTool, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    tool: CalendarTool, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, failure: str
 ) -> None:
-    _fail_writes(monkeypatch, "core.automation.cron")
+    if failure == "write":
+        _fail_writes(monkeypatch, "core.automation.cron")
+    else:
+        catalog = tmp_path / "cron" / "jobs.json"
+        catalog.parent.mkdir(exist_ok=True)
+        version = 1 if failure == "older-catalog" else 3
+        catalog.write_text(json.dumps({"format_version": version, "jobs": []}), encoding="utf-8")
+        tool = calendar_tool(tmp_path)
     envelope, text = tool.call(
         {"action": "create", "title": "Call", "start": "2030-01-10", "kind": "reminder"}
     )
 
     assert envelope["error"]["code"] == "cron_storage_error"
     assert str(tmp_path) not in text and "Zugriff" not in text
+    assert ("vbot data-store convert --yes" in text) == (failure == "older-catalog")
     assert tool.events() == [] and tool.cron.list_jobs() == []
     existing = tool.service.create_event(title="Original", start="2032-01-10")
     failed, text = tool.call(
         {"action": "update", "id": existing.id, "title": "Changed", "reminder_minutes": [10]}
     )
-    assert failed["error"]["code"] == "cron_storage_error" and "read or save" in text
+    assert failed["error"]["code"] == "cron_storage_error"
+    assert ("vbot data-store convert --yes" in text) == (failure == "older-catalog")
     assert tool.only_event() == existing and tool.cron.list_jobs() == []
     assert calendar_tool(tmp_path).only_event() == existing
 
@@ -888,17 +899,45 @@ def test_automation_edit_preserves_evidence_for_unconfirmed_calendar_change(
     assert recovered.cron.list_jobs() == []
 
 
+def test_pending_reminder_names_its_entry_until_the_automation_catalog_is_converted(
+    tool: CalendarTool, tmp_path: Path
+) -> None:
+    tool.succeeded({"action": "list"})
+    cron_path = tmp_path / "cron" / "jobs.json"
+    cron_path.write_text('{"format_version": 1, "jobs": []}', encoding="utf-8")
+    call = {"action": "create", "kind": "reminder", "title": "Call", "start": "2030-01-10"}
+    envelope, text = tool.call(call)
+    calendar_path = tmp_path / "calendar" / "events.json"
+    staged = calendar_path.read_bytes()
+    pending_id = json.loads(staged)["pending_event"]["id"]
+    assert not envelope["ok"] and pending_id in text and "Cannot confirm" in text
+    assert "vbot data-store convert --yes" in text
+    assert tool.call(call)[1] == text
+    assert calendar_path.read_bytes() == staged
+    assert convert_automation_documents(tmp_path)
+    assert calendar_tool(tmp_path).events() == []
+    assert "pending_event" not in json.loads(calendar_path.read_bytes())
+
+
+@pytest.mark.parametrize("failure", ["write", "older-catalog"])
 def test_a_deleted_event_whose_cron_jobs_cannot_be_deleted_says_so(
-    tool: CalendarTool, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    tool: CalendarTool, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, failure: str
 ) -> None:
     standup = _standup(tool)
     job = _bind_job(tool, standup)
-    _fail_writes(monkeypatch, "core.automation.cron")
+    if failure == "older-catalog":
+        path = tmp_path / "cron" / "jobs.json"
+        catalog = json.loads(path.read_bytes())
+        catalog["format_version"] = 1
+        path.write_text(json.dumps(catalog), encoding="utf-8")
+    else:
+        _fail_writes(monkeypatch, "core.automation.cron")
 
     envelope, text = tool.call({"action": "delete", "id": standup})
 
     assert envelope["error"]["code"] == "cron_storage_error"
     assert standup in text and str(tmp_path) not in text
+    assert ("vbot data-store convert --yes" in text) == (failure == "older-catalog")
     assert tool.events() == []
     assert [item.id for item in tool.cron.list_jobs()] == [job]
 

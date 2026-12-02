@@ -47,16 +47,22 @@ class CalendarProjection:
     """
 
     def __init__(
-        self, events: Iterable[CalendarEvent], timezone: tzinfo, *, load_error: str | None = None
+        self,
+        events: Iterable[CalendarEvent],
+        timezone: tzinfo,
+        *,
+        load_error: CalendarStorageError | str | None = None,
     ) -> None:
         self._events = {event.id: _clone_event(event) for event in events}
         self._timezone = timezone
-        self._storage_load_error = load_error
+        self._storage_load_error = (
+            CalendarStorageError(load_error) if isinstance(load_error, str) else load_error
+        )
 
     def _ensure_events_loaded(self, *, allow_degraded: bool = False) -> None:
         """A snapshot retains the catalog availability observed when it was captured."""
         if self._storage_load_error is not None and not allow_degraded:
-            raise CalendarStorageError(self._storage_load_error)
+            raise type(self._storage_load_error)(str(self._storage_load_error))
 
     def system_timezone_name(self) -> str:
         """Return the calendar's configured canonical IANA timezone name."""

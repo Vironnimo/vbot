@@ -45,6 +45,7 @@ from core.automation._cron_jobs import (
     MIN_INTERVAL_SECONDS,
     OWNED_SCHEDULE_TYPES,
     TERMINAL_CRON_JOB_STATUSES,
+    CronConversionRequiredError,
     CronDelivery,
     CronEmailTrigger,
     CronJob,
@@ -143,6 +144,7 @@ __all__ = [
     "CRON_EXPRESSION_FIELD_COUNT",
     "ChatDelivery",
     "CronAlert",
+    "CronConversionRequiredError",
     "CronDelivery",
     "CronEmailTrigger",
     "CronFailureAlert",
@@ -1817,7 +1819,7 @@ class CronService:
         from core.automation.conversion import CONVERSION_HINT, SOURCES
 
         if any(exists_strict(self._data_root / relative) for relative in SOURCES):
-            raise CronStorageError(CONVERSION_HINT)
+            raise CronConversionRequiredError(CONVERSION_HINT)
         self._ensure_storage_exists()
         raw_payload = _load_cron_jobs_payload(self._jobs_path)
         invalid: list[Any] = []
@@ -1887,7 +1889,7 @@ class CronService:
         try:
             write_json_document(self._jobs_path, {"jobs": jobs}, CRON_JOBS_FORMAT)
         except JsonDocumentWriteError as error:
-            raise CronStorageError(str(error)) from error
+            raise CronStorageError.from_catalog_error(error) from error
         except OSError as error:
             raise CronStorageError(f"Cannot write {self._jobs_path}: {error}") from error
 
@@ -1916,7 +1918,7 @@ class CronService:
     def _ensure_jobs_loaded(self, *, allow_degraded: bool = False) -> None:
         if self._jobs_loaded:
             if self._storage_load_error is not None and not allow_degraded:
-                raise CronStorageError(str(self._storage_load_error))
+                raise type(self._storage_load_error)(str(self._storage_load_error))
             return
         if self._scheduler._startup is not None:
             # Reference checks must not mistake an in-flight catalog for an empty one.
@@ -1945,7 +1947,7 @@ class CronService:
         except CronStorageError as error:
             self._degrade_invalid_storage(error)
             if not allow_degraded:
-                raise CronStorageError(str(error)) from error
+                raise
 
     def _degrade_invalid_storage(self, error: CronStorageError) -> None:
         """Keep Runtime available while preventing writes over unreadable Cron data."""

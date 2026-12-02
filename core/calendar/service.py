@@ -56,6 +56,7 @@ from core.calendar._time import (
 )
 from core.calendar.errors import (
     CalendarEventNotFoundError,
+    CalendarPendingRecoveryError,
     CalendarServiceError,
     CalendarStorageError,
     CalendarValidationError,
@@ -134,7 +135,7 @@ class CalendarService(CalendarProjection):
         self._timezone = _resolve_zone(tz) if isinstance(tz, str) else (tz or _default_timezone())
         self._events: dict[str, CalendarEvent] = {}
         self._invalid_event_entries: list[Any] = []
-        self._storage_load_error: str | None = None
+        self._storage_load_error: CalendarStorageError | None = None
         self._events_loaded = False
         self._retry_load_after = 0.0
         # The file holds the events of an earlier vBot version: the next save replaces it.
@@ -353,6 +354,8 @@ class CalendarService(CalendarProjection):
             # A new job may already have exhausted its task while its event was hidden.
             # Wake it into the scheduler's bounded retry path for unavailable calendars.
             self._notify_changed()
+            if isinstance(error, CalendarPendingRecoveryError):
+                raise
             raise CalendarServiceError(
                 f"Cannot confirm whether calendar entry {event.id} and its jobs were saved. "
                 "Check that entry after storage recovers before retrying."
@@ -1032,9 +1035,9 @@ class CalendarService(CalendarProjection):
         """Keep the runtime available while preventing writes over unreadable data."""
         self._events = {}
         self._invalid_event_entries = []
-        if self._storage_load_error != str(error):
+        if self._storage_load_error is None or str(self._storage_load_error) != str(error):
             _LOGGER.error("Calendar storage is invalid; mutations are disabled: %s", error)
-        self._storage_load_error = str(error)
+        self._storage_load_error = type(error)(str(error))
         self._events_loaded = True
         self._retry_load_after = monotonic() + 30
 

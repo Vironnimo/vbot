@@ -4,6 +4,7 @@ from core.calendar._events import occurrence_id, parse_occurrence_id
 from core.calendar._projection import CalendarProjection
 from core.calendar.errors import (
     CalendarEventNotFoundError,
+    CalendarPendingRecoveryError,
     CalendarServiceError,
     CalendarStorageError,
     CalendarValidationError,
@@ -27,6 +28,7 @@ __all__ = [
     "BoundJob",
     "CalendarEvent",
     "CalendarEventNotFoundError",
+    "CalendarPendingRecoveryError",
     "CalendarProjection",
     "CalendarService",
     "CalendarServiceError",

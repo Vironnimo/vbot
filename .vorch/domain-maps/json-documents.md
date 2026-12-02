@@ -21,6 +21,8 @@ The offline automation converter publishes `cron/jobs.json` version 2 before rem
 
 ## Writing
 
+Validation errors from a document read or write guard retain the structured diagnostics. A positive `format_version` below the supported version has code `older_format`, so an owner with a converter can offer it for that case.
+
 - Owners persist through `write_json_document(path, body, JsonDocumentFormat)`: it re-reads the file on disk, refuses with `JsonDocumentWriteError` when `format.validate` reports an error, merges the file's unknown fields back into `body` at every modeled level (list entries match by `key`; ambiguous matches and entries the owner dropped are not merged; a field the owner writes wins), puts `format_version` first, and replaces atomically. It returns the committed JSON text. `reset=True` skips guard and merge for an explicit user reset (prompt layout reset).
 - `documents_written()` counts the `document_change` scopes the process has left; a reader that caches a view of documents compares it to notice that one may have changed, without I/O (the Permission Boundary refresh, `chat/run-execution.md`).
 - A file that exists but cannot be checked or read is a failed load (`Cannot read file`), never a missing one: the shared loader checks presence with `exists_strict` (PROJECT.md -> Conventions -> Filesystem checks), so the guard refuses instead of replacing it unread. Decoder limits, including excessive nesting, produce validation diagnostics. `load_validated_json_file` keeps an underlying `OSError` as the cause of `JsonConfigValidationError`, so callers tell storage failure from invalid content.

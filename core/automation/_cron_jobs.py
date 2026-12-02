@@ -303,6 +303,24 @@ class CronTargetUnavailableError(CronTargetError):
 class CronStorageError(CronServiceError):
     """Raised when cron storage cannot be read or written."""
 
+    @staticmethod
+    def from_catalog_error(error: JsonConfigValidationError) -> CronStorageError:
+        if any(
+            d.code == "older_format" and d.path == "$.format_version" for d in error.diagnostics
+        ):
+            return CronConversionRequiredError(str(error))
+        return CronStorageError(str(error))
+
+
+class CronConversionRequiredError(CronStorageError):
+    """The automation catalog requires the offline converter."""
+
+    recovery = (
+        "The automation catalog needs conversion. Ask the user to run "
+        "vbot data-store convert --yes for this instance. The command temporarily "
+        "stops a running server."
+    )
+
 
 def cron_run_overrides(value: Any, *, strict: bool = False) -> AgentOverrides | None:
     """Read the Model/Reasoning settings of an Automation, ignoring future stored fields.
@@ -380,7 +398,7 @@ def _load_cron_jobs_payload(jobs_path: str | Path) -> list[Any]:
     try:
         data = load_validated_json_file(jobs_path, _validate_cron_jobs_root, missing_ok=True)
     except JsonConfigValidationError as error:
-        raise CronStorageError(str(error)) from error
+        raise CronStorageError.from_catalog_error(error) from error
     return [] if data is None else list(data["jobs"])
 
 

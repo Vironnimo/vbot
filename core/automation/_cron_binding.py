@@ -13,6 +13,7 @@ from core.automation import _cron_timing as _timing
 from core.automation._cron_jobs import (
     MAX_STORED_CRON_JOBS,
     TERMINAL_CRON_JOB_STATUSES,
+    CronConversionRequiredError,
     CronDelivery,
     CronJob,
     CronJobValidationError,
@@ -22,6 +23,7 @@ from core.automation.reminders import REMINDER_PROMPT
 from core.calendar import (
     BoundJob,
     CalendarEventNotFoundError,
+    CalendarPendingRecoveryError,
     CalendarStorageError,
     CalendarValidationError,
     EventJobTargetMissingError,
@@ -48,6 +50,11 @@ class CronEventBinding:
             if not exists_strict(self._owner._jobs_path):
                 raise CronStorageError("the Automation catalog is missing")
             jobs, invalid = self._owner._load_jobs()
+        except CronConversionRequiredError as exc:
+            raise CalendarPendingRecoveryError(
+                f"Cannot confirm whether calendar entry {event_id} and its jobs were saved. "
+                f"{exc.recovery} Check that entry after conversion before retrying."
+            ) from exc
         except (OSError, CronStorageError) as exc:
             raise CalendarStorageError(
                 f"Cannot recover pending Calendar event {event_id}: {exc}"

@@ -6,10 +6,11 @@ from datetime import UTC, datetime
 from functools import cache
 from typing import TYPE_CHECKING, Any
 
-from core.automation.cron import CronServiceError, CronStorageError
+from core.automation.cron import CronConversionRequiredError, CronServiceError, CronStorageError
 from core.automation.reminders import create_with_reminders, reminder_offsets
 from core.calendar import (
     CalendarEventNotFoundError,
+    CalendarPendingRecoveryError,
     CalendarServiceError,
     CalendarStorageError,
     CalendarValidationError,
@@ -333,6 +334,8 @@ class _CalendarTool(_CalendarRead):
             return tool_failure("event_not_found", _not_found(arguments.get("id"), event_ids))
         except CalendarValidationError as error:
             return tool_failure("invalid_arguments", _validation_message(arguments, error))
+        except CalendarPendingRecoveryError as error:
+            return tool_failure("calendar_storage_error", str(error))
         except CalendarStorageError as error:
             # The service rolls a failed save back, and the file is replaced atomically.
             _LOGGER.warning("Calendar storage error for action=%s: %s", action, error)
@@ -348,6 +351,9 @@ class _CalendarTool(_CalendarRead):
                     "calendar data."
                 )
             return tool_failure("calendar_storage_error", text)
+        except CronConversionRequiredError as error:
+            outcome = "No calendar entry was created. " if action == "create" else ""
+            return tool_failure("cron_storage_error", outcome + error.recovery)
         except CronStorageError:
             if action != "create":
                 return tool_failure(
@@ -593,12 +599,16 @@ class _CalendarTool(_CalendarRead):
         except CronServiceError as error:
             # The event stays deleted; its jobs wait without it and no longer run.
             _LOGGER.warning("Cron jobs of deleted event %s were not deleted: %s", item_id, error)
+            recovery = (
+                error.recovery
+                if isinstance(error, CronConversionRequiredError)
+                else "Tell the user to check the automation storage."
+            )
             return tool_failure(
                 "cron_storage_error",
-                f'Event {event.id} "{event.title}" was deleted, but the cron jobs bound to it '
-                "were not: vBot cannot read or write its cron job file on the server. Those jobs "
-                "no longer run. Retrying will not help; tell the user that vBot cannot save its "
-                "cron job data.",
+                f'Event {event.id} "{event.title}" was deleted. vBot could not finish checking '
+                "or removing its bound cron jobs. Jobs bound to the deleted event no longer run. "
+                f"{recovery}",
             )
         data: JsonObject = {
             "id": event.id,

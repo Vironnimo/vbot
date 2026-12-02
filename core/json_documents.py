@@ -303,10 +303,12 @@ def validate_format_version(
         )
         return False
     if value < version:
-        add_error(
-            diagnostics,
-            field_path,
-            f"is {value}, but this vBot reads version {version}; {older_hint}",
+        diagnostics.append(
+            error_diagnostic(
+                field_path,
+                f"is {value}, but this vBot reads version {version}; {older_hint}",
+                code="older_format",
+            )
         )
         return False
     return True
@@ -460,7 +462,9 @@ def check_json_document_writable(path: Path, fmt: JsonDocumentFormat) -> Any:
     if not report.exists:
         return None
     if not report.ok:
-        raise JsonDocumentWriteError(_refusal_message(path, fmt, report))
+        raise JsonDocumentWriteError(
+            _refusal_message(path, fmt, report), diagnostics=report.diagnostics
+        )
     return data
 
 

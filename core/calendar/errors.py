@@ -37,3 +37,7 @@ class CalendarEventNotFoundError(CalendarServiceError):
 
 class CalendarStorageError(CalendarServiceError):
     """Raised when calendar storage cannot be read or written."""
+
+
+class CalendarPendingRecoveryError(CalendarStorageError):
+    """A staged entry needs operator action. Its message names the entry and the recovery."""

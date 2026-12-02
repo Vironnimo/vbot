@@ -26,6 +26,10 @@ JsonValidator = Callable[[Any], list["JsonDiagnostic"]]
 class JsonConfigValidationError(ValueError):
     """Raised when a JSON configuration file cannot be consumed safely."""
 
+    def __init__(self, message: str, *, diagnostics: tuple[JsonDiagnostic, ...] = ()) -> None:
+        super().__init__(message)
+        self.diagnostics = diagnostics
+
 
 @dataclass(frozen=True)
 class JsonDiagnostic:
@@ -105,7 +109,7 @@ def load_validated_json_file(
     if not document.report.ok:
         details = "; ".join(format_report_diagnostics(document.report))
         raise JsonConfigValidationError(
-            f"{document.report.file_path}: {details}"
+            f"{document.report.file_path}: {details}", diagnostics=document.report.diagnostics
         ) from document.read_error
     if not document.report.exists:
         return missing_default
