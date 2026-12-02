@@ -34,6 +34,7 @@ import asyncio
 import contextlib
 import functools
 import math
+import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -954,7 +955,7 @@ def _classify(error: BaseException, *, local: bool = False) -> _Classified:
     if (
         isinstance(error, EmbeddingInputTooLongError)
         or isinstance(cause, ProviderContextOverflowError)
-        or _is_context_overflow(error)
+        or (status in {None, 400, 422} and _is_context_overflow(error))
     ):
         return _Classified("permanent", IndexFailure.of("context_overflow"))
     if status in (400, 413, 422):
@@ -965,15 +966,13 @@ def _classify(error: BaseException, *, local: bool = False) -> _Classified:
 
 
 def _is_context_overflow(error: BaseException) -> bool:
-    """True when an embedding error is the provider's context-length rejection.
-
-    The provider's 4xx body reaches Recall only through the error message.
-    OpenRouter wraps the upstream ``BadRequestError`` text verbatim, so the
-    stable phrases that identify a token-window overflow are matched.
-    """
-    message = str(error).lower()
-    return (
-        "this model's maximum context length is " in message or "context_length_exceeded" in message
+    """Recognize the older OpenRouter input-limit diagnostic without a structured error code."""
+    return bool(
+        re.search(
+            r"this model's maximum context length is [0-9]+ tokens\.\s*\(parameter=input_tokens\)",
+            str(error),
+            re.IGNORECASE,
+        )
     )
 
 

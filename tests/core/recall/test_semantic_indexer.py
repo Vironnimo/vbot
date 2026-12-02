@@ -604,7 +604,9 @@ async def test_batch_whose_every_text_fails_alone(
 
     def reject(texts: list[str]) -> BaseException | None:
         if rejection == "unknown-field":
-            return _provider_failure(400, detail="unknown field 'input_tokens'")
+            return _provider_failure(
+                400, detail="unknown request option context_length_exceeded (field: input_tokens)"
+            )
         if all(len(text) <= 5 for text in texts):
             return None
         if rejection == "local-length-check":
