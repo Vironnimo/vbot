@@ -8,6 +8,8 @@ Bindings persist under `model_tasks` keyed by task type: non-empty `target` + op
 
 ## Execution recovery
 
+Preflight and execution validate each candidate's effective options against its current schema. Removed option names are inert. A retained option whose selected value disappeared (for example a TTS voice) makes that candidate unavailable before any request, so a valid fallback can run.
+
 A Session Video attempt seals when the Provider accepts its job. A definitive terminal failure can free that attempt for a configured fallback. Retrieval failures keep the original job and never create another (`model_tasks/video.md`).
 
 `TaskBindingResolver.execute` owns configured-chain recovery in `task_execution.py`. Each operation snapshots the chain, resolves each candidate with its own options on bounded workers, and keeps Provider wires and Usage in the task service. With no fallback configured, the existing single-target request/retry policy stays intact. Chain attempts suppress nested HTTP retries with `caller_owns_retries`. Speech and Live startup permit two attempts before another candidate, three on the last; other tasks permit three/four. Retry waits must fit a 15-second speech/Live or 60-second other-task recovery window; this does not shorten a running request's timeout. Rate limits switch immediately while another candidate follows; a non-retryable 429 (an exhausted quota, such as Google's zero or daily quota) switches without retrying the same candidate. Cancellation, invalid inputs, unexpected failures, refusals and ambiguous outcomes never replay. A `TaskCandidateMismatchError` skips a target that cannot honor per-call choices before sending, without marking it unhealthy.
