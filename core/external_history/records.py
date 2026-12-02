@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from itertools import groupby
 from typing import Any, Literal
 
 from core.chat.messages import ChatMessage
@@ -51,6 +52,9 @@ class ExternalEntry:
     timestamp: str
     raw: dict[str, Any]
     kind: str = "message"
+    # A source can store authored text and activity in the same Assistant row.
+    # The preview and source digest still describe that row as it was exported.
+    parts: tuple[tuple[str, str], ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -111,7 +115,25 @@ class ExternalSession:
         }
 
     def messages(self) -> list[ChatMessage]:
-        return [entry.message(self.source, self.id, i) for i, entry in enumerate(self.entries)]
+        messages = []
+        for ordinal, entry in enumerate(self.entries):
+            if not entry.parts:
+                messages.append(entry.message(self.source, self.id, ordinal))
+                continue
+            first_id = None
+            for kind, group in groupby(entry.parts, key=lambda part: part[0]):
+                segment = "\n\n".join(value for _, value in group)
+                part = replace(entry, kind=kind, content=segment)
+                message = part.message(self.source, self.id, ordinal)
+                if first_id is None:
+                    first_id = message.id
+                else:
+                    # Keep one exact raw source record even for large mixed rows.
+                    assert message.external_history is not None
+                    del message.external_history["raw"]
+                    message.external_history["source_message_id"] = first_id
+                messages.append(message)
+        return messages
 
 
 def conversation_entry(raw: dict[str, Any], fallback: str) -> ExternalEntry:
@@ -121,31 +143,43 @@ def conversation_entry(raw: dict[str, Any], fallback: str) -> ExternalEntry:
     role = str(message.get("role", raw.get("type", "assistant")))
     content = message.get("content", "")
     fragments: list[str] = []
+    part_kinds: list[str] = []
     kinds: set[str] = set()
     if isinstance(content, list):
         for block in content:
+            part_kind = "message"
             if not isinstance(block, dict):
                 fragments.append(text(block))
+                part_kinds.append("message" if isinstance(block, str) else "source_record")
                 continue
             kind = block.get("type", "")
             if kind in {"text", "input_text", "output_text"}:
+                if not isinstance(block.get("text"), str):
+                    part_kind = "source_record"
                 fragments.append(text(block.get("text")))
             elif kind in {"tool_use", "toolCall"}:
                 kinds.add("tool_call")
+                part_kind = "tool_activity"
                 fragments.append("Tool call: " + text(block))
             elif kind in {"tool_result", "toolResult"}:
                 kinds.add("tool_result")
+                part_kind = "tool_activity"
                 fragments.append("Tool result: " + text(block))
             elif kind in {"thinking", "reasoning"}:
+                part_kind = "reasoning"
                 fragments.append(text(block.get("thinking", block.get("text", ""))))
             else:
+                part_kind = "source_record"
                 fragments.append("Source content block: " + text(block))
+            part_kinds.append(part_kind)
     else:
         fragments.append(text(content))
+        part_kinds.append("message" if isinstance(content, str) else "source_record")
     calls = message.get("tool_calls")
     if calls:
         kinds.add("tool_call")
         fragments.append("Tool calls: " + text(calls))
+        part_kinds.append("tool_activity")
     if role in {"tool", "toolResult"}:
         kinds.add("tool_result")
         fragments.insert(
@@ -161,10 +195,20 @@ def conversation_entry(raw: dict[str, Any], fallback: str) -> ExternalEntry:
     kind = "tool_activity" if kinds else "message"
     if role not in {"user", "assistant", "tool"}:
         kind = "context"
+    parts = _assistant_parts(role, kind, part_kinds, fragments)
     return ExternalEntry(
         role,
         "\n\n".join(fragments),
         timestamp(raw.get("timestamp", message.get("timestamp")), fallback),
         raw,
         kind,
+        parts,
     )
+
+
+def _assistant_parts(
+    role: str, kind: str, part_kinds: list[str], fragments: list[str]
+) -> tuple[tuple[str, str], ...]:
+    if role != "assistant" or all(part_kind == kind for part_kind in part_kinds):
+        return ()
+    return tuple((typ, value) for typ, value in zip(part_kinds, fragments, strict=True) if value)

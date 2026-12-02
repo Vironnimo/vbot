@@ -105,7 +105,7 @@ async def _import_session(state: Any, params: dict[str, Any]) -> dict[str, Any]:
         **result,
         "agent_id": target["agent_id"],
         "source": source,
-        "entry_count": len(messages),
+        "entry_count": len(session.entries),
         "warnings": session.warnings,
     }
 
