@@ -154,7 +154,7 @@ class SessionReplay:
         for index, call in enumerate(self._calls):
             if call.name == "read":
                 self._read(call)
-            elif call.name == "apply_patch":
+            elif call.name == "apply_patch" or (call.name == "write" and call.ok is False):
                 await self._patch(index, call)
             elif call.name in {"edit", "write"} and call.ok:
                 await self._legacy(index, call)
@@ -239,7 +239,7 @@ class SessionReplay:
     # apply_patch -----------------------------------------------------------------
 
     async def _patch(self, index: int, call: HistoryCall) -> None:
-        admitted = self._admit(call)
+        admitted = call.name == "apply_patch" and self._admit(call)
         if admitted:
             self.stats.calls += 1
         arguments = call.arguments()
@@ -248,28 +248,38 @@ class SessionReplay:
             if admitted:
                 self.stats.skipped["unreadable arguments"] += 1
             return
-        names = call_paths("apply_patch", arguments)
+        names = call_paths(call.name, arguments)
         keys = {name: self.paths.key(name) for name in names}
         known_keys = {key for key in keys.values() if key is not None}
         evidence = patch_evidence(call.envelope())
         resolve = self.paths.label_resolver(keys)
+        stale = {key for label in evidence.stale if (key := resolve(label)) is not None}
+        if result.error_code == "file_modified_since_read" and len(known_keys) == 1:
+            stale.update(known_keys)
+        for key in stale:
+            self._lose(key)
+            state = self._file(key)
+            state.pieces = None
+            state.stamped = False
+            self.stats.contradictions += 1
         # What the result shows of the files as they were when the call ran.
         agreed: dict[str, str] = {}
         for label, view in evidence.before.items():
             if (key := resolve(label)) is not None and not (view.absent and key not in self._files):
-                kind = self._observe(key, view, "guard" if label in evidence.shown else "result")
+                kind = self._observe(key, view, "guard" if label in evidence.guarded else "result")
                 if kind:
                     agreed[key] = kind
         if len(known_keys) == 1 and evidence.excerpts.says_anything():
             key = next(iter(known_keys))
             if kind := self._observe(key, evidence.excerpts, "result"):
                 agreed.setdefault(key, kind)
-        for label in evidence.stale:
-            if (key := resolve(label)) is not None:
-                self._lose(key)
-                self._file(key).pieces = None
-                self.stats.contradictions += 1
         guarded = {key for label in evidence.guarded if (key := resolve(label)) is not None}
+        stamped = {key for label in evidence.stamped if (key := resolve(label)) is not None}
+        for key in guarded:
+            state = self._file(key)
+            if state.known and state.content is None:
+                self._lose(key)
+                self.stats.contradictions += 1
         replaced = {key for label in evidence.replaced if (key := resolve(label)) is not None}
         case = None
         if admitted:
@@ -278,10 +288,14 @@ class SessionReplay:
             case.checks.update((key, kind) for key, kind in agreed.items() if key in case.keys)
         befores = {key: self._file(key).content for key in known_keys if self._file(key).known}
         if result.ok:
-            await self._advance(index, call, arguments, keys, result, case, befores)
+            await self._advance(
+                index, call, arguments, keys, result, case, befores, guarded=guarded
+            )
         for key in known_keys:
             state = self._file(key)
-            if (result.ok and state.known and state.content is not None) or key in guarded:
+            if key in guarded:
+                state.stamped = key in stamped
+            elif result.ok and state.known and state.content is not None:
                 state.stamped = True
         for label, view in evidence.after.items():
             if (key := resolve(label)) is not None and view.says_anything():
@@ -309,7 +323,7 @@ class SessionReplay:
             assert key is not None
             state = self._files.get(key)
             if state is None or not state.known:
-                missing = first.get(key) == "add" and key not in replaced
+                missing = first.get(key) == "add" and key not in replaced and key not in guarded
                 if not missing and not (result.error_code == "file_not_found" and len(keys) == 1):
                     self.stats.skipped["unknown file state"] += 1
                     return None
@@ -381,6 +395,8 @@ class SessionReplay:
         result: Recorded,
         case: _Case | None,
         befores: dict[str, str | None],
+        *,
+        guarded: set[str] | None = None,
     ) -> None:
         """Apply a recorded successful call to the simulated files with the current engine."""
         workspace: dict[str, str] = {}
@@ -388,7 +404,9 @@ class SessionReplay:
             location = self.paths.workspace(name)
             if key is not None and location is not None:
                 workspace.setdefault(key, location)
-        if len(workspace) < len(set(keys.values())):
+        if len(workspace) < len(set(keys.values())) or any(
+            not self._file(key).known for key in guarded or ()
+        ):
             for key in workspace:
                 self._lose(key)
             return
@@ -414,7 +432,11 @@ class SessionReplay:
             # A file the call deletes or moves away existed; its content does not matter.
             placeholder = "" if first.get(key) in {"delete", "move"} else None
             files[location] = state.content if state.known else placeholder
-        stamped = {location for location, content in files.items() if content is not None}
+        stamped = {
+            location
+            for key, location in workspace.items()
+            if files[location] is not None and (not guarded or key not in guarded)
+        }
         try:
             outcome = await self._dispatch(replay_arguments, files, stamped)
         except UnicodeEncodeError:

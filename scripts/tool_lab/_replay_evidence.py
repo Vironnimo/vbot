@@ -45,9 +45,11 @@ _DELETED = re.compile(r"Deleted (.+)\.")
 _MOVED = re.compile(r"Moved (.+) to (.+)\.")
 _UPDATED = re.compile(r"Updated (.+?)(?: and moved it to (.+))?:")
 _GUARDED = re.compile(
-    r"(?:Failed: |Error \(\w+\): )?(.+) already exists and (?:this Session has not read it|"
-    r"was not read with read in this conversation|it changed after this Session last read it), "
-    r"so it was not replaced\."
+    r"(?:Failed: |Error \(\w+\): )?(.+)(?: already exists and (?:this Session has not read it|"
+    r"was not read with read in this conversation|"
+    r"(?P<modified>it changed after this Session last read it)|"
+    r"vBot cannot verify that this Session has read its current content), so it was not replaced\."
+    r"|(?P<anonymous> was not replaced\. vBot cannot record a read for this call\.))"
 )
 _STALE = re.compile(r"(.+) changed after this Session last read it; the change used its")
 _EXCERPT_LEADS = (
@@ -324,7 +326,7 @@ class PatchEvidence:
     after: dict[str, View] = field(default_factory=dict)
     excerpts: View = field(default_factory=View)
     guarded: set[str] = field(default_factory=set)
-    shown: set[str] = field(default_factory=set)
+    stamped: set[str] = field(default_factory=set)
     stale: set[str] = field(default_factory=set)
     replaced: set[str] = field(default_factory=set)
 
@@ -353,6 +355,7 @@ def _text_evidence(text: str, evidence: PatchEvidence) -> None:
     mode: str | None = None
     label = ""
     guard: list[str] = []
+    counts_as_read = False
 
     def close_guard() -> None:
         if guard:
@@ -362,7 +365,8 @@ def _text_evidence(text: str, evidence: PatchEvidence) -> None:
             ):
                 content = "\n".join(m[3] for m in numbers if m is not None)
                 evidence.before[label] = View(content=content, ending_unknown=True)
-                evidence.shown.add(label)
+                if counts_as_read:
+                    evidence.stamped.add(label)
         guard.clear()
 
     for line in text.split("\n"):
@@ -393,7 +397,12 @@ def _text_evidence(text: str, evidence: PatchEvidence) -> None:
             evidence.stale.add(match[1])
         elif match := _GUARDED.match(line):
             evidence.guarded.add(match[1])
-            if "Its current content follows" in line:
+            if match["modified"]:
+                evidence.stale.add(match[1])
+            counts_as_read = not match["anonymous"] and line[match.end() :].startswith(
+                " Its current content follows"
+            )
+            if match["anonymous"] or counts_as_read:
                 mode, label = "guard", match[1]
         elif any(lead in line for lead in _EXCERPT_LEADS) and line.endswith(":"):
             mode = "excerpt"

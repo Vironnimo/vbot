@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Final
 from core.permissions._addresses import canonical_host
 from core.permissions._approval_access import ApprovalRequirement
 from core.permissions._listed_paths import check_listed_links, concrete_listing_access
-from core.permissions._paths import is_inside, path_key, split_lexical
+from core.permissions._paths import ALTERNATE_DATA_STREAM, is_inside, path_key, split_lexical
 from core.permissions._refusal import PathAccess, PermissionRefusal
 from core.permissions.permissions import PermissionBoundary
 
@@ -423,6 +423,26 @@ class CommandChecker:
                         "PowerShell passed a lone backslash to rg as the drive root. "
                         "If you intended it as part of the search pattern, "
                         "check the pattern's quotes."
+                    ),
+                )
+            elif (
+                refused is not None
+                and refused.location == ALTERNATE_DATA_STREAM
+                and kind == "read"
+                and '\\"' in access.source
+                and not access.source.startswith(("'", '"'))
+                and any(
+                    command.shell == "powershell"
+                    and command.name.lower() == "rg"
+                    and access.source in command.source
+                    for command in plan.commands
+                )
+            ):
+                refused = replace(
+                    refused,
+                    hint=(
+                        "If this path belongs to an rg search pattern, put the pattern in single "
+                        "quotes or escape inner double quotes with a backtick."
                     ),
                 )
             add(refused, identity)

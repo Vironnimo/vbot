@@ -32,6 +32,7 @@ from core.tools._public_http import (
 from core.tools._web_fetch_arguments import (
     MAX_URLS,
     OUTPUTS,
+    ScalarFind,
     normalize_web_fetch_arguments,
 )
 from core.tools._web_fetch_browser import (
@@ -41,6 +42,7 @@ from core.tools._web_fetch_browser import (
     PageBrowser,
     find_local_browser,
 )
+from core.tools._web_fetch_find import MAX_FIND_CHARS, MAX_FIND_TERMS
 from core.tools._web_fetch_pages import (
     DEFAULT_MAX_CHARS,
     MAX_CHARS,
@@ -99,7 +101,6 @@ _MULTI_PAGE_BUDGET = 2 * DEFAULT_MAX_CHARS
 # Conversations whose last read page the handler remembers (Site paths below).
 _REMEMBERED_CONVERSATIONS = 1024
 _route_clock = time.monotonic
-_MAX_FIND_TERMS = 12
 # The name of a page that stands in for a missing one: not-found and login pages
 # (``page-not-found``, ``seite-nicht-gefunden``, ``404``, ``sign_in``).
 _STAND_IN_PAGE = re.compile(
@@ -131,7 +132,7 @@ WEB_FETCH_TOOL_PARAMETERS: JsonObject = {
             "type": "array",
             "items": {"type": "string"},
             "minItems": 1,
-            "maxItems": _MAX_FIND_TERMS,
+            "maxItems": MAX_FIND_TERMS,
             "description": (
                 "Search url or ref for literal, case-insensitive terms. Omit to read the page."
             ),
@@ -559,14 +560,24 @@ def _parse_request(arguments: JsonObject) -> _Request:
     if ref is not None and (not isinstance(ref, str) or not ref.strip()):
         raise ValueError("ref must be a non-empty string")
     find = arguments.get("find", [])
-    terms = [find] if isinstance(find, str) else find
+    terms = [ScalarFind(find)] if isinstance(find, str) else find
+    view: dict[str, Any] = {key: arguments[key] for key in ("scope", "offset") if key in arguments}
+    if terms:
+        # Keep the supplied form for copyable retries on an expired or mistyped ref.
+        if len(terms) == 1 and isinstance(terms[0], ScalarFind):
+            view["find"] = str(terms[0])
+            if encoded := terms[0].encoded_terms():
+                terms = encoded
+                view["decoded_terms"] = terms
+        else:
+            view["find"] = terms
     for term in terms:
         if not isinstance(term, str) or not term.strip():
             raise ValueError("Each find term must be a non-empty string.")
-        if len(term) > 200:
+        if len(term) > MAX_FIND_CHARS:
             raise ValueError(
-                f"find is limited to 200 characters; received {len(term)}. Search for a shorter, "
-                "distinctive phrase."
+                f"find is limited to {MAX_FIND_CHARS} characters; received {len(term)}. "
+                "Search for a shorter, distinctive phrase."
             )
     if ref is not None and "output" in arguments:
         raise ValueError(
@@ -576,9 +587,6 @@ def _parse_request(arguments: JsonObject) -> _Request:
     offset = arguments.get("offset", 0)
     if isinstance(offset, bool) or not isinstance(offset, int) or not 0 <= offset <= 2_000_000:
         raise ValueError("offset must be an integer between 0 and 2000000")
-    view: dict[str, Any] = {key: arguments[key] for key in ("scope", "offset") if key in arguments}
-    if terms:
-        view["find"] = terms[0] if len(terms) == 1 else terms
     notes = [_PROMPT_NOTE] if "prompt" in arguments else []
     if "timeout" in arguments:
         notes.append("timeout had no effect. web_fetch uses its own request time limits.")
@@ -1135,7 +1143,9 @@ def _display_details(arguments: JsonObject, result: JsonObject | None) -> list[J
     shown = data.get("shown")
     blocks = []
     label = "results" if found else "page"
-    if isinstance(find, list) and len(find) > 1 and shown:
+    # A multi-term search reports a separate count line for each term, including
+    # when those terms arrived together as one encoded string.
+    if found and isinstance(shown, str) and "\n" in shown:
         blocks.append(display_text("results", source="result", path=("data", "shown")))
         label = "content"
     if data["content"]:

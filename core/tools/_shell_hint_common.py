@@ -117,7 +117,9 @@ _ESCAPED_QUOTE_FIX = (
 # header for an added file reads `--- /dev/null`.
 _DEV_NULL = re.compile(r"[/\\]dev[/\\]null", re.IGNORECASE)
 _DEV_NULL_RESOLVED = re.compile(
-    r"\b[A-Za-z]:\\dev\\null\b|['\"][^'\"\r\n]*\\dev\\null['\"]", re.IGNORECASE
+    r"(?:Could not find a part of the path|Could not access|Cannot find path|"
+    r"Access to the path)\s+['\"](?:[A-Za-z]:)?\\dev\\null['\"]",
+    re.IGNORECASE,
 )
 _DEV_NULL_MISSING = re.compile(
     r"No such file or directory\W+[/\\]dev[/\\]null\b"

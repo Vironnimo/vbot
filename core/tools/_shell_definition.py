@@ -36,12 +36,14 @@ if sys.platform == "win32":
     _DETACHED_START = "Start-Process or a trailing &"
     # How Agents cut a command's output themselves.
     _TRIMMING = "Select-Object -First or -Last, or with head and tail, which PowerShell lacks"
+    _RG_FILTER = " For a filename filter, use rg -g '*.py' pattern src."
 else:
     _OPENING = (
         "Run a bash command in a new process and return its output and exit code. Use bash syntax."
     )
     _DETACHED_START = "nohup or a trailing &"
     _TRIMMING = "head or tail"
+    _RG_FILTER = ""
 
 
 def _culture_sentence(culture: PowerShellCulture | None) -> str:
@@ -68,7 +70,7 @@ def _culture_sentence(culture: PowerShellCulture | None) -> str:
 _DEDICATED_TOOL = "When another tool covers the task, use it instead of a shell command."
 SHELL_TOOL_DESCRIPTION = (
     f"{_OPENING}{_culture_sentence(powershell_culture())} "
-    "Use rg to search file contents and rg --files to find files by name. "
+    f"Use rg to search file contents and rg --files to find files by name.{_RG_FILTER} "
     "Use -uu to include ignored and hidden files. "
     "Long output keeps its first and last "
     f"lines, and the result names a file with all of it, so there is no need to trim it with "

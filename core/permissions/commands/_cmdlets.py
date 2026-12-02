@@ -346,9 +346,55 @@ def cmdlet(
         )
     ):
         context.listings[(raw.pipeline.id, raw.pipeline.index)] = Listing(filter=True)
-    if lowered in ("get-content", "out-string", "select-string", "convert-path"):
+    if lowered in ("out-string", "select-string", "convert-path"):
         analysis.text_output(context, raw)
+    if lowered == "get-content" and file_text_output(analysis, context, raw, binding):
+        analysis.text_output(context, raw)
+        context.captured_text.add(raw.offset)
     analysis.tier_b(context, raw, binding.unbound)
+
+
+def _filesystem_operand(value: str | None) -> bool:
+    if not value:
+        return False
+    if "::" in value:
+        return bool(re.match(r"^(?:Microsoft\.PowerShell\.Core\\)?FileSystem::", value, re.I))
+    if re.match(r"^[^:/\\]+:", value):
+        return _paths.WINDOWS and bool(re.match(r"^[a-zA-Z]:[/\\]", value))
+    return True
+
+
+def file_text_output(
+    analysis: Analysis, context: Context, raw: RawCommand, binding: Binding, *, single: bool = False
+) -> bool:
+    """FileSystem Get-Content with line or raw text output, without stream merging or batching."""
+    sources = items(first_bound(binding, "LiteralPath", "Path"))
+    if (
+        raw.has_redirections
+        or not sources
+        or any(
+            word.parameter
+            and word.parameter.lower() not in {"path", "literalpath", "raw", "encoding"}
+            or word.splat
+            for word in raw.words[1:]
+        )
+    ):
+        return False
+    if single and (
+        len(sources) != 1 or (path := literal(sources[0])) is None or _paths.has_glob(path)
+    ):
+        return False
+    for source in sources:
+        if source.target is not None and source.target.kind in ("item", "command"):
+            listing = target_listing(analysis, context, raw, source.target)
+            if listing is not None and listing.filesystem_items and listing.roots:
+                continue
+        value = analysis.literal_of(context, raw, source)
+        if not _filesystem_operand(value):
+            return False
+        if not analysis.resolve_word(context, raw, source, glob=True):
+            return False
+    return True
 
 
 def _path_parameters(
@@ -440,6 +486,17 @@ def _path_parameters(
             listing = analysis.listing_before(context, raw.pipeline)
             if lowered == "select-string" and listing is not None and listing.text:
                 return
+            if lowered == "select-string" and (listing is None or listing.roots is None):
+                analysis.unresolve(
+                    "path_read",
+                    raw.source,
+                    "its input could contain file objects",
+                    hint=(
+                        "For text, insert Out-String -Stream before Select-String. "
+                        "To search file contents, pass their paths to Select-String -LiteralPath."
+                    ),
+                )
+                return
             primary = (
                 parameters.get("Path") or parameters.get("LiteralPath") or parameters["FilePath"]
             )
@@ -495,7 +552,9 @@ def _register_listing(
         recursive=_recursive(lowered, binding),
         children=lowered == "get-childitem",
     )
-    listing.filesystem_items = True
+    listing.filesystem_items = all(
+        _filesystem_operand(analysis.literal_of(context, raw, value)) for value in values
+    )
     context.produced[raw.offset] = listing
     if raw.pipeline is not None:
         context.listings[(raw.pipeline.id, raw.pipeline.index)] = listing

@@ -78,8 +78,8 @@ _HIDDEN_PARAMETERS: dict[str, JsonObject] = {
     "until": {"type": "string"},
 }
 _SEARCH_INCLUDE_SUBAGENTS_DESCRIPTION = (
-    "Include the selected Agent's Sub-Agent Sessions. Omit to exclude them, except when "
-    "Permission Rules confine the search to a conversation tree."
+    "Include the selected Agent's Sub-Agent Sessions. Omit to include them only when "
+    "session_id selects one or Permission Rules confine the search to a conversation tree."
 )
 _DESCRIPTION_SUFFIX = (
     "Returns excerpts from User and Assistant Messages and labeled summaries with selected "
@@ -464,8 +464,15 @@ async def _search_sessions(
             "Agent's Sessions in this conversation's Sub-Agent tree."
         )
     if session_id is not None:
-        session_id = await sessions.run_async(
-            _searchable_session, sessions, context, agent_id, session_id, include_subagents, tree
+        session_id, include_subagents = await sessions.run_async(
+            _searchable_session,
+            sessions,
+            context,
+            agent_id,
+            session_id,
+            include_subagents,
+            tree,
+            allow_named_subagent="include_subagents" not in arguments,
         )
     request = RecallSearchRequest(
         agent_id=agent_id,
@@ -550,15 +557,16 @@ def _searchable_session(
     tree: frozenset[str] | None,
     *,
     allow_placeholder: bool = True,
-) -> str | None:
-    """Check the explicit target without disclosing Sessions outside the caller's visibility."""
+    allow_named_subagent: bool = False,
+) -> tuple[str | None, bool]:
+    """Resolve the target and its Sub-Agent filter within the caller's visibility."""
     target = SessionAddress(project_id=context.project_id, agent_id=agent_id, session_id=session_id)
-    admitted = recall_visibilities(include_subagents=include_subagents)
+    admitted = recall_visibilities(include_subagents=include_subagents or allow_named_subagent)
     placeholder = allow_placeholder and session_id.casefold() in {"none", "null"}
     in_scope = tree is None or session_id in tree
     source = sessions.descriptor_sources([target]).get(target) if in_scope else None
     if source is not None and source.recall_visibility in admitted:
-        return session_id
+        return session_id, include_subagents or source.recall_visibility == "subagent"
     if source is not None and source.recall_visibility == "subagent":
         raise _SessionSearchError(
             "session_unavailable",
@@ -567,7 +575,7 @@ def _searchable_session(
         )
     if tree is not None:
         if placeholder:
-            return None
+            return None, include_subagents
         raise _SessionSearchError(
             "permission_denied",
             f'Session "{session_id}" is unavailable in this conversation tree. {_TREE_SCOPE} '
@@ -590,7 +598,7 @@ def _searchable_session(
         if owners:
             hint = "To search this id, set agent_id to " + " or ".join(owners) + "."
     if placeholder and not owners:
-        return None
+        return None, include_subagents
     raise _SessionSearchError(
         "session_unavailable",
         f'No searchable Session with id "{session_id}" was found for Agent {agent_id}. {hint}',

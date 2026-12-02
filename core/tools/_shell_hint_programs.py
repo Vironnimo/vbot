@@ -197,6 +197,9 @@ def _cmdlet_spelling_in_command(command: str, missing: str) -> str | None:
     return next(iter(candidates.values())) if len(candidates) == 1 else None
 
 
+_SKIPPED_AT_ZERO = "did not run, although the command exited with code 0."
+
+
 def _hint_powershell_command_not_found(failure: _Failure, *, exit_zero: bool = False) -> str | None:
     """The hint for a term PowerShell did not recognize, and what it did not run.
 
@@ -214,17 +217,17 @@ def _hint_powershell_command_not_found(failure: _Failure, *, exit_zero: bool = F
     hint = _not_recognized_hint(failure, missing)
     if hint is None:
         return None
-    zero = ", although the command exited with code 0" if exit_zero else ""
+    outcome = _SKIPPED_AT_ZERO if exit_zero else "did not run."
     skipped = _skipped_before(failure.command, missing)
     if skipped:
         parts = [f"`{part}`" for part in skipped]
         listed = parts[0] if len(parts) == 1 else f"{', '.join(parts[:-1])} and {parts[-1]}"
         return (
             f"{hint} PowerShell runs no part of a pipeline with a command it cannot find, so "
-            f"{listed} did not run{zero}."
+            f"{listed} {outcome}"
         )
     if exit_zero:
-        return f"{hint} The statement with `{missing}` did not run{zero}."
+        return f"{hint} The statement with `{missing}` {outcome}"
     return hint
 
 

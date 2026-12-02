@@ -94,6 +94,15 @@ async def test_other_agent_same_session_id_remains_searchable(tmp_path: Path) ->
     sessions.create("reviewer", session_id="other-past").append(ChatMessage.user("needle"))
     other_target = await search(tmp_path, {"query": "needle", "session_id": "other-past"}, backend)
     assert "reviewer" in failure(other_target, "session_unavailable")["message"]
+    # A searchable exact id of another Agent takes precedence over an omission placeholder.
+    delegated = sessions.create("reviewer", session_id="none")
+    delegated.append(ChatMessage.user("needle"))
+    await admit_run(sessions, delegated.address, RunKind.SUBAGENT)
+    named = {"query": "needle", "session_id": "none"}
+    wrong_owner = await search(tmp_path, named, backend)
+    assert "reviewer" in failure(wrong_owner, "session_unavailable")["message"]
+    corrected = success(await search(tmp_path, {**named, "agent_id": "reviewer"}, backend))
+    assert [hit["session_id"] for hit in corrected["items"]] == ["none"]
     # Once own Sessions were searched, other query terms are the alternative.
     sessions.create("coder", session_id="past").append(ChatMessage.user("unrelated"))
     searched = success(await search(tmp_path, {"query": "needle"}, backend, agents=agents))
@@ -171,7 +180,9 @@ async def test_a_restricted_session_searches_only_its_own_agent(tmp_path: Path) 
 
     assert [item["agent_id"] for item in success(own)["items"]] == ["coder"]
     assert "Omit agent_id" in failure(other, "permission_denied")["message"]
-    sessions.create("reviewer", session_id="other-only").append(ChatMessage.user("needle"))
+    delegated = sessions.create("reviewer", session_id="other-only")
+    delegated.append(ChatMessage.user("needle"))
+    await admit_run(sessions, delegated.address, RunKind.SUBAGENT)
     refused = await search(
         tmp_path,
         {"query": "needle", "session_id": "other-only"},
@@ -179,6 +190,12 @@ async def test_a_restricted_session_searches_only_its_own_agent(tmp_path: Path) 
         permissions=restricted,
     )
     assert "reviewer" not in failure(refused, "session_unavailable")["message"]
+    excluded = await search(
+        tmp_path,
+        {"query": "needle", "session_id": "other-only", "include_subagents": False},
+        backend,
+    )
+    assert "reviewer" not in failure(excluded, "session_unavailable")["message"]
 
 
 async def test_an_inherited_ceiling_confines_search_to_the_conversation_tree(

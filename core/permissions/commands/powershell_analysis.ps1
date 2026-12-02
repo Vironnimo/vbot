@@ -272,6 +272,38 @@ function Get-TextVariable($Node) {
     return $null
 }
 
+function Get-AssignedProducer($Use, $Name) {
+    $assignment = $commandAssignments[$Name]
+    if (-not (Test-OrdinaryVariable $Name) -or -not $assignment -or $assignmentCounts[$Name] -ne 1 -or $listUses[$Name] -ne 2 -or
+        $assignment.Extent.EndOffset -ge $Use.Extent.StartOffset) { return $null }
+    # Captured lines may be an array. Require its only use to begin the next
+    # statement, with no intervening code, deferred block or stream redirection.
+    $statements = $assignment.Parent.Statements
+    $next = $statements.IndexOf($assignment) + 1
+    if ($next -le 0 -or $next -ge $statements.Count) { return $null }
+    $consumer = $statements[$next]
+    if ($Use.Extent.StartOffset -lt $consumer.Extent.StartOffset -or $Use.Extent.EndOffset -gt $consumer.Extent.EndOffset -or
+        $consumer.Extent.Text.Substring(0, $Use.Extent.StartOffset - $consumer.Extent.StartOffset) -notmatch '^\s*(?:\$[a-z_]\w*\s*=\s*)?[\s(]*$') { return $null }
+    $elements = $Use.Parent.PipelineElements
+    if ($elements.Count -lt 2 -or $elements[1] -isnot [System.Management.Automation.Language.CommandAst] -or
+        $elements[1].GetCommandName() -ne 'Select-String' -or $functions.Contains('Select-String')) { return $null }
+    foreach ($element in $elements[1..($elements.Count - 1)]) {
+        if ($element -isnot [System.Management.Automation.Language.CommandAst] -or $element.Redirections.Count -or
+            $element.GetCommandName() -notin 'Select-String', 'Select-Object' -or $functions.Contains($element.GetCommandName())) { return $null }
+        foreach ($arg in $element.CommandElements) {
+            if ($arg -is [System.Management.Automation.Language.CommandParameterAst] -and -not $arg.Argument) { continue }
+            if ($arg -isnot [System.Management.Automation.Language.StringConstantExpressionAst] -and
+                $arg -isnot [System.Management.Automation.Language.ConstantExpressionAst]) { return $null }
+        }
+    }
+    return $assignment.Right.PipelineElements[0].Extent.StartOffset
+}
+
+function Test-OrdinaryVariable($Name) {
+    return $Name -match '^[a-z_][a-z0-9_]*$' -and -not $script:FixedVariables.ContainsKey($Name) -and
+        $Name -notin 'pwd', '_', 'psitem', 'lastexitcode', 'matches', 'foreach', 'switch', 'input', 'args'
+}
+
 function Get-ScalarWord($Node) {
     if ($Node -is [System.Management.Automation.Language.ParenExpressionAst]) {
         $Node = Get-SoleExpression $Node.Pipeline
@@ -664,6 +696,7 @@ function Get-Analysis([string]$Text) {
     foreach ($definition in $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)) {
         if ($functions.Add($definition.Name)) { $result.functions.Add($definition.Name) }
     }
+    $commandAssignments = @{}
     foreach ($node in $ast.FindAll({ param($node)
                 $node -is [System.Management.Automation.Language.AssignmentStatementAst] -or
                 $node -is [System.Management.Automation.Language.ForEachStatementAst] -or
@@ -676,6 +709,14 @@ function Get-Analysis([string]$Text) {
         $targets = @()
         if ($node -is [System.Management.Automation.Language.AssignmentStatementAst]) {
             $left = $node.Left
+            if ($left -is [System.Management.Automation.Language.VariableExpressionAst] -and
+                [string]$node.Operator -eq 'Equals' -and $node.Parent.Statements -and
+                $node.Right -is [System.Management.Automation.Language.PipelineAst] -and
+                $node.Right.PipelineElements.Count -eq 1 -and
+                $node.Right.PipelineElements[0] -is [System.Management.Automation.Language.CommandAst] -and
+                -not $node.Right.PipelineElements[0].Redirections.Count) {
+                $commandAssignments[(Get-ReferenceName $left)] = $node
+            }
             while ($left -is [System.Management.Automation.Language.ConvertExpressionAst]) { $left = $left.Child }
             # FileSystem metadata setters change the item, not the receiver's
             # identity or path. Keep its bounds for the set_<Name> file access.
@@ -730,11 +771,16 @@ function Get-Analysis([string]$Text) {
                 }).Count -eq 0) { $literalLists[$name] = $node }
         }
     }
+    # A trap can continue after a terminating producer error with an earlier variable value.
+    $hasTrap = $null -ne $ast.Find({ param($n) $n -is [System.Management.Automation.Language.TrapStatementAst] }, $true)
+    if ($hasTrap) { $commandAssignments.Clear() }
     $listUses = @{}
-    if ($literalLists.Count) {
+    if ($literalLists.Count -or $commandAssignments.Count) {
         foreach ($ref in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.VariableExpressionAst] }, $true)) {
             $name = Get-VariableName $ref
-            if ($literalLists.ContainsKey($name)) { $listUses[$name] = 1 + $listUses[$name] }
+            if ($literalLists.ContainsKey($name) -or $commandAssignments.ContainsKey($name)) {
+                $listUses[$name] = 1 + $listUses[$name]
+            }
         }
     }
     foreach ($node in $ast.EndBlock.Statements) {
@@ -742,9 +788,7 @@ function Get-Analysis([string]$Text) {
             [string]$node.Operator -ne 'Equals' -or
             $node.Left -isnot [System.Management.Automation.Language.VariableExpressionAst]) { continue }
         $name = $node.Left.VariablePath.UserPath.ToLowerInvariant()
-        if ($name -notmatch '^[a-z_][a-z0-9_]*$' -or $assignmentCounts[$name] -ne $directCounts[$name] -or
-            $script:FixedVariables.ContainsKey($name) -or
-            $name -in 'pwd', '_', 'psitem', 'lastexitcode', 'matches') { continue }
+        if (-not (Test-OrdinaryVariable $name) -or $assignmentCounts[$name] -ne $directCounts[$name]) { continue }
         $entry = @{ name = $name; offset = $node.Extent.EndOffset; text = $false }
         if ($node.Right -is [System.Management.Automation.Language.CommandExpressionAst] -and $node.Right.Redirections.Count -eq 0) {
             if ($assignmentCounts[$name] -eq 1) { $entry.value = Get-ScalarWord $node.Right.Expression }
@@ -757,8 +801,15 @@ function Get-Analysis([string]$Text) {
             $info = $null
             if ($called -and -not $functions.Contains($called)) { [void]$script:Commands.TryGetValue($called, [ref]$info) }
             if ($info -and [string]$info.CommandType -eq 'Alias') { $info = $info.ResolvedCommand }
-            $entry.text = $info -and $info.Name -in 'Get-Content', 'Out-String' -and
-                -not ($node.Right.Extent.Text -match '-AsByteStream\b')
+            $producer = $node.Right.PipelineElements[0]
+            $entry.text = $info -and $info.Name -eq 'Out-String' -and $producer.CommandElements.Count -eq 1 -and -not $producer.Redirections.Count
+            if (-not $hasTrap -and $info -and $info.Name -eq 'Get-Content' -and -not $producer.Redirections.Count -and
+                @($producer.CommandElements | Where-Object {
+                    $_ -is [System.Management.Automation.Language.CommandParameterAst] -and
+                    $_.ParameterName -eq 'Raw' -and -not $_.Argument
+                }).Count) {
+                $entry.raw_file = $producer.Extent.StartOffset
+            }
             if ($info -and $info.Name -eq 'Join-Path' -and $assignmentCounts[$name] -eq 1) {
                 $entry.value = Get-LiteralJoin $node.Right.PipelineElements[0]
                 $entry.initial = -not $ast.ParamBlock -and -not $ast.BeginBlock -and -not $ast.ProcessBlock -and
@@ -779,11 +830,15 @@ function Get-Analysis([string]$Text) {
             if ($projection) { $entry.projected = $projection }
             if ($node.Expression -is [System.Management.Automation.Language.VariableExpressionAst]) {
                 $entry.output_variable = Get-ReferenceName $node.Expression
+                if ($entry.pipeline -and $entry.pipeline.index -eq 0) {
+                    $entry.output_from = Get-AssignedProducer $node $entry.output_variable
+                }
             }
             $result.commands.Add($entry)
             continue
         }
         $elements = $node.CommandElements
+        if ($node.Redirections.Count) { $entry.has_redirections = $true }
         $entry.invocation = switch ([string]$node.InvocationOperator) { 'Ampersand' { '&' } 'Dot' { '.' } default { '' } }
         $entry.name = (ConvertTo-Word $elements[0])
         $words = New-List
