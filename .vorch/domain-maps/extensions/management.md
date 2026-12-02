@@ -116,6 +116,8 @@ on the Event Loop. They await the bounded asynchronous Skill scan before complet
 
 The rebuild is restart-equivalent for the Extension layer, not atomic Run draining. A concurrently executing handler may finish against old code; normal per-handler fail-open isolation is the accepted boundary. Prepared Extension Commands carry a registration identity, so deferred Channel work that has not started execution cannot invoke removed code or a replacement owner.
 
+Extension entry points and package-local Python source modules are compiled from their current bytes. A same-length edit within one filesystem timestamp takes effect on reload.
+
 Hooks and Channel interaction callbacks recheck their exact installed handler at
 invocation, including after a pipeline or worker-admission wait. Retiring a registry
 or disabling an owner therefore prevents its not-yet-started callbacks from running;

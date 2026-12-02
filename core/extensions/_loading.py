@@ -9,13 +9,15 @@ import json
 import sys
 import threading
 import types
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import Future
 from contextlib import contextmanager
 from contextvars import copy_context
 from dataclasses import dataclass
+from importlib.abc import MetaPathFinder
+from importlib.machinery import ModuleSpec, PathFinder, SourceFileLoader
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, override
 
 from core.extensions._api import ExtensionAPI
 from core.extensions._callback_tasks import extension_task_context
@@ -650,7 +652,38 @@ def _manifest_documentation(raw: dict[str, Any]) -> tuple[ExtensionDocumentation
     return tuple(documents)
 
 
+class _ExtensionSourceLoader(SourceFileLoader):
+    @override
+    def get_code(self, fullname: str) -> types.CodeType:
+        # Timestamp-based bytecode cannot distinguish same-size, same-second edits.
+        path = self.get_filename(fullname)
+        return self.source_to_code(self.get_data(path), path)
+
+
+class _ExtensionSourceFinder(MetaPathFinder):
+    """Use the same fresh-source policy for package-local imports as for entry points."""
+
+    @override
+    def find_spec(
+        self,
+        fullname: str,
+        path: Sequence[str] | None = None,
+        target: types.ModuleType | None = None,
+    ) -> ModuleSpec | None:
+        if path is None or not fullname.startswith(f"{_EXTENSION_PARENT_PACKAGE}."):
+            return None
+        spec = PathFinder.find_spec(fullname, path, target)
+        if spec is not None and isinstance(spec.loader, SourceFileLoader):
+            spec.loader = _ExtensionSourceLoader(fullname, spec.loader.path)
+        return spec
+
+
+_source_finder = _ExtensionSourceFinder()
+
+
 def _ensure_extension_parent_package() -> None:
+    if _source_finder not in sys.meta_path and PathFinder in sys.meta_path:
+        sys.meta_path.insert(sys.meta_path.index(PathFinder), _source_finder)
     parent_module = sys.modules.get(_EXTENSION_PARENT_PACKAGE)
     if parent_module is None:
         parent_module = types.ModuleType(_EXTENSION_PARENT_PACKAGE)
@@ -683,6 +716,8 @@ def purge_extension_modules() -> None:
     for module_name in list(sys.modules):
         if module_name == _EXTENSION_PARENT_PACKAGE or module_name.startswith(prefix):
             sys.modules.pop(module_name, None)
+    # A repaired package may now contain a helper missed by its last import.
+    PathFinder.invalidate_caches()
 
 
 def _import_extension_module(discovered: _DiscoveredExtension) -> types.ModuleType:
@@ -693,6 +728,7 @@ def _import_extension_module(discovered: _DiscoveredExtension) -> types.ModuleTy
     spec = importlib.util.spec_from_file_location(
         module_name,
         entry_path,
+        loader=_ExtensionSourceLoader(module_name, str(entry_path)),
         submodule_search_locations=(
             [str(discovered.root_path)] if discovered.root_path != entry_path else None
         ),

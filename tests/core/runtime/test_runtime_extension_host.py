@@ -803,7 +803,8 @@ async def test_owner_groups_run_observably_and_reject_completions_after_close(
     runtime.start()
     try:
         _accept_every_model(runtime, monkeypatch)
-        groups = _owner_host(runtime, "swarm").temporary_agents
+        host = _owner_host(runtime, "swarm")
+        groups = host.temporary_agents
         assert groups is not None
 
         binding = await groups.create("group", "peer", _participant(tmp_path))
@@ -827,7 +828,14 @@ async def test_owner_groups_run_observably_and_reject_completions_after_close(
             await stale
         assert runtime.chat_sessions.get(binding.address).load() == []
 
-        await groups.close_group("group")
+        # The same registration can acquire its host again. Closing the group
+        # through either facade must stop completions for its original handle.
+        assert host.for_owner is not None and runtime.extensions is not None
+        rebound_groups = host.for_owner(
+            runtime.extensions.registration_identity("swarm")
+        ).temporary_agents
+        assert rebound_groups is not None
+        await rebound_groups.close_group("group")
 
         with pytest.raises(RunAdmissionBlockedError):
             validate(binding.address, owner)
