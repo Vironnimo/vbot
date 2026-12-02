@@ -978,11 +978,11 @@ async def test_overview_projects_the_next_week_and_reads_the_run_history() -> No
     from core.automation import CronProjection
     from core.calendar import CalendarProjection
 
-    now = datetime(2026, 12, 2, 12, 0, tzinfo=UTC)
+    now = datetime(2026, 12, 2, 7, 14, tzinfo=UTC)  # 12:59 in Kathmandu
     every_six_hours = _cron_job(id="six", name="Six", cron_expression="0 */6 * * *")
     minutely = _cron_job(id="minutely", name="Minutely", cron_expression="* * * * *")
     paused = _cron_job(id="paused", name="Paused", status="paused")
-    zone = ZoneInfo("Europe/Berlin")
+    zone = ZoneInfo("Asia/Kathmandu")
     state = _cron_state()
     cron = state.runtime.cron_service
     cron.list_jobs.return_value = [every_six_hours, minutely, paused]
@@ -1008,32 +1008,32 @@ async def test_overview_projects_the_next_week_and_reads_the_run_history() -> No
         day_since=now - timedelta(days=1),
         week_since=now - timedelta(days=7),
     )
-    assert result["now"] == "2026-12-02T12:00:00.000000Z"
+    assert result["now"] == "2026-12-02T07:14:00.000000Z"
     assert result["summary"] == {"running": 0}
     assert result["timeline"]["runs"] == [{"run_id": "r1"}]
-    assert result["timeline"]["since"] == "2026-12-01T12:00:00.000000Z"
+    assert result["timeline"]["since"] == "2026-12-01T07:14:00.000000Z"
     fires = result["timeline"]["fires"]
-    # Fires at local 18:00 and 00:00, 06:00, 12:00 (UTC 17:00, 23:00, 05:00, 11:00).
+    # Fires at local 18:00 and 00:00, 06:00, 12:00.
     assert [fire["fire_at"] for fire in fires if fire["job_id"] == "six"] == [
-        "2026-12-02T17:00:00.000000Z",
-        "2026-12-02T23:00:00.000000Z",
-        "2026-12-03T05:00:00.000000Z",
-        "2026-12-03T11:00:00.000000Z",
+        "2026-12-02T12:15:00.000000Z",
+        "2026-12-02T18:15:00.000000Z",
+        "2026-12-03T00:15:00.000000Z",
+        "2026-12-03T06:15:00.000000Z",
     ]
-    # A job firing every minute keeps its first fire of each hour slot.
+    # The first local hour has just one remaining fire. The final hour is partial too.
     minute_fires = [fire for fire in fires if fire["job_id"] == "minutely"]
-    assert len(minute_fires) == 24
-    assert minute_fires[1] == {
-        "job_id": "minutely",
-        "fire_at": "2026-12-02T13:00:00.000000Z",
-        "more": True,
-    }
+    assert len(minute_fires) == 25
+    assert [(fire["fire_at"], fire["more"]) for fire in minute_fires[:2]] == [
+        ("2026-12-02T07:14:00.000000Z", False),
+        ("2026-12-02T07:15:00.000000Z", True),
+    ]
+    assert minute_fires[-1]["fire_at"] == "2026-12-03T06:15:00.000000Z"
     assert not any(fire["more"] for fire in fires if fire["job_id"] == "six")
     days = {(day["date"], day["job_id"]): day for day in result["upcoming"]["days"]}
     assert days["2026-12-02", "six"] == {
         "date": "2026-12-02",
         "job_id": "six",
-        "first_fire_at": "2026-12-02T17:00:00.000000Z",
+        "first_fire_at": "2026-12-02T12:15:00.000000Z",
         "count": 1,
         "capped": False,
     }

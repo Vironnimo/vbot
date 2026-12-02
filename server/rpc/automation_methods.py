@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import datetime, time, timedelta
+from collections.abc import Iterator
+from datetime import datetime, time, timedelta, tzinfo
 from typing import Any
 
 from core.automation import CronProjection
@@ -49,7 +50,6 @@ _OVERVIEW_DAY = timedelta(days=1)
 _OVERVIEW_WEEK = timedelta(days=7)
 # The timeline shows each job's first fire per slot; the week counts fires
 # per local day up to a cap, beyond which the count is a lower bound.
-_OVERVIEW_SLOT = timedelta(hours=1)
 _OVERVIEW_FIRES_PER_DAY = 500
 _OVERVIEW_READS = BoundedWorkerPool(name="automation-overview", max_workers=1)
 
@@ -290,9 +290,7 @@ def _overview_fires(projection: CronProjection) -> JsonObject:
     """
     now = projection.now
     fires: list[JsonObject] = []
-    slot_start = now
-    while slot_start < now + _OVERVIEW_DAY:
-        slot_end = slot_start + _OVERVIEW_SLOT
+    for slot_start, slot_end in _local_hours(now, now + _OVERVIEW_DAY, projection.timezone):
         slot: dict[str, JsonObject] = {}
         preview = projection.project_occurrences(slot_start, slot_end, max_per_job=2)
         for occurrence in preview.occurrences:
@@ -305,7 +303,6 @@ def _overview_fires(projection: CronProjection) -> JsonObject:
                 "more": False,
             }
         fires.extend(slot.values())
-        slot_start = slot_end
     days: list[JsonObject] = []
     incomplete = False
     for day_start, day_end in _local_days(now, now + _OVERVIEW_WEEK, projection):
@@ -337,6 +334,24 @@ def _overview_fires(projection: CronProjection) -> JsonObject:
             "incomplete": incomplete,
         },
     }
+
+
+def _local_hours(
+    start: datetime, end: datetime, zone: tzinfo
+) -> Iterator[tuple[datetime, datetime]]:
+    """Split a UTC window at local hour boundaries, including clock changes."""
+    minute = timedelta(minutes=1)
+    tick = start.replace(second=0, microsecond=0) + minute
+    offset = start.astimezone(zone).utcoffset()
+    # A clock change can begin a partial or repeated hour, even away from :00.
+    while tick < end:
+        local = tick.astimezone(zone)
+        if local.minute == 0 or local.utcoffset() != offset:
+            yield start, tick
+            start = tick
+            offset = local.utcoffset()
+        tick += minute
+    yield start, end
 
 
 def _local_days(
