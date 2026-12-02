@@ -424,9 +424,9 @@ class ShellReviewerDeclaration:
 class ExtensionRecord:
     """One discovered extension and the outcome of loading it.
 
-    ``name`` is the identity (directory or file name). ``status`` is ``loaded``
-    (importable and registered), ``failed`` (import/register/manifest error —
-    ``error`` carries the detail), ``disabled`` (listed disabled, never
+    ``name`` is the identity (directory name or file stem). ``status`` is ``loaded``
+    (importable and registered), ``failed`` (discovery, manifest, import or registration
+    failed, with details in ``error``), ``disabled`` (listed disabled, never
     imported), or ``overridden`` (a later same-name copy an earlier root already
     claimed, never imported — see :meth:`ExtensionRegistry.load`).
     ``declarations`` are only meaningful for ``loaded`` records.

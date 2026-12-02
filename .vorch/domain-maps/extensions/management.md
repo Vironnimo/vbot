@@ -14,7 +14,7 @@ A registration that cancels itself, or an import or registration that calls `sys
 
 `ExtensionRecord` retains every discovered result in load order: identity and paths, `status`, load `error`, optional manifest, collected declarations, non-fatal `capability_errors`, and `overridden_by` for shadowed copies. `records()` includes all statuses; `diagnostics()` includes only failed records.
 
-The load path must preserve first-wins root shadowing before import. Overridden copies are not imported and their manifests are not read. Disabled winners read their manifests without import and still shadow later roots; malformed metadata retains the disabled status with an error.
+Discovery resolves names before reading manifests or importing code. If a module and a package in the first matching root claim the same name, one `failed` record (or `disabled` if configured) lists both entry paths. Doctor reports the same conflict and skips that owner's validators. Keeping one copy and reloading restores eligibility under the existing identity. If an unreadable path makes the conflict uncertain, the diagnostic asks the operator to restore access and reload. All copies in later roots remain `overridden`. An unambiguous disabled owner reads its manifest without import and retains the disabled status even when its metadata is invalid.
 
 A missing `extension.json` is optional; an unavailable or unreadable manifest fails its Extension before import, so its API-version requirement cannot disappear on an I/O failure.
 

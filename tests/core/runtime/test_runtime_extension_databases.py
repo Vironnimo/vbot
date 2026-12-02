@@ -93,12 +93,22 @@ def test_extension_database_follows_startup_reload_and_stop(config: Config, tmp_
         manifest = read_verified_manifest(data_dir, snapshot)
         assert manifest is not None and DATABASE_NAME in manifest.members
 
+        package = data_dir / "extensions" / "notes_ext"
+        package.mkdir()
+        entry = package / "__init__.py"
+        entry.touch()
+        asyncio.run(runtime.reload_extensions())
+        assert first.is_closed() and first.path.is_file()
+        assert _extension_database(runtime) is None
+        registered = read_marker(data_dir)
+        assert registered is not None and DATABASE_NAME in registered.databases
+
+        entry.unlink()
         assert blocked.is_file()
         blocked.rename(blocked.with_suffix(".old"))
         asyncio.run(runtime.reload_extensions())
         assert (blocked / "started").is_file()
 
-        assert first.is_closed()
         second = _extension_database(runtime)
         assert second is not None and second is not first
         assert _note_count(second) == 2

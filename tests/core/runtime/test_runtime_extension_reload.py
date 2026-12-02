@@ -318,7 +318,25 @@ def test_removed_extensions_leave_their_owner_managed_sessions_archived(
         assert extension_record(runtime, "helper").status == "loaded"
         assert owners() == ["helper", "resting"]
 
+        package = _write_package_extension(data_dir, "helper", "chosen package")
+        asyncio.run(runtime.reload_extensions())
+        collision = extension_record(runtime, "helper")
+        assert collision.status == "failed"
+        assert (
+            collision.error
+            and str(helper) in collision.error
+            and str(package / "__init__.py") in collision.error
+        )
+        assert {"helper_echo", "pkg_echo"}.isdisjoint(tool_names(runtime))
+        assert owners() == ["helper", "resting"]
+
         helper.unlink()
+        asyncio.run(runtime.reload_extensions())
+        assert extension_record(runtime, "helper").status == "loaded"
+        assert "pkg_echo" in tool_names(runtime)
+        assert owners() == ["helper", "resting"]
+
+        (package / "__init__.py").unlink()
         asyncio.run(runtime.reload_extensions())
         assert owners() == ["resting"]
 

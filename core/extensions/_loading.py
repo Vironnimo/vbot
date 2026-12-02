@@ -66,8 +66,8 @@ class _DiscoveredExtension:
     error: str | None = None
 
 
-def _discover_extension_paths(extensions_dir: Path) -> list[_DiscoveredExtension] | None:
-    """List one root's Extension entry points; ``None`` when the root is unavailable.
+def _discover_extension_paths(extensions_dir: Path) -> dict[str, list[_DiscoveredExtension]] | None:
+    """Group one root's entry points by identity; ``None`` when the root is unavailable.
 
     A missing or unreadable root proves nothing about which Extensions exist.
     """
@@ -116,11 +116,28 @@ def _discover_extension_paths(extensions_dir: Path) -> list[_DiscoveredExtension
             except OSError as exc:
                 discovered.append(_DiscoveredExtension(entry.name, entry, manifest_path, str(exc)))
 
-    return sorted(discovered, key=lambda item: item.name)
+    by_name: dict[str, list[_DiscoveredExtension]] = {}
+    for candidate in sorted(discovered, key=lambda item: (item.name, str(item.entry_path))):
+        by_name.setdefault(candidate.name, []).append(candidate)
+    return by_name
+
+
+def _name_conflict(copies: Sequence[_DiscoveredExtension]) -> str:
+    name = copies[0].name
+    paths = ", ".join(str(copy.entry_path) for copy in copies)
+    if any(copy.error is not None for copy in copies):
+        return (
+            f"Cannot determine which entry owns the Extension name {name!r}: {paths}. "
+            "Restore access to the listed paths and reload Extensions."
+        )
+    return (
+        f"Multiple entries claim the Extension name {name!r}: {paths}. "
+        "Keep one entry in this directory and reload Extensions."
+    )
 
 
 def _register_extension(
-    discovered: _DiscoveredExtension,
+    copies: Sequence[_DiscoveredExtension],
     disabled_names: set[str],
     config_map: dict[str, dict[str, Any]],
     pending: list[tuple[ExtensionRecord, Any]],
@@ -137,8 +154,14 @@ def _register_extension(
     are bound to this extension's *name* when its ``ExtensionAPI`` is built, so
     the extension's live reads see only its own config / all credentials.
     """
+    discovered = copies[0]
     name = discovered.name
     disabled = name in disabled_names
+    if len(copies) > 1:
+        message = _name_conflict(copies)
+        _LOGGER.warning("%s", message)
+        return _failed_record(discovered, message, disabled=disabled)
+
     manifest: ExtensionManifest | None = None
     if discovered.root_path != discovered.entry_path:
         try:
