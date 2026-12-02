@@ -166,6 +166,8 @@ class RawCommand:
     top_level: bool = False
     output_text: bool = False
     output_variable: str | None = None
+    output_from: int | None = None
+    has_redirections: bool = False
     projected: CallTarget | None = None
 
 
@@ -182,6 +184,7 @@ class Assignment:
     text: bool = False
     text_from: str | None = None
     initial: bool = False
+    raw_file: int | None = None
 
 
 @dataclass(slots=True)

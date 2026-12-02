@@ -569,6 +569,8 @@ async def real_analyzer() -> AsyncIterator[CommandAnalyzer]:
                 ),
                 ("pytest -q | Select-String passed", None, "native-output-is-text"),
                 (r'rg "prefix\"label" src', "unanalyzable", "misquoted-pattern"),
+                (r'rg "prefix\"value\":" src', "unsafe_form", "misquoted-pattern-bound-as-path"),
+                (r"rg pattern './notes.txt:label'", "unsafe_form", "literal-stream-path"),
                 ("Get-ChildItem (", "unanalyzable", "incomplete-powershell"),
                 ("pytest -q | Remove-Item", "unanalyzable", "native-output-is-not-a-file-list"),
                 (
@@ -735,6 +737,9 @@ async def test_real_analysis_reaches_the_same_decisions(
     if line.endswith("Select-Object -First"):
         assert refusal is not None and "-First" in (refusal.detail or "")
         assert "count" in (refusal.hint or "")
+    if reason == "unsafe_form" and line.startswith("rg "):
+        assert refusal is not None
+        assert ("backtick" in (refusal.hint or "")) == ('\\"' in line)
 
 
 @pytest.mark.asyncio

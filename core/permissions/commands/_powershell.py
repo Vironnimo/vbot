@@ -393,6 +393,7 @@ def lower(result: dict[str, Any]) -> Script:
                 bool(entry.get("text")),
                 entry.get("text_from"),
                 bool(entry.get("initial")),
+                entry.get("raw_file"),
             )
             for entry in result.get("assignments") or []
         ],
@@ -465,6 +466,7 @@ def _command(entry: dict[str, Any], pipeline: Pipeline | None) -> RawCommand:
             top_level=bool(entry.get("top_level")),
             output_text=bool(entry.get("output_text")),
             output_variable=entry.get("output_variable"),
+            output_from=entry.get("output_from"),
             projected=_target(entry["projected"]) if entry.get("projected") else None,
         )
     binding = None
@@ -489,6 +491,7 @@ def _command(entry: dict[str, Any], pipeline: Pipeline | None) -> RawCommand:
         redirects,
         pipeline,
         invocation=str(entry.get("invocation") or ""),
+        has_redirections=bool(entry.get("has_redirections")),
         resolved=entry.get("resolved") or None,
         binding=binding,
         script_function=bool(entry.get("script_function")),

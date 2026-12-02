@@ -85,6 +85,8 @@ class Context:
     states: dict[tuple[int, ...], tuple[Location, ...]]
     listings: dict[tuple[int, int], Listing] = field(default_factory=dict)
     produced: dict[int, Listing] = field(default_factory=dict)
+    # Unredirected reads from file items can be searched as text at their immediate consumer.
+    captured_text: set[int] = field(default_factory=set)
     redefined: set[str] = field(default_factory=set)
     delayed_expansion: bool = False
     # The folders the script's process started in (where .NET resolves relative paths).

@@ -305,6 +305,21 @@ class Analysis:
         if context.values_unknown or context.environment_changed:
             context.text_variables.clear()
             return
+        # Only a raw read of one literal file yields an immutable string.
+        # Ordinary file reads can yield arrays, whose elements can change.
+        raw_offsets = {
+            assignment.raw_file
+            for assignment in script.assignments
+            if assignment.raw_file is not None
+        }
+        raw_file_reads = {
+            command.offset
+            for command in script.commands
+            if command.offset in raw_offsets
+            and command.resolved == "Get-Content"
+            and command.binding is not None
+            and _cmdlets.file_text_output(self, context, command, command.binding, single=True)
+        }
         while True:
             proven: dict[str, int] = {}
             failed = set(invalid)
@@ -314,7 +329,12 @@ class Analysis:
                 ):
                     continue
                 constant = context.constants.get(assignment.name)
-                if assignment.text or constant is not None or assignment.text_from in proven:
+                if (
+                    assignment.text
+                    or assignment.raw_file in raw_file_reads
+                    or constant is not None
+                    or assignment.text_from in proven
+                ):
                     proven.setdefault(assignment.name, assignment.offset)
                 else:
                     failed.add(assignment.name)
@@ -335,6 +355,14 @@ class Analysis:
         ):
             defined_at = context.text_variables.get(raw.output_variable)
             raw.output_text |= defined_at is not None and defined_at < raw.offset
+            if (
+                raw.output_from is not None
+                and not context.values_unknown
+                and not context.environment_changed
+                and raw.output_variable not in context.invalid_values
+                and raw.output_from in context.captured_text
+            ):
+                raw.output_text = True
         if raw.projected is not None and raw.pipeline is not None:
             listing = _dotnet.target_listing(self, context, raw, raw.projected)
             if listing is not None:

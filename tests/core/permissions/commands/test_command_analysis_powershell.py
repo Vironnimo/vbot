@@ -632,6 +632,59 @@ async def analyzer() -> AsyncIterator[CommandAnalyzer]:
             paths=("read w/p/notes.txt",),
         ),
         case(
+            "foreach ($file in Get-ChildItem logs -Filter *.txt) { "
+            "$lines=Get-Content $file.FullName; $lines | Select-String term }",
+            id="locally captured file contents are searched as text",
+            paths=("read w/p/logs", "read w/p/logs/*"),
+        ),
+        case(
+            "if ($condition) { $lines=Get-Content note.txt }; $lines | Select-String term",
+            id="conditional assignment cannot prove text outside its block",
+            paths=("read w/p/note.txt",),
+            unresolved=("path_read",),
+        ),
+        case(
+            "$mixed=Get-Content note.txt 2>&1; $mixed | Select-String term",
+            id="merged streams cannot prove text",
+            paths=("read w/p/note.txt",),
+            unresolved=("path_read",),
+        ),
+        case(
+            "$lines=Get-Content note.txt; $copy=$lines; $lines | Select-String term",
+            id="aliased raw lines cannot prove text",
+            paths=("read w/p/note.txt",),
+            unresolved=("path_read",),
+        ),
+        case(
+            "$lines=Get-Content -Raw Variable:values; $lines | Select-String term",
+            id="variable provider content does not prove text",
+            unresolved=("path_read",),
+        ),
+        case(
+            "$foreach=Get-Content -Raw note.txt; foreach ($item in 'a','b') { "
+            "$foreach | Select-String term }",
+            id="automatic iterator replaces an earlier raw text variable",
+            paths=("read w/p/note.txt",),
+            unresolved=("path_read",),
+        ),
+        case(
+            "$lines=Get-Content -Raw Variable:values; "
+            "$lines | Out-String -Stream | Select-String term",
+            id="formatted provider input can be searched as text",
+        ),
+        case(
+            "Get-Content note.txt -ReadCount 2 | Select-String term",
+            id="batched content does not prove text",
+            paths=("read w/p/note.txt",),
+            unresolved=("path_read",),
+        ),
+        case(
+            "$lines=Get-Item a.txt; $lines | Select-String term",
+            id="assigned file objects still need read checks",
+            paths=("read w/p/a.txt",),
+            unresolved=("path_read",),
+        ),
+        case(
             "Get-ChildItem | Out-String | Select-String name",
             id="out-string searches a listing display without reading listed contents",
             paths=("read w/p",),
