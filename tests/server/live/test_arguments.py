@@ -55,6 +55,11 @@ def test_accepts_canonical_calls_as_objects_or_json_text(arguments: Any) -> None
             {"program": "codex", "count": 2},
         ),
         (
+            "start_coding_terminal",
+            {"arguments": {"program": "codex", "prompt": "  "}},
+            {"program": "codex"},
+        ),
+        (
             "start_agent_session",
             {"agent": "coder", "task": "x", "project": "null"},
             {"agent": "coder", "task": "x"},
@@ -121,6 +126,7 @@ def test_passes_task_message_and_name_text_on_unchanged(
     ("name", "arguments", "problem"),
     [
         ("start_agent_session", {"agent": "none", "task": "x"}, '"agent" is required'),
+        ("start_agent_session", {"agent": "coder", "task": [" "]}, '"task" is required'),
         ("send_message", {"target": "s2", "text": "  \n"}, '"text" is required'),
         ("read_output", {"target": "null"}, '"target" is required'),
     ],

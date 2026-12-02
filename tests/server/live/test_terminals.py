@@ -117,7 +117,7 @@ async def test_retypes_after_a_stale_screen_rejection(fx: Fixture) -> None:
 
 @pytest.mark.asyncio
 async def test_resolves_the_folder_from_a_project_or_an_existing_path(
-    fx: Fixture, tmp_path: Path
+    fx: Fixture, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fx.app.projects.append({"project_id": "site", "display_name": "Site", "cwd": "C:\\work\\site"})
     await fx.ok("start_coding_terminal", program="codex", folder="site")
@@ -131,6 +131,15 @@ async def test_resolves_the_folder_from_a_project_or_an_existing_path(
     )
     assert code == "folder_not_found"
     assert "existing absolute folder path" in message
+
+    def inaccessible(_path: Path) -> bool:
+        raise PermissionError
+
+    monkeypatch.setattr("server.live._terminals.is_dir_strict", inaccessible)
+    code, message = await fx.failed("start_coding_terminal", program="codex", folder=str(tmp_path))
+    assert code == "folder_unavailable" and str(tmp_path) in message
+    assert fx.app.count("terminal.start") == 2
+
     fx.app.projects.append({"project_id": "website", "display_name": "S-ite", "cwd": "other-dir"})
     code, message = await fx.failed("start_coding_terminal", program="codex", folder="s i t e")
     assert code == "ambiguous_folder" and "website" in message
