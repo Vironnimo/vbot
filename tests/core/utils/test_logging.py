@@ -251,13 +251,15 @@ def test_daily_file_handler_rotates_when_date_changes(
     monkeypatch.setattr(handler, "handleError", lambda record: errors.append(record.getMessage()))
     messages = [
         *(("unwritten",) if failed_open == "first" else ()),
-        "first day",
+        "first day: café\udcff",
         *(("unwritten",) if failed_open == "rollover" else ()),
         "second day",
     ]
     _write_through(handler, *messages)
 
-    assert (tmp_path / "logs" / "2026-05-10.log").read_text(encoding="utf-8").strip() == "first day"
+    assert (tmp_path / "logs" / "2026-05-10.log").read_text(
+        encoding="utf-8"
+    ).strip() == r"first day: café\udcff"
     assert (tmp_path / "logs" / "2026-05-11.log").read_text(
         encoding="utf-8"
     ).strip() == "second day"

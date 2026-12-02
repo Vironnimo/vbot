@@ -453,7 +453,12 @@ class DailyFileHandler(logging.FileHandler):
         self._retention: Future[None] | None = None
         self._current_date_provider = current_date_provider or date.today
         self._active_date = self._current_date_provider()
-        super().__init__(self._build_path(self._active_date), encoding=encoding, delay=True)
+        super().__init__(
+            self._build_path(self._active_date),
+            encoding=encoding,
+            errors="backslashreplace",
+            delay=True,
+        )
 
     @override
     def emit(self, record: logging.LogRecord) -> None:
