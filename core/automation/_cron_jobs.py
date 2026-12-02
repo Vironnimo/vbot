@@ -385,6 +385,13 @@ def _target_validation_error(job: CronJob, error: Exception) -> CronTargetError:
         return CronTargetAgentNotFoundError(f"Cron target does not exist: {target}")
     if isinstance(error, ResolutionProjectNotFoundError):
         return CronTargetProjectNotFoundError(f"Cron target does not exist: {target}")
+    cause: BaseException | None = error
+    while cause is not None:
+        if isinstance(cause, (OSError, UnicodeError)):
+            return CronTargetUnavailableError(
+                f"Cron target {target} cannot run because its configuration could not be read"
+            )
+        cause = cause.__cause__
     return CronTargetUnavailableError(f"Cron target {target} cannot run: {error}")
 
 

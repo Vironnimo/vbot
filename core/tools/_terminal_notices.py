@@ -115,8 +115,8 @@ def _compose_attention(
         closing = []
     else:
         headline = (
-            f"Terminal {terminal_id} ({label}) failed and its program no longer runs: "
-            f"{attention.details.get('error')}. Last screen:"
+            f"Terminal {terminal_id} ({label}) could not read the program's output. "
+            "The program has ended. Last screen:"
         )
         closing = []
     lines = [headline, screen]
@@ -144,12 +144,9 @@ def revoked_computer_notice(terminal_id: str, label: str, computer: str) -> str:
     )
 
 
-def screen_behind_note(error: str, log: str | None, *, complete: bool) -> str:
+def screen_behind_note(log: str | None, *, complete: bool) -> str:
     """The screen misses output: drawing it failed."""
-    note = (
-        f"This screen is out of date: drawing the program's output failed ({error}), so the "
-        "screen lacks some of that output."
-    )
+    note = "This screen is out of date because some of the program's output could not be drawn."
     if log is None:
         return note
     if complete:

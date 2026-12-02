@@ -145,10 +145,6 @@ def _direct_normalization_candidates(
             number = _coerce_numeric_string(text, integer_only=False)
             if number is not None:
                 candidates.append(number)
-        if "boolean" in declared_types:
-            boolean = _coerce_boolean_string(text)
-            if boolean is not None:
-                candidates.append(boolean)
         if "array" in declared_types:
             candidates.append(
                 _normalize_array_value(
@@ -168,8 +164,10 @@ def _direct_normalization_candidates(
             if object_value is not None:
                 candidates.append(object_value)
 
-    if "boolean" in declared_types and isinstance(value, (int, float)) and value in (0, 1):
-        candidates.append(bool(value))
+    if "boolean" in declared_types:
+        boolean = coerce_boolean(value)
+        if boolean is not None:
+            candidates.append(boolean)
     if "string" in declared_types and isinstance(value, int) and not isinstance(value, bool):
         candidates.append(str(value))
 
@@ -275,8 +273,13 @@ def _coerce_numeric_string(text: str, *, integer_only: bool) -> int | float | No
     return number
 
 
-def _coerce_boolean_string(text: str) -> bool | None:
-    normalized = text.lower()
+def coerce_boolean(value: object) -> bool | None:
+    """Read a boolean in a schema or an equivalent unadvertised dialect field."""
+    if isinstance(value, (int, float)) and value in (0, 1):
+        return bool(value)
+    if not isinstance(value, str):
+        return None
+    normalized = value.strip().lower()
     if normalized in {"true", "yes", "1", "on"}:
         return True
     if normalized in {"false", "no", "0", "off"}:

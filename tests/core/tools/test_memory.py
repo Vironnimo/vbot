@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from core.memory import MemoryService
+from core.memory import _files as memory_files
 from core.permissions import BoundaryContext, PermissionBoundary, normalize_permission_rules
 from core.projects import ProjectStore
 from core.runs import RunKind
@@ -119,17 +120,11 @@ def test_registration_offers_text_addressing_and_orders_calls() -> None:
         if name != "project_id"
     )
     assert parameters["properties"]["scope"]["enum"] == ["user", "agent", "project"]
-    listed = registry.display_for_call(
-        MEMORY_TOOL_NAME,
-        {"action": "list"},
-        result={"ok": True, "data": {"count": 2, "content": ""}, "error": None, "artifacts": []},
-    )
     added = registry.display_for_call(
         MEMORY_TOOL_NAME,
         {"action": "add", "scope": "user", "content": "private"},
         result={"ok": True, "data": {"content": "Added"}, "error": None, "artifacts": []},
     )
-    assert listed["facts"] == [{"kind": "count", "value": 2, "unit": "results", "at_least": False}]
     assert added["facts"] == []
     assert "private" not in str(added)
 
@@ -141,9 +136,21 @@ def test_list_renders_scopes_like_the_memory_block(workspace: Path) -> None:
     assert "# Agent Memory (121/4000 chars used)" in content(both)
     assert "# User Profile (48/3000 chars used)" in content(both)
     assert listed_entries(content(both)) == [line[2:] for line in (AGENT + USER).splitlines()]
-    assert both["data"]["count"] == 5
+    assert set(both["data"]) == {"content"}
     assert listed_entries(content(agent)) == [line[2:] for line in AGENT.splitlines()]
-    assert agent["data"]["count"] == 3
+    agent_only, wrong_scope, no_match, missing = run(
+        workspace,
+        {"action": "list", "scope": "both"},
+        {"action": "add", "scope": "user", "content": "Personal preference."},
+        {"action": "remove", "old_text": "Sam"},
+        {"action": "add", "content": "Personal preference."},
+        memory_prompt_mode="agent",
+    )
+    assert content(agent_only) == content(agent)
+    assert '"agent"' in failure(wrong_scope, "memory_unavailable")
+    assert "# User Profile" not in failure(no_match, "memory_no_match")
+    assert '"user"' not in failure(missing, "invalid_arguments")
+    assert files(workspace) == (AGENT, USER)
 
 
 def test_personal_memory_works_under_file_denies(workspace: Path) -> None:
@@ -264,7 +271,7 @@ def test_project_target_is_explicit_when_loaded_and_working_projects_differ(
         workspace,
         add,
         {**add, "project_id": "unloaded"},
-        {**add, "project_id": "other"},
+        {"action": "add", "projectName": " other ", "content": add["content"]},
         {
             "action": "replace",
             "scope": "project",
@@ -278,7 +285,7 @@ def test_project_target_is_explicit_when_loaded_and_working_projects_differ(
     )
 
     failure(ambiguous, "memory_project_ambiguous")
-    failure(foreign, "memory_project_unavailable")
+    assert "atlas, other" in failure(foreign, "memory_project_unavailable")
     assert chosen["ok"] is True
     assert chosen["data"]["project_id"] == "other"
     assert '"project_id": "other"' in failure(incomplete, "invalid_arguments")
@@ -312,12 +319,36 @@ def test_project_only_agent_never_reads_or_writes_personal_files(workspace: Path
     failure(personal, "memory_unavailable")
     assert shared["ok"] is True
     assert files(workspace) == (AGENT, USER)
+    error = run(
+        workspace,
+        {"action": "list"},
+        registry=registry,
+        memory_prompt_mode="off",
+        project_memory_enabled=True,
+    )[0]
+    assert "No Project Context" in failure(error, "memory_unavailable")
+    missing, conflict, empty_id, literal_id, all_scopes = run(
+        workspace,
+        {"action": "add", "content": "Fact."},
+        {"action": "add", "scope": "user", "project_id": "atlas", "content": "Fact."},
+        {"action": "list", "scope": "project", "project_id": "  "},
+        {"action": "list", "scope": "project", "project_id": "none"},
+        {"action": "list", "scope": "all"},
+        registry=registry,
+        working_project_id="atlas",
+        project_memory_enabled=True,
+    )
+    assert '"project"' in failure(missing, "invalid_arguments")
+    assert "atlas" in failure(conflict, "invalid_arguments")
+    assert empty_id["data"]["project_id"] == "atlas" and "atlas" not in content(empty_id)
+    assert "none" in failure(literal_id, "memory_project_unavailable")
+    assert "project" in failure(all_scopes, "invalid_arguments")
 
 
 def test_add_confirms_compactly_and_writes_lf(workspace: Path) -> None:
     result = one(workspace, {"action": "add", "scope": "user", "content": "User works in UTC+2."})
 
-    assert content(result) == "Added to user Memory (68/3000 chars used)."
+    assert "68/3000" in content(result)
     assert set(result["data"]) == {"content"}
     assert files(workspace) == (AGENT, USER + "- User works in UTC+2.\n")
 
@@ -327,18 +358,39 @@ def test_duplicate_add_changes_nothing(workspace: Path) -> None:
         workspace, {"action": "add", "scope": "user", "content": "User  prefers concise answers."}
     )
 
-    assert content(result) == "User Memory already has this entry; nothing changed."
+    assert "nothing changed" in content(result)
     assert files(workspace) == (AGENT, USER)
 
 
 def test_unpaired_unicode_is_refused_without_affecting_valid_unicode(workspace: Path) -> None:
     result = one(workspace, {"action": "add", "scope": "user", "content": "\ud800"})
-    failure(result, "memory_error")
+    failure(result, "invalid_arguments")
     assert files(workspace) == (AGENT, USER)
 
     result = one(workspace, {"action": "add", "scope": "user", "content": "Uses 😀 as a code."})
     assert result["ok"] is True
     assert files(workspace) == (AGENT, USER + "- Uses 😀 as a code.\n")
+
+
+def test_storage_errors_report_whether_a_change_can_be_confirmed(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (workspace / "MEMORY.md").write_bytes(b"- \xff\n")
+    error = failure(one(workspace, {"action": "list"}), "memory_error")
+    assert "UTF-8" in error and str(workspace) not in error
+    original_write = memory_files.atomic_write_bytes
+
+    def write_then_fail(path: Path, data: bytes) -> None:
+        original_write(path, data)
+        raise OSError("host-specific error")
+
+    monkeypatch.setattr(memory_files, "atomic_write_bytes", write_then_fail)
+    error = failure(
+        one(workspace, {"action": "add", "scope": "user", "content": "New."}), "memory_error"
+    )
+    assert "list" in error and "Nothing was changed" not in error
+    assert "host-specific" not in error
+    assert (workspace / "USER.md").read_bytes() == (USER + "- New.\n").encode()
 
 
 def test_replace_and_remove_address_entries_by_text(workspace: Path) -> None:
@@ -353,18 +405,27 @@ def test_replace_and_remove_address_entries_by_text(workspace: Path) -> None:
         {"action": "remove", "scope": "agent", "old_text": "Deploys run from the release branch."},
     )
 
-    assert content(replaced) == (
-        "Replaced in agent Memory (115/4000 chars used). Previous text: "
-        '"The staging host is reachable only over the VPN."'
-    )
-    assert content(removed) == (
-        "Removed from agent Memory (79/4000 chars used). Previous text: "
-        '"Deploys run from the release branch."'
+    assert "115/4000" in content(
+        replaced
+    ) and '"The staging host is reachable only over the VPN."' in content(replaced)
+    assert "79/4000" in content(removed) and '"Deploys run from the release branch."' in content(
+        removed
     )
     assert files(workspace) == (
         "- Project Atlas uses pytest with xdist.\n- The staging host needs VPN and an SSH key.\n",
         USER,
     )
+    merged = one(
+        workspace,
+        {
+            "action": "replace",
+            "scope": "agent",
+            "old_text": "staging host",
+            "content": "Project Atlas uses pytest\nwith xdist.",
+        },
+    )
+    assert "Merged" in content(merged) and "one line" in content(merged)
+    assert files(workspace)[0] == "- Project Atlas uses pytest with xdist.\n"
 
 
 def test_the_user_sees_each_changed_entry_and_its_memory_revision(
@@ -393,6 +454,8 @@ def test_the_user_sees_each_changed_entry_and_its_memory_revision(
         display = registry.display_for_call(
             MEMORY_TOOL_NAME, arguments, context=context, result=result
         )
+        if arguments["action"] == "list":
+            assert [(fact["value"], fact["unit"]) for fact in display["facts"]] == [(5, "results")]
         return list(display["details"])
 
     added = details({"action": "add", "scope": "user", "content": "User works in UTC+2."})
@@ -442,14 +505,14 @@ def test_replace_without_scope_uses_the_only_matching_scope(workspace: Path) -> 
         {"action": "replace", "old_text": "concise answers", "content": "User wants code first."},
     )
 
-    assert "user Memory" in content(result)
+    assert "User Profile" in content(result)
     assert files(workspace) == (AGENT, "- User wants code first.\n- User's name is Sam.\n")
 
 
 def test_old_text_matching_both_scopes_changes_nothing(workspace: Path) -> None:
     message = failure(one(workspace, {"action": "remove", "old_text": "s"}), "memory_ambiguous")
 
-    assert "both user and agent Memory" in message
+    assert "User Profile" in message and "Agent Memory" in message
     assert "Set scope" in message
     assert files(workspace) == (AGENT, USER)
 
@@ -482,6 +545,18 @@ def test_exact_match_wins_over_loose_equivalents(workspace: Path) -> None:
     content(one(workspace, {"action": "remove", "scope": "user", "old_text": "user's name"}))
     assert files(workspace)[1] == ""
 
+    (workspace / "USER.md").write_bytes(b'- Use "v2" on <prod>.\n- Use "v3" on <prod>.\n')
+    bad, ambiguous, copied = run(
+        workspace,
+        {"action": "remove", "scope": "user", "old_text": r"\"v4\""},
+        {"action": "remove", "scope": "user", "old_text": r"\u003cprod\u003e"},
+        {"action": "remove", "scope": "user", "old_text": r"“use \"v2\" on \u003cprod\u003e.”"},
+    )
+    failure(bad, "memory_no_match")
+    failure(ambiguous, "memory_ambiguous")
+    content(copied)
+    assert files(workspace)[1] == '- Use "v3" on <prod>.\n'
+
 
 def test_loose_whole_matches_of_different_entries_are_ambiguous(workspace: Path) -> None:
     (workspace / "USER.md").write_bytes(b"- Uses tabs.\n- uses TABS.\n")
@@ -491,7 +566,7 @@ def test_loose_whole_matches_of_different_entries_are_ambiguous(workspace: Path)
         "memory_ambiguous",
     )
 
-    assert "- Uses tabs.\n- uses TABS." in message
+    assert listed_entries(message) == ["Uses tabs.", "uses TABS."]
     assert files(workspace)[1] == "- Uses tabs.\n- uses TABS.\n"
 
 
@@ -502,11 +577,9 @@ def test_ambiguous_and_unmatched_text_show_what_can_be_addressed(workspace: Path
         {"action": "replace", "scope": "agent", "old_text": "Postgres", "content": "Postgres 16."},
     )
 
-    assert failure(ambiguous, "memory_ambiguous") == (
-        'old_text "the" matches 2 agent Memory entries; nothing changed. Use a part that '
-        "appears in only one of them:\n- The staging host is reachable only over the VPN.\n"
-        "- Deploys run from the release branch."
-    )
+    assert listed_entries(failure(ambiguous, "memory_ambiguous")) == [
+        line[2:] for line in AGENT.splitlines()[1:]
+    ]
     assert listed_entries(failure(unmatched, "memory_no_match")) == [
         line[2:] for line in AGENT.splitlines()
     ]
@@ -526,6 +599,7 @@ def test_ambiguous_and_unmatched_text_show_what_can_be_addressed(workspace: Path
             }
         },
         {"action": "Edit", "scope": "Agent", "match": "release", "content": "Main."},
+        {"action": "Edit", "Target": "Agent Memory", "oldString": "release", "New-Text": "Main."},
         {"replace": {"scope": "MEMORY.md", "old_text": "release", "new_string": "Main."}},
     ],
 )
@@ -558,9 +632,27 @@ def test_conflicting_replacement_spellings_fail_before_writing(workspace: Path) 
 
 
 def test_remove_accepts_the_entry_text_as_content(workspace: Path) -> None:
-    content(one(workspace, {"action": "remove", "scope": "user", "content": "User's name is Sam."}))
+    content(
+        one(
+            workspace,
+            {"action": "remove", "scope": "User Memory", "content": "User's name is Sam."},
+        )
+    )
 
     assert files(workspace) == (AGENT, "- User prefers concise answers.\n")
+    content(
+        one(
+            workspace,
+            {
+                "action": "remove",
+                "scope": "user",
+                "old_text": "concise",
+                "content": "concise",
+                "project_id": None,
+            },
+        )
+    )
+    assert files(workspace)[1] == ""
 
 
 @pytest.mark.parametrize(
@@ -575,7 +667,17 @@ def test_remove_accepts_the_entry_text_as_content(workspace: Path) -> None:
             '{"action": "remove", "scope": "agent", "old_text": "release"}',
         ),
         ({"action": "replace", "scope": "agent", "content": "Main."}, "# Agent Memory"),
-        ({"action": "add", "content": "User likes tea."}, 'add needs scope: "user"'),
+        ({"action": "add", "content": "User likes tea."}, '"user"'),
+        ({"action": "add", "scope": "user", "content": "a" * 2001}, "2001"),
+        (
+            {"action": "replace", "scope": "agent", "content": "  ", "old_text": "release"},
+            '"action": "remove"',
+        ),
+        ({"action": "remove", "scope": "agent", "old_text": "- "}, "# Agent Memory"),
+        (
+            {"action": "remove", "scope": "agent", "entry_id": 2, "content": "New text"},
+            "Omit content",
+        ),
         (
             {"action": "add", "scope": "agent", "old_text": "release", "content": "Main."},
             "use action replace",
@@ -596,27 +698,37 @@ def test_entry_id_from_older_results_is_refused_with_the_entry_text(workspace: P
     missing = one(workspace, {"action": "remove", "scope": "agent", "entry_id": 9})
     unscoped = one(workspace, {"action": "remove", "entry_id": 2})
 
-    assert failure(positional, "invalid_arguments") == (
-        "Memory entries are addressed by text, not entry_id: positions change as entries change. "
-        'Entry 2 of agent Memory currently reads "The staging host is reachable only over the '
-        'VPN.". If that is the entry you mean, call memory with {"action": "remove", "scope": '
-        '"agent", "old_text": "The staging host is reachable only over the VPN."}. Nothing changed.'
+    assert (
+        '{"action": "remove", "scope": "agent", "old_text": '
+        '"The staging host is reachable only over the VPN."}'
+        in failure(positional, "invalid_arguments")
     )
-    assert "entry 9 does not exist" in failure(missing, "invalid_arguments")
+    assert "entry_id 9" in failure(missing, "invalid_arguments")
+    malformed, incomplete = run(
+        workspace,
+        {"action": "remove", "scope": "agent", "id": "abc"},
+        {"action": "replace", "scope": "agent", "entry_id": 1},
+    )
+    assert listed_entries(failure(malformed, "invalid_arguments"))
+    assert (
+        "content" in failure(incomplete, "invalid_arguments")
+        and '{"action":' not in incomplete["error"]["message"]
+    )
     assert "# User Profile" in failure(unscoped, "invalid_arguments")
     assert files(workspace) == (AGENT, USER)
 
 
 def test_entry_id_agreeing_with_old_text_executes(workspace: Path) -> None:
     agreeing = one(
-        workspace, {"action": "remove", "scope": "agent", "entry_id": 3, "old_text": "release"}
+        workspace, {"action": "remove", "scope": "agent", "entry_id": "3", "old_text": "release"}
     )
     disagreeing = one(
         workspace, {"action": "remove", "scope": "agent", "entry_id": 1, "old_text": "VPN"}
     )
 
     content(agreeing)
-    assert "Entry 1 of agent Memory" in failure(disagreeing, "invalid_arguments")
+    message = failure(disagreeing, "invalid_arguments")
+    assert all(line[2:] in message for line in AGENT.splitlines()[:2])
     assert files(workspace) == (AGENT.replace("- Deploys run from the release branch.\n", ""), USER)
 
 
@@ -628,11 +740,7 @@ def test_full_scope_names_the_excess_and_shows_entries(workspace: Path) -> None:
         one(workspace, {"action": "add", "scope": "user", "content": big + "y"}), "memory_full"
     )
 
-    assert message.startswith(
-        "User Memory would hold 4029/3000 characters; free at least 1029 characters first. "
-        "Nothing changed."
-    )
-    assert "calls in one message run in order" in message
+    assert "4029/3000" in message and "1029" in message
     assert "User prefers concise answers." in listed_entries(message)
     assert files(workspace)[1] == USER + f"- {big}\n"
 
@@ -684,6 +792,16 @@ def test_thrash_guard_cuts_off_repeated_mutation_failures_within_a_run(workspace
     assert "Stop retrying" in error["message"]
     assert error["attempts_made"] == _FAILURES_BEFORE_CUT_OFF + 1
     failure(other_run, "memory_no_match")
+
+    *invalid, ordinary = run(
+        workspace,
+        *[{"action": "replace", "scope": "agent", "old_text": "VPN", "content": " "}] * 4,
+        _FAILING,
+        registry=registry,
+        run_id="malformed",
+    )
+    assert all(r["error"]["code"] == "invalid_arguments" for r in invalid)
+    failure(ordinary, "memory_no_match")
 
 
 def test_thrash_guard_resets_on_successful_mutation(workspace: Path) -> None:

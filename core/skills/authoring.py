@@ -54,6 +54,7 @@ from core.skills._authoring_types import (
     SkillFileChange,
     SkillFileChangeKind,
     SkillFileExistsError,
+    SkillFileMissingError,
     SkillMergeAccessError,
     SkillProtectedError,
     SkillProtection,
@@ -327,8 +328,8 @@ class SkillAuthoringService:
             if normalized == SKILL_FILENAME
             else self._resource_path(skill_dir, normalized)
         )
-        if not target.is_file():
-            raise SkillAuthoringError(f"Skill file not found: {normalized}")
+        if not is_file_strict(target):
+            raise SkillFileMissingError(normalized)
         return target, normalized
 
     def delete(
@@ -514,8 +515,8 @@ class SkillAuthoringService:
             _check_writer(writer)
             skill_dir = self._existing_skill_dir(target_root, skill_name)
             resource_path = self._resource_path(skill_dir, relative_path)
-            if not resource_path.is_file():
-                raise SkillAuthoringError(f"Support file not found: {relative_path}")
+            if not is_file_strict(resource_path):
+                raise SkillFileMissingError(relative_path, support=True)
             history = SkillHistory(skill_dir.parent)
             self._revisions._observe(history, skill_name, skill_dir, writer)
             before = _change_text(resource_path)
@@ -794,6 +795,7 @@ __all__ = [
     "SkillFileChange",
     "SkillFileChangeKind",
     "SkillFileExistsError",
+    "SkillFileMissingError",
     "SkillMergeAccessError",
     "SkillProtectedError",
     "SkillProtection",

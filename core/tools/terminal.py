@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import json
 from collections.abc import Awaitable, Mapping, Sequence
 from copy import deepcopy
@@ -42,6 +43,7 @@ from core.tools.terminal_backend import (
 from core.tools.terminal_manager import (
     TERMINAL_DEFAULT_COLUMNS,
     TERMINAL_DEFAULT_ROWS,
+    TERMINAL_INPUT_MAX_CHARS,
     TERMINAL_MAX_COLUMNS,
     TERMINAL_MAX_ROWS,
     TERMINAL_MIN_COLUMNS,
@@ -213,19 +215,20 @@ async def _handle_terminal(
         await context.revalidate_permissions(force_refresh=True)
         context.permissions.require_ssh_access()
     action = arguments["action"]
-    terminal_id = arguments.get("terminal_id")
+    # Target checks, permission rechecks and the action must use one identifier.
+    terminal_id = optional_string(arguments.get("terminal_id"), field_name="terminal_id") or None
+    if terminal_id != arguments.get("terminal_id"):
+        arguments = {**arguments, "terminal_id": terminal_id}
     owner = _owner(context)
-    if action not in {"start", "list"} and (
-        not isinstance(terminal_id, str) or not terminal_id.strip()
-    ):
+    if action not in {"start", "list"} and terminal_id is None:
         return tool_failure(
             "invalid_arguments",
             f"terminal was not run: {action} needs terminal_id. "
             f"{_terminals_text(terminal_manager, owner, allowed=allowed_computers(context))}",
             retryable=False,
         )
-    if isinstance(terminal_id, str):
-        refusal = _background_task_refusal(context, terminal_id.strip(), action)
+    if terminal_id is not None:
+        refusal = _background_task_refusal(context, terminal_id, action)
         if refusal is not None:
             return tool_failure("not_a_terminal", refusal, retryable=False)
 
@@ -251,7 +254,7 @@ async def _handle_terminal(
                 terminal_manager, projects, context, arguments, scratch_areas, command_checker
             )
         if action == "list":
-            return await _handle_list(terminal_manager, subagents, context)
+            return await _handle_list(terminal_manager, subagents, context, arguments)
         if action == "attach":
             return _handle_attach(terminal_manager, context, arguments)
         if action == "detach":
@@ -290,7 +293,11 @@ async def _handle_terminal(
         )
     except TerminalInputAttachmentChangedError as error:
         code = "terminal_input_unconfirmed" if error.characters_sent else "terminal_not_owned"
-        return tool_failure(code, str(error), retryable=False)
+        return tool_failure(
+            code,
+            f"{error} Check its status with terminal {_call('status', str(terminal_id))}.",
+            retryable=False,
+        )
     except TerminalNotOwnedError:
         return tool_failure(
             "terminal_not_owned",
@@ -338,11 +345,23 @@ async def _handle_terminal(
                 _not_found_program_message(cause, arguments),
                 retryable=False,
             )
-        detail = cause if cause is not None else error
+        if isinstance(cause, PermissionError):
+            recovery = (
+                "Access was denied. Ask the user to check access to the program, its directory "
+                "and the terminal log directory."
+            )
+        elif isinstance(cause, OSError) and (
+            cause.errno == errno.ENOEXEC or getattr(cause, "winerror", None) == 193
+        ):
+            recovery = "The program cannot run on this computer. Pass an executable for this host."
+        else:
+            recovery = (
+                "The terminal could not be opened. Check command, args and workdir. "
+                "If they are correct, ask the user to check the terminal setup."
+            )
         return tool_failure(
             "terminal_launch_failed",
-            f"No terminal was started: the program could not start ({detail}). Check command, "
-            "args and workdir, then start again.",
+            f"No terminal was started. {recovery}",
             retryable=False,
         )
     except PreparationChangedError as error:
@@ -350,15 +369,33 @@ async def _handle_terminal(
     except ToolContractError as error:
         return tool_failure("invalid_arguments", str(error), retryable=False)
     except ComputerError as error:
+        if action == "start" and error.code in {
+            "terminal_command_not_found",
+            "terminal_start_failed",
+        }:
+            reason = (
+                "The Desktop could not find the program or its working directory."
+                if error.code == "terminal_command_not_found"
+                else "The Desktop could not open the terminal."
+            )
+            return tool_failure(
+                error.code,
+                f"No terminal was started. {reason} Check command and workdir on "
+                "that computer, and ask the user to check access if both are correct.",
+                retryable=False,
+            )
         return tool_failure(error.code, error.message, retryable=False)
     except TerminalManagerError as error:
-        message = str(error).rstrip(". ") + "."
-        if isinstance(terminal_id, str) and terminal_id:
-            if action == "kill":
-                message += f" To try again, call terminal {_call('kill', terminal_id)}."
-            message += (
-                f" To see whether {terminal_id} still runs, call terminal "
-                f"{_call('status', terminal_id)}."
+        if action == "kill" and terminal_id:
+            message = (
+                str(error).rstrip(". ") + ". "
+                f"Check its status with terminal {_call('status', terminal_id)} before retrying."
+            )
+        else:
+            check = _call("status", terminal_id) if terminal_id else '{"action": "list"}'
+            message = (
+                "The terminal operation was not confirmed. "
+                f"Check its state with terminal {check} before retrying."
             )
         return tool_failure("terminal_failed", message, retryable=True)
 
@@ -373,19 +410,16 @@ async def _handle_start(
 ) -> JsonObject:
     notes: list[str] = []
     requested_id = arguments.get("terminal_id")
-    if isinstance(requested_id, str) and requested_id.strip():
-        # A live terminal can be what the Agent means to use; a finished one cannot be.
-        if any(
-            item.terminal_id == requested_id and not item.finished
-            for item in terminal_manager.list_terminals()
-        ):
-            raise ToolContractError(
-                f"terminal was not run: start opens a new terminal. To type into "
-                f'{requested_id}, call input with terminal_id "{requested_id}"; to start '
-                "another terminal, omit terminal_id."
-            )
-    else:
-        requested_id = None
+    # A live terminal can be what the Agent means to use; a finished one cannot be.
+    if requested_id and any(
+        item.terminal_id == requested_id and not item.finished
+        for item in terminal_manager.list_terminals()
+    ):
+        raise ToolContractError(
+            f"No terminal was started. {requested_id} is already running. To type into it, "
+            f'call terminal with action "input", terminal_id "{requested_id}" and the intended '
+            "text or key. To start another terminal, omit terminal_id."
+        )
     unsent = _UnsentStartInput.of(arguments)
     raw_command = arguments.get("command")
     command = (
@@ -399,6 +433,13 @@ async def _handle_start(
     columns, rows = _dimensions(arguments, starting=True)
     assert columns is not None and rows is not None
     requested_computer = optional_string(arguments.get("computer_id"), field_name="computer_id")
+    if arguments.get("group") not in (None, ""):
+        notes.append(
+            "group has no effect: the user sees each terminal under the conversation that "
+            "started it."
+        )
+    if arguments.get("name") not in (None, ""):
+        notes.append("name has no effect: the user calls each terminal by its call_name.")
     if context.ssh_directory is not None:
         started = await start_ssh(
             terminal_manager,
@@ -410,7 +451,7 @@ async def _handle_start(
             columns=columns,
             rows=rows,
         )
-        return await _started_result(terminal_manager, context, arguments, started, [], unsent)
+        return await _started_result(terminal_manager, context, arguments, started, notes, unsent)
     if terminal_manager.computers is not None:
         computer = terminal_manager.computers.resolve(context, requested_computer, "terminal")
         if computer.id != "server":
@@ -424,11 +465,23 @@ async def _handle_start(
                 columns=columns,
                 rows=rows,
             )
-            return await _started_result(terminal_manager, context, arguments, started, [], unsent)
-    elif requested_computer not in (None, "server") or "server" not in allowed_computers(context):
-        raise ComputerError(
-            "computer_not_found", "No connected Desktop computer is available. Nothing was started."
-        )
+            return await _started_result(
+                terminal_manager, context, arguments, started, notes, unsent
+            )
+    else:
+        execution = normalize_execution(context.execution)
+        target = requested_computer or execution["computer_id"]
+        if target != "server" or "server" not in execution["allowed_computer_ids"]:
+            recovery = (
+                'To run on the server, explicitly set computer_id to "server".'
+                if "server" in execution["allowed_computer_ids"]
+                else "Ask the user to enable an available computer for this Session."
+            )
+            raise ComputerError(
+                "computer_not_found",
+                f"No terminal was started. Computer {target!r} is unavailable in this Session. "
+                f"{recovery}",
+            )
     # start sends no input: the program gets it once it is ready for it.
     raw_workdir = arguments.get("workdir")
     workdir_value = optional_string(raw_workdir, field_name="workdir")
@@ -440,13 +493,6 @@ async def _handle_start(
     if split_note is not None:
         notes.append(split_note)
     owner = _owner(context)
-    if arguments.get("group") not in (None, ""):
-        notes.append(
-            "group has no effect: the user sees each terminal under the conversation that "
-            "started it."
-        )
-    if arguments.get("name") not in (None, ""):
-        notes.append("name has no effect: the user calls each terminal by its call_name.")
     overlay = None
     if scratch_areas is not None:
         try:
@@ -601,6 +647,7 @@ async def _handle_list(
     terminal_manager: TerminalManager,
     subagents: SubAgentTree | None,
     context: ToolContext,
+    arguments: JsonObject,
 ) -> JsonObject:
     owner = _owner(context)
     allowed = allowed_computers(context)
@@ -621,6 +668,11 @@ async def _handle_list(
         }
         rows.append({key: value for key, value in row.items() if value not in (None, "")})
     data: JsonObject = {"terminals": rows}
+    if arguments.get("computer_id"):
+        data["note"] = (
+            "computer_id does not filter list. It shows terminals on all computers enabled "
+            "for this Session."
+        )
     if context.ssh_directory is not None:
         target = context.ssh_directory
         data["computers"] = [
@@ -768,7 +820,8 @@ async def _handle_status(
         )
     if not attached_here:
         data.update(_attachment_fields(info, owner, holders))
-        data["next"] = _not_attached_text(info, terminal_id)
+        if not info.finished:
+            data["next"] = _not_attached_text(info, terminal_id)
     return tool_success(data)
 
 
@@ -811,6 +864,10 @@ async def _handle_wait(
     _acknowledge_after_persistence(terminal_manager, context, owner, snapshot)
     data = _screen_result(snapshot, view="wait", unseen_from=_unseen_from(snapshot))
     data["wait_ended"] = _wait_end(ended, data)
+    if ended == "timeout" and pattern is None and data["state"] == "running":
+        data["next"] = (
+            "The program is still running. Its next new idle screen or exit arrives as a message."
+        )
     if matched:
         data["matched"] = _matched_line(matched[0])
     return tool_success(_with_notes(data, notes))
@@ -886,6 +943,13 @@ async def _handle_input(
         )
     if key is not None and key not in TERMINAL_KEYS:
         raise ToolContractError(_unknown_key_message(key))
+    # The schema checked references. The terminal receives their substituted values.
+    for field, value in (("text", text), ("data", raw_data)):
+        if isinstance(value, str) and len(value) > TERMINAL_INPUT_MAX_CHARS:
+            raise ToolContractError(
+                f"No input was sent. {field} exceeds {TERMINAL_INPUT_MAX_CHARS} characters "
+                "after expanding references. Use smaller inputs and send the final key only once."
+            )
     # A pattern or a longer wait after input is accepted for other harnesses'
     # habits, not advertised; a pattern makes input wait as wait does.
     pattern, pattern_notes = _wait_pattern(arguments)
@@ -933,8 +997,14 @@ async def _handle_input(
                 "No input was sent. The terminal prompt changed while the input was "
                 "prepared. Call terminal again."
             )
+        current = terminal_manager.terminal(terminal_id, owner)
+        if current.finished or current.finished_at is not None:
+            raise TerminalClosedError("Terminal Session is no longer running")
+        if expected_revision is not None and expected_revision != current.screen_revision:
+            raise TerminalStaleScreenError("Terminal screen changed")
 
     context.add_permission_recheck(check_input_state)
+    await check_input_state()
     checked = await authorize_input(
         command_checker,
         context,
@@ -971,7 +1041,7 @@ async def _handle_input(
         return tool_success(
             {
                 "terminal_id": terminal_id,
-                "note": "nothing was typed, because text, key and data were empty. To see what "
+                "note": "Nothing was typed, because text, key and data were empty. To see what "
                 f"the terminal shows, call terminal {_call('status', terminal_id)}.",
             }
         )
@@ -991,20 +1061,20 @@ async def _handle_input(
         submit = json.dumps({"action": "input", "terminal_id": terminal_id, "key": "enter"})
         if typed.get("pasted") is False:
             # Its line breaks pressed Enter; only the last line waits.
-            unsent = "its line breaks pressed Enter; the text after the last one was typed"
+            unsent = "Its line breaks pressed Enter; the text after the last one was typed"
         else:
-            unsent = "text was typed"
+            unsent = "Text was typed"
         notes.insert(0, f"{unsent} but not submitted. To submit it, call terminal {submit}.")
     key_unsent = sent.get("key_unsent")
     if key_unsent == "ended":
         # The program ended on the text, as on "q" for quit: typing it again
         # would repeat what it did.
-        notes.insert(0, f'text was typed, but key "{key}" was not sent: terminal input had closed.')
+        notes.insert(0, f'Text was typed, but key "{key}" was not sent: terminal input had closed.')
     elif key_unsent == "refused":
         press = json.dumps({"action": "input", "terminal_id": terminal_id, "key": key})
         notes.insert(
             0,
-            f'text was typed, but the terminal refused key "{key}". To press it, call '
+            f'Text was typed, but the terminal refused key "{key}". To press it, call '
             f"terminal {press}.",
         )
     matched: list[str] = []

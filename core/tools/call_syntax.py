@@ -137,7 +137,18 @@ def normalize_call_arguments(
             raise ToolContractError("Too many nested call wrappers; provide one argument object.")
         result: list[tuple[str, str, Any]] = []
         for key, item in obj.items():
-            if key not in properties and canonical_field(key) == key:
+            field = canonical_field(key)
+            # With an array alias named "arguments", an object still wraps the call.
+            if (
+                _format_key(key) == "arguments"
+                and key != field
+                and properties.get(field, {}).get("type") == "array"
+                and (wrapped := _argument_object(item)) is not None
+                and wrapped.keys() != {"item"}
+            ):
+                result.extend(entries(wrapped, depth + 1))
+                continue
+            if key not in properties and field == key:
                 action = _formatted_name(key, actions)
                 if _format_key(key) in {"request", "arguments"} or action is not None:
                     nested = load_json_value(item) if isinstance(item, str) else item
@@ -146,7 +157,6 @@ def normalize_call_arguments(
                         if action is not None:
                             result.append(("action", key, action))
                         continue
-            field = canonical_field(key)
             if field in wrapping_fields:
                 wrapped = _argument_object(item)
                 if wrapped and all(canonical_field(name) in properties for name in wrapped):

@@ -44,6 +44,15 @@ class SkillFileExistsError(SkillAuthoringError):
         self.relative_path = relative_path
 
 
+class SkillFileMissingError(SkillAuthoringError):
+    """The requested package file is missing."""
+
+    def __init__(self, relative_path: str, *, support: bool = False) -> None:
+        kind = "Support" if support else "Skill"
+        super().__init__(f"{kind} file not found: {relative_path}")
+        self.relative_path = relative_path
+
+
 class SkillProtectedError(SkillAuthoringError):
     """A background writer tried to change a Skill it may not change.
 

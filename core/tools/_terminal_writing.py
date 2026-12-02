@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Awaitable, Callable
 from typing import Any, Literal
 
@@ -222,10 +223,12 @@ class TerminalWriting:
             raise write_error
         if isinstance(write_error, ComputerError):
             if text_sent:
+                status = json.dumps({"action": "status", "terminal_id": self.terminal_id})
                 raise ComputerError(
                     write_error.code,
                     f"The preceding {text_sent} characters were sent. For the following key: "
-                    f"{write_error.message} Do not repeat the whole input; inspect status first.",
+                    f"{write_error.message} Check its status with terminal {status} "
+                    "before sending more input.",
                 ) from write_error
             raise write_error
         if isinstance(write_error, TerminalInputUnconfirmedError):

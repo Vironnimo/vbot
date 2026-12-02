@@ -71,6 +71,7 @@ TERMINAL_INPUT_MAX_CHARS = 65_536
 TERMINAL_BRACKETED_PASTE_START = "\x1b[200~"
 TERMINAL_BRACKETED_PASTE_END = "\x1b[201~"
 TERMINAL_INPUT_KEY_SEQUENCES = {
+    "space": " ",
     "enter": "\r",
     "escape": "\x1b",
     "tab": "\t",
@@ -165,9 +166,7 @@ class TerminalInputAttachmentChangedError(TerminalNotOwnedError):
             if characters_sent
             else "No input was sent."
         )
-        super().__init__(
-            f"{outcome} The terminal attachment changed. Check its status before continuing."
-        )
+        super().__init__(f"{outcome} The terminal attachment changed.")
 
 
 class TerminalClosedError(TerminalManagerError):

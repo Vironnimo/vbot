@@ -29,6 +29,7 @@ from core.tools._terminal_permissions import may_attach, permission_scope
 from core.tools._terminal_shell_state import ShellState
 from core.tools.terminal import register_terminal_tool
 from core.tools.terminal_manager import (
+    TERMINAL_INPUT_MAX_CHARS,
     TerminalInfo,
     TerminalManager,
     TerminalOwner,
@@ -318,6 +319,36 @@ async def test_terminal_secret_is_consumed_only_after_approval_and_checks_actual
         )
 
     arguments = {"action": "input", "terminal_id": terminal_id, "data": "{{secret:TOKEN}}\r"}
+    current_revision = terminal_manager.terminal(terminal_id, _OWNER).screen_revision
+    stale = await dispatch_as_executor(
+        registry,
+        input_context(),
+        {**arguments, "expected_screen_revision": current_revision + 1},
+    )
+    assert stale["error"]["code"] == "stale_screen"
+    other = await dispatch_as_executor(
+        registry, make_context(work, permissions=boundary), {"action": "start"}
+    )
+    ended_id = other["data"]["terminal_id"]
+    await terminal_manager.kill(ended_id, _OWNER)
+    closed = await dispatch_as_executor(
+        registry, input_context(), {**arguments, "terminal_id": ended_id}
+    )
+    assert closed["error"]["code"] == "terminal_closed"
+    # The reference fits the schema; substitution pushes the actual input over its limit.
+    reference = "{{secret:TOKEN}}"
+    public = "x" * (TERMINAL_INPUT_MAX_CHARS - len(reference)) + reference
+    for field in ("text", "data"):
+        oversized = await dispatch_as_executor(
+            registry,
+            input_context(),
+            {"action": "input", "terminal_id": terminal_id, field: public},
+        )
+        assert oversized["error"]["code"] == "invalid_arguments"
+        assert factory.adapters[0].writes == [] and requests == []
+        assert (
+            secrets.lookup(SessionAddress("project-a", "agent-a", "session-a"), "TOKEN") is not None
+        )
     refused = await dispatch_as_executor(registry, input_context(), arguments)
     assert not refused["ok"] and factory.adapters[0].writes == []
     assert secrets.lookup(SessionAddress("project-a", "agent-a", "session-a"), "TOKEN") is not None

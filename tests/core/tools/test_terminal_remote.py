@@ -20,6 +20,7 @@ from core.tools.terminal_manager import TerminalManager, TerminalManagerError, T
 from desktop import terminal_execution
 from tests.core.permissions.command_check_support import restricted
 from tests.core.tools.terminal_helpers import call, make_context
+from tests.core.tools.terminal_helpers import manager as manager
 from tests.core.tools.terminal_manager_helpers import AdapterFactory, FakeTree, eventually
 
 
@@ -148,7 +149,7 @@ async def test_remote_terminal_keeps_its_computer_and_enforces_session_grants(
     manager, link, factory = remote
     context = _context(tmp_path, link)
     for invalid in (
-        {"command": "editor", "key": "space"},
+        {"command": "editor", "key": "unknown"},
         {"command": "editor", "key": 5},
         {"command": "editor", "columns": 20},
         {"command": "editor", "rows": 100},
@@ -160,7 +161,12 @@ async def test_remote_terminal_keeps_its_computer_and_enforces_session_grants(
         assert not any(request["operation"] == "start" for request in link.requests)
     command = "editor"
     directory = Path.home()
-    arguments: dict[str, Any] = {"action": "start", "command": command}
+    arguments: dict[str, Any] = {
+        "action": "start",
+        "command": command,
+        "name": "editor",
+        "group": "work",
+    }
     if launch == "relative-program":
         command = Path(sys.executable).name + " tool"
         (tmp_path / command).touch()
@@ -173,11 +179,12 @@ async def test_remote_terminal_keeps_its_computer_and_enforces_session_grants(
         )
     started = await call(manager, context, arguments)
     assert started["ok"], started
+    assert {"group", "name"} <= set(started["data"]["note"].split())
     terminal_id = started["data"]["terminal_id"]
     assert factory.calls[0][0] == [command]
     assert factory.calls[0][1] == directory
     assert started["data"]["computer_id"] == link.connection.info.id
-    duplicate = await call(manager, context, {"action": "start", "terminal_id": terminal_id})
+    duplicate = await call(manager, context, {"action": "start", "terminal_id": f" {terminal_id} "})
     assert duplicate["error"]["code"] == "invalid_arguments"
     assert terminal_id in duplicate["error"]["message"]
     assert len(factory.calls) == 1
@@ -210,6 +217,20 @@ async def test_remote_terminal_keeps_its_computer_and_enforces_session_grants(
         assert refused["error"]["code"] == "computer_not_allowed", refused
     assert (await call(manager, context, {"action": "list"}))["data"] == {"terminals": []}
     assert factory.adapters[0].alive
+
+
+@pytest.mark.asyncio
+async def test_unavailable_selected_desktop_never_starts_on_server(
+    manager: tuple[TerminalManager, AdapterFactory], tmp_path: Path
+) -> None:
+    terminals, factory = manager
+    context = replace(
+        make_context(tmp_path),
+        execution={"computer_id": "pc_laptop", "allowed_computer_ids": ["pc_laptop", "server"]},
+    )
+    result = await call(terminals, context, {"action": "start", "command": "demo"})
+    assert result["error"]["code"] == "computer_not_found"
+    assert factory.calls == []
 
 
 @pytest.mark.asyncio
@@ -643,6 +664,7 @@ async def test_a_refused_native_spawn_is_a_definite_start_failure(
     monkeypatch.setattr(terminal_execution, "spawn_terminal_adapter", refused)
     result = await call(manager, _context(tmp_path, link), {"action": "start", "command": "editor"})
     assert result["error"]["code"] == "terminal_start_failed", result
+    assert "Access is denied" not in result["error"]["message"]
     assert manager.list_for_operator() == []
 
 

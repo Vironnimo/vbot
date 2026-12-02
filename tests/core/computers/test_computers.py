@@ -117,6 +117,7 @@ async def test_selection_requires_exact_identity_grant_capability_and_connection
         with pytest.raises(ComputerError) as refused:
             registry.resolve(selected, value, "terminal")
         assert refused.value.code == code
+        assert computer_id in refused.value.message
     with pytest.raises(ComputerError) as refused:
         registry.resolve(selected, None, "files")
     assert refused.value.code == "computer_capability_unavailable"

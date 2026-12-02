@@ -25,6 +25,8 @@ from core.memory._definitions import (
     MemoryBudgetError,
     MemoryEntry,
     MemoryError,
+    MemoryFileError,
+    MemoryInputError,
     MemoryMatchError,
     MemoryPromptMode,
     MemoryRevertError,
@@ -234,7 +236,12 @@ class MemoryService:
         return self._scope_backend(scope).scope_usage(workspace, scope)
 
     def render_scopes(self, workspace: Path, scopes: Sequence[MemoryScope]) -> str:
-        return self._backend.render_scopes(workspace, scopes)
+        return self.render_scopes_with_count(workspace, scopes)[0]
+
+    def render_scopes_with_count(
+        self, workspace: Path, scopes: Sequence[MemoryScope]
+    ) -> tuple[str, int]:
+        return self._backend.render_scopes_with_count(workspace, scopes)
 
     def read_prompt_files(
         self,
@@ -348,6 +355,8 @@ __all__ = [
     "MemoryBudgetError",
     "MemoryEntry",
     "MemoryError",
+    "MemoryFileError",
+    "MemoryInputError",
     "MemoryMatchError",
     "MemoryPromptMode",
     "MemoryRevertConflict",

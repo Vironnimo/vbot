@@ -395,6 +395,30 @@ def test_missing_description_is_refused_with_the_header(tmp_path: Path, content:
     assert harness.changes == []
 
 
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"action": "create", "name": "empty", "content": "", "description": "Examples."},
+        {"action": "edit", "content": _skill_md(body=" \n")},
+        {"action": "patch", "old_string": "# Demo", "new_string": ""},
+        {"action": "patch", "old_string": "---\n\n# Demo", "new_string": "# Demo"},
+        {"action": "patch", "old_string": "description: Use when demoing.\n", "new_string": ""},
+        {"action": "patch", "old_string": "name: demo\n", "new_string": ""},
+        {"action": "patch", "old_string": "name: demo", "new_string": "name: other"},
+    ],
+)
+def test_authored_skill_keeps_its_header_and_instructions(
+    tmp_path: Path, arguments: dict[str, str]
+) -> None:
+    harness, skill_file = _patch_harness(tmp_path, body="# Demo\n")
+    before = skill_file.read_bytes()
+    result = harness.run({"name": "demo", **arguments})
+    assert result["error"]["code"] == "invalid_arguments"
+    assert skill_file.read_bytes() == before
+    assert not harness.document("empty").exists()
+    assert not harness.invalidated
+
+
 # --- Background reviews -----------------------------------------------------
 
 
@@ -556,13 +580,9 @@ def test_a_librarian_pass_reads_a_skill_again_that_changed_after_it_started(
 
     refused = harness.run(merge, run_kind=RunKind.LIBRARIAN)
 
-    assert refused == tool_failure(
-        "skill_changed",
-        "Skill 'notes' was changed outside this pass after the pass started; nothing "
-        "changed. Load 'notes' again with skill and build your change from that text, or "
-        "leave it as it is.",
-        retryable=False,
-    )
+    assert refused["error"]["code"] == "skill_changed"
+    assert "outside this pass" in refused["error"]["message"]
+    assert "with skill" not in refused["error"]["message"]
     assert "notes" in harness.authoring.records(home)
     # The pass's own changes and changes before it started are not refused.
     for old, new in (("# Demo", "# All"), ("# All", "# Both")):
@@ -675,8 +695,7 @@ _MESSAGE_HEADER = "---\nname: new\ndescription: <what it covers and when to load
         ),
         pytest.param(
             {"action": "patch", "match": "x", "content": "y", "scope": "project"},
-            "skill_manage changes your own Skills and global Skills; Project and bundled Skills "
-            "are read-only here, and nothing changed. Omit scope to change a Skill by its name.",
+            "Unknown scope 'project'",
             id="project-scope",
         ),
         pytest.param(
@@ -740,8 +759,7 @@ _MESSAGE_HEADER = "---\nname: new\ndescription: <what it covers and when to load
         ),
         pytest.param(
             {"action": "patch", "new_string": "# New"},
-            "patch needs old_string, the exact current text to replace, and new_string. Read "
-            'the current text with skill {"name": "demo", "file_path": "SKILL.md"}.',
+            "patch needs old_string",
             id="patch-without-old-string",
         ),
         pytest.param(
@@ -900,6 +918,9 @@ def test_write_file_preserves_intentional_empty_content(tmp_path: Path, existing
 
     assert result["ok"] is True
     assert (skill_file.parent / "assets/empty.txt").read_bytes() == b""
+    repeated = harness.run({**arguments, "content": ""})
+    assert "already" in repeated["data"]["content"].lower()
+    assert not harness.changed_files()
 
 
 def test_write_file_to_skill_md_replaces_the_document(tmp_path: Path) -> None:
@@ -925,12 +946,48 @@ def test_non_skill_file_path_is_rejected(tmp_path: Path) -> None:
         {"action": "write_file", "name": "demo", "file_path": "other/data.txt", "content": "no"}
     )
 
-    assert result["error"]["code"] == "skill_write_rejected"
-    assert (
-        "Support files must live under scripts/ or references/ or assets/"
-        in result["error"]["message"]
-    )
+    assert result["error"]["code"] == "invalid_arguments"
+    assert "other/data.txt" in result["error"]["message"]
     assert not (skill_file.parent / "other").exists()
+
+
+def test_missing_and_unreadable_support_files_report_the_available_recovery(tmp_path: Path) -> None:
+    harness, document = _patch_harness(tmp_path)
+    path = document.parent / "references" / "notes.md"
+    path.parent.mkdir()
+    path.write_bytes(b"\xff")
+    patch = {"action": "patch", "name": "demo", "old_string": "old", "new_string": "new"}
+
+    missing = harness.run({**patch, "file_path": "references/notess.md"})
+    unreadable = harness.run({**patch, "file_path": "references/notes.md"})
+
+    assert missing["error"]["code"] == unreadable["error"]["code"] == "skill_write_rejected"
+    assert "references/notes.md" in missing["error"]["message"]
+    assert (
+        "UTF-8" in unreadable["error"]["message"] and "write_file" in unreadable["error"]["message"]
+    )
+    assert path.read_bytes() == b"\xff"
+
+
+def test_storage_error_reports_an_unconfirmed_write_without_host_details(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    harness = _Harness(tmp_path)
+    create = harness.authoring.create
+
+    def failure(*args: Any, **kwargs: Any) -> None:
+        create(*args, **kwargs)
+        raise PermissionError(13, "localized-host-message", str(harness.document()))
+
+    monkeypatch.setattr(harness.authoring, "create", failure)
+    result = harness.create()
+
+    assert harness.document().is_file()
+    error = result["error"]
+    assert error["code"] == "skill_write_error" and "unconfirmed" in error["message"]
+    assert (
+        "localized-host-message" not in error["message"] and str(tmp_path) not in error["message"]
+    )
 
 
 def test_edit_replaces_complete_skill_document(tmp_path: Path) -> None:
@@ -949,6 +1006,9 @@ def test_edit_replaces_complete_skill_document(tmp_path: Path) -> None:
     text = skill_file.read_text(encoding="utf-8")
     assert "description: Updated." in text
     assert "New body." in text
+    repeated = harness.run({"action": "edit", "name": "demo", "content": text})
+    assert "already" in repeated["data"]["content"].lower()
+    assert not harness.changed_files()
 
 
 @pytest.mark.parametrize("directory", ["demo", "package"])
@@ -1015,7 +1075,7 @@ def test_delete_refuses_conflicting_package_identities(tmp_path: Path, declared_
     [
         # What named the Skill moves to the one that absorbed it, or says it could not.
         pytest.param(
-            {"action": "delete", "name": "old", "absorbed_into": "new"},
+            {"action": "delete", "name": "old", "absorbed_into": " `/new` "},
             None,
             "Deleted Skill 'old'; its instructions now live in Skill 'new'. Its files are "
             "kept in the archive, where the user can restore it.\n"
@@ -1073,10 +1133,11 @@ def test_delete_names_the_skill_that_absorbed_it(
         assert revision.followed == harness.references
         assert harness.merges == [("main", "old", "new", True)]
     else:
-        assert result == tool_failure(code, message, retryable=False)
+        assert result["error"]["code"] == code
+        assert message in result["error"]["message"]
         assert harness.document("old").is_file()
         # A refused delete moves nothing.
-        assert not any(deleted for *_, deleted in harness.merges)
+        assert not harness.merges
 
 
 # --- Names and scopes -------------------------------------------------------
@@ -1088,26 +1149,22 @@ def test_delete_names_the_skill_that_absorbed_it(
         (
             "bundled",
             {"action": "edit", "content": _skill_md(name="foreign")},
-            [
-                "Skill 'foreign' is a bundled Skill — read-only here.",
-                "user-facing Skill controls",
-                "do not edit the package with file or shell tools",
-            ],
+            ["bundled Skill", "read-only"],
         ),
         (
             "project",
             {"action": "patch", "match": "x", "content": "y"},
-            ["is a Project Skill — read-only here."],
+            ["is a Project Skill", "Project source"],
         ),
         (
             "project",
             {"action": "create", "file_path": "references/new.md", "content": "New."},
-            ["is a Project Skill — read-only here."],
+            ["is a Project Skill", "Project source"],
         ),
         (
             "shared",
             {"action": "delete"},
-            ["is shared with you", "only its owner or the user can delete it"],
+            ["is shared with you", "its owner or the user can delete it"],
         ),
         (
             "global",
@@ -1170,16 +1227,13 @@ def test_unknown_name_keeps_plain_not_found(tmp_path: Path, action: str) -> None
         }
     result = harness.run(arguments)
 
-    assert result == tool_failure(
-        "skill_not_found",
-        "You have no Skill named 'no-such-skill'; nothing changed. You have no Skills of "
-        "your own yet; use action create to add one.",
-        retryable=False,
-    )
+    assert result["error"]["code"] == "skill_not_found"
+    assert "no-such-skill" in result["error"]["message"]
+    assert "action create" not in result["error"]["message"]
     assert not harness.home("main").exists()
 
 
-@pytest.mark.parametrize("name", ["demos", "Demo", "xdemo"])
+@pytest.mark.parametrize("name", ["demos", "Demo", "xdemo", "de.mo"])
 @pytest.mark.parametrize("action", ["patch", "create-file"])
 def test_similar_skill_name_is_suggested_and_nothing_is_written(
     tmp_path: Path, name: str, action: str
@@ -1226,6 +1280,21 @@ def test_invocation_marks_and_package_paths_in_the_name(tmp_path: Path) -> None:
     assert written["data"] == {"content": "Wrote references/notes.md of Skill 'demo'."}
     assert (skill_file.parent / "references" / "notes.md").read_bytes() == b"Notes.\n"
 
+    change = {"action": "patch", "old_string": "Notes.", "new_string": "Updated."}
+    other = _global_skill(harness, "demo")
+    for address in (
+        {"name": "demo/SKILL.md"},
+        {"name": "demo/SKILL.md", "file_path": "references/notes.md"},
+        {"name": str(other.parent / "references" / "notes.md")},
+        {"name": "demo", "file_path": str(other.parent / "references" / "notes.md")},
+        {"name": "other/demo/references/notes.md"},
+    ):
+        assert harness.run({**change, **address})["ok"] is False
+    notes = skill_file.parent / "references" / "notes.md"
+    assert notes.read_bytes() == b"Notes.\n"
+    assert harness.run({**change, "action": "edit", "name": "demo", "file_path": str(notes)})["ok"]
+    assert notes.read_bytes() == b"Updated.\n"
+
 
 @pytest.mark.parametrize(
     "arguments",
@@ -1267,6 +1336,7 @@ def test_recognizable_mistakes_write_real_empty_file(
     [
         ('"assets\\empty.txt"', "assets/empty.txt"),
         ("./demo/references/notes.md", "references/notes.md"),
+        ("skills/demo/references/notes.md", "references/notes.md"),
         ("other/references/notes.md", "other/references/notes.md"),
     ],
 )
@@ -1296,6 +1366,18 @@ def _global_skill(harness: _Harness, name: str = "guide") -> Path:
 def test_attended_agents_change_global_skills_but_never_delete_them(tmp_path: Path) -> None:
     harness = _Harness(tmp_path, scopes={"guide": "global"})
     document = _global_skill(harness)
+
+    own = harness.run(
+        {
+            "action": "patch",
+            "name": "guide",
+            "scope": "private",
+            "old_string": "# Steps",
+            "new_string": "# Other",
+        }
+    )
+    assert own["error"]["code"] == "skill_write_rejected"
+    assert "# Steps" in document.read_text()
 
     patched = harness.run(
         {"action": "patch", "name": "guide", "old_string": "# Steps", "new_string": "# Fixed"}
@@ -1366,7 +1448,7 @@ def test_global_scope_reaches_a_global_skill_behind_an_own_one(tmp_path: Path) -
             "changed. Tell the user which change it needs; do not edit its files with file or "
             "shell Tools.",
         ),
-        ("bundled", "Skill 'guide' is a bundled Skill — read-only here."),
+        ("bundled", "bundled Skill"),
     ],
 )
 def test_global_skills_outside_the_global_home_stay_read_only(
@@ -1377,7 +1459,7 @@ def test_global_skills_outside_the_global_home_stay_read_only(
     result = harness.run({"action": "patch", "name": "guide", "old_string": "a", "new_string": "b"})
 
     assert result["error"]["code"] == "skill_write_rejected"
-    assert result["error"]["message"].startswith(message)
+    assert message in result["error"]["message"]
     assert not harness.global_home.exists()
 
 
@@ -1429,7 +1511,7 @@ def test_publish_moves_an_own_skill_into_the_global_home(tmp_path: Path) -> None
         (
             "own",
             RunKind.SKILL_REFLECTION,
-            "skill_write_rejected",
+            "skill_protected",
             "You cannot make a Skill global here; nothing changed. Leave Skill 'notes' as it is.",
         ),
         (
@@ -1763,6 +1845,68 @@ def test_patch_keeps_the_files_curly_quotes_for_a_plain_copy(tmp_path: Path) -> 
     assert _body(skill_file) == "Say “hi” to users.\n"
 
 
+@pytest.mark.parametrize(
+    ("body", "old", "new", "expected"),
+    [
+        (
+            "Run tests.\nCheck output.\n",
+            "1| Run tests.\n2| Check output.",
+            "1| Run tests.\n2| Check results.",
+            "Run tests.\nCheck results.\n",
+        ),
+        (
+            "1| An actual marker.\n",
+            "1| An actual marker.",
+            "1| Keep this marker.",
+            "1| Keep this marker.\n",
+        ),
+        (
+            "Run the complete test\nsuite before merging.\n",
+            "Run the complete test suite before merging.",
+            "Run tests first.",
+            "Run tests first.\n",
+        ),
+        (
+            "First instruction.\nNext instruction.\n",
+            "First instruction.\n",
+            "Changed instruction.",
+            "Changed instruction.\nNext instruction.\n",
+        ),
+    ],
+)
+def test_patch_resolves_copy_formatting_without_losing_file_text(
+    tmp_path: Path, body: str, old: str, new: str, expected: str
+) -> None:
+    harness, skill_file = _patch_harness(tmp_path, body=body)
+    result = harness.run({"action": "patch", "name": "demo", "old_string": old, "new_string": new})
+    assert result["ok"] is True
+    assert _body(skill_file) == expected
+
+
+def test_patch_retry_needs_evidence_of_the_same_passage(tmp_path: Path) -> None:
+    harness, skill_file = _patch_harness(tmp_path, body="Unique first step.\nNew instruction.\n")
+    before = skill_file.read_bytes()
+    args = {"action": "patch", "name": "demo", "file_path": "SKILL.md"}
+    same = harness.run(
+        {
+            **args,
+            "old_string": "Unique first step.\nRemoved instruction.",
+            "new_string": "Unique first step.\nNew instruction.",
+        }
+    )
+    assert same["ok"] is True and not harness.changed_files()
+    unrelated = harness.run(
+        {**args, "old_string": "Completely unrelated.", "new_string": "New instruction."}
+    )
+    assert unrelated["error"]["code"] == "text_not_found"
+    assert "line 10" in unrelated["error"]["message"]
+    join = harness.run(
+        {**args, "old_string": "Unique first step.\n", "new_string": "Unique first step."}
+    )
+    assert join["error"]["code"] == "line_join"
+    assert skill_file.read_bytes() == before
+
+
 def test_patch_decodes_one_extra_level_of_json_escaping_with_a_note(tmp_path: Path) -> None:
     harness, skill_file = _patch_harness(tmp_path)
 
@@ -1775,28 +1919,49 @@ def test_patch_decodes_one_extra_level_of_json_escaping_with_a_note(tmp_path: Pa
         }
     )
 
-    assert result["data"] == {
-        "content": "Patched SKILL.md of Skill 'demo' at line 12.\n"
-        "Note: old_string and new_string arrived with an extra level of JSON escaping "
-        '(such as \\n or \\"); they were applied unescaped.'
-    }
+    assert "12-14" in result["data"]["content"]
+    assert "JSON escaping" in result["data"]["content"]
     assert '2. Tag the release: "v2".\n\n## Pitfalls' in _body(skill_file)
 
 
-def test_patch_keeps_literal_escapes_that_match_the_file(tmp_path: Path) -> None:
-    harness, skill_file = _patch_harness(tmp_path, body='Run `printf "a\\n"` first.\n')
+@pytest.mark.parametrize(
+    ("body", "old", "new", "expected"),
+    [
+        (
+            'Run `printf "a\\n"` first.\n',
+            'printf "a\\n"',
+            'printf "b\\n"',
+            'Run `printf "b\\n"` first.\n',
+        ),
+        (
+            "Start here.\nFinish here.\n",
+            r"Start here.\nFinish here.",
+            r"Use C:\temp\reports",
+            "Use C:\\temp\\reports\n",
+        ),
+        ("Start here.\nFinish here.\n", r"Start here.\nFinish here.", r"Use C:\new\reports", None),
+    ],
+)
+def test_patch_keeps_literal_escapes_that_match_the_file(
+    tmp_path: Path, body: str, old: str, new: str, expected: str | None
+) -> None:
+    harness, skill_file = _patch_harness(tmp_path, body=body)
 
     result = harness.run(
         {
             "action": "patch",
             "name": "demo",
-            "old_string": 'printf "a\\n"',
-            "new_string": 'printf "b\\n"',
+            "old_string": old,
+            "new_string": new,
         }
     )
 
-    assert result["data"] == {"content": "Patched SKILL.md of Skill 'demo' at line 9."}
-    assert _body(skill_file) == 'Run `printf "b\\n"` first.\n'
+    if expected is None:
+        assert result["error"]["code"] == "invalid_arguments"
+        assert _body(skill_file) == body
+    else:
+        assert result["ok"] is True
+        assert _body(skill_file) == expected
 
 
 @pytest.mark.parametrize(
@@ -1850,9 +2015,8 @@ def test_patch_refuses_a_copy_resembling_several_places(tmp_path: Path) -> None:
     )
 
     assert result["error"]["code"] == "ambiguous_match"
-    assert result["error"]["message"].startswith(
-        "old_string does not match exactly and resembles 2 places in SKILL.md of Skill 'demo'"
-    )
+    assert line in result["error"]["message"]
+    assert "2 places" in result["error"]["message"]
     assert skill_file.read_bytes() == before
 
 
@@ -1865,14 +2029,10 @@ def test_patch_miss_names_the_closest_text_and_the_read_call(tmp_path: Path, new
         {"action": "patch", "name": "demo", "old_string": "1. Run pytest.", "new_string": new}
     )
 
-    assert result == tool_failure(
-        "text_not_found",
-        "old_string was not found in SKILL.md of Skill 'demo'; nothing changed.\n"
-        "Closest text at line 11:\n1. Run `pytest`.\n"
-        "Copy the exact current text into old_string. Read the current text with skill "
-        '{"name": "demo", "file_path": "SKILL.md"}.',
-        retryable=False,
-    )
+    assert result["error"]["code"] == "text_not_found"
+    message = result["error"]["message"]
+    assert "1. Run `pytest`." in message and "line 11" in message
+    assert "old_string" in message
     assert skill_file.read_bytes() == before
 
 
@@ -1950,13 +2110,10 @@ def test_ambiguous_patch_changes_nothing_until_replace_all(tmp_path: Path) -> No
     unchanged = skill_file.read_bytes()
     replaced = harness.run({**arguments, "replace_all": True})
 
-    assert rejected == tool_failure(
-        "ambiguous_match",
-        "old_string matches 2 places in SKILL.md of Skill 'demo' (lines 16, 17); nothing "
-        "changed. Include more surrounding text so it matches once, or set replace_all to "
-        "true to change every occurrence.",
-        retryable=False,
-    )
+    assert rejected["error"]["code"] == "ambiguous_match"
+    message = rejected["error"]["message"]
+    assert "replace_all" in message
+    assert "Never deploy on Fridays." in message and "Check the Friday calendar." in message
     assert unchanged == before
     assert replaced["data"] == {"content": "Replaced 2 occurrences in SKILL.md of Skill 'demo'."}
     assert "Friday" not in _body(skill_file)
@@ -2032,7 +2189,16 @@ def test_description_only_edit_preserves_the_skill(
     before = skill_file.read_bytes()
     revisions = harness.authoring.recorded_revisions(harness.home("main"))
 
-    result = harness.run({"action": action, "name": "demo", "description": description})
+    result = harness.run(
+        {
+            "action": action,
+            "name": "demo",
+            "description": description,
+            "content": None if action == "edit" else "",
+            "replace_all": "none",
+            "scope": "null",
+        }
+    )
 
     assert result["ok"] is True
     assert skill_file.read_bytes() == before.replace(b"Use when demoing.", description.encode())

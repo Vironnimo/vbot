@@ -197,6 +197,8 @@ def test_a_patch_reports_only_what_it_introduced(tmp_path: Path) -> None:
     assert unrelated == []
     assert another_date == []
     assert shouted == [SKILL_MANAGE_HINT_EMPHASIS.format(path="SKILL.md", example="ALWAYS")]
+    assert tool.run({"action": "edit", "description": "Use when drafting release notes."}) == []
+    assert tool.run({"action": "edit", "description": "Use when drafting release notes."}) == []
 
 
 def test_support_files_need_a_pointer(tmp_path: Path) -> None:
