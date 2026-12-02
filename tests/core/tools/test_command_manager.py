@@ -2039,6 +2039,24 @@ async def test_aclose_kills_the_remaining_commands_off_the_event_loop_together(
 
 
 @pytest.mark.asyncio
+async def test_aclose_releases_its_output_host_when_checkpoint_flush_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    host = InterpreterHost.in_process()
+    monkeypatch.setattr(command_manager_module, "command_output_host", lambda: host)
+    manager = CommandManager(run_blocking=run_inline)
+
+    async def failed_flush() -> None:
+        raise OSError("checkpoint unavailable")
+
+    monkeypatch.setattr(manager, "flush", failed_flush)
+    with pytest.raises(OSError, match="checkpoint unavailable"):
+        await manager.aclose()
+    with pytest.raises(RuntimeError, match="closed"):
+        host.open(dict)
+
+
+@pytest.mark.asyncio
 async def test_commands_are_forgotten_after_their_retention(harness: Harness) -> None:
     command_id, process = await harness.launch()
     harness.manager.to_background(command_id, deliver=False)

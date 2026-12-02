@@ -370,10 +370,12 @@ class CommandManager:
             tasks.extend(record.pending_tasks())
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
-        await self.flush()
-        if self._owns_output_host:
-            # Waits for the output work already queued.
-            await self._run_blocking(self._output_host.close)
+        try:
+            await self.flush()
+        finally:
+            if self._owns_output_host:
+                # Waits for the output work already queued.
+                await self._run_blocking(self._output_host.close)
         _raise_unconfirmed(
             [record for record, result in zip(records, killed, strict=True) if result is not True]
         )
