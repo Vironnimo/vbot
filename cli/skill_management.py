@@ -8,6 +8,7 @@ from difflib import get_close_matches
 from pathlib import Path
 from typing import Any
 
+from cli._recovery import format_command, target_options
 from cli.formatting import record_fields
 from cli.formatting import string_or_default as _string_or_default
 from cli.rpc_client import rpc_call as _rpc_call
@@ -583,8 +584,19 @@ def _skill_write_result(
     archive_id = payload.data.get("archive_id")
     if method == "skill.delete" and isinstance(archive_id, str):
         lines.append(f"archived as {archive_id}")
-        lines.append(f"Undo: vbot skill restore {archive_id} --scope {scope}")
-    return CommandResult(ok=True, message="\n".join(lines), instance=instance)
+        restore = (
+            "vbot",
+            "skill",
+            "restore",
+            archive_id,
+            "--scope",
+            scope,
+            *target_options(instance),
+        )
+        lines.append(f"Undo: {format_command(restore)}")
+    return CommandResult(
+        ok=True, message="\n".join(lines), instance=instance, attention=tuple(warnings)
+    )
 
 
 _REVISION_KIND_TEXT = {
