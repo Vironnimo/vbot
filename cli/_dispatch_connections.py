@@ -11,16 +11,18 @@ from cli._input import (
     _read_stdin_utf8,
     _read_text_file,
 )
-from cli.channel_management import channel_set_app_token, channel_whatsapp
+from cli.channel_management import channel_set_app_token, channel_set_member_tools, channel_whatsapp
 from cli.extensions_management import extensions_operation
-from cli.model_management import model_forget_wire_facts
+from cli.model_management import model_favorites, model_forget_wire_facts
 from cli.provider_management import (
     provider_connect,
     provider_connect_status,
     provider_custom_delete,
     provider_custom_list,
     provider_custom_save,
+    provider_custom_show,
     provider_disconnect,
+    provider_routes,
     provider_set_enabled,
     provider_unset_key,
     provider_usage_history,
@@ -30,6 +32,8 @@ from cli.server_management import CommandResult, ServerInstance
 from cli.task_model_management import (
     task_model_clear,
     task_model_list,
+    task_model_local_memory,
+    task_model_local_setup,
     task_model_options,
     task_model_set,
     task_model_set_option,
@@ -52,7 +56,7 @@ def dispatch_channel_command(
     channel_status_fn: Callable[[ServerInstance, str], CommandResult],
     set_channel_token: Callable[[ServerInstance, str, str], CommandResult],
     channel_identity_fn: Callable[[ServerInstance, str, str | None], CommandResult],
-    channel_access_fn: Callable[[ServerInstance, str, str], CommandResult],
+    channel_access_fn: Callable[[ServerInstance, str, str | None], CommandResult],
     grant_channel_admin_fn: Callable[[ServerInstance, str, str, str], CommandResult],
     revoke_channel_admin_fn: Callable[[ServerInstance, str, str, str], CommandResult],
 ) -> CommandResult:
@@ -149,6 +153,10 @@ def dispatch_channel_command(
         return channel_identity_fn(instance, args.id, args.user)
     if args.command == "access":
         return channel_access_fn(instance, args.id, args.access_scope_id)
+    if args.command == "set-member-tools":
+        return channel_set_member_tools(
+            instance, args.id, args.access_scope_id, args.mode, args.tools
+        )
     if args.command == "grant-admin":
         return grant_channel_admin_fn(
             instance,
@@ -263,6 +271,8 @@ def dispatch_provider_command(
         return list_providers(instance)
     if args.command == "custom-list":
         return custom_list_fn(instance)
+    if args.command == "custom-show":
+        return provider_custom_show(instance, args.provider)
     if args.command == "custom-save":
         try:
             api_key = _read_stdin_utf8() if args.api_key_stdin else args.api_key
@@ -273,24 +283,28 @@ def dispatch_provider_command(
                 instance=instance,
                 refused=True,
             )
-        wire = None
-        if args.wire_file is not None:
+        definitions: dict[str, Any] = {}
+        for field in ("wire", "models", "defaults"):
+            path = getattr(args, field + "_file")
+            if path is None:
+                continue
             try:
-                wire = json.loads(_read_text_file(args.wire_file))
+                value = json.loads(_read_text_file(path))
             except (OSError, UnicodeError, ValueError) as exc:
                 return CommandResult(
                     ok=False,
-                    message=f"cannot read wire file: {exc}",
+                    message=f"cannot read --{field}-file: {exc}",
                     instance=instance,
                     refused=True,
                 )
-            if not isinstance(wire, dict):
+            if not isinstance(value, dict):
                 return CommandResult(
                     ok=False,
-                    message="wire file must hold a JSON object",
+                    message=f"--{field}-file must hold a JSON object",
                     instance=instance,
                     refused=True,
                 )
+            definitions[field] = value
         return custom_save_fn(
             instance,
             args.provider,
@@ -301,13 +315,16 @@ def dispatch_provider_command(
             api_key=api_key,
             models_endpoint=args.models_endpoint,
             model_ids=args.model,
-            wire=wire,
+            revision=args.revision,
+            **definitions,
             clear_wire=args.clear_wire,
         )
     if args.command == "custom-delete":
         return custom_delete_fn(instance, args.provider)
     if args.command == "status":
         return provider_status_fn(instance, args.provider, args.connection)
+    if args.command == "routes":
+        return provider_routes(instance, args.provider, args.model)
     if args.command == "usage":
         return provider_usage_fn(instance, args.connection)
     if args.command == "usage-history":
@@ -388,6 +405,10 @@ def dispatch_model_command(
         return refresh_models_fn(instance, args.provider)
     if args.command == "forget-wire-facts":
         return forget_wire_facts_fn(instance, args.model, args.connection)
+    if args.command == "favorite-list":
+        return model_favorites(instance)
+    if args.command in {"favorite-add", "favorite-remove"}:
+        return model_favorites(instance, args.model, favorite=args.command == "favorite-add")
     raise ValueError(f"Unsupported model command: {args.command}")
 
 
@@ -487,6 +508,12 @@ def dispatch_task_model_command(
         return unset_option_fn(instance, args.task_type, args.name)
     if args.command == "clear":
         return clear_binding_fn(instance, args.task_type)
+    if args.command == "local-memory":
+        return task_model_local_memory(instance)
+    if args.command == "local-unload":
+        return task_model_local_memory(instance, unload=args.target)
+    if args.command in {"local-status", "local-install", "local-cancel"}:
+        return task_model_local_setup(instance, args.command.removeprefix("local-"), args.target)
     raise ValueError(f"Unsupported task-model command: {args.command}")
 
 

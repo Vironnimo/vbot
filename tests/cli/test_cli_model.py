@@ -280,6 +280,21 @@ def test_model_refresh_fails_and_names_the_providers_it_skipped(
         assert text in out
 
 
+def test_model_favorites_change_one_model_across_connections(rpc: FakeRpc, run_cli: RunCli) -> None:
+    rpc.reply("model.favorites", {"models": ["fake/old"]})
+    rpc.reply("model.set_favorite", {"models": ["fake/old", "fake/chat"]})
+    rpc.reply("model.set_favorite", {"models": ["fake/old"]})
+    assert "fake/old" in run_cli("model", "favorite", "list")[1]
+    for action in ("add", "remove"):
+        code, out, _ = run_cli("model", "favorite", action, "fake/chat::subscription")
+        assert code == 0 and "fake/chat" in out
+    assert rpc.calls == [
+        ("model.favorites", {}),
+        ("model.set_favorite", {"model": "fake/chat", "favorite": True}),
+        ("model.set_favorite", {"model": "fake/chat", "favorite": False}),
+    ]
+
+
 def test_model_refresh_can_target_the_expected_system_database(
     rpc: FakeRpc, instance: ServerInstance, tmp_path: Path
 ) -> None:

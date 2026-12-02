@@ -56,24 +56,34 @@ def _optional_content_from_args(args: argparse.Namespace) -> str | None:
     return None
 
 
+def stdin_is_terminal() -> bool:
+    stdin = sys.stdin
+    return stdin is not None and not getattr(stdin, "closed", False) and stdin.isatty()
+
+
 def _read_secret(prompt: str) -> str:
     """Read a secret from a hidden terminal prompt, or from stdin when it is piped.
 
     Never from the command line, where shell history and process lists keep it.
     """
 
-    stdin = sys.stdin
-    if stdin is not None and stdin.isatty():
+    if stdin_is_terminal():
         import getpass
 
-        return getpass.getpass(prompt)
+        try:
+            return getpass.getpass(prompt)
+        except EOFError:
+            raise OSError("The prompt closed before a value was entered.") from None
     return _read_stdin_utf8()
 
 
 def _read_stdin_utf8(*, preserve_newlines: bool = False) -> str:
     """Read UTF-8 stdin, preserving line endings when they belong to message content."""
 
-    buffer = getattr(sys.stdin, "buffer", None)
-    raw_value = sys.stdin.read() if buffer is None else buffer.read()
+    stdin = sys.stdin
+    if stdin is None or getattr(stdin, "closed", False):
+        raise OSError("Standard input is unavailable. Pipe the input into this command.")
+    buffer = getattr(stdin, "buffer", None)
+    raw_value = stdin.read() if buffer is None else buffer.read()
     text = raw_value.decode("utf-8-sig") if isinstance(raw_value, bytes) else str(raw_value)
     return text if preserve_newlines else text.rstrip("\r\n")

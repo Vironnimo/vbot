@@ -204,48 +204,46 @@ def parse_server_url(text: str) -> ServerAddress:
     if not raw:
         raise ValueError("The server address is empty; pass one like https://vbot.example.com")
     if any(ord(char) < 33 or ord(char) == 127 for char in raw):
-        raise ValueError(f"The server address {raw!r} contains spaces or control characters")
+        raise ValueError("The server address contains spaces or control characters")
     notes: list[str] = []
     try:
-        if "://" not in raw:
+        inferred_scheme = "://" not in raw
+        if inferred_scheme:
             bare_host = urlsplit(f"//{raw}").hostname or ""
             scheme = "http" if is_loopback_host(bare_host) else "https"
-            notes.append(f"Read the server address {raw} as {scheme}://{raw}.")
             raw = f"{scheme}://{raw}"
         parts = urlsplit(raw)
         explicit_port = parts.port
     except ValueError:
-        raise ValueError(f"The server address {text.strip()} has an invalid host or port") from None
+        raise ValueError("The server address has an invalid host or port") from None
     scheme = parts.scheme.lower()
     if scheme not in _DEFAULT_PORTS:
         raise ValueError(
-            f"The server address {text.strip()} must start with https://, or http:// for a "
+            "The server address must start with https://, or http:// for a "
             "server on this computer or a trusted network"
         )
     host = parts.hostname
     if parts.username is not None or parts.password is not None:
-        raise ValueError(
-            "The server address must not contain a user name or password; pass "
-            f"{scheme}://{host or 'host'} without them"
-        )
+        raise ValueError("Remove the user name and password from the server address")
     if not host:
-        raise ValueError(f"The server address {text.strip()} names no host")
+        raise ValueError("The server address names no host")
     if not host.isascii():
         try:
             host = host.encode("idna").decode("ascii")
         except UnicodeError:
-            raise ValueError(f"The server address {text.strip()} has an invalid host") from None
+            raise ValueError("The server address has an invalid host") from None
     if explicit_port == 0:
-        raise ValueError(f"The server address {text.strip()} has an invalid host or port")
+        raise ValueError("The server address has an invalid host or port")
     port = explicit_port or _DEFAULT_PORTS[scheme]
     origin = f"{scheme}://{f'[{host}]' if ':' in host else host}"
     if port != _DEFAULT_PORTS[scheme]:
         origin += f":{port}"
-    rest = parts.path.removeprefix("/")
-    rest += f"?{parts.query}" if parts.query else ""
-    rest += f"#{parts.fragment}" if parts.fragment else ""
-    if rest:
-        notes.append(f"Ignored /{rest} in the server address; the CLI connects to {origin}.")
+    if inferred_scheme:
+        notes.append(f"Read the server address {origin.split('://', 1)[1]} as {origin}.")
+    if parts.path.removeprefix("/") or parts.query or parts.fragment:
+        notes.append(
+            f"Ignored the path, query or fragment in the server address. Connecting to {origin}."
+        )
     return ServerAddress(origin=origin, host=host, port=port, notes=tuple(notes))
 
 

@@ -142,7 +142,7 @@ def project_set_override(
     try:
         value = _coerce_override_value(field, raw_value)
     except ValueError as exc:
-        return CommandResult(ok=False, message=str(exc), instance=instance)
+        return CommandResult(ok=False, message=str(exc), instance=instance, refused=True)
     params = {
         "project_id": project_id,
         "agent_id": agent_id,

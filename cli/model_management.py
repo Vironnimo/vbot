@@ -7,7 +7,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from cli.formatting import record_fields
+from cli.formatting import inline_text, record_fields
 from cli.formatting import string_or_default as _string_or_default
 from cli.rpc_client import rpc_call as _rpc_call
 from cli.server_management import CommandResult, ServerInstance
@@ -78,6 +78,43 @@ def model_forget_wire_facts(
         if count
         else f"no learned wire facts for {scope}"
     )
+    return CommandResult(ok=True, message=message, instance=instance)
+
+
+def model_favorites(
+    instance: ServerInstance, model: str | None = None, *, favorite: bool = True
+) -> CommandResult:
+    """Read favorites or change one Model id without replacing other favorites."""
+    if model is None:
+        payload = _rpc_call(instance, "model.favorites", {})
+    else:
+        model = model.partition("::")[0].strip()
+        payload = _rpc_call(instance, "model.set_favorite", {"model": model, "favorite": favorite})
+    if not payload.ok:
+        return payload.to_command_result()
+    ids = payload.data.get("models")
+    if not isinstance(ids, list) or not all(isinstance(item, str) for item in ids):
+        return CommandResult(
+            ok=False,
+            message="The server did not return the saved favorite Models.",
+            instance=instance,
+        )
+    if model is not None:
+        if (model in ids) != favorite:
+            return CommandResult(
+                ok=False,
+                message=f"The saved favorites do not match the request for {inline_text(model)}.",
+                instance=instance,
+            )
+        state = "is a favorite" if favorite else "is outside the favorites"
+        message = f"{inline_text(model)} {state} across all Connections."
+    else:
+        message = "\n".join(
+            [
+                f"{len(ids)} favorite Models in saved order.",
+                *(f"- {inline_text(item)}" for item in ids),
+            ]
+        )
     return CommandResult(ok=True, message=message, instance=instance)
 
 

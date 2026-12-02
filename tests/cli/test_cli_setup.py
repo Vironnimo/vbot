@@ -267,6 +267,11 @@ def test_setup_if_needed_opens_only_pending_setup_and_skips_without_a_terminal(
     if status != "pending":
         assert status in output.out
         assert instance.url in output.out
+    elif not browser:
+        # Checking saved state can already have started the local server.
+        monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+        assert cli_main.run(argv, resolve=lambda **_kwargs: instance) == 1
+        assert "Nothing was changed." not in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
@@ -330,6 +335,31 @@ def test_service_install_uses_exact_plan_and_explicit_prerequisite_choice(
         {"id": "searxng", "action": "install", "plan_id": "plan-one", "allow_prerequisites": allow},
     )
     assert json.loads(capsys.readouterr().out)["result"]["state"] == "running"
+
+
+def test_service_install_reports_the_server_reason_when_unavailable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    instance = make_instance(tmp_path)
+    request = Mock(
+        return_value=RpcPayload(
+            ok=True,
+            instance=instance,
+            data={
+                "available": False,
+                "message": "test-owned service unavailable",
+                "plan": None,
+            },
+        )
+    )
+    monkeypatch.setattr(_dispatch_service, "rpc_call", request)
+    assert (
+        cli_main.run(["service", "install", "searxng", "--json"], resolve=lambda **_: instance) == 1
+    )
+    assert (
+        json.loads(capsys.readouterr().out)["error"]["message"] == "test-owned service unavailable"
+    )
+    request.assert_called_once_with(instance, "managed_service.get", {"id": "searxng"})
 
 
 @pytest.mark.parametrize(

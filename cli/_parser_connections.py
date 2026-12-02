@@ -18,6 +18,13 @@ from cli._parser_common import (
 )
 
 
+def _platform_id(raw: str) -> str:
+    value = raw.strip()
+    if not value:
+        raise argparse.ArgumentTypeError("Supply a non-empty platform id.")
+    return value
+
+
 def _add_channel_parsers(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     channel_parser = subparsers.add_parser(
         "channel",
@@ -186,6 +193,7 @@ def _add_channel_parsers(subparsers: argparse._SubParsersAction[argparse.Argumen
     identity_parser.add_argument("id", metavar="<channel-id>", help="Channel config id")
     identity_parser.add_argument(
         "--user",
+        type=_platform_id,
         metavar="<user-id>",
         help="Set this previously seen platform user as the Channel account's own identity",
     )
@@ -199,10 +207,36 @@ def _add_channel_parsers(subparsers: argparse._SubParsersAction[argparse.Argumen
     access_parser.add_argument("id", metavar="<channel-id>", help="Channel config id")
     access_parser.add_argument(
         "--group",
-        required=True,
+        type=_platform_id,
         dest="access_scope_id",
         metavar="<group-id>",
-        help="Group access-scope id",
+        help="Show the participants and roles for this group id. Omit to list known group ids.",
+    )
+
+    member_tools = _add_command_parser(
+        channel_subparsers,
+        "set-member-tools",
+        "Set which of the Agent's Tools group members can use",
+        example="channel member-tools set tg-main selected --tool web_search",
+    )
+    member_tools.add_argument("id", metavar="<channel-id>", help="Channel id from channel list")
+    member_tools.add_argument(
+        "mode",
+        choices=("all", "none", "selected", "inherit"),
+        help="Use selected with --tool. Inherit restores the enclosing default.",
+    )
+    member_tools.add_argument(
+        "--tool",
+        dest="tools",
+        action="append",
+        help="Allowed Tool name in selected mode. Repeat for more names.",
+    )
+    member_tools.add_argument(
+        "--group",
+        type=_platform_id,
+        dest="access_scope_id",
+        metavar="<group-id>",
+        help="Group id from channel access. Omit to change the Channel default.",
     )
 
     for command in ("grant-admin", "revoke-admin"):
@@ -215,6 +249,7 @@ def _add_channel_parsers(subparsers: argparse._SubParsersAction[argparse.Argumen
         admin_parser.add_argument("id", metavar="<channel-id>", help="Channel config id")
         admin_parser.add_argument(
             "--group",
+            type=_platform_id,
             required=True,
             dest="access_scope_id",
             metavar="<group-id>",
@@ -222,6 +257,7 @@ def _add_channel_parsers(subparsers: argparse._SubParsersAction[argparse.Argumen
         )
         admin_parser.add_argument(
             "--user",
+            type=_platform_id,
             required=True,
             dest="user_id",
             metavar="<user-id>",
@@ -306,6 +342,18 @@ def _add_provider_parsers(subparsers: argparse._SubParsersAction[argparse.Argume
     list_parser.add_argument(
         "--details", action="store_true", help="Include all Connection and Account state fields"
     )
+    routes = _add_command_parser(
+        provider_subparsers,
+        "routes",
+        "List OpenRouter backend slugs and names for routing settings",
+        example="provider routes openrouter",
+    )
+    routes.add_argument(
+        "provider", choices=("openrouter",), help="Provider that offers a backend routing catalog"
+    )
+    routes.add_argument(
+        "--model", help="Exact OpenRouter Model id. Omit to list routing providers for all Models."
+    )
 
     _add_command_parser(
         provider_subparsers,
@@ -322,12 +370,26 @@ def _add_provider_parsers(subparsers: argparse._SubParsersAction[argparse.Argume
             "--base-url http://127.0.0.1:8080/v1 --auth none --model chat-model"
         ),
     )
+    custom_show = _add_command_parser(
+        provider_subparsers,
+        "custom-show",
+        "Show a complete secret-free Custom Provider definition and its current status",
+        example="provider custom show local-ai",
+    )
+    custom_show.add_argument(
+        "provider", metavar="<provider-id>", help="Exact id from provider custom list"
+    )
     custom_save_parser.add_argument(
         "provider",
         metavar="<provider-id>",
         help="Lowercase, hyphen-separated Custom Provider id",
     )
     custom_save_parser.add_argument("--name", required=True, help="Display name")
+    custom_save_parser.add_argument(
+        "--revision",
+        metavar="<revision>",
+        help="Require the revision from provider custom show to still match.",
+    )
     custom_save_parser.add_argument(
         "--adapter",
         default="openai_compatible",
@@ -354,12 +416,23 @@ def _add_provider_parsers(subparsers: argparse._SubParsersAction[argparse.Argume
         "--models-endpoint",
         help="Discovery path such as /models",
     )
-    custom_save_parser.add_argument(
+    model_source = custom_save_parser.add_mutually_exclusive_group()
+    model_source.add_argument(
         "--model",
         action="append",
         default=[],
         metavar="<model-id>",
-        help="Manual chat Model id; repeat to add several",
+        help="Repeat for multiple ids. Omitting both Model options clears the manual Model list.",
+    )
+    model_source.add_argument(
+        "--models-file",
+        metavar="<path>",
+        help="Replace all manual Models with a JSON object of Model ids and definitions.",
+    )
+    custom_save_parser.add_argument(
+        "--defaults-file",
+        metavar="<path>",
+        help="Replace request defaults with a JSON object. Use {} to clear or omit to keep them.",
     )
     wire_source = custom_save_parser.add_mutually_exclusive_group()
     wire_source.add_argument(
@@ -627,6 +700,24 @@ def _add_model_parsers(subparsers: argparse._SubParsersAction[argparse.ArgumentP
         metavar="<provider>/<model-id>",
         help="Exact Model id from model list",
     )
+    for verb, purpose in (
+        (
+            "list",
+            "List favorite Models in saved order, including Models outside the current catalog",
+        ),
+        ("add", "Mark a Model as a favorite across all its Connections"),
+        ("remove", "Remove a Model from favorites across all its Connections"),
+    ):
+        example = f"model favorite {verb}" + (" openai/gpt-5.2" if verb != "list" else "")
+        favorite = _add_command_parser(
+            model_subparsers, f"favorite-{verb}", purpose, example=example
+        )
+        if verb != "list":
+            favorite.add_argument(
+                "model",
+                metavar="<model-id>",
+                help="Model id from model list or model favorite list",
+            )
     refresh_parser = _add_command_parser(
         model_subparsers, "refresh", MODEL_HELP["refresh"], example="model refresh openrouter"
     )
@@ -663,6 +754,27 @@ def _add_task_model_parsers(
         description=AREA_HELP["task-model"],
     )
     task_model_subparsers = task_model_parser.add_subparsers(dest="command", required=True)
+
+    for verb, purpose in (
+        ("status", "Inspect the installation state of one local engine"),
+        (
+            "install",
+            "Start or join the download and installation of one local engine on the server",
+        ),
+        ("cancel", "Stop installing one local engine and keep downloaded files"),
+        ("memory", "List local Models on the server and show which are loaded or busy"),
+        ("unload", "Release an idle local Model from memory and keep it installed"),
+    ):
+        example = f"task-model local {verb}" + (" local/parakeet" if verb != "memory" else "")
+        local = _add_command_parser(
+            task_model_subparsers, f"local-{verb}", purpose, example=example
+        )
+        if verb != "memory":
+            local.add_argument(
+                "target",
+                metavar="<local-target-id>",
+                help="Exact local/ target id from task-model local memory",
+            )
 
     _add_command_parser(
         task_model_subparsers, "list", TASK_MODEL_HELP["list"], example="task-model list"

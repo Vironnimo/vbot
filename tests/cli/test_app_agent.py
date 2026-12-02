@@ -64,6 +64,10 @@ def test_app_agent_binds_only_instance_selectors(tmp_path: Path) -> None:
         (["permission-profiles", "delete", "custom"], True),
         (["permission-profiles", "list"], False),
         (["permission-profiles", "show", "custom"], False),
+        (["channel", "identity", "group"], False),
+        (["channel", "identity", "group", "--user", "123"], True),
+        (["channel", "admin", "grant", "group", "--group", "1", "--user", "2"], True),
+        (["channel", "member-tools", "set", "group", "inherit"], True),
         (
             [
                 "config",

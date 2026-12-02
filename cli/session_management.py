@@ -169,6 +169,10 @@ def session_create(
     session_id: str | None,
     make_current: bool,
     ssh_directory: dict[str, str] | None = None,
+    *,
+    working_project: str | None = None,
+    workspace: bool = False,
+    overrides: dict[str, object] | None = None,
 ) -> CommandResult:
     """Create a session via `session.create` RPC."""
 
@@ -179,16 +183,36 @@ def session_create(
         params["make_current"] = True
     if ssh_directory is not None:
         params["ssh_directory"] = ssh_directory
+    if workspace or working_project is not None:
+        params["working_project_id"] = working_project
+    if overrides:
+        params["agent_overrides"] = overrides
 
     payload = _rpc_call(instance, "session.create", params)
     if not payload.ok:
         return payload.to_command_result()
-    created_id = _string_or_default(payload.data.get("session_id"), "?")
+    created_id = payload.data.get("session_id")
+    if not isinstance(created_id, str) or not created_id:
+        return CommandResult(False, "The server did not return the created Session id.", instance)
     current_suffix = " (now current)" if make_current else ""
-    where = f" at {ssh_directory['host']}:{ssh_directory['path']}" if ssh_directory else ""
+    where = ""
+    if ssh_directory:
+        where = f" at {inline_text(ssh_directory['host'])}:{inline_text(ssh_directory['path'])}"
+    elif project := payload.data.get("working_project_id"):
+        where = f" in Project {inline_text(project)}"
+    elif workspace:
+        where = " in the Agent's Workspace"
+    model_state = (
+        f"\nModel overrides: {_model_settings_text(payload.data.get('agent_overrides'))}"
+        if overrides
+        else ""
+    )
     return CommandResult(
         ok=True,
-        message=f"created session {created_id} for {agent_id}{where}{current_suffix}",
+        message=(
+            f"created session {inline_text(created_id)} for {inline_text(agent_id)}"
+            f"{where}{current_suffix}{model_state}"
+        ),
         instance=instance,
     )
 
@@ -221,21 +245,26 @@ def session_delete(
     payload = _rpc_call(instance, "session.delete", params)
     if not payload.ok:
         return payload.to_command_result()
-    next_session = f"next session: {_string_or_default(payload.data.get('next_session_id'), '?')}"
-    entry_id = _string_or_default(payload.data.get("archive_entry_id"), "-")
+    next_id = payload.data.get("next_session_id", "unknown")
+    next_session = f"next session: {inline_text(next_id) if next_id else 'none'}"
+    subject = f"session {inline_text(session_id)} for {inline_text(agent_id)}"
+    if payload.data.get("purged") is True:
+        return CommandResult(True, f"deleted {subject} permanently; {next_session}", instance)
+    entry_id = payload.data.get("archive_entry_id")
+    if not isinstance(entry_id, str) or not entry_id or inline_text(entry_id) != entry_id:
+        return CommandResult(
+            False, "The server did not return a usable archive entry id for this Session.", instance
+        )
     attention: tuple[str, ...] = ()
     ok = True
-    if payload.data.get("purged") is True:
-        message = f"deleted session {session_id} for {agent_id} permanently; {next_session}"
-    elif permanent:
+    if permanent:
         clause, attention, ok = unfinished_permanent_delete(instance, payload.data, entry_id)
         message = (
-            f"deleted session {session_id} for {agent_id} (archived as archive entry "
-            f"{entry_id}), {clause}; {next_session}"
+            f"deleted {subject} (archived as archive entry {entry_id}), {clause}; {next_session}"
         )
     else:
         message = (
-            f"deleted session {session_id} for {agent_id} (archived as archive entry "
+            f"deleted {subject} (archived as archive entry "
             f"{entry_id}); {next_session}; restore with: "
             f"{format_command(('vbot', 'archive', 'restore', entry_id, *target_options(instance)))}"
         )
@@ -262,7 +291,10 @@ def session_link_channel(
         return payload.to_command_result()
     return CommandResult(
         ok=True,
-        message=f"linked session {session_id} to channel {channel_id} ({platform_conv_id})",
+        message=(
+            f"linked session {inline_text(session_id)} to channel {inline_text(channel_id)} "
+            f"({inline_text(platform_conv_id)})"
+        ),
         instance=instance,
     )
 
@@ -282,17 +314,18 @@ def session_fork(
     if not payload.ok:
         return payload.to_command_result()
     session = payload.data.get("session")
-    if not isinstance(session, dict):
+    if not isinstance(session, dict) or not isinstance(session.get("id"), str) or not session["id"]:
         return CommandResult(
             ok=False, message="RPC result missing forked session", instance=instance
         )
-    fork_id = _string_or_default(session.get("id"), "?")
+    fork_id = inline_text(session["id"])
     destination = target_agent_id or agent_id
     source = _json_text(session.get("fork_source"))
     return CommandResult(
         ok=True,
         message=(
-            f"forked session {session_id} to {fork_id} for {destination}\nfork_source: {source}"
+            f"forked session {inline_text(session_id)} to {fork_id} for {inline_text(destination)}"
+            f"\nfork_source: {source}"
         ),
         instance=instance,
     )
@@ -318,8 +351,125 @@ def session_rename(
     resolved_agent = _string_or_default(payload.data.get("agent_id"), agent_id)
     return CommandResult(
         ok=True,
-        message=f"renamed session {session_id} for {resolved_agent}\ntitle: {title_text}",
+        message=(
+            f"renamed session {inline_text(session_id)} for {inline_text(resolved_agent)}"
+            f"\ntitle: {inline_text(title_text)}"
+        ),
         instance=instance,
+    )
+
+
+def session_preferences(
+    instance: ServerInstance,
+    agent_id: str,
+    session_id: str,
+    action: str,
+    *,
+    mode: str | None = None,
+    policy: str | None = None,
+) -> CommandResult:
+    """Read the exact Session's settings, or change one preference in one RPC."""
+    params: dict[str, object] = {"agent_id": agent_id, "session_id": session_id}
+    if action == "settings":
+        method = "session.get"
+    elif action in {"pin", "unpin"}:
+        method = "session.set_pinned"
+        params["pinned"] = action == "pin"
+    elif action == "fast-mode":
+        method = "session.set_fast_mode"
+        params["enabled"] = mode == "on"
+    elif action == "notifications":
+        method = "session.notification_policy"
+        params["policy"] = policy
+    else:
+        raise ValueError(f"Unsupported Session preference: {action}")
+    payload = _rpc_call(instance, method, params)
+    if not payload.ok:
+        return payload.to_command_result()
+    subject = f"Session {inline_text(session_id)} for {inline_text(agent_id)}"
+    data = payload.data
+    session = data.get("session")
+    if action == "settings" and "session" in data and session is None:
+        return CommandResult(False, f"{subject} was not found.", instance)
+    if action == "settings" and isinstance(session, dict) and session.get("id") == session_id:
+        message = "\n".join(
+            (
+                subject,
+                f"Pinned: {'yes' if session.get('pinned_at') else 'no'}",
+                f"Fast Mode: {'on' if session.get('fast_mode') else 'off'}",
+                f"Notifications: {inline_text(session.get('notification_policy'))}",
+                f"Working Project: {inline_text(session.get('working_project_id'))}",
+                f"Model overrides: {_model_settings_text(session.get('agent_overrides'))}",
+                f"Execution: {_json_text(session.get('execution'))}",
+            )
+        )
+    elif action in {"pin", "unpin"} and "pinned_at" in data:
+        message = f"{subject}: {'pinned' if data['pinned_at'] else 'unpinned'}"
+    elif action == "fast-mode" and isinstance(data.get("fast_mode"), bool):
+        message = f"{subject}: Fast Mode {'on' if data['fast_mode'] else 'off'}"
+    elif (
+        action == "notifications"
+        and isinstance(session, dict)
+        and session.get("notification_policy") in ("all", "errors", "muted")
+    ):
+        message = f"{subject}: notifications {session['notification_policy']}"
+    else:
+        return CommandResult(
+            False, f"The server did not return the requested settings for {subject}.", instance
+        )
+    return CommandResult(True, message, instance)
+
+
+def session_set_model(
+    instance: ServerInstance,
+    agent_id: str,
+    session_id: str,
+    overrides: dict[str, object],
+    *,
+    remember: bool,
+) -> CommandResult:
+    """Patch selected Model settings; the server reports the effective values."""
+    if not overrides:
+        return CommandResult(
+            False, "Choose at least one Model setting to change or clear.", instance, refused=True
+        )
+    if remember and (
+        set(overrides) - {"model", "thinking_effort"}
+        or ("model" in overrides and overrides["model"] is None)
+    ):
+        return CommandResult(
+            False,
+            "--remember accepts an explicit Model or thinking effort. "
+            "Omit it to change only this Session.",
+            instance,
+            refused=True,
+        )
+    params: dict[str, object] = {
+        "agent_id": agent_id,
+        "session_id": session_id,
+        "agent_overrides": overrides,
+    }
+    if remember:
+        params["remember"] = True
+    payload = _rpc_call(instance, "session.set_agent_overrides", params)
+    if not payload.ok:
+        return payload.to_command_result()
+    if not isinstance(payload.data.get("agent_overrides"), dict) or not isinstance(
+        payload.data.get("effective"), dict
+    ):
+        return CommandResult(
+            False, "The server did not return the saved Session Model settings.", instance
+        )
+    scope = (
+        f"Updated Model settings for Session {inline_text(session_id)} of {inline_text(agent_id)}"
+    )
+    if remember:
+        scope += " and this Agent's start values for new Sessions"
+    return CommandResult(
+        True,
+        f"{scope}\nModel overrides: {_model_settings_text(payload.data['agent_overrides'])}"
+        f"\nEffective: {_json_text(payload.data['effective'])}",
+        instance,
     )
 
 
@@ -411,6 +561,8 @@ def _format_session_row(session: object) -> str:
     session_id = _string_or_default(session.get("id"), "?")
     last_active_at = _string_or_default(session.get("last_active_at"), "-")
     fields = [f"- id={inline_text(session_id)}", f"last_active_at={inline_text(last_active_at)}"]
+    if session.get("pinned_at"):
+        fields.append("pinned=yes")
     owner = session.get("agent_address")
     if isinstance(owner, str):
         fields.append(f"agent={inline_text(owner)}")
@@ -443,7 +595,14 @@ def _format_session_row(session: object) -> str:
     return record_fields(fields)
 
 
+def _model_settings_text(value: object) -> str:
+    if not isinstance(value, dict):
+        return "-"
+    fields = ("model", "thinking_effort", "thinking_effort_default", "temperature", "top_p")
+    return _json_text({field: value[field] for field in fields if field in value})
+
+
 def _json_text(value: object) -> str:
     if value is None:
         return "-"
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return inline_text(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")))

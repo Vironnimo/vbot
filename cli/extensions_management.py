@@ -13,12 +13,11 @@ from __future__ import annotations
 
 import json
 import re
-import sys
 from collections.abc import Sequence
 from difflib import get_close_matches
 from typing import Any
 
-from cli._input import _read_text_file, document_file_review
+from cli._input import _read_stdin_utf8, _read_text_file, document_file_review
 from cli.formatting import string_or_default as _string_or_default
 from cli.rpc_client import rpc_call as _rpc_call
 from cli.server_management import CommandResult, ServerInstance
@@ -542,7 +541,18 @@ def extensions_operation(instance: ServerInstance, name: str, tokens: list[str])
     catalog = _rpc_call(instance, "extensions.operation", {"name": name, "operation": "describe"})
     if not catalog.ok:
         return catalog.to_command_result()
-    operations = catalog.data.get("operations", [])
+    operations = catalog.data.get("operations")
+    if not isinstance(operations, list) or any(
+        not isinstance(item, dict)
+        or not isinstance(item.get("name"), str)
+        or not isinstance(item.get("parameters"), dict)
+        for item in operations
+    ):
+        return CommandResult(
+            ok=False,
+            message="The Extension operation catalog is unreadable. No operation ran.",
+            instance=instance,
+        )
     if tokens in (["operations"], ["--help"]):
         summary = [
             {key: item.get(key) for key in ("name", "description", "secret")} for item in operations
@@ -601,16 +611,16 @@ def extensions_operation(instance: ServerInstance, name: str, tokens: list[str])
 def _operation_arguments(operation: dict[str, Any], tokens: list[str]) -> dict[str, Any]:
     arguments: dict[str, Any] = {}
     remaining = list(tokens)
+    if operation.get("secret") and remaining != ["--stdin"]:
+        raise ValueError(
+            "Supply the entire secret operation input as a JSON object through --stdin."
+        )
     stdin_used = "--stdin" in remaining
     if stdin_used:
         remaining.remove("--stdin")
         arguments = json.loads(_read_stdin())
         if not isinstance(arguments, dict):
             raise ValueError("Extension input must be a JSON object")
-    elif operation.get("secret"):
-        raise ValueError(
-            "This operation requires --stdin so credentials do not enter shell arguments"
-        )
     properties = operation["parameters"].get("properties", {})
     # A string property with ``contentMediaType`` is a document: its argument
     # names a file, or ``-`` for standard input, so its text never enters the
@@ -670,6 +680,10 @@ def _operation_arguments(operation: dict[str, Any], tokens: list[str]) -> dict[s
                 f"choose from {', '.join(str(choice) for choice in choices)}.{hint}"
             )
     sources = {key: arguments[key] for key in documents if key in named}
+    if sum(source == "-" for source in sources.values()) > 1:
+        raise ValueError(
+            "Only one document can use standard input. Supply the other documents as files."
+        )
     if review_files := document_file_review.get():
         sources.update(
             review_files({key: source for key, source in sources.items() if source != "-"})
@@ -680,9 +694,12 @@ def _operation_arguments(operation: dict[str, Any], tokens: list[str]) -> dict[s
 
 
 def _read_stdin() -> str:
-    stream = getattr(sys.stdin, "buffer", None)
-    raw = stream.read().decode("utf-8") if stream is not None else sys.stdin.read()
-    return raw.lstrip("﻿")
+    try:
+        return _read_stdin_utf8(preserve_newlines=True).lstrip("\ufeff")
+    except UnicodeError:
+        raise ValueError("Standard input must be UTF-8. No operation ran.") from None
+    except OSError as exc:
+        raise ValueError(f"Cannot read standard input: {exc}") from None
 
 
 def _read_document(key: str, source: str, *, stdin_used: bool) -> str:

@@ -52,6 +52,7 @@ from cli._parser_operations import (
     _add_devices_parsers,
     _add_performance_parsers,
     _add_statistics_parsers,
+    add_background_status_parsers,
 )
 from cli._parser_service import add_service_parser
 from cli._parser_setup import add_setup_parser
@@ -213,6 +214,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_config_parsers(subparsers)
     _add_debug_parsers(subparsers)
     _add_performance_parsers(subparsers)
+    add_background_status_parsers(subparsers)
     _add_doctor_parsers(subparsers)
     help_parser = subparsers.add_parser("help", help="Show help for any command path")
     help_parser.add_argument("path", nargs="*", help="Command path, e.g. skill create")
@@ -224,8 +226,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = build_parser()
     tokens = list(sys.argv[1:] if argv is None else argv)
     root_output, root_target = _take_root_options(parser, tokens)
-    if tokens and tokens[0] == "help":
-        tokens = [*tokens[1:], "--help"]
+    help_request = bool(tokens and tokens[0] == "help")
+    if help_request:
+        tokens.pop(0)
     if tokens and tokens[0] in AREA_ALIASES:
         tokens[0] = AREA_ALIASES[tokens[0]]
     _normalize_extension_operation(tokens)
@@ -236,20 +239,38 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             "Server lifecycle commands run on the machine that owns the server."
         )
     selected, command_end = _select_command(parser, tokens)
-    if command_end == len(tokens) and any(
-        isinstance(action, argparse._SubParsersAction) for action in selected._actions
-    ):
+    is_group = any(isinstance(action, argparse._SubParsersAction) for action in selected._actions)
+    if is_group and tokens[command_end : command_end + 1] == ["--"]:
+        selected.error("Place -- after the command path, before the command's positional values.")
+    if help_request:
+        # A leaf can own a REMAINDER (Extension operations). Never dispatch a help request.
+        if is_group and command_end < len(tokens) and tokens[command_end] not in {"--help", "-h"}:
+            children = next(
+                a for a in selected._actions if isinstance(a, argparse._SubParsersAction)
+            )
+            token = tokens[command_end]
+            matches = get_close_matches(token, children.choices, n=1)
+            selected.error(
+                "Unknown command in the requested help path."
+                + (f" Did you mean '{matches[0]}'?" if matches else "")
+            )
+        selected.print_help()
+        selected.exit()
+    if command_end == len(tokens) and is_group:
         tokens.append("--help")
     # Let the selected command own validation and defaults. Inserting before its
     # positionals also keeps Extension operation payloads after their own boundary.
     if tokens[command_end : command_end + 1] in (["--help"], ["-h"]):
         command_end += 1
-    tokens[command_end:command_end] = root_target
+    if not is_group:
+        tokens[command_end:command_end] = root_target
     if isinstance(parser, _CliParser):
         parser._error_help_path = selected.prog
         if isinstance(selected, _CliParser):
             parser._selected_parser = selected
     args = parser.parse_args(tokens)
+    if getattr(args, "port", None) is not None and not 1 <= args.port <= 65535:
+        parser.error("--port requires a number from 1 to 65535")
     if getattr(args, "area", None) == "extensions":
         action = getattr(args, "command", None)
         if action == "set":
@@ -261,6 +282,15 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     if root_output is not None and not hasattr(args, "output"):
         args.output = root_output
     explicit_target = getattr(args, "_target_arguments", {})
+    for field, upper in (
+        ("temperature", 2),
+        ("top_p", 1),
+        ("default_temperature", 2),
+        ("default_top_p", 1),
+    ):
+        number = getattr(args, field, None)
+        if number is not None and not 0 <= number <= upper:
+            parser.error(f"--{field.replace('_', '-')} requires a number from 0 to {upper}")
     if hasattr(args, "address"):
         _take_server_address(parser, args, explicit_target)
     if getattr(args, "url", None) is not None and {"host", "port"} & explicit_target.keys():
@@ -299,10 +329,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             parser.error("--json is only available with vbot setup status or vbot setup finish")
     if getattr(args, "area", None) == "archive" and args.command == "purge":
         _check_archive_purge_selection(parser, args)
-    if args.area in {"update", "rollback"}:
-        from cli._parser_lifecycle import check_version_arguments
+    if args.area in {"update", "rollback", "application"}:
+        from cli._parser_lifecycle import check_application_arguments
 
-        check_version_arguments(parser, args)
+        check_application_arguments(parser, args)
     return args
 
 
@@ -329,7 +359,7 @@ def _take_server_address(
         args.url is not None
         and parse_server_url(args.url).origin != parse_server_url(address).origin
     ):
-        parser.error(f"<url> and --url name different servers; keep only {address}")
+        parser.error("<url> and --url name different servers. Pass the intended server once.")
     args.url = address
     args._target_arguments = {**explicit, "url": address}
 
@@ -418,7 +448,9 @@ def _check_chat_arguments(parser: argparse.ArgumentParser, args: argparse.Namesp
     args.open_tui = False
     if args.prompt is not None or args.prompt_file is not None or args.attachments:
         return
-    if not _stdin_is_terminal():
+    from cli._input import stdin_is_terminal
+
+    if not stdin_is_terminal():
         return
     tui_options = not (
         args.slash_command
@@ -434,12 +466,6 @@ def _check_chat_arguments(parser: argparse.ArgumentParser, args: argparse.Namesp
         args.open_tui = True
         return
     parser.error("chat needs a message: pass <prompt>, use --file, or pipe it on stdin")
-
-
-def _stdin_is_terminal() -> bool:
-    """A terminal stdin (or none) cannot supply an omitted message without prompting."""
-    stdin = sys.stdin
-    return stdin is None or stdin.isatty()
 
 
 def _select_command(

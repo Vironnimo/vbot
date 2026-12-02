@@ -252,7 +252,7 @@ def test_provider_usage_prints_the_live_usage_snapshot(
 
     code, out, _err = run_cli("provider", "usage", *options)
 
-    assert code == 0
+    assert code == (1 if provider.get("error") else 0)
     assert rpc.calls == [("provider.usage", params)]
     assert out.splitlines() == [
         "provider usage:",
@@ -404,6 +404,35 @@ def test_provider_history_lists_recorded_usage_samples(
             "generated_at: 2026-08-25T12:00:00+00:00",
             *expected,
         ]
+
+
+@pytest.mark.parametrize(
+    ("model", "native"),
+    [
+        ("openrouter/author/model::api-key", "author/model"),
+        ("openrouter/auto", "openrouter/auto"),
+        ("openrouter/openrouter/auto", "openrouter/auto"),
+        ("openrouter/free", "openrouter/free"),
+        ("openrouter/openrouter/free", "openrouter/free"),
+    ],
+)
+def test_provider_routes_reports_the_model_specific_backend_ids(
+    rpc: FakeRpc, run_cli: RunCli, model: str, native: str
+) -> None:
+    rpc.reply("provider.routing_options", {"providers": [{"slug": "one/turbo", "name": "One"}]})
+    code, out, _ = run_cli("provider", "routes", "openrouter", "--model", model)
+    assert code == 0 and "one/turbo" in out
+    assert rpc.calls == [
+        ("provider.routing_options", {"provider_id": "openrouter", "model_id": native})
+    ]
+
+
+def test_provider_usage_names_unreported_requested_connections(
+    rpc: FakeRpc, run_cli: RunCli
+) -> None:
+    rpc.reply("provider.usage", {"providers": []})
+    code, out, _ = run_cli("provider", "usage", "--connection", "unknown")
+    assert code == 1 and "unknown" in out
 
 
 def test_provider_history_clear_requires_confirmation(rpc: FakeRpc, run_cli: RunCli) -> None:

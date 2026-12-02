@@ -496,6 +496,30 @@ def test_channel_access_commands_use_additive_actions_and_print_the_saved_state(
     ]
     for out in outputs[2:]:
         assert out.splitlines()[1:6] == access
+    code, groups, _ = run_cli("channel", "access", "tg-assistant")
+    assert code == 0 and "-100" in groups
+    code, missing, _ = run_cli("channel", "access", "tg-assistant", "--group", "other")
+    assert code == 1 and "-100" in missing and "other" in missing
+
+
+def test_channel_member_tools_targets_one_scope_and_reports_the_effective_ceiling(
+    rpc: FakeRpc, run_cli: RunCli
+) -> None:
+    policy = {"mode": "selected", "allowed": ["web_search"]}
+    rpc.reply("channel.member_tools.set", {"member_tools": policy, "groups": []})
+    prefix = ("channel", "member-tools", "set", "tg")
+    assert run_cli(*prefix, "all", "--tool", "web_search")[0] == 2
+    assert run_cli(*prefix, "selected")[0] == 2
+    with pytest.raises(SystemExit) as empty:
+        run_cli(*prefix, "inherit", "--group", "  ")
+    assert empty.value.code == 2
+    for args in (("selected", "--tool", "web_search"), ("inherit", "--group", " room ")):
+        code, out, _ = run_cli(*prefix, *args)
+        assert code == 0 and "web_search" in out
+    assert rpc.calls == [
+        ("channel.member_tools.set", {"id": "tg", "policy": policy}),
+        ("channel.member_tools.set", {"id": "tg", "access_scope_id": "room", "policy": None}),
+    ]
 
 
 def test_channel_whatsapp_status_omits_the_private_qr_and_reports_setup_attention(

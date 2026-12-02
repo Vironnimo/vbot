@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 import re
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from difflib import get_close_matches
 from typing import Any, override
 
@@ -34,15 +34,22 @@ _VALUE_LINES = (
 )
 
 
-def duration_argument(raw: str) -> timedelta:
-    """``30m``, ``8h``, ``7d`` or ``2w``, as the ``/secret`` command takes them."""
+def expiry_from_duration(raw: str) -> datetime:
+    """Resolve a relative expiry while argument errors still identify --for."""
     match = _DURATION.fullmatch(raw.strip())
-    if match is None or int(match.group(1)) <= 0:
-        raise argparse.ArgumentTypeError(
-            f"{raw!r} is no duration; use minutes, hours, days or weeks such as 30m, 8h, 7d or 2w"
-        )
-    unit = _DURATION_UNITS[match.group(2)[0].lower()]
-    return timedelta(**{unit: int(match.group(1))})
+    if match is not None:
+        try:
+            amount = int(match.group(1))
+            if amount > 0:
+                unit = _DURATION_UNITS[match.group(2)[0].lower()]
+                return datetime.now(UTC) + timedelta(**{unit: amount})
+        except ValueError, OverflowError:
+            raise argparse.ArgumentTypeError(
+                "This duration exceeds the supported expiry date. Use a shorter duration."
+            ) from None
+    raise argparse.ArgumentTypeError(
+        f"{raw!r} is no duration; use minutes, hours, days or weeks such as 30m, 8h, 7d or 2w"
+    )
 
 
 def time_argument(raw: str) -> datetime:
@@ -135,13 +142,14 @@ def _add_expiry(
     expiry = parser.add_mutually_exclusive_group()
     expiry.add_argument(
         "--for",
-        dest="duration",
-        type=duration_argument,
+        dest="expires_at",
+        type=expiry_from_duration,
         metavar="<duration>",
         help=f"Delete the Secret after this time, such as 30m, 8h, 7d or 2w. {omit}",
     )
     expiry.add_argument(
         "--until",
+        dest="expires_at",
         type=time_argument,
         metavar="<time>",
         help=(
@@ -384,6 +392,12 @@ def _add_agent_secrets_parsers(
         example="agent-secrets source entries <source>",
     )
     _add_source_target(entries)
+    entries.add_argument(
+        "--offset",
+        type=int,
+        default=0,
+        help="Number of matching entries to skip. Omit to start at the first entry.",
+    )
     entries.add_argument(
         "--container",
         metavar="<name>",

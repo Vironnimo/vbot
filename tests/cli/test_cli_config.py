@@ -305,6 +305,20 @@ def test_config_patch_without_operations_sends_nothing(rpc: FakeRpc, run_cli: Ru
             "RPC result missing settings patch result",
             id="malformed-patch-result",
         ),
+        pytest.param(
+            ("config", "raw"),
+            "settings.get_raw",
+            None,
+            "missing Settings document",
+            id="missing-raw-document",
+        ),
+        pytest.param(
+            ("config", "effective"),
+            "settings.values",
+            None,
+            "missing Settings document",
+            id="missing-effective-document",
+        ),
     ],
 )
 def test_config_reports_a_failed_request(

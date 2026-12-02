@@ -94,6 +94,7 @@ def agent_secrets_add(
             instance,
             "Secret names start with a letter and use letters, digits and underscores, such "
             "as GITHUB_TOKEN. Nothing was stored.",
+            before_request=True,
         )
     kind = kind or ("login" if user is not None else "token")
     if user is not None and kind != "login":
@@ -101,6 +102,7 @@ def agent_secrets_add(
             instance,
             f"--user is a login's username; a {kind} Secret has none. Nothing was stored. "
             "Drop --user, or use --kind login.",
+            before_request=True,
         )
     overview = _overview(instance)
     if isinstance(overview, CommandResult):
@@ -287,7 +289,7 @@ def agent_secrets_reveal(instance: ServerInstance, target: str, field: str | Non
         + _command(instance, "reveal", target, *(["--field", field] if field else [])),
     )
     if refusal is not None:
-        return _refused(instance, refusal)
+        return _refused(instance, refusal, before_request=True)
     overview = _overview(instance)
     if isinstance(overview, CommandResult):
         return overview
@@ -327,7 +329,7 @@ def agent_secrets_answer(
         f"terminal: {_command(instance, 'answer', target)}. Nothing was stored.",
     )
     if refusal is not None:
-        return _refused(instance, refusal)
+        return _refused(instance, refusal, before_request=True)
     overview = _overview(instance)
     if isinstance(overview, CommandResult):
         return overview
@@ -381,7 +383,7 @@ def agent_secrets_decline(instance: ServerInstance, target: str) -> CommandResul
         f"terminal: {_command(instance, 'decline', target)}. Nothing was changed.",
     )
     if refusal is not None:
-        return _refused(instance, refusal)
+        return _refused(instance, refusal, before_request=True)
     overview = _overview(instance)
     if isinstance(overview, CommandResult):
         return overview
@@ -426,7 +428,7 @@ def agent_secrets_source_unlock(
         f"{_command(instance, 'source', 'unlock', target)}. Nothing was unlocked.",
     )
     if refusal is not None:
-        return _refused(instance, refusal)
+        return _refused(instance, refusal, before_request=True)
     overview = _overview(instance)
     if isinstance(overview, CommandResult):
         return overview
@@ -492,8 +494,17 @@ def agent_secrets_source_lock(instance: ServerInstance, target: str) -> CommandR
 
 
 def agent_secrets_source_entries(
-    instance: ServerInstance, target: str, *, container: str | None, query: str | None
+    instance: ServerInstance,
+    target: str,
+    *,
+    container: str | None,
+    query: str | None,
+    offset: int = 0,
 ) -> CommandResult:
+    if offset < 0:
+        return CommandResult(
+            ok=False, instance=instance, refused=True, message="--offset needs 0 or more."
+        )
     overview = _overview(instance)
     if isinstance(overview, CommandResult):
         return overview
@@ -507,7 +518,9 @@ def agent_secrets_source_entries(
     if not payload.ok:
         return payload.to_command_result()
     label = inline_text(source.get("label") or source.get("name"))
-    entries = _items(payload.data, "entries")
+    entries = payload.data.get("entries")
+    if not isinstance(entries, list) or not all(isinstance(entry, dict) for entry in entries):
+        return _missing(instance, "entries")
     if query:
         needle = query.casefold()
         entries = [item for item in entries if needle in str(item.get("title", "")).casefold()]
@@ -517,25 +530,33 @@ def agent_secrets_source_entries(
             f" whose title contains {inline_text(query)!r}" if query else "",
         ]
     )
-    lines = [
-        f"{label} has no entries{scope}."
-        if not entries
-        else f"{_count(len(entries), 'entry', 'entries')}{scope} in {label}"
-        + (f"; showing the first {ENTRY_LIMIT}:" if len(entries) > ENTRY_LIMIT else ":")
-    ]
-    lines.extend(_entry_row(entry) for entry in entries[:ENTRY_LIMIT])
+    page = entries[offset : offset + ENTRY_LIMIT]
+    total = len(entries)
+    if not entries:
+        heading = f"{label} has no entries{scope}."
+    elif not page:
+        heading = f"No entries remain at offset {offset} in {label} ({total} matches{scope})."
+    else:
+        heading = f"{_count(total, 'entry', 'entries')}{scope} in {label}"
+        if offset or len(page) < total:
+            heading += f"; showing {offset + 1} to {offset + len(page)}"
+        heading += ":"
+    lines = [heading, *(_entry_row(entry) for entry in page)]
     containers = [inline_text(item) for item in payload.data.get("containers") or ()]
-    if len(entries) > ENTRY_LIMIT:
-        lines.append(
-            "Narrow the list with --query and part of a title"
-            + (
-                ", or --container and a container name."
-                if containers and container is None
-                else "."
-            )
-        )
     if containers and container is None:
         lines.append(f"Containers: {', '.join(containers)}")
+    if offset + len(page) < total:
+        command = _command(
+            instance,
+            "source",
+            "entries",
+            str(source.get("name")),
+            *(("--container", container) if container is not None else ()),
+            *(("--query", query) if query is not None else ()),
+            "--offset",
+            str(offset + len(page)),
+        )
+        lines.append(f"Next: {command}")
     return CommandResult(ok=True, message="\n".join(lines), instance=instance)
 
 
@@ -546,6 +567,10 @@ def _overview(instance: ServerInstance) -> JsonObject | CommandResult:
     payload = rpc_call(instance, "agent_secrets.list", {})
     if not payload.ok:
         return payload.to_command_result()
+    for field in ("secrets", "requests", "sources"):
+        rows = payload.data.get(field)
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            return _missing(instance, field)
     return payload.data
 
 
@@ -955,8 +980,10 @@ def _command(instance: ServerInstance, *tokens: str) -> str:
     )
 
 
-def _refused(instance: ServerInstance, message: str) -> CommandResult:
-    return CommandResult(ok=False, message=message, instance=instance)
+def _refused(
+    instance: ServerInstance, message: str, *, before_request: bool = False
+) -> CommandResult:
+    return CommandResult(ok=False, message=message, instance=instance, refused=before_request)
 
 
 def _missing(instance: ServerInstance, key: str) -> CommandResult:

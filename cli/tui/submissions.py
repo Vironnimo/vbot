@@ -468,6 +468,7 @@ class SubmissionController:
     async def _dispatch(self, view: Conversation, submitted: JsonObject) -> None:
         """Checkpoint and send one immutable envelope, including an explicit retry."""
         text = submitted["text"]
+        earlier_unknown = view.uncertain
         self.pending.add(id(view))
         view.uncertain = True
         view.uncertain_submission = submitted
@@ -476,6 +477,13 @@ class SubmissionController:
             try:
                 await self.persist()
             except (OSError, ValueError) as exc:
+                if earlier_unknown:
+                    self.app._notice(
+                        f"Could not save the local draft. The retry was not sent. "
+                        f"The earlier submission is still unconfirmed. {exc}",
+                        error=True,
+                    )
+                    return
                 view.uncertain = False
                 view.uncertain_submission = None
                 view.draft = text
@@ -488,12 +496,19 @@ class SubmissionController:
             try:
                 result = await self.app.client.rpc("chat.stream", submitted["request"])
             except ClientError as exc:
-                view.uncertain = exc.state == "unknown"
+                view.uncertain = earlier_unknown or exc.state == "unknown"
                 view.uncertain_submission = submitted if view.uncertain else None
-                if exc.state == "not_sent" and submitted["request"].get("input_id"):
+                if (
+                    not view.uncertain
+                    and exc.state == "not_sent"
+                    and submitted["request"].get("input_id")
+                ):
                     view.retry_submission = submitted
                 self.changed(view)
-                self.app._notice(str(exc) + " Your draft is retained.", error=True)
+                notice = str(exc) + " Your draft is retained."
+                if earlier_unknown:
+                    notice += " The earlier submission is still unconfirmed."
+                self.app._notice(notice, error=True)
                 self.app.navigation.schedule_refresh()
                 return
         finally:

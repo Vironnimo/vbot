@@ -10,6 +10,7 @@
 
 ## Installation and updates
 
+- The CLI labels an unavailable service as such in its status and returns the server's explanation when asked to install or update it. No installation plan or operation is submitted on that server.
 - Install/update require the currently displayed plan identity. Preparing missing or stopped prerequisites additionally requires `allow_prerequisites`; a changed plan refuses before mutation. This consent is distinct from OS authorization.
 - Windows reuses local Docker Desktop or Podman. A stopped Docker Desktop uses its bounded `desktop start`; otherwise a missing runtime installs `Podman.CLI` through Winget. Podman setup can request WSL through Windows elevation, then reports a resumable restart step. An owned Podman machine uses an explicit connection and `--update-connection=false`, preserving the user's default connection.
 - Linux installs Podman from apt, dnf, zypper or pacman. A graphical host can use Polkit authorization. On a terminal host, the CLI/TUI's local prerequisite helper uses the fixed sudo command only after proving the selected server is this installation and obtaining the user's explicit prerequisite choice. Passwords stay in the local terminal, never RPC. Remote accessors get the exact host-terminal command and can resume after it completes. Unsupported/missing package managers require an existing Docker/Podman installation.

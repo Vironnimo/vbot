@@ -7,7 +7,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from cli.formatting import bool_text as _bool_text
-from cli.formatting import record_fields
+from cli.formatting import inline_text, record_fields
 from cli.formatting import string_or_default as _string_or_default
 from cli.rpc_client import rpc_call as _rpc_call
 from cli.server_management import CommandResult, ServerInstance
@@ -326,17 +326,107 @@ def channel_identity(
 def channel_access(
     instance: ServerInstance,
     channel_id: str,
-    access_scope_id: str,
+    access_scope_id: str | None = None,
 ) -> CommandResult:
-    """List the saved participants and roles for one group."""
+    """List saved groups, or show the participants and roles of one group."""
     payload = _rpc_call(instance, "channel.access.get", {"id": channel_id})
     if not payload.ok:
         return payload.to_command_result()
+    groups = payload.data.get("groups")
+    if not isinstance(groups, list):
+        return CommandResult(
+            ok=False, message="The server did not return the Channel's groups.", instance=instance
+        )
+    ids = [
+        g["access_scope_id"]
+        for g in groups
+        if isinstance(g, Mapping) and isinstance(g.get("access_scope_id"), str)
+    ]
+    if access_scope_id is None:
+        lines = [f"{len(ids)} saved groups for Channel {inline_text(channel_id)}"]
+        if isinstance((default := payload.data.get("member_tools")), Mapping):
+            lines.append(f"default member Tools: {_member_tool_names(default)}")
+        lines.extend(f"- {inline_text(group_id)}" for group_id in ids)
+        return CommandResult(ok=True, message="\n".join(lines), instance=instance)
+    if access_scope_id not in ids:
+        available = ", ".join(inline_text(group_id) for group_id in ids) or "none"
+        return CommandResult(
+            ok=False,
+            message=(
+                f"Channel {inline_text(channel_id)} has no saved group "
+                f"{inline_text(access_scope_id)}. Saved group ids: {available}"
+            ),
+            instance=instance,
+        )
     return CommandResult(
         ok=True,
         message=_format_group_access(payload.data, channel_id, access_scope_id),
         instance=instance,
     )
+
+
+def channel_set_member_tools(
+    instance: ServerInstance,
+    channel_id: str,
+    access_scope_id: str | None,
+    mode: str,
+    tools: list[str] | None,
+) -> CommandResult:
+    if (mode == "selected") != bool(tools):
+        return CommandResult(
+            ok=False,
+            refused=True,
+            message="Use --tool only with selected mode. Supply one or more Tool names.",
+            instance=instance,
+        )
+    policy: dict[str, Any] | None = None if mode == "inherit" else {"mode": mode}
+    if policy is not None and tools:
+        policy["allowed"] = tools
+    params: dict[str, Any] = {"id": channel_id, "policy": policy}
+    if access_scope_id is not None:
+        params["access_scope_id"] = access_scope_id
+    payload = _rpc_call(instance, "channel.member_tools.set", params)
+    if not payload.ok:
+        return payload.to_command_result()
+    if access_scope_id is not None:
+        group = next(
+            (
+                g
+                for g in payload.data.get("groups", [])
+                if isinstance(g, Mapping) and g.get("access_scope_id") == access_scope_id
+            ),
+            None,
+        )
+        # Removing the only saved property of a group can remove its row entirely.
+        effective = (
+            group.get("effective_member_tools")
+            if group is not None
+            else payload.data.get("member_tools")
+            if policy is None
+            else None
+        )
+        scope = f"{inline_text(channel_id)} group {inline_text(access_scope_id)}"
+    else:
+        effective = payload.data.get("member_tools")
+        scope = f"{inline_text(channel_id)} default"
+    if not isinstance(effective, Mapping):
+        return CommandResult(
+            ok=False,
+            message=f"The server did not report the saved member Tools for {scope}.",
+            instance=instance,
+        )
+    return CommandResult(
+        ok=True,
+        message=f"{scope}: member Tools {_member_tool_names(effective)}"
+        + (" (inherited)" if mode == "inherit" else ""),
+        instance=instance,
+    )
+
+
+def _member_tool_names(policy: Mapping[str, Any]) -> str:
+    if policy.get("mode") == "selected":
+        return "selected: " + ", ".join(inline_text(name) for name in policy.get("allowed", []))
+    return inline_text(policy.get("mode"))
 
 
 def channel_grant_admin(
@@ -402,7 +492,7 @@ def _format_channel_identity(value: Mapping[str, Any], fallback_id: str) -> str:
     rendered_identity = (
         self_user_id if isinstance(self_user_id, str) and self_user_id else "not set"
     )
-    return f"channel={channel_id} self_user_id={rendered_identity}"
+    return f"channel={inline_text(channel_id)} self_user_id={inline_text(rendered_identity)}"
 
 
 def _format_group_access(
@@ -424,14 +514,18 @@ def _format_group_access(
         if isinstance(groups, list)
         else None
     )
+    header = f"channel={inline_text(channel_id)} group={inline_text(access_scope_id)}"
     if group is None:
-        return f"channel={channel_id} group={access_scope_id}\nadmins=-\nparticipants: none"
+        return f"{header}\nadmins=-\nparticipants: none"
     admin_ids = _format_allowed_chat_ids(group.get("admin_user_ids"))
     lines = [
-        f"channel={channel_id} group={access_scope_id}",
+        header,
         f"admins={admin_ids}",
-        "participants:",
     ]
+    if isinstance((effective := group.get("effective_member_tools")), Mapping):
+        inherited = " (inherited)" if group.get("member_tools") is None else ""
+        lines.append(f"member Tools: {_member_tool_names(effective)}{inherited}")
+    lines.append("participants:")
     participants = group.get("participants")
     if not isinstance(participants, list) or not participants:
         lines[-1] = "participants: none"
@@ -442,7 +536,10 @@ def _format_group_access(
         user_id = _string_or_default(participant.get("user_id"), "?")
         display_name = _string_or_default(participant.get("display_name"), user_id)
         role = _string_or_default(participant.get("role"), "member")
-        lines.append(f"- user_id={user_id} name={display_name} role={role}")
+        lines.append(
+            f"- user_id={inline_text(user_id)} name={inline_text(display_name)} "
+            f"role={inline_text(role)}"
+        )
     return "\n".join(lines)
 
 
@@ -531,7 +628,7 @@ def _format_channel_row(channel: object) -> str:
 def _format_allowed_chat_ids(value: object) -> str:
     if not isinstance(value, list) or not value:
         return "-"
-    rendered = [str(item) for item in value]
+    rendered = [inline_text(item) for item in value]
     return ",".join(rendered)
 
 

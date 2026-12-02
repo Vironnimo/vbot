@@ -11,7 +11,7 @@ Supplementary to `cli.md`. Covers `vbot agent-secrets` (grammar `cli/_parser_age
 - `delete` of a name no Secret has exits 0 with attention (`nothing was deleted`).
 - `reveal` prints only the value on stdout: the named field, by default a login's password, else `value`; a stored TOTP field gives its seed, not a code.
 - `answer` sends lifetime `until` with `--for` or `--until`, `permanent` with `--permanent`, else the request's own lifetime applies.
-- `source entries` prints at most `ENTRY_LIMIT` (50) entries, filters `--query` on titles in the CLI and names the containers.
+- `source entries` filters `--query` on titles, then pages the matches in source order, 50 per call. Its `Next:` command retains the server, Source and filters and passes the next `--offset`.
 
 ## Values
 
@@ -24,5 +24,7 @@ Supplementary to `cli.md`. Covers `vbot agent-secrets` (grammar `cli/_parser_age
 `reveal`, `answer`, `decline`, `source unlock` and an `update` that adds Agents or sinks beyond the current ones refuse while `VBOT_RUN_AGENT_ID` is set; narrowing stays allowed. The refusal names `Settings -> Secrets` and the command for the user's terminal. Like `devices approve` (`device_management.run_refusal`) this keeps a cooperative Agent from handing out access by accident; it is no security boundary. `add`, `delete`, `list`, value, description and expiry updates and `source list|lock|entries` work inside a Run.
 
 ## Parser constants
+
+An invalid Secret name or incompatible `add --user` and `--kind`, an unrepresentable expiry, and user-only commands attempted in an Agent Run are usage refusals (exit 2, before RPC). A refusal based on the server catalog, such as an occupied name or missing Source, is an operation failure (exit 1).
 
 `AGENT_SECRET_KINDS` and `AGENT_SECRET_SINKS` in `cli/_parser_common.py` mirror `SECRET_KINDS` and `SINK_CLASSES` of `core.secrets`, guarded by `test_the_parser_offers_the_kinds_and_sinks_of_the_secret_store`. `--sink` takes spaces or commas, dashes and the spellings `env`, `file` and `type`, and suggests the close match for a typo; `--until` refuses a date without a time of day. Tests: `tests/cli/test_cli_agent_secrets.py`.

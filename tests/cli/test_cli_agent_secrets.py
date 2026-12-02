@@ -240,6 +240,14 @@ def test_add_refuses_unreadable_values_without_storing_or_echoing_them(
     assert rpc.methods == ["agent_secrets.list"]
 
 
+@pytest.mark.parametrize("args", [("123",), ("TOKEN", "--user", "alice", "--kind", "text")])
+def test_add_refuses_invalid_input_before_any_request(
+    run_cli: RunCli, rpc: FakeRpc, args: tuple[str, ...]
+) -> None:
+    code, _, _ = run_cli("agent-secrets", "add", *args)
+    assert code == 2 and rpc.calls == []
+
+
 def test_add_refuses_an_existing_name_before_asking_for_the_value(
     rpc: FakeRpc, run_cli: RunCli, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -382,6 +390,14 @@ def test_delete_succeeds_also_when_the_secret_is_already_gone(
     assert gone[0] == 0 and "Nothing was deleted." in gone[1] and "[WARN]" in gone[2]
 
 
+def test_a_missing_catalog_does_not_confirm_a_secret_is_already_gone(
+    rpc: FakeRpc, run_cli: RunCli
+) -> None:
+    rpc.reply("agent_secrets.list", {})
+    code, _, _ = run_cli("agent-secrets", "delete", "GONE")
+    assert code == 1 and rpc.methods == ["agent_secrets.list"]
+
+
 def test_reveal_prints_only_the_value_and_refuses_inside_a_run(
     rpc: FakeRpc, run_cli: RunCli, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -396,7 +412,7 @@ def test_reveal_prints_only_the_value_and_refuses_inside_a_run(
 
     monkeypatch.setenv("VBOT_RUN_AGENT_ID", "main")
     refused = run_cli("agent-secrets", "reveal", "GITHUB", "--field", "username")
-    assert refused[0] == 1 and "Agent's Run" in refused[1] + refused[2]
+    assert refused[0] == 2 and "Agent's Run" in refused[1] + refused[2]
     assert rpc.methods == ["agent_secrets.list", "agent_secrets.reveal"]
 
 
@@ -420,7 +436,7 @@ def test_answer_and_decline_settle_a_waiting_request(
 
     monkeypatch.setenv("VBOT_RUN_AGENT_ID", "coder")
     refused = run_cli("agent-secrets", "decline", "sreq_K7QM4XPA")
-    assert refused[0] == 1 and "Agent's Run" in refused[1] + refused[2]
+    assert refused[0] == 2 and "Agent's Run" in refused[1] + refused[2]
 
 
 def test_source_unlock_reads_each_unlock_field(
@@ -464,11 +480,15 @@ def test_source_entries_show_visible_fields_within_the_limit(rpc: FakeRpc, run_c
 
     lines = out.splitlines()
     assert code == 0
-    assert lines[0] == "60 entries in KeePassXC; showing the first 50:"
+    assert "60 entries" in lines[0] and "1 to 50" in lines[0]
     assert lines[1].startswith("entry-0 title=Site 0 kind=login container=Work")
     assert "fields=username:julian,password" in lines[1]
     assert len([line for line in lines if line.startswith("entry-")]) == 50
-    assert lines[-1] == "Containers: Work, Home"
+    assert "Containers: Work, Home" in lines
+    assert lines[-1].startswith("Next: vbot agent-secrets source entries keepassxc --offset 50")
+    assert "--port 8420" in lines[-1]
+    code, out, _ = run_cli("agent-secrets", "source", "entries", "keepassxc", "--offset", "50")
+    assert code == 0 and "51 to 60" in out and "entry-59" in out and "Next:" not in out
 
 
 def test_add_takes_the_use_spellings_users_type(
@@ -486,6 +506,8 @@ def test_add_takes_the_use_spellings_users_type(
     ("argv", "fragment"),
     [
         pytest.param(["--sink", "terminl"], "Did you mean terminal?", id="sink-typo"),
+        pytest.param(["--for", "999999999d"], "shorter duration", id="date-overflow"),
+        pytest.param(["--for", "9999999999w"], "shorter duration", id="duration-overflow"),
         pytest.param(["--for", "0m"], "is no duration", id="zero-duration"),
         pytest.param(["--until", "2026-11-01"], "2026-11-01T23:59", id="date-without-time"),
         pytest.param(["--for", "2h", "--until", "2026-11-01T18:00"], "not allowed", id="both"),

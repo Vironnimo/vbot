@@ -27,7 +27,12 @@ def log_list(instance: ServerInstance) -> CommandResult:
 
 
 def log_read(
-    instance: ServerInstance, file_name: str, *, limit: int = 100, level: str | None = None
+    instance: ServerInstance,
+    file_name: str,
+    *,
+    limit: int = 100,
+    level: str | None = None,
+    query: str | None = None,
 ) -> CommandResult:
     """Read one log file via `log.read` RPC.
 
@@ -35,10 +40,14 @@ def log_read(
     ``limit`` entries match, or the whole file for ``limit`` 0.
     """
 
-    params: dict[str, object] = {"file": file_name}
+    before: int | None = None
+    needle = query.strip().casefold() if query else ""
     resolved_file = file_name
     matching: list[object] = []
     while True:
+        params: dict[str, object] = {"file": resolved_file}
+        if before is not None:
+            params["before"] = before
         payload = _rpc_call(instance, "log.read", params)
         if not payload.ok:
             return payload.to_command_result()
@@ -54,12 +63,33 @@ def log_read(
                 for entry in entries
                 if isinstance(entry, dict) and entry.get("level") == level
             ]
+        if needle:
+            entries = [
+                entry
+                for entry in entries
+                if isinstance(entry, dict)
+                and needle
+                in " ".join(
+                    str(entry.get(key) or "")
+                    for key in ("timestamp", "level", "logger_name", "message", "continuation")
+                ).casefold()
+            ]
         matching = entries + matching
         next_before = payload.data.get("next_before")
-        more = isinstance(next_before, int) and not isinstance(next_before, bool)
+        more = next_before is not None
+        if more and (
+            type(next_before) is not int
+            or next_before <= 0
+            or (before is not None and next_before >= before)
+        ):
+            return CommandResult(
+                ok=False,
+                message="The server returned an invalid cursor for older log entries.",
+                instance=instance,
+            )
         if not more or 0 < limit <= len(matching):
             break
-        params = {"file": resolved_file, "before": next_before}
+        before = next_before
     selected = matching[-limit:] if limit > 0 else matching
     total = f"{len(matching)}+" if more else str(len(matching))
     return CommandResult(

@@ -47,10 +47,20 @@ def test_approve_shows_the_waiting_device_before_approving_it(
     assert ("Approved Anna's phone" in out) is approved
 
 
+def test_pending_shows_the_pairing_request_without_deciding_it(
+    rpc: FakeRpc, run_cli: RunCli
+) -> None:
+    rpc.reply("devices.pending", _PENDING)
+    code, out, _err = run_cli("devices", "pending", "K7QM-4XPA")
+    assert code == 0
+    assert all(value in out for value in ["Anna's phone", "browser", "203.0.113.7", "K7QM-4XPA"])
+    assert rpc.methods == ["devices.pending"]
+
+
 def test_approve_needs_a_terminal_or_yes_and_never_runs_inside_an_agent_run(
     rpc: FakeRpc, run_cli: RunCli, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(device_management.sys.stdin, "isatty", lambda: False)
+    monkeypatch.setattr(device_management.sys, "stdin", None)
     rpc.reply("devices.pending", _PENDING).reply("devices.approve", {"name": "Anna's phone"})
 
     unconfirmed = run_cli("devices", "approve", "K7QM-4XPA")

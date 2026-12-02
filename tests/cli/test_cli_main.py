@@ -177,7 +177,8 @@ URL = "http://127.0.0.1:8420"
             },
             0,
             ("result: started", "running: yes", "webui: unavailable"),
-            f"[WARN] The vBot server started successfully and is healthy at {URL}.",
+            f"[WARN] The vBot server started successfully and is healthy at {URL}. "
+            "The WebUI is unavailable.",
             id="started-without-webui",
         ),
         pytest.param(

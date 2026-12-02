@@ -9,6 +9,7 @@ from typing import Any
 
 from cli._input import _read_stdin_utf8, _read_text_file
 from cli._profile_review import profile_write_condition
+from cli._recovery import format_command, target_options
 from cli.device_management import run_refusal
 from cli.formatting import inline_text, record_fields
 from cli.rpc_client import RpcPayload, rpc_call
@@ -64,7 +65,7 @@ def dispatch_permission_profiles(
         if args.offset + len(page) < len(profiles):
             lines.append(
                 f"Next: vbot permission-profiles list --offset {args.offset + len(page)} "
-                f"--limit {args.limit}{_target_options(args)}"
+                f"--limit {args.limit} {format_command(target_options(instance))}"
             )
     else:
         name = inline_text(args.name)
@@ -126,6 +127,97 @@ def profile_rows(data: Mapping[str, Any]) -> list[dict[str, Any]]:
     return profiles
 
 
+def dispatch_session_permissions(
+    args: argparse.Namespace, instance: ServerInstance
+) -> CommandResult:
+    """Use the same operator-only Session decisions as the Permissions editor."""
+    command = args.command
+    params: dict[str, Any] = {"agent_id": args.agent, "session_id": args.session}
+    method = "permissions.session"
+    if command != "permissions-show":
+        refusal = run_refusal(
+            "session permissions " + command.removeprefix("permissions-"),
+            "the user can change Session permissions in their terminal or in the WebUI",
+        )
+        if refusal:
+            return _failure(instance, args.json, "user_decision_required", refusal, refused=True)
+    if command == "permissions-set":
+        method = "permissions.set_session_rules"
+        if args.inherit:
+            if args.ceiling_revision is not None:
+                return _failure(
+                    instance,
+                    args.json,
+                    "invalid_arguments",
+                    "--ceiling-revision applies to a profile selection.",
+                    refused=True,
+                )
+            params["permission_rules"] = None
+        else:
+            params["profile"] = args.profile
+            # Full Access removes a stored ceiling. Apply it only to the ceiling the
+            # operator saw, or when the Session has no ceiling.
+            params["expected_ceiling"] = args.ceiling_revision or ""
+    elif command == "permissions-revoke":
+        method = "permissions.remove_session_grants"
+        if args.rule is not None:
+            if args.computer is not None:
+                return _failure(
+                    instance,
+                    args.json,
+                    "invalid_arguments",
+                    "--computer identifies the Computer of a --read-folder grant.",
+                    refused=True,
+                )
+            params["rules"] = args.rule
+        else:
+            params["read_folder"] = args.read_folder
+            if args.computer is not None:
+                params["computer_id"] = args.computer
+    result = rpc_call(instance, method, params)
+    if not result.ok:
+        return _rpc_failure(result, args.json)
+    data = result.data
+    if not isinstance(data.get("session_grants"), list):
+        return _failure(
+            instance,
+            args.json,
+            "invalid_response",
+            "The server returned no Session grant list. Inspect the Session "
+            "before repeating a change.",
+        )
+    if args.json:
+        return CommandResult(True, json.dumps(data, ensure_ascii=True), instance)
+    verb = "Permissions for" if command == "permissions-show" else "Updated permissions for"
+    lines = [f"{verb} Session {inline_text(args.session)} of {inline_text(args.agent)}."]
+    if "restricted" in data:
+        lines.append(f"Restricted: {'yes' if data['restricted'] else 'no'}")
+    if "session_profile" in data:
+        choice = data["session_profile"] or (
+            "individual rules" if data.get("session_rules") is not None else "inherited"
+        )
+        lines.append("Session profile: " + inline_text(choice))
+    if revision := data.get("ceiling_revision"):
+        lines.append("ceiling_revision: " + inline_text(revision))
+    if data.get("ceiling_cleared"):
+        lines.append("Removed the inherited limit.")
+    if error := data.get("session_profile_error"):
+        lines.append("Profile unavailable: " + inline_text(error))
+    for label, key in (
+        ("Layer", "layers"),
+        ("Saved rule", "session_grants"),
+        ("Saved read folder", "session_read_folders"),
+    ):
+        for row in data.get(key, []):
+            lines.append(
+                f"{label}: "
+                + (inline_text(row) if isinstance(row, str) else json.dumps(row, ensure_ascii=True))
+            )
+    if not data["session_grants"] and not data.get("session_read_folders"):
+        lines.append("No saved Session grants.")
+    return CommandResult(True, "\n".join(lines), instance)
+
+
 def dispatch_approval_command(args: argparse.Namespace, instance: ServerInstance) -> CommandResult:
     """List, inspect or answer a pending server-owned approval."""
     if args.command in {"allow", "reject"}:
@@ -134,17 +226,20 @@ def dispatch_approval_command(args: argparse.Namespace, instance: ServerInstance
             "the user can answer in the WebUI or run this command in their own terminal",
         )
         if refusal:
-            return _failure(instance, args.json, "user_decision_required", refusal)
-        result = rpc_call(
-            instance, "permissions.resolve", {"id": args.id, "decision": args.command}
-        )
+            return _failure(instance, args.json, "user_decision_required", refusal, refused=True)
+        params = {"id": args.id, "decision": args.command}
+        if rules := getattr(args, "remember", None):
+            params["remember"] = rules
+        elif (folder := getattr(args, "read_folder", None)) is not None:
+            params["read_folder"] = folder
+        result = rpc_call(instance, "permissions.resolve", params)
         if not result.ok:
             return _rpc_failure(result, args.json)
         if result.data.get("resolved") is not True:
             return _failure(
                 instance, args.json, "invalid_response", "The server did not confirm the decision."
             )
-        data = {"id": args.id, "decision": args.command, "resolved": True}
+        data = {**params, "resolved": True}
         message = (
             json.dumps(data, ensure_ascii=True)
             if args.json
@@ -153,6 +248,15 @@ def dispatch_approval_command(args: argparse.Namespace, instance: ServerInstance
                 f"{inline_text(args.id)}."
             )
         )
+        if (
+            args.command == "allow"
+            and not args.json
+            and ("remember" in params or "read_folder" in params)
+        ):
+            grant = params.get("remember", [params.get("read_folder")])
+            message = f"Allowed {inline_text(args.id)} and saved this Session access: " + ", ".join(
+                inline_text(item) for item in grant
+            )
         return CommandResult(ok=True, message=message, instance=instance)
     if args.command == "list" and (not 1 <= args.limit <= 200 or args.offset < 0):
         return _failure(
@@ -160,6 +264,7 @@ def dispatch_approval_command(args: argparse.Namespace, instance: ServerInstance
             args.json,
             "invalid_arguments",
             "--limit needs 1-200 and --offset needs 0 or more. No request was answered.",
+            refused=True,
         )
     result = rpc_call(instance, "permissions.pending", {})
     if not result.ok:
@@ -196,21 +301,10 @@ def dispatch_approval_command(args: argparse.Namespace, instance: ServerInstance
         if args.offset + len(selected) < len(requests):
             lines.append(
                 f"Next: vbot approvals list --offset {args.offset + len(selected)} "
-                f"--limit {args.limit}{_target_options(args)}"
+                f"--limit {args.limit} {format_command(target_options(instance))}"
             )
         message = "\n".join(lines)
     return CommandResult(ok=True, message=message, instance=instance)
-
-
-def _target_options(args: argparse.Namespace) -> str:
-    from cli._recovery import format_command
-
-    options = tuple(
-        token
-        for name, value in getattr(args, "_target_arguments", {}).items()
-        for token in (f"--{name.replace('_', '-')}", str(value))
-    )
-    return " " + format_command(options) if options else ""
 
 
 def _row(request: Mapping[str, Any]) -> str:
@@ -247,6 +341,15 @@ def _details(request: Mapping[str, Any]) -> str:
         lines.append("Some values are hidden; the decision applies to the original prepared call.")
     for requirement in request.get("requirements", []):
         lines.append("  " + inline_text(json.dumps(requirement, ensure_ascii=True)))
+    suggestion = request.get("session_grant")
+    if isinstance(suggestion, dict):
+        for key, label in (
+            ("rules", "Suggested Session rules"),
+            ("exact", "Exact Session rules"),
+            ("folders", "Offered read folders"),
+        ):
+            if suggestion.get(key):
+                lines.append(f"{label}: " + json.dumps(suggestion[key], ensure_ascii=True))
     arguments = json.dumps(request.get("arguments", {}), ensure_ascii=True)
     if len(arguments) > 7000:
         arguments = arguments[:7000] + "... [preview; --json prints the complete prepared call]"

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -435,6 +436,7 @@ def test_oauth_commands_surface_server_errors(rpc: FakeRpc, run_cli: RunCli) -> 
 
 _STORED_LOCAL_AI = {
     "id": "local-ai",
+    "revision": "stored",
     "defaults": {"temperature": 0.4},
     "models": {"chat-model": {"name": "Chat", "capabilities": {"vision": True}}},
     "wire": {"defaults": {"reasoning": {"dialect": "thinking_toggle"}}},
@@ -537,7 +539,14 @@ def test_custom_provider_save_sends_the_definition_and_the_key_once(
     }
     assert rpc.calls == [
         ("provider.custom_list", {}),
-        ("provider.custom_save", {"provider": definition | provider} | api_key),
+        (
+            "provider.custom_save",
+            {
+                "provider": definition | provider,
+                "expected_revision": "stored" if stored else "absent",
+            }
+            | api_key,
+        ),
     ]
     assert out.splitlines() == [expected]
     assert "secret-sentinel" not in out + err
@@ -561,6 +570,43 @@ def test_custom_provider_save_replaces_the_wire_block_from_a_file(
 
     assert code == 0
     assert rpc.calls[-1][1]["provider"]["wire"] == {"defaults": {"reasoning": {"supported": False}}}
+
+
+def test_custom_provider_save_accepts_full_model_facts_and_the_reviewed_revision(
+    rpc: FakeRpc, run_cli: RunCli, tmp_path: Path
+) -> None:
+    models = {"my-model": {"capabilities": {"vision": True}}}
+    models_file = tmp_path / "models.json"
+    models_file.write_text(json.dumps(models), encoding="utf-8")
+    defaults_file = tmp_path / "defaults.json"
+    defaults_file.write_text("{}", encoding="utf-8")
+    rpc.reply("provider.custom_list", {"providers": [_STORED_LOCAL_AI | {"revision": "current"}]})
+    rpc.reply("provider.custom_save", {"provider": {"id": "local-ai"}})
+    code, shown, _ = run_cli("provider", "custom", "show", "local-ai")
+    assert code == 0 and json.loads(shown)["revision"] == "current"
+    code, _, _ = run_cli(
+        "provider",
+        "custom",
+        "save",
+        "local-ai",
+        "--name",
+        "Local",
+        "--base-url",
+        "https://example.test",
+        "--models-file",
+        str(models_file),
+        "--defaults-file",
+        str(defaults_file),
+        "--revision",
+        "reviewed",
+    )
+    assert code == 0
+    params = rpc.calls[-1][1]
+    assert params["expected_revision"] == "reviewed" and params["provider"]["models"] == models
+    assert (
+        params["provider"]["defaults"] == {}
+        and params["provider"]["wire"] == _STORED_LOCAL_AI["wire"]
+    )
 
 
 @pytest.mark.parametrize(
@@ -607,3 +653,19 @@ def test_custom_provider_delete(rpc: FakeRpc, run_cli: RunCli) -> None:
     assert code == 0
     assert rpc.calls == [("provider.custom_delete", {"provider_id": "local-ai"})]
     assert out.splitlines() == ["deleted Custom Provider local-ai"]
+
+
+def test_custom_provider_save_requires_a_complete_listing(rpc: FakeRpc, run_cli: RunCli) -> None:
+    rpc.reply("provider.custom_list", {})
+    code, _out, _err = run_cli(
+        "provider",
+        "custom",
+        "save",
+        "local-ai",
+        "--name",
+        "AI",
+        "--base-url",
+        "https://example.test",
+    )
+    assert code == 1
+    assert rpc.calls == [("provider.custom_list", {})]

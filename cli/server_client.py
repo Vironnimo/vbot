@@ -238,6 +238,11 @@ def access_refusal(instance: ServerInstance, code: str, *, command: bool = True)
                 "another server wrote it. Repeat the command with the --data-dir of the server "
                 f"that listens on port {instance.port}."
             )
+        if not origin.startswith("https://"):
+            return (
+                "To sign in from this computer, use the server's HTTPS address with "
+                "vbot devices pair. The CLI sends Device credentials only over HTTPS."
+            )
         try:
             signed_in = SignInStore().sign_in(origin) is not None
         except SignInStoreError as exc:

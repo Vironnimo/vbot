@@ -15,6 +15,10 @@ from core.access.local_token import read_local_access
 
 def changes_agent_access(args: argparse.Namespace, instance: ServerInstance) -> bool:
     """Classify a parsed command before any command handler or mutation runs."""
+    if args.area == "channel":
+        return args.command in {"set-member-tools", "grant-admin", "revoke-admin"} or (
+            args.command == "identity" and args.user is not None
+        )
     if args.area == "agent" and args.command in {"create", "update"}:
         from cli._dispatch_agents import _agent_changes_from_args
 
@@ -127,6 +131,8 @@ def file_operands(
         "prompt_file",
         "settings_file",
         "wire_file",
+        "models_file",
+        "defaults_file",
         "entries_file",
         "package",
     ):

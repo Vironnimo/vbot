@@ -289,10 +289,6 @@ def _dispatch_installed(
             if args.dependency_action == "status":
                 _print(dependency_status(install))
             else:
-                if args.requirements is None:
-                    raise ApplicationError(
-                        "Supply --requirements with the complete Extension dependency recipe"
-                    )
                 with exclusive(install.root):
                     dependency_result = install_dependencies(install, args.requirements)
                 dependency_result["restart_required"] = True
@@ -307,12 +303,29 @@ def _dispatch_installed(
         if args.command == "exit":
             from cli.application.integration import request_host_exit
 
-            request_host_exit(install)
+            exit_result = request_host_exit(install)
+            _print(
+                exit_result,
+                lines=[
+                    "The vBot tray exited."
+                    if exit_result["changed"]
+                    else "The vBot tray is already stopped."
+                ],
+            )
             return 0
         if args.command == "tray":
-            from cli.application.host import main
+            if sys.platform != "win32":
+                raise ApplicationError(
+                    "The vBot tray requires Windows. "
+                    "Use vbot server status to inspect the installed server."
+                )
+            from cli.application.host import run_host
 
-            main()
+            started = run_host(install)
+            _print(
+                {"started": started},
+                lines=["The vBot tray exited." if started else "The vBot tray is already running."],
+            )
             return 0
         from cli.application import availability
 
@@ -339,19 +352,24 @@ def _dispatch_installed(
         print(f"data_dir: {data_directory or 'not applicable (Desktop Client)'}")
         print(f"application_root: {install.root}")
         return 0
-    if args.area in {"server", "autostart"} and (
-        # Explicit lifecycle overrides remain deliberate targets, never silently
-        # change which installed payload a process belongs to.
-        getattr(args, "host", None) not in {None, "127.0.0.1", install.server_host}
-        or getattr(args, "port", None) not in {None, install.server_port}
-        or (
-            getattr(args, "data_dir", None) is not None
-            and Path(args.data_dir).resolve() != Path(install.server_data_directory or "").resolve()
-        )
-    ):
-        raise ApplicationError(
-            "Packaged lifecycle commands must target this installation's recorded server"
-        )
+    if args.area in {"server", "autostart"}:
+        from urllib.parse import urlsplit
+
+        explicit = getattr(args, "_target_arguments", {})
+        if explicit:
+            target = processes.target(install)
+            if (
+                explicit.get("host", target.host)
+                not in {target.host, urlsplit(target.url).hostname}
+                or explicit.get("port", target.port) != target.port
+                or Path(explicit.get("data_dir", target.data_dir)).expanduser().resolve()
+                != target.data_dir
+            ):
+                raise ApplicationError(
+                    f"This installation's recorded server is {target.url} "
+                    f"(data: {target.data_dir}). "
+                    "Omit the target options to manage it."
+                )
     if args.area == "autostart":
         from cli.application.autostart import autostart
 

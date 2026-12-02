@@ -69,6 +69,96 @@ def session_show(
         params = {**params, "limit": max(1, params["limit"] // 2)}
 
 
+def session_search(
+    instance: ServerInstance,
+    agent_id: str,
+    session_id: str,
+    query: str,
+    *,
+    own: bool,
+    after_entry: int | None,
+    json_output: bool,
+) -> CommandResult:
+    params: JsonObject = {
+        "agent_id": agent_id,
+        "session_id": session_id,
+        "query": query,
+        "include_inherited": not own,
+    }
+    payload = _rpc_call(instance, "chat.search", params)
+    if not payload.ok:
+        return _session_list_failure(payload.to_command_result(), json_output)
+    hits = payload.data.get("hits")
+    complete = payload.data.get("complete")
+    if (
+        not isinstance(complete, bool)
+        or not isinstance(hits, list)
+        or any(
+            not isinstance(hit, dict)
+            or type(hit.get("sequence")) is not int
+            or not isinstance(hit.get("snippet"), str)
+            for hit in hits
+        )
+    ):
+        return _failure(
+            instance, "The server did not return usable Session search results.", json_output
+        )
+    start = 0
+    if after_entry is not None:
+        for index, hit in enumerate(hits):
+            if hit["sequence"] == after_entry:
+                start = index + 1
+                break
+        else:
+            return _failure(
+                instance,
+                f"Entry {after_entry} is absent from the current matches. "
+                "Repeat the search without --after-entry.",
+                json_output,
+            )
+    if json_output:
+        return _success(
+            instance,
+            json.dumps({"ok": True, "hits": hits[start:], "complete": complete}, ensure_ascii=True),
+        )
+    base = (
+        "vbot",
+        "session",
+        "search",
+        agent_id,
+        session_id,
+        f"--query={query}",
+        *(("--own",) if own else ()),
+        *target_options(instance),
+    )
+    safe_next = all(inline_text(part) == part for part in base)
+    lines = [""]
+    if not complete:
+        lines.append(
+            "Note: the server returned a partial set of matches. Narrow the query to find more."
+        )
+    rows = 0
+    # Reserve space for the page header, target and query in the continuation.
+    budget = SESSION_TEXT_BUDGET - len(format_command(base)) - 240
+    size = sum(len(line) + 1 for line in lines)
+    for hit in hits[start:]:
+        row = f"  [{hit['sequence']}] {_text(hit.get('role'))}: {_text(hit['snippet'])}"
+        if size + len(row) + 1 > budget:
+            break
+        lines.append(row)
+        size += len(row) + 1
+        rows += 1
+    shown = f" Showing {start + 1}-{start + rows}." if rows else ""
+    lines[0] = f"Session {_text(session_id)}: {len(hits)} returned matches, newest first.{shown}"
+    if start + rows < len(hits):
+        if rows and safe_next:
+            last = hits[start + rows - 1]["sequence"]
+            lines.append(f"Next: {format_command((*base, '--after-entry', str(last)))}")
+        else:
+            lines.append("Note: use --json to read the remaining matches.")
+    return _success(instance, "\n".join(lines))
+
+
 def session_usage(
     instance: ServerInstance,
     session_ids: Sequence[str],

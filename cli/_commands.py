@@ -18,6 +18,7 @@ from cli._output import (
     SUCCESS_EXIT_CODE,
     command_arguments,
     exit_code_for,
+    local_error_output,
     print_channel_command_result,
     print_chat_command_result,
     print_command_result,
@@ -83,7 +84,7 @@ def run(
     channel_status_fn: Callable[[ServerInstance, str], CommandResult] | None = None,
     set_channel_token: Callable[[ServerInstance, str, str], CommandResult] | None = None,
     channel_identity_fn: Callable[[ServerInstance, str, str | None], CommandResult] | None = None,
-    channel_access_fn: Callable[[ServerInstance, str, str], CommandResult] | None = None,
+    channel_access_fn: Callable[[ServerInstance, str, str | None], CommandResult] | None = None,
     grant_channel_admin_fn: Callable[[ServerInstance, str, str, str], CommandResult] | None = None,
     revoke_channel_admin_fn: Callable[[ServerInstance, str, str, str], CommandResult] | None = None,
     list_tools_fn: Callable[[ServerInstance], CommandResult] | None = None,
@@ -139,7 +140,12 @@ def run(
                 check_app_command(args)
         except ValueError as error:
             print_management_command_result(
-                CommandResult(ok=False, message=str(error), instance=app_instance, refused=True)
+                CommandResult(
+                    ok=False,
+                    message=local_error_output(args, str(error)),
+                    instance=app_instance,
+                    refused=True,
+                )
             )
             return FAILURE_EXIT_CODE
     from cli.application.command import dispatch as dispatch_application
@@ -210,6 +216,13 @@ def run(
         from cli._dispatch_service import dispatch_service_command
 
         return dispatch_service_command(args, instance)
+
+    if args.area in {"activity", "recall"}:
+        from cli.background_status import read_background_status
+
+        result = read_background_status(args, instance)
+        print_management_command_result(result)
+        return SUCCESS_EXIT_CODE if result.ok else FAILURE_EXIT_CODE
 
     if args.area == "agent":
         from cli import agent_management as agents

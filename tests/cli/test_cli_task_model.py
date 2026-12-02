@@ -14,6 +14,46 @@ from tests.cli.cli_test_support import FakeRpc, RunCli
 TTS_TARGET = "openrouter/microsoft/mai-voice-2::api-key"
 
 
+def test_local_task_model_setup_reports_the_reached_state(rpc: FakeRpc, run_cli: RunCli) -> None:
+    target = "local/granite-embedding-r2"
+    for action, state in (("status", "missing"), ("install", "installing"), ("cancel", "missing")):
+        method = f"task_model.local_setup_{action}"
+        rpc.reply(
+            method,
+            {
+                "state": state,
+                "phase": "checking",
+                "error": "",
+                "progress": {"completed": 4, "total": 20},
+            },
+        )
+        code, out, _err = run_cli("task-model", "local", action, target)
+        assert code == 0 and target in out and state in out
+        assert rpc.calls[-1] == (method, {"target": target})
+        if action == "install":
+            assert (
+                f"vbot task-model local status {target}" in out
+                and "--port" in out
+                and "4 of 20 bytes" in out
+            )
+
+
+def test_local_task_model_unload_distinguishes_busy_from_released(
+    rpc: FakeRpc, run_cli: RunCli
+) -> None:
+    target = "local/parakeet"
+    method = "task_model.local_unload"
+    for loaded in (True, False):
+        row = {"target": target, "loaded": loaded, "busy": loaded}
+        rpc.reply("task_model.local_memory_status", {"models": [row]})
+        rpc.reply(method, {"models": [row], "released": not loaded})
+    for code in (1, 0):
+        assert target in run_cli("task-model", "local", "memory")[1]
+        result = run_cli("task-model", "local", "unload", target)
+        assert result[0] == code and target in result[1]
+        assert rpc.calls[-1] == (method, {"target": target})
+
+
 def _saved(task_type: str, target: str, options: dict[str, Any]) -> dict[str, Any]:
     return {"model_tasks": {task_type: {"target": target, "options": options}}}
 

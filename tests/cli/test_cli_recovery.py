@@ -1,6 +1,7 @@
 """CLI failures offer valid, target-preserving recovery without replaying writes."""
 
 import argparse
+import json
 import shlex
 
 import httpx
@@ -62,6 +63,11 @@ def test_every_published_leaf_example_has_valid_read_or_help_recovery(
                     "operations",
                     "options",
                     "history",
+                    "overview",
+                    "sources",
+                    "permissions-show",
+                    "custom-show",
+                    "custom-list",
                 }
         count += 1
         capsys.readouterr()
@@ -82,6 +88,13 @@ def test_every_published_leaf_example_has_valid_read_or_help_recovery(
         # Options are never abbreviated; a prefix is an unknown option.
         (["server", "restart", "--po", "9000"], "--port"),
         (["provder", "list"], "provider"),
+        (["--port", "8421", "statistics", "bogus"], "bogus"),
+        (["help", "--", "setup", "finish"], "--"),
+        (["--port", "8421", "--", "agent", "list"], "--"),
+        (["--port", "8421", "agent", "--", "list"], "--"),
+        (["chat", "hello", "--temperature", "nan"], "--temperature"),
+        (["agent", "create", "a", "A", "--top-p", "1.1"], "--top-p"),
+        (["server", "status", "--port", "65536"], "--port"),
         (["server", "restat"], "restart"),
         (["--server", "192.0.2.10", "--restart"], "vbot server restart"),
     ],
@@ -222,6 +235,14 @@ def test_server_code_selects_the_actual_failed_resource(tmp_path, code, area):
     )
     guidance = recovery_guidance(parse_args(["agent", "update", "a", "--name", "A"]), result)
     assert guidance.commands[0][1] == area
+
+
+def test_unknown_server_method_explains_version_mismatch_without_claiming_a_missing_item(tmp_path):
+    target = instance(tmp_path)
+    failure = RpcFailure("agent.list", "responded", "method_not_found")
+    result = CommandResult(False, "test sentinel", target, failure=failure)
+    guidance = recovery_guidance(parse_args(["agent", "list"]), result)
+    assert "version" in guidance.explanation
 
 
 @pytest.mark.parametrize("remote", [False, True])
@@ -428,12 +449,25 @@ def test_saved_key_then_failed_refresh_preserves_failure_and_never_resends_secre
     assert "secret-sentinel" not in out + err
 
 
-def test_local_resolution_failure_is_a_normal_error_exit(capsys):
+def test_local_resolution_failure_is_a_normal_error_exit(capsys, tmp_path):
     def resolve(**kwargs):
         raise OSError("test sentinel")
 
     assert main.run(["agent", "list"], resolve=resolve) == 1
     out, err = capsys.readouterr()
     assert not out
-    assert "OSError" in err
+    assert "test sentinel" in err and "OSError" not in err
     assert "vbot agent list --help" in err
+
+    assert main.run(["session", "show", "s", "--summary", "--json"], resolve=resolve) == 1
+    out, _ = capsys.readouterr()
+    assert json.loads(out)["error"]["message"] == "test sentinel"
+
+    assert (
+        main.run(
+            ["session", "show", "s", "--json", "--port", "1234"], app_instance=instance(tmp_path)
+        )
+        == 2
+    )
+    out, _ = capsys.readouterr()
+    assert json.loads(out)["ok"] is False

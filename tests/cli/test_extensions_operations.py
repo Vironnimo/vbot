@@ -130,6 +130,11 @@ def test_catalog_is_bounded_and_operation_help_keeps_the_complete_schema(
         pytest.param(("insepct",), '"suggestions": ["inspect"]', id="unknown-operation"),
         pytest.param(("configure", "--mode", "acitve"), "active", id="invalid-enum-value"),
         pytest.param(("inspect", "--value", "do-not-print"), "--stdin", id="secret-in-arguments"),
+        pytest.param(
+            ("inspect", "--stdin", "--value", "do-not-print"),
+            "--stdin",
+            id="secret-mixed-with-stdin",
+        ),
     ],
 )
 def test_invalid_operation_input_never_invokes_the_extension(
@@ -180,9 +185,12 @@ def test_unknown_argument_suggests_the_schema_flag_without_echoing_the_value(
 def test_secret_operation_reads_utf8_json_from_stdin_without_echo(
     rpc: FakeRpc, run_cli: RunCli, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(sys, "stdin", io.StringIO('{"value":"ä-secret"}'))
     login = _operation("login", {"value": {"type": "string"}}, secret=True)
     rpc.reply("extensions.operation", {"operations": [login]})
+    monkeypatch.setattr(sys, "stdin", None)
+    code, out, _ = run_cli("extensions", "mcp", "login", "--stdin")
+    assert code == 2 and out.strip() and _operation_calls(rpc) == ["describe"]
+    monkeypatch.setattr(sys, "stdin", io.StringIO('\ufeff{"value":"ä-secret"}'))
     rpc.reply("extensions.operation", {"state": "completed"})
 
     code, out, err = run_cli("extensions", "mcp", "login", "--stdin")

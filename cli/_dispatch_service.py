@@ -23,6 +23,19 @@ def dispatch_service_command(args: argparse.Namespace, instance: ServerInstance)
         payload = rpc_call(instance, "managed_service.get", dict(params))
         if not payload.ok or args.command == "status":
             return _print_result(args, instance, payload)
+        if payload.data.get("available") is False:
+            return _print_result(
+                args,
+                instance,
+                RpcPayload(
+                    ok=False,
+                    instance=instance,
+                    message=inline_text(
+                        payload.data.get("message")
+                        or "Managed services are unavailable on this server."
+                    ),
+                ),
+            )
         plan = payload.data.get("plan")
         if isinstance(plan, dict) and plan.get("local_authorization") is True:
             try:
@@ -140,11 +153,15 @@ def _print_result(args: argparse.Namespace, instance: ServerInstance, payload: R
         print_management_command_result(payload.to_command_result())
     else:
         data = payload.data
-        state = inline_text(str(data.get("state", "unknown")))
+        state = (
+            "unavailable"
+            if data.get("available") is False
+            else inline_text(str(data.get("state", "unknown")))
+        )
         print(f"Service {inline_text(args.service_id)}: {state}")
         print(f"server: {inline_text(instance.url)}")
         for key in ("installed", "phase", "message", "error", "url", "runtime"):
-            if data.get(key) is not None:
+            if data.get(key) not in (None, ""):
                 print(f"{key}: {inline_text(str(data[key]))}")
         plan = data.get("plan")
         if args.command == "status" and isinstance(plan, dict):

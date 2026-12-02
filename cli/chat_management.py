@@ -17,10 +17,11 @@ import sys
 import threading
 from collections.abc import Generator, Iterator, Mapping, Sequence
 from contextlib import closing, suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal, TextIO
 
+from cli._input import _read_stdin_utf8, _read_text_file, stdin_is_terminal
 from cli._parser_agents import DEFAULT_CHAT_AGENT
 from cli._progress import Status, status_line
 from cli._recovery import format_command, target_options
@@ -71,7 +72,7 @@ _EPHEMERAL_HOURS = int(EPHEMERAL_SESSION_LIFETIME.total_seconds() // 3600)
 
 @dataclass(frozen=True)
 class ChatRequest:
-    """One ``vbot chat`` invocation after argument parsing and stdin reading.
+    """One ``vbot chat`` invocation after argument parsing.
 
     A new Session works in ``working_project_id``, or with ``workspace`` in the
     Agent's Workspace; with neither, in the Agent's default Project. With
@@ -80,7 +81,8 @@ class ChatRequest:
     """
 
     agent: str
-    prompt: str
+    prompt: str | None
+    prompt_file: str | None = None
     session_id: str | None = None
     continue_latest: bool = False
     overrides: JsonObject = field(default_factory=dict)
@@ -100,17 +102,73 @@ def chat(instance: ServerInstance, request: ChatRequest) -> CommandResult:
     carries the outcome sentence for stderr and any RPC failure evidence.
     Attachments are uploaded first, so a file that cannot be sent changes nothing.
     """
-    attachments = _upload_attachments(instance, request.attachments)
-    if isinstance(attachments, CommandResult):
-        return attachments
-    selected = _select_session(instance, request)
-    if isinstance(selected, CommandResult):
-        return selected
-    session_id, stored_overrides = selected
+    report = _Report(request.agent, request.session_id, None, ephemeral=None)
+    preserve_newlines = request.content_mode == "message"
+    try:
+        if request.prompt_file is not None:
+            prompt = _read_text_file(request.prompt_file, preserve_newlines=preserve_newlines)
+        elif request.prompt not in (None, "-"):
+            prompt = request.prompt
+        elif sys.stdin is None or getattr(sys.stdin, "closed", False) or stdin_is_terminal():
+            if request.prompt == "-":
+                return report.failure_result(
+                    request,
+                    CommandResult(
+                        ok=False,
+                        instance=instance,
+                        refused=True,
+                        message=(
+                            "The - argument reads piped input. "
+                            "Pipe UTF-8 text, pass the message directly or use --file."
+                        ),
+                    ),
+                )
+            prompt = ""  # Attachments alone can be sent from a terminal.
+        else:
+            prompt = _read_stdin_utf8(preserve_newlines=preserve_newlines)
+    except (OSError, ValueError) as error:
+        source = (
+            f"file {inline_text(request.prompt_file)}"
+            if request.prompt_file is not None
+            else "stdin"
+        )
+        reason = (error.strerror if isinstance(error, OSError) else None) or str(error)
+        return report.failure_result(
+            request,
+            CommandResult(
+                ok=False,
+                instance=instance,
+                refused=True,
+                message=(
+                    f"Could not read message from {source}: {inline_text(reason).rstrip('.')}. "
+                    "No message was sent."
+                ),
+            ),
+        )
+    if not prompt.strip() and not request.attachments:
+        return report.failure_result(
+            request,
+            CommandResult(
+                ok=False,
+                message="The message is empty. Pass text, use --file or pipe UTF-8 text on stdin.",
+                instance=instance,
+                refused=True,
+            ),
+        )
+    upload_error = _upload_attachments(instance, request.attachments, report.attachments)
+    if upload_error:
+        return report.failure_result(request, upload_error)
+    selection_error = _select_session(instance, request, report)
+    if selection_error:
+        return report.failure_result(
+            request,
+            replace(selection_error, message=selection_error.message + "\nNo message was sent."),
+        )
+    session_id = report.session_id
 
     params: JsonObject = {
         "agent_id": request.agent,
-        "content": _message_content(request.prompt, attachments),
+        "content": _message_content(prompt, report.attachments),
     }
     new = session_id is None
     if new:
@@ -133,9 +191,10 @@ def chat(instance: ServerInstance, request: ChatRequest) -> CommandResult:
     if request.content_mode is not None:
         params["content_mode"] = request.content_mode
     if request.content_mode == "message" or (
-        request.content_mode is None and not request.prompt.lstrip().startswith("/")
+        request.content_mode is None and not prompt.lstrip().startswith("/")
     ):
-        params["input_id"] = new_id("inp")
+        report.input_id = new_id("inp")
+        params["input_id"] = report.input_id
     payload = _rpc_call(instance, "chat.stream", params)
     if (
         not payload.ok
@@ -145,29 +204,38 @@ def chat(instance: ServerInstance, request: ChatRequest) -> CommandResult:
     ):
         # Only this prepared ordinary message has a durable deduplication key.
         # Commands and other RPC mutations retain their existing recovery.
-        payload = _rpc_call(instance, "chat.stream", params)
+        retry = _rpc_call(instance, "chat.stream", params)
+        if not retry.ok:
+            result = payload.to_command_result()
+            reason = retry.message.partition("\n")[0]
+            return report.failure_result(
+                request,
+                replace(
+                    result,
+                    message=f"{result.message}\nThe retry could not confirm acceptance: {reason}",
+                ),
+                unknown=True,
+            )
+        payload = retry
     if not payload.ok:
-        return payload.to_command_result()
+        return report.failure_result(
+            request,
+            payload.to_command_result(),
+            unknown=payload.failure is not None and payload.failure.request_state == "unknown",
+        )
     data = payload.data
     if new:
         # A command can run without creating the Session; then none is named.
-        session_id = _text(data.get("session_id"))
-        if session_id is not None and request.overrides:
-            stored_overrides = dict(request.overrides)
+        report.session_id = _text(data.get("session_id"))
+        if report.session_id is not None and request.overrides:
+            report.agent_overrides = dict(request.overrides)
     ephemeral = data.get("ephemeral")
     if not isinstance(ephemeral, bool):
         # Only a Run response says; a new Session is what was asked for.
-        ephemeral = request.ephemeral if new and session_id is not None else None
-    report = _Report(
-        request.agent,
-        session_id,
-        stored_overrides,
-        ephemeral=ephemeral,
-        attachments=attachments,
-        # --ephemeral names a new Session; a continued one keeps what it is.
-        ignored_ephemeral=request.ephemeral and not new and ephemeral is False,
-        input_id=_text(data.get("input_id")) or _text(params.get("input_id")),
-    )
+        ephemeral = request.ephemeral if new and report.session_id is not None else None
+    report.ephemeral = ephemeral
+    report.ignored_ephemeral = request.ephemeral and not new and ephemeral is False
+    report.input_id = _text(data.get("input_id")) or report.input_id
     if data.get("queued") is True:
         return _queued(instance, request, report, data.get("item"))
     if data.get("command_handled") is True:
@@ -178,10 +246,14 @@ def chat(instance: ServerInstance, request: ChatRequest) -> CommandResult:
     run_id = data.get("run_id")
     sse_path = data.get("sse_url")
     if not isinstance(run_id, str) or not isinstance(sse_path, str) or report.session_id is None:
-        return CommandResult(
-            ok=False,
-            message="chat.stream result names no Run, queued item or command reply",
-            instance=instance,
+        return report.failure_result(
+            request,
+            CommandResult(
+                ok=False,
+                message="The server response identifies no Run, Queue item or command reply.",
+                instance=instance,
+            ),
+            unknown=True,
         )
     mode = output_mode.get()
     timeline = _RunTimeline(
@@ -192,7 +264,7 @@ def chat(instance: ServerInstance, request: ChatRequest) -> CommandResult:
         for event in data.get("events") or ():
             if isinstance(event, dict) and timeline.apply(event):
                 break
-        lost = None if timeline.finished else _follow(instance, sse_path, timeline)
+        lost = None if timeline.finished else _follow(instance, run_id, sse_path, timeline)
     except KeyboardInterrupt:
         _cancel_after_interrupt(instance, run_id, timeline)
         raise
@@ -200,10 +272,9 @@ def chat(instance: ServerInstance, request: ChatRequest) -> CommandResult:
 
 
 def _upload_attachments(
-    instance: ServerInstance, paths: Sequence[str]
-) -> list[JsonObject] | CommandResult:
-    """Upload each local file; the server's records in order, or why nothing was sent."""
-    records: list[JsonObject] = []
+    instance: ServerInstance, paths: Sequence[str], records: list[JsonObject]
+) -> CommandResult | None:
+    """Collect confirmed uploads in order; stop before submitting a message on failure."""
     for path in paths:
         try:
             data = Path(path).read_bytes()
@@ -228,7 +299,7 @@ def _upload_attachments(
             message=f"the attachment {inline_text(path)} {reason}. No message was sent.",
             instance=instance,
         )
-    return records
+    return None
 
 
 def _message_content(prompt: str, attachments: Sequence[JsonObject]) -> str | list[JsonObject]:
@@ -250,38 +321,29 @@ def _message_content(prompt: str, attachments: Sequence[JsonObject]) -> str | li
 
 
 def _select_session(
-    instance: ServerInstance, request: ChatRequest
-) -> tuple[str | None, JsonObject | None] | CommandResult:
-    """Return the target Session id (``None`` for a new one) and the overrides saved here.
-
-    Without ``--session`` or ``-c`` the message starts a new Session. ``-c``
-    continues the latest conversation, or starts a new one when the Agent has
-    none yet.
-    """
-    session_id = request.session_id
-    if session_id is None:
-        if not request.continue_latest:
-            return None, None
+    instance: ServerInstance, request: ChatRequest, report: _Report
+) -> CommandResult | None:
+    """Record the selected Session and any confirmed override changes before submitting."""
+    if request.continue_latest:
         latest = latest_conversation(instance, request.agent)
         if isinstance(latest, CommandResult):
             return latest
-        if latest is None:
-            return None, None
-        session_id = latest
-    if not request.overrides:
-        return session_id, None
+        report.session_id = latest
+    if report.session_id is None or not request.overrides:
+        return None
     payload = _rpc_call(
         instance,
         "session.set_agent_overrides",
         {
             "agent_id": request.agent,
-            "session_id": session_id,
+            "session_id": report.session_id,
             "agent_overrides": dict(request.overrides),
         },
     )
     if not payload.ok:
         return payload.to_command_result()
-    return session_id, _object_or_none(payload.data.get("agent_overrides"))
+    report.agent_overrides = _object_or_none(payload.data.get("agent_overrides"))
+    return None
 
 
 def latest_conversation(instance: ServerInstance, agent: str) -> str | None | CommandResult:
@@ -334,6 +396,30 @@ class _Report:
     ignored_ephemeral: bool = False
     input_id: str | None = None
 
+    def failure_result(
+        self, request: ChatRequest, result: CommandResult, *, unknown: bool = False
+    ) -> CommandResult:
+        """Keep confirmed side effects and submission uncertainty in both output modes."""
+        lines = [result.message]
+        if self.agent_overrides:
+            saved = ", ".join(
+                f"{key}={inline_text(value)}" for key, value in self.agent_overrides.items()
+            )
+            lines.append(
+                f"Session {inline_text(self.session_id)} keeps the saved overrides: {saved}."
+            )
+        if unknown:
+            lines.append(
+                "Message acceptance is unknown. Running vbot chat again submits a new input."
+            )
+            if self.input_id:
+                lines.append(f"Input id: {inline_text(self.input_id)}")
+        if request.json_output:
+            _print_json(
+                self.json_object(status="unknown" if unknown else "failed", error="\n".join(lines))
+            )
+        return replace(result, message="\n".join(lines))
+
     def json_object(self, **fields: Any) -> JsonObject:
         report: JsonObject = {
             "agent_id": self.agent,
@@ -365,15 +451,15 @@ def _accepted_receipt(
     instance: ServerInstance, request: ChatRequest, report: _Report, data: Mapping[str, Any]
 ) -> CommandResult:
     """Reconcile a durable acceptance whose live Run response is no longer retained."""
+    report.session_id = _text(data.get("session_id"))
     if report.session_id is None:
-        return CommandResult(
-            ok=False,
-            message=(
-                "The accepted message receipt names no Session; "
-                "inspect this server before sending again."
-            ),
-            instance=instance,
+        error = (
+            "The accepted message receipt names no Session; "
+            "inspect this server before sending again."
         )
+        if request.json_output:
+            _print_json(report.json_object(status="accepted", error=error))
+        return CommandResult(ok=False, message=error, instance=instance)
     report.agent = _text(data.get("agent_id")) or request.agent
     params = {"agent_id": report.agent, "session_id": report.session_id}
     available = data.get("session_available") is not False
@@ -395,6 +481,7 @@ def _accepted_receipt(
         result.data = {**result.data, "content": ""}
     message = _text(result.data.get("content")) if result and result.ok else None
     truncated = bool(result and result.ok and result.data.get("truncated"))
+    errors = [f"{name}: {payload.message}" for name, payload in reads.items() if not payload.ok]
     if request.json_output:
         _print_json(
             report.json_object(
@@ -403,6 +490,7 @@ def _accepted_receipt(
                 input_state=data.get("input_state"),
                 session_available=available,
                 message=message or "",
+                error="\n".join(errors) or None,
                 truncated=truncated,
                 reconciliation={
                     name: dict(payload.data) for name, payload in reads.items() if payload.ok
@@ -423,7 +511,8 @@ def _accepted_receipt(
         lines.append("Note: the recovered answer shows its last 6000 characters.")
     failed = next((payload for payload in reads.values() if not payload.ok), None)
     if failed is not None:
-        lines.append("Current history or Queue could not be read; acceptance remains confirmed.")
+        lines.append("Message acceptance is confirmed. Some inspection requests failed:")
+        lines.extend(errors)
     if available:
         status_command = _chat_command(
             instance, report.agent, report.session_id, "--command", "/status"
@@ -468,11 +557,14 @@ def _command_handled(
     # A command can move the conversation, for example to another Session.
     agent = _text(facts.get("agent_id")) or request.agent
     session_id = _text(facts.get("session_id")) or report.session_id
+    navigation = _object_or_none(facts.get("navigation")) or {}
     if report.session_id is None:
         lines = [f"{command} handled without a Session (Agent {request.agent})"]
     else:
         lines = [f"{command} handled in Session {report.session_id} (Agent {request.agent})"]
-    if session_id is not None:
+    if navigation.get("kind") == "new_session":
+        lines.append(_continue_line(instance, _text(navigation.get("agent_id")) or agent, None))
+    elif session_id is not None:
         lines.append(_continue_line(instance, agent, session_id))
     return CommandResult(ok=True, message="\n".join(lines), instance=instance)
 
@@ -561,14 +653,15 @@ def _duration_ms(terminal: JsonObject) -> int | None:
     return duration if isinstance(duration, int) and not isinstance(duration, bool) else None
 
 
-def _continue_line(instance: ServerInstance, agent: str, session_id: str) -> str:
+def _continue_line(instance: ServerInstance, agent: str, session_id: str | None) -> str:
     return f"Continue: {_chat_command(instance, agent, session_id)} <message>"
 
 
-def _chat_command(instance: ServerInstance, agent: str, session_id: str, *tail: str) -> str:
+def _chat_command(instance: ServerInstance, agent: str, session_id: str | None, *tail: str) -> str:
     agent_option = () if agent == DEFAULT_CHAT_AGENT else ("--agent", agent)
+    session_option = ("--session", session_id) if session_id is not None else ()
     return format_command(
-        ("vbot", "chat", "--session", session_id, *agent_option, *target_options(instance), *tail)
+        ("vbot", "chat", *session_option, *agent_option, *target_options(instance), *tail)
     )
 
 
@@ -584,12 +677,14 @@ def _cancel_after_interrupt(instance: ServerInstance, run_id: str, timeline: _Ru
     print(status_line("warning", note, stream=sys.stderr), file=sys.stderr, flush=True)
 
 
-def _follow(instance: ServerInstance, sse_path: str, timeline: _RunTimeline) -> str | None:
+def _follow(
+    instance: ServerInstance, run_id: str, sse_path: str, timeline: _RunTimeline
+) -> str | None:
     """Apply streamed events until the terminal one; return why the stream was lost."""
     stalled = 0
     while True:
         before = timeline.last_sequence
-        events = stream_run_events(instance, sse_path, after_sequence=before)
+        events = stream_run_events(instance, sse_path, run_id=run_id, after_sequence=before)
         try:
             with closing(_in_background(events)) as received:
                 for event in received:

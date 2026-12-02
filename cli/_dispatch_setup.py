@@ -56,12 +56,12 @@ def dispatch_setup_command(args: argparse.Namespace, instance: ServerInstance) -
             CommandResult(
                 ok=False,
                 instance=instance,
-                refused=True,
+                refused=not args.if_needed,
                 message="Error: vbot setup requires an interactive terminal. "
                 "Use vbot setup status to inspect setup or vbot setup finish to skip it.",
             )
         )
-        return 2
+        return 1  # The shared output owner maps a pre-dispatch refusal to exit 2.
     if args.browser:
         return _open_browser(instance, start_server=not args.if_needed)
     if not args.if_needed and not _start_owned_server(instance):
@@ -75,8 +75,6 @@ def dispatch_setup_command(args: argparse.Namespace, instance: ServerInstance) -
             raise
         print("Error: the terminal UI dependency is missing. Install vBot with its cli extra.")
         return 1
-    except KeyboardInterrupt:
-        return 130
 
 
 def _start_owned_server(instance: ServerInstance) -> bool:

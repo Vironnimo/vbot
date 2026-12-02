@@ -38,7 +38,10 @@ _INSPECTIONS = {
     "log": ("log", "list"),
     "debug": ("debug", "status"),
     "performance": ("performance", "status"),
-    "statistics": ("log", "list"),
+    "statistics": ("statistics", "overview"),
+    "permission-profiles": ("permission-profiles", "list"),
+    "approvals": ("approvals", "list"),
+    "external": ("external", "sources"),
     "data-store": ("data-store", "status"),
     "agent-secrets": ("agent-secrets", "list"),
     "server": ("server", "status"),
@@ -124,26 +127,32 @@ _OWN_RUN_BUSY_EXPLANATION = (
 
 def recovery_guidance(args: argparse.Namespace, result: CommandResult | None) -> RecoveryGuidance:
     """Choose valid read/help commands from known context, without inferring rollback."""
-    if args.area == "doctor" and result is not None:
+    help_command = ("vbot", *args._command_path.split(), "--help")
+    if result is None:
+        # No resolved result to identify the target or any changes already made.
+        return RecoveryGuidance("", (help_command,))
+    if args.area == "doctor":
         # Doctor already reports a remedy for each finding and never mutates.
         return RecoveryGuidance("", ())
-    if result is not None and result.refused:
+    if result.refused:
         # The CLI refused before it sent or saved anything: no state to inspect.
-        return RecoveryGuidance(
-            "Nothing was changed.", (("vbot", *args._command_path.split(), "--help"),)
-        )
-    failure = result.failure if result else None
+        return RecoveryGuidance("Nothing was changed.", (help_command,))
+    failure = result.failure
     code = failure.code if failure else None
     explanation = _CODE_GUIDANCE.get(
         code or "",
-        "Inspect current state and the details above "
-        "before retrying; earlier steps may already be applied.",
+        "",
     )
     area = args.area
     inspection = _inspection(args)
     if code == "agent_not_found":
         explanation = _AGENT_NOT_FOUND_EXPLANATION
-    elif code and code.endswith("_not_found"):
+    elif code == "command_not_found" and area == "chat":
+        explanation = "Use /help to list the Slash Commands for this Agent."
+        inspection = ["chat", "--agent", args.agent, "--command", "/help"]
+        if args.session:
+            inspection.extend(("--session", args.session))
+    elif code and code not in _CODE_GUIDANCE and code.endswith("_not_found"):
         explanation = (
             "The requested resource was not found. Read the current list and reuse "
             "an exact id; an omitted row in a paginated list does not prove absence."
@@ -160,10 +169,19 @@ def recovery_guidance(args: argparse.Namespace, result: CommandResult | None) ->
         inspection = ["project", "list"]
     elif code in {"channel_not_found", "channel_already_exists"}:
         inspection = ["channel", "list"]
+    elif code == "session_not_found" and getattr(args, "agent", None):
+        inspection = ["session", "list", args.agent]
     elif code in {"agent_not_found", "last_agent", "agent_order_conflict", "agent_in_use"}:
         inspection = ["agent", "list"]
     elif code == "skill_not_found":
         inspection = ["skill", "inventory"]
+    elif (
+        area == "provider"
+        and args.command.startswith("custom-")
+        and code
+        and code.endswith("_not_found")
+    ):
+        inspection = ["provider", "custom", "list"]
     elif code == "agent_busy" and getattr(args, "id", None) and area == "agent":
         if args.id == os.environ.get("VBOT_RUN_AGENT_ID", "").strip():
             # The Agent's own Run keeps it busy; waiting inside that Run never ends it.
@@ -176,7 +194,7 @@ def recovery_guidance(args: argparse.Namespace, result: CommandResult | None) ->
         inspection = ["archive", "list"]
     if code in {"archive_entry_busy", "archive_not_restorable"} and failure is not None:
         data = failure.data or {}
-        target = tuple(_target_options(args, result, "archive"))
+        target = _target_options(args, result)
         explanation = (
             _archive_busy_guidance(data, target)
             if code == "archive_entry_busy"
@@ -186,13 +204,24 @@ def recovery_guidance(args: argparse.Namespace, result: CommandResult | None) ->
         if isinstance(entry_id, str) and entry_id and inline_text(entry_id) == entry_id:
             inspection = ["archive", "show", entry_id]
 
+    if (
+        area == "chat"
+        and failure
+        and failure.method in {"chat.timeline", "chat.queue_list", "chat.run_result"}
+    ):
+        # Receipt reconciliation already prints the confirmed Session's status command.
+        # The original CLI address may now belong to another Session.
+        inspection = None
     sign_in: tuple[str, ...] | None = None
+    if code == "auth_disabled" and area == "devices":
+        inspection = None
     if code in {"auth_required", "access_denied", "devices_unavailable"} and result is not None:
         from cli.server_client import access_refusal
 
         explanation = access_refusal(result.instance, code, command=False) or explanation
         if code == "auth_required" and not is_loopback_target(result.instance):
-            sign_in = ("vbot", "devices", "pair", result.instance.url)
+            if result.instance.url.startswith("https://"):
+                sign_in = ("vbot", "devices", "pair", result.instance.url)
             inspection = None
 
     if failure and failure.request_state in {"not_sent", "unknown"}:
@@ -211,10 +240,10 @@ def recovery_guidance(args: argparse.Namespace, result: CommandResult | None) ->
 
     commands = [sign_in] if sign_in else []
     if inspection:
-        commands.append(("vbot", *inspection, *_target_options(args, result, inspection[0])))
+        commands.append(("vbot", *inspection, *_target_options(args, result)))
     if code == "internal_error" and area != "log":
-        commands.append(("vbot", "log", "list", *_target_options(args, result, "log")))
-    commands.append(("vbot", *args._command_path.split(), "--help"))
+        commands.append(("vbot", "log", "list", *_target_options(args, result)))
+    commands.append(help_command)
     # Values originate only from resource/target fields, never mutation payloads or credentials.
     safe_commands = tuple(
         command for command in commands if all(inline_text(token) == token for token in command)
@@ -276,8 +305,12 @@ def _purge_command(data: Mapping[str, Any], target: tuple[str, ...]) -> str | No
 def _inspection(args: argparse.Namespace) -> list[str] | None:
     area = args.area
     if area == "chat":
+        if args.session:
+            return ["session", "show", args.session, "--agent", args.agent, "--summary"]
         return ["session", "list", args.agent]
     if area in {"session", "memory"}:
+        if area == "session" and args.command in {"permissions-set", "permissions-revoke"}:
+            return ["session", "permissions", "show", args.agent, args.session]
         agent = getattr(args, "agent", None)
         if not agent:
             return ["agent", "list"]
@@ -299,6 +332,11 @@ def _inspection(args: argparse.Namespace) -> list[str] | None:
         return command
     if area == "config" and getattr(args, "path", None):
         return ["config", "describe", args.path]
+    if area == "provider" and args.command.startswith("custom-"):
+        provider = getattr(args, "provider", None)
+        return (
+            ["provider", "custom", "show", provider] if provider else ["provider", "custom", "list"]
+        )
     if area == "prompt":
         return ["prompt", "list", "--scope", args.scope]
     if area == "skill" and getattr(args, "scope", None):
@@ -325,26 +363,12 @@ def _inspection(args: argparse.Namespace) -> list[str] | None:
     return list(_INSPECTIONS[area]) if area in _INSPECTIONS else None
 
 
-def _target_options(args: argparse.Namespace, result: CommandResult | None, area: str) -> list[str]:
-    if result is not None:
-        return list(
-            target_options(
-                result.instance,
-                include_data_dir=not is_url_target(result.instance)
-                or bool(getattr(args, "data_dir", None)),
-            )
-        )
-    url = getattr(args, "url", None)
-    if url:
-        # Only --url names this target; the local data directory matters only when given.
-        data_dir = getattr(args, "data_dir", None)
-        return ["--url", url, *(["--data-dir", data_dir] if data_dir else [])]
-    options = []
-    for field in ("host", "port", "data_dir"):
-        value = getattr(args, field, None)
-        if value is not None:
-            options.extend(["--" + field.replace("_", "-"), str(value)])
-    return options
+def _target_options(args: argparse.Namespace, result: CommandResult) -> tuple[str, ...]:
+    return target_options(
+        result.instance,
+        include_data_dir=not is_url_target(result.instance)
+        or bool(getattr(args, "data_dir", None)),
+    )
 
 
 def target_options(instance: ServerInstance, *, include_data_dir: bool = True) -> tuple[str, ...]:

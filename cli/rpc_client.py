@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterable, Iterator, Mapping
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -290,7 +291,7 @@ class RunEventStreamError(Exception):
 
 
 def stream_run_events(
-    instance: ServerInstance, sse_path: str, *, after_sequence: int = 0
+    instance: ServerInstance, sse_path: str, *, run_id: str, after_sequence: int = 0
 ) -> Iterator[dict[str, Any]]:
     """Yield one Run's timeline events after ``after_sequence`` from its SSE stream.
 
@@ -303,6 +304,9 @@ def stream_run_events(
 
     from cli.server_client import http_options
 
+    path = re.fullmatch(r"/api/runs/([A-Za-z0-9._~-]+)/events", sse_path)
+    if path is None or path[1] != run_id or run_id in {".", ".."}:
+        raise RunEventStreamError("The server returned an invalid event stream path for this Run")
     url = f"{instance.url}{sse_path}"
     try:
         with httpx.stream(

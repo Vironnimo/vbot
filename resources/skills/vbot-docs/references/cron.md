@@ -4,6 +4,13 @@ Schedule an Agent Run at a time, repeatedly, at every occurrence of a calendar e
 
 ```bash
 vbot automation list
+vbot automation events <from> <to>
+vbot automation runs [<job-id>] [--limit <count>] [--before <run-key>]
+vbot automation runs --failed
+vbot automation activity
+vbot automation overview
+vbot automation mark-read <job-id> [--through <run-key>] [--alert-at <timestamp>]
+vbot automation convert-to-reminder <job-id>
 vbot automation show <job-id>
 vbot automation create <agent> [--prompt <text> | --file <path>] [--name <name>] (--cron "<five fields>" | --every <minutes> | --at <iso-datetime> | --event <event-id> [--event-time "<event time>"] | --webhook | --task | --on-startup once|always | --email <channel-id> [--email-from <address-or-@domain>]... [--email-subject <text>]) [--repeat <count>] [--same-session | --session <session-id>] [--working-project <project-id> | --no-project] [--model <provider/model>] [--thinking-effort <level>] [--notification-policy all|errors|muted] [--deliver app|chat|none [--channel <channel-id> --chat <chat-id> [--thread <thread-id>]]] [--watch <command-or-url> [--watch-runs on_change|always]]
 vbot automation update <job-id> [--agent <agent>] [--name <name>] [--prompt <text> | --file <path>] [--cron "<five fields>" | --every <minutes> | --at <iso-datetime> | --event <event-id> | --webhook | --task | --on-startup once|always | --email <channel-id>] [--email-from <address-or-@domain>... | --clear-email-from] [--email-subject <text> | --clear-email-subject] [--event-time "<event time>"] [--repeat <count>] [--same-session | --session <session-id> | --clear-session] [--status active|paused] [--working-project <project-id> | --no-project] [--model <provider/model> | --clear-model] [--thinking-effort <level> | --clear-thinking-effort] [--notification-policy all|errors|muted] [--deliver app|chat|none [--channel <channel-id> --chat <chat-id> [--thread <thread-id>]]] [--watch <command-or-url> | --clear-watch] [--watch-runs on_change|always]
@@ -13,6 +20,8 @@ vbot automation delete <job-id>
 vbot automation secret <job-id> [--rotate]
 vbot automation retry-delivery <job-id> [--channel <channel-id> --chat <chat-id> [--thread <thread-id>]] [--json]
 ```
+
+To find a calendar event id for `--event`, pass an ISO date range to `vbot automation events <from> <to>`; both dates are included. `runs` lists finished Runs across jobs. Pass a job id for that job's Runs, including active ones. Use `activity` for pending notifications and `overview` for Run totals over the last 24 hours and the last 7 days, plus upcoming jobs. Follow `Next:` for the remaining `events`, `activity` or `overview` rows, or use `--json` for their complete results. Use `--failed` across jobs to find failures. To mark results read, take the Run key from `runs` for `--through` or the unread alert timestamp from `show` for `--alert-at`. For a job whose `show` result allows conversion, `convert-to-reminder` creates a calendar event and keeps the job.
 
 Create requires exactly one schedule: `--cron` is minute/hour/day/month/weekday, `--every` is a positive whole-minute interval, `--at` is a one-time ISO timestamp, and `--event` is a calendar event id. Cron and offset-free timestamps use `vbot config get server.timezone`. Choose a future date for one-time jobs.
 

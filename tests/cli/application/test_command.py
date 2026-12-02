@@ -138,6 +138,10 @@ def test_prepared_release_activation_keeps_the_explicit_selection(
         ["update", "1.2"],
         ["update", "latest"],
         ["update", "status", "--package", "release.zip"],
+        ["update", "status", "--yes"],
+        ["update", "status", "--detach"],
+        ["application", "dependencies", "status", "--requirements", "recipe.txt"],
+        ["application", "dependencies", "install"],
         ["update", "activate", "upd_prepared", "--no-restart"],
         ["rollback", "--yes"],
         ["rollback", "--package", "release.zip"],
@@ -256,6 +260,23 @@ def test_tray_style_no_restart_update_does_not_forward_handoff_or_detach(
     assert captured == [(False, None)]
 
 
+@pytest.mark.parametrize("changed", [False, True])
+def test_application_exit_reports_the_tray_outcome(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    changed: bool,
+) -> None:
+    from cli.application import integration
+
+    install = _install(tmp_path)
+    monkeypatch.setattr(command, "discover", lambda: install)
+    result = {"ok": True, "running": False, "changed": changed}
+    monkeypatch.setattr(integration, "request_host_exit", lambda _install: result)
+    assert run(["application", "exit", "--output", "plain"]) == 0
+    assert json.loads(capsys.readouterr().out) == result
+
+
 def test_channel_selection_records_the_channel_without_starting_or_updating(
     tmp_path, monkeypatch, capsys
 ):
@@ -284,13 +305,15 @@ def test_channel_selection_refuses_pending_update_before_mutation(tmp_path, monk
     assert load_installation(install.root).channel == "release"
 
 
+@pytest.mark.parametrize("explicit", ["192.0.2.1", "127.0.0.1"])
 def test_packaged_lifecycle_refuses_a_target_other_than_its_recorded_server(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, explicit: str
 ) -> None:
-    monkeypatch.setattr(command, "discover", lambda: _install(tmp_path))
+    install = replace(_install(tmp_path), server_host="192.0.2.5")
+    monkeypatch.setattr(command, "discover", lambda: install)
 
     with pytest.raises(ApplicationError, match="recorded server"):
-        command.dispatch(parse_args(["server", "start", "--host", "192.0.2.1"]))
+        command.dispatch(parse_args(["server", "start", "--host", explicit]))
 
 
 @pytest.mark.parametrize(

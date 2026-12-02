@@ -860,8 +860,13 @@ def main() -> int:
     """Run at most one tray host for the explicit packaged installation."""
 
     install = discover()
-    if install is None:
-        return 0
+    if install is not None:
+        run_host(install)
+    return 0
+
+
+def run_host(install: Installation) -> bool:
+    """Run the tray until it closes. Return False when another tray holds its lock."""
     # A successor started by a restart waits for its predecessor to exit.
     successor = os.environ.get(operations.HOST_SUCCESSOR_ENV) == "1"
     try:
@@ -907,7 +912,8 @@ def main() -> int:
     except ApplicationError as error:
         if str(error) != "Another application operation is running":
             raise
-    return 0
+        return False
+    return True
 
 
 def _host() -> str:

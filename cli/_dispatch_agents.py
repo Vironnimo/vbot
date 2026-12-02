@@ -4,14 +4,13 @@ Agent Secrets."""
 from __future__ import annotations
 
 import argparse
-import sys
-from collections.abc import Callable, Sequence
-from datetime import UTC, datetime, timedelta
+from collections.abc import Callable
 from typing import Any, Literal
 
 from cli import agent_secret_management as secrets
-from cli._input import _read_secret, _read_stdin_utf8, _read_text_file
-from cli.agent_management import PermissionEdit, agent_reorder
+from cli._input import _read_secret
+from cli._roster_order import reorder_roster
+from cli.agent_management import PermissionEdit
 from cli.archive_management import archive_list, archive_purge, archive_restore, archive_show
 from cli.chat_management import ChatRequest, chat
 from cli.data_store_management import (
@@ -45,15 +44,18 @@ from cli.project_management import (
 )
 from cli.server_management import CommandResult, ServerInstance
 from cli.session_management import (
+    _session_list_failure,
     session_create,
     session_delete,
     session_fork,
     session_link_channel,
     session_list,
+    session_preferences,
     session_rename,
     session_set_compaction_policy,
+    session_set_model,
 )
-from cli.session_reads import session_show, session_usage
+from cli.session_reads import session_search, session_show, session_usage
 
 
 def dispatch_agent_command(
@@ -65,7 +67,6 @@ def dispatch_agent_command(
     create_agent: Callable[[ServerInstance, str, str, dict[str, Any]], CommandResult],
     update_agent: Callable[[ServerInstance, str, dict[str, Any]], CommandResult],
     rename_agent: Callable[[ServerInstance, str, str], CommandResult],
-    reorder_agent: Callable[[ServerInstance, Sequence[str]], CommandResult] = agent_reorder,
     delete_agent: Callable[[ServerInstance, str, bool, bool], CommandResult],
 ) -> CommandResult:
     """Dispatch one parsed agent command against the server RPC client."""
@@ -93,7 +94,7 @@ def dispatch_agent_command(
     if args.command == "rename":
         return rename_agent(instance, args.id, args.new_id)
     if args.command == "reorder":
-        return reorder_agent(instance, list(args.ids))
+        return reorder_roster(instance, "agent", args.ids)
     if args.command == "delete":
         return delete_agent(instance, args.id, args.permanent, args.yes)
     raise ValueError(f"Unsupported agent command: {args.command}")
@@ -284,6 +285,8 @@ def dispatch_project_command(
         return add_project_fn(instance, args.cwd, _project_add_fields_from_args(args))
     if args.command == "list":
         return list_projects_fn(instance)
+    if args.command == "reorder":
+        return reorder_roster(instance, "project", args.ids)
     if args.command == "show":
         return show_project_fn(instance, args.id)
     if args.command == "set":
@@ -401,9 +404,7 @@ def dispatch_session_command(
     instance: ServerInstance,
     *,
     list_sessions_fn: Callable[[ServerInstance, str | None], CommandResult] = session_list,
-    create_session_fn: Callable[
-        [ServerInstance, str, str | None, bool, dict[str, str] | None], CommandResult
-    ] = session_create,
+    create_session_fn: Callable[..., CommandResult] = session_create,
     delete_session_fn: Callable[
         [ServerInstance, str, str, bool, bool], CommandResult
     ] = session_delete,
@@ -417,6 +418,11 @@ def dispatch_session_command(
     ] = session_set_compaction_policy,
 ) -> CommandResult:
     """Dispatch one parsed session command against the server RPC client."""
+
+    if args.command.startswith("permissions-"):
+        from cli.approval_management import dispatch_session_permissions
+
+        return dispatch_session_permissions(args, instance)
 
     if args.command == "show":
         return session_show(
@@ -433,17 +439,30 @@ def dispatch_session_command(
         )
     if args.command == "usage":
         return session_usage(instance, args.sessions, agent_id=args.agent, json_output=args.json)
+    if args.command == "search":
+        return session_search(
+            instance,
+            args.agent,
+            args.session,
+            args.query,
+            own=args.own,
+            after_entry=args.after_entry,
+            json_output=args.json,
+        )
     if args.command == "list":
         if (
             args.agent is not None
             and args.agent_filter is not None
             and args.agent != args.agent_filter
         ):
-            return CommandResult(
-                ok=False,
-                message="Conflicting Agent filters; use one --agent",
-                instance=instance,
-                refused=True,
+            return _session_list_failure(
+                CommandResult(
+                    ok=False,
+                    message="Conflicting Agent filters; use one --agent",
+                    instance=instance,
+                    refused=True,
+                ),
+                args.json,
             )
         agent = args.agent_filter if args.agent_filter is not None else args.agent
         if (
@@ -465,9 +484,44 @@ def dispatch_session_command(
                 parent_agent=args.parent_agent,
             )
         return list_sessions_fn(instance, agent)
-    if args.command == "create":
-        return create_session_fn(
-            instance, args.agent, args.id, args.make_current, _ssh_directory(args)
+    if args.command in {"create", "model"}:
+        overrides: dict[str, object] = {}
+        for field in ("model", "thinking_effort", "temperature", "top_p"):
+            if getattr(args, "clear_" + field, False):
+                overrides[field] = None
+            elif (value := getattr(args, field)) is not None:
+                overrides[field] = value
+        if overrides.get("thinking_effort") == "default":
+            if getattr(args, "remember", False):
+                overrides["thinking_effort"] = None
+            else:
+                del overrides["thinking_effort"]
+                overrides["thinking_effort_default"] = True
+        if args.command == "create":
+            initial: dict[str, Any] = {}
+            if args.working_project is not None or args.workspace:
+                initial.update(working_project=args.working_project, workspace=args.workspace)
+            if overrides:
+                initial["overrides"] = overrides
+            return create_session_fn(
+                instance,
+                args.agent,
+                args.id,
+                args.make_current,
+                _ssh_directory(args),
+                **initial,
+            )
+        return session_set_model(
+            instance, args.agent, args.session, overrides, remember=args.remember
+        )
+    if args.command in {"settings", "pin", "unpin", "fast-mode", "notifications"}:
+        return session_preferences(
+            instance,
+            args.agent,
+            args.session,
+            args.command,
+            mode=getattr(args, "mode", None),
+            policy=getattr(args, "policy", None),
         )
     if args.command == "delete":
         return delete_session_fn(instance, args.agent, args.session, args.yes, args.permanent)
@@ -521,24 +575,6 @@ def dispatch_chat_command(
         content_mode = "command"
     elif agent_call:
         content_mode = "message"
-    if args.prompt_file is not None:
-        prompt = _read_text_file(args.prompt_file, preserve_newlines=content_mode == "message")
-    elif args.prompt is None and args.attachments and (sys.stdin is None or sys.stdin.isatty()):
-        # Attachments alone are the message; a terminal has no text to read.
-        prompt = ""
-    else:
-        prompt = (
-            _read_stdin_utf8(preserve_newlines=content_mode == "message")
-            if args.prompt in {None, "-"}
-            else args.prompt
-        )
-    if not prompt.strip() and not args.attachments:
-        return CommandResult(
-            ok=False,
-            message="chat needs a non-empty message as <prompt> or on stdin",
-            instance=instance,
-            refused=True,
-        )
     overrides: dict[str, Any] = {}
     if args.model is not None:
         overrides["model"] = args.model
@@ -552,7 +588,8 @@ def dispatch_chat_command(
         instance,
         ChatRequest(
             agent=args.agent,
-            prompt=prompt,
+            prompt=args.prompt,
+            prompt_file=args.prompt_file,
             content_mode=content_mode,
             session_id=args.session,
             continue_latest=args.continue_latest,
@@ -674,7 +711,7 @@ def dispatch_agent_secrets_command(
             agents=args.agents,
             sinks=args.sinks,
             description=args.description,
-            expires_at=_secret_expiry(args),
+            expires_at=args.expires_at,
             value_stdin=args.value_stdin,
         )
     if args.command == "update":
@@ -682,8 +719,7 @@ def dispatch_agent_secrets_command(
             args.agents,
             args.sinks,
             args.description,
-            args.duration,
-            args.until,
+            args.expires_at,
             args.user,
         )
         if all(item is None for item in changes) and not (args.permanent or args.value_stdin):
@@ -703,7 +739,7 @@ def dispatch_agent_secrets_command(
             agents=args.agents,
             sinks=args.sinks,
             description=args.description,
-            expires_at=_secret_expiry(args),
+            expires_at=args.expires_at,
             permanent=args.permanent,
             user=args.user,
             value_stdin=args.value_stdin,
@@ -718,7 +754,7 @@ def dispatch_agent_secrets_command(
             args.request,
             user=args.user,
             permanent=args.permanent,
-            expires_at=_secret_expiry(args),
+            expires_at=args.expires_at,
             value_stdin=args.value_stdin,
         )
     if args.command == "decline":
@@ -734,12 +770,10 @@ def dispatch_agent_secrets_command(
             return secrets.agent_secrets_source_lock(instance, args.source)
         if args.source_command == "entries":
             return secrets.agent_secrets_source_entries(
-                instance, args.source, container=args.container, query=args.query
+                instance,
+                args.source,
+                container=args.container,
+                query=args.query,
+                offset=args.offset,
             )
     raise ValueError(f"Unsupported agent-secrets command: {args.command}")
-
-
-def _secret_expiry(args: argparse.Namespace) -> datetime | None:
-    duration: timedelta | None = args.duration
-    until: datetime | None = args.until
-    return datetime.now(UTC) + duration if duration is not None else until

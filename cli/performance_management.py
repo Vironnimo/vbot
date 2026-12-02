@@ -6,12 +6,14 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from cli._recovery import format_command, target_options
 from cli.formatting import bool_text as _bool_text
+from cli.formatting import inline_text
 from cli.formatting import string_or_default as _string_or_default
 from cli.formatting import value_text as _value_text
 from cli.rpc_client import rpc_call as _rpc_call
 from cli.server_management import CommandResult, ServerInstance
-from core.performance import MAX_HISTORY_WINDOWS
+from core.performance import HISTORY_RETENTION_DAYS, MAX_HISTORY_WINDOWS
 
 PERFETTO_URL = "https://ui.perfetto.dev"
 _TOP_METRICS = 10
@@ -84,9 +86,10 @@ def performance_record_start(
         ok=True,
         message=(
             f"recording started: id={recording_id} "
-            f"label={_string_or_default(payload.data.get('label'), '-')} "
+            f"label={inline_text(_string_or_default(payload.data.get('label'), '-'))} "
             f"max_seconds={_value_text(payload.data.get('max_seconds'))}\n"
-            "stop it with: vbot performance record stop (keep the same target options)"
+            "stop it with: "
+            + format_command(("vbot", "performance", "record", "stop", *target_options(instance)))
         ),
         instance=instance,
     )
@@ -191,7 +194,15 @@ def performance_history(
             )
         params["since"] = params["until"] = moment.isoformat()
     else:
+        if not 1 <= hours <= HISTORY_RETENTION_DAYS * 24:
+            return CommandResult(
+                ok=False,
+                message=f"--hours must be between 1 and {HISTORY_RETENTION_DAYS * 24}.",
+                instance=instance,
+                refused=True,
+            )
         params["since"] = (datetime.now(UTC) - timedelta(hours=hours)).isoformat()
+    if metrics or at is None:
         params["names"] = list(metrics or _HISTORY_NAMES)
     payload = _rpc_call(instance, "performance.history", params)
     if not payload.ok:
@@ -212,10 +223,10 @@ def performance_history(
         if process != previous_process:
             lines.append(f"server started {_local_time(process)}")
             previous_process = process
-        if at is not None:
-            lines.extend(_window_details(window))
-        elif metrics:
+        if metrics:
             lines.extend(_window_series(window, metrics))
+        elif at is not None:
+            lines.extend(_window_details(window))
         else:
             lines.append(_window_health(window))
     return CommandResult(ok=True, message="\n".join(lines), instance=instance)
@@ -307,8 +318,19 @@ def _parse_local_time(value: str) -> datetime:
         raise ValueError(f"invalid --at time: {value} (expected e.g. 2026-09-28 16:40)") from error
     if moment.tzinfo is not None:
         return moment
-    first = moment.astimezone()
-    second = moment.replace(fold=1).astimezone()
+    try:
+        first = moment.astimezone()
+        second = moment.replace(fold=1).astimezone()
+        real_local_time = first.astimezone(UTC).astimezone(first.tzinfo).replace(tzinfo=None)
+    except (OSError, OverflowError, ValueError) as error:
+        raise ValueError(
+            "This local --at time is outside the system's supported range. "
+            "Supply an ISO timestamp with an explicit UTC offset."
+        ) from error
+    if real_local_time != moment:
+        raise ValueError(
+            f"--at {value} does not occur locally. Use a valid local time or an explicit offset."
+        )
     if (
         first.utcoffset() != second.utcoffset()
         and first.replace(tzinfo=None) == moment
@@ -341,7 +363,7 @@ def _recording_line(recording: object) -> str:
         return "recording: none"
     return (
         f"recording: id={_string_or_default(recording.get('recording_id'), '?')} "
-        f"label={_string_or_default(recording.get('label'), '-')} "
+        f"label={inline_text(_string_or_default(recording.get('label'), '-'))} "
         f"elapsed_seconds={_value_text(recording.get('elapsed_seconds'))} "
         f"max_seconds={_value_text(recording.get('max_seconds'))} "
         f"events={_value_text(recording.get('event_count'))} "
@@ -448,7 +470,7 @@ def _recording_row(entry: object) -> str:
         f"events={_value_text(entry.get('event_count'))} "
         f"truncated={_bool_text(entry.get('truncated'))} "
         f"reason={_string_or_default(entry.get('stopped_reason'), '-')} "
-        f"label={_string_or_default(entry.get('label'), '-')}\n"
+        f"label={inline_text(_string_or_default(entry.get('label'), '-'))}\n"
         f"  trace={_string_or_default(entry.get('trace_path'), '-')}"
     )
 

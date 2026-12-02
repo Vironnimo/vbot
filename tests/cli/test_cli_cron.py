@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -209,7 +210,7 @@ def test_cron_prompt_file_is_decoded_before_the_request(
 
     code, _out, _err = run_cli("automation", command, *target, "--file", str(source))
 
-    assert code == (0 if valid_file else 1)
+    assert code == (0 if valid_file else 2)
     if valid_file:
         assert rpc.params(f"automation.{command}")["prompt"] == prompt
     else:
@@ -663,7 +664,7 @@ def test_a_created_webhook_job_names_how_to_show_an_unreadable_secret(
 
     assert code == 0
     assert "job-1" in out
-    assert "vbot automation secret job-1" in out
+    assert "vbot automation secret job-1 --host" in out
 
 
 @pytest.mark.parametrize(
@@ -713,3 +714,186 @@ def test_program_and_startup_automation(
         "automation.create",
         {"agent_id": "assistant", "schedule_type": kind, **fields},
     )
+
+
+@pytest.mark.parametrize("job", [None, "job"])
+def test_run_history_keeps_the_page_scope_and_acknowledges_only_seen_notifications(
+    rpc: FakeRpc,
+    run_cli: RunCli,
+    job: str | None,
+) -> None:
+    method = "automation.runs" if job else "automation.recent_runs"
+    row = {
+        "run_id": "run_a",
+        "run_key": 8,
+        "agent_id": "a",
+        "project_id": "p",
+        "session_id": "s",
+        "status": "failed",
+        "schedule_id": "job",
+    }
+    rpc.reply(method, {"runs": [row], "next_before": 8})
+    options = [job] if job else ["--failed"]
+    code, data, _ = run_cli("automation", "runs", *options, "--limit", "1", "--before", "9")
+    assert code == 0 and "run_a" in data and "a@p" in data
+    assert "Next: vbot automation runs " + options[0] in data and "--before 8" in data
+    assert rpc.params(method) == {
+        "limit": 1,
+        "before": 9,
+        **({"id": job} if job else {"failed_only": True}),
+    }
+    if job:
+        rpc.reply("automation.mark_read", {"marked_read": 1})
+        assert (
+            run_cli("automation", "mark-read", job, "--through", "8", "--alert-at", "timestamp")[0]
+            == 0
+        )
+        assert rpc.params("automation.mark_read") == {
+            "id": job,
+            "through": 8,
+            "alert_at": "timestamp",
+        }
+
+
+def test_reminder_conversion_and_event_discovery_use_the_series_id(
+    rpc: FakeRpc, run_cli: RunCli
+) -> None:
+    rpc.reply("automation.convert_to_reminder", {"job": {"id": "job"}, "event": {"id": "event"}})
+    rpc.reply(
+        "calendar.window",
+        {
+            "occurrences": [
+                {
+                    "id": "occurrence",
+                    "event_id": "event",
+                    "title": "Appointment",
+                    "start": "2026-12-02",
+                    "timezone": "Europe/Berlin",
+                }
+            ],
+            "calendar_incomplete": False,
+        },
+    )
+    converted = run_cli("automation", "convert-to-reminder", "job")
+    listed = run_cli("automation", "events", "2026-12-01", "2026-12-02")
+    assert converted[0] == listed[0] == 0
+    assert "event" in converted[1] and "job" in converted[1]
+    assert "event " in listed[1] and "Appointment" in listed[1]
+    assert rpc.calls == [
+        ("automation.convert_to_reminder", {"id": "job"}),
+        ("calendar.window", {"from": "2026-12-01", "to": "2026-12-02"}),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("command", "report", "value"),
+    [
+        (
+            "activity",
+            {
+                "jobs": {"job": {"notification_count": 1, "alert_at": "alert-time"}},
+                "notification_count": 1,
+            },
+            "alert-time",
+        ),
+        (
+            "overview",
+            {
+                "summary": {"day": {}, "week": {}, "running": 0},
+                "upcoming": {"days": [{"job_id": "job", "count": 5, "capped": True}]},
+            },
+            "5+",
+        ),
+    ],
+)
+def test_automation_reports_expose_attention_and_schedule_bounds(
+    rpc: FakeRpc,
+    run_cli: RunCli,
+    command: str,
+    report: dict[str, Any],
+    value: str,
+) -> None:
+    rpc.reply("automation." + command, report)
+    code, out, _ = run_cli("automation", command)
+    assert code == 0 and "job" in out and value in out
+    assert json.loads(run_cli("automation", command, "--json")[1]) == report
+
+
+@pytest.mark.parametrize("view", ["events", "overview", "activity"])
+def test_automation_text_pages_resume_after_every_visible_row(
+    rpc: FakeRpc,
+    run_cli: RunCli,
+    view: str,
+) -> None:
+    ids = [f"item_{i:04d}" for i in range(100)]
+    args = ["automation", view]
+    stamp = "2026-12-02T16:00:00.000000Z"
+    report: dict[str, Any]
+    if view == "events":
+        args.extend(["2026-12-01", "2026-12-07"])
+        report = {
+            "occurrences": [
+                {
+                    "id": "occ_" + key,
+                    "event_id": key,
+                    "start": stamp,
+                    "timezone": "Europe/Berlin",
+                    "title": "X" * (12000 if key == ids[5] else 210),
+                }
+                for key in ids
+            ]
+        }
+        method = "calendar.window"
+    elif view == "activity":
+        report = {
+            "notification_count": len(ids),
+            "jobs": {key: {"notification_count": 1, "alert_at": stamp} for key in ids},
+        }
+        method = "automation.activity"
+    else:
+        report = {
+            "summary": {"day": {}, "week": {}, "running": 0},
+            "upcoming": {
+                "days": [
+                    {"date": "2026-12-02", "job_id": key, "count": 4, "first_fire_at": stamp}
+                    for key in ids
+                ]
+            },
+        }
+        method = "automation.overview"
+    rpc.reply(method, report)
+    shown: list[str] = []
+    cursor: list[str] = []
+    for _ in range(10):
+        code, output, _err = run_cli(*args, *cursor)
+        page = re.findall(r"(?m)^item_\d{4}", output)
+        assert code == 0 and len(output) <= 10_000 and 0 < len(page) <= 40
+        shown.extend(page)
+        next_page = re.search(r"(?m)^Next: vbot (.+) --cursor (v1\.[A-Za-z0-9_-]+) --host ", output)
+        if next_page is None:
+            break
+        assert next_page[1] == " ".join(args)
+        cursor = ["--cursor", next_page[2]]
+    assert shown == ids
+    assert json.loads(run_cli(*args, "--json")[1]) == report
+
+
+def test_long_run_history_resumes_after_the_last_run_actually_shown(
+    rpc: FakeRpc,
+    run_cli: RunCli,
+) -> None:
+    rows = [
+        {
+            "run_key": key,
+            "run_id": f"run_{key}",
+            "agent_id": "a" * 170,
+            "project_id": "p" * 140,
+            "session_id": "s" * 125,
+        }
+        for key in range(50, 0, -1)
+    ]
+    rpc.reply("automation.recent_runs", {"runs": rows, "next_before": None})
+    code, out, _err = run_cli("automation", "runs", "--limit", "50")
+    shown = re.findall(r"(?m)^run_(\d+) ", out)
+    assert code == 0 and len(out) <= 10000 and 0 < len(shown) < 50
+    assert f"--before {shown[-1]} --host" in out
