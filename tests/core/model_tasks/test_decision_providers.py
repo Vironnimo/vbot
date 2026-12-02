@@ -301,6 +301,14 @@ async def test_an_unanswered_judgment_is_asked_again(failure):
         pytest.param(
             httpx.Response(
                 200,
+                text='{"model":"m","answers":{"q1":{"type":"noul","noul":0.1},'
+                '"q1":{"type":"noul","noul":0.9}}}',
+            ),
+            id="duplicate-wire-id",
+        ),
+        pytest.param(
+            httpx.Response(
+                200,
                 json={
                     "model": "decider",
                     "answers": {

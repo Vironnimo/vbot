@@ -200,7 +200,7 @@ def _parse(
     model_id: str,
 ) -> dict[str, Any]:
     try:
-        payload = response.json()
+        payload = response.json(object_pairs_hook=_unique_fields)
     except ValueError, UnicodeError:
         payload = None
     if isinstance(payload, dict) and profile.wire.protocol == "google_decisions":
@@ -231,6 +231,13 @@ def _parse(
         result["usage"].update(opencode_usage(raw_usage))
     result["usage"] = price_decision_usage(result["usage"], profile.pricing)
     return result
+
+
+def _unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("Duplicate field in Decision response")
+    return fields
 
 
 def _openai_answers(answers: Any) -> Any:
