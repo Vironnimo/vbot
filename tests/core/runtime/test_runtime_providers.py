@@ -277,7 +277,7 @@ def test_runtime_loads_kimi_models_with_connection_limits(shared_runtime: Runtim
     models = shared_runtime.models
     coding_k3 = models.get("kimi", "k3")
     coding_k3_256k = models.get("kimi", "k3-256k")
-    coding_k27 = models.get("kimi", "kimi-for-coding")
+    coding_k28 = models.get("kimi", "kimi-for-coding")
     direct_k3 = models.get("kimi", "kimi-k3")
     direct_k26 = models.get("kimi", "kimi-k2.6")
 
@@ -287,9 +287,19 @@ def test_runtime_loads_kimi_models_with_connection_limits(shared_runtime: Runtim
     assert coding_k3_256k.connections == ("coding-plan",)
     assert coding_k3_256k.context_window == 262144
     assert coding_k3_256k.capabilities.input_modalities == ("text", "image")
-    assert coding_k27.connections == ("coding-plan",)
-    assert coding_k27.max_output_tokens == 32768
+    assert coding_k28.connections == ("coding-plan",)
+    assert coding_k28.context_window == 1_048_576
+    assert coding_k28.name == "Kimi K2.8 Preview"
+    assert coding_k28.capabilities.reasoning.levels == ("low", "high", "max")
     assert direct_k3.connections == ("api-key", "api-key-cn")
+    for model_id in ("kimi-k3.1-pro", "kimi-k3.1-pro-highspeed"):
+        pro = models.get("kimi", model_id)
+        assert pro.connections == ("api-key", "api-key-cn")
+        coding_pro = models.get("kimi", model_id.removeprefix("kimi-"))
+        assert coding_pro.connections == ("coding-plan",)
+        assert coding_pro.capabilities.reasoning.mandatory
+        assert pro.capabilities.reasoning.mandatory
+        assert pro.capabilities.reasoning.levels == ("low", "high", "max")
     assert direct_k26.connections == ("api-key", "api-key-cn")
     assert direct_k26.capabilities.reasoning.control == "on_off"
     assert direct_k26.max_output_tokens == 32768
@@ -333,7 +343,12 @@ def test_runtime_loads_stepfun_models_with_connection_limits(shared_runtime: Run
         "step-3.5-flash-2603",
         "step-3.7-flash",
         "step-router-v1",
+        "step-5",
     }
+    step = models["step-5"]
+    assert step.connections == ("direct-api", "step-plan")
+    assert (step.context_window, step.max_output_tokens) == (1_000_000, 65_536)
+    assert step.capabilities.reasoning.levels == ("low", "medium", "high", "xhigh", "max")
     assert models["step-3.5-flash"].connections == ("direct-api", "step-plan")
     assert models["step-3.5-flash"].capabilities.reasoning.levels == ()
     assert models["step-3.5-flash-2603"].capabilities.reasoning.levels == ("low", "high")

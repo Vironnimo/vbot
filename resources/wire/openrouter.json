@@ -24,6 +24,11 @@
   },
   "rules": [
     {
+      "when": {"ids": ["scaledown/toolcall:free"]},
+      "set": {"admission": {"state": "restricted", "message": "ScaleDown Toolcall selects a Tool on every request and cannot answer a conversation."}},
+      "note": "The published contract requires Tools and returns only a Tool Call. A vBot chat without Tools returned HTTP 400 on 2026-12-03."
+    },
+    {
       "when": {"ids": ["respan/span-01", "respan/span-01-lite", "respan/span-01-lite:free"]},
       "set": {"decision": {"protocol": "none"}},
       "note": "Live 2026-10-30: these conversation behavior scorers reject choice/score questions and arbitrary JSON states, so they cannot serve the general Decision binding. Span-02 uses the ordinary native contract."

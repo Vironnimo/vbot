@@ -1,6 +1,21 @@
 {
   "_comment": "Hand-authored OpenCode Go Model facts. Wire decisions live in resources/wire/opencode-go.json. Model-specific evidence and gateway divergences remain in providers/opencode-go.md.",
   "models": {
+    "step-5": {
+      "capabilities": {
+        "reasoning": {
+          "supported": true,
+          "control": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ]
+        }
+      }
+    },
     "deepseek-v4.1-flash": {
       "name": "DeepSeek V4.1 Flash",
       "context_window": 1000000,

@@ -28,6 +28,11 @@
   },
   "rules": [
     {
+      "when": {"ids": ["step-5"]},
+      "set": {"reasoning": {"off": "lowest"}},
+      "note": "StepFun documents five active efforts for Step 5. Select low for the smallest reasoning budget."
+    },
+    {
       "when": {
         "ids": [
           "step-tts-2", "step-tts-mini", "step-tts-vivid", "stepaudio-2.5-tts", "stepaudio-3-tts",

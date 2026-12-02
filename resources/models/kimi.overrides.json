@@ -1,6 +1,60 @@
 {
   "provider_id": "kimi",
   "models": {
+    "kimi-k3.1-pro": {
+      "canonical": "moonshotai/kimi-k3.1-pro",
+      "connections": [
+        "api-key",
+        "api-key-cn"
+      ],
+      "capabilities": {
+        "reasoning": {
+          "supported": true,
+          "control": "levels",
+          "levels": [
+            "low",
+            "high",
+            "max"
+          ],
+          "mandatory": true
+        },
+        "supported_parameters": [
+          "max_completion_tokens",
+          "reasoning_effort",
+          "response_format",
+          "tool_choice",
+          "tools"
+        ],
+        "json_mode": true
+      }
+    },
+    "kimi-k3.1-pro-highspeed": {
+      "canonical": "moonshotai/kimi-k3.1-pro-highspeed",
+      "connections": [
+        "api-key",
+        "api-key-cn"
+      ],
+      "capabilities": {
+        "reasoning": {
+          "supported": true,
+          "control": "levels",
+          "levels": [
+            "low",
+            "high",
+            "max"
+          ],
+          "mandatory": true
+        },
+        "supported_parameters": [
+          "max_completion_tokens",
+          "reasoning_effort",
+          "response_format",
+          "tool_choice",
+          "tools"
+        ],
+        "json_mode": true
+      }
+    },
     "k3": {
       "canonical": "moonshotai/kimi-k3",
       "name": "Kimi K3",
@@ -81,8 +135,8 @@
       "max_output_tokens": 131072
     },
     "kimi-for-coding": {
-      "canonical": "moonshotai/kimi-k2.7-code",
-      "name": "Kimi K2.7 Code",
+      "canonical": "moonshotai/kimi-k2.8-preview",
+      "name": "Kimi K2.8 Preview",
       "connections": [
         "coding-plan"
       ],
@@ -96,6 +150,7 @@
           "max_completion_tokens",
           "parallel_tool_calls",
           "prompt_cache_key",
+          "reasoning_effort",
           "response_format",
           "thinking",
           "tools"
@@ -107,11 +162,16 @@
         "json_mode": true,
         "vision": true,
         "reasoning": {
-          "supported": true
+          "supported": true,
+          "control": "levels",
+          "levels": [
+            "low",
+            "high",
+            "max"
+          ]
         }
       },
-      "max_output_tokens": 32768,
-      "context_window": 262144
+      "context_window": 1048576
     },
     "kimi-for-coding-highspeed": {
       "canonical": "moonshotai/kimi-k2.7-code-highspeed",
@@ -289,6 +349,52 @@
       "max_output_tokens": 32768,
       "name": "Kimi K2.6",
       "context_window": 262144
+    },
+    "k3.1-pro": {
+      "canonical": "moonshotai/kimi-k3.1-pro",
+      "connections": [
+        "coding-plan"
+      ],
+      "capabilities": {
+        "reasoning": {
+          "supported": true,
+          "control": "levels",
+          "levels": [
+            "low",
+            "high",
+            "max"
+          ],
+          "mandatory": true
+        },
+        "supported_parameters": [
+          "max_completion_tokens",
+          "reasoning_effort",
+          "tools"
+        ]
+      }
+    },
+    "k3.1-pro-highspeed": {
+      "canonical": "moonshotai/kimi-k3.1-pro-highspeed",
+      "connections": [
+        "coding-plan"
+      ],
+      "capabilities": {
+        "reasoning": {
+          "supported": true,
+          "control": "levels",
+          "levels": [
+            "low",
+            "high",
+            "max"
+          ],
+          "mandatory": true
+        },
+        "supported_parameters": [
+          "max_completion_tokens",
+          "reasoning_effort",
+          "tools"
+        ]
+      }
     }
   }
 }

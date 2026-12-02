@@ -120,6 +120,15 @@ def test_catalog_keeps_chat_models_only() -> None:
             id="gpt-oss-cannot-switch-off",
         ),
         pytest.param(
+            "thinkingmachines/inkling-2-small",
+            "none",
+            {"reasoning_effort": "none"},
+            id="inkling-off",
+        ),
+        pytest.param(
+            "thinkingmachines/inkling-2-small", "max", {"reasoning_effort": "max"}, id="inkling-max"
+        ),
+        pytest.param(
             "moonshotai/kimi-k3.1-pro",
             "none",
             {"reasoning_effort": "low"},

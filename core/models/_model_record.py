@@ -144,7 +144,9 @@ class Capabilities:
             output_modalities = ("text",)
 
         supported_parameters = _normalize_string_tuple(self.supported_parameters, sort=True)
-        supported_voices = _normalize_string_tuple(self.supported_voices, sort=True)
+        supported_voices = tuple(
+            sorted({v.strip() for v in self.supported_voices if isinstance(v, str) and v.strip()})
+        )
         task_types = _normalize_string_tuple(self.task_types)
         if not task_types:
             task_types = derive_model_task_types(input_modalities, output_modalities)

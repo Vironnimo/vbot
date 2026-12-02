@@ -75,6 +75,7 @@ def _models() -> dict[str, Model]:
             "step-3.5-flash-2603",
             "step-3.7-flash",
             "step-router-v1",
+            "step-5",
         )
     }
 
@@ -131,6 +132,20 @@ def _chat_url(connection_id: str) -> str:
             {"thinking_effort": "high"},
             {"reasoning_effort": ABSENT},
             id="base-flash-has-no-effort-control",
+        ),
+        pytest.param(
+            "direct-api",
+            "step-5",
+            {"thinking_effort": "max"},
+            {"reasoning_effort": "max"},
+            id="step-5-max",
+        ),
+        pytest.param(
+            "step-plan",
+            "step-5",
+            {"thinking_effort": "none"},
+            {"reasoning_effort": "low"},
+            id="step-5-lowest",
         ),
         pytest.param(
             "step-plan",

@@ -50,7 +50,17 @@ CONFIG = ProviderConfig(
 _REGISTRY = ModelRegistry.load(Path(__file__).resolve().parents[3] / "resources")
 MODELS = {
     model_id: _REGISTRY.get("kimi", model_id)
-    for model_id in ("kimi-k3", "kimi-k2.6", "kimi-k2.7-code", "k3", "kimi-for-coding")
+    for model_id in (
+        "kimi-k3.1-pro",
+        "kimi-k3.1-pro-highspeed",
+        "k3.1-pro",
+        "k3.1-pro-highspeed",
+        "kimi-k3",
+        "kimi-k2.6",
+        "kimi-k2.7-code",
+        "k3",
+        "kimi-for-coding",
+    )
 }
 MODELS["plain-model"] = Model(
     model_id="plain-model",
@@ -118,6 +128,38 @@ async def _sent_body(
 @pytest.mark.parametrize(
     ("connection", "model_id", "request_kwargs", "expected", "replays_reasoning"),
     [
+        pytest.param(
+            "platform",
+            "kimi-k3.1-pro",
+            {"thinking_effort": "none", "frequency_penalty": 1},
+            {"reasoning_effort": "low", "thinking": ABSENT, "frequency_penalty": ABSENT},
+            True,
+            id="k3-pro-lowest",
+        ),
+        pytest.param(
+            "platform",
+            "kimi-k3.1-pro-highspeed",
+            {"thinking_effort": "max"},
+            {"reasoning_effort": "max", "thinking": ABSENT},
+            True,
+            id="k3-pro-highspeed-max",
+        ),
+        pytest.param(
+            "coding",
+            "k3.1-pro",
+            {"thinking_effort": "none"},
+            {"reasoning_effort": "low", "thinking": ABSENT},
+            True,
+            id="coding-pro-requires-active-effort",
+        ),
+        pytest.param(
+            "coding",
+            "kimi-for-coding",
+            {"thinking_effort": "medium"},
+            {"reasoning_effort": "high"},
+            True,
+            id="coding-k2.8-supports-effort",
+        ),
         # K3 maps the vBot ladder onto low|high|max.
         *(
             pytest.param(
@@ -183,7 +225,7 @@ async def _sent_body(
             {"thinking_effort": "none"},
             {"thinking": {"type": "disabled"}},
             False,
-            id="coding-k2.7-none-routes-without-thinking",
+            id="coding-k2.8-none-routes-without-thinking",
         ),
         pytest.param(
             "platform",

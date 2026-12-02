@@ -284,7 +284,7 @@ def _live_voice_capabilities(model_id: str) -> Capabilities:
 
 
 # Prebuilt voices of every Gemini TTS Model (aistudio.google.com/docs/speech-generation,
-# reviewed 2026-11-17). Capabilities store them lowercase; voice names are not
+# reviewed 2026-11-17). Keep existing lowercase Gemini selections; voice names are not
 # case-sensitive (3.8 Flash Lite and 2.5 Flash TTS, live 2026-11-17).
 _TTS_VOICES = (
     "Zephyr", "Puck", "Charon", "Kore", "Fenrir", "Leda", "Orus", "Aoede", "Callirrhoe",
@@ -320,7 +320,7 @@ def _speech_synthesis_capabilities(model_id: str) -> Capabilities:
     return replace(
         _task_capabilities(("text",), ("speech",)),
         supported_parameters=tuple(parameters),
-        supported_voices=_TTS_VOICES,
+        supported_voices=tuple(voice.lower() for voice in _TTS_VOICES),
         task_options={"text_to_speech": {"parameters": parameters}},
     )
 

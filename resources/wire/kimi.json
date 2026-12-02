@@ -41,7 +41,15 @@
   },
   "rules": [
     {
-      "when": {"ids": ["kimi-k3", "k3", "k3-256k"]},
+      "when": {"ids": ["kimi-k3.1-pro", "kimi-k3.1-pro-highspeed", "k3.1-pro", "k3.1-pro-highspeed"]},
+      "set": {
+        "reasoning": {"dialect": "reasoning_effort", "off": "lowest"},
+        "request": {"parameters": {"frequency_penalty": {"mode": "drop"}, "presence_penalty": {"mode": "drop"}}}
+      },
+      "note": "K3.1 Pro always reasons on Platform and Coding Plan. Both speeds accept low, high or max effort."
+    },
+    {
+      "when": {"ids": ["kimi-k3", "k3", "k3-256k", "kimi-for-coding"]},
       "set": {
         "reasoning": {
           "dialect": "thinking_toggle_with_effort",
@@ -56,12 +64,12 @@
           "off": "low"
         }
       },
-      "note": "K3 takes reasoning_effort low|high|max; the Platform cannot disable thinking, so off is the low effort."
+      "note": "K3 and the K2.8 Preview Coding Plan alias take reasoning_effort low|high|max; the Platform cannot disable thinking, so off is the low effort."
     },
     {
-      "when": {"ids": ["kimi-k3", "k3", "k3-256k"], "connections": ["coding-plan"]},
+      "when": {"ids": ["kimi-k3", "k3", "k3-256k", "kimi-for-coding"], "connections": ["coding-plan"]},
       "set": {"reasoning": {"off": "auto"}},
-      "note": "The Coding Plan disables K3 thinking with thinking type disabled."
+      "note": "The Coding Plan routes disabled thinking on K3 and K2.8 Preview to K2.8 Preview without thinking."
     },
     {
       "when": {"ids": ["kimi-k2.6"]},
@@ -82,7 +90,6 @@
         "ids": [
           "kimi-k2.7-code",
           "kimi-k2.7-code-highspeed",
-          "kimi-for-coding",
           "kimi-for-coding-highspeed"
         ]
       },
@@ -103,7 +110,6 @@
         "ids": [
           "kimi-k2.7-code",
           "kimi-k2.7-code-highspeed",
-          "kimi-for-coding",
           "kimi-for-coding-highspeed"
         ],
         "connections": ["coding-plan"]

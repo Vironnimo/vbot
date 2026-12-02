@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from core.model_tasks.options import option_schema_for
 from core.models.models import Capabilities, Model, ReasoningCapabilities
 from core.providers.errors import CatalogEntrySkipped
 from core.providers.openrouter import OpenRouterAdapter
@@ -414,6 +415,43 @@ async def test_image_catalog_without_data_list_is_a_hard_error() -> None:
 
     with pytest.raises(ValueError):
         await OpenRouterAdapter.discover_task_models({}, fetch_json)
+
+
+@pytest.mark.asyncio
+async def test_speech_catalog_sets_binding_defaults_when_other_catalogs_fail() -> None:
+    raw = raw_openrouter_model(input_modalities=["text"], output_modalities=["speech"])
+    raw["id"] = "voice-model"
+    model = OpenRouterAdapter.normalize_catalog_entry(raw)
+    spec = {
+        "type": "speech",
+        "supported_parameters": {
+            "voice": {"type": "enum", "values": ["VoiceB", "VoiceA"]},
+            "response_format": {"type": "enum", "values": ["pcm"]},
+            "speed": {"type": "range", "min": 0.5, "max": 2},
+        },
+    }
+    discovered = await OpenRouterAdapter.discover_task_models(
+        {"voice-model": model},
+        _fake_fetch_json(
+            {
+                "/audio/speech/models": {
+                    "data": [
+                        {"id": "voice-model", "output_modalities": [spec]},
+                        {"id": "unlisted", "output_modalities": [spec]},
+                    ]
+                }
+            }
+        ),
+    )
+    assert set(discovered) == {"voice-model"}
+    schema = option_schema_for(
+        "text_to_speech", "openrouter", "voice-model", model=discovered["voice-model"]
+    )
+    fields = {field.name: field for field in schema.fields}
+    assert [choice.value for choice in fields["voice"].options] == ["VoiceA", "VoiceB"]
+    assert schema.default_options()["voice"] == "VoiceB"
+    assert schema.default_options()["response_format"] == "pcm"
+    assert (fields["speed"].min_value, fields["speed"].max_value) == (0.5, 2)
 
 
 @pytest.mark.asyncio

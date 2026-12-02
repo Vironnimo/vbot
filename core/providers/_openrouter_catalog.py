@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from decimal import Decimal, DecimalException
 from typing import Any
 
@@ -19,8 +20,8 @@ from core.models.pricing import TokenPricing, nonnegative_amount
 _TOKENS_PER_MILLION = Decimal(1_000_000)
 
 
-def _normalize_image_parameters(raw_parameters: Any) -> dict[str, Any]:
-    """Project the image API's typed parameter schema to plain JSON data.
+def _normalize_task_parameters(raw_parameters: Any) -> dict[str, Any]:
+    """Project a media API's typed parameter schema to plain JSON data.
 
     Known spec shapes are validated strictly (an ``enum`` needs a string list,
     a ``range`` numeric bounds); an unknown spec ``type`` is kept verbatim so
@@ -109,6 +110,55 @@ def _openrouter_task_types(
     ):
         tasks.add("music_generation")
     return tuple(task for task in MODEL_TASK_ORDER if task in tasks)
+
+
+def _speech_catalog_model(entry: Mapping[str, Any], model: Model) -> Model:
+    """Enrich a listed speech Model with the speech endpoint's own wire values."""
+    modalities = entry.get("output_modalities")
+    if not isinstance(modalities, list):
+        return model
+    for item in modalities:
+        if not isinstance(item, Mapping) or item.get("type") != "speech":
+            continue
+        specs = item.get("supported_parameters")
+        if not isinstance(specs, Mapping):
+            continue
+        parameters: dict[str, Any] = {}
+        voices = model.capabilities.supported_voices
+        voice = specs.get("voice")
+        if isinstance(voice, Mapping):
+            listed = _read_optional_string_list(voice, "values")
+            if listed:
+                voices = tuple(listed)
+            parameters["voice"] = {"type": "string"}
+            if voices:
+                parameters["voice"]["default"] = voices[0]
+
+        formats = specs.get("response_format")
+        if isinstance(formats, Mapping) and (
+            values := _read_optional_string_list(formats, "values")
+        ):
+            parameters["response_format"] = {
+                "type": "enum",
+                "values": values,
+                "default": "mp3" if "mp3" in values else values[0],
+            }
+        speed = specs.get("speed")
+        if isinstance(speed, Mapping) and speed.get("type") == "range":
+            parameters.update(_normalize_task_parameters({"speed": speed}))
+        if parameters:
+            return replace(
+                model,
+                capabilities=replace(
+                    model.capabilities,
+                    supported_voices=voices,
+                    task_options={
+                        **model.capabilities.task_options,
+                        "text_to_speech": {"parameters": parameters},
+                    },
+                ),
+            )
+    return model
 
 
 def _normalize_video_options(entry: Mapping[str, Any]) -> dict[str, Any]:
