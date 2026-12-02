@@ -35,7 +35,6 @@ from core.models._discovery_http import (
 from core.models._discovery_projection import (
     _admitted_models,
     _merge_models_by_connection,
-    _model_to_data,
     _models_for_connection_enrichment,
     _project_provider_models,
     _read_existing_provider_models,
@@ -479,14 +478,6 @@ def _persist_projection(
         tagged_fresh,
         connection_id,
         provider_connection_ids=tuple(connection.id for connection in provider_config.connections),
-        capability_defaults={
-            model_id: _model_to_data(model)["capabilities"]
-            for model_id, model in sparse_models.items()
-            # OpenCode's identity-only fallback was restored before projecting
-            # its wire capabilities. Reapplying stale fields here could undo that.
-            if provider_config.adapter not in ("opencode_go", "opencode_zen")
-            and normalized_models.get(model_id) is model
-        },
     )
     output_data = {
         "provider_id": provider_config.id,

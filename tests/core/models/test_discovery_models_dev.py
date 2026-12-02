@@ -34,6 +34,40 @@ from .discovery_test_support import (
 )
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("adapter", ["openai_compatible", "opencode_zen"])
+async def test_identity_listing_uses_the_current_exact_public_facts(
+    tmp_path: Path, adapter: str
+) -> None:
+    provider_id = "opencode-zen" if adapter == "opencode_zen" else "simple"
+    config = simple_compatible_config(id=provider_id, adapter=adapter)
+    for enabled in (False, True):
+        inputs = ["text"] if enabled else ["text", "image"]
+        entry = {
+            "modalities": {"input": inputs, "output": ["text"]},
+            "tool_call": enabled,
+            "reasoning": enabled,
+        }
+        catalog = ModelsDevCatalog(
+            {
+                "models": {"lab/unrelated": entry},
+                "providers": {config.effective_models_dev_id(): {"models": {"m": entry}}},
+            }
+        )
+        await refresh_models(
+            config,
+            "",
+            tmp_path,
+            credential_connection=config.connections[0],
+            models_dev_catalog=catalog,
+            raw_models=[{"id": "m"}],
+        )
+        caps = ModelRegistry.load(tmp_path).get(provider_id, "m").capabilities
+        assert caps.input_modalities == tuple(inputs)
+        assert caps.tools is enabled
+        assert caps.reasoning.supported is enabled
+
+
 @respx.mock
 @pytest.mark.asyncio
 @pytest.mark.parametrize("supported", [None, False, True])

@@ -46,6 +46,7 @@ from core.models.models import (
     REASONING_CONTROL_BUDGET,
     REASONING_CONTROL_LEVELS,
     REASONING_CONTROL_ON_OFF,
+    ModelRegistry,
 )
 from core.models.pricing import TokenPricing
 from core.providers.http import classify_http_status, wrap_network_error
@@ -292,11 +293,9 @@ class ModelsDevModel:
         if provider_control is None:
             return None
 
-        canonical_id = f"{self.models_dev_id}/{self.wire_id}"
+        canonical_id = self.canonical_id
         lab_control = (
-            lift_canonical_ladder(self.catalog, canonical_id)
-            if canonical_id in self.catalog.models
-            else None
+            lift_canonical_ladder(self.catalog, canonical_id) if canonical_id is not None else None
         )
         if provider_control == lab_control:
             return None
@@ -483,7 +482,10 @@ async def fetch_catalog(
                     detail=detail,
                     response_headers=response.headers,
                 )
-            payload = response.json()
+            try:
+                payload = response.json()
+            except (RecursionError, ValueError) as exc:
+                raise ModelsDevError("models.dev catalog response was not valid JSON") from exc
         finally:
             if owns_client:
                 await active.aclose()
@@ -528,8 +530,6 @@ def seed_canonical_overrides_structure(models_dir: Path) -> Path | None:
     """
 
     overrides_path = models_dir / CANONICAL_OVERRIDES_FILE_NAME
-    if overrides_path.exists():
-        return None
     models_dir.mkdir(parents=True, exist_ok=True)
     seed = {
         "_comment": (
@@ -542,11 +542,11 @@ def seed_canonical_overrides_structure(models_dir: Path) -> Path | None:
         ),
         "models": {},
     }
-    overrides_path.write_text(
-        json.dumps(seed, indent=2, sort_keys=True, ensure_ascii=False) + "\n",
-        encoding="utf-8",
-        newline="\n",
-    )
+    try:
+        with overrides_path.open("x", encoding="utf-8", newline="\n") as file:
+            file.write(json.dumps(seed, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
+    except FileExistsError:
+        return None
     return overrides_path
 
 
@@ -591,6 +591,7 @@ def _write_canonical_layer(
     write_canonical_models(projected, models_dir)
     _refresh_provider_prices(models_dir, catalog, provider_catalog_ids)
     seed_canonical_overrides_structure(models_dir)
+    ModelRegistry.invalidate(resources_dir)
 
     lifted, hand_path_reasoning = _ladder_lift_counts(catalog)
     return {
@@ -606,24 +607,38 @@ def _refresh_provider_prices(
     """Refresh public prices even when a Provider lacks discovery credentials."""
     for provider_id, catalog_id in provider_ids.items():
         path = models_dir / provider_catalog_filename(provider_id)
-        if not path.is_file():
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError, RecursionError, ValueError:
+            # Staged validation reports malformed catalogs. Reprice readable siblings.
             continue
-        payload = json.loads(path.read_text(encoding="utf-8"))
-        for wire_id, record in payload.get("models", {}).items():
-            if not catalog.model(catalog_id, wire_id).present:
+        models = payload.get("models") if isinstance(payload, dict) else None
+        if not isinstance(models, dict):
+            continue
+        changed = False
+        for wire_id, record in models.items():
+            if not isinstance(record, dict):
+                continue
+            facts = catalog.model(catalog_id, wire_id)
+            if not facts.present:
                 # A missing entry is no price update; discovery keeps earlier
                 # enrichment for this exact Model while the public feed has a gap.
                 continue
             if _provider_catalog_price(record.get("pricing")):
                 # The Provider's own catalog price wins; its discovery refreshes it.
                 continue
-            pricing = catalog.model(models_dev_id=catalog_id, wire_id=wire_id).pricing
+            pricing = facts.pricing
             if pricing is not None:
-                record["pricing"] = pricing
+                if pricing != record.get("pricing"):
+                    record["pricing"] = pricing
+                    changed = True
             elif isinstance(record.get("pricing"), dict) and str(
                 record["pricing"].get("source", "")
             ).startswith(_MODELS_DEV_PRICE_SOURCE_PREFIX):
                 record.pop("pricing")
+                changed = True
+        if not changed:
+            continue
         path.write_text(
             json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False) + "\n",
             encoding="utf-8",

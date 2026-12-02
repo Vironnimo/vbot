@@ -55,30 +55,25 @@ def _project_provider_models(
     models_dev_id = provider_config.effective_models_dev_id()
     for wire_id, model in normalized_models.items():
         data = _model_to_data(model)
-        if provider_config.adapter in ("opencode_go", "opencode_zen") and wire_id in identity_only:
-            # OpenCode falls back to OpenAI identity fields during an upstream
-            # catalog outage. The id still confirms availability, even for an
-            # embedding or image Model; it conveys no change of route or ability.
-            previous = previous_models.get(wire_id)
-            if previous:
-                data = {
-                    key: copy.deepcopy(value)
-                    for key, value in previous.items()
-                    if key not in ("connections", "connection_context_windows")
-                }
-                if catalog is not None:
-                    facts = catalog.model(models_dev_id, wire_id)
-                    if facts.present:
-                        _enrich_provider_model(data, provider_config.id, facts)
-                projected[wire_id] = data
-                continue
-            if catalog is not None:
-                facts = catalog.model(models_dev_id, wire_id)
-                data["capabilities"].update(facts.chat_flags)
-        if wire_id in previous_models and (
-            catalog is None or not catalog.model(models_dev_id, wire_id).present
-        ):
-            previous = previous_models[wire_id]
+        previous = previous_models.get(wire_id)
+        facts = catalog.model(models_dev_id, wire_id) if catalog is not None else None
+        sparse = wire_id in identity_only
+        if sparse and previous and model.name == wire_id and previous.get("name"):
+            data["name"] = previous["name"]
+        if sparse and previous and _keep_native_route(previous, provider_config, facts):
+            name = data["name"]
+            data = {
+                key: copy.deepcopy(value)
+                for key, value in previous.items()
+                if key not in ("connections", "connection_context_windows")
+            }
+            data["name"] = name
+            if facts is not None and facts.present:
+                _enrich_provider_model(data, provider_config.id, facts)
+            projected[wire_id] = data
+            continue
+        defaults = copy.deepcopy(data["capabilities"]) if sparse and previous else None
+        if previous is not None and (facts is None or not facts.present):
             canonical_id = previous.get("canonical") or wire_id
             canonical: Mapping[str, Any] | None
             if catalog is not None:
@@ -111,10 +106,65 @@ def _project_provider_models(
                     )
                 ),
             )
-        elif catalog is not None:
-            _enrich_provider_model(data, provider_config.id, catalog.model(models_dev_id, wire_id))
+        elif facts is not None:
+            _enrich_provider_model(data, provider_config.id, facts)
+        if sparse:
+            _settle_sparse_capabilities(data["capabilities"], defaults, previous, facts)
         projected[wire_id] = data
     return projected
+
+
+def _keep_native_route(
+    previous: Mapping[str, Any], provider: ProviderConfig, facts: ModelsDevModel | None
+) -> bool:
+    """An identity-only row confirms the availability of a previously reported native route."""
+    caps = previous.get("capabilities")
+    if not isinstance(caps, Mapping):
+        return False
+    tasks = caps.get("task_types")
+    if isinstance(tasks, list) and tasks and "chat" not in tasks:
+        return True
+    if provider.adapter not in ("opencode_go", "opencode_zen"):
+        return False
+    metadata = previous.get("metadata")
+    native = (
+        metadata.get(_provider_metadata_key(provider.id)) if isinstance(metadata, Mapping) else None
+    )
+    # The public feed supplies these two hints. Other facts identify a native
+    # OpenCode listing, which outranks the public catalog during an outage.
+    return (
+        facts is None
+        or not facts.present
+        or (isinstance(native, Mapping) and bool(native.keys() - {"npm", "interleaved_field"}))
+    )
+
+
+def _settle_sparse_capabilities(
+    caps: dict[str, Any],
+    defaults: Mapping[str, Any] | None,
+    previous: Mapping[str, Any] | None,
+    facts: ModelsDevModel | None,
+) -> None:
+    """Keep current public facts, filling unchanged normalizer defaults from the earlier listing."""
+    explicit: set[str] = set()
+    if facts is not None and facts.present:
+        flags = facts.chat_flags
+        caps.update(flags)
+        explicit.update(flags)
+        if facts.reasoning_supported is not None or facts.reasoning_control is not None:
+            explicit.add("reasoning")
+        if modalities := facts.modalities:
+            inputs, outputs = modalities
+            # An updated public feed can narrow back to the text-only default.
+            if inputs and caps["input_modalities"] == inputs:
+                explicit.update(("input_modalities", "vision"))
+            if outputs and caps["output_modalities"] == outputs:
+                explicit.add("output_modalities")
+    prior = previous.get("capabilities") if previous else None
+    if defaults is not None and isinstance(prior, Mapping):
+        for key, value in prior.items():
+            if key not in explicit and caps.get(key) == defaults.get(key):
+                caps[key] = copy.deepcopy(value)
 
 
 def _carry_forward_enrichment(
@@ -481,16 +531,14 @@ def _merge_models_by_connection(
     connection_id: str | None,
     *,
     provider_connection_ids: tuple[str, ...],
-    capability_defaults: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Combine fresh discovery output with existing catalog models.
 
     Models are partitioned by the ``connections`` allowlist. A refresh replaces
     only the selected Connection's membership and preserves every other
     membership on the same wire id; a fresh shared entry unions those retained
-    memberships back in, retaining their exact Context limits. Capability facts
-    remain Provider-wide: identity-only listings do not replace them with their
-    unchanged normalizer defaults. Fresh reported/enriched fields still win.
+    memberships back in, retaining their exact Context limits. The projected
+    capabilities are Provider-wide and already include any retained facts.
     Passing ``connection_id=None`` (no selected Connection)
     falls back to a full overwrite for backward compatibility with
     non-Connection-aware callers.
@@ -535,22 +583,6 @@ def _merge_models_by_connection(
             _set_connection_contexts(data, contexts)
         elif isinstance(fresh_connections, list) and "connection_context_windows" in data:
             _set_connection_contexts(data, _connection_contexts(data, fresh_connections))
-        previous = existing_models.get(model_id)
-        baseline = (capability_defaults or {}).get(model_id)
-        if previous is not None and baseline is not None:
-            previous_capabilities = previous.get("capabilities")
-            fresh_capabilities = data.get("capabilities")
-            if isinstance(previous_capabilities, Mapping) and isinstance(
-                fresh_capabilities, Mapping
-            ):
-                data["capabilities"] = {
-                    key: copy.deepcopy(previous_capabilities[key])
-                    if key != "task_types"
-                    and value == baseline.get(key)
-                    and key in previous_capabilities
-                    else value
-                    for key, value in fresh_capabilities.items()
-                }
         merged[model_id] = data
     return merged
 
