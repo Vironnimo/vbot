@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import replace
 from difflib import get_close_matches
 from typing import Any
 
+from cli._recovery import format_command, target_options
+from cli.formatting import inline_text
 from cli.formatting import string_or_default as _string_or_default
 from cli.rpc_client import rpc_call as _rpc_call
 from cli.server_management import CommandResult, ServerInstance
@@ -31,6 +32,18 @@ def memory_list(
     if not payload.ok:
         return _memory_failure_result(
             instance, agent_id, payload.to_command_result(), project=project
+        )
+    available = payload.data.get("scopes")
+    selected = (scope,) if scope else (("project",) if project else ("agent", "user"))
+    if not isinstance(available, dict) or not all(
+        isinstance(available.get(name), list)
+        and all(isinstance(entry, dict) for entry in available[name])
+        for name in selected
+    ):
+        return CommandResult(
+            ok=False,
+            instance=instance,
+            message="The server returned no valid Memory entries for the requested scopes.",
         )
     return CommandResult(
         ok=True,
@@ -124,9 +137,9 @@ def memory_remove(
     *,
     project: bool = False,
 ) -> CommandResult:
-    """Remove one pinned memory entry; the result names how to take the removal back."""
+    """Remove one pinned memory entry and identify its history when available."""
 
-    result = _memory_mutation(
+    return _memory_mutation(
         instance,
         "memory.remove",
         agent_id=agent_id,
@@ -135,14 +148,6 @@ def memory_remove(
         verb="removed",
         project=project,
     )
-    if not result.ok:
-        return result
-    flag = " --project" if project else ""
-    undo = (
-        f"Undo: find the revision with vbot memory history {agent_id}{flag}, "
-        f"then vbot memory revert {agent_id}{flag} <revision>"
-    )
-    return replace(result, message=f"{result.message}\n{undo}")
 
 
 def _memory_mutation(
@@ -168,16 +173,47 @@ def _memory_mutation(
             return _memory_failure_result(instance, agent_id, failed)
         if project and failed.failure is not None and failed.failure.code == "project_not_found":
             return failed
-        if entry_id is not None:
+        if (
+            entry_id is not None
+            and failed.failure
+            and failed.failure.code in {"not_found", "domain_error"}
+        ):
             return _with_available_entry_ids(instance, agent_id, scope, failed, project=project)
         return failed
     entry = payload.data.get("entry")
-    lines = [f"{verb} memory entry in {agent_id} (scope: {scope})"]
-    if isinstance(entry, dict):
-        lines.append(_format_entry(entry))
+    if (
+        not isinstance(entry, dict)
+        or type(entry.get("id")) is not int
+        or entry["id"] < 1
+        or (entry_id is not None and entry["id"] != entry_id)
+        or entry.get("scope") != scope
+        or not isinstance(entry.get("content"), str)
+    ):
+        return CommandResult(
+            ok=False,
+            instance=instance,
+            message="The server did not confirm the Memory entry. The outcome is unknown.",
+        )
+    revision = payload.data.get("revision")
+    recorded = type(revision) is int and revision > 0
+    label = (
+        f"{verb} memory entry" if recorded or method == "memory.remove" else "Memory entry present"
+    )
+    lines = [f"{label} in {inline_text(agent_id)} (scope: {scope})", _format_entry(entry)]
     counts = _scope_counts(payload.data)
     if counts is not None:
         lines.append(f"remaining entries: {counts}")
+    owner_flags = ("--project",) if project else ()
+    if recorded:
+        inspect = ("vbot", "memory", "show", agent_id, str(revision), *owner_flags)
+        lines.append(f"Revision: {revision}")
+        lines.append("Next: " + format_command((*inspect, *target_options(instance))))
+    elif method == "memory.remove":
+        history = ("vbot", "memory", "history", agent_id, "--scope", scope, *owner_flags)
+        lines.append(
+            "The server returned no revision for this removal. Inspect the Memory history."
+        )
+        lines.append("Next: " + format_command((*history, *target_options(instance))))
     return CommandResult(ok=True, message="\n".join(lines), instance=instance)
 
 
@@ -209,8 +245,8 @@ def _format_memory_response(data: object, *, verb: str, scope: str | None = None
 
 def _format_entry(entry: Mapping[str, Any]) -> str:
     entry_id = entry.get("id")
-    content = _string_or_default(entry.get("content"), "")
-    return f"#{entry_id}: {content}"
+    content = inline_text(_string_or_default(entry.get("content"), ""))
+    return f"#{inline_text(entry_id)}: {content}"
 
 
 def _with_available_entry_ids(
@@ -317,7 +353,7 @@ def memory_show(
         if not isinstance(entries, list) or not entries:
             lines.append("  (no entries)")
             continue
-        lines.extend(f"  - {_string_or_default(entry, '')}" for entry in entries)
+        lines.extend(f"  - {inline_text(_string_or_default(entry, ''))}" for entry in entries)
     return CommandResult(ok=True, message="\n".join(lines), instance=instance)
 
 
@@ -425,11 +461,11 @@ def _format_revision(revision: Mapping[str, Any]) -> list[str]:
 def _format_change(change: object) -> str:
     if not isinstance(change, dict):
         return "  ? unreadable change"
-    text = _string_or_default(change.get("text"), "")
+    text = inline_text(_string_or_default(change.get("text"), ""))
     op = change.get("op")
     if op == "added":
         return f"  + {text}"
     if op == "removed":
         return f"  - {text}"
-    previous = _string_or_default(change.get("previous"), "")
+    previous = inline_text(_string_or_default(change.get("previous"), ""))
     return f"  ~ {previous}\n    -> {text}"

@@ -531,6 +531,8 @@ def _memory_response(
     response: JsonObject = {**owner.fields, "scopes": scopes}
     if entry is not None:
         response["entry"] = _entry_response(entry)
+        if entry.revision is not None:
+            response["revision"] = entry.revision
     return response
 
 
