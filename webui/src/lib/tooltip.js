@@ -11,13 +11,19 @@
 //   `tooltip` prop and the Dropdown `triggerTooltip` prop) in the one shared
 //   `#app-tooltip` element. `content` is either a string (a label or short
 //   hint) or an object:
-//     { text, title, legend: [{ icon, label }],
-//       rows: [{ label, value, lead, mono, tone }],
+//     { text, title, badge: { label, tone }, legend: [{ icon, label }],
+//       rows: [{ label, icon, value, lead, trail, aside, note, mono, tone,
+//                divider }],
 //       mono, placement, selectable, whenTruncated, alignTo }
 //   `title` and `rows` render a compact details card (a heading and aligned
-//   label/value pairs, e.g. a Session's Agent and last activity); a row's
-//   `lead` is muted text before its value (a Model id's provider path, as
-//   `ModelId` shows it); `legend`
+//   label/value pairs, e.g. a Session's Agent and last activity); `badge`
+//   puts a short state chip at the end of the title; a row's `icon` stands
+//   in for its label, which stays readable to assistive technology only; a
+//   row's `lead` is muted text before its value (a Model id's provider path,
+//   as `ModelId` shows it), `trail` muted text after it (a moment's distance),
+//   `aside` a quiet code-like value at the row end (a cron expression) and
+//   `note` a muted line below (the last error); `divider` starts a new group
+//   of rows under a hairline; `tone` colors the value and its icon; `legend`
 //   lines below the title name the icons the anchor shows, each drawn from
 //   an icon spec `{ viewBox, attrs, shapes: [[tag, attrs], ...] }`; `mono` sets
 //   code-like values (paths, commands, ids) in the mono face. `placement`

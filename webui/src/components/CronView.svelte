@@ -454,7 +454,11 @@
           ? 'page'
           : undefined}
         data-testid={`cron-item-${job.id}`}
-        use:tooltip={() => scheduleRowDetails(job, { agentLabel })}
+        use:tooltip={() =>
+          scheduleRowDetails(job, {
+            agentLabel,
+            timezone: viewState.systemTimezone,
+          })}
         onclick={() => editor.selectJob(job)}
         oncontextmenu={(event) => openMenu(job, event)}
         onkeydown={(event) => {

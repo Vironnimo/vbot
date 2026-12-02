@@ -179,18 +179,36 @@ describe('tooltip action', () => {
         { label: 'Model', lead: 'openrouter/acme/', value: 'fast-1' },
         { label: 'Exit code', value: '1', tone: 'danger' },
         { label: 'Source channel', value: '' },
+        {
+          label: 'Next Run',
+          icon: {
+            viewBox: '0 0 14 14',
+            shapes: [['circle', { cx: '7', cy: '7', r: '5' }]],
+          },
+          value: 'Tomorrow 10:10',
+          trail: 'in 14h',
+          aside: '10 10 * * 1,4',
+          note: 'Provider timeout',
+          tone: 'danger',
+          divider: true,
+        },
       ],
+      badge: { label: 'Active', tone: 'success' },
     });
 
     hover(node);
     const element = tooltipElement();
     expect(element.classList.contains('app-tooltip--rich')).toBe(true);
     expect([...element.children].map((child) => child.className)).toEqual([
-      'app-tooltip__title',
+      'app-tooltip__title app-tooltip__title--badge',
       'app-tooltip__legend',
       'app-tooltip__text',
       'app-tooltip__rows',
+      'app-tooltip__rows app-tooltip__rows--icons',
     ]);
+    const badge = element.querySelector('.app-tooltip__badge');
+    expect(badge.textContent).toBe('Active');
+    expect(badge.classList.contains('app-tooltip__badge--success')).toBe(true);
     const legend = element.querySelector('.app-tooltip__legend');
     expect(legend.textContent).toBe('Started by a Schedule');
     const icon = legend.querySelector('svg');
@@ -200,7 +218,7 @@ describe('tooltip action', () => {
     expect(icon.querySelector('circle').getAttribute('r')).toBe('4');
     expect(
       [...element.querySelectorAll('dt')].map((term) => term.textContent),
-    ).toEqual(['Agent', 'Parent', 'Model', 'Exit code']);
+    ).toEqual(['Agent', 'Parent', 'Model', 'Exit code', 'Next Run']);
     const values = element.querySelectorAll('dd');
     expect(values[1].classList.contains('app-tooltip__mono')).toBe(true);
     expect(values[2].textContent).toBe('openrouter/acme/fast-1');
@@ -209,6 +227,20 @@ describe('tooltip action', () => {
     );
     expect(values[3].classList.contains('app-tooltip__value--danger')).toBe(
       true,
+    );
+    // An icon line: the icon stands in for the label, which stays in the
+    // term for assistive technology; the tone colors value and icon.
+    const iconTerm = element.querySelectorAll('dt')[4];
+    expect(iconTerm.querySelector('svg')).toBeTruthy();
+    expect(iconTerm.classList.contains('app-tooltip__icon--danger')).toBe(true);
+    expect(
+      iconTerm.querySelector('.app-tooltip__hidden-label').textContent,
+    ).toBe('Next Run');
+    expect(values[4].textContent).toBe(
+      'Tomorrow 10:10 · in 14h10 10 * * 1,4Provider timeout',
+    );
+    expect(values[4].querySelector('.app-tooltip__aside').textContent).toBe(
+      '10 10 * * 1,4',
     );
 
     node.dispatchEvent(new Event('pointerleave'));

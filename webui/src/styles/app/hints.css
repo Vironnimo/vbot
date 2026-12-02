@@ -120,6 +120,40 @@
   line-height: 1.35;
 }
 
+/* A title with a status badge at its end, such as a Schedule's state. */
+.app-tooltip__title--badge {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.app-tooltip__badge {
+  flex-shrink: 0;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text-lo) 16%, transparent);
+  color: var(--text-med);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.app-tooltip__badge--success {
+  background: color-mix(in srgb, var(--green) 14%, transparent);
+  color: var(--green);
+}
+
+.app-tooltip__badge--warning {
+  background: color-mix(in srgb, var(--amber) 14%, transparent);
+  color: var(--amber);
+}
+
+.app-tooltip__badge--danger {
+  background: color-mix(in srgb, var(--red) 14%, transparent);
+  color: var(--red);
+}
+
 .app-tooltip__legend {
   display: grid;
   gap: 3px;
@@ -150,6 +184,49 @@
   white-space: nowrap;
 }
 
+/* Icon rows: the icon stands for the label, which stays readable for
+   assistive technology only. */
+.app-tooltip__rows--icons {
+  gap: 4px 8px;
+}
+
+.app-tooltip__icon {
+  display: flex;
+  padding-top: 2px;
+}
+
+.app-tooltip__icon > svg {
+  width: 14px;
+  height: 14px;
+}
+
+.app-tooltip__icon--success {
+  color: var(--green);
+}
+
+.app-tooltip__icon--warning {
+  color: var(--amber);
+}
+
+.app-tooltip__icon--danger {
+  color: var(--red);
+}
+
+.app-tooltip__hidden-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.app-tooltip__rows + .app-tooltip__rows {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-2);
+}
+
 .app-tooltip__value {
   min-width: 0;
   margin: 0;
@@ -160,9 +237,45 @@
   grid-column: 1 / -1;
 }
 
-/* Muted text before a value, like ModelId's provider path. */
-.app-tooltip__lead {
+/* Muted text before a value, like ModelId's provider path, and after it,
+   like the distance of a moment. */
+.app-tooltip__lead,
+.app-tooltip__trail {
   color: var(--text-lo);
+}
+
+/* A code-like companion at the row end, such as a cron expression. */
+.app-tooltip__value--aside {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 12px;
+}
+
+.app-tooltip__main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.app-tooltip__aside {
+  margin-left: auto;
+  color: var(--text-lo);
+  font-family: var(--font-mono);
+  font-size: var(--fs-mono-xs);
+  white-space: nowrap;
+}
+
+/* A muted second line under a value, such as the last error. */
+.app-tooltip__note {
+  display: block;
+  flex-basis: 100%;
+  color: var(--text-lo);
+}
+
+.app-tooltip__mono .app-tooltip__trail,
+.app-tooltip__mono .app-tooltip__note {
+  font-family: var(--font-ui);
+  font-size: var(--fs-label-sm);
 }
 
 /* A row value may carry the state it reports (a failure, an exit code). */

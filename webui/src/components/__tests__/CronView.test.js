@@ -554,40 +554,46 @@ describe('CronView', () => {
     ).toContain('Provider timed out');
     expect(document.getElementById('cron-job-prompt')).toBeNull();
 
-    // The row's details card explains the dot and carries what the row omits.
+    // The row's details card explains the dot and carries what the row omits,
+    // one icon line per fact in a fixed order.
     document.querySelector('[data-testid="cron-item-job-failed"]').focus();
     flushSync();
     const card = document.getElementById('app-tooltip');
-    expect(card.querySelector('.app-tooltip__title').textContent).toBe(
+    expect(card.querySelector('.app-tooltip__title-text').textContent).toBe(
       'Default scheduled run',
     );
-    expect(card.querySelector('.app-tooltip__text').textContent).toBe(
-      'Provider timed out',
-    );
+    const badge = card.querySelector('.app-tooltip__badge');
+    expect(badge.textContent).toBe(t('cron.status.failed'));
+    expect(badge.classList).toContain('app-tooltip__badge--danger');
     const cardRows = Object.fromEntries(
       [...card.querySelectorAll('dt')].map((term) => [
         term.textContent,
         term.nextElementSibling,
       ]),
     );
-    expect(cardRows[t('cron.card.status')].textContent).toBe(
-      t('cron.card.statusFailures', { status: 'Failed', count: 3 }),
+    expect(Object.keys(cardRows)).toEqual([
+      t('cron.card.trigger'),
+      t('cron.detail.nextFire'),
+      t('cron.detail.lastResult'),
+      t('cron.detail.target'),
+    ]);
+    expect(
+      cardRows[t('cron.card.trigger')].querySelector('.app-tooltip__aside')
+        .textContent,
+    ).toBe('*/30 * * * *');
+    expect(cardRows[t('cron.detail.nextFire')].textContent).toMatch(
+      new RegExp(`^${t('cron.time.today', { time: '10:30' })} · `),
     );
-    expect(cardRows[t('cron.card.status')].classList).toContain(
-      'app-tooltip__value--danger',
+    const lastResult = cardRows[t('cron.detail.lastResult')];
+    expect(lastResult.textContent).toContain(
+      t('cron.card.failedStreak', { count: 3 }),
     );
-    expect(cardRows[t('cron.card.expression')].textContent).toBe(
-      '*/30 * * * *',
+    expect(lastResult.classList).toContain('app-tooltip__value--danger');
+    expect(lastResult.querySelector('.app-tooltip__note').textContent).toBe(
+      'Provider timed out',
     );
-    expect(cardRows[t('cron.detail.lastResult')].textContent).toContain(
-      t('cron.outcome.failed'),
-    );
-    expect(cardRows[t('cron.detail.target')].textContent).toBe('Agent Alpha');
-    expect(cardRows[t('cron.card.session')].textContent).toBe(
-      t('cron.detail.newSessionEachRun'),
-    );
-    expect(cardRows[t('cron.card.delivery')].textContent).toBe(
-      t('cron.delivery.none'),
+    expect(cardRows[t('cron.detail.target')].textContent).toBe(
+      `Agent Alpha · ${t('cron.card.newSession')} · ${t('cron.card.noDelivery')}`,
     );
     expect(card.dataset.floatingSide).toBe('right');
     document.querySelector('.cron-dashboard .attention button').click();
@@ -1810,10 +1816,15 @@ describe('CronView', () => {
       ),
     );
     expect(cardRows[t('cron.card.watch')].textContent).toBe(
-      'https://example.com/status',
+      `https://example.com/status${t('cron.watchRuns.onChange')}`,
     );
-    expect(cardRows[t('cron.detail.lastCheck')].textContent).toContain(
-      t('cron.card.checkFailed'),
+    expect(
+      cardRows[t('cron.detail.lastCheck')].querySelector('.app-tooltip__note')
+        .textContent,
+    ).toBe(
+      t('cron.card.checkFailed', {
+        error: 'The watched URL answered HTTP 503',
+      }),
     );
     expect(cardRows[t('cron.detail.lastCheck')].classList).toContain(
       'app-tooltip__value--danger',

@@ -27,6 +27,7 @@ import {
   describeCronExpression,
 } from '$lib/cronView.js';
 import { formatRelativeTime } from '$lib/timeText.js';
+import { CARD_ICONS } from './cardIcons.js';
 
 const DAY_MS = 86400000;
 
@@ -290,7 +291,9 @@ export function weekdayOptions() {
 // A readable sentence for a cron expression. Planner shapes get their own
 // wording; anything else falls back to the generic description, then to the
 // expression itself.
-export function describeCron(expression) {
+// `short` names weekdays in their short form ("Every Mon and Thu at 10:10")
+// for compact places such as a row's details card.
+export function describeCron(expression, { short = false } = {}) {
   const fields = cronScheduleFields(expression);
   if (fields.frequency === CRON_FREQUENCY_HOURLY) {
     return t('cron.schedule.hourly', {
@@ -301,7 +304,7 @@ export function describeCron(expression) {
     return t('cron.schedule.daily', { time: fields.time });
   }
   if (fields.frequency === CRON_FREQUENCY_WEEKLY) {
-    return describeWeekly(fields.weekdays, fields.time);
+    return describeWeekly(fields.weekdays, fields.time, short);
   }
   if (fields.frequency === CRON_FREQUENCY_MONTHLY) {
     return t('cron.schedule.monthly', {
@@ -334,7 +337,7 @@ export function describeInterval(seconds) {
     : t('cron.schedule.everyMinutes', { count });
 }
 
-export function scheduleSummary(job) {
+export function scheduleSummary(job, { short = false } = {}) {
   if (!job) {
     return t('cron.notAvailable');
   }
@@ -366,7 +369,7 @@ export function scheduleSummary(job) {
     });
   }
 
-  return displayValue(describeCron(job.cron_expression));
+  return displayValue(describeCron(job.cron_expression, { short }));
 }
 
 // The exact value behind the readable cadence: the cron expression, or the
@@ -470,7 +473,7 @@ export function headerStatusVisible(job) {
   return isTerminalJob(job) || job?.status === 'failed';
 }
 
-function describeWeekly(weekdays, time) {
+function describeWeekly(weekdays, time, short = false) {
   const days = new Set(weekdays);
   if (days.size === 5 && [1, 2, 3, 4, 5].every((day) => days.has(day))) {
     return t('cron.schedule.weekdays', { time });
@@ -481,7 +484,7 @@ function describeWeekly(weekdays, time) {
   if (days.size === 7) {
     return t('cron.schedule.daily', { time });
   }
-  const style = weekdays.length > 2 ? 'short' : 'long';
+  const style = short || weekdays.length > 2 ? 'short' : 'long';
   const names = weekdays.map((day) => weekdayName(day, style));
   return t('cron.schedule.weekly', { days: formatList(names), time });
 }
@@ -649,11 +652,12 @@ export function outcomeLabel(outcome, silent = false) {
   return t('cron.notAvailable');
 }
 
-const VARIANT_TONES = {
-  success: 'success',
-  warn: 'warning',
-  error: 'danger',
-  neutral: 'muted',
+const STATUS_TONES = {
+  active: 'success',
+  paused: 'warning',
+  missed: 'warning',
+  failed: 'danger',
+  completed: 'muted',
 };
 
 const OUTCOME_TONES = {
@@ -664,86 +668,62 @@ const OUTCOME_TONES = {
   unknown: 'muted',
 };
 
-// Details card beside a Schedule row: the name, the last error as lead text,
-// then what the status dot means, the readable cadence with its exact
-// expression, the next and last Run as absolute and relative moments in the
-// schedule timezone, what a watching job checks and its last check, where the
-// Run goes and where its answer goes.
-// `agentLabel` names the target.
+const OUTCOME_ICONS = {
+  success: CARD_ICONS.success,
+  failed: CARD_ICONS.failed,
+  cancelled: CARD_ICONS.warning,
+  missed: CARD_ICONS.warning,
+  unknown: CARD_ICONS.warning,
+};
+
+const TIME_TRIGGERS = new Set([
+  'cron',
+  CRON_SCHEDULE_TYPE_INTERVAL,
+  CRON_SCHEDULE_TYPE_ONCE,
+  CRON_SCHEDULE_TYPE_EVENT,
+]);
+
+// Details card beside a Schedule row. The state is a badge on the name; then
+// icon lines in a fixed order, so the same fact sits at the same place on
+// every card: the trigger with its exact cron expression at the end, the next
+// Run, what a watching job checks and its last check, the last webhook
+// request or email, the last result with the failure streak and last error,
+// and under a hairline the target Agent with its Session and where answers
+// go. Moments are compact in the schedule timezone ("Tomorrow 10:10"), the
+// next Run adds its distance. `agentLabel` names the target.
 export function scheduleRowDetails(
   job,
-  { agentLabel = (target) => target, nowMs = Date.now() } = {},
+  { agentLabel = (target) => target, timezone = '', nowMs = Date.now() } = {},
 ) {
-  const failures = job.consecutive_failures ?? 0;
+  const now = new Date(nowMs);
+  const compact = (value) =>
+    value ? compactTimestamp(value, timezone, now) : '';
   return {
     title: job.name,
-    text: job.last_error || '',
+    badge: {
+      label: statusLabel(job.status),
+      tone: STATUS_TONES[job.status] ?? 'muted',
+    },
     rows: [
       {
-        label: t('cron.card.status'),
-        value:
-          failures > 1
-            ? t('cron.card.statusFailures', {
-                status: statusLabel(job.status),
-                count: failures,
-              })
-            : statusLabel(job.status),
-        tone: VARIANT_TONES[statusChipVariant(job)],
-      },
-      { label: t('cron.detail.cadence'), value: scheduleSummary(job) },
-      {
-        label: t('cron.card.expression'),
-        value: job.schedule_type === 'cron' ? job.cron_expression : '',
-        mono: true,
+        label: t('cron.card.trigger'),
+        icon: TIME_TRIGGERS.has(job.schedule_type)
+          ? CARD_ICONS.calendar
+          : CARD_ICONS.trigger,
+        value: scheduleSummary(job, { short: true }),
+        aside: job.schedule_type === 'cron' ? job.cron_expression : '',
       },
       {
         label: t('cron.detail.nextFire'),
-        value: momentText(job.next_fire_at_display, job.next_fire_at, nowMs),
-      },
-      {
-        label: t('cron.detail.lastResult'),
-        value: job.last_outcome
-          ? [
-              outcomeLabel(job.last_outcome, job.last_run_silent),
-              momentText(
-                job.last_completed_at_display,
-                job.last_completed_at,
-                nowMs,
-              ),
-            ]
-              .filter(Boolean)
-              .join(' · ')
-          : waitingText(job),
-        tone: OUTCOME_TONES[job.last_outcome],
-      },
-      {
-        label: t('cron.webhook.lastRequest'),
-        value: job.webhook?.last_received_at
-          ? momentText(
-              job.webhook.last_received_at_display,
-              job.webhook.last_received_at,
-              nowMs,
-            )
-          : '',
-      },
-      {
-        label: t('cron.email.lastMail'),
-        value: job.email?.last_received_at
-          ? momentText(
-              job.email.last_received_at_display,
-              job.email.last_received_at,
-              nowMs,
-            )
-          : '',
+        icon: CARD_ICONS.next,
+        ...nextRunLine(job, compact, nowMs),
       },
       {
         label: t('cron.card.watch'),
+        icon: CARD_ICONS.watch,
         value: job.watch?.target ?? '',
         mono: true,
-      },
-      {
-        label: t('cron.form.watchRuns'),
-        value: job.watch
+        note: job.watch
           ? job.watch.always
             ? t('cron.watchRuns.always')
             : t('cron.watchRuns.onChange')
@@ -751,44 +731,104 @@ export function scheduleRowDetails(
       },
       {
         label: t('cron.detail.lastCheck'),
-        value: job.watch
-          ? [
-              momentText(
-                job.last_checked_at_display,
-                job.last_checked_at,
-                nowMs,
-              ),
-              job.last_check_error ? t('cron.card.checkFailed') : '',
-            ]
-              .filter(Boolean)
-              .join(' · ')
+        icon: CARD_ICONS.checked,
+        value:
+          job.watch && job.last_checked_at ? t('cron.detail.lastCheck') : '',
+        trail: compact(job.last_checked_at),
+        note: job.last_check_error
+          ? t('cron.card.checkFailed', { error: job.last_check_error })
           : '',
         tone: job.last_check_error ? 'danger' : undefined,
       },
-      { label: t('cron.detail.target'), value: agentLabel(job.agent_id) },
       {
-        label: t('cron.card.session'),
-        value: job.session_id || t('cron.detail.newSessionEachRun'),
-        mono: Boolean(job.session_id),
+        label: t('cron.webhook.lastRequest'),
+        icon: CARD_ICONS.received,
+        value: job.webhook?.last_received_at
+          ? t('cron.webhook.lastRequest')
+          : '',
+        trail: compact(job.webhook?.last_received_at),
       },
       {
-        label: t('cron.card.delivery'),
-        value: job.delivery_progress?.waiting
-          ? `${deliverySummary(job)} · ${t('cron.delivery.waiting', { count: job.delivery_progress.waiting })}`
-          : deliverySummary(job),
+        label: t('cron.email.lastMail'),
+        icon: CARD_ICONS.received,
+        value: job.email?.last_received_at ? t('cron.email.lastMail') : '',
+        trail: compact(job.email?.last_received_at),
+      },
+      lastResultLine(job, compact),
+      {
+        label: t('cron.detail.target'),
+        icon: CARD_ICONS.agent,
+        value: agentLabel(job.agent_id),
+        trail: `${sessionPart(job)} · ${deliveryPart(job)}`,
+        note: job.delivery_progress?.waiting
+          ? t('cron.delivery.waiting', { count: job.delivery_progress.waiting })
+          : '',
+        divider: true,
       },
     ],
     placement: 'right',
   };
 }
 
-// A moment shown in the schedule timezone, then its distance from now.
-function momentText(display, value, nowMs) {
-  if (!display) return '';
-  const relative = formatRelativeTime(value, nowMs);
-  return relative ? `${display} · ${relative}` : display;
+// When the job runs next: the next due time with its distance, or for an
+// active job started from outside what starts it.
+function nextRunLine(job, compact, nowMs) {
+  if (
+    job.status === CRON_STATUS_ACTIVE &&
+    !TIME_TRIGGERS.has(job.schedule_type)
+  ) {
+    return { value: nextRunText(job) };
+  }
+  if (!job.next_fire_at) return { value: '' };
+  return {
+    value: compact(job.next_fire_at),
+    trail: formatRelativeTime(job.next_fire_at, nowMs, { style: 'narrow' }),
+  };
 }
 
+// How the last Run ended and when, with the failure streak and the last
+// error; before the first Run, what the job waits for.
+function lastResultLine(job, compact) {
+  const line = {
+    label: t('cron.detail.lastResult'),
+    note: job.last_error || '',
+  };
+  if (!job.last_outcome) {
+    return {
+      ...line,
+      icon: CARD_ICONS.waiting,
+      value: waitingText(job),
+      tone: 'muted',
+    };
+  }
+  const failures = job.consecutive_failures ?? 0;
+  return {
+    ...line,
+    icon: OUTCOME_ICONS[job.last_outcome] ?? CARD_ICONS.warning,
+    value:
+      job.last_outcome === 'failed' && failures > 1
+        ? t('cron.card.failedStreak', { count: failures })
+        : outcomeLabel(job.last_outcome, job.last_run_silent),
+    trail: compact(job.last_completed_at),
+    tone: OUTCOME_TONES[job.last_outcome],
+  };
+}
+
+function sessionPart(job) {
+  if (job.session_rule === 'same') return t('cron.card.sameSession');
+  return job.session_id
+    ? t('cron.card.inSession', { id: job.session_id })
+    : t('cron.card.newSession');
+}
+
+function deliveryPart(job) {
+  if (job.schedule_type === 'task') return t('cron.card.toCaller');
+  const kind = job.delivery?.kind;
+  if (kind !== CRON_DELIVERY_APP && kind !== CRON_DELIVERY_CHAT) {
+    return t('cron.card.noDelivery');
+  }
+  return t('cron.card.deliversTo', { target: deliverySummary(job) });
+}
 export function isTerminalJob(job) {
   return (
     job?.status === CRON_STATUS_COMPLETED || job?.status === CRON_STATUS_MISSED

@@ -20,6 +20,7 @@ const TOOLTIP_ID = 'app-tooltip';
 const EMPTY_CONTENT = Object.freeze({
   text: '',
   title: '',
+  badge: null,
   legend: [],
   rows: [],
   mono: false,
@@ -44,10 +45,23 @@ function normalizeRows(rows) {
       label: normalizeText(row?.label),
       value: normalizeText(row?.value),
       lead: normalizeText(row?.lead),
+      trail: normalizeText(row?.trail),
+      aside: normalizeText(row?.aside),
+      note: normalizeText(row?.note),
+      icon: normalizeIcon(row?.icon),
+      divider: row?.divider === true,
       mono: row?.mono === true,
       tone: ROW_TONES.has(row?.tone) ? row.tone : '',
     }))
     .filter((row) => row.value);
+}
+
+function normalizeBadge(badge) {
+  const label = normalizeText(badge?.label);
+  if (!label) {
+    return null;
+  }
+  return { label, tone: ROW_TONES.has(badge.tone) ? badge.tone : '' };
 }
 
 function normalizeIcon(icon) {
@@ -91,6 +105,7 @@ export function normalizeTooltipContent(value) {
   return {
     text: normalizeText(value.text),
     title: normalizeText(value.title),
+    badge: normalizeBadge(value.badge),
     legend: normalizeLegend(value.legend),
     rows: normalizeRows(value.rows),
     mono: value.mono === true,
@@ -144,11 +159,115 @@ function iconElement(icon) {
   return svg;
 }
 
+function toneClass(prefix, tone) {
+  return tone ? `${prefix}--${tone}` : '';
+}
+
+function joinClasses(...names) {
+  return names.filter(Boolean).join(' ');
+}
+
+function titleBlock(content) {
+  const title = textBlock('div', 'app-tooltip__title', '');
+  title.append(textBlock('span', 'app-tooltip__title-text', content.title));
+  if (content.badge) {
+    title.classList.add('app-tooltip__title--badge');
+    title.append(
+      textBlock(
+        'span',
+        joinClasses(
+          'app-tooltip__badge',
+          toneClass('app-tooltip__badge', content.badge.tone),
+        ),
+        content.badge.label,
+      ),
+    );
+  }
+  return title;
+}
+
+// The term: the label, or the icon with the label kept for assistive
+// technology only.
+function rowTerm(row) {
+  if (!row.icon) {
+    return textBlock('dt', 'app-tooltip__label', row.label);
+  }
+  const term = textBlock(
+    'dt',
+    joinClasses(
+      'app-tooltip__label',
+      'app-tooltip__icon',
+      toneClass('app-tooltip__icon', row.tone),
+    ),
+    '',
+  );
+  term.append(iconElement(row.icon));
+  if (row.label) {
+    term.append(textBlock('span', 'app-tooltip__hidden-label', row.label));
+  }
+  return term;
+}
+
+// The value with its muted lead before and trail after, a code-like aside at
+// the row end and a muted note on its own line below.
+function rowValue(row) {
+  const value = textBlock(
+    'dd',
+    joinClasses(
+      'app-tooltip__value',
+      row.mono ? 'app-tooltip__mono' : '',
+      toneClass('app-tooltip__value', row.tone),
+      row.label || row.icon ? '' : 'app-tooltip__value--full',
+      row.aside ? 'app-tooltip__value--aside' : '',
+    ),
+    '',
+  );
+  const main = row.aside ? textBlock('span', 'app-tooltip__main', '') : value;
+  if (row.lead) {
+    main.append(textBlock('span', 'app-tooltip__lead', row.lead));
+  }
+  main.append(document.createTextNode(row.value));
+  if (row.trail) {
+    main.append(textBlock('span', 'app-tooltip__trail', ` · ${row.trail}`));
+  }
+  if (row.aside) {
+    value.append(main, textBlock('span', 'app-tooltip__aside', row.aside));
+  }
+  if (row.note) {
+    value.append(textBlock('span', 'app-tooltip__note', row.note));
+  }
+  return value;
+}
+
+// Rows split into groups at each `divider`, one list per group.
+function rowLists(rows) {
+  const groups = [];
+  for (const row of rows) {
+    if (groups.length === 0 || row.divider) {
+      groups.push([]);
+    }
+    groups.at(-1).push(row);
+  }
+  return groups.map((group) => {
+    const list = document.createElement('dl');
+    list.className = group.some((row) => row.icon)
+      ? 'app-tooltip__rows app-tooltip__rows--icons'
+      : 'app-tooltip__rows';
+    for (const row of group) {
+      if (row.label || row.icon) {
+        list.append(rowTerm(row));
+      }
+      list.append(rowValue(row));
+    }
+    return list;
+  });
+}
+
 // Title, then the legend, the free text and the label/value rows.
 function renderContent(element, content) {
   const blocks = [];
   if (content.title) {
-    blocks.push(textBlock('div', 'app-tooltip__title', content.title));
+    blocks.push(titleBlock(content));
   }
   if (content.legend.length > 0) {
     const legend = document.createElement('div');
@@ -176,27 +295,7 @@ function renderContent(element, content) {
     );
   }
   if (content.rows.length > 0) {
-    const list = document.createElement('dl');
-    list.className = 'app-tooltip__rows';
-    for (const row of content.rows) {
-      const valueClass = [
-        'app-tooltip__value',
-        row.mono ? 'app-tooltip__mono' : '',
-        row.tone ? `app-tooltip__value--${row.tone}` : '',
-        row.label ? '' : 'app-tooltip__value--full',
-      ]
-        .filter(Boolean)
-        .join(' ');
-      if (row.label) {
-        list.append(textBlock('dt', 'app-tooltip__label', row.label));
-      }
-      const value = textBlock('dd', valueClass, row.value);
-      if (row.lead) {
-        value.prepend(textBlock('span', 'app-tooltip__lead', row.lead));
-      }
-      list.append(value);
-    }
-    blocks.push(list);
+    blocks.push(...rowLists(content.rows));
   }
   element.replaceChildren(...blocks);
   element.classList.toggle(
