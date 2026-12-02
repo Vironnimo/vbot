@@ -274,7 +274,6 @@ def _run_desktop(
         server_data_dir=args.server_data_dir,
     )
     controller = ConnectionController(settings_file=settings_file, probe=probe, access=access)
-    server_url = _resolve_launch_server_url(override, controller)
     # Every remembered plain-HTTP server plus the launch target becomes a secure
     # context, so Live voice can open the microphone over plain HTTP on the LAN.
     # The list is fixed for this process; a server added later needs a restart.
@@ -295,12 +294,12 @@ def _run_desktop(
     # One player for every Voice and dictation cue, so they play in order.
     cues = CuePlayer()
     voice = _create_voice(
-        args, settings_file, microphone, server_url, page_events, cues, access, contract=contract
+        args, settings_file, microphone, page_events, cues, access, contract=contract
     )
     dictation = DictationController(
         settings_path=settings_file,
         microphone=microphone,
-        server_url=server_url,
+        server_url="",
         page=page_events,
         wake_phrases=voice,
         own_server=access.is_installation_server,
@@ -393,9 +392,8 @@ def _run_desktop(
         confirm=confirm,
     )
 
-    # Voice and dictation follow the window: every successful in-window connect
-    # retargets them, so first-run connect and runtime server switches never
-    # leave them pointed at the launch-time (or empty) server.
+    # The launch target may still be starting. Apply its speech preferences
+    # when it connects, once its installation-server token is available.
     microphone_origin: str | None = None
 
     def follow_server(url: str) -> None:
@@ -640,22 +638,13 @@ def _create_voice(
     args: argparse.Namespace,
     settings_file: Path | None,
     microphone: MicrophoneService,
-    server_url: str,
     page_events: PageEventDispatcher,
     cues: CuePlayer | None = None,
     access: ServerAccess | None = None,
     *,
     contract: restart.RelaunchContract | None = None,
 ) -> VoiceController:
-    """Create Voice for the window's server; it starts listening on ``start()``.
-
-    ``server_url`` is the *effective launch target* the caller resolved once
-    (CLI override else last-used), so Voice sends commands to the server the
-    window opens, signed in through ``access``. Mock mode is explicit through
-    ``--mock-wakeword``. A missing on-device stack is detected lazily, when a
-    listener first starts, and reported as the ``unavailable`` mode instead of
-    simulated activity.
-    """
+    """Create Voice without a recording destination until the window connects."""
 
     from desktop.wakeword.controller import VoiceController
     from desktop.wakeword.engine import WakewordModelCatalog
@@ -663,7 +652,7 @@ def _create_voice(
     return VoiceController(
         settings_path=settings_file,
         microphone=microphone,
-        server_url=server_url,
+        server_url="",
         sink=page_events,
         own_server=access.is_installation_server if access else lambda _url: False,
         live_requests=page_events.request_live,
@@ -724,32 +713,6 @@ def _resolve_session_link(args: argparse.Namespace) -> desktop_window.SessionLin
         return None
     agent, session = args.open_session
     return desktop_window.SessionLink(agent=agent, session=session)
-
-
-def _resolve_launch_server_url(
-    override: tuple[str, int] | None,
-    controller: ConnectionController,
-) -> str:
-    """Return the WebUI base URL of the effective launch target for the worker.
-
-    Uses the CLI override when present, else the controller's last-used / first
-    remembered target, so the voice worker and the window point at the *same*
-    server. Returns an empty string when there is no target (first run, no flags)
-    or when the host cannot form a valid URL — the worker treats that as "no
-    server" and skips network calls.
-    """
-
-    if override is not None:
-        host, port = override
-    else:
-        entry = controller.resolve_last_used()
-        if entry is None:
-            return ""
-        host, port = entry.address.bridge_host, entry.port
-    try:
-        return probe.build_target_url(host, port)
-    except ValueError:
-        return ""
 
 
 def main(argv: list[str] | None = None) -> None:

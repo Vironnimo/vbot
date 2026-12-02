@@ -207,6 +207,25 @@ def _windows_clipboard_libraries() -> tuple[Any, Any, Any]:
     user32 = ctypes.WinDLL("user32", use_last_error=True)  # type: ignore[attr-defined]
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
 
+    user32.CreateWindowExW.argtypes = [
+        wintypes.DWORD,
+        wintypes.LPCWSTR,
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        wintypes.HWND,
+        wintypes.HMENU,
+        wintypes.HINSTANCE,
+        wintypes.LPVOID,
+    ]
+    user32.CreateWindowExW.restype = wintypes.HWND
+    user32.DestroyWindow.argtypes = [wintypes.HWND]
+    user32.DestroyWindow.restype = wintypes.BOOL
+    user32.GetClipboardOwner.argtypes = []
+    user32.GetClipboardOwner.restype = wintypes.HWND
     user32.OpenClipboard.argtypes = [wintypes.HWND]
     user32.OpenClipboard.restype = wintypes.BOOL
     user32.CloseClipboard.argtypes = []
@@ -232,10 +251,10 @@ def _windows_clipboard_libraries() -> tuple[Any, Any, Any]:
     return ctypes, user32, kernel32
 
 
-def _open_windows_clipboard(ctypes: Any, user32: Any) -> None:
+def _open_windows_clipboard(ctypes: Any, user32: Any, owner: int | None = None) -> None:
     """Open the shared Windows clipboard with a short bounded retry."""
     for attempt in range(_WINDOWS_CLIPBOARD_RETRIES):
-        if user32.OpenClipboard(None):
+        if user32.OpenClipboard(owner):
             return
         if attempt + 1 < _WINDOWS_CLIPBOARD_RETRIES:
             time.sleep(_WINDOWS_CLIPBOARD_RETRY_DELAY_SECONDS)
@@ -252,6 +271,7 @@ def write_windows_clipboard(text: str, *, expected_sequence: int | None = None) 
     if not handle:
         raise ctypes.WinError(ctypes.get_last_error())
 
+    owner = None
     ownership_transferred = False
     try:
         pointer = kernel32.GlobalLock(handle)
@@ -262,7 +282,15 @@ def write_windows_clipboard(text: str, *, expected_sequence: int | None = None) 
         finally:
             kernel32.GlobalUnlock(handle)
 
-        _open_windows_clipboard(ctypes, user32)
+        # A message-only window identifies this single write even if another
+        # app (or another Desktop thread) copies identical text as we close.
+        hwnd_message = -3
+        owner = user32.CreateWindowExW(
+            0, "STATIC", None, 0, 0, 0, 0, 0, hwnd_message, None, None, None
+        )
+        if not owner:
+            raise ctypes.WinError(ctypes.get_last_error())
+        _open_windows_clipboard(ctypes, user32, owner)
         try:
             if (
                 expected_sequence is not None
@@ -274,10 +302,16 @@ def write_windows_clipboard(text: str, *, expected_sequence: int | None = None) 
             if not user32.SetClipboardData(clipboard_format_unicode_text, handle):
                 raise ctypes.WinError(ctypes.get_last_error())
             ownership_transferred = True
-            return int(user32.GetClipboardSequenceNumber())
         finally:
-            user32.CloseClipboard()
+            if not user32.CloseClipboard():
+                raise ctypes.WinError(ctypes.get_last_error())
+        # Windows can add synthesized text formats on CloseClipboard. Sample
+        # the completed sequence first, then ensure it still belongs to us.
+        sequence = int(user32.GetClipboardSequenceNumber())
+        return sequence if user32.GetClipboardOwner() == owner else None
     finally:
+        if owner:
+            user32.DestroyWindow(owner)
         if not ownership_transferred:
             kernel32.GlobalFree(handle)
 

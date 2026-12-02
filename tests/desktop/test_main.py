@@ -12,6 +12,7 @@ import threading
 import time
 import types
 from collections.abc import Callable, Sequence
+from functools import partial
 from pathlib import Path
 from typing import Any, override
 
@@ -26,8 +27,10 @@ from desktop import probe as desktop_probe
 from desktop import restart as desktop_restart
 from desktop import taskbar_badge as desktop_badge
 from desktop.dictation import controller as desktop_dictation
+from desktop.dictation.controller import DictationController
 from desktop.probe import DesktopProbeResult, DesktopTarget
 from desktop.speech import cues as desktop_cues
+from tests.desktop.hotkey_test_support import FakeHotkeyApi
 from tests.desktop.window_test_support import FakeScreen
 
 _TEST_DESKTOP_SESSION_ID = "desktop-test-session"
@@ -554,7 +557,7 @@ settings = Path(sys.argv[1]) / 'settings.json'
 controller = ConnectionController(settings_file=settings)
 page_events = PageEventDispatcher()
 microphone = MicrophoneService(settings_path=settings)
-voice = _create_voice(parse_args([]), settings, microphone, '', page_events)
+voice = _create_voice(parse_args([]), settings, microphone, page_events)
 dictation = DictationController(
     settings_path=settings, microphone=microphone, server_url='', page=page_events
 )
@@ -865,7 +868,6 @@ def test_voice_starts_after_the_window_is_shown_and_follows_its_server(
 ) -> None:
     fake_webview = FakeWebview()
     events: list[str] = []
-    created_for: list[str] = []
     warmups: list[int] = []
     monkeypatch.setattr(
         desktop_main._http,
@@ -879,30 +881,67 @@ def test_voice_starts_after_the_window_is_shown_and_follows_its_server(
 
     voice = RecordingVoice(events, on_start=window_shown_first)
 
-    def create_voice(
-        _args: Any,
-        _settings: Any,
-        _microphone: Any,
-        url: str,
-        _page_events: Any,
-        _cues: Any,
-        _access: Any,
-        *,
-        contract: Any = None,
-    ) -> RecordingVoice:
-        created_for.append(url)
-        return voice
-
-    monkeypatch.setattr(desktop_main, "_create_voice", create_voice)
+    monkeypatch.setattr(desktop_main, "_create_voice", lambda *_args, **_kwargs: voice)
 
     _launch(tmp_path, argv, webview=fake_webview, settings=saved)
 
-    assert created_for == [server_url]
     assert warmups == [0]
     assert events == ["voice.start", "voice.close"]
     # Every successful in-window connect retargets Voice and dictation.
     assert voice.server_urls == ([server_url] if server_url else [])
-    assert launch_seams.dictations[0].server_urls == [server_url, *voice.server_urls]
+    assert launch_seams.dictations[0].server_urls == ["", *voice.server_urls]
+
+
+def test_speech_follows_a_late_installation_server_with_legacy_enablement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api = FakeHotkeyApi()
+    monkeypatch.setattr(
+        desktop_dictation,
+        "DictationController",
+        partial(DictationController, hotkey_supported=True, hotkey_api_factory=lambda: api),
+    )
+    # Run the launch retry once the window's services are started and the
+    # installation server publishes its local token.
+    retry: list[Callable[[], None]] = []
+    monkeypatch.setattr(
+        desktop_connection.ConnectionController,
+        "_start_worker",
+        lambda _self, target, step, _name: retry.append(partial(target, step)),
+    )
+    monkeypatch.setattr(desktop_connection, "LAUNCH_RETRY_SECONDS", 0)
+    token_file = tmp_path / "runtime" / "local-access-22332.token"
+
+    def probe(target: DesktopTarget) -> DesktopProbeResult:
+        if token_file.exists():
+            return _available(target)
+        return DesktopProbeResult(desktop_probe.PROBE_SERVER_UNREACHABLE, target)
+
+    class StartingServerWebview(FakeWebview):
+        @override
+        def start(self, func: Callable[[], Any] | None = None, **kwargs: Any) -> None:
+            super().start(func, **kwargs)
+            bridge = _bridge(self)
+            assert not api.registrations()
+            assert not bridge.getVoiceStatus()["enabled"]
+            token_file.parent.mkdir()
+            token_file.write_text(
+                json.dumps({"token": "vbl_" + "x" * 43, "loopback": ["127.0.0.1"]})
+            )
+            [connect] = retry
+            connect()
+            assert self.window.loaded_urls == [_webui_url("127.0.0.1", 22332)]
+            assert bridge.getVoiceStatus()["enabled"]
+            assert bridge.getDictation()["enabled"]
+            assert len(api.registrations()) == 1
+
+    _launch(
+        tmp_path,
+        ["--host", "127.0.0.1", "--server-data-dir", str(tmp_path), "--mock-wakeword"],
+        webview=StartingServerWebview(),
+        probe=probe,
+        settings={"dictation": {"hotkey": {"enabled": True}}, "wakeword": {"enabled": True}},
+    )
 
 
 def test_a_failing_gui_loop_closes_voice_hotkey_and_instance_without_starting_them(
@@ -1346,7 +1385,6 @@ def test_page_pushes_reach_the_window_page_until_it_closes(
         args: Any,
         settings: Any,
         microphone: Any,
-        server_url: str,
         page_events: Any,
         cues: Any,
         access: Any,
@@ -1355,7 +1393,7 @@ def test_page_pushes_reach_the_window_page_until_it_closes(
     ) -> Any:
         voice_sinks.append(page_events)
         return original_create_voice(
-            args, settings, microphone, server_url, page_events, cues, access, contract=contract
+            args, settings, microphone, page_events, cues, access, contract=contract
         )
 
     monkeypatch.setattr(desktop_main, "_create_voice", create_voice)

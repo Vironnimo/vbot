@@ -9,7 +9,7 @@ from typing import Any, Protocol
 import httpx
 
 from desktop import _http
-from desktop.server_address import Scheme, ServerAddress, is_loopback_host, parse_server_address
+from desktop.server_address import Scheme, ServerAddress, is_loopback_host
 
 DEFAULT_HOST = "127.0.0.1"
 # Same as core.utils.config.DEFAULT_PORT; the Desktop imports nothing from the server side.
@@ -97,12 +97,6 @@ class DesktopProbeResult:
     status: str
     target: DesktopTarget
     access_mode: str | None = None
-
-
-def build_target_url(host: str, port: int) -> str:
-    """Build the WebUI root URL of a target (``host`` may be an ``https://`` URL)."""
-
-    return parse_server_address(host, port).url
 
 
 def probe_target(

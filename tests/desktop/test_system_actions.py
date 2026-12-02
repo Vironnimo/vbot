@@ -7,9 +7,11 @@ import types
 import webbrowser
 from pathlib import Path
 from typing import Any, cast
+from unittest.mock import Mock
 
 import pytest
 
+from desktop import system_actions
 from desktop.system_actions import DesktopSystemActions, guard_page_windows
 
 
@@ -52,6 +54,37 @@ def test_system_actions_reject_invalid_clipboard_and_browser_results() -> None:
         actions.get_clipboard_text()
     with pytest.raises(RuntimeError):
         actions.open_external_url("https://example.com")
+
+
+@pytest.mark.parametrize("another_copy", [False, True])
+def test_windows_clipboard_returns_the_final_sequence_of_its_own_write(
+    another_copy: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user32 = Mock()
+    owner = 31
+    user32.CreateWindowExW.return_value = owner
+    user32.GetClipboardOwner.return_value = owner
+
+    def sequence() -> int:
+        if not user32.CloseClipboard.called:
+            return 2 if user32.SetClipboardData.called else 1
+        # Closing adds synthesized text formats. Another app can copy again
+        # as soon as the clipboard is available, before we sample its sequence.
+        if another_copy:
+            user32.GetClipboardOwner.return_value = 32
+            return 6
+        return 5
+
+    user32.GetClipboardSequenceNumber.side_effect = sequence
+    monkeypatch.setattr(
+        system_actions, "_windows_clipboard_libraries", lambda: (Mock(), user32, Mock())
+    )
+
+    written = system_actions.write_windows_clipboard("dictated text", expected_sequence=1)
+
+    assert written == (None if another_copy else 5)
+    user32.OpenClipboard.assert_called_once_with(owner)
+    user32.DestroyWindow.assert_called_once_with(owner)
 
 
 def test_a_page_opens_new_windows_only_as_web_links() -> None:
