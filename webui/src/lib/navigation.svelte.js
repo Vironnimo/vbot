@@ -303,7 +303,11 @@ export function createNavigator({
       );
       stackStorage()?.setItem(
         STACK_STORAGE_KEY,
-        JSON.stringify({ start, entries: recent }),
+        JSON.stringify({
+          start,
+          entries: recent,
+          lastPlaces: Object.values(memory),
+        }),
       );
     } catch {
       // Without session storage only this page load remembers the stack.
@@ -322,6 +326,7 @@ export function createNavigator({
     }
     entries.clear();
     topIndex = index;
+    let lastPlaces = null;
     if (
       stored &&
       Number.isSafeInteger(stored.start) &&
@@ -338,14 +343,26 @@ export function createNavigator({
             createLocation(entry.view, entry.place, entry.extra),
           );
       });
-      if (sameLocation(entries.get(index), location))
+      if (sameLocation(entries.get(index), location)) {
         topIndex = stored.start + stored.entries.length - 1;
-      else entries.clear();
+        if (Array.isArray(stored.lastPlaces)) lastPlaces = stored.lastPlaces;
+      } else entries.clear();
     }
     entries.set(index, location);
-    // The main navigation keeps returning each view to its last place.
-    for (const [position, entry] of entries) {
-      if (position < index) memory[entry.view] = entry;
+    if (lastPlaces) {
+      for (const entry of lastPlaces) {
+        if (isStoredLocation(entry))
+          memory[entry.view] = createLocation(
+            entry.view,
+            entry.place,
+            entry.extra,
+          );
+      }
+    } else {
+      // Older mirrors stored only the stack. Recover the preceding visits.
+      for (const [position, entry] of entries) {
+        if (position < index) memory[entry.view] = entry;
+      }
     }
   }
 
@@ -426,7 +443,7 @@ export function createNavigator({
   // The main-navigation choice of a view: its last place. Choosing the view
   // already shown keeps its place and adds no step.
   function open(view) {
-    if (view === displayed.view) return false;
+    if (view === displayed.view && !pendingStart) return false;
     const remembered = memory[view];
     return navigate(view, remembered?.place, { extra: remembered?.extra });
   }
@@ -640,7 +657,7 @@ export function createNavigator({
       writeEntry(location, index, true);
       restoreStack(index, location, reloaded);
       synced = false;
-      display(createLocation(defaultView), 'history');
+      display(memory[defaultView] ?? createLocation(defaultView), 'history');
     } else {
       const resolved = resolvable(location);
       writeEntry(resolved, index, true);
@@ -744,7 +761,10 @@ export function createNavigator({
   // The remembered place of a view is dropped, so choosing it again starts
   // at its start (for example Chat after another view chose a new Agent).
   function forget(view) {
-    if (view !== displayed.view) delete memory[view];
+    if (view !== displayed.view && memory[view]) {
+      delete memory[view];
+      persistStack();
+    }
   }
 
   function view(viewId) {
@@ -780,6 +800,7 @@ export function createNavigator({
         if (displayed.view !== viewId) {
           if (!memory[viewId]) return false;
           memory[viewId] = location;
+          persistStack();
           return true;
         }
         return commit(location, { replace: true, origin: 'view' });
