@@ -18,6 +18,7 @@ from core.skills.skill_validator import (
     MAX_SKILL_DESCRIPTION_LENGTH,
     MAX_SKILL_NAME_LENGTH,
     ValidationResult,
+    split_skill_document,
 )
 from core.skills.skills import (
     SKILL_ORIGIN_AGENT,
@@ -65,8 +66,11 @@ def test_loads_skill_metadata_from_yaml_front_matter(tmp_path: Path) -> None:
         tmp_path,
         "agent-cli",
         """---
+description: |-
+  Delegate coding tasks to an external CLI.
+  ---
+  Use the CLI for repository work.
 name: agent-cli
-description: Delegate coding tasks to an external CLI.
 license: MIT
 compatibility:
   vbot: ">=0.1"
@@ -84,7 +88,10 @@ allowed-tools:
     skill = registry.get("agent-cli")
 
     assert skill.name == "agent-cli"
-    assert skill.description == "Delegate coding tasks to an external CLI."
+    assert (
+        skill.description
+        == "Delegate coding tasks to an external CLI.\n---\nUse the CLI for repository work."
+    )
     assert skill.path == skill_file.resolve()
     assert skill.license == "MIT"
     assert skill.compatibility == {"vbot": ">=0.1"}
@@ -93,6 +100,15 @@ allowed-tools:
     assert skill.requirements.empty
     assert skill.origin is None
     assert registry.warnings_for("agent-cli") == []
+    assert split_skill_document(skill_file.read_text(encoding="utf-8"))[1].strip() == "# Agent CLI"
+    assert split_skill_document("---\nname: notes\n  ---\nStep one.\n---\nStep two.")[1] == (
+        "Step one.\n---\nStep two."
+    )
+    incomplete = "---\ndescription: |\n  A\n  ---\n  B"
+    front, body, warnings = split_skill_document(incomplete)
+    assert not front and body == incomplete and warnings
+    quoted = 'description: "A\n  ---\n  B"'
+    assert split_skill_document(f"---\n{quoted}\n---\nUse it.") == (quoted, "Use it.", [])
 
 
 MISSING_NAME = "Skill metadata missing name; using directory name 'broken'."

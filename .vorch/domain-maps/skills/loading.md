@@ -10,6 +10,8 @@ Non-obvious `SkillRegistry.load` behaviors: a scan root whose own path contains 
 
 Status and path-resolution failures follow the same diagnostic boundary as reads: an unavailable root does not abort later roots, and an unavailable package does not discard readable siblings. Only confirmed missing directories or documents disappear without a diagnostic; candidate checks run inside each package's load boundary (`test_unreadable_skill_root_is_isolated`).
 
+A `skill_directories` entry that points directly to a package uses that configured directory as its disable location. Shared and individually scanned bundled packages retain their containing home.
+
 An Identity Agent with exclusions always resolves such a scoped registry; the per-(Project, Agent) cache entry is reused only while it carries the Agent's current `excluded_skills`, so `agent.update` or a hand edit of `agent.json` needs no explicit invalidation (`test_runtime_skills.py`).
 
 Scoped Project/Agent scans publish only if no invalidation or credential refresh occurred during I/O; cache access and publication are synchronized without holding the lock during scans (`test_runtime_skill_cache_races.py`). Global and scoped scans share the same global root ordering and origin rules.
@@ -51,6 +53,8 @@ Bundled skills:
 ## SKILL.md metadata
 
 The catalog replaces lone UTF-16 surrogates introduced by YAML escapes in names and descriptions with U+FFFD, so its text can be persisted and sent as UTF-8.
+
+An indented `---` line inside a quoted, literal or folded YAML field stays in the field value. Outside those fields the document reader still accepts indented closing markers.
 
 - Frontmatter prefers complete YAML (PyYAML) and degrades in staged fallbacks - BOM strip, re-quoting colon-space scalars, then top-level `key: value` extraction; without usable frontmatter the entire body is the Skill body. Missing name fills from the directory, missing description from the first body text line. Every fallback is a loadable warning, never a gate; name mismatches, overlong names, and trigger-unsafe characters also warn only - such a Skill loads but cannot be triggered via `/`/`$` (only explicit `skill` Tool argument). Two size warnings are likewise non-blocking and never cut anything (`skill_validator.py`, `test_skills.py::test_imperfect_metadata_loads_with_fallbacks_and_warnings`): a description over `MAX_SKILL_DESCRIPTION_LENGTH` (1024 characters, the Agent Skills specification limit; every catalog carries it in full), and stripped instructions over one page of `core/utils/text_pages.py` (50 KB or 2000 lines), which the `skill` Tool then returns in pages (`tools/skill.md`). The warnings reach the manager diagnostics and the `skill_manage` Result.
 - YAML is read by `skill_validator.py::_load_yaml`: libyaml's C scanner and parser with PyYAML's Python composer and constructor (equal values, `RecursionError` at the same depth). Front matter libyaml reads differently - tabs, a byte order mark after the start, tags, a comment right after a block scalar header, `?` in flow collections - and every document it fails on go to the pure-Python `yaml.safe_load`, which alone decides errors and therefore fallbacks and warnings (`tab-after-value` and `comment-after-block-scalar-header` cases of the test above). Without libyaml the pure loader reads everything.

@@ -173,11 +173,38 @@ def split_skill_document(content: str) -> tuple[str, str, list[str]]:
     if not lines or lines[0].strip() != FRONT_MATTER_DELIMITER:
         return "", content, [MISSING_FRONT_MATTER_FALLBACK_WARNING]
 
+    closing = len(lines)
+    indented: list[int] = []
     for index, line in enumerate(lines[1:], start=1):
-        if line.strip() == FRONT_MATTER_DELIMITER:
-            return "\n".join(lines[1:index]), "\n".join(lines[index + 1 :]), []
+        if line.strip() != FRONT_MATTER_DELIMITER:
+            continue
+        if line.rstrip() == FRONT_MATTER_DELIMITER:
+            closing = index
+            break
+        indented.append(index)
+    if indented:
+        # Only an explicit YAML scalar owns its indented marker.
+        # Otherwise keep accepting it as the end, even if the Markdown body
+        # later contains its own horizontal rule.
+        scalar_lines = _multiline_scalar_lines("\n".join(lines[1:closing]) + "\n")
+        closing = next((index for index in indented if index not in scalar_lines), closing)
+    if closing < len(lines):
+        return "\n".join(lines[1:closing]), "\n".join(lines[closing + 1 :]), []
 
     return "", content, [MISSING_FRONT_MATTER_FALLBACK_WARNING]
+
+
+def _multiline_scalar_lines(front_matter: str) -> set[int]:
+    """Document line indexes inside explicitly quoted, literal or folded YAML text."""
+    covered: set[int] = set()
+    try:
+        for token in yaml.scan(front_matter):
+            if isinstance(token, yaml.tokens.ScalarToken) and token.style in ("|", ">", "'", '"'):
+                # The opening delimiter occupies line zero of the document.
+                covered.update(range(token.start_mark.line + 2, token.end_mark.line + 1))
+    except _YAML_READ_ERRORS:
+        pass  # Malformed headers keep the usual lenient delimiter handling.
+    return covered
 
 
 def parse_skill_front_matter(front_matter: str) -> tuple[Any, list[str]]:
