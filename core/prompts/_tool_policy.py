@@ -127,15 +127,13 @@ class PromptToolPolicy:
         *,
         ready_only: bool = True,
     ) -> list[JsonObject]:
-        profile_context = ToolDefinitionProfileContext(
-            agent_id=agent.id, project_id=getattr(agent, "project_id", None)
-        )
+        profile_context = ToolDefinitionProfileContext.for_agent(agent)
         resolution = resolve_tool_access(
             agent.tool_access,
             self._registry.list_tools(),
-            agent.memory_prompt_mode,
+            profile_context.memory_prompt_mode,
             workspace=agent.workspace,
-            project_memory_enabled=getattr(agent, "project_memory_enabled", False),
+            project_memory_enabled=profile_context.project_memory_enabled,
             session_tool_grants=app_chat_tool_grants(agent, session_tool_grants),
         )
         definitions = self._registry.provider_definitions(
@@ -165,15 +163,13 @@ class PromptToolPolicy:
         agent: PromptAgent,
         session_tool_grants: Sequence[str] = (),
     ) -> list[JsonObject]:
-        profile_context = ToolDefinitionProfileContext(
-            agent_id=agent.id, project_id=getattr(agent, "project_id", None)
-        )
+        profile_context = ToolDefinitionProfileContext.for_agent(agent)
         resolution = resolve_tool_access(
             agent.tool_access,
             self._registry.list_tools(),
-            agent.memory_prompt_mode,
+            profile_context.memory_prompt_mode,
             workspace=agent.workspace,
-            project_memory_enabled=getattr(agent, "project_memory_enabled", False),
+            project_memory_enabled=profile_context.project_memory_enabled,
             session_tool_grants=app_chat_tool_grants(agent, session_tool_grants),
         )
         definitions = self._registry.prompt_definitions(

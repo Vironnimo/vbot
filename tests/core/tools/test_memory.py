@@ -304,11 +304,12 @@ def test_project_only_agent_never_reads_or_writes_personal_files(workspace: Path
     service = MemoryService()
     register_memory_tool(registry, service, projects)
 
-    omitted, personal, shared = run(
+    omitted, personal, shared, all_scopes = run(
         workspace,
         {"action": "list"},
         {"action": "add", "scope": "agent", "content": "Must not be written."},
         {"action": "add", "scope": "project", "content": "Keep release approval explicit."},
+        {"action": "list", "scope": "all"},
         registry=registry,
         working_project_id="atlas",
         project_memory_enabled=True,
@@ -318,6 +319,7 @@ def test_project_only_agent_never_reads_or_writes_personal_files(workspace: Path
     failure(omitted, "memory_unavailable")
     failure(personal, "memory_unavailable")
     assert shared["ok"] is True
+    assert listed_entries(content(all_scopes)) == ["Keep release approval explicit."]
     assert files(workspace) == (AGENT, USER)
     error = run(
         workspace,
