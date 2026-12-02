@@ -39,6 +39,7 @@ from core.database import (
     unregister_database,
 )
 from core.utils.errors import StorageError
+from core.utils.file_status import is_dir_strict
 from core.utils.server_control import live_server_ports, offline_data_change
 
 if TYPE_CHECKING:
@@ -64,8 +65,14 @@ def data_store_status(instance: ServerInstance, *, verify_search: bool = False) 
             message=_dump(payload.data),
             instance=instance,
         )
+    if (
+        payload.failure is None
+        or payload.failure.request_state != "not_sent"
+        or instance.host not in _LOOPBACK_HOSTS
+    ):
+        return payload.to_command_result()
     health = probe_health(instance)
-    if health.reachable or instance.host not in _LOOPBACK_HOSTS:
+    if health.reachable:
         return payload.to_command_result()
     projection = local_data_store_status(instance.data_dir, verify_search=verify_search)
     return CommandResult(
@@ -136,8 +143,14 @@ def _stopped_server_health(
     does not answer and no other server runs on its data directory; otherwise
     the result is the server's error or a refusal.
     """
+    if (
+        payload.failure is None
+        or payload.failure.request_state != "not_sent"
+        or instance.host not in _LOOPBACK_HOSTS
+    ):
+        return payload.to_command_result()
     health = probe_health(instance)
-    if health.reachable or instance.host not in _LOOPBACK_HOSTS:
+    if health.reachable:
         return payload.to_command_result()
     try:
         ports = live_server_ports(instance.data_dir)
@@ -483,7 +496,9 @@ def data_store_secrets_set(instance: ServerInstance, name: str, value: str) -> C
     """
     problem = _credential_name_problem(name) or _credential_value_problem(value)
     if problem is not None:
-        return CommandResult(ok=False, message=f"{problem}; nothing was changed", instance=instance)
+        return CommandResult(
+            ok=False, refused=True, message=f"{problem}; nothing was changed", instance=instance
+        )
     payload = rpc_call(instance, "secrets.set", {"name": name, "value": value})
     if payload.ok:
         return _json_result(instance, payload.data)
@@ -504,7 +519,9 @@ def data_store_secrets_unset(instance: ServerInstance, name: str) -> CommandResu
     """
     problem = _credential_name_problem(name)
     if problem is not None:
-        return CommandResult(ok=False, message=f"{problem}; nothing was changed", instance=instance)
+        return CommandResult(
+            ok=False, refused=True, message=f"{problem}; nothing was changed", instance=instance
+        )
     payload = rpc_call(instance, "secrets.unset", {"name": name})
     if payload.ok:
         return _json_result(instance, payload.data)
@@ -525,14 +542,14 @@ def _change_credential_locally(
 ) -> CommandResult:
     from core.storage import StorageManager
 
-    if not instance.data_dir.is_dir():
-        return CommandResult(
-            ok=False,
-            message=f"the data directory {instance.data_dir.as_posix()} does not exist",
-            instance=instance,
-            health=health,
-        )
     try:
+        if not is_dir_strict(instance.data_dir):
+            return CommandResult(
+                ok=False,
+                message=f"data directory not found at {instance.data_dir.as_posix()}",
+                instance=instance,
+                health=health,
+            )
         with offline_data_change(instance.data_dir):
             result = change(StorageManager(instance.data_dir))
     except (OSError, StorageError) as exc:
