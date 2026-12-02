@@ -16,7 +16,6 @@ from ._shell_hint_code import (
     _PIPELINE_PROGRAM,
     _POWERSHELL_NOT_RECOGNIZED,
     _RUN_START,
-    _calls,
     _element_program,
     _exit_status_reads,
     _powershell_code,
@@ -37,6 +36,7 @@ from ._shell_hint_common import (
 )
 from ._shell_hint_programs import (
     _SELECT_STRING_RECURSE_HINT,
+    _SKIPPED_AT_ZERO,
     _hint_powershell_command_not_found,
     _hint_powershell_prompt,
 )
@@ -89,6 +89,9 @@ _RECURSIVE_SEARCH_FAILED = (
 )
 _REPORTED_CMDLET = "PowerShell reported an error from "
 _REPORTED_RUNTIME = "PowerShell reported a runtime error ("
+_DEV_NULL_REDIRECT = re.compile(
+    r"(?<![`>])>>?[ \t]*(['\"]?)[/\\]dev[/\\]null\1(?=[ \t\r\n;|)&]|$)", re.I
+)
 _RUNTIME_ERROR = re.compile(
     r"^(SetValueInvocationException|MethodInvocationException|RuntimeException|InvalidOperation):"
     r"[ \t]*([^\r\n]*)",
@@ -136,7 +139,9 @@ def _status_elements(flat: str) -> Iterator[tuple[int, int]]:
     yield start, len(flat)
 
 
-def _invocations(command: str, *, nested: bool = False) -> list[tuple[str, str, int]]:
+def _invocations(
+    command: str, *, nested: bool = False, exact_names: bool = False
+) -> list[tuple[str, str, int]]:
     """Read command names and unquoted arguments, excluding printed source.
 
     Resolve only an earlier, single literal assignment used with PowerShell's
@@ -173,7 +178,9 @@ def _invocations(command: str, *, nested: bool = False) -> list[tuple[str, str, 
                 if _common._POWERSHELL and not flat[start:right].lstrip().startswith("&"):
                     continue
                 word = word[1:-1]
-            name = re.sub(r"\.(exe|com|cmd|bat)$", "", re.split(r"[/\\]", word)[-1].casefold())
+            name = word.casefold()
+            if not exact_names:
+                name = re.sub(r"\.(exe|com|cmd|bat)$", "", re.split(r"[/\\]", name)[-1])
             if name:
                 found.append((name, flat[first.end() : end], end))
     return found
@@ -218,6 +225,51 @@ def _own_error_source(command: str, source: re.Match[str]) -> bool:
     line = int(source[1])
     text = source[2].rstrip("\r").removesuffix("…").rstrip()
     return 0 < line <= len(lines) and bool(text) and lines[line - 1].strip().startswith(text)
+
+
+def _reads_unmarked_text(command: str, invocations: list[tuple[str, str, int]]) -> bool:
+    """A content search or file read can replay another shell's compact diagnostic."""
+    for name, args, end in invocations:
+        program = re.split(r"[/\\]", name)[-1].removesuffix(".exe")
+        if program in {"get-content", "gc", "cat", "type", "select-string", "sls", "findstr"}:
+            return True
+        if program == "rg":
+            # With -n as its only option every text match has a line-number
+            # prefix. An unprefixed PowerShell diagnostic cannot be such a match.
+            raw = command[end - len(args) : end]
+            if not re.fullmatch(r"\s*-n\s+[^$`-]+", raw):
+                return True
+    return False
+
+
+def _own_missing_program(command: str, window: str, missing: re.Match[str]) -> bool:
+    """A missing command can hide behind a later successful statement.
+
+    A diagnostic quoted in the script, printed by a successful final lookup,
+    or bearing another line's prefix can be search output.
+    """
+    name = missing[1].casefold()
+    if _POWERSHELL_NOT_RECOGNIZED.search(command):
+        return False
+    prefix = window[window.rfind("\n", 0, missing.start()) + 1 : missing.start()].strip()
+    compact = prefix.casefold() == f"{name}:"
+    if not compact:
+        if prefix != "|":
+            return False
+        headers = re.finditer(
+            rf"^{re.escape(name)}:[ \t]*\r?$", window[: missing.start()], re.I | re.M
+        )
+        if not any(
+            (source := _ERROR_SOURCE.match(window, header.end()))
+            and window[source.end() : missing.start()].strip() == "|"
+            and _own_error_source(command, source)
+            for header in headers
+        ):
+            return False
+    invocations = _invocations(command, nested=True, exact_names=True)
+    if compact and _reads_unmarked_text(command, invocations):
+        return False
+    return any(called == name and command[end:].strip(" \t\r\n;") for called, _, end in invocations)
 
 
 def _own_cmdlet_error(command: str, output: str, error: re.Match[str]) -> bool:
@@ -335,7 +387,9 @@ def _hint_reported_error(command: str, exit_code: int | None, output: str) -> st
 
 def reported_powershell_error_hint(hint: str) -> bool:
     """Whether an issued hint records a verified PowerShell error. Never inspect shell output."""
-    return hint.startswith((_RECURSIVE_SEARCH_FAILED, _REPORTED_CMDLET, _REPORTED_RUNTIME))
+    return hint.startswith(
+        (_RECURSIVE_SEARCH_FAILED, _REPORTED_CMDLET, _REPORTED_RUNTIME)
+    ) or hint.removesuffix(f" {_ENDED_JOBS_HINT}").endswith(_SKIPPED_AT_ZERO)
 
 
 def _blender_exits_zero(args: str) -> bool:
@@ -637,6 +691,10 @@ def _hint_skipped_after_pipeline(
 # part of a redirection (2>&1). After a pipeline's opening it is the call operator.
 _AMPERSAND = re.compile(r"(?<![&`>])&(?!&)")
 _PIPELINE_OPENINGS = frozenset("\n;{(|=,")
+_ENDED_JOBS_HINT = (
+    "Jobs started with & ended when the command ended. To keep a program running "
+    "after the command, run it without & and with run_in_background."
+)
 
 
 def ended_jobs_hint(command: str) -> str | None:
@@ -651,10 +709,7 @@ def ended_jobs_hint(command: str) -> str | None:
     for found in _AMPERSAND.finditer(flat):
         before = flat[: found.start()].rstrip(" \t\r")
         if before and before[-1] not in _PIPELINE_OPENINGS:
-            return (
-                "Jobs started with & ended when the command ended. To keep a program running "
-                "after the command, run it without & and with run_in_background."
-            )
+            return _ENDED_JOBS_HINT
     return None
 
 
@@ -715,16 +770,23 @@ def _hint_hidden_failure(
     ):
         return prompt
     missing = _POWERSHELL_NOT_RECOGNIZED.search(window)
-    if missing is not None and _calls(command, missing[1]):
+    if missing is not None and _own_missing_program(command, window, missing):
         # The hint names the statement or the pipeline part that did not run.
         hint = _hint_powershell_command_not_found(
             _Failure(command, window, None, offers, permissions=permissions), exit_zero=True
         )
         if hint is not None:
             return hint
-    if _DEV_NULL.search(command) and _DEV_NULL_RESOLVED.search(window):
-        return (
-            f"{_DEV_NULL_HINT} The statement with /dev/null did not run, although the command "
-            "exited with code 0."
-        )
+    if (
+        _DEV_NULL.search(command)
+        and _DEV_NULL_RESOLVED.search(window)
+        and not _DEV_NULL_RESOLVED.search(command)
+    ):
+        flat = _powershell_code(command).flat
+        if any(
+            flat[match.start()] == ">" for match in _DEV_NULL_REDIRECT.finditer(command)
+        ) and not _reads_unmarked_text(
+            command, _invocations(command, nested=True, exact_names=True)
+        ):
+            return f"{_DEV_NULL_HINT} The statement with /dev/null {_SKIPPED_AT_ZERO}"
     return None

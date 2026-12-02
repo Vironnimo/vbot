@@ -401,7 +401,14 @@ cancellation. Durable regressions live in `test_powershell.py` and `test_shell.p
   belongs to this command. The compact or cropped `Select-String -Recurse`
   binding error also qualifies when the switch belongs to the search itself.
   A matching header in a read log alone is insufficient. Shell and
-  `background_tasks` details show verified PowerShell errors as error notices.
+  `background_tasks` details show verified PowerShell errors as error notices,
+  including skipped statements or pipelines. A compact missing-program
+  diagnostic needs its own name in the header and an invocation before the
+  command ends, also inside a block or chain. A skipped `/dev/null` redirection
+  needs an actual redirect and a diagnostic about the resolved path. A quoted
+  diagnostic or raw text from a common file reader or search cannot establish
+  a compact error. A numbered error source line can identify the invocation;
+  numbered `rg` matches cannot supply an unprefixed error header.
   Runtime exceptions qualify with a matching expression on PowerShell's
   numbered source line. A compact error needs a matching member operation, a
   literal null method target or an integer division by zero, with only literal

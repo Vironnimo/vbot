@@ -80,6 +80,10 @@ _REGEX_TRAILING_BACKSLASH = re.compile(
     r"Invalid pattern '([^\r\n]+)' at offset \d+\. Illegal \\ at end of pattern\."
 )
 _SELECT_STRING_PATTERN = re.compile(r"\s*(?:Select-String|sls)\s+[^|;\n]*-Pattern\s*", re.I)
+# rg wraps the user's pattern before parsing it. A lone backslash escapes the
+# wrapper's closing parenthesis, so the diagnostic blames an unclosed group.
+_RG_BACKSLASH_ERROR = "rg: regex parse error:\n    (?:\\)\n    ^\nerror: unclosed group"
+_RG_PATTERN_START = re.compile(r"\s*rg(?:\.exe)?\s+(?:(?:-n|--line-number)\s+)?(?:-e\s+)?", re.I)
 # A bare word, as PowerShell reads one in an argument: up to a blank, a quote or
 # a separator.
 _BARE_WORD = re.compile(rf"[^\s{_QUOTES};|&(){{}},]+")
@@ -329,6 +333,16 @@ def _hint_escaped_quote(
                 )
     if code.escaped_end is None:
         return None
+    if exit_code == 2 and window.strip().replace("\r\n", "\n") == _RG_BACKSLASH_ERROR:
+        opening = code.escaped_end - 2
+        start = max(code.flat.rfind(mark, 0, opening) for mark in "|;\n") + 1
+        if command[opening : code.escaped_end] == '"\\' and _RG_PATTERN_START.fullmatch(
+            command[start:opening]
+        ):
+            return (
+                'In PowerShell, \\" does not escape a quote. rg received only a backslash as its '
+                "pattern. Put the pattern in single quotes and write the double quotes literally."
+            )
     if "ParserError" in window and _INPUT_REDIRECTION.search(window):
         # The leaked Python/regex text, rather than a separate input
         # redirection, contains < before the next quote or statement boundary.

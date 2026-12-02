@@ -364,13 +364,6 @@ def _top_level_split(flat: str, start: int, end: int, separator: re.Pattern[str]
     return found
 
 
-def _calls(command: str, name: str) -> bool:
-    """Whether *command* names *name* outside its strings and comments, or calls it with &."""
-    if any(word[0] == name for word in _COMMAND_WORD.finditer(_powershell_code(command).text)):
-        return True
-    return re.search(rf"&[ \t]*[{_QUOTES}]{re.escape(name)}[{_QUOTES}]", command) is not None
-
-
 # A word of the command, between blanks, quotes, parentheses and separators.
 _COMMAND_WORD = re.compile(r"[^\s'\"(),;|&]++")
 

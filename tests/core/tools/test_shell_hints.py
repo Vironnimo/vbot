@@ -874,6 +874,20 @@ _ESCAPED_QUOTE = 'In PowerShell, \\" does not escape a quote'
         # A literal regex error, one from another stage, a valid escaped backslash,
         # or an expandable argument is not evidence that this quote cut the pattern.
         (
+            r"""rg 'bad(' 'file'; rg -n '"field"' .""",
+            2,
+            "rg: regex parse error:\n    (?:bad()\n    ^\nerror: unclosed group",
+            (),
+            None,
+        ),
+        (
+            r'''rg '\' "\"folder\""''',
+            2,
+            "rg: regex parse error:\n    (?:\\)\n    ^\nerror: unclosed group",
+            (),
+            None,
+        ),
+        (
             "Select-String -Pattern 'a|\\'",
             1,
             "Select-String: Invalid pattern 'a|\\' at offset 3. Illegal \\ at end of pattern.",
@@ -1325,6 +1339,48 @@ def test_a_program_that_failed_behind_a_select_first_stage_is_explained(
         # The error text is a program's output: the command calls no such name.
         ("python check.py", _NOT_RECOGNIZED.format(name="grep"), None),
         ("python check.py --skip 'grep'", _NOT_RECOGNIZED.format(name="grep"), None),
+        ("rg grep errors.log", _NOT_RECOGNIZED.format(name="grep"), None),
+        ("rg 'not recognized' archive.txt", _NOT_RECOGNIZED.format(name="rg"), None),
+        ("rg 'not recognized' archive.txt; 'done'", _NOT_RECOGNIZED.format(name="rg"), None),
+        (
+            "if ($false) { Missing-Stage }; Get-Content archive.txt; 'done'",
+            _NOT_RECOGNIZED.format(name="Missing-Stage"),
+            None,
+        ),
+        (
+            "Write-Output \"The term 'Write-Output' is not recognized as a name of a cmdlet.\"",
+            "The term 'Write-Output' is not recognized as a name of a cmdlet.",
+            None,
+        ),
+        (
+            "Write-Output prepared && Missing-Stage; 'done'",
+            _NOT_RECOGNIZED.format(name="Missing-Stage"),
+            ("did not run",),
+        ),
+        (
+            "& { Missing-Stage }; 'done'",
+            _NOT_RECOGNIZED.format(name="Missing-Stage"),
+            ("did not run",),
+        ),
+        (
+            "if ($true) {\n  Get-Content input | Missing-Stage\n}\n'done'",
+            "Missing-Stage: \nLine |\n  2 |    Get-Content input | Missing-Stage\n"
+            "    |                        ~~~~~~~~~~~~~\n"
+            "    | The term 'Missing-Stage' is not recognized as a name of a cmdlet.",
+            ("did not run",),
+        ),
+        ("Write-Output 'C:\\dev\\null'", "C:\\dev\\null", None),
+        (
+            "rg '2>/dev/null' errors.log",
+            "Out-File: Could not find a part of the path 'C:\\dev\\null'.",
+            None,
+        ),
+        (
+            "if ($false) { echo ignored 2>/dev/null }; "
+            '''Write-Output "Out-File: Could not find a part of the path 'C:\\dev\\null'."''',
+            "Out-File: Could not find a part of the path 'C:\\dev\\null'.",
+            None,
+        ),
         (
             "Get-Content './missing.txt'; 'after'",
             "Get-Content: Cannot find path 'C:\\work\\missing.txt' because it does not exist.\n"

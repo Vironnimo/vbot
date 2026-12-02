@@ -1578,7 +1578,14 @@ _INPUT_REDIRECTION_ERROR = "ParserError: The '<' operator is reserved for future
             _MISSING_CMDLET,
             0,
             "`Get-ChildItem`",
-            "info",
+            "error",
+        ),
+        (
+            "rg -n needle notes.txt | head; 'done'",
+            "head: The term 'head' is not recognized as a name of a cmdlet.\ndone",
+            0,
+            "`rg -n needle notes.txt` did not run",
+            "error",
         ),
         # Quoted text, comments and a different operation are not spelling evidence.
         (
@@ -1586,7 +1593,7 @@ _INPUT_REDIRECTION_ERROR = "ParserError: The '<' operator is reserved for future
             _MISSING_CMDLET,
             0,
             "`Get-Command Get-Childltem`",
-            "info",
+            "error",
         ),
         (
             "Get-Childltem; Set-Childltem",
@@ -1600,6 +1607,14 @@ _INPUT_REDIRECTION_ERROR = "ParserError: The '<' operator is reserved for future
             _MISSING_CMDLET,
             1,
             "`Get-Command Get-Childltem`",
+            "info",
+        ),
+        # rg wraps a lone backslash into an invalid regex.
+        (
+            r"""rg -n "\"field\"" src | Select-Object -First 20""",
+            "rg: regex parse error:\n    (?:\\)\n    ^\nerror: unclosed group",
+            2,
+            "rg",
             "info",
         ),
         # < leaked from the regex after an escaped quote ended its outer string.
