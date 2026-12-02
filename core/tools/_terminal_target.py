@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import PurePosixPath
 
 from core.computers import ComputerError, ComputerInfo, normalize_execution
+from core.computers.ssh import SshError
 from core.tools._tool_workers import run_tool_worker
 from core.tools._workdir import is_project_workdir
 from core.tools.arguments import optional_string
@@ -50,7 +51,7 @@ def check_terminal_target(
         and target.casefold() != info.computer_name.casefold()
     ):
         raise ToolContractError(
-            f"Nothing was sent: {info.terminal_id} belongs to {info.computer_name}, not {target}. "
+            f"Nothing was done. {info.terminal_id} belongs to {info.computer_name}, not {target}. "
             "Existing terminals stay on their original computer. Use its terminal_id "
             "without computer_id, or start a terminal on the intended computer."
         )
@@ -80,12 +81,16 @@ async def start_ssh(
     if requested_computer not in (None, target.computer_id, target.host):
         raise ComputerError(
             "computer_not_allowed",
-            f"This Session works on the SSH host {target.host}. "
+            f"No terminal was started. Computer {requested_computer!r} differs from this "
+            f"Session's SSH host {target.host}. "
             "Omit computer_id to open its terminal.",
         )
     raw = optional_string(arguments.get("workdir"), field_name="workdir")
     if raw and is_project_workdir(raw):
-        raise ToolContractError("Pass a directory on the selected SSH host as workdir.")
+        raise ToolContractError(
+            f"No terminal was started. The Project path {raw!r} belongs to the server. "
+            "Pass a directory on the selected SSH host or omit workdir for its working directory."
+        )
     try:
         workdir = await run_tool_worker(target.resolve_workdir, raw or ".")
         argv = (
@@ -95,9 +100,23 @@ async def start_ssh(
         )
     except ValueError as error:
         raise ToolContractError(f"No terminal was started: {error}") from error
-    except OSError as error:
+    except SshError as error:
+        # The SSH owner already translated the transport error into English.
         raise ComputerError(
-            "terminal_launch_failed", f"No SSH terminal was started: {error}"
+            "terminal_launch_failed",
+            f"No terminal was started. {error} Ask the user to check SSH access to {target.host}.",
+        ) from error
+    except OSError as error:
+        if isinstance(error, PermissionError):
+            raise ComputerError(
+                "terminal_launch_failed",
+                f"No terminal was started. Access to the SSH host {target.host} or its working "
+                "directory was denied. Ask the user to check SSH access for this Session.",
+            ) from error
+        raise ComputerError(
+            "terminal_launch_failed",
+            f"No terminal was started. The SSH client could not prepare the working directory "
+            f"on {target.host}. Check workdir and ask the user to verify the SSH connection.",
         ) from error
     await context.revalidate_permissions(force_refresh=True)
     context.permissions.require_ssh_access()
@@ -152,9 +171,13 @@ def optional_string_array(value: object, *, field_name: str) -> list[str]:
     if value is None:
         return []
     if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
-        raise ToolContractError(f"terminal was not run: {field_name} must be an array of strings.")
-    if any("\x00" in item for item in value):
         raise ToolContractError(
-            f"terminal was not run: {field_name} must not contain NUL characters."
+            f"No terminal was started. Pass {field_name} as a list of strings, one per argument."
         )
+    for index, item in enumerate(value, start=1):
+        if "\x00" in item:
+            raise ToolContractError(
+                f"No terminal was started. Argument {index} of {field_name} contains a NUL "
+                "character. Remove it or send that argument as input once the program is ready."
+            )
     return list(value)

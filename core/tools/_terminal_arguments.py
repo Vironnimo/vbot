@@ -21,6 +21,7 @@ from typing import Any
 
 from core.tools._background_tasks_arguments import COMMAND_ID_PREFIX, SUBAGENT_ID_PREFIX
 from core.tools.call_syntax import (
+    PLACEHOLDER_WORDS,
     SpellingAliases,
     is_placeholder,
     normalize_call_arguments,
@@ -31,7 +32,7 @@ from core.tools.terminal_backend import command_words as command_words
 from core.tools.terminal_manager import TERMINAL_INPUT_KEY_SEQUENCES
 
 TERMINAL_KEY_SUMMARY = (
-    "enter, escape, tab, shift_tab, backspace, insert, delete, home, end, page_up, "
+    "enter, escape, space, tab, shift_tab, backspace, insert, delete, home, end, page_up, "
     "page_down, up, down, left, right, f1-f12, ctrl_a-ctrl_z"
 )
 _ENTER = TERMINAL_INPUT_KEY_SEQUENCES["enter"]
@@ -40,9 +41,11 @@ _FIELD_ALIASES = SpellingAliases(
     {
         "terminal_id": ("session_id", "terminal", "term_id", "terminal_session_id", "id"),
         "command": ("cmd", "program", "executable"),
+        "args": ("arguments",),
         "computer_id": ("computer", "machine", "host"),
         "workdir": ("cwd", "dir", "directory", "working_directory", "working_dir"),
         "text": ("input",),
+        "key": ("keys",),
         "data": ("chars", "raw"),
         "enter": ("submit", "press_enter", "send_enter", "append_enter"),
         "columns": ("cols", "width"),
@@ -141,7 +144,9 @@ _KEY_ALIASES = {
     **dict.fromkeys(("return", "ret", "cr", "newline", "\r", "\n", "\r\n"), "enter"),
     **dict.fromkeys(("esc", "\x1b"), "escape"),
     **dict.fromkeys(("\t",), "tab"),
-    **dict.fromkeys(("backtab",), "shift_tab"),
+    **dict.fromkeys(("backtab", "stab"), "shift_tab"),
+    "spacebar": "space",
+    " ": "space",
     **dict.fromkeys(("bs", "bksp", "\x7f", "\x08"), "backspace"),
     **dict.fromkeys(("ins",), "insert"),
     **dict.fromkeys(("del",), "delete"),
@@ -241,7 +246,12 @@ def normalize_terminal_arguments(arguments: Any) -> Any:
         arguments,
         field_aliases=_FIELD_ALIASES,
         enum_fields=("action",),
-        field_normalizers={"action": _action_value, "key": terminal_key_name},
+        field_normalizers={
+            "action": _action_value,
+            "key": terminal_key_name,
+            # Only a scalar empty string stands for no arguments. [""] is one argument.
+            "args": lambda value: [] if value == "" else value,
+        },
         empty_as_omitted=(
             "terminal_id",
             "command",
@@ -285,11 +295,13 @@ def normalize_terminal_arguments(arguments: Any) -> Any:
     if not isinstance(action, str) or action not in _ACCEPTED_FIELDS:
         return normalized
     if action == "start":
+        if _placeholder_word(normalized.get("terminal_id")):
+            normalized.pop("terminal_id", None)
         _normalize_start(normalized)
     elif action == "input":
         _normalize_input(normalized, press_enter)
         for key in ("timeout_ms", "timeout"):
-            # A zero wait after input is no wait.
+            # Zero selects input's ordinary reply wait (the pattern wait when supplied).
             if normalized.get(key) == 0:
                 del normalized[key]
     elif press_enter:
@@ -412,6 +424,10 @@ def _infer_action(arguments: dict[str, Any], press_enter: bool) -> None:
         )
 
 
+def _placeholder_word(value: object) -> bool:
+    return isinstance(value, str) and spelling(value) in PLACEHOLDER_WORDS
+
+
 def _drop_placeholders(arguments: dict[str, Any]) -> None:
     for key in list(arguments):
         if key == "action":
@@ -421,6 +437,16 @@ def _drop_placeholders(arguments: dict[str, Any]) -> None:
             value is None
             or (value == [] and key not in {"text", "data"})
             or (key in {"text", "data"} and value == "")
+            or (
+                key in {"command", "terminal_id", "computer_id", "workdir", "name", "group"}
+                and isinstance(value, str)
+                and not value.strip()
+            )
+            or (
+                key in {"key", "columns", "rows", "lines", "start_line", "timeout", "timeout_ms"}
+                and isinstance(value, str)
+                and (not value.strip() or _placeholder_word(value))
+            )
             or (key in _ZERO_PLACEHOLDERS and value == 0 and not isinstance(value, bool))
         ):
             del arguments[key]

@@ -116,8 +116,8 @@ class ComputerRegistry:
         if info is None:
             raise ComputerError(
                 "computer_not_found",
-                f"Computer {computer_id!r} is not registered. Nothing was started or sent. "
-                "Choose a registered computer in this Session's settings.",
+                f"No request was sent. Computer {computer_id!r} is not registered. "
+                "Ask the user to connect the intended computer.",
             )
         return info
 
@@ -135,12 +135,33 @@ class ComputerRegistry:
             ]
             if len(matches) == 1:
                 target = matches[0]
-        info = self.get(target)
+        info = self._infos.get(target)
+        if info is None:
+            enabled = [item.id for item in self.list() if item.id in policy["allowed_computer_ids"]]
+            choices = (
+                f"Enabled computer IDs: {', '.join(enabled)}. Use the intended computer's ID."
+                if enabled
+                else "Ask the user to connect and enable the intended computer."
+            )
+            raise ComputerError(
+                "computer_not_found",
+                f"No request was sent. Computer {target!r} is not registered. {choices}",
+            )
         if info.id not in policy["allowed_computer_ids"]:
+            selected = self._infos.get(policy["computer_id"])
+            alternative = (
+                f" To use the selected computer {selected.id!r}, omit computer_id."
+                if requested_id
+                and selected is not None
+                and selected.id in policy["allowed_computer_ids"]
+                and selected.online
+                and capability in selected.capabilities
+                else ""
+            )
             raise ComputerError(
                 "computer_not_allowed",
-                f"Computer {info.name!r} is not enabled for this Session. Nothing was sent. "
-                "The user can enable it in the Session's computer settings.",
+                f"No request was sent. Computer {info.name!r} is not enabled for this Session. "
+                f"Ask the user to enable it in the Session's computer settings.{alternative}",
             )
         self._available(info, capability)
         return info
@@ -150,14 +171,14 @@ class ComputerRegistry:
         if not info.online:
             raise ComputerError(
                 "computer_offline",
-                f"Computer {info.name!r} is offline. Nothing was sent. "
-                "Reconnect its Desktop app to this server, then try again.",
+                f"No request was sent. Computer {info.name!r} is offline. "
+                "Ask the user to reconnect its Desktop app to this server, then try again.",
             )
         if capability not in info.capabilities:
             raise ComputerError(
                 "computer_capability_unavailable",
-                f"Computer {info.name!r} does not share {capability}. Nothing was sent. "
-                "Enable that function in its Desktop app.",
+                f"No request was sent. Computer {info.name!r} does not share {capability}. "
+                "Ask the user to enable that function in its Desktop app.",
             )
 
     def subscribe(self, callback: Callable[[str, str, dict[str, Any]], None]) -> Callable[[], None]:

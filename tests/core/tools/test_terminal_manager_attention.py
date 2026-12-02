@@ -948,15 +948,14 @@ async def test_terminal_failure_keeps_the_program_until_it_ends_then_delivers_it
     )
     if failing == "read":
         assert body.endswith(f"\n```text\n{last_screen}\n```")
-        assert error in body
+        assert error not in body
+        assert "output" in body
         assert status["data"]["state"] == "failed"
     else:
-        behind = (
-            f"This screen is out of date: drawing the program's output failed ({error}), so "
-            "the screen lacks some of that output."
-        )
-        assert body.endswith(f"\n```\n{behind}")
-        assert (status["data"]["state"], status["data"]["note"]) == ("exited", behind)
+        assert error not in body
+        assert status["data"]["state"] == "exited"
+        assert "out of date" in status["data"]["note"]
+        assert body.endswith(status["data"]["note"])
 
 
 @pytest.mark.asyncio

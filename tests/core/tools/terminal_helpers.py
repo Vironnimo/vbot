@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Callable, Collection
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 
@@ -102,7 +103,8 @@ async def call(
     )
     allowed = sorted({TERMINAL_TOOL_NAME, *(context.offered_tools or ())})
     try:
-        return await registry.dispatch(context, arguments, allowed)
+        # Grants and permission rechecks belong only to this Tool call.
+        return await registry.dispatch(replace(context), arguments, allowed)
     except Exception as error:
         return tool_failure_for_exception(context.tool_name, error)
 

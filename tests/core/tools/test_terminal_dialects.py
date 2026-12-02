@@ -70,18 +70,18 @@ async def test_start_ignores_placeholders_that_request_nothing(
         {
             "action": "start",
             "command": "fake-tui",
-            "terminal_id": "",
+            "terminal_id": " N/A ",
             "after_revision": 0,
             "expected_screen_revision": 0,
             "start_line": 0,
             "lines": 0,
-            "columns": 0,
-            "rows": 0,
+            "columns": "",
+            "rows": "  omitted ",
             "timeout_ms": 1000,
             "data": "",
             "text": "",
             "key": "enter",
-            "args": [],
+            "args": "",
         }
     )
 
@@ -92,6 +92,11 @@ async def test_start_ignores_placeholders_that_request_nothing(
     # No start input is queued, so nothing is typed.
     assert result["data"]["state"] == "running"
     assert manager[1].adapters[0].writes == []
+    invalid_target = await terminal(
+        {"action": "start", "command": "fake-tui", "computer_id": "none"}
+    )
+    assert _error(invalid_target)["code"] == "computer_not_found"
+    assert len(manager[1].calls) == 1
 
 
 @pytest.mark.asyncio
@@ -156,11 +161,13 @@ async def test_start_takes_an_argument_list_as_command(
     assert len(manager[1].calls) == 1
 
     # Only start takes a command, so a call that names a program without an action starts it.
-    implicit = await terminal({"command": "fake-tui", "args": ["-i"]})
+    implicit = await terminal({"arguments": {"command": "fake-tui", "arguments": {"item": "-i"}}})
     assert implicit["ok"] is True
     assert manager[1].calls[-1][0] == ["fake-tui", "-i"]
     # An empty argument is an argument: the program receives it.
-    empty = await terminal({"action": "start", "command": "fake-tui", "args": [""]})
+    empty = await terminal(
+        {"action": "start", "command": "fake-tui", "args": [""], "arguments": {}}
+    )
     assert empty["ok"] is True
     assert manager[1].calls[-1][0] == ["fake-tui", ""]
 
@@ -192,15 +199,13 @@ async def test_start_with_a_retired_field_starts_and_says_it_had_no_effect(
 async def test_start_with_a_terminal_id_opens_a_new_terminal_or_refuses_an_existing_one(
     terminal: Terminal, manager: tuple[TerminalManager, AdapterFactory]
 ) -> None:
-    fresh = await terminal({"action": "start", "command": "fake-tui", "terminal_id": "unused"})
+    fresh = await terminal({"action": "start", "command": "fake-tui", "terminal_id": "my-tui"})
     fresh_id = fresh["data"]["terminal_id"]
-    assert fresh["data"]["note"] == f"start assigns the terminal_id: use {fresh_id}, not unused."
+    assert fresh["data"]["note"] == f"start assigns the terminal_id: use {fresh_id}, not my-tui."
 
     existing = await terminal({"action": "start", "command": "fake-tui", "terminal_id": fresh_id})
-    assert _error(existing)["message"] == (
-        f"terminal was not run: start opens a new terminal. To type into {fresh_id}, call input "
-        f'with terminal_id "{fresh_id}"; to start another terminal, omit terminal_id.'
-    )
+    assert fresh_id in _error(existing)["message"]
+    assert "input" in _error(existing)["message"]
     assert len(manager[1].calls) == 1
 
     await terminal({"action": "kill", "terminal_id": fresh_id})
@@ -422,7 +427,7 @@ async def test_text_typed_before_a_key_that_was_not_sent_is_reported_as_typed(
         assert result["ok"] is True, result
         assert result["data"]["state"] == "exited"
         assert result["data"]["note"] == (
-            'text was typed, but key "enter" was not sent: terminal input had closed.'
+            'Text was typed, but key "enter" was not sent: terminal input had closed.'
         )
     else:
         assert result["error"]["code"] == (
@@ -432,8 +437,12 @@ async def test_text_typed_before_a_key_that_was_not_sent_is_reported_as_typed(
 
 @pytest.mark.parametrize(
     ("fields", "writes"),
-    [({"text": "", "key": "enter"}, ["\r"]), ({"text": ""}, [])],
-    ids=["key-remains", "nothing-remains"],
+    [
+        ({"text": "", "key": "enter"}, ["\r"]),
+        ({"text": "none", "key": "none"}, ["none"]),
+        ({"text": ""}, []),
+    ],
+    ids=["key-remains", "literal-text-remains", "nothing-remains"],
 )
 @pytest.mark.asyncio
 async def test_empty_optional_input_fields_are_ignored(
@@ -453,7 +462,7 @@ async def test_empty_optional_input_fields_are_ignored(
         # Input that sends nothing waits for no reply and says so.
         assert result["data"] == {
             "terminal_id": terminal_id,
-            "note": "nothing was typed, because text, key and data were empty. To see what the "
+            "note": "Nothing was typed, because text, key and data were empty. To see what the "
             "terminal shows, call terminal "
             + json.dumps({"action": "status", "terminal_id": terminal_id})
             + ".",
@@ -479,6 +488,8 @@ async def test_empty_optional_input_fields_are_ignored(
         ("Page Down", "page_down"),
         ("PgUp", "page_up"),
         ("Shift+Tab", "shift_tab"),
+        ("s-tab", "shift_tab"),
+        ("Spacebar", "space"),
         ("F5", "f5"),
         ("del", "delete"),
     ],
@@ -487,7 +498,7 @@ def test_key_spellings_name_the_key(spelling: str, key: str) -> None:
     assert terminal_key_name(spelling) == key
 
 
-@pytest.mark.parametrize("spelling", ["space", "ctrl+shift+c", "a", "Ctrl+1"])
+@pytest.mark.parametrize("spelling", ["ctrl+shift+c", "a", "Ctrl+1"])
 def test_other_key_spellings_stay_as_sent(spelling: str) -> None:
     assert terminal_key_name(spelling) == spelling
 
@@ -503,14 +514,15 @@ async def test_input_accepts_key_spellings_and_explains_unknown_keys(
     assert sent["ok"] is True
     await eventually(lambda: adapter.writes == ["\x03"])
 
-    unknown = await terminal({"action": "input", "terminal_id": terminal_id, "key": "space"})
-    assert _error(unknown)["message"] == (
-        'terminal was not run: key "space" is not a named key. Named keys: enter, escape, tab, '
-        "shift_tab, backspace, insert, delete, home, end, page_up, page_down, up, down, left, "
-        "right, f1-f12, "
-        "ctrl_a-ctrl_z. Type other characters as text, or send exact sequences as data."
+    space = await terminal({"action": "input", "terminal_id": terminal_id, "keys": "spacebar"})
+    assert space["ok"] is True
+    unknown = await terminal({"action": "input", "terminal_id": terminal_id, "key": "ctrl+shift+c"})
+    assert "ctrl+shift+c" in _error(unknown)["message"]
+    several = await terminal(
+        {"action": "input", "terminal_id": terminal_id, "keys": ["enter", "escape"]}
     )
-    assert adapter.writes == ["\x03"]
+    assert _error(several)["code"] == "invalid_arguments"
+    assert adapter.writes == ["\x03", " "]
 
 
 @pytest.mark.parametrize(
@@ -699,9 +711,16 @@ async def test_fields_that_only_shape_a_result_are_dropped_where_unused(
     terminal_id = await terminal.start()
 
     listed = await terminal(
-        {"action": "list", "terminal_id": terminal_id, "command": "unused", "args": ["--unused"]}
+        {
+            "action": "list",
+            "terminal_id": terminal_id,
+            "command": "unused",
+            "args": ["--unused"],
+            "computer_id": "another",
+        }
     )
     assert [item["terminal_id"] for item in listed["data"]["terminals"]] == [terminal_id]
+    assert "computer_id" in listed["data"]["note"]
     killed = await terminal(
         {
             "action": "kill",

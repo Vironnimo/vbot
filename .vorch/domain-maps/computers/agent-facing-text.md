@@ -5,16 +5,17 @@ Reasons for selection and execution failures from `core/computers/computers.py`,
 | Text | Reason |
 |---|---|
 | `Computer {computer_id!r} is not registered.` | An explicit missing target must not silently resolve to the server or a similar Computer. Names the value the caller must correct. |
-| `Nothing was started or sent.` | Distinguishes selection failure before execution from an operation whose effects need inspection. |
-| `Choose a registered computer in this Session's settings.` | Gives the operator recovery path instead of encouraging guessed ids or broader grants from the Agent. |
+| `No request was sent.` | Distinguishes selection or availability failure before execution from an operation whose effects need inspection. |
+| `Ask the user to connect the intended computer.` | Connecting a missing target requires the user. |
+| `Enabled computer IDs: ...` and `Use the intended computer's ID.` / `Ask the user to connect and enable the intended computer.` | Resolving an unknown target gives alternatives from this Session's registered and enabled IDs only. An empty list needs operator action. |
 | `No computer was selected; nothing was sent.` | An invalid explicit selection must not become an omitted default; the caller knows the failure preceded execution. |
 | `Computer {info.name!r} is not enabled for this Session.` | Separates a registered Computer from one this Session is allowed to use. |
-| `Nothing was sent.` | Reused for policy, availability and request-admission failures; it permits correction without falsely implying a partially applied mutation. |
-| `The user can enable it in the Session's computer settings.` | The Agent's target argument cannot extend authority; identifies who can grant the target and where. |
+| `Nothing was sent.` | Request-admission failures permit correction without implying a partially applied mutation. |
+| `Ask the user to enable it in the Session's computer settings.` and `To use the selected computer ... omit computer_id.` | Identifies the authority that grants access. The alternative appears only when the selected Computer can serve the operation. |
 | `Computer {info.name!r} is offline.` | Keeps loss of availability distinct from a bad target or missing permission and prevents server fallback. |
-| `Reconnect its Desktop app to this server, then try again.` | Gives the prerequisite for an offline target without proposing that the Agent start a second daemon or execute elsewhere. |
+| `Ask the user to reconnect its Desktop app to this server, then try again.` | Gives the operator action required for an offline target. |
 | `Computer {info.name!r} does not share {capability}.` | A connected Computer can share one capability without another; changing the target spelling cannot fix that consent state. |
-| `Enable that function in its Desktop app.` | Routes capability consent to the machine whose native resources would be controlled. |
+| `Ask the user to enable that function in its Desktop app.` | Routes capability consent to the operator of the machine whose native resources would be controlled. |
 | `The computer connection ended after the request was sent; its effects are unknown.` | A dropped connection cannot prove that input or a process start failed; prevents repeating an uncertain mutation. The registry conservatively treats admitted pending requests this way. |
 | `Reconnect and inspect the current state before repeating it.` | Recovery must first determine the native state; transport reconnection alone is not permission to replay. |
 | `Computer operation failed; inspect its state before retrying.` | A malformed or incomplete remote error still needs a recovery step and cannot establish that no effect occurred. |

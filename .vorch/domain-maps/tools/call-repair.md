@@ -17,7 +17,7 @@ Coverage: `test_model_names.py`, `test_tools_execution.py`, `test_chat_loop_tool
 For an array of strings, an object with exactly one `item` field holding a
 string or a list of strings is the same list representation. Shared schema
 repair unwraps it; objects with other fields, object-valued items and arrays
-of objects keep their payload semantics. Four consecutive MCP `describe`
+of objects keep their payload semantics. When an array parameter uses `arguments` as an alias, an object under that name still wraps the call; its single `item` representation stays with array repair. Four consecutive MCP `describe`
 calls in the October 21-23 audit used this wrapper. Dispatch coverage:
 `test_contracts.py` and `extensions/mcp/test_mcp_call_shapes.py`.
 

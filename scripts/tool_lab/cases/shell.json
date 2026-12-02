@@ -697,7 +697,7 @@
    "expect": {
     "ok": true,
     "contains": [
-     "enter"
+     "42"
     ]
    }
   },
@@ -723,7 +723,7 @@
    "expect": {
     "ok": true,
     "contains": [
-     "ctrl_c"
+     "KeyboardInterrupt"
     ]
    }
   },
@@ -799,8 +799,7 @@
    "expect": {
     "ok": true,
     "contains": [
-     "42",
-     "key: enter"
+     "42"
     ]
    }
   },

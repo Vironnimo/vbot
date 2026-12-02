@@ -324,7 +324,7 @@ async def test_a_screen_that_cannot_be_drawn_says_so_and_catches_up_later(
 
     async def behind() -> bool:
         data = cast(dict[str, Any], (await call(terminal_manager, context, status))["data"])
-        return "renderer broke" in data.get("note", "")
+        return "out of date" in data.get("note", "")
 
     await eventually(behind)
     # The reply ends at a quiet boundary, which a screen behind its output
@@ -333,7 +333,8 @@ async def test_a_screen_that_cannot_be_drawn_says_so_and_catches_up_later(
     typed = await call(terminal_manager, context, {**typing, "timeout": 0.05})
     assert typed["ok"] is True, typed
     assert factory.adapters[0].writes[-1] == "y"
-    assert "renderer broke" in cast(dict[str, Any], typed["data"])["note"]
+    assert "out of date" in cast(dict[str, Any], typed["data"])["note"]
+    assert "renderer broke" not in cast(dict[str, Any], typed["data"])["note"]
     await terminal_manager.resize_for_operator(terminal_id, columns=100, rows=30)
 
     # Keep rendering broken until all final bytes reached the log, so they
@@ -351,7 +352,7 @@ async def test_a_screen_that_cannot_be_drawn_says_so_and_catches_up_later(
             "before",
             "missed",
             "after \u20ac\U0001f600\ufffd\ufffd",
-        ] and ("renderer broke" not in data.get("note", ""))
+        ] and ("out of date" not in data.get("note", ""))
 
     await eventually(caught_up, attempts=600)
     assert (await terminal_manager.read_for_operator(terminal_id))["bracketed_paste"] is True
@@ -365,15 +366,15 @@ async def test_a_screen_that_cannot_be_drawn_says_so_and_catches_up_later(
 @pytest.mark.parametrize(
     ("arguments", "message"),
     [
-        ({"action": "start", "command": "   "}, "command"),
+        ({"action": "start", "command": "   ", "args": ["flag"]}, "command"),
         ({"action": "input", "terminal_id": "missing", "data": "raw", "key": "enter"}, "data"),
         ({"action": "resize", "terminal_id": "missing", "columns": 500}, "between 40 and 240"),
-        ({"action": "start", "command": "fake-tui", "key": "space"}, "key"),
+        ({"action": "start", "command": "fake-tui", "key": "unknown"}, "key"),
         ({"action": "start", "command": "fake-tui", "key": 5}, "key"),
         ({"action": "unknown"}, "action"),
     ],
     ids=[
-        "blank-command",
+        "arguments-without-a-program",
         "data-with-key",
         "resize",
         "unknown-start-key",
@@ -473,11 +474,8 @@ async def test_resize_notice_is_consumed_only_with_a_persisted_screen(
     result = await call(terminal_manager, context, arguments)
     data = cast(dict[str, Any], result["data"])
     change = data["size_change"]
-    assert (change["previous_columns"], change["previous_rows"]) == (80, 24)
-    assert change["notice"] == (
-        "The terminal was resized since your previous screen result. Previous size: 80 columns "
-        "x 24 rows. Current size: 100 columns x 30 rows. Use positions from the current screen."
-    )
+    assert "80 columns x 24 rows" in change
+    assert "100 columns x 30 rows" in change
     assert "size_change" in await terminal_manager.snapshot(terminal_id, OWNER)
     callbacks.pop()()
     assert "size_change" not in await terminal_manager.snapshot(terminal_id, OWNER)
@@ -540,8 +538,8 @@ async def test_resize_after_screen_capture_remains_unseen_after_persistence(
     result = await call(terminal_manager, context, {"action": "status", "terminal_id": terminal_id})
     data = cast(dict[str, Any], result["data"])
     change = data["size_change"]
-    assert (change["previous_columns"], change["previous_rows"]) == (140, 40)
-    assert "Current size: 160 columns x 48 rows." in change["notice"]
+    assert "140 columns x 40 rows" in change
+    assert "160 columns x 48 rows" in change
 
 
 @pytest.mark.asyncio

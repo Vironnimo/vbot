@@ -94,7 +94,6 @@ class TerminalNotices:
         behind = None
         if self._output.failure is not None:
             behind = screen_behind_note(
-                str(self._output.failure),
                 log,
                 complete=not self._output.log.failed,
             )

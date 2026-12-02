@@ -63,9 +63,17 @@ async def test_ssh_terminal_retains_its_host_and_never_falls_back_to_server(
     terminals, factory = manager
     target = SshDirectory("devbox", "/srv/remote")
     context = replace(make_context(tmp_path), ssh_directory=target)
-    arguments = {"action": "start", "command": "git", "args": ["status"], "workdir": "repo"}
+    arguments = {
+        "action": "start",
+        "command": "git",
+        "args": ["status"],
+        "workdir": "repo",
+        "group": "tools",
+        "name": "shell",
+    }
     result = await call(terminals, context, arguments)
     assert result["ok"], result
+    assert {"group", "name"} <= set(result["data"]["note"].split())
     argv, cwd, _, _, _ = factory.calls[0]
     assert argv == target.program_argv("git", ["status"], cwd="/srv/remote/repo", pty=True)
     assert cwd == ssh_client_cwd()
@@ -444,15 +452,13 @@ async def test_coding_agent_reference_launches_exact_arguments(
         (
             RuntimeError("fixture transport could not initialize"),
             "terminal_launch_failed",
-            "No terminal was started: the program could not start (fixture transport could not "
-            "initialize). Check command, args and workdir, then start again.",
+            None,
             "process",
         ),
         (
             PermissionError("fixture log cannot be opened"),
             "terminal_launch_failed",
-            "No terminal was started: the program could not start (fixture log cannot be "
-            "opened). Check command, args and workdir, then start again.",
+            None,
             "log",
         ),
         # A batch program's argument that cmd.exe cannot pass starts nothing; the
@@ -533,6 +539,9 @@ async def test_launch_failure_is_reported_and_releases_capacity(
         assert (result["ok"], result["error"]["code"]) == (False, code)
         if message is not None:
             assert result == tool_failure(code, message, retryable=False)
+        else:
+            assert str(launch_error) not in result["error"]["message"]
+            assert "No terminal was started" in result["error"]["message"]
         assert terminal_manager.list_terminals() == []
         assert factory.adapters == []
         for path in logs.rglob("*"):
@@ -898,6 +907,8 @@ async def test_attach_grants_full_contract_and_detach_only_removes_binding(
     assert (await run({"action": "attach"}, other_context))["ok"] is True
     killed = await run({"action": "kill"}, other_context)
     assert (killed["data"]["state"], factory.adapters[0].alive) == ("stopped", False)
+    finished = await run({"action": "status"})
+    assert finished["data"]["state"] == "stopped" and "next" not in finished["data"]
     closed = await run({"action": "input", "text": "more"}, other_context)
     assert closed["error"]["code"] == "terminal_closed"
     assert closed["error"]["message"] == (

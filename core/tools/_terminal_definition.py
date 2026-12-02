@@ -74,7 +74,7 @@ def _terminal_description(*, shell: str | None, ssh: bool = False) -> str:
         sentences.append(
             f"On the {computer}, run all other commands, servers included, with {shell}."
         )
-    sentences.append("A program keeps running after your turn ends, until it exits or is stopped.")
+    sentences.append("Programs keep running across turns until they exit or are stopped.")
     sentences.append(
         "In screens, ⟦ and ⟧ mark reverse-video text, such as a selection or a drawn cursor, "
         "and ⟪ and ⟫ mark faint suggestion text after the cursor, which Enter does not submit."
@@ -91,13 +91,12 @@ TERMINAL_TOOL_PARAMETERS: JsonObject = {
             "type": "string",
             "enum": list(TERMINAL_ACTIONS),
             "description": (
-                "start launches a program attached to this Session and returns its first "
-                "screen; status shows a terminal's screen; wait waits until the program exits, "
-                "prints output matching pattern, or the timeout passes; without pattern, it "
-                "also ends when the program goes idle showing something new; input types text "
-                "and keys; resize sets columns and rows, returning the screen; kill stops "
-                "the program and everything it started; attach takes over an unattached "
-                "terminal; detach releases it for another Session."
+                "start attaches a new program and returns its first screen. "
+                "input sends text or keys and returns the screen. "
+                "wait ends on exit, timeout, or matching output (without pattern, on a new idle "
+                "screen). resize changes either or both dimensions and returns the screen. "
+                "kill stops the program tree. attach claims an unattached terminal. "
+                "detach releases it without stopping it."
             ),
         },
         "terminal_id": {
@@ -107,8 +106,8 @@ TERMINAL_TOOL_PARAMETERS: JsonObject = {
         "computer_id": {
             "type": "string",
             "description": (
-                "For start, a computer id or exact name from list. Omit to use the Session's "
-                "selected computer. Existing terminals stay on their original computer."
+                "For start, a computer id or exact name. Omit for the selected computer. "
+                "When alternatives are enabled, list shows them."
             ),
         },
         "command": {
@@ -125,17 +124,17 @@ TERMINAL_TOOL_PARAMETERS: JsonObject = {
         "workdir": {
             "type": "string",
             "description": (
-                "Directory on the selected computer. On the server, relative paths and omission "
-                "use the working directory; on a Desktop, they use that computer's home directory."
+                "For start, directory on the selected computer. Omitted or relative paths use "
+                "the server working directory or the Desktop user's home."
             ),
         },
         "text": {
             "type": "string",
             "maxLength": TERMINAL_INPUT_MAX_CHARS,
             "description": (
-                'For input, text to type; add key "enter" to submit it. Each line break '
-                "presses Enter; when the program accepts bracketed paste, multiline text is "
-                "pasted as one block and only a final line break presses Enter."
+                'For input, text to type. Add key "enter" to submit. Each line break presses '
+                "Enter. With bracketed paste, multiline text is pasted as one block and only "
+                "a final line break presses Enter."
             ),
         },
         "key": {
@@ -146,28 +145,40 @@ TERMINAL_TOOL_PARAMETERS: JsonObject = {
             "type": "string",
             "maxLength": TERMINAL_INPUT_MAX_CHARS,
             "description": (
-                "Exact characters for input, including control sequences, only for what text "
-                "and key cannot express."
+                "For input, exact characters including control sequences. Omit when text and key "
+                "can express them."
             ),
         },
         # The bounds are checked, not advertised: refusals name them.
         "columns": {
             "type": "integer",
-            "description": f"Omit on start for {TERMINAL_DEFAULT_COLUMNS}.",
+            "description": (
+                f"For start, omit for {TERMINAL_DEFAULT_COLUMNS}. "
+                "For resize, omit to keep the current width."
+            ),
         },
-        "rows": {"type": "integer", "description": f"Omit on start for {TERMINAL_DEFAULT_ROWS}."},
+        "rows": {
+            "type": "integer",
+            "description": (
+                f"For start, omit for {TERMINAL_DEFAULT_ROWS}. "
+                "For resize, omit to keep the current height."
+            ),
+        },
         "lines": {
             "type": "integer",
             "minimum": 1,
             "default": TERMINAL_STATUS_DEFAULT_LINES,
-            "description": "History lines status shows above the screen.",
+            "description": (
+                "For status, history lines above the screen. "
+                f"Omit for {TERMINAL_STATUS_DEFAULT_LINES}."
+            ),
         },
         "pattern": {
             "type": "string",
             "description": (
-                "For wait: a case-insensitive Python regular expression for output such as a "
-                "prompt. ^ and $ match line boundaries. Earlier output counts, except output "
-                "before your last input and its echo. Omit to wait for exit or a new idle screen."
+                "For wait, case-insensitive Python regex. ^ and $ match line boundaries. "
+                "Earlier output counts, excluding your last input's echo and anything before it. "
+                "Omit to wait for exit or a new idle screen."
             ),
         },
         "timeout": {
@@ -175,8 +186,9 @@ TERMINAL_TOOL_PARAMETERS: JsonObject = {
             "minimum": 0,
             "default": TERMINAL_WAIT_DEFAULT_SECONDS,
             "description": (
-                f"For wait: the longest wait in seconds, at most {TERMINAL_WAIT_MAX_SECONDS}; "
-                f"0 for {TERMINAL_WAIT_MAX_SECONDS}. A timeout leaves the program running."
+                f"For wait, seconds up to {TERMINAL_WAIT_MAX_SECONDS} "
+                f"(0 for {TERMINAL_WAIT_MAX_SECONDS}). Omit for {TERMINAL_WAIT_DEFAULT_SECONDS}. "
+                "Timeout leaves the program running."
             ),
         },
     },

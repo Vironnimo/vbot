@@ -146,7 +146,7 @@ def _unread_screen_result(
     if info is not None and info.finished and info.exit_code is not None:
         data["exit_code"] = info.exit_code
     data["note"] = (
-        f"{done}, but its screen could not be read ({error}). To try reading it again, call "
+        f"{done}, but its screen could not be read. To try reading it again, call "
         f"terminal {_call('status', terminal_id)}."
     )
     return data
@@ -181,10 +181,8 @@ def _first_screen_pending_text(terminal_id: str) -> str:
 def _reply_pending_text(terminal_id: str) -> str:
     """What to do when an interactive program still works as input's wait ended."""
     return (
-        "It is still working: its screen arrives as a new message once it goes idle. Continue "
-        "with other work your task still needs. When no such work is left, end your turn: "
-        "reply with a short status and no tool call, and your next turn starts when its screen "
-        f"arrives; to wait within this turn, call terminal {_call('wait', terminal_id)}."
+        "It is still working. Its next idle screen arrives as a new message. End your turn "
+        f"if no other work remains, or wait now with terminal {_call('wait', terminal_id)}."
     )
 
 
@@ -192,7 +190,7 @@ def _reply_pending_text(terminal_id: str) -> str:
 
 
 # Explicit Agent projection: a new internal snapshot field is private by default.
-_SCREEN_FIELDS = ("screen", "scrollback", "size_change", "launch_pending", "note")
+_SCREEN_FIELDS = ("screen", "scrollback", "launch_pending", "note")
 _ALTERNATE_SCREEN_NOTE = (
     "The program shows a full-screen view (alternate screen), which keeps no terminal "
     "history; to see earlier content, use the program's own scrolling or paging."
@@ -297,6 +295,8 @@ def _screen_result(
         value = snapshot.get(key)
         if value is not None and value != "":
             projected[key] = value
+    if change := snapshot.get("size_change"):
+        projected["size_change"] = change["notice"]
     screen = projected.pop("screen", None)
     page = dict(projected.pop("scrollback", None) or {})
     history = page.pop("text", "")
@@ -339,7 +339,7 @@ def _screen_result(
     notes: list[str] = []
     behind = snapshot.get("screen_behind")
     if include_screen and behind:
-        notes.append(screen_behind_note(str(behind), log, complete=log_complete))
+        notes.append(screen_behind_note(log, complete=log_complete))
     if view == "status" and snapshot.get("alternate_screen"):
         notes.append(_ALTERNATE_SCREEN_NOTE)
     if requested_start is not None and isinstance(page.get("start_line"), int):
