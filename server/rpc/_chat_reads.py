@@ -736,7 +736,11 @@ def _project_chat_history(
     messages = [
         {
             **record,
-            **({"editable": True} if message.id in page.editable_message_ids else {}),
+            **(
+                {"editable": True}
+                if page.record_sequences and page.record_sequences[index] in page.editable_sequences
+                else {}
+            ),
             **({"history_sequence": page.record_sequences[index]} if page.record_sequences else {}),
             **({"history_run_id": page.record_run_ids[index]} if page.record_run_ids else {}),
         }

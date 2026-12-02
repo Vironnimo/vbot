@@ -56,10 +56,11 @@ async def _close_adapter(adapter: Any) -> None:
 
 
 def _emit_assistant_events(run: Run, message: ChatMessage) -> None:
+    delivery = run.last_sequence + 1
     if message.reasoning:
-        run.emit(REASONING_EVENT, {"message": _visible_message_payload(message)})
+        _emit_message_event(run, REASONING_EVENT, message, delivery=delivery)
     if message.content:
-        _emit_message_event(run, ASSISTANT_OUTPUT_EVENT, message)
+        _emit_message_event(run, ASSISTANT_OUTPUT_EVENT, message, delivery=delivery)
 
 
 def _emit_streaming_assistant_events(
@@ -67,21 +68,38 @@ def _emit_streaming_assistant_events(
 ) -> None:
     # ``allow_after_cancel`` finalizes readable text the user already saw
     # streaming, whether it was interrupted or logically complete before Stop.
+    delivery = run.last_sequence + 1
     if message.reasoning:
-        run.emit(
+        _emit_message_event(
+            run,
             REASONING_EVENT,
-            {"message": _visible_message_payload(message)},
+            message,
+            delivery=delivery,
             allow_after_cancel=allow_after_cancel,
         )
-    _emit_message_event(run, ASSISTANT_OUTPUT_EVENT, message, allow_after_cancel=allow_after_cancel)
+    _emit_message_event(
+        run,
+        ASSISTANT_OUTPUT_EVENT,
+        message,
+        delivery=delivery,
+        allow_after_cancel=allow_after_cancel,
+    )
 
 
 def _emit_message_event(
-    run: Run, event_type: str, message: ChatMessage, *, allow_after_cancel: bool = False
+    run: Run,
+    event_type: str,
+    message: ChatMessage,
+    *,
+    delivery: int | None = None,
+    allow_after_cancel: bool = False,
 ) -> None:
     run.emit(
         event_type,
-        {"message": _visible_message_payload(message)},
+        {
+            "message": _visible_message_payload(message),
+            "message_sequence": delivery or run.last_sequence + 1,
+        },
         allow_after_cancel=allow_after_cancel,
     )
 

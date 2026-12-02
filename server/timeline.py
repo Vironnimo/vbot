@@ -210,14 +210,20 @@ def project_timeline_history(
         run_id = active_run_snapshot["run_id"]
         positions = [index for index, item in enumerate(items) if item.get("run_id") == run_id]
         position = positions[0] if positions else len(items)
+        stored_messages = {
+            items[index]["id"]: items[index]["message"]
+            for index in positions
+            if items[index]["type"] == "message"
+        }
+        live_items = []
+        for item in active_run_snapshot["items"]:
+            stored = stored_messages.get(item["id"])
+            if stored is not None and stored["id"] == (item.get("message") or {}).get("id"):
+                item = {**item, "message": {**item["message"], **stored}}
+            live_items.append(item)
         items = [item for item in items if item.get("run_id") != run_id]
-        items[position:position] = active_run_snapshot["items"]
+        items[position:position] = live_items
         response["timeline_sequence"] = active_run_snapshot["sequence"]
-        messages = {message["id"]: message for message in history_response.get("messages", [])}
-        for item in items:
-            message = item.get("message")
-            if item.get("type") == "message" and message and message["id"] in messages:
-                item["message"] = {**message, **messages[message["id"]]}
     if child_limit:
         # Only the delivered steps need their public text.
         items = window_timeline_items(items, child_limit)

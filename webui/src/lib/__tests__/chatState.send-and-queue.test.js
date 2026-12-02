@@ -747,7 +747,8 @@ describe('send and edit admission', () => {
       operationOverrides: { editChatMessage: vi.fn(() => response.promise) },
     });
     const session = ensureSessionState(chatState, 'alpha', 'session');
-    session.messages = [{ id: 'target', role: 'user', content: 'Old' }];
+    const earlier = { id: 'target', role: 'user', content: 'Earlier' };
+    session.messages = [earlier, { ...earlier, content: 'Old' }];
     const editing = controller.editMessage(session, 'target', 'New');
     appendRunEvent(session, {
       run_id: 'edit',
@@ -770,7 +771,7 @@ describe('send and edit admission', () => {
         'Reply',
       ),
     ).toBe(1);
-    expect(session.messages).toEqual([]);
+    expect(session.messages).toEqual([earlier]);
     controller.destroy();
   });
 

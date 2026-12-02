@@ -152,6 +152,19 @@ def test_history_and_live_keep_ordered_phases_steering_tools_and_terminal_identi
     assert output["messages"][0]["model"] == "provider/model"
     assert history[0]["message"]["content"] == "Original"
 
+    # Distinct persisted entries may carry the same public id, including
+    # inside one Run. Keep the input, Steer and both Model steps addressable.
+    repeated = [
+        {**item, "id": "reused"} if item["role"] in {"user", "assistant"} else item
+        for item in messages
+    ]
+    rows = history_timeline([*repeated, {**messages[0], "id": "reused", "history_run_id": "later"}])
+    assert visible_contract(history_timeline(repeated)) == visible_contract(project_live(repeated))
+    assert len({row["id"] for row in rows}) == len(rows)
+    assert [(item["type"], item.get("content")) for item in run_block(rows)["items"]] == [
+        (item["type"], item.get("content")) for item in run_block(history)["items"]
+    ]
+
 
 def test_first_user_input_during_automatic_run_is_steering_in_chronological_place() -> None:
     messages = [

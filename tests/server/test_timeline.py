@@ -14,6 +14,7 @@ import pytest
 from starlette.requests import ClientDisconnect
 
 from core.chat import ChatMessage
+from core.chat.events import _emit_message_event, _emit_streaming_assistant_events
 from core.chat.output_files import AssistantFileReference
 from core.runs import Run
 from core.sessions import SessionAddress
@@ -55,6 +56,60 @@ def test_history_usage_survives_windowing_and_absent_incremental_assistants(
             assert "last_usage" not in empty
         else:
             assert empty["last_usage"] is None
+
+
+def test_live_overlay_keeps_each_stored_message_at_its_own_position() -> None:
+    active = run()
+    user = replace(ChatMessage.user("new question"), id="shared").to_dict()
+    error = replace(ChatMessage.error("provider", "later error"), id="shared").to_dict()
+    active.emit("user_message_persisted", {"message": user})
+    active.emit("error_message_persisted", {"message": error})
+    messages = [
+        {**user, "content": "old question", "history_run_id": "prior", "history_sequence": 0},
+        {**user, "history_run_id": active.id, "history_sequence": 1, "editable": True},
+        {**error, "history_run_id": active.id, "history_sequence": 2},
+    ]
+    response = project_timeline_history(
+        {"messages": messages}, timeline.capture_run_timeline(active)
+    )
+    assert [item["message"] for item in response["items"] if item["type"] == "message"] == messages
+
+    # Two committed occurrences can be byte-identical. Redelivering the same
+    # occurrence, or publishing its Reasoning and answer, still adds it once.
+    repeated = replace(
+        ChatMessage.assistant(model="test", content="same", reasoning="think"), id="shared"
+    )
+    for _ in range(2):
+        active.emit("assistant_output_delta", {"content_delta": "sa"})
+        _emit_streaming_assistant_events(active, repeated)
+    error_message = ChatMessage.from_dict(error)
+    _emit_message_event(active, "error_message_persisted", error_message)
+    last = active.events[-1]
+    active.emit(last.type, last.payload)
+    messages.extend(
+        {**m.to_dict(), "history_run_id": active.id, "history_sequence": i}
+        for i, m in enumerate([repeated, repeated, error_message], 3)
+    )
+    overlay = project_timeline_history(
+        {"messages": messages}, timeline.capture_run_timeline(active)
+    )
+    durable = project_timeline_history({"messages": messages})
+    for result in (overlay, durable):
+        assert [item["message"] for item in result["items"] if item["type"] == "message"] == [
+            messages[0],
+            messages[1],
+            messages[2],
+            messages[-1],
+        ]
+        children = next(
+            item["items"] for item in result["items"] if item["type"] == "assistant_run"
+        )
+        assert [(item["type"], item["content"]) for item in children] == [
+            ("reasoning", "think"),
+            ("assistant_output", "same"),
+            ("reasoning", "think"),
+            ("assistant_output", "same"),
+        ]
 
 
 @pytest.mark.asyncio
@@ -339,7 +394,8 @@ async def test_late_user_placement_and_controls_have_explicit_patches() -> None:
         user = ChatMessage.user("hello").to_dict()
         active.emit("user_message_persisted", {"message": user})
         patch = data(await anext(stream))
-        assert patch["item_order"] == [f"message-{user['id']}", initial["items"][0]["id"]]
+        assert patch["item_order"] == [patch["upsert"][0]["id"], initial["items"][0]["id"]]
+        assert patch["upsert"][0]["message"] == user
         assert patch["upsert"][0]["run_id"] == active.id
         active.model_reference = "openai/gpt::subscription:work"
         active.emit(
