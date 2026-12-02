@@ -1061,6 +1061,7 @@ class ToolRegistry:
             normalized_arguments, ignored = _checked_arguments(tool, contract, arguments, context)
         object.__setattr__(context, "public_arguments", copy.deepcopy(normalized_arguments))
         note = ignored_fields_note(context.model_tool_name(), ignored) if ignored else None
+        object.__setattr__(context, "ignored_fields_note", note)
 
         object.__setattr__(context, "authority_recheck", recheck_authority)
         object.__setattr__(context, "_async_authority_recheck", recheck_authority_async)

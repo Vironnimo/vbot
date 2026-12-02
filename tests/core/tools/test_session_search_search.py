@@ -32,6 +32,7 @@ from core.tools.session_search import (
     SESSION_SEARCH_RESULT_MAX_BYTES,
     SESSION_SEARCH_TOOL_NAME,
     register_session_search_tool,
+    session_search_handler,
 )
 from core.tools.tools import ToolRegistry
 from tests.core.sessions.history_fixtures import admit_run, append_tool_fixture
@@ -377,7 +378,8 @@ async def test_multiple_large_excerpts_stay_within_result_limit(
         )
     )
     lookup.assert_not_awaited()
-    result = await dispatch_as_executor(registry, context, {"query": "needle"}, allowed)
+    arguments = {"query": "needle", "tag": "x"}
+    result = await dispatch_as_executor(registry, context, arguments, allowed)
     data = success(result)
     lookup.assert_awaited_once()
     assert "references/session-search.md" in data["guidance"]
@@ -390,8 +392,41 @@ async def test_multiple_large_excerpts_stay_within_result_limit(
         )
     else:
         assert all(f"needle-{index} " in data["content"] for index in range(10))
-    encoded = json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode()
-    assert len(encoded) <= SESSION_SEARCH_RESULT_MAX_BYTES
+    direct = await session_search_handler(
+        context, arguments, CanonicalSessionRecallBackend(sessions)
+    )
+    for envelope in (result, direct):
+        assert success(envelope)["note"].count('"tag"') == 1
+        encoded = json.dumps(envelope, ensure_ascii=False, separators=(",", ":")).encode()
+        assert len(encoded) <= SESSION_SEARCH_RESULT_MAX_BYTES
+
+
+async def test_page_can_fit_wider_excerpts_that_cover_each_others_context(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sessions = ChatSessionManager(tmp_path)
+    session = sessions.create("coder", session_id="overlap")
+    question = "needle ".ljust(800, "q")
+    answer = "needle ".ljust(800, "a") + " more" + "a" * 995
+    session.append_many(
+        [ChatMessage.user(question), ChatMessage.assistant(model="test", content=answer)]
+    )
+    backend = CanonicalSessionRecallBackend(sessions)
+    arguments = {"query": "needle"}
+    # 800 characters cover the two neighboring prefixes. Shorter excerpts
+    # must repeat both context blocks, and the full answer exceeds this budget.
+    with monkeypatch.context() as sizing:
+        sizing.setattr("core.tools._session_recall_results.SESSION_SEARCH_EXCERPT_MAX_CHARS", 800)
+        covered = await search(tmp_path, arguments, backend, programmatic=False)
+    budget = len(json.dumps(covered, ensure_ascii=False, separators=(",", ":")).encode()) + 10
+    monkeypatch.setattr(
+        "core.tools._session_recall_results.SESSION_SEARCH_RESULT_MAX_BYTES", budget
+    )
+    result = await search(tmp_path, arguments, backend, programmatic=False)
+    content = success(result)["content"]
+    assert question in content and answer[:805] in content
+    assert "Context in Session" not in content
+    assert len(json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode()) <= budget
 
 
 class _RecordingBackend:

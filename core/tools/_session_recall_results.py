@@ -19,13 +19,12 @@ from core.sessions import (
     SessionAddress,
     recall_visibilities,
 )
+from core.tools._session_search_arguments import SESSION_SEARCH_DEFAULT_LIMIT
 from core.tools.tools import (
     JsonObject,
+    run_tool_worker,
     tool_success,
 )
-
-SESSION_SEARCH_DEFAULT_LIMIT = 10
-
 
 SESSION_SEARCH_RESULT_MAX_BYTES = 50 * 1024
 
@@ -65,7 +64,7 @@ class _SearchSessionContext:
     descriptor: JsonObject
     conversations: dict[tuple[str, int | None], list[JsonObject]]
     is_subagent: bool
-    excerpts: dict[RecallSearchHit, Callable[[int, int], str]]
+    excerpts: dict[RecallSearchHit, Callable[[int, int], str] | None]
 
 
 def _no_match_guidance(request: _RequestEcho, *, searched: int) -> list[str]:
@@ -117,6 +116,7 @@ async def _render_search_page(
     filtered: bool = False,
     session_id: str | None = None,
     programmatic: bool = True,
+    call_note: str | None = None,
     other_agents_searchable: bool = False,
     other_agents: str | None = None,
     lookup_docs_skill: Callable[[], Awaitable[str | None]] | None = None,
@@ -138,8 +138,7 @@ async def _render_search_page(
             "fails again, report the failure.",
         )
 
-    async def make_page(count: int, excerpt_chars: int) -> JsonObject:
-        nonlocal lookup_docs_skill, request
+    def make_page(count: int, excerpt_chars: int) -> tuple[JsonObject, bool]:
         selected = hits[:count]
         items = [
             _hit_item(
@@ -161,12 +160,7 @@ async def _render_search_page(
             for item in items
         ) or any(part["truncated"] for part in _additional_context(items).values())
         mixed = any(item.get("content_kind") == "conversation_excerpt" for item in items)
-        if lookup_docs_skill is not None and (not items or incomplete or mixed):
-            # Clipping to the byte budget can introduce the first incomplete
-            # excerpt. Resolve the read path once, before sizing that page.
-            request = replace(request, docs_skill=await lookup_docs_skill())
-            lookup_docs_skill = None
-        return _search_data(
+        data = _search_data(
             page,
             items,
             _session_descriptors_for_hits(selected, session_contexts),
@@ -177,41 +171,97 @@ async def _render_search_page(
             incomplete=incomplete,
             mixed=mixed,
         )
+        return data, not items or incomplete or mixed
 
-    def fits(candidate: JsonObject) -> bool:
+    def size(candidate: JsonObject) -> int:
         emitted = candidate if programmatic else _search_result_text(candidate)
-        return _serialized_result_bytes(emitted) <= SESSION_SEARCH_RESULT_MAX_BYTES
+        return _serialized_result_bytes(emitted)
 
-    # Try full excerpts first. A complete hit can also cover the context of
-    # another hit, so the compact page can cost less than one with shorter hits.
+    budget = SESSION_SEARCH_RESULT_MAX_BYTES
+    if call_note:
+        # Both projections have a nonempty data object. Measure the exact extra
+        # JSON field, including its separator and any escaping, once.
+        budget -= len((',"note":' + json.dumps(call_note, ensure_ascii=False)).encode("utf-8"))
     count = min(len(hits), limit)
     maximum = min(
         max((len(hit.text) for hit in hits[:count]), default=0), SESSION_SEARCH_EXCERPT_MAX_CHARS
     )
-    candidate = await make_page(count, maximum)
-    if fits(candidate):
+    candidate, needs_read_path = make_page(count, maximum)
+    measured = size(candidate)
+    # Clipping to the byte budget can introduce the first incomplete excerpt.
+    if (
+        lookup_docs_skill is not None
+        and (needs_read_path or measured > budget)
+        and (skill := await lookup_docs_skill())
+    ):
+        request = replace(request, docs_skill=skill)
+        if needs_read_path:
+            candidate, _ = make_page(count, maximum)
+            measured = size(candidate)
+    if measured <= budget:
         return candidate
-    while count > 0:
-        low, high = 1, maximum - 1
-        best: JsonObject | None = None
-        while low <= high:
-            width = (low + high) // 2
-            candidate = await make_page(count, width)
-            if fits(candidate):
-                best = candidate
-                low = width + 1
-            else:
-                high = width - 1
-        if best is not None:
-            return best
-        count -= 1
-        if count:
-            candidate = await make_page(count, maximum)
-            if fits(candidate):
-                return candidate
-    raise _SessionSearchError(
-        "session_search_error",
-        "Search results exceed the output limit. Narrow the query or restrict it to one Session.",
+
+    def fit_oversized_page() -> JsonObject:
+        for kept in range(count, 0, -1):
+            selected = hits[:kept]
+            width = min(max(len(hit.text) for hit in selected), maximum)
+            full, full_size = candidate, measured
+            if kept < count:
+                full, _ = make_page(kept, width)
+                full_size = size(full)
+                if full_size <= budget:
+                    return full
+            if _minimum_page_bytes(full, programmatic) > budget:
+                continue
+            unmasked = all(
+                session_contexts[hit.session_id].excerpts[hit] is None for hit in selected
+            )
+            oversized_by = full_size - budget
+            while width > 1:
+                # A shorter unmasked window loses at most one source character
+                # (six escaped JSON bytes), an offset digit and a boolean byte
+                # per hit per step. Context, clipping labels and read hints can
+                # appear as it shrinks. Only skip widths that cannot shed the
+                # excess even at this rate. Mask replacements have no such bound.
+                step = 1
+                if unmasked:
+                    bytes_per_step = 8 * kept
+                    step = (oversized_by + bytes_per_step - 1) // bytes_per_step
+                width -= step
+                if width < 1:
+                    break
+                smaller, _ = make_page(kept, width)
+                oversized_by = size(smaller) - budget
+                if oversized_by <= 0:
+                    return smaller
+        raise _SessionSearchError(
+            "session_search_error",
+            "Search results exceed the output limit. "
+            "Narrow the query or restrict it to one Session.",
+        )
+
+    return await run_tool_worker(fit_oversized_page)
+
+
+def _minimum_page_bytes(data: JsonObject, programmatic: bool) -> int:
+    """Skip a hit count when its fixed fields and required context alone exceed the cap."""
+    if programmatic:
+        items = [{**item, "excerpt": {}} for item in data["items"]]
+        return _serialized_result_bytes({**data, "items": items, "guidance": ""})
+    fixed = {
+        key: data[key]
+        for key in ("agent_id", "project_id", "period", "degradation_reason")
+        if data.get(key)
+    }
+    # Each neighboring Message appears in an excerpt or as a separate block.
+    # Distinct Message identities cannot share the same excerpt.
+    neighbors = {
+        (item["session_id"], part["message_index"], part["message_id"]): part["text"]
+        for item in data["items"]
+        for part in item["context"]
+    }
+    return _serialized_result_bytes(fixed) + sum(
+        len(json.dumps(text, ensure_ascii=False).encode("utf-8")) - 2 for text in neighbors.values()
     )
 
 
@@ -380,10 +430,13 @@ def _hit_item(
     excerpt_chars: int,
     target: JsonObject,
     context: list[JsonObject],
-    project: Callable[[int, int], str],
+    project: Callable[[int, int], str] | None,
 ) -> JsonObject:
     start, end = _excerpt_bounds(hit, excerpt_chars)
-    shown, end = _bounded_window(project, start, end, excerpt_chars)
+    if project is None:
+        shown = hit.text[start:end]
+    else:
+        shown, end = _bounded_window(project, start, end, excerpt_chars)
     single_message = hit.end_message_id in (None, hit.message_id)
     known_boundaries = hit.result_type == "message" or (
         single_message and hit.source_length is not None
@@ -489,7 +542,9 @@ def _search_context_for_hits(
         )
     kept: list[RecallSearchHit] = []
     targets: list[JsonObject] = []
-    sources_by_anchor: dict[tuple[str, str, int | None], tuple[str, Callable[[int, int], str]]] = {}
+    sources_by_anchor: dict[
+        tuple[str, str, int | None], tuple[str, Callable[[int, int], str] | None]
+    ] = {}
     for hit in hits:
         context = loaded.get(hit.session_id)
         if context is None:
@@ -511,7 +566,7 @@ def _search_context_for_hits(
                 if item.get("anchor"):
                     sources_by_anchor[(hit.session_id, *anchor)] = (
                         text,
-                        masker.slice_projector(text),
+                        masker.protected_slice_projector(text),
                     )
                     continue
                 if masker:
@@ -526,7 +581,9 @@ def _search_context_for_hits(
             and hit.end_message_id in (None, hit.message_id)
             and entry[0].startswith(hit.text, hit.source_start)
         ):
-            context.excerpts[hit] = _offset_projector(entry[1], hit.source_start)
+            context.excerpts[hit] = (
+                _offset_projector(entry[1], hit.source_start) if entry[1] else None
+            )
         elif (
             masker
             and hit.source_length is not None
@@ -536,7 +593,7 @@ def _search_context_for_hits(
             # cut at either end of the indexed window.
             continue
         else:
-            context.excerpts[hit] = masker.slice_projector(hit.text)
+            context.excerpts[hit] = masker.protected_slice_projector(hit.text)
         kept.append(hit)
         targets.append(target)
     return kept, targets, loaded

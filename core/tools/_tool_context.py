@@ -263,6 +263,8 @@ class ToolContext:
     public_arguments: JsonObject = field(
         default_factory=dict, init=False, repr=False, compare=False
     )
+    # Dispatch appends this note after the handler; a bounded Tool result must leave room for it.
+    ignored_fields_note: str | None = field(default=None, init=False, repr=False, compare=False)
     # Prepared shell environment destinations and public source names, for
     # Permission Rules and Shell Review approvals. Never store values here.
     shell_credential_sources: tuple[tuple[str, str], ...] = field(

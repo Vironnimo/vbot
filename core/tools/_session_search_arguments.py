@@ -14,6 +14,8 @@ from core.tools._argument_repair import load_json_value, normalize_schema_value,
 from core.tools.call_syntax import is_placeholder, spelling
 from core.tools.contracts import ToolContractError
 
+SESSION_SEARCH_DEFAULT_LIMIT = 10
+
 _FIELDS = (
     "query",
     "period",
@@ -44,6 +46,7 @@ _UNSUPPORTED = {
         ("role", "roles", "speaker", "includetoolresults", "includereasoning"),
         "Remove the role filter to search User and Assistant messages and summaries.",
     ),
+    "source": "Remove source to search User and Assistant messages and summaries.",
     **dict.fromkeys(
         (
             "match",
@@ -70,7 +73,8 @@ _UNSUPPORTED = {
         "There are no result pages. Narrow query, period or session_id to see other matches.",
     ),
     **dict.fromkeys(
-        ("after", "before", "startdate", "enddate"), "Specify the inclusive date range in period."
+        ("date", "from", "to", "start", "end", "after", "before", "startdate", "enddate"),
+        "Specify the inclusive date range in period.",
     ),
     **dict.fromkeys(
         ("project", "projectid"),
@@ -166,6 +170,12 @@ def normalize_search_arguments(arguments: Any) -> dict[str, Any]:
         raise ToolContractError(
             f"include_subagents received {_shown(normalized['include_subagents'])}. "
             "Use true or false, or omit it."
+        )
+    limit = normalized.get("limit")
+    if limit is not None and (type(limit) is not int or limit < 1):
+        raise ToolContractError(
+            f"limit received {_shown(limit)}. Use a whole number from 1 to "
+            f"{SESSION_SEARCH_DEFAULT_LIMIT}, or omit limit."
         )
     # Compare competing ranges only in the actual configured timezone.
     if ("since" in normalized or "until" in normalized) and "period" not in normalized:
