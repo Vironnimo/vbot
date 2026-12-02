@@ -19,6 +19,9 @@ from cli.tui.completion import (
     model_suggestions,
     trigger_for,
 )
+from cli.tui.dialogs import Picker
+from cli.tui.state import Conversation
+from cli.tui.transport import ClientError
 from tests.cli.test_tui import Server
 
 type JsonObject = dict[str, Any]
@@ -33,6 +36,8 @@ type JsonObject = dict[str, Any]
         # The WebUI keeps the Model popup out of any other slash text.
         ("/modeling", 0, 9, ("commands", "modeling", 0, 9)),
         ("use @src/ap", 0, 11, ("files", "src/ap", 4, 11)),
+        ("use @src/app", 0, 9, ("files", "src/", 4, 12)),
+        ("use @src/app, please", 0, 9, ("files", "src/", 4, 12)),
         ("look\n@src", 1, 4, ("files", "src", 0, 4)),
         ("/help again", 0, 11, None),
         ("mail@example.com", 0, 16, None),
@@ -128,6 +133,31 @@ async def test_typing_a_slash_offers_commands_and_enter_runs_the_one_shown() -> 
 
 
 @pytest.mark.asyncio
+async def test_a_failed_catalog_read_can_recover_on_the_next_edit() -> None:
+    class RecoveringServer(Server):
+        available = False
+
+        @override
+        async def rpc(self, method: str, params: JsonObject | None = None) -> JsonObject:
+            if method == "chat.commands" and not self.available:
+                raise ClientError("temporarily unavailable")
+            return await super().rpc(method, params)
+
+    server = RecoveringServer()
+    app = ConversationApp(server, agent_id="main")
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        editor = app.query_one("#composer", TextArea)
+        editor.insert("/")
+        await pilot.pause()
+        assert not app.suggestions.state.pending and not _bar(app).has_class("visible")
+        server.available = True
+        editor.insert("hel")
+        await pilot.pause()
+        assert [item.value for item in app.suggestions.state.suggestions] == ["help"]
+
+
+@pytest.mark.asyncio
 async def test_choosing_a_command_with_an_argument_completes_the_token_without_sending() -> None:
     server = Server()
     app = ConversationApp(server, agent_id="main")
@@ -148,7 +178,14 @@ async def test_choosing_a_command_with_an_argument_completes_the_token_without_s
 
 @pytest.mark.asyncio
 async def test_an_at_token_offers_server_files_and_enter_mentions_the_path() -> None:
-    server = Server()
+    class BracketedFilename(Server):
+        @override
+        async def rpc(self, method: str, params: JsonObject | None = None) -> JsonObject:
+            if method == "files.list":
+                return {"files": ["first[bold].txt"]}
+            return await super().rpc(method, params)
+
+    server = BracketedFilename()
     app = ConversationApp(server, agent_id="main")
     async with app.run_test(size=(100, 35)) as pilot:
         await pilot.pause()
@@ -158,12 +195,20 @@ async def test_an_at_token_offers_server_files_and_enter_mentions_the_path() -> 
         await pilot.pause()
         assert _bar(app).has_class("visible")
         assert _bar(app).options.option_count == 1
+        assert "first[bold].txt" in _bar(app).options.render_line(0).text
+
+        editor.move_cursor((0, 2))
+        await pilot.pause()
+        assert not _bar(app).has_class("visible")
+        editor.move_cursor((0, len("look at @fir")))
+        await pilot.pause()
+        assert _bar(app).has_class("visible")
 
         await pilot.press("enter")
         await pilot.pause()
 
-        assert editor.text == "look at @first.txt "
-        assert app.conversation is not None and app.conversation.mentions == ["first.txt"]
+        assert editor.text == 'look at @"first[bold].txt" '
+        assert app.conversation is not None and app.conversation.mentions == ["first[bold].txt"]
         assert not server.sent.is_set()
 
 
@@ -250,6 +295,16 @@ async def test_the_arrows_walk_the_popup_and_escape_closes_it_until_the_draft_ch
         await pilot.pause()
         assert _bar(app).has_class("visible")
 
+        # Going back to the exact text that was dismissed is a new edit as well.
+        editor.insert("t")
+        await pilot.pause()
+        assert _bar(app).has_class("visible")
+        await pilot.press("escape")
+        await app.navigation.open(Conversation("main", draft=editor.text))
+        editor.move_cursor((0, len(editor.text)))
+        await pilot.pause()
+        assert _bar(app).has_class("visible")
+
         # Without a popup the arrows stay with the composer's cursor.
         editor.load_text("")
         editor.insert("first\nsecond")
@@ -259,6 +314,21 @@ async def test_the_arrows_walk_the_popup_and_escape_closes_it_until_the_draft_ch
         await pilot.pause()
         assert not _bar(app).has_class("visible")
         assert editor.cursor_location[0] == 0
+
+
+@pytest.mark.asyncio
+async def test_explicit_completion_after_whitespace_preserves_the_previous_token() -> None:
+    app = ConversationApp(Server(), agent_id="main")
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        editor = app.query_one("#composer", TextArea)
+        editor.insert("/model ")
+        await pilot.press("f9")
+        await pilot.pause()
+        assert isinstance(app.screen, Picker)
+        await app.screen.dismiss("help")
+        await pilot.pause()
+        assert editor.text == "/model /help "
 
 
 @pytest.mark.asyncio

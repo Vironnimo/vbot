@@ -17,6 +17,13 @@ def _bare(character: str) -> bool:
     return character in "_./\\-" or unicodedata.category(character)[0] in "LMN"
 
 
+def bare_mention_end(text: str, start: int) -> int:
+    end = start
+    while end < len(text) and _bare(text[end]):
+        end += 1
+    return end
+
+
 def format_mention(path: str) -> str:
     if path and all(_bare(character) for character in path):
         return "@" + path
@@ -66,9 +73,7 @@ def extract_mentions(text: str) -> list[str]:
             token = _unescape(text[start + 1 : end])
             index = end + 1
         else:
-            end = start
-            while end < len(text) and _bare(text[end]):
-                end += 1
+            end = bare_mention_end(text, start)
             token = text[start:end]
             index = max(end, start)
         if token and token not in result:

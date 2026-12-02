@@ -1024,6 +1024,40 @@ def test_tool_details_preserve_diffs_and_offer_media_downloads() -> None:
 
 
 @pytest.mark.asyncio
+async def test_copy_exports_loaded_tool_results_beyond_the_display_limit() -> None:
+    server = Server()
+    result_lines = [f"line {i}" for i in range(420)]
+    server.items = [
+        {
+            "id": "run",
+            "type": "assistant_run",
+            "items": [
+                {
+                    "id": "read",
+                    "type": "tool_call",
+                    "name": "read",
+                    "arguments": {"private": "hidden value"},
+                    "display": {"hidden_argument_keys": ["private"]},
+                    "result": "\n".join(result_lines),
+                },
+                {"id": "answer", "type": "text", "text": "Final answer"},
+            ],
+        }
+    ]
+    app = ConversationApp(server, agent_id="main")
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("ctrl+g", "enter")
+        await pilot.pause()
+        assert [line.strip() for line in app.clipboard.splitlines() if line.strip()] == [
+            "read",
+            "Result",
+            *result_lines,
+            "Final answer",
+        ]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("reconnect", [False, True])
 async def test_catch_up_drains_all_pages_before_completion_is_acknowledged(
     reconnect: bool,

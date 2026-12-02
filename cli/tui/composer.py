@@ -9,7 +9,7 @@ from textual.widgets import TextArea
 
 from cli.tui.dialogs import KeysDialog, PathDialog, Picker, TextDialog
 from cli.tui.mentions import format_mention, open_quoted_mention
-from cli.tui.rendering import file_links, flatten, item_text, one_line, tool_detail
+from cli.tui.rendering import file_links, flatten, one_line, transcript_item_text
 
 if TYPE_CHECKING:
     from cli.tui.app import ConversationApp
@@ -29,7 +29,7 @@ async def complete(app: ConversationApp, *, commands: bool = False) -> None:
         start, query = quoted
         await server_file(app, query, replace=(row, start, column))
         return
-    token = prefix.rsplit(maxsplit=1)[-1] if prefix.strip() else ""
+    token = prefix.rsplit(maxsplit=1)[-1] if prefix and not prefix[-1].isspace() else ""
     if token.startswith("@") and not commands:
         await server_file(app, token[1:], replace=(row, column - len(token), column))
         return
@@ -182,24 +182,22 @@ async def server_file(app, query: str = "", *, replace: tuple[int, int, int] | N
 async def find(app: ConversationApp) -> None:
     view = app.conversation
     if view:
-
-        def searchable(item: dict[str, Any]) -> str:
-            return tool_detail(item) if item.get("type") == "tool_call" else item_text(item)
-
         choices = [
-            (one_line(searchable(item)), item) for item in flatten(view.items) if searchable(item)
+            (one_line(text), item)
+            for item in flatten(view.items)
+            if (text := transcript_item_text(item))
         ]
         item = await app.push_screen_wait(
             Picker(
                 "Find in loaded history · Ctrl+O loads earlier pages",
                 choices,
-                search_text=searchable,
+                search_text=transcript_item_text,
             )
         )
         if item:
             app.transcript.reveal(str(item["id"]))
             await app.push_screen_wait(
-                TextDialog("Conversation excerpt", searchable(item), read_only=True)
+                TextDialog("Conversation excerpt", transcript_item_text(item), read_only=True)
             )
 
 
@@ -207,9 +205,9 @@ async def copy(app: ConversationApp) -> None:
     view = app.conversation
     if view:
         text = "\n\n".join(
-            item_text(item)
+            text
             for item in flatten(view.items)
-            if item.get("type") != "assistant_run" and item_text(item)
+            if item.get("type") != "assistant_run" and (text := transcript_item_text(item))
         )
         choice = await app.push_screen_wait(
             Picker(

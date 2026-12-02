@@ -661,6 +661,7 @@ class ConversationApp(App[int]):
     @on(TextArea.Changed, "#composer")
     def draft_changed(self, event: TextArea.Changed) -> None:
         self._grow_composer(event.text_area)
+        self.suggestions.state.dismissed = False
         self.suggestions.refresh(event.text_area)
         if self.conversation:
             # A `/secret` command with its value stays in the composer alone.
@@ -670,6 +671,10 @@ class ConversationApp(App[int]):
                 self.conversation.mentions = mentions
                 self._header()
             self.submissions.changed(self.conversation)
+
+    @on(TextArea.SelectionChanged, "#composer")
+    def composer_cursor_changed(self, event: TextArea.SelectionChanged) -> None:
+        self.suggestions.refresh(event.text_area)
 
     def _composer(self) -> TextArea | None:
         """The composer, or None while a conversation change rebuilds the screen."""
@@ -689,9 +694,7 @@ class ConversationApp(App[int]):
 
     def action_completion_close(self) -> None:
         """Close the popup until the draft changes again, as the WebUI does."""
-        composer = self._composer()
-        if composer is not None:
-            self.suggestions.state.dismissed = composer.text
+        self.suggestions.state.dismissed = True
         self.suggestions.close()
 
     def action_newline(self) -> None:

@@ -17,6 +17,7 @@ from textual.content import Content
 from textual.widgets import OptionList, Static
 from textual.widgets.option_list import Option
 
+from cli.tui.mentions import bare_mention_end
 from cli.tui.models import model_choices
 from cli.tui.rendering import one_line, terminal_text
 
@@ -62,8 +63,8 @@ class CompletionState:
     trigger: Trigger | None = None
     row: int = 0
     loading: bool = False
-    # The draft text for which Escape closed the popup; it reopens on any edit.
-    dismissed: str = ""
+    # Escape keeps the popup closed until the composer receives its next edit.
+    dismissed: bool = False
     # The cursor is in a token whose catalog is still being read: the popup has
     # nothing to show yet, and Enter waits for it instead of sending the token.
     pending: bool = False
@@ -87,16 +88,20 @@ def trigger_for(text: str, row: int, column: int) -> Trigger | None:
     lines = text.split("\n")
     line = lines[row] if 0 <= row < len(lines) else ""
     prefix = line[:column]
-    if row == 0 and prefix.startswith(_MODEL_COMMAND):
-        return Trigger("models", prefix[len(_MODEL_COMMAND) :], len(_MODEL_COMMAND), column)
-    if row == 0 and prefix.startswith(_COMMAND_MARKER) and " " not in prefix:
-        return Trigger("commands", prefix[1:], 0, column)
+    if row == 0 and prefix.startswith(_COMMAND_MARKER):
+        end = column
+        while end < len(line) and not line[end].isspace():
+            end += 1
+        if prefix.startswith(_MODEL_COMMAND):
+            return Trigger("models", prefix[len(_MODEL_COMMAND) :], len(_MODEL_COMMAND), end)
+        if " " not in prefix:
+            return Trigger("commands", prefix[1:], 0, end)
     start = column
     while start > 0 and not line[start - 1].isspace():
         start -= 1
     token = line[start:column]
     if token.startswith(_FILE_MARKER):
-        return Trigger("files", token[1:], start, column)
+        return Trigger("files", token[1:], start, bare_mention_end(line, column))
     return None
 
 
@@ -197,7 +202,7 @@ class CompletionBar(Vertical):
     @override
     def compose(self) -> ComposeResult:
         yield Static("", id="completion-title", markup=False)
-        yield OptionList(id="completion-options")
+        yield OptionList(id="completion-options", markup=False)
 
     def show(self, title: str, suggestions: list[Suggestion], index: int) -> None:
         """Render the sheet, reusing the option rows when they did not change."""

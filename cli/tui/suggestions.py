@@ -62,6 +62,8 @@ class ComposerSuggestions:
             or not view.available
             or composer is None
             or not composer.is_mounted
+            or not composer.selection.is_empty
+            or self.state.dismissed
             or self.modal_owns_the_screen()
         ):
             self.close()
@@ -69,7 +71,7 @@ class ComposerSuggestions:
         text = composer.text
         row, column = composer.cursor_location
         trigger = trigger_for(text, row, column)
-        if trigger is None or text == self.state.dismissed:
+        if trigger is None:
             self.close()
             return
         self.state.trigger = trigger
@@ -129,7 +131,15 @@ class ComposerSuggestions:
                         await self.app.client.rpc("files.list", view.params(draft=True, files=True))
                     ).get("files", [])
             except ClientError, OSError:
-                items = []
+                trigger = self.state.trigger
+                if (
+                    revision == self.catalog_revision
+                    and self.app.conversation is view
+                    and trigger is not None
+                    and (view.key, trigger.kind) == key
+                ):
+                    self.state.pending = False
+                return
             finally:
                 if revision == self.catalog_revision:
                     self.loading.discard(key)
@@ -172,7 +182,9 @@ class ComposerSuggestions:
         elif suggestion.kind == "model":
             insertion = suggestion.value
         else:
-            insertion = format_mention(suggestion.value) + " "
+            insertion = format_mention(suggestion.value)
+            if trigger.end == len(editor.document.lines[row]):
+                insertion += " "
             if suggestion.value not in view.mentions:
                 view.mentions.append(suggestion.value)
         editor.replace(insertion, (row, trigger.start), (row, trigger.end))
