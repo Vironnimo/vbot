@@ -4,6 +4,7 @@ Field-level contracts of `StatisticsService.report` sections (`core/statistics/_
 
 Report-wide rules:
 
+- **Row identity:** An Extension participant is identified by its group and participant id. Its displayed Agent is the Extension actor, so different participant Sessions can have identical displayed Agent, Session and Run ids. Run tables keep these rows distinct.
 - **Windows** are half-open and, except for the measurement period below, hour-aligned: Bounds are compared as UTC instants, then `since` is floored and `until` ceiled to a UTC hour. `window` echoes the effective bounds. Hour-keyed aggregates and instant-keyed facts select with the same bounds, so all sections of one report cover the same time. `previous` is the window of equal length ending at `since` (none without `since`; an open `until` ends at the end of the current hour). A Run belongs to the window it started in.
 - **Boundary dates:** Hour buckets floor negative UTC instants too. A previous comparison is omitted when its equal-length window would precede the earliest representable instant. A bound that cannot be aligned or displayed in the selected zone returns `invalid_request`.
 - **Run activity** uses exact half-open overlap bounds without hour alignment. A zero-duration Run appears at its start, and an empty interval returns no Runs.

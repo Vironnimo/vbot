@@ -640,12 +640,25 @@ describe('StatisticsView', () => {
       routedRpc(undefined, (params) => {
         const report = makeReport(params.sections);
         if (report.usage) {
-          const { top_sessions, recent_calls } = report.usage;
+          const { top_sessions, top_runs, recent_calls } = report.usage;
           top_sessions.push({
             ...top_sessions[0],
             session_title: 'Replacement Session',
           });
           recent_calls.push({ ...recent_calls[0], input_tokens: 57 });
+          top_runs[0].agent_id = 'extension:swarm';
+          top_runs.push({
+            ...top_runs[0],
+            session_title: 'Second participant run',
+          });
+        }
+        if (report.extensions) {
+          const { participants } = report.extensions.extensions[0].groups[0];
+          participants.push({
+            ...participants[0],
+            participant_id: 'p2',
+            name: 'Second participant',
+          });
         }
         if (report.diagnostics) {
           const checkpoints = report.diagnostics.compactions.recent;
@@ -667,11 +680,19 @@ describe('StatisticsView', () => {
       'Plan the release',
     );
     expect(table('statistics.cost.recent').textContent).toContain('57');
+    expect(table('statistics.usage.topRuns').textContent).toContain(
+      'Second participant run',
+    );
     buttonNamed('statistics.subview.diagnostics').click();
     await waitForCondition(() => table('statistics.compactions.recent'));
     expect(
       table('statistics.compactions.recent').querySelectorAll('tbody tr'),
     ).toHaveLength(2);
+    buttonNamed('statistics.subview.extensions').click();
+    await waitForCondition(() => table('statistics.extensions.participants'));
+    expect(table('statistics.extensions.participants').textContent).toContain(
+      'Second participant',
+    );
   });
 
   it('lists the insights it knows, links each to its tab and flags an uncertain cost', async () => {
