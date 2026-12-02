@@ -1125,6 +1125,7 @@ async def test_background_checkpoint_recovers_once_after_restart(
     running_outcomes = {"running", "moved", "owned_running", *missing_logs}
     expected_latest: dict[int, str] = {}
     restored_owner = OWNER
+    powershell_error = {"ended": True, "delivered": False}.get(outcome)
     secret_output = outcome in {"secret", "secret_delivered", "owned_secret"}
     key = "ghp_" + "aB3dE5fG7hJ9kL2mN4pQ6rS8tU0vW1xY3zA5"
     try:
@@ -1162,6 +1163,7 @@ async def test_background_checkpoint_recovers_once_after_restart(
                     for count in (-1, 0, 1, COMMAND_RECENT_LINES + 10)
                 }
             if outcome not in running_outcomes:
+                process.powershell_error = powershell_error
                 if outcome == "supervisor_error":
                     process._exit.set_exception(OSError("process wait failed"))
                 else:
@@ -1331,6 +1333,7 @@ async def test_background_checkpoint_recovers_once_after_restart(
                     assert key.encode() not in path.read_bytes()
             assert report.finished
             assert report.owner == restored_owner
+            assert report.powershell_error is powershell_error
             assert report.status == (
                 "stopped"
                 if outcome in running_outcomes or outcome == "supervisor_error"

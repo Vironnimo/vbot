@@ -254,7 +254,7 @@ def ssh_shell_start(
 
 def check_ssh_workdir(directory: SshDirectory) -> SshDirectory:
     """Check both the directory transport and the Windows command runner before binding."""
-    from core.computers._ssh_process import probe_command
+    from core.computers._ssh_process import probe_output
     from core.computers.ssh import SshSetupError, ssh_setup_probe
 
     target = directory.checked()
@@ -267,8 +267,10 @@ def check_ssh_workdir(directory: SshDirectory) -> SshDirectory:
             )
             assert isinstance(start.request, PowerShellRequest)
             assert start.request.ssh_prefix is not None
-            marker = start.request.ssh_prefix + b"R\r\nvbot-ssh-guards"
-            if not probe_command(start.argv, marker, request=start.request.data):
+            prefix = start.request.ssh_prefix
+            marker = prefix + b"R\r\nvbot-ssh-guards"
+            reply = probe_output(start.argv, request=start.request.data)
+            if reply not in (marker, marker + b"\x1e" + prefix + b"C"):
                 raise SshSetupError(
                     "shell",
                     target.host,

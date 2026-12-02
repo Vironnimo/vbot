@@ -1688,6 +1688,86 @@ async def test_failed_command_gets_a_hint_in_its_result_and_its_delivery(
         assert notice in display["details"]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("command", "output", "emitted", "ssh"),
+    [
+        ("[int]'-'; 'last row'", "InvalidArgument: Cannot convert value.\nlast row", True, False),
+        ("[int]'-'; 'last row'", "InvalidArgument: Cannot convert value.\nlast row", True, True),
+        ("[int]'-'; 'last row'", "InvalidArgument: Cannot convert value.\nlast row", False, False),
+        (
+            "Get-Content 'missing.txt'; 'done'",
+            "Get-Content: Cannot find path 'missing.txt' because it does not exist.",
+            False,
+            False,
+        ),
+    ],
+)
+async def test_powershell_error_signal_survives_exit_zero(
+    shell: Shell,
+    monkeypatch: pytest.MonkeyPatch,
+    command: str,
+    output: str,
+    emitted: bool,
+    ssh: bool,
+) -> None:
+    monkeypatch.setattr(shell_hint_common, "_POWERSHELL", True)
+    if ssh:
+        remote = dataclasses.replace(
+            shell.context(), ssh_directory=SshDirectory("devbox", "C:/remote", "windows")
+        )
+        monkeypatch.setattr(shell, "context", lambda: remote)
+    invocation = shell.call({"command": command, "run_in_background": True})
+    process = await shell.started()
+    command_id = data(await shell.returned(invocation))["command_id"]
+    process.powershell_error = emitted
+    process.write(output)
+    process.exit(0)
+    await shell.commands.finish(command_id)
+
+    register_background_tasks_tool(shell.registry, shell.manager)
+    arguments = {"action": "status", "id": command_id}
+    context = dataclasses.replace(shell.context(), tool_name=BACKGROUND_TASKS_TOOL_NAME)
+    result = await dispatch_as_executor(shell.registry, context, arguments, list(COMPANIONS))
+    payload = data(result)
+    assert (payload["exit_code"], payload["output"]) == (0, output)
+    assert payload.get("powershell_error") is (True if emitted else None)
+    notices = shell.registry.display_for_call(
+        BACKGROUND_TASKS_TOOL_NAME, arguments, context=context, result=result
+    )["details"]
+    assert any(block.get("level") == "error" for block in notices) is emitted
+    assert ("hint" in payload) is emitted
+    if emitted:
+        assert payload["hint"] in shell.sink.bodies[0]
+
+
+@pytest.mark.asyncio
+async def test_powershell_error_preserves_independent_native_failure_advice(
+    shell: Shell, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(shell_hint_common, "_POWERSHELL", True)
+    command = "rg needle src/*.js; [int]'-'; 'last row'"
+    call = shell.call({"command": command})
+    process = await shell.started()
+    process.tree.exits = [ProgramExit("rg.exe", 2)]
+    process.powershell_error = True
+    process.write(
+        "rg: src/*.js: Invalid name (os error 123)\nInvalidArgument: Cannot convert value."
+    )
+    process.exit(0)
+
+    result = await shell.returned(call)
+    payload = data(result)
+    assert payload["failed_programs"] == ["rg.exe exited with code 2"]
+    assert "PowerShell emitted an error" in payload["hint"]
+    assert "Get-ChildItem src/*.js" in payload["hint"]
+    assert [
+        block
+        for block in shell_detail_blocks({"command": command}, result)
+        if block.get("text") == f"Hint: {payload['hint']}"
+    ] == [{"type": "notice", "level": "error", "text": f"Hint: {payload['hint']}"}]
+
+
 @pytest.mark.parametrize(
     ("command", "hinted"),
     [

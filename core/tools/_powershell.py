@@ -62,6 +62,15 @@ also formats tables and lists for a 120-column host and cuts longer rows with
 an ellipsis; the setup widens the host buffer to 200 columns, so a formatted row
 keeps up to 199 characters.
 
+The final Out-Default and named invocations of the built-in Out-Host and
+Out-Default observe the engine's error-stream marker on ErrorRecord objects
+while preserving PowerShell's own formatter and native byte paths.
+An observed record signals a separate local event or request-specific SSH frame
+immediately. A complete observation without such a record signals clean at the
+end. An interrupted observation or another formatter that could already have
+rendered a diagnostic leaves the absence of a record unconfirmed. Native stderr,
+text, and records that remain in a catch or redirection supply no error evidence.
+
 English messages. PowerShell's own messages follow the Windows display language.
 The setup switches them to en-US, so Agents and the failure hints read one
 wording. Numbers and dates keep the user's regional format, as in the user's
@@ -230,7 +239,8 @@ RUNNER_KEY = "vBot.PowerShell"
 RUNNER_STATEMENTS = r"""& {
     $state = @{ Host = [VBotPowerShellHost]::new($Host); Profile = $PROFILE }
     $state.Fail = Get-Command Microsoft.PowerShell.Utility\Write-Error -CommandType Cmdlet
-    $state.OutDefault = Get-Command Microsoft.PowerShell.Core\Out-Default -CommandType Cmdlet
+    $state.OutDefault = [System.Management.Automation.CmdletInfo]::new(
+        'Out-Default', [VBotObservedOutDefault])
     $state.Settings = [System.Management.Automation.PSInvocationSettings]@{
         ExposeFlowControlExceptions = $true
     }
@@ -512,6 +522,8 @@ RUNNER_STATEMENTS = r"""& {
                 $formatter.Dispose()
             }
         }
+        $state.Observer.Finish(-not $caught -or
+            $exception -is [System.Management.Automation.FlowControlException])
         if ($null -ne $state.Host.ExitCode) {
             exit $state.Host.ExitCode
         }
@@ -657,6 +669,8 @@ $null = [System.Management.Automation.Language.Parser]::ParseInput(
 if ($__vbotParseErrors) {
     throw [System.Management.Automation.ParseException]::new($__vbotParseErrors)
 }
+[AppDomain]::CurrentDomain.GetData('{key}').Observer = [VBotErrorObservation]::new(
+    $PSVersionTable.PSVersion.Major, $__vbotReceipt, $__vbotSshFrame)
 & ([AppDomain]::CurrentDomain.GetData('{key}').Prepare) $__vbotCommand
 if ([AppDomain]::CurrentDomain.GetData('{key}').Refused.Count) {
     throw [System.Management.Automation.ParseException]::new(

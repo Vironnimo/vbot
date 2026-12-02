@@ -16,7 +16,7 @@ import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import psutil  # type: ignore[import-untyped]
 import pytest
@@ -164,14 +164,97 @@ async def test_an_ssh_request_uses_closed_stdin_and_keeps_program_exit_and_outpu
         assert base.not_run_codes.get(code) == reason
         assert code == 7 or reason is not None
         assert process.request_received is (reason is None)
+        assert process.powershell_error is None
     finally:
         process.tree.close()
         process.close()
         await launcher.aclose()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("status", "error"), [(b"E", True), (b"C", False), (b"", None)])
+async def test_ssh_host_outcome_is_separate_from_streamed_command_bytes(
+    status: bytes, error: bool | None
+) -> None:
+    reader = asyncio.StreamReader()
+    child = cast(asyncio.subprocess.Process, SimpleNamespace(stdout=reader, _transport=None))
+    read_fd, writer = os.pipe()
+    process = PipeCommandProcess(child, FakeProcess(1).tree, writer=writer)
+    prefix = b"VBOT-SSH-test-"
+    marker = b"\x1e" + prefix
+    try:
+        process.send(PowerShellRequest(b".\n", {}, ssh_prefix=prefix))
+        reader.feed_data(prefix + b"R\r\n")
+        reader.feed_data(b"\xff\rprogressV")
+        assert await process.read() == b"\xff\rprogressV"
+        assert process.powershell_error is None
+        # A final, incomplete candidate is ordinary output on disconnect. An
+        # invalid candidate, including its record separator, is also output.
+        # Original UTF-8 bytes can straddle the control frame as well.
+        reader.feed_data(marker + b"X\r\n\xe2" + marker[:2])
+        assert await process.read() == marker + b"X\r\n\xe2"
+        if status:
+            reader.feed_data(marker[2:] + status + b"\r")
+            reading = asyncio.create_task(process.read())
+            await turns()
+            assert not reading.done()
+            reader.feed_data(b"\n")
+            await turns()
+            assert process.powershell_error is error
+            assert not reading.done()
+            reader.feed_data(b"\x82\xac\x00tail\r")
+            assert await reading == b"\x82\xac\x00tail\r"
+        reader.feed_eof()
+        if not status:
+            assert await process.read() == marker[:2]
+        assert await process.read() == b""
+        assert process.powershell_error is error
+    finally:
+        assert os.read(read_fd, 2) == b".\n"
+        os.close(read_fd)
+        process.close()
+
+
 def _tracker(pid: int) -> ProcessTree:
     raise AssertionError("the fake start tracks nothing")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("unavailable", ["-error", "-clean"])
+async def test_missing_observation_event_still_sends_the_acknowledged_request(
+    monkeypatch: pytest.MonkeyPatch, unavailable: str
+) -> None:
+    if sys.platform != "win32":
+        pytest.skip("Windows request events")
+    import _winapi
+
+    create_event = _winapi.CreateEventW
+    created: dict[str, int] = {}
+
+    def create(security: int, manual: bool, initial: bool, name: str) -> int:
+        if name.endswith(unavailable):
+            raise OSError("observation unavailable")
+        handle = create_event(security, manual, initial, name)
+        created[name] = handle
+        return handle
+
+    monkeypatch.setattr(_winapi, "CreateEventW", create)
+    read_fd, writer = os.pipe()
+    child = cast(asyncio.subprocess.Process, SimpleNamespace(_transport=None))
+    process = PipeCommandProcess(child, FakeProcess(1).tree, writer=writer)
+    try:
+        with os.fdopen(read_fd, "rb") as request:
+            process.send(powershell_request("1", ".", {}))
+            receipt = request.read().splitlines()[-1][1:].decode("ascii")
+        assert receipt in created
+        _winapi.SetEvent(created[receipt])
+        assert process.request_received is True
+        assert process.powershell_error is None
+        available = "-clean" if unavailable == "-error" else "-error"
+        _winapi.SetEvent(created[receipt + available])
+        assert process.powershell_error is (available == "-error")
+    finally:
+        process.close()
 
 
 class FakeShell(FakeProcess):
@@ -559,6 +642,7 @@ async def test_a_claimed_warm_shell_runs_the_command_in_its_workdir_and_environm
         )
         assert await manager.wait(handle.command_id, seconds=60) == "ended"
         report = manager.report(handle.command_id)
+        assert report.powershell_error is False
         transcript = report.transcript
         output = "".join(f"{line}\n" for line in (*transcript.head, *transcript.tail))
         return handle.pid, report.exit_code, output

@@ -105,7 +105,11 @@ class PipeCommandProcess:
         self._writer = writer
         self._child_exit = child_exit
         self._receipt: int | None = None
+        self._error_events: dict[bool, int] = {}
+        self._powershell_error: bool | None = None
         self._ssh_header: asyncio.Task[bytes] | None = None
+        self._ssh_outcome_prefix: bytes | None = None
+        self._ssh_pending = b""
         self._header_returned = False
         self._remote_refusal: int | None = None
 
@@ -126,7 +130,36 @@ class PipeCommandProcess:
             self._header_returned = True
             if initial:
                 return initial
+        while self._ssh_outcome_prefix is not None:
+            chunk = await stdout.read(_READ_BYTES)
+            if not chunk:
+                pending, self._ssh_pending = self._ssh_pending, b""
+                self._ssh_outcome_prefix = None
+                return pending
+            output = self._ssh_output(chunk, self._ssh_outcome_prefix)
+            if output:
+                return output
         return await stdout.read(_READ_BYTES)
+
+    def _ssh_output(self, chunk: bytes, prefix: bytes) -> bytes:
+        """Remove the confirmed host outcome. Deliver other bytes as they arrive."""
+        data, self._ssh_pending = self._ssh_pending + chunk, b""
+        last_start = data.rfind(b"\x1e")
+        if last_start < 0:
+            return data
+        error, clean = prefix + b"E\r\n", prefix + b"C\r\n"
+        for observed, frame in ((True, error), (False, clean)):
+            index = data.find(frame)
+            if index >= 0:
+                self._powershell_error = observed
+                self._ssh_outcome_prefix = None
+                return data[:index] + data[index + len(frame) :]
+        if len(data) - last_start < len(error):
+            tail = data[last_start:]
+            if error.startswith(tail) or clean.startswith(tail):
+                self._ssh_pending = tail
+                return data[:last_start]
+        return data
 
     async def wait(self) -> int:
         if self._child_exit is not None:
@@ -159,7 +192,9 @@ class PipeCommandProcess:
             suffix = await reader.readexactly(3)
         except asyncio.IncompleteReadError as error:
             return initial + error.partial
-        if suffix != b"R\r\n":
+        if suffix == b"R\r\n":
+            self._ssh_outcome_prefix = b"\x1e" + request.ssh_prefix
+        else:
             if suffix not in (b"0\r\n", b"1\r\n", b"2\r\n"):
                 return initial + suffix
             self._remote_refusal = min(request.not_run_codes) + int(suffix[:1])
@@ -176,6 +211,17 @@ class PipeCommandProcess:
 
             return _winapi.WaitForSingleObject(self._receipt, 0) == _winapi.WAIT_OBJECT_0
         return None
+
+    @property
+    def powershell_error(self) -> bool | None:
+        if sys.platform == "win32" and self._powershell_error is None and self._error_events:
+            import _winapi
+
+            for observed, event in self._error_events.items():
+                if _winapi.WaitForSingleObject(event, 0) == _winapi.WAIT_OBJECT_0:
+                    self._powershell_error = observed
+                    break
+        return self._powershell_error
 
     def interrupt(self) -> bool:
         if sys.platform == "win32":
@@ -205,6 +251,10 @@ class PipeCommandProcess:
         if sys.platform == "win32" and self._receipt is not None:
             import _winapi
 
+            self._powershell_error = self.powershell_error
+            for event in self._error_events.values():
+                _winapi.CloseHandle(event)
+            self._error_events.clear()
             _winapi.CloseHandle(self._receipt)
             self._receipt = None
         if self._child_exit is not None:
@@ -240,6 +290,13 @@ class PipeCommandProcess:
 
                 name = "Local\\vBot-shell-" + secrets.token_hex(16)
                 self._receipt = _winapi.CreateEventW(0, True, False, name)
+                for observed, suffix in ((True, "-error"), (False, "-clean")):
+                    # Outcome evidence is optional; the launch receipt alone
+                    # still confirms admission. A missing signal stays unknown.
+                    with contextlib.suppress(OSError):
+                        self._error_events[observed] = _winapi.CreateEventW(
+                            0, True, False, name + suffix
+                        )
                 data = request.with_receipt(name)
             else:
                 data = request

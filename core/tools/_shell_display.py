@@ -72,7 +72,13 @@ def command_result_details(data: JsonObject) -> list[JsonObject]:
         blocks.append(display_notice("warning", "; ".join(str(item) for item in failed)))
     hint = data.get("hint")
     if isinstance(hint, str) and hint.strip():
-        partial = status == "exited" and code == 0 and reported_powershell_error_hint(hint)
+        # Older results can carry an attributed diagnostic without a host signal.
+        evidence = data.get("powershell_error")
+        partial = (
+            status == "exited"
+            and code == 0
+            and (evidence is True or (evidence is None and reported_powershell_error_hint(hint)))
+        )
         blocks.append(display_notice("error" if partial else "info", f"Hint: {hint.strip()}"))
     processes = data.get("still_running")
     if isinstance(processes, list) and processes:

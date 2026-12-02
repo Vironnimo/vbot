@@ -231,19 +231,28 @@ async def test_creating_and_forking_a_session_preserve_its_operator_selection(
     monkeypatch.setattr(SshDirectory, "checked", lambda self: windows)
     checked_guards: list[bytes] = []
 
-    def refuse_guards(argv: list[str], marker: bytes, *, request: bytes) -> bool:
+    def refuse_guards(argv: list[str], *, request: bytes) -> bytes:
         assert argv[-2] == windows.host
-        assert marker.startswith(b"VBOT-SSH-") and marker.endswith(b"R\r\nvbot-ssh-guards")
         checked_guards.append(request)
-        return False
+        return b"windows policy refused guard setup"
 
-    monkeypatch.setattr(_ssh_process, "probe_command", refuse_guards)
+    monkeypatch.setattr(_ssh_process, "probe_output", refuse_guards)
     with bound_principal(HOST):
         failure = await rpc_error(
             state, "session.create", agent_id="coder", session_id="windows", ssh_directory=requested
         )
     assert failure["code"] == "invalid_request" and failure["data"] == {"reason": "shell"}
     assert len(checked_guards) == 1 and checked_guards[0].endswith(b"\n.\n")
+    # The guard proof is valid with or without the optional clean observation.
+    from core.tools.shell import check_ssh_workdir
+
+    with monkeypatch.context() as healthy:
+        healthy.setattr("core.tools._powershell.secrets.token_hex", lambda size: "ab" * size)
+        prefix = b"VBOT-SSH-" + b"ab" * 16 + b"-"
+        marker = prefix + b"R\r\nvbot-ssh-guards"
+        for reply in (marker, marker + b"\x1e" + prefix + b"C"):
+            healthy.setattr(_ssh_process, "probe_output", lambda *a, result=reply, **kw: result)
+            assert check_ssh_workdir(windows) == windows
     remote_fork = await state.runtime.chat_sessions.fork(SessionAddress(None, "coder", "ssh"))
     result = await rpc_result(state, "session.get", agent_id="coder", session_id=remote_fork.id)
     assert result["session"]["ssh_directory"] == canonical.to_dict()

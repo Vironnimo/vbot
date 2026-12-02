@@ -12,8 +12,104 @@ using System.Reflection;
 using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using Microsoft.Win32.SafeHandles;
 using Microsoft.PowerShell.Commands;
+// Observe only ErrorRecords marked for error display by the engine. Out-Default
+// still receives each original object and native programs keep their console pipes.
+public sealed class VBotErrorObservation {
+    // A shell process serves one request, including its nested host formatters.
+    // A warm shell has no observer until its request arrives.
+    internal static VBotErrorObservation Current;
+    static readonly PropertyInfo WriteStream = typeof(PSObject).GetProperty(
+        "WriteStream", BindingFlags.Instance | BindingFlags.NonPublic);
+    static readonly Type FormatEntry = typeof(PSObject).Assembly.GetType(
+        "Microsoft.PowerShell.Commands.Internal.Format.FormatEntryData");
+    static readonly Type RawTextEntry = typeof(PSObject).Assembly.GetType(
+        "Microsoft.PowerShell.Commands.Internal.Format.RawTextFormatEntry");
+    static readonly FieldInfo OutOfBand = FormatEntry == null ? null : FormatEntry.GetField("outOfBand");
+    static readonly FieldInfo FormatStream = FormatEntry == null ? null : FormatEntry.GetField("writeStream");
+    static readonly FieldInfo FormatInfo = FormatEntry == null ? null : FormatEntry.GetField("formatEntryInfo");
+    readonly bool legacyNote;
+    bool available, emitted, otherFormatter;
+    readonly string receipt, sshFrame;
+    public VBotErrorObservation(int version, string receipt, string sshFrame) {
+        legacyNote = version == 5;
+        available = legacyNote || (WriteStream != null && WriteStream.PropertyType.IsEnum &&
+            Enum.IsDefined(WriteStream.PropertyType, "Error"));
+        this.receipt = receipt;
+        this.sshFrame = sshFrame;
+        otherFormatter = FormatEntry == null;
+        Current = this;
+    }
+    static bool MayContainFormattedError(object entry) {
+        if (entry == null || entry.GetType() != FormatEntry) return false;
+        if (OutOfBand != null && object.Equals(OutOfBand.GetValue(entry), false)) return false;
+        var stream = FormatStream == null ? null : FormatStream.GetValue(entry);
+        if (stream == null) return true;
+        if (stream.ToString() == "Warning") return false;
+        var info = FormatInfo == null ? null : FormatInfo.GetValue(entry);
+        return !(stream.ToString() == "None" && info != null && info.GetType() == RawTextEntry);
+    }
+    public void Observe(PSObject value) {
+        if (!available || emitted || value == null) return;
+        try {
+            var entry = value.BaseObject;
+            var error = entry as ErrorRecord;
+            if (error == null) {
+                // A formatting cmdlet can turn both a displayed error and an
+                // ordinary object into the very same formatting instruction.
+                // In-band table rows, plain text and warnings remain identifiable.
+                if (MayContainFormattedError(entry)) otherFormatter = true;
+                return;
+            }
+            // Native stderr merged with 2>&1 travels as ErrorRecords even when
+            // the native program succeeds. It has no PowerShell failure status.
+            if (error.Exception is RemoteException && (error.FullyQualifiedErrorId == "NativeCommandError" ||
+                error.FullyQualifiedErrorId == "NativeCommandErrorMessage")) return;
+            if (legacyNote) {
+                var flag = value.Properties["writeErrorStream"] as PSNoteProperty;
+                if (flag == null || !object.Equals(flag.Value, true)) return;
+            } else if (WriteStream.GetValue(value, null).ToString() != "Error") return;
+            emitted = true;
+            Signal(true);
+        } catch { available = false; } // Observation must never alter the command.
+    }
+    void Signal(bool error) {
+        if (!string.IsNullOrEmpty(receipt)) {
+            try {
+                using (var handle = EventWaitHandle.OpenExisting(receipt + (error ? "-error" : "-clean")))
+                    handle.Set();
+            } catch { } // Standalone callers can omit the diagnostic events.
+        }
+        if (!string.IsNullOrEmpty(sshFrame)) {
+            try {
+                var frame = Encoding.ASCII.GetBytes("\u001e" + sshFrame + (error ? "E" : "C") + "\r\n");
+                var stdout = Console.OpenStandardOutput();
+                stdout.Write(frame, 0, frame.Length);
+                stdout.Flush();
+            } catch { } // A lost connection leaves the observation unknown.
+        }
+    }
+    public void Finish(bool completed) {
+        if (completed && available && !emitted && !otherFormatter) Signal(false);
+    }
+    internal void MissedFormatter() { otherFormatter = true; }
+}
+// No Cmdlet attributes: importing the guarded cmdlets does not export these
+// classes. The runner selects them after resolving the original cmdlet.
+public sealed class VBotObservedOutDefault : OutDefaultCommand {
+    protected override void ProcessRecord() {
+        if (VBotErrorObservation.Current != null) VBotErrorObservation.Current.Observe(InputObject);
+        base.ProcessRecord();
+    }
+}
+public sealed class VBotObservedOutHost : OutHostCommand {
+    protected override void ProcessRecord() {
+        if (VBotErrorObservation.Current != null) VBotErrorObservation.Current.Observe(InputObject);
+        base.ProcessRecord();
+    }
+}
 public sealed class VBotPowerShellHost : PSHost, IHostSupportsInteractiveSession {
     readonly PSHost inner;
     bool promptInputEnded;
@@ -90,10 +186,41 @@ public sealed class VBotPowerShellHost : PSHost, IHostSupportsInteractiveSession
         }
     }
     public EventHandler<CommandLookupEventArgs> LookupHook { get { return OnCommandLookup; } }
+    static bool? LookingUpCommandProcessor() {
+        // PostCommandLookupAction also runs for public GetCommand metadata
+        // queries. Substitute only during a named command's actual invocation.
+        var frames = new System.Diagnostics.StackTrace().GetFrames();
+        if (frames == null) return null;
+        foreach (var frame in frames) {
+            var method = frame.GetMethod();
+            if (method == null) continue;
+            if (method.DeclaringType == typeof(CommandInvocationIntrinsics)) return false;
+            if (method.Name == "LookupCommandProcessor" && method.DeclaringType != null &&
+                method.DeclaringType.FullName == "System.Management.Automation.CommandDiscovery") return true;
+        }
+        return null;
+    }
+    static void ObserveHostFormatter(CommandLookupEventArgs lookup, CmdletInfo cmdlet) {
+        try {
+            var invoking = LookingUpCommandProcessor();
+            if (invoking == false) return;
+            if (invoking == true) {
+                lookup.Command = new CmdletInfo(cmdlet.Name, cmdlet.ImplementingType == typeof(OutHostCommand)
+                    ? typeof(VBotObservedOutHost) : typeof(VBotObservedOutDefault));
+                return;
+            }
+        } catch { } // Keep the actual command and its native-exit attribution.
+        if (VBotErrorObservation.Current != null) VBotErrorObservation.Current.MissedFormatter();
+    }
     void OnCommandLookup(object sender, CommandLookupEventArgs lookup) {
         try {
             var command = lookup.Command;
             if (command is AliasInfo) command = ((AliasInfo)command).ResolvedCommand;
+            var cmdlet = command as CmdletInfo;
+            // Explicit host formatters consume their input before it reaches the
+            // outer Out-Default. Preserve user functions and other overrides.
+            if (cmdlet != null && (cmdlet.ImplementingType == typeof(OutHostCommand) ||
+                cmdlet.ImplementingType == typeof(OutDefaultCommand))) ObserveHostFormatter(lookup, cmdlet);
             if (command is ExternalScriptInfo) RecordCommand();
         }
         catch { Record = null; NativeExit = null; }

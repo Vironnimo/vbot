@@ -394,6 +394,22 @@ cancellation. Durable regressions live in `test_powershell.py` and `test_shell.p
 
 ## Failure hints (`shell_hints.py`)
 
+- An emitted PowerShell error that reached the host despite a normal exit 0 adds
+  `powershell_error: true` to the shell result and `background_tasks status`. Their
+  details show one error notice, and the background delivery carries the same hint.
+  A more specific attributed PowerShell diagnostic supplies the explanation when
+  available. Otherwise the hint identifies the observed error and preserves any
+  independent advice about a failed child program. A confirmed absence suppresses
+  PowerShell error diagnoses derived from command output. The exit code, output,
+  and native program outcomes keep their own meanings. Background checkpoints
+  retain the optional signal. The host observes ordinary pipeline output and
+  direct calls to PowerShell's `Out-Host` and `Out-Default`. If a formatter
+  has already converted an error into a display instruction that can also
+  represent ordinary data, the observation stays unknown unless the host also
+  saw an emitted error. A script that invokes a previously obtained formatter
+  CmdletInfo or runs its own SDK pipeline can bypass these observation points.
+  Unknown observations and older results use the attribution rules below.
+
 - A reported NonInteractive prompt refusal also gets the existing prompt hint after exit code 0 when the command invokes Read-Host/Get-Credential or the displayed cmdlet error belongs to this command; reading a prompt error from a log does not qualify.
 
 - At exit code 0, a PowerShell cmdlet error gets a hint when the command calls

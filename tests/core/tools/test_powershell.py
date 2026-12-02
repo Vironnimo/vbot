@@ -60,6 +60,7 @@ def test_ssh_stock_windows_powershell_runs_pipelines_with_guarded_cmdlets(tmp_pa
         "Get-ChildItem | ForEach-Object { $_.Name }; "
         "try { Move-Item -LiteralPath (Get-Location).Path -Destination ../moved } "
         "catch { $_.FullyQualifiedErrorId }; "
+        "[int]'invalid-number'; "
         "function Invoke-Native { cmd.exe /c exit 13 }; Invoke-Native",
     )
     assert isinstance(start.request, PowerShellRequest)
@@ -81,7 +82,9 @@ def test_ssh_stock_windows_powershell_runs_pipelines_with_guarded_cmdlets(tmp_pa
     assert start.request.ssh_prefix and result.stdout.startswith(
         start.request.ssh_prefix + b"R\r\n"
     )
-    assert result.returncode == 13 and not result.stderr, result.stderr
+    assert result.stdout.count(b"\x1e" + start.request.ssh_prefix + b"E\r\n") == 1
+    assert result.returncode == 13, result.stderr
+    assert b"invalid-number" in result.stdout + result.stderr
     assert b"canary" in result.stdout and b"VBotProtectedFolder" in result.stdout
     assert canary.read_text(encoding="utf-8") == "preserved"
 
@@ -753,10 +756,45 @@ async def test_exit_status_follows_the_last_statement_and_output_is_the_commands
 
 
 @pytest.mark.asyncio
+async def test_error_observation_distinguishes_the_same_visible_diagnostic(tmp_path: Path) -> None:
+    # Only the first invocation sends a marked ErrorRecord to the final formatter.
+    # The second prints the same diagnostic after handling its own errors.
+    failed = await _report(tmp_path, "[int]'not-a-number'; 'finished'")
+    assert failed.exit_code == 0 and failed.powershell_error is True
+    lines = (*failed.transcript.head, *failed.transcript.tail)
+    assert any("not-a-number" in line for line in lines)
+    (tmp_path / "previous.log").write_text("\n".join(lines), encoding="utf-8")
+    clean = await _report(
+        tmp_path,
+        "try { [int]'caught' } catch {}; & { [int]'redirected' } 2>$null; "
+        "Write-Error 'silent' -ErrorAction SilentlyContinue; "
+        "$captured = & { Write-Error 'captured' } 2>&1; "
+        "Get-Content -LiteralPath previous.log | Format-List | Out-Host; exit 0",
+    )
+    assert clean.exit_code == 0 and clean.powershell_error is False
+    assert (*clean.transcript.head, *clean.transcript.tail) == lines
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "sink,observed", [("Out-Host", True), ("Out-Default", True), ("Format-List", None)]
+)
+async def test_observed_source_of_a_formatted_error(
+    tmp_path: Path, sink: str, observed: bool | None
+) -> None:
+    report = await _report(tmp_path, f"& {{ Write-Error 'inner-error' }} 2>&1 | {sink}; 'done'")
+    assert report.exit_code == 0 and report.powershell_error is observed
+    assert any("inner-error" in line for line in (*report.transcript.head, *report.transcript.tail))
+
+
+@pytest.mark.asyncio
 async def test_the_command_starts_like_a_new_shell(tmp_path: Path) -> None:
     # Errors recorded before the command, as the bootstrap's own can be, are gone.
     prefix = "Write-Error 'before-sentinel' -ErrorAction SilentlyContinue; "
-    names = "(Get-Variable).Name -join ','\n(Get-ChildItem function:).Name -join ','"
+    names = (
+        "(Get-Variable).Name -join ','\n(Get-ChildItem function:).Name -join ','; "
+        "$ExecutionContext.InvokeCommand.GetCommand('Out-Host', 'Cmdlet').ImplementingType.FullName"
+    )
     command = (
         f"{names}\n'errors: ' + $Error.Count + ', last exit code: ' + ($null -eq $LASTEXITCODE)\n"
         # Traces and error positions show the command's own lines and none of vBot's.
@@ -781,9 +819,9 @@ async def test_the_command_starts_like_a_new_shell(tmp_path: Path) -> None:
 
     assert code == 1
     lines = output.splitlines()
-    # The same variables and functions as a new pwsh: none of the bootstrap's.
-    assert lines[:2] == new_shell.decode().splitlines()
-    assert lines[2] == "errors: 0, last exit code: True"
+    # Variable and function names and public cmdlet metadata match a new pwsh.
+    assert lines[:3] == new_shell.decode().splitlines()
+    assert lines[3] == "errors: 0, last exit code: True"
     assert [line for line in lines if line.startswith("DEBUG:")] == [
         "DEBUG:    6+  >>>> f",
         "DEBUG:    5+ function f  >>>> { cmd /c exit 4 }",

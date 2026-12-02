@@ -237,6 +237,11 @@ class CommandCheckpoints:
             "log_path": str(report.log_path) if report.log_path is not None else None,
             "failed_programs": list(report.failed_programs),
             "jobs_ended": report.jobs_ended,
+            **(
+                {"powershell_error": report.powershell_error}
+                if report.powershell_error is not None
+                else {}
+            ),
             "output_incomplete": report.output_incomplete,
             "output_from_checkpoint": report.output_from_checkpoint,
             "log_loss": (
@@ -740,6 +745,7 @@ def _report(row: dict[str, Any]) -> CommandReport:
             else None
         ),
         jobs_ended=bool(state.get("jobs_ended", False)),
+        powershell_error=state.get("powershell_error"),
         output_incomplete=bool(state.get("output_incomplete", False)),
         output_from_checkpoint=bool(state.get("output_from_checkpoint", False)),
     )
