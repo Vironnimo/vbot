@@ -17,9 +17,9 @@
   },
   "rules": [
     {
-      "when": {"ids": ["minimax-m3.1-flash", "beam"]},
+      "when": {"ids": ["minimax-m3.1-flash", "beam", "glm-5.4"]},
       "set": {"reasoning": {"off": "low"}},
-      "note": "M3.1 Flash (2026-10-19) and Beam (2026-11-04) keep reasoning when sent none; use the accepted low effort for an off selection."
+      "note": "These Models still return reasoning at none. Send their lowest supported effort for an off selection."
     },
     {
       "when": {
@@ -32,6 +32,7 @@
           "glm-5.2",
           "glm-5.3",
           "glm-5.3-flash",
+          "glm-5.4",
           "gpt-oss:120b",
           "gpt-oss:20b",
           "kimi-k2.6",
@@ -81,9 +82,9 @@
       "note": "Earlier Reasoning is ignored on this gateway, so it is not replayed."
     },
     {
-      "when": {"ids": ["deepseek-v4.1-flash", "deepseek-v4.1-flash:1017"]},
+      "when": {"ids": ["deepseek-v4.1-flash", "deepseek-v4.1-flash:1017", "glm-5.4"]},
       "set": {"media": {"types": ["image/jpeg", "image/png", "image/webp"]}},
-      "note": "DeepSeek V4.1 Flash carries JPEG, PNG and WebP images only. The 1017 version accepted all three and rejected GIF with HTTP 400 invalid image input on 2026-10-18."
+      "note": "These Models accept JPEG, PNG and WebP. Direct GIF input returns HTTP 400 invalid image input."
     },
     {
       "when": {"ids": ["deepseek-v4.1-flash"]},

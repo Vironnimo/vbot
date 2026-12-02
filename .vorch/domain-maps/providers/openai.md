@@ -218,6 +218,8 @@ The public Model pages and API changelog document `gpt-6-sol` and `gpt-6-luna` o
 
 ## Per-Model `connections` Allowlist
 
+The 2026-12-02 Codex catalog omitted `gpt-5.6-sol` and `gpt-5.6-terra`. Both exact ids still answered streamed requests on `subscription`. Their Overrides join the canonical Model and retain the previously reported 272,000-token subscription window, 1,050,000-token Platform window and supported parameters.
+
 Each `Model` carries `connections: tuple[str, ...]`, loaded from `Model.connections` in the sanitized catalog:
 
 - Empty tuple means the model is valid on every connection of its provider.

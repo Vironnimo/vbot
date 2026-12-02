@@ -186,6 +186,7 @@ _OLLAMA_CLOUD_REPLAY = {
     "glm-5.2": "full_history",
     "glm-5.3": "full_history",
     "glm-5.3-flash": "full_history",
+    "glm-5.4": "full_history",
     "gpt-oss:120b": "none",
     "gpt-oss:20b": "none",
     "kimi-k2.6": "current_run",
@@ -226,6 +227,7 @@ def test_ollama_cloud_gateway_output_limits(registry: ModelRegistry) -> None:
     limits = {
         "deepseek-v4-pro:0813": 65_536,
         "glm-5.2": 131_072,
+        "glm-5.4": 131_072,
         "kimi-k2.7-code": 262_144,
         "kimi-k3.1-pro": 1_048_576,
         "minimax-m3": 131_072,
@@ -246,6 +248,7 @@ def test_ollama_cloud_reasoning_controls(registry: ModelRegistry) -> None:
         "deepseek-v4.1-flash": ladder,
         "deepseek-v4-pro:0813": ladder,
         "glm-5.3": ladder,
+        "glm-5.4": ladder,
         "kimi-k3.1-pro": (True, "levels", ("low", "medium", "high", "max")),
         "minimax-m3": (True, None, ()),
         "minimax-m3.1-flash": (True, "levels", ("low", "medium", "high", "xhigh", "max")),
@@ -303,15 +306,13 @@ def test_opencode_go_current_endpoint_profiles_load(registry: ModelRegistry) -> 
         ),
         "gemini": ("gemini-4-argon",),
         "chat_completions": (
-            "beam-free",
+            "beam-contributor",
             "iceman-contributor-free",
-            "hy4-flash-free",
-            "hungerg-free",
+            "hy4-flash",
             "glm-5.3-flash",
             "glm-5.3",
             "kimi-k3",
             "kimi-k3.1-pro",
-            "kimi-k2.7-code",
             "longcat-2.5",
             "deepseek-v4.1-flash",
             "deepseek-v4-pro",
@@ -321,7 +322,7 @@ def test_opencode_go_current_endpoint_profiles_load(registry: ModelRegistry) -> 
             "hy4",
             "hy3",
             "minimax-m3.1-flash",
-            "step-5-preview",
+            "step-5",
         ),
         "messages": (
             "minimax-m3",
@@ -409,17 +410,17 @@ _FIVE_LEVELS = (True, "levels", ("low", "medium", "high", "xhigh", "max"))
             id="minimax-m3.1-flash",
         ),
         pytest.param(
-            "step-5-preview",
+            "step-5",
             {
-                "name": "Step 5 Preview",
+                "name": "Step 5",
                 "context_window": 1_000_000,
                 "max_output_tokens": 65_536,
                 "tools": True,
                 "vision": True,
-                "reasoning": (True, "levels", ("low", "medium", "high")),
+                "reasoning": (True, None, ()),
                 "replay_scope": "full_history",
             },
-            id="step-5-preview",
+            id="step-5",
         ),
         *(
             pytest.param(
@@ -479,7 +480,7 @@ def test_zen_snapshot_serves_models_only_on_admitted_connections(
 
     assert usable
     assert {model.model_id for model in usable}.isdisjoint(provider.catalog_exclusions)
-    api_key_restricted = {"beam-free", "glm-5.3-flash-free", "nemotron-3.5-super-vl-free"}
+    api_key_restricted = {"glm-5.3-flash-free", "nemotron-3.5-super-vl-free"}
     for model in usable:
         expected = {"account"} if model.model_id in api_key_restricted else {"api-key", "account"}
         assert set(model.connections) == expected

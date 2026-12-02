@@ -513,10 +513,10 @@ async def test_readable_reasoning_replays_under_exactly_one_carrier(
     await adapter.aclose()
 
 
-@pytest.mark.parametrize("model_id", [V41, "deepseek-v4.1-flash:1017"])
+@pytest.mark.parametrize("model_id", [V41, "deepseek-v4.1-flash:1017", "glm-5.4"])
 @respx.mock
 @pytest.mark.asyncio
-async def test_v41_image_profile_converts_gif_before_cloud_request(model_id: str) -> None:
+async def test_image_profile_converts_unsupported_gif_before_cloud_request(model_id: str) -> None:
     adapter = bundled_cloud_adapter()
     route = respx.post(CLOUD_CHAT_URL).mock(
         return_value=httpx.Response(200, json=CLOUD_TEXT_RESPONSE)
@@ -562,6 +562,7 @@ async def test_v41_image_profile_converts_gif_before_cloud_request(model_id: str
     [
         (V41, 393_216),
         ("deepseek-v4.1-flash:1017", 384_000),
+        ("glm-5.4", 131_072),
         ("kimi-k3.1-pro", 131_072),
         ("minimax-m3.1-flash", 512_000),
         ("mimo-v2.6-flash", 131_072),
@@ -627,6 +628,7 @@ async def test_cloud_models_replay_persisted_reasoning_on_fresh_adapter(
         assert payload["model"] == model_id
         expected_effort = {
             ("beam", "none"): "low",
+            ("glm-5.4", "none"): "low",
             ("minimax-m3.1-flash", "none"): "low",
             ("muse-spark-open", "xhigh"): "xhigh",
         }.get((model_id, effort), wire_effort)

@@ -44,12 +44,6 @@
     },
     "gemini-4-argon": {
       "name": "Gemini 4 Argon"
-    },
-    "beam-free": {
-      "name": "Beam Free"
-    },
-    "step-5-preview": {
-      "name": "Step 5 Preview"
     }
   }
 }

@@ -1,5 +1,5 @@
 {
-  "fetched_at": "2026-11-25T10:21:02.595910+00:00",
+  "fetched_at": "2026-12-02T22:42:57.118919+00:00",
   "models": {
     "beam": {
       "capabilities": {
@@ -613,7 +613,7 @@
       ],
       "context_window": 1048576,
       "family": "inkling-small",
-      "max_output_tokens": 131072,
+      "max_output_tokens": 262144,
       "metadata": {
         "ollama": {
           "remote": true

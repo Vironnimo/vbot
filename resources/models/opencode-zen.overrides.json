@@ -65,9 +65,6 @@
     "qwen3.8-max": {
       "name": "Qwen3.8 Max"
     },
-    "beam-free": {
-      "name": "Beam Free"
-    },
     "nemotron-3.5-super-vl-free": {
       "name": "Nemotron 3.5 Super VL Free"
     }

@@ -1,5 +1,5 @@
 {
-  "fetched_at": "2026-11-25T10:21:00.267968+00:00",
+  "fetched_at": "2026-12-02T22:42:57.124613+00:00",
   "models": {
     "claude-fable-5": {
       "canonical": "anthropic/claude-fable-5",
@@ -30,7 +30,9 @@
           "chat",
           "text_output",
           "image_input",
-          "image_understanding"
+          "image_understanding",
+          "file_input",
+          "file_understanding"
         ],
         "tools": true,
         "vision": true
@@ -86,7 +88,9 @@
           "chat",
           "text_output",
           "image_input",
-          "image_understanding"
+          "image_understanding",
+          "file_input",
+          "file_understanding"
         ],
         "tools": true,
         "vision": true
@@ -142,7 +146,9 @@
           "chat",
           "text_output",
           "image_input",
-          "image_understanding"
+          "image_understanding",
+          "file_input",
+          "file_understanding"
         ],
         "tools": true,
         "vision": true
@@ -191,7 +197,9 @@
           "chat",
           "text_output",
           "image_input",
-          "image_understanding"
+          "image_understanding",
+          "file_input",
+          "file_understanding"
         ],
         "tools": true,
         "vision": true
@@ -247,7 +255,9 @@
           "chat",
           "text_output",
           "image_input",
-          "image_understanding"
+          "image_understanding",
+          "file_input",
+          "file_understanding"
         ],
         "tools": true,
         "vision": true
@@ -308,7 +318,9 @@
           "chat",
           "text_output",
           "image_input",
-          "image_understanding"
+          "image_understanding",
+          "file_input",
+          "file_understanding"
         ],
         "tools": true,
         "vision": true
@@ -363,7 +375,9 @@
           "chat",
           "text_output",
           "image_input",
-          "image_understanding"
+          "image_understanding",
+          "file_input",
+          "file_understanding"
         ],
         "tools": true,
         "vision": true
@@ -419,7 +433,9 @@
           "chat",
           "text_output",
           "image_input",
-          "image_understanding"
+          "image_understanding",
+          "file_input",
+          "file_understanding"
         ],
         "tools": true,
         "vision": true
@@ -475,7 +491,9 @@
           "chat",
           "text_output",
           "image_input",
-          "image_understanding"
+          "image_understanding",
+          "file_input",
+          "file_understanding"
         ],
         "tools": true,
         "vision": true
@@ -531,7 +549,9 @@
           "chat",
           "text_output",
           "image_input",
-          "image_understanding"
+          "image_understanding",
+          "file_input",
+          "file_understanding"
         ],
         "tools": true,
         "vision": true
@@ -587,7 +607,9 @@
           "chat",
           "text_output",
           "image_input",
-          "image_understanding"
+          "image_understanding",
+          "file_input",
+          "file_understanding"
         ],
         "tools": true,
         "vision": true
@@ -612,55 +634,6 @@
           "output": 20.0
         },
         "source": "models.dev:anthropic/claude-opus-5-5"
-      }
-    },
-    "claude-sonnet-4-5-20250929": {
-      "canonical": "anthropic/claude-sonnet-4-5-20250929",
-      "capabilities": {
-        "input_modalities": [
-          "text",
-          "image",
-          "pdf"
-        ],
-        "json_mode": true,
-        "output_modalities": [
-          "text"
-        ],
-        "reasoning": {
-          "control": "budget",
-          "supported": true
-        },
-        "supported_parameters": [],
-        "supported_voices": [],
-        "task_types": [
-          "chat",
-          "text_output",
-          "image_input",
-          "image_understanding"
-        ],
-        "tools": true,
-        "vision": true
-      },
-      "connections": [
-        "api-key"
-      ],
-      "context_window": 200000,
-      "family": "claude-sonnet",
-      "max_output_tokens": 64000,
-      "metadata": {
-        "anthropic": {
-          "supports_temperature": true
-        }
-      },
-      "name": "Claude Sonnet 4.5",
-      "pricing": {
-        "rates": {
-          "cache_read": 0.3,
-          "cache_write": 3.75,
-          "input": 3.0,
-          "output": 15.0
-        },
-        "source": "models.dev:anthropic/claude-sonnet-4-5-20250929"
       }
     },
     "claude-sonnet-4-6": {
@@ -691,7 +664,9 @@
           "chat",
           "text_output",
           "image_input",
-          "image_understanding"
+          "image_understanding",
+          "file_input",
+          "file_understanding"
         ],
         "tools": true,
         "vision": true
@@ -747,7 +722,9 @@
           "chat",
           "text_output",
           "image_input",
-          "image_understanding"
+          "image_understanding",
+          "file_input",
+          "file_understanding"
         ],
         "tools": true,
         "vision": true
@@ -803,7 +780,9 @@
           "chat",
           "text_output",
           "image_input",
-          "image_understanding"
+          "image_understanding",
+          "file_input",
+          "file_understanding"
         ],
         "tools": true,
         "vision": true

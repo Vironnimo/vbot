@@ -116,15 +116,27 @@
       }
     },
     "gpt-5.6-sol": {
+      "canonical": "openai/gpt-5.6-sol",
       "connections": ["api-key", "subscription"],
+      "context_window": 272000,
       "connection_context_windows": {
         "api-key": 1050000
+      },
+      "capabilities": {
+        "json_mode": true,
+        "supported_parameters": ["parallel_tool_calls", "reasoning", "response_format", "tools"]
       }
     },
     "gpt-5.6-terra": {
+      "canonical": "openai/gpt-5.6-terra",
       "connections": ["api-key", "subscription"],
+      "context_window": 272000,
       "connection_context_windows": {
         "api-key": 1050000
+      },
+      "capabilities": {
+        "json_mode": true,
+        "supported_parameters": ["parallel_tool_calls", "reasoning", "response_format", "tools"]
       }
     },
     "tts-1": {

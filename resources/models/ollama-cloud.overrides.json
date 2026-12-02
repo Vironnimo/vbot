@@ -51,6 +51,25 @@
                 }
             }
         },
+        "glm-5.4": {
+            "name": "GLM-5.4",
+            "family": "glm",
+            "connections": ["api-key"],
+            "context_window": 1048576,
+            "max_output_tokens": 131072,
+            "recommended_temperature": 1.0,
+            "recommended_top_p": 0.95,
+            "metadata": {"ollama": {"remote": true}},
+            "capabilities": {
+                "input_modalities": ["text", "image"],
+                "output_modalities": ["text"],
+                "tools": true,
+                "vision": true,
+                "json_mode": false,
+                "supported_parameters": ["max_tokens", "reasoning_effort", "temperature", "tools", "top_p"],
+                "reasoning": {"supported": true, "control": "levels", "levels": ["low", "high", "max"]}
+            }
+        },
         "minimax-m3": {
             "capabilities": {
                 "reasoning": {

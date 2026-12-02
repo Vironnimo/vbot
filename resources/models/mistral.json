@@ -1,5 +1,5 @@
 {
-  "fetched_at": "2026-11-25T10:21:00.806633+00:00",
+  "fetched_at": "2026-12-02T22:42:57.125278+00:00",
   "models": {
     "codestral-2508": {
       "canonical": "mistral/codestral-2508",
@@ -792,38 +792,6 @@
       "context_window": 262144,
       "max_output_tokens": null,
       "name": "mistral-medium-latest"
-    },
-    "mistral-medium-c21211-r0-75": {
-      "capabilities": {
-        "input_modalities": [
-          "text",
-          "image"
-        ],
-        "json_mode": true,
-        "output_modalities": [
-          "text"
-        ],
-        "reasoning": {
-          "supported": true
-        },
-        "supported_parameters": [
-          "reasoning",
-          "response_format",
-          "tools"
-        ],
-        "supported_voices": [],
-        "task_types": [
-          "chat",
-          "text_output",
-          "image_input",
-          "image_understanding"
-        ],
-        "tools": true,
-        "vision": true
-      },
-      "context_window": 262144,
-      "max_output_tokens": null,
-      "name": "mistral-medium-3-5"
     },
     "mistral-medium-latest": {
       "canonical": "mistral/mistral-medium-latest",
@@ -1954,7 +1922,7 @@
       "pricing": {
         "rates": {
           "input": 0.1,
-          "output": 0.4
+          "output": 0.3
         },
         "source": "models.dev:mistral/voxtral-small-2507"
       }
@@ -1997,7 +1965,7 @@
       "pricing": {
         "rates": {
           "input": 0.1,
-          "output": 0.4
+          "output": 0.3
         },
         "source": "models.dev:mistral/voxtral-small-latest"
       }
