@@ -630,6 +630,7 @@
   class="session-drawer"
   class:session-drawer--resizing={resizing}
   aria-label={t('sessions.title')}
+  data-floating-beside
   style:--session-drawer-width={`${sessionListWidth.value}px`}
 >
   {#snippet sessionControls()}

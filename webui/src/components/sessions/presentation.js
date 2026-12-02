@@ -42,21 +42,26 @@ export function sessionHoverDetails(
   session,
   { sessions = [], agents = [], nowMs = Date.now() } = {},
 ) {
-  const lastActive = session.last_active_at ?? session.created_at;
+  const lastActive = formatMoment(
+    session.last_active_at ?? session.created_at,
+    { nowMs },
+  );
+  const created = session.created_at
+    ? formatMoment(session.created_at, { nowMs })
+    : '';
   const rows = [
     ...(session.owner_name
       ? [{ label: t('sessions.details.agent'), value: session.owner_name }]
       : []),
     {
       label: t('sessions.last_active'),
-      value: formatMoment(lastActive, { nowMs }) || t('common.unknown'),
+      value: lastActive || t('common.unknown'),
     },
   ];
-  if (session.created_at && session.created_at !== lastActive) {
-    rows.push({
-      label: t('sessions.details.created'),
-      value: formatMoment(session.created_at, { nowMs }),
-    });
+  // A Session started and last active within the same minute reads the same
+  // moment twice.
+  if (created && created !== lastActive) {
+    rows.push({ label: t('sessions.details.created'), value: created });
   }
   if (session.source_channel_id) {
     rows.push({

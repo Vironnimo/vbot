@@ -490,7 +490,7 @@ describe('Skills manager', () => {
     const card = document.getElementById('app-tooltip');
     expect(card.querySelector('.app-tooltip__title').textContent).toBe('Main');
     expect(card.querySelector('.app-tooltip__text').textContent).toBe(
-      t('skills.collectionCount.agent', { count: 3 }),
+      t('skills.collectionHint.agent'),
     );
   });
 

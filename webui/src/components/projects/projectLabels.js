@@ -1,7 +1,6 @@
 import { sshLocation } from '$lib/computers.svelte.js';
 import { t } from '$lib/i18n.js';
 import { needsRePoint } from '$lib/projectsView.js';
-import { formatMoment } from '$lib/timeText.js';
 
 const FORMAT_LABELS = Object.freeze({
   opencode: () => t('projects.format.opencode'),
@@ -23,10 +22,10 @@ export function projectLocation(project) {
 
 /**
  * Details card of a Project list row: why it needs re-pointing (lead), the
- * complete repository path, id (when a name leads) and when
- * it was added. Selectable, so the path can be copied.
+ * complete repository path the row clips, and the id when a different name
+ * leads. Selectable, so the path can be copied.
  */
-export function projectRowDetails(project, { nowMs = Date.now() } = {}) {
+export function projectRowDetails(project) {
   const name = project?.display_name || '';
   return {
     title: name || project?.project_id || '',
@@ -39,12 +38,9 @@ export function projectRowDetails(project, { nowMs = Date.now() } = {}) {
       },
       {
         label: t('projects.details.id'),
-        value: name ? project?.project_id || '' : '',
+        value:
+          name && name !== project?.project_id ? project?.project_id || '' : '',
         mono: true,
-      },
-      {
-        label: t('projects.details.added'),
-        value: formatMoment(project?.created_at, { nowMs }),
       },
     ],
     placement: 'right',

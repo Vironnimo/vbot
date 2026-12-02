@@ -3,7 +3,8 @@
   // with its resize separator. `paneKey` names the stored width, so each view
   // remembers its own; `storage` replaces the browser's `localStorage`, as an
   // Extension page passes `client.paneWidthStorage`. Narrow layouts that stack
-  // or hide the pane keep their own width and hide the separator.
+  // or hide the pane keep their own width and hide the separator. Its rows'
+  // side tooltips sit beyond its edge (`data-floating-beside`, lib/tooltip.js).
   import { onMount } from 'svelte';
   import { createPaneWidth } from '../../lib/paneWidth.svelte.js';
   import { t } from '../../lib/i18n.js';
@@ -35,6 +36,7 @@
   class={['secondary-pane', className]}
   class:secondary-pane--resizing={resizing}
   style:--secondary-pane-width={`${width.value}px`}
+  data-floating-beside
   {...rest}
 >
   {@render children?.()}

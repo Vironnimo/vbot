@@ -771,6 +771,7 @@
   <div class="agents-layout">
     {#if !boundProfile}<AgentListPane
         {agents}
+        projects={availableProjects}
         selectedAgentId={pinnedPaneOpen ? '' : selectedAgentId}
         {sharedDefaultsOpen}
         onOpenSharedDefaults={() => navigation.navigate([DEFAULTS_PLACE])}

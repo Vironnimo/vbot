@@ -19,7 +19,9 @@ function clamp(value, min, max) {
   return Math.min(Math.max(min, value), Math.max(min, max));
 }
 
-function fits(side, rect, width, height) {
+// `rect` is the anchor; `beside` the box whose left and right edges a side
+// placement keeps clear (the anchor itself, or the sidebar holding it).
+function fits(side, rect, beside, width, height) {
   switch (side) {
     case 'top':
       return rect.top - ANCHOR_OFFSET - height >= EDGE_PADDING;
@@ -30,17 +32,26 @@ function fits(side, rect, width, height) {
       );
     case 'right':
       return (
-        rect.right + ANCHOR_OFFSET + width <= window.innerWidth - EDGE_PADDING
+        beside.right + ANCHOR_OFFSET + width <= window.innerWidth - EDGE_PADDING
       );
     default:
-      return rect.left - ANCHOR_OFFSET - width >= EDGE_PADDING;
+      return beside.left - ANCHOR_OFFSET - width >= EDGE_PADDING;
   }
 }
 
-function chooseSide(preferred, rect, width, height) {
-  const candidates = [preferred, OPPOSITE[preferred], 'top', 'bottom'];
-  const side = candidates.find((candidate) =>
-    fits(candidate, rect, width, height),
+// The preferred side, its opposite, then above and below; an anchor too tall
+// for either (a full-height separator) still gets a side before clamping.
+function chooseSide(preferred, rect, beside, width, height) {
+  const candidates = new Set([
+    preferred,
+    OPPOSITE[preferred],
+    'top',
+    'bottom',
+    'right',
+    'left',
+  ]);
+  const side = [...candidates].find((candidate) =>
+    fits(candidate, rect, beside, width, height),
   );
   if (side) {
     return side;
@@ -49,27 +60,43 @@ function chooseSide(preferred, rect, width, height) {
   return rect.top >= window.innerHeight - rect.bottom ? 'top' : 'bottom';
 }
 
+// A sidebar (any ancestor marked `data-floating-beside`, such as a Secondary
+// pane or the Session list) keeps side placements of its rows outside it, so
+// a row's details never cover the list itself.
+function besideBox(anchor, rect) {
+  const sidebar = anchor.closest?.('[data-floating-beside]');
+  return sidebar ? sidebar.getBoundingClientRect() : rect;
+}
+
 /**
  * Position `element` (position: fixed, already measurable) against `anchor`
  * on the preferred side, flipping to the opposite side and then above/below
  * when it does not fit, always clamped to the viewport. Top and bottom
- * placements center horizontally on the anchor, side placements vertically.
- * The chosen side is exposed as `data-floating-side` so the entry motion
- * starts from the anchor.
+ * placements center horizontally on the anchor, side placements vertically;
+ * inside a `data-floating-beside` sidebar a side placement starts beyond the
+ * sidebar's edge instead of the anchor's. The chosen side is exposed as
+ * `data-floating-side` so the entry motion starts from the anchor.
  */
 export function positionFloating(anchor, element, placement) {
   const rect = anchor.getBoundingClientRect();
+  const beside = besideBox(anchor, rect);
   const width = element.offsetWidth;
   const height = element.offsetHeight;
-  const side = chooseSide(normalizePlacement(placement), rect, width, height);
+  const side = chooseSide(
+    normalizePlacement(placement),
+    rect,
+    beside,
+    width,
+    height,
+  );
 
   let left;
   let top;
   if (side === 'left' || side === 'right') {
     left =
       side === 'right'
-        ? rect.right + ANCHOR_OFFSET
-        : rect.left - ANCHOR_OFFSET - width;
+        ? beside.right + ANCHOR_OFFSET
+        : beside.left - ANCHOR_OFFSET - width;
     top = clamp(
       rect.top + rect.height / 2 - height / 2,
       EDGE_PADDING,
