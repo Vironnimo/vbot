@@ -108,23 +108,13 @@ public address or Run-id reuse never proves historical ownership.
   `database.md`). It is stable across restarts, so Statistics continues
   incrementally; a restore changes it, so a projection rebuilds even when newly
   recorded calls have already caught up to its previous revision.
-- `import_session_history(source)` incrementally ingests retained own audit, including archives and superseded entries. The `session-history-v5` cursor and its Session database and restore identities commit with each batch. A changed source or restore replays from zero, including an empty source, because entry keys may recur. Restoring the ledger rewinds rows and cursor together.
-  Entries without counters, costs or a call id advance the cursor without creating a request. Embedded `usage_call_id` deduplicates and recovers missing counters and speed, and measured Session evidence can replace estimates after restore. Earlier measurements, actual charges, attribution and failed/cancelled outcomes retain precedence. A recorded Provider estimate yields to an actual Session charge. Ledgers with Provider estimates revisit the v2 import.
-  Ledgers with timed Chat or native decode windows revisit v3 history to pair a measured output count with the same request's duration (`historical_output_window`, `chat/usage.md` -> Output speed). Missing Session evidence, interrupted entries, estimated counts and known multi-request snapshots cannot establish that pair.
-  A retained Run execution owner supplies group attribution across Session boundaries. The v5 import revisits eligible v4 records with missing group attribution. The retained entry must match the call identity, Run, request kind and any recorded Session generation. The same entry can establish a missing generation and group together.
-  Legacy ids combine source database, Session generation, entry key and Message id, distinguishing restored key reuse and duplicate Message ids. Fork inheritance and materialized inherited prefixes stay outside the export.
-  Runtime imports synchronously in bootstrap before any Agent lifecycle work or
-  accessor can delete history (`Runtime.start()` is synchronous, so a
-  background import would race Session deletion); Statistics catches up before
-  reads.
+- `import_session_history(source)` imports own audit, including superseded and archived entries. Each batch commits its `session-history-v5` cursor and source database/restore identities. An identity change restarts even an empty source because keys may recur. Ledger restore rewinds calls and cursor together. Fork inheritance and materialized inherited prefixes are excluded.
+  Entries without counters, cost or a call id only advance the cursor. An embedded `usage_call_id` deduplicates and recovers missing counters and speed. Measured evidence replaces estimates, including estimated Provider charges (v2 replay). Prior measurements, actual charges, attribution and failed/cancelled outcomes prevail.
+  Timed Chat and native decode windows revisit v3 for a measured count and duration from one request (`historical_output_window`, `chat/usage.md` -> Output speed). Missing, interrupted, estimated and multi-request evidence cannot establish that pair.
+  V5 revisits v4 calls missing group attribution. A retained Run owner establishes the group, even across Sessions, when call id, Run, kind and any recorded generation match. The same entry can supply the missing generation. Legacy ids include the source database, generation, entry key and Message id to distinguish key and id reuse.
+  Runtime imports during synchronous bootstrap before lifecycle actions or accessors can delete history. Statistics catches up before reads.
 
-  A second import, `retained-chat-origins`, advances by Usage revision in
-  bounded batches and records the source database identity and restore. It
-  fills missing Chat provenance from the exact retained Session generation
-  and its own Run. It also recognizes a proven Sub-Agent Session or Extension
-  owner, even when the Run is absent. Archive purge runs this import before
-  deleting the remaining evidence. Unproven requests keep a null origin and
-  continue to contribute to accounting.
+  `retained-chat-origins` pages by Usage revision and tracks source database and restore identities. It fills Chat provenance from the exact retained generation and own Run, or a proven Sub-Agent Session or Extension owner without a Run. Archive purge imports before deleting evidence. Unknown origins stay null and count toward totals.
 
 `execution_totals(owner_name, group_id, run_ids=None)` reads settled requests for one owner/group, optionally exact Run ids, through an owner/group/Run index. It returns `calls`, `input_tokens`, `output_tokens`, `cost_usd`, `unreported_calls` and `unpriced_calls`; partial known costs remain visible, all-unpriced nonempty selections return null cost. It excludes in-flight requests, keeps failed/cancelled consumption, and sums stored USD snapshots in integer nano-USD without repricing. Whole-group reads use `usage_execution_totals`, maintained in the source mutation's transaction by additive triggers; exact Run selections retain the indexed call query. The named `owned_execution_totals` migration seeds existing groups once. Enrichment can decrease a sum; the projection subtracts the old settled contribution before adding the new one and preserves integer nano-USD. Triggers also cover history imports, restart interruption and older application writers. The canonical call ledger remains authoritative.
 
