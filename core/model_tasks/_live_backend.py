@@ -27,6 +27,7 @@ from core.tools.live import LIVE_READ_ONLY_TOOLS, TOOL_END_CALL, LiveToolHost, L
 from core.tools.web_fetch import WEB_FETCH_TOOL_NAME
 from core.tools.web_search import WEB_SEARCH_TOOL_NAME
 from core.utils.logging import get_logger
+from core.utils.workers import settle_before_cancelling
 
 JsonObject = dict[str, Any]
 
@@ -140,7 +141,9 @@ class LiveBackend:
         async with self._turn:
             if self._closed:
                 return _STOPPED
-            session_id = await self._session()
+            # The call owns its backend Session even when the first request is
+            # cancelled while storage is assigning its id.
+            session_id = self._session_id or await settle_before_cancelling(self._create_session())
             if self._closed:
                 return _STOPPED
             request = await prepare()
@@ -226,22 +229,21 @@ class LiveBackend:
             if self._session_id is not None:
                 self._hosts.unbind(self._session_id, self._host)
 
-    async def _session(self) -> str:
-        if self._session_id is None:
-            session = await self._sessions.create_async(
-                LIVE_BACKEND_AGENT_ID,
-                run_kind=RunKind.LIVE,
-                metadata={
-                    "auto_title": self._title,
-                    "auto_title_initialized": True,
-                    "live_voice_session_id": self._voice_session_id,
-                },
-            )
-            self._session_id = session.id
-            if not self._closed:
-                self._hosts.bind(session.id, self._host)
-                if self._on_session is not None:
-                    self._on_session()
+    async def _create_session(self) -> str:
+        session = await self._sessions.create_async(
+            LIVE_BACKEND_AGENT_ID,
+            run_kind=RunKind.LIVE,
+            metadata={
+                "auto_title": self._title,
+                "auto_title_initialized": True,
+                "live_voice_session_id": self._voice_session_id,
+            },
+        )
+        self._session_id = session.id
+        if not self._closed:
+            self._hosts.bind(session.id, self._host)
+            if self._on_session is not None:
+                self._on_session()
         return self._session_id
 
     async def _outcome(self, run: Run, on_progress: Callable[[str], Awaitable[None]] | None) -> str:

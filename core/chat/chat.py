@@ -71,7 +71,7 @@ from core.sessions import (
     WorkingProjectChoice,
     editable_session_message_index,
 )
-from core.sessions.errors import SessionNotFoundError
+from core.sessions.errors import SessionAlreadyExistsError, SessionNotFoundError
 from core.utils.logging import get_logger
 from core.utils.ssh_authority import ssh_work_authority, ssh_work_scope
 
@@ -344,14 +344,28 @@ class ChatLoop:
         exactly unchanged); a set ``project_id`` opens the session under the
         project anchor and resolves tool cwd to the project repo.
         """
-        run = await self._start_run(
-            agent_id,
-            content,
-            session_id=session_id,
-            create_missing=True,
-            input_origin=input_origin,
-            project_id=project_id,
-        )
+        try:
+            run = await self._start_run(
+                agent_id,
+                content,
+                session_id=session_id,
+                create_missing=True,
+                input_origin=input_origin,
+                project_id=project_id,
+            )
+        except SessionAlreadyExistsError as conflict:
+            if session_id is None:
+                raise
+            # A concurrent creator won after our lookup. Resolve the Agent and
+            # Working Project again against the generation that actually exists.
+            run = await self.start_run(
+                agent_id,
+                content,
+                session_id=session_id,
+                expected_session_generation_id=conflict.generation_id,
+                input_origin=input_origin,
+                project_id=project_id,
+            )
         return cast(ChatMessage, await run.wait())
 
     async def start_run(
@@ -939,10 +953,8 @@ class ChatLoop:
                     require_model=False,
                 )
             if new_session is not None:
-                session = await self._dependencies.sessions.create_async(
-                    agent_id,
-                    session_id=new_session.session_id,
-                    project_id=project_id,
+                session = await preparation.create_session(
+                    self._dependencies.sessions,
                     actor=new_session.actor,
                     metadata=new_session.metadata(session_agent, permission_ceiling),
                     ssh_directory=new_session.ssh_directory,
@@ -963,8 +975,6 @@ class ChatLoop:
                 editable_session_message_index(await session.load_active_async(), edit_message_id)
             manager = self._dependencies.run_manager
             try:
-                if new_session is not None:
-                    await preparation.bind_session(session.id)
                 content, masker_for_input = await prepare_run_input(
                     self._dependencies,
                     session.address,
@@ -976,7 +986,7 @@ class ChatLoop:
                 )
             except BaseException:
                 if new_session is not None:
-                    await preparation.release()
+                    preparation.release()
                     await self._discard_new_session(session)
                 raise
             request = _RunRequest(
@@ -1028,7 +1038,7 @@ class ChatLoop:
             except BaseException:
                 # Another request may already have used the Session we just created.
                 if new_session is not None:
-                    await preparation.release()
+                    preparation.release()
                     await self._discard_new_session(session)
                 raise
 

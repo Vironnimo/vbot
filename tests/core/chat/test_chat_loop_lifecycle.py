@@ -27,6 +27,7 @@ from core.runs import (
     RunExecutionOwner,
     RunStatus,
 )
+from core.sessions.errors import SessionAlreadyExistsError, SessionNotFoundError
 from core.tools.change_tracker import ChangeTracker
 from core.utils.errors import VBotError
 from tests.core.chat.chat_loop_support import (
@@ -346,6 +347,76 @@ async def test_run_end_notifies_the_reflection_service(
     assert fork.load_active() == session.load_active()
     assert checkpoint.id in {message.id for message in fork.load_active()}
     assert any(message.content == "Hello" for message in fork.load_active())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replaced", [False, True])
+async def test_send_uses_the_generation_that_won_concurrent_creation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replaced: bool
+) -> None:
+    runtime = _runtime(tmp_path, [_answer("Accepted")])
+    loop = build_chat_loop(runtime)
+    address = session_address("coder", "concurrent")
+    create = runtime.chat_sessions.create_async
+    existing = None
+
+    async def create_concurrently(*args, **kwargs):
+        nonlocal existing
+        existing = runtime.chat_sessions.create("coder", session_id=address.session_id)
+        existing.append(ChatMessage.user("Earlier input"))
+        try:
+            return await create(*args, **kwargs)
+        except SessionAlreadyExistsError:
+            if replaced:
+                await runtime.chat_sessions.archive(address)
+                runtime.chat_sessions.create("coder", session_id=address.session_id)
+            raise
+
+    monkeypatch.setattr(runtime.chat_sessions, "create_async", create_concurrently)
+    if replaced:
+        with pytest.raises(SessionNotFoundError):
+            await loop.send("coder", "New input", session_id=address.session_id)
+        assert not runtime.chat_sessions.get(address).load()
+        assert not runtime.adapter.requests
+    else:
+        result = await loop.send("coder", "New input", session_id=address.session_id)
+        assert result.content == "Accepted"
+        assert existing is not None
+        assert [m.content for m in existing.load() if m.role == "user"] == [
+            "Earlier input",
+            "New input",
+        ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("external", [False, True])
+async def test_cancelling_during_session_creation_removes_the_unused_generation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, external: bool
+) -> None:
+    runtime = _runtime(tmp_path, [])
+    loop = build_chat_loop(runtime)
+    persisted, release = asyncio.Event(), asyncio.Event()
+    create = runtime.chat_sessions.create_async
+
+    async def held_creation(*args, **kwargs):
+        created = await create(*args, **kwargs)
+        persisted.set()
+        await release.wait()
+        return created
+
+    monkeypatch.setattr(runtime.chat_sessions, "create_async", held_creation)
+    pending = asyncio.create_task(
+        loop.start_external_run("coder", model="voice-model", title="New call")
+        if external
+        else loop.start_run_in_new_session("coder", "Hello")
+    )
+    await persisted.wait()
+    pending.cancel()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await pending
+    assert runtime.chat_sessions.list_addresses(agent_id="coder") == [SESSION]
+    assert not runtime.chat_runs.active_runs()
 
 
 @pytest.mark.asyncio

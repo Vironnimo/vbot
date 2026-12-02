@@ -708,10 +708,8 @@ class CommandDispatcher:
                 context.project_id, agent, requested=context.working_project_id
             )
             await preparation.bind_working_project(working_project_id)
-            session = await sessions.create_async(
-                context.agent_id,
-                session_id=context.session_id,
-                project_id=context.project_id,
+            session = await preparation.create_session(
+                sessions,
                 actor="command",
                 ssh_directory=context.ssh_directory,
                 metadata={
@@ -724,7 +722,6 @@ class CommandDispatcher:
             assert session.generation_id is not None
             address = SessionAddress(context.project_id, context.agent_id, session.id)
             try:
-                await preparation.bind_session(session.id)
                 outcome = await self.execute(
                     prepared,
                     CommandExecutionContext(
@@ -736,7 +733,7 @@ class CommandDispatcher:
                     ),
                 )
             except BaseException:
-                await preparation.release()
+                preparation.release()
                 await self._remove_unused_session(address, session.generation_id)
                 raise
         if await self._remove_unused_session(address, session.generation_id):

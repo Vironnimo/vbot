@@ -31,12 +31,19 @@ from core.automation.librarian import (
 from core.json_documents import JsonDocumentWriteError
 from core.memory import MemoryService
 from core.prompts.briefs import librarian_brief
-from core.runs import RunKind
+from core.runs import ChatRunManager, Run, RunKind, RunStatus
+from core.sessions import SessionAddress
 from core.skills import SkillAuthoringService, SkillWriter
 from core.skills.policy import SkillPackageRef
 from core.statistics.skills import SkillActivationUse, SkillUse
 from core.storage import StorageManager
 from core.utils.timestamps import format_canonical_timestamp
+from tests.core.chat.chat_loop_support import (
+    SilentBlockingStreamingStubAdapter,
+    StubAgent,
+    StubRuntime,
+    build_chat_loop,
+)
 
 _AGENT = SkillWriter(actor="agent", session_id="s-1", run_id="r-1", run_kind="user")
 _REFLECTION = SkillWriter(actor="reflection", session_id="s-2", run_id="r-2", run_kind="reflection")
@@ -116,9 +123,14 @@ class _Harness:
                 librarian_problem=lambda: self.librarian_problem,
             ),
             agent_resolver=SimpleNamespace(resolve_agent_async=resolve_agent_async),
-            chat_sessions=SimpleNamespace(create_async=self._create_session, delete=self._delete),
+            chat_sessions=SimpleNamespace(
+                create_async=self._create_session,
+                run_async=asyncio.to_thread,
+                discard_unused=self._discard_unused,
+            ),
             chat_loop=SimpleNamespace(start_run=self._start_run),
             chat_run_manager=SimpleNamespace(
+                prepare_admission=ChatRunManager().prepare_admission,
                 has_activity_for_agent=lambda agent_id, *, project_id: agent_id in self.busy,
                 cancel=self._cancel_run,
             ),
@@ -206,9 +218,14 @@ class _Harness:
     async def _create_session(self, agent_id: str, **kwargs: Any) -> Any:
         self.created_sessions.append({"agent_id": agent_id, **kwargs})
         session_id = f"lib-{len(self.created_sessions)}"
-        return SimpleNamespace(id=session_id, address=("address", agent_id, session_id))
+        return SimpleNamespace(
+            id=session_id,
+            address=SessionAddress(None, agent_id, session_id),
+            generation_id=session_id,
+        )
 
-    def _delete(self, address: Any) -> None:
+    def _discard_unused(self, address: SessionAddress, generation_id: str) -> None:
+        assert generation_id == address.session_id
         self.deleted_sessions.append(address)
 
     async def _start_run(self, agent_id: str, content: str, **kwargs: Any) -> Any:
@@ -418,12 +435,17 @@ async def test_consolidation_runs_the_brief_only_over_changed_candidates(
         "agent_id": "librarian",
         "message": started["message"],
         "session_id": "lib-1",
+        "expected_session_generation_id": "lib-1",
         "internal": True,
         "run_kind": RunKind.LIBRARIAN,
     }
     assert harness.created_sessions == [
         {
             "agent_id": "librarian",
+            "actor": None,
+            "ssh_directory": None,
+            "session_id": None,
+            "project_id": None,
             "run_kind": RunKind.LIBRARIAN,
             # A Librarian pass works in the Librarian's Workspace.
             "working_project_id": None,
@@ -734,6 +756,80 @@ async def test_run_refuses_clearly_and_changes_nothing(
         await pending
     assert len(harness.authoring.history(root)) == revisions
     assert not harness.service.running("main")
+
+
+@pytest.mark.asyncio
+async def test_shutdown_discards_a_pass_session_created_before_its_run(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("deploy-web", "deploy-api"):
+        harness.authoring.create(harness.home("main"), name, _document(name), writer=_AGENT)
+    harness.now = datetime.now(UTC)
+    sessions = harness.service._runtime.chat_sessions
+    create = sessions.create_async
+    persisted, release = asyncio.Event(), asyncio.Event()
+
+    async def held(*args, **kwargs):
+        session = await create(*args, **kwargs)
+        persisted.set()
+        await release.wait()
+        return session
+
+    monkeypatch.setattr(sessions, "create_async", held)
+    await harness.service.run("main")
+    await persisted.wait()
+    harness.service.stop()
+    release.set()
+    await harness.service.aclose()
+    assert harness.deleted_sessions == [SessionAddress(None, "librarian", "lib-1")]
+    assert not harness.started
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("boundary", ["manager", "chat"])
+async def test_shutdown_as_consolidation_start_returns_drains_its_run(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch, boundary: str
+) -> None:
+    for name in ("deploy-web", "deploy-api"):
+        harness.authoring.create(harness.home("main"), name, _document(name), writer=_AGENT)
+    harness.now = datetime.now(UTC)
+    runtime = StubRuntime(
+        data_dir=harness.storage.data_dir,
+        agent=StubAgent(id="librarian", model="openrouter/anthropic/claude-sonnet-4"),
+        adapter=SilentBlockingStreamingStubAdapter(),
+    )
+    loop = build_chat_loop(runtime)
+    monkeypatch.setattr(harness.service._runtime, "chat_sessions", runtime.chat_sessions)
+    monkeypatch.setattr(harness.service._runtime, "chat_run_manager", runtime.chat_runs)
+    monkeypatch.setattr(harness.service._runtime, "chat_loop", loop)
+    owner, method = (runtime.chat_runs, "start") if boundary == "manager" else (loop, "start_run")
+    start = getattr(owner, method)
+    admitted: list[Run] = []
+
+    async def stop_on_return(*args, **kwargs):
+        run = await start(*args, **kwargs)
+        await run.wait_admitted()
+        admitted.append(run)
+        asyncio.get_running_loop().call_soon(harness.service.stop)
+        return run
+
+    monkeypatch.setattr(owner, method, stop_on_return)
+    try:
+        await harness.service.run("main")
+        await harness.service.wait_for_pass("main")
+        (run,) = admitted
+        assert run.status == RunStatus.CANCELLED
+        assert not runtime.chat_runs.active_runs()
+        record = (await harness.service.status("main"))["last_pass"]
+        assert (record["outcome"], record["session_id"], record["run_id"]) == (
+            "interrupted",
+            run.session_id,
+            run.id,
+        )
+        assert runtime.chat_sessions.exists(SessionAddress(None, "librarian", run.session_id))
+    finally:
+        await harness.service.aclose()
+        await runtime.chat_runs.aclose()
 
 
 @pytest.mark.asyncio

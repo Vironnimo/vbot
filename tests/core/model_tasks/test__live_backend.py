@@ -116,7 +116,10 @@ def _prepared(request: BackendRequest) -> Any:
 
 
 @pytest.mark.asyncio
-async def test_the_first_request_creates_the_backend_session_and_each_runs_in_it() -> None:
+@pytest.mark.parametrize("cancel_creation", [False, True])
+async def test_the_first_request_creates_the_backend_session_and_each_runs_in_it(
+    monkeypatch: pytest.MonkeyPatch, cancel_creation: bool
+) -> None:
     backend, chat, sessions, hosts, created = _backend()
     request = BackendRequest(
         request="Start Coder on the failing test",
@@ -126,6 +129,24 @@ async def test_the_first_request_creates_the_backend_session_and_each_runs_in_it
         refs="- s1: Session at Coder",
     )
 
+    if cancel_creation:
+        entered, release = asyncio.Event(), asyncio.Event()
+        create = sessions.create_async
+
+        async def held(*args, **kwargs):
+            session = await create(*args, **kwargs)
+            entered.set()
+            await release.wait()
+            return session
+
+        monkeypatch.setattr(sessions, "create_async", held)
+        cancelled = asyncio.create_task(backend.answer(_prepared(request)))
+        await entered.wait()
+        cancelled.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await cancelled
+        assert not chat.started
     first = await backend.answer(_prepared(request))
     second = await backend.answer(_prepared(BackendRequest(request=None)))
 

@@ -40,7 +40,9 @@ from core.utils.timestamps import format_canonical_timestamp
 from core.utils.workers import settle_before_cancelling
 
 if TYPE_CHECKING:
-    from core.sessions import SessionAddress
+    from core.computers.ssh import SshDirectory
+    from core.runs.run import RunKind
+    from core.sessions import ChatSession, ChatSessionManager, SessionAddress
 
 
 _LOGGER = logging.getLogger("vbot.runs")
@@ -159,10 +161,57 @@ class _AdmissionPreparation:
                 raise ValueError("admission preparation cannot change its Session")
             self.session_id = session_id
 
-    async def release(self) -> None:
-        """End preparation before a caller's guarded cleanup, or on context exit."""
-        async with self.manager._lock:
-            self.manager._preparing.discard(self)
+    async def create_session(
+        self,
+        sessions: ChatSessionManager,
+        *,
+        metadata: JsonObject,
+        working_project_id: str | None,
+        actor: str | None = None,
+        ssh_directory: SshDirectory | None = None,
+        run_kind: RunKind | None = None,
+    ) -> ChatSession:
+        """Bind the allocated generation or discard it if its caller is cancelled."""
+        creation = asyncio.create_task(
+            sessions.create_async(
+                self.agent_id,
+                session_id=self.session_id,
+                project_id=self.project_id,
+                metadata=metadata,
+                working_project_id=working_project_id,
+                actor=actor,
+                ssh_directory=ssh_directory,
+                run_kind=run_kind,
+            )
+        )
+        try:
+            session = await settle_before_cancelling(creation)
+            await self.bind_session(session.id)
+            return session
+        except asyncio.CancelledError:
+            if not creation.cancelled() and creation.exception() is None:
+                await settle_before_cancelling(self.discard_created(sessions, creation.result()))
+            raise
+
+    async def discard_created(self, sessions: ChatSessionManager, session: ChatSession) -> None:
+        """Release preparation and discard only the unused generation we created."""
+        self.release()
+        assert session.generation_id is not None
+        try:
+            async with self.manager.session_admission_guard(session.address, created_session=True):
+                await sessions.run_async(
+                    sessions.discard_unused, session.address, session.generation_id
+                )
+        except RunAdmissionBlockedError:
+            pass  # Another preparation or Run holds the Session.
+        except Exception:
+            _LOGGER.warning("Could not discard unused Session %s", session.address, exc_info=True)
+
+    def release(self) -> None:
+        """Hand off installed work without a cancellation point on context exit."""
+        # All checks of this Event Loop's reservations are synchronous. Removal
+        # can only relax a guard and must not suspend before returning a new Run.
+        self.manager._preparing.discard(self)
 
     def includes(self, address: SessionAddress, *, created_session: bool = False) -> bool:
         return (
@@ -398,7 +447,7 @@ class ChatRunManager:
         try:
             yield preparation
         finally:
-            await settle_before_cancelling(preparation.release())
+            preparation.release()
 
     @asynccontextmanager
     async def session_admission_guard(

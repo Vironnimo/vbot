@@ -12,7 +12,7 @@ through :meth:`SubAgentCoordinator.subagents`, ``running_work`` and
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from contextlib import AsyncExitStack
 from typing import TYPE_CHECKING, Any, cast
 
@@ -694,7 +694,7 @@ class SubAgentCoordinator:
         temporary_parent: TemporarySessionBinding | None,
         notes: list[str],
         secrets: list[str] | None = None,
-        release_preparation: Callable[[], Awaitable[None]],
+        release_preparation: Callable[[], None],
     ) -> JsonObject:
         """Create the Sub-Agent Session, start its Run and return the ``run`` result.
 
@@ -784,7 +784,7 @@ class SubAgentCoordinator:
                 await run.wait_admitted()
             except Exception:
                 assert session.generation_id is not None
-                await release_preparation()
+                release_preparation()
                 await _remove_unstarted_session(runtime, address, session.generation_id)
                 raise
         activity = await self._activities.ensure(

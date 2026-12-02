@@ -571,8 +571,8 @@ async def start_external_run(
         tool_contracts = await _CHAT_TRANSFORM_WORKERS.run(
             dependencies.tools.contracts_for_provider_definitions, definitions
         )
-        session = await dependencies.sessions.create_async(
-            agent_id,
+        session = await preparation.create_session(
+            dependencies.sessions,
             run_kind=run_kind,
             metadata={
                 **AgentOverrides().capture_access(agent).session_metadata(),
@@ -619,7 +619,7 @@ async def start_external_run(
         except BaseException:
             # The Run ends before its Session goes: a Run left on a removed Session
             # could never store its end, also when the caller was cancelled.
-            await preparation.release()
+            preparation.release()
             await settle_before_cancelling(handle.discard())
             raise
         return handle

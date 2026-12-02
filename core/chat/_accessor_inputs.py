@@ -305,10 +305,8 @@ class AccessorInputs:
                     require_model=False,
                 )
             if new is not None:
-                session = await sessions.create_async(
-                    agent_id,
-                    session_id=new.session_id,
-                    project_id=project_id,
+                session = await preparation.create_session(
+                    sessions,
                     actor=new.actor,
                     ssh_directory=new.ssh_directory,
                     metadata={
@@ -322,8 +320,6 @@ class AccessorInputs:
                     resolver.capture_session_settings, session.address, session_agent
                 )
             try:
-                if new is not None:
-                    await preparation.bind_session(session.id)
                 passed_only = await deps.input_passed_only(session.address)
                 if sender is None or sender.kind == "user":
                     content = await capture_user_input(
@@ -334,7 +330,7 @@ class AccessorInputs:
                     content = masked_content(content, masker)
             except BaseException:
                 if new is not None:
-                    await preparation.release()
+                    preparation.release()
                     await self.loop._discard_new_session(session)
                 raise
             if isinstance(context_note, str):
@@ -398,7 +394,7 @@ class AccessorInputs:
             except BaseException:
                 # No accepted receipt: roll back only our still-unused new Session.
                 if new is not None and await sessions.lookup_accessor_input_async(input_id) is None:
-                    await preparation.release()
+                    preparation.release()
                     await self.loop._discard_new_session(session)
                 raise
             if item.future.done() and not item.future.cancelled():
