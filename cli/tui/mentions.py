@@ -17,7 +17,7 @@ def _bare(character: str) -> bool:
     return character in "_./\\-" or unicodedata.category(character)[0] in "LMN"
 
 
-def bare_mention_end(text: str, start: int) -> int:
+def _bare_mention_end(text: str, start: int) -> int:
     end = start
     while end < len(text) and _bare(text[end]):
         end += 1
@@ -34,46 +34,53 @@ def _unescape(text: str) -> str:
     return re.sub(r'\\(["\\])', r"\1", text)
 
 
-def open_quoted_mention(text: str) -> tuple[int, str] | None:
-    start = text.rfind('@"')
-    if start < 0 or (start and (_bare(text[start - 1]) or text[start - 1] == "@")):
-        return None
-    inner = text[start + 2 :]
+def _closing_quote(text: str, start: int) -> int:
+    index = start
+    while index < len(text) and text[index] != '"':
+        index += 2 if text[index] == "\\" else 1
+    return min(index, len(text))
+
+
+def _mention_start(text: str, index: int) -> bool:
+    return text[index] == "@" and not (index and (_bare(text[index - 1]) or text[index - 1] == "@"))
+
+
+def mention_at_cursor(line: str, column: int) -> tuple[int, int, str] | None:
+    """The full mention span and its query up to the cursor, including inside quotes."""
     index = 0
-    while index < len(inner):
-        if inner[index] == "\\":
-            index += 2
+    while (start := line.find("@", index, column)) >= 0:
+        index = start + 1
+        if not _mention_start(line, start):
             continue
-        if inner[index] in {'"', "\n"}:
-            return None
-        index += 1
-    return start, _unescape(inner)
+        if line.startswith('"', index):
+            closing = _closing_quote(line, index + 1)
+            index = min(closing + 1, len(line))
+            if column <= closing:
+                return start, index, _unescape(line[start + 2 : column])
+        else:
+            index = _bare_mention_end(line, index)
+            if column <= index:
+                return start, index, line[start + 1 : column]
+    return None
 
 
 def extract_mentions(text: str) -> list[str]:
     result = []
     index = 0
     while index < len(text):
-        if text[index] != "@" or (index and (_bare(text[index - 1]) or text[index - 1] == "@")):
+        if not _mention_start(text, index):
             index += 1
             continue
         start = index + 1
         if start < len(text) and text[start] == '"':
-            end = start + 1
-            while end < len(text):
-                if text[end] == "\\":
-                    end += 2
-                    continue
-                if text[end] == '"':
-                    break
-                end += 1
+            end = _closing_quote(text, start + 1)
             if end >= len(text):
                 index += 1
                 continue
             token = _unescape(text[start + 1 : end])
             index = end + 1
         else:
-            end = bare_mention_end(text, start)
+            end = _bare_mention_end(text, start)
             token = text[start:end]
             index = max(end, start)
         if token and token not in result:

@@ -2,41 +2,56 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from textual.widgets import TextArea
 
+from cli.tui.completion import Trigger, trigger_for
 from cli.tui.dialogs import KeysDialog, PathDialog, Picker, TextDialog
-from cli.tui.mentions import format_mention, open_quoted_mention
+from cli.tui.mentions import format_mention
 from cli.tui.rendering import file_links, flatten, one_line, transcript_item_text
 
 if TYPE_CHECKING:
     from cli.tui.app import ConversationApp
+    from cli.tui.state import Conversation
+
+
+def _picker_target(
+    app: ConversationApp, view: Conversation, editor: TextArea
+) -> Callable[[], bool]:
+    """Recognize the same conversation and cursor after a catalog read or picker."""
+    key, draft, selection = view.key, editor.text, editor.selection
+
+    def current() -> bool:
+        return (
+            app.conversation is view
+            and view.key == key
+            and editor.text == draft
+            and editor.selection == selection
+        )
+
+    return current
 
 
 async def complete(app: ConversationApp, *, commands: bool = False) -> None:
     view = app._require_conversation("Completion")
     if view is None:
         return
-    key = view.key
     editor = app.query_one("#composer", TextArea)
-    draft = editor.text
     row, column = editor.cursor_location
-    prefix = editor.document.lines[row][:column]
-    quoted = open_quoted_mention(prefix)
-    if quoted is not None and not commands:
-        start, query = quoted
-        await server_file(app, query, replace=(row, start, column))
+    trigger = trigger_for(editor.text, row, column, explicit=True)
+    if trigger is not None and trigger.kind == "files" and not commands:
+        await server_file(app, trigger)
         return
-    token = prefix.rsplit(maxsplit=1)[-1] if prefix and not prefix[-1].isspace() else ""
-    if token.startswith("@") and not commands:
-        await server_file(app, token[1:], replace=(row, column - len(token), column))
-        return
+    if trigger is None or trigger.kind != "commands":
+        trigger = Trigger("commands", "", column, column)
+    current = _picker_target(app, view, editor)
     response = await app.client.rpc(
         "chat.commands", {**view.params(draft=True), "reply_surface": "tui"}
     )
-    if app.conversation is not view or view.key != key or editor.text != draft:
+    if not current():
         return
     # A Skill a command shadows runs only as `$name`, never as the `/name` inserted here.
     choices = [
@@ -48,14 +63,11 @@ async def complete(app: ConversationApp, *, commands: bool = False) -> None:
         Picker(
             "Commands and Skills",
             choices,
-            query=token.lstrip("/") if token.startswith("/") else "",
+            query=trigger.query,
         )
     )
-    if value and app.conversation is view and view.key == key and editor.text == draft:
-        if token.startswith("/"):
-            editor.replace(f"/{value} ", (row, column - len(token)), (row, column))
-        else:
-            editor.insert(f"/{value} ")
+    if value and current():
+        app.suggestions.replace_token(view, editor, row, trigger, f"/{value}")
         editor.focus()
 
 
@@ -85,9 +97,7 @@ async def files(app: ConversationApp) -> None:
             app.submissions.changed(view)
             app._notice("Local file uploaded and attached to the draft.")
     elif action == "mention":
-        await server_file(
-            app,
-        )
+        await server_file(app)
     elif action == "download":
         links = file_links(view.items)
         if not links:
@@ -121,27 +131,30 @@ async def files(app: ConversationApp) -> None:
     app._header()
 
 
-async def server_file(app, query: str = "", *, replace: tuple[int, int, int] | None = None) -> None:
+async def server_file(app: ConversationApp, trigger: Trigger | None = None) -> None:
     view = app.conversation
     if view is None:
         return
-    key = view.key
     editor = app.query_one("#composer", TextArea)
-    draft = editor.text
+    current = _picker_target(app, view, editor)
     response = await app.client.rpc("files.list", view.params(draft=True, files=True))
-    if app.conversation is not view or view.key != key or editor.text != draft:
+    if not current():
         return
     choices: list[tuple[str, Any]] = [(name, name) for name in response.get("files", [])]
     choices.append(("Browse directories (including ignored files)…", ("browse", "")))
     choice = await app.push_screen_wait(
-        Picker(f"Working directory · {response.get('root', '')}", choices, query=query)
+        Picker(
+            f"Working directory · {response.get('root', '')}",
+            choices,
+            query=trigger.query if trigger else "",
+        )
     )
     while isinstance(choice, tuple):
         directory = choice[1]
         listing = await app.client.rpc(
             "files.list", {**view.params(draft=True, files=True), "directory": directory}
         )
-        if app.conversation is not view or view.key != key or editor.text != draft:
+        if not current():
             return
         choices = []
         if directory:
@@ -160,20 +173,12 @@ async def server_file(app, query: str = "", *, replace: tuple[int, int, int] | N
         choice = await app.push_screen_wait(
             Picker(f"Working directory · {listing.get('root', '')}/{directory}", choices)
         )
-    if (
-        isinstance(choice, str)
-        and app.conversation is view
-        and view.key == key
-        and editor.text == draft
-    ):
+    if isinstance(choice, str) and current():
         if choice not in view.mentions:
             view.mentions.append(choice)
-        text = format_mention(choice) + " "
-        if replace:
-            row, start, end = replace
-            editor.replace(text, (row, start), (row, end))
-        else:
-            editor.insert(text)
+        row, column = editor.cursor_location
+        trigger = trigger or Trigger("files", "", column, column)
+        app.suggestions.replace_token(view, editor, row, trigger, format_mention(choice))
         editor.focus()
         app.submissions.changed(view)
         app._header()

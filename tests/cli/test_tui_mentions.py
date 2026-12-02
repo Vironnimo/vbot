@@ -6,7 +6,7 @@ from typing import Any, cast
 
 import pytest
 
-from cli.tui.mentions import extract_mentions, format_mention, open_quoted_mention, resolve_mentions
+from cli.tui.mentions import extract_mentions, format_mention, resolve_mentions
 from cli.tui.state import Conversation
 
 
@@ -43,5 +43,3 @@ async def test_submitted_tokens_resolve_index_ignored_files_and_quoted_paths() -
     view = Conversation("main", mentions=["old.py"])
     assert "file_mentions" not in view.submission(text)
     assert extract_mentions("No files remain") == []
-    assert open_quoted_mention('Read @"notes/my file') == (5, "notes/my file")
-    assert open_quoted_mention('Read @"notes/my file"') is None

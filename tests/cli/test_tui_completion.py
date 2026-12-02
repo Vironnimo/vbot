@@ -38,6 +38,10 @@ type JsonObject = dict[str, Any]
         ("use @src/ap", 0, 11, ("files", "src/ap", 4, 11)),
         ("use @src/app", 0, 9, ("files", "src/", 4, 12)),
         ("use @src/app, please", 0, 9, ("files", "src/", 4, 12)),
+        ('Read @"notes/my file', 0, 20, ("files", "notes/my file", 5, 20)),
+        ('Read @"notes/my file"', 0, 21, None),
+        (r'Read @"notes/a\"b.md", now', 0, 6, ("files", "", 5, 21)),
+        (r'Read @"notes/a\"b.md", now', 0, 17, ("files", 'notes/a"b', 5, 21)),
         ("look\n@src", 1, 4, ("files", "src", 0, 4)),
         ("/help again", 0, 11, None),
         ("mail@example.com", 0, 16, None),
@@ -211,6 +215,15 @@ async def test_an_at_token_offers_server_files_and_enter_mentions_the_path() -> 
         assert app.conversation is not None and app.conversation.mentions == ["first[bold].txt"]
         assert not server.sent.is_set()
 
+        editor.load_text('look at @"old name.txt", please')
+        editor.move_cursor((0, len("look at @")))
+        await pilot.pause()
+        await pilot.press("enter")
+        await pilot.pause()
+        assert editor.text == 'look at @"first[bold].txt", please'
+        assert editor.cursor_location == (0, len('look at @"first[bold].txt"'))
+        assert not _bar(app).has_class("visible")
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("read_state", ["cached", "pending"])
@@ -317,18 +330,26 @@ async def test_the_arrows_walk_the_popup_and_escape_closes_it_until_the_draft_ch
 
 
 @pytest.mark.asyncio
-async def test_explicit_completion_after_whitespace_preserves_the_previous_token() -> None:
+async def test_explicit_completion_replaces_the_token_and_preserves_surrounding_text() -> None:
     app = ConversationApp(Server(), agent_id="main")
     async with app.run_test() as pilot:
         await pilot.pause()
         editor = app.query_one("#composer", TextArea)
-        editor.insert("/model ")
-        await pilot.press("f9")
-        await pilot.pause()
-        assert isinstance(app.screen, Picker)
-        await app.screen.dismiss("help")
-        await pilot.pause()
-        assert editor.text == "/model /help "
+        for draft, column, key, choice, completed, suffix in [
+            ("/model ", 7, "f9", "help", "/model /help ", ""),
+            ("/model old", 3, "f9", "model", "/model ", "old"),
+            ("use @first.txt, please", 8, "ctrl+space", "later.txt", "use @later.txt", ", please"),
+        ]:
+            editor.load_text(draft)
+            editor.move_cursor((0, column))
+            await pilot.press(key)
+            await pilot.pause()
+            assert isinstance(app.screen, Picker)
+            await app.screen.dismiss(choice)
+            await pilot.pause()
+            assert editor.text == completed + suffix
+            assert editor.cursor_location == (0, len(completed))
+        assert not _bar(app).has_class("visible")
 
 
 @pytest.mark.asyncio
