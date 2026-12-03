@@ -47,14 +47,10 @@ class _ProjectLike(Protocol):
 class ProjectDirectory(Protocol):
     """The project-scope source for the scan (satisfied by ``ProjectStore``).
 
-    Beyond listing Projects it enumerates, per Project, the Agents that own at
-    least one canonical Session — the single discovery point for Project-scoped
-    Sessions, so Statistics never knows the storage layout.
+    Canonical Sessions supply the owners under each registered Project.
     """
 
     def list(self) -> builtins.list[_ProjectLike]: ...
-
-    def session_owning_agents(self, project_id: str) -> builtins.list[str]: ...
 
 
 class SessionSource(Protocol):
@@ -82,13 +78,9 @@ class SessionSource(Protocol):
         self, requests: Sequence[tuple[str, str | None]]
     ) -> dict[tuple[str, str | None], RetainedUsageAttribution]: ...
 
-    def list_summaries(
-        self,
-        agent_id: str,
-        project_id: str | None = None,
-        *,
-        metadata_keys: Sequence[str] = (),
-    ) -> list[JsonObject]: ...
+    def list_statistics_sessions(
+        self, *, include_skills: bool = False
+    ) -> tuple[list[JsonObject], list[OwnedSessionSummary]]: ...
 
     def get(self, address: SessionAddress) -> ChatSession: ...
 

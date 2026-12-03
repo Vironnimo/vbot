@@ -1079,6 +1079,12 @@ class ChatSessionManager:
             lambda: self.temporary_group_titles(owner_name=owner_name, group_ids=group_ids)
         )
 
+    def list_statistics_sessions(
+        self, *, include_skills: bool = False
+    ) -> tuple[builtins.list[JsonObject], builtins.list[OwnedSessionSummary]]:
+        """Return ordinary and owner-labelled live Sessions with their exact history versions."""
+        return self._store.execution.statistics_sessions(include_skills=include_skills)
+
     def list_owned_session_summaries(
         self,
         *,
