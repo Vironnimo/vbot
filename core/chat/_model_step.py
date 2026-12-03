@@ -266,7 +266,7 @@ class ModelStepBoundary:
         recorder = self._dependencies.usage_recorder
         calibrated = recorder is not None and context.context_usage.calibration is recorder
 
-        def prepare() -> tuple[
+        def prepare_with_current_capacity() -> tuple[
             ChatMessage, JsonObject, list[JsonObject], JsonObject, RequestContextEstimate
         ]:
             # Loading a local Model can reveal its actual window during the response.
@@ -285,7 +285,7 @@ class ModelStepBoundary:
                 ),
             )
 
-        return await _CHAT_TRANSFORM_WORKERS.run(prepare)
+        return await _CHAT_TRANSFORM_WORKERS.run(prepare_with_current_capacity)
 
     def tool_context(
         self,
