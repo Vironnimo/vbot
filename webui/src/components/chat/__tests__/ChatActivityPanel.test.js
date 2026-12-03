@@ -1122,9 +1122,13 @@ describe('ChatActivityPanel', () => {
     });
 
     vi.useFakeTimers();
-    rowContaining('alba')
-      .querySelector('.chat-activity__task-description')
-      .dispatchEvent(new Event('pointerenter', { bubbles: true }));
+    const row = rowContaining('alba');
+    const entered = [row.querySelector('.chat-activity__task-description')];
+    // Browsers send a separate non-bubbling pointerenter to every crossed
+    // element, from the row down to the text under the pointer.
+    while (entered[0] !== row) entered.unshift(entered[0].parentElement);
+    for (const element of entered)
+      element.dispatchEvent(new Event('pointerenter'));
     await vi.advanceTimersByTimeAsync(TOOLTIP_SHOW_DELAY_MS);
 
     const tooltipElement = document.getElementById('app-tooltip');
@@ -1186,7 +1190,7 @@ describe('ChatActivityPanel', () => {
     );
 
     vi.useFakeTimers();
-    row.dispatchEvent(new Event('pointerenter', { bubbles: true }));
+    row.dispatchEvent(new Event('pointerenter'));
     await vi.advanceTimersByTimeAsync(TOOLTIP_SHOW_DELAY_MS);
     const tooltipElement = document.getElementById('app-tooltip');
     expect(
