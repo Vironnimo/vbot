@@ -782,6 +782,15 @@ class ProviderAdapter(ABC):
         """
         return self.wire_profile(model_id).media.request_max_images
 
+    def request_estimate_step_overlap(self) -> int | None:
+        """Excess tokens when adding two independently estimated, nonempty whole steps.
+
+        Only the default per-message sum opts in here. An overriding estimator
+        can depend on the complete request or route, so it needs its own proof.
+        """
+        method = getattr(self.estimate_request_input_tokens, "__func__", None)
+        return 0 if method is ProviderAdapter.estimate_request_input_tokens else None
+
     def estimate_request_input_tokens(
         self,
         messages: Sequence[Mapping[str, Any]],

@@ -164,6 +164,11 @@ def _model_name(model_id: str | None) -> str:
     return (model_id or "").lower().rsplit("/", 1)[-1].split(":", 1)[0]
 
 
+def estimation_encoding_ready() -> bool:
+    """Whether counts are stable across separate estimates during a cold start."""
+    return bool(_estimation_encoding.cache_info().currsize)
+
+
 def prewarm_estimation_encoding() -> None:
     """Load the estimation encoding on a daemon thread, at Runtime start.
 
@@ -173,7 +178,7 @@ def prewarm_estimation_encoding() -> None:
     download missing data without a network timeout, which must never block a
     caller or the Event Loop.
     """
-    if _estimation_encoding.cache_info().currsize:
+    if estimation_encoding_ready():
         return
     if not _ENCODING_LOCK.acquire(blocking=False):
         return
@@ -197,7 +202,7 @@ def _load_estimation_encoding() -> tiktoken.Encoding | None:
     Never wait for a cold load. It can include an unbounded download performed
     by tiktoken; only the daemon may wait for that, while callers estimate.
     """
-    if _estimation_encoding.cache_info().currsize:
+    if estimation_encoding_ready():
         return _estimation_encoding()
     prewarm_estimation_encoding()
     return None

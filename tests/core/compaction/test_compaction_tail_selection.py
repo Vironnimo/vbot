@@ -20,6 +20,7 @@ from core.compaction import (
     CompactionSettings,
     find_tail_boundary,
 )
+from core.compaction._estimates import _request_estimator
 from core.compaction._overflow import _safe_exchange_starts
 from core.compaction.compaction import (
     COMPACTION_SUMMARY_NOTE_PREFIX,
@@ -43,6 +44,7 @@ from tests.core.compaction.compaction_test_support import (
     user,
     user_quotes,
 )
+from tests.core.providers.openai_compatible_test_support import make_adapter
 
 
 @pytest.mark.parametrize(
@@ -386,7 +388,12 @@ def test_working_tail_counts_request_only_payload_before_choosing_boundary(build
 
 
 def test_working_tail_uses_selected_wire_estimate_for_opaque_state() -> None:
-    messages = [user("u", "go"), assistant("a-old", "old"), assistant("a-new", "new")]
+    messages = [
+        user("u", "go"),
+        assistant("a-old", "old"),
+        assistant("a-middle", "middle"),
+        assistant("a-new", "new"),
+    ]
     live = provider_request(messages)
     live[2]["reasoning_meta"] = {
         "response_output": [
@@ -397,7 +404,11 @@ def test_working_tail_uses_selected_wire_estimate_for_opaque_state() -> None:
 
     def estimate(candidate):
         seen.append(candidate)
-        return 5_000 if any(item.get("reasoning_meta") for item in candidate) else 800
+        if any(item.get("reasoning_meta") for item in candidate):
+            return 5_000
+        # A context-dependent wire can get smaller when a preceding turn is
+        # included. The best fallback here is two cuts away from the crossing.
+        return 800 if len(candidate) == 1 else 250
 
     plan = _plan_working_tail(
         messages, 1_000, request_messages=tuple(live), estimate_tail_tokens=estimate
@@ -405,6 +416,35 @@ def test_working_tail_uses_selected_wire_estimate_for_opaque_state() -> None:
 
     assert plan.boundary_id == "a-new"
     assert any(item.get("reasoning_meta") for item in seen[-1])
+
+
+@pytest.mark.parametrize("chat_wire", [False, True])
+def test_whole_step_estimates_select_the_same_tail_as_the_complete_request_slice(
+    chat_wire: bool,
+) -> None:
+    messages, live, _ = _request_only_tool_media()
+    live[2]["reasoning"] = "replayed reasoning"
+    live[2]["reported_reasoning_tokens"] = 173
+    request = tuple(live)
+    estimate = _request_estimator(make_adapter() if chat_wire else None, "model", 1.17)
+    assert estimate.step_overlap == int(chat_wire)
+    # Straddle exact boundaries after framing, reported reasoning and factor
+    # rounding; an incorrectly rounded step can change the selected boundary.
+    for start in range(1, len(request)):
+        count = estimate(request[start:])
+        for target in (max(1, count), count + 1):
+            complete = _plan_working_tail(
+                messages,
+                target,
+                request_messages=request,
+                estimate_tail_tokens=lambda part: estimate(part),
+            )
+            assert (
+                _plan_working_tail(
+                    messages, target, request_messages=request, estimate_tail_tokens=estimate
+                )
+                == complete
+            )
 
 
 @pytest.mark.asyncio

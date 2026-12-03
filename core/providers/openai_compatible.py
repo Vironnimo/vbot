@@ -452,6 +452,19 @@ class OpenAICompatibleAdapter(ProviderAdapter):
         return _to_openai_user_content_part(part)
 
     @override
+    def request_estimate_step_overlap(self) -> int | None:
+        # The Chat Completions renderer keeps each complete Tool batch together.
+        # Joining two nonempty wire arrays replaces two brackets with one comma.
+        estimate = getattr(self.estimate_request_input_tokens, "__func__", None)
+        render = getattr(self._format_messages, "__func__", None)
+        if (
+            estimate is OpenAICompatibleAdapter.estimate_request_input_tokens
+            and render is OpenAICompatibleAdapter._format_messages
+        ):
+            return 1
+        return None
+
+    @override
     def estimate_request_input_tokens(
         self,
         messages: Sequence[Mapping[str, Any]],
