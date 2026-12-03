@@ -51,6 +51,8 @@ _CAPABILITY_URL = re.compile(
     r"([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)"
 )
 _SIGNED_TOKEN = re.compile(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}")
+# A literal base64url HMAC, or a Unicode escape that could encode part of it.
+_SIGNATURE_IN_JSON = re.compile(rb"\.[A-Za-z0-9_-]{43}")
 _ABSOLUTE_URL = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.-]*://|//)")
 _FORMATTED_REFERENCE = re.compile(
     # Match complete destinations/attributes, so an absolute URL's path or
@@ -177,14 +179,29 @@ class FileDelivery:
         if not self._secret:
             raise ValueError("file delivery secret must not be empty")
 
-    def bind_payload(self, value: Any, actor: str | None, *, expires_at: int | None = None) -> Any:
+    def bind_payload(
+        self,
+        value: Any,
+        actor: str | None,
+        *,
+        expires_at: int | None = None,
+        encoded: bytes | None = None,
+    ) -> Any:
         """Bind internal references to one recipient without changing shared data.
 
         Internal references stay in History projections and replay buffers. Only
         the transport gives them authority, separately for each recipient.
         Existing access envelopes are never renewed or transferred here.
+        An available JSON encoding of this value can rule out all signed tokens
+        before visiting individual fields, including arbitrary metadata.
         """
         if actor is None or actor == "open":
+            return value
+        if (
+            encoded is not None
+            and b"\\u" not in encoded
+            and _SIGNATURE_IN_JSON.search(encoded) is None
+        ):
             return value
 
         def bind(token: str, domain: bytes | None = None) -> str:
@@ -230,7 +247,10 @@ class FileDelivery:
                     return bind(item)
                 if "/api/" not in item or _ABSOLUTE_URL.match(item):
                     return item
-                if _CAPABILITY_URL.match(item):
+                reference = _CAPABILITY_URL.search(item)
+                if reference is None:
+                    return item
+                if reference.start() == 0:
                     return bind_url(item)
                 return bind_formatted(item)
             return item

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 import threading
@@ -63,6 +64,8 @@ def test_capability_binding_is_recipient_specific_and_cannot_transfer_or_extend(
         "preview": preview,
         "page": page,
         "run": run,
+        "widget": delivery.widget_url("widget-id"),
+        "portal": delivery.portal_token("portal-id"),
         "unrelated": "https://example.org/not.a-capability",
         "external": [
             f"https://example.org{file_url}",
@@ -76,8 +79,12 @@ def test_capability_binding_is_recipient_specific_and_cannot_transfer_or_extend(
             f"Other relative path: /prefix{file_url}",
         ],
     }
-    first = delivery.bind_payload(payload, "device-one", expires_at=1100)
+    first = delivery.bind_payload(
+        payload, "device-one", expires_at=1100, encoded=json.dumps(payload).encode()
+    )
     second = delivery.bind_payload(payload, "device-two", expires_at=1100)
+    escaped = json.dumps(payload).encode().replace(b".", b"\\u002e")
+    assert delivery.bind_payload(payload, "device-one", expires_at=1100, encoded=escaped) == first
     ordinary = delivery.bind_payload(payload, "device-one")
     ordinary_claims = delivery.access_claims(ordinary["file"])
     run_claims = delivery.access_claims(ordinary["run"]["url"])
@@ -90,7 +97,14 @@ def test_capability_binding_is_recipient_specific_and_cannot_transfer_or_extend(
     assert first["html"] == payload["html"].replace(file_url, first["file"])
     assert first["unrelated"] == payload["unrelated"]
     assert first["external"] == payload["external"]
-    for url in (first["file"], first["preview"]["url"], first["page"]["url"], first["run"]["url"]):
+    assert first["portal"] != payload["portal"]
+    for url in (
+        first["file"],
+        first["preview"]["url"],
+        first["page"]["url"],
+        first["run"]["url"],
+        first["widget"],
+    ):
         claims = delivery.access_claims(url)
         assert claims is not None and claims["actor"] == "device-one"
         assert claims["expires_at"] == 1100

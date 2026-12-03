@@ -473,10 +473,8 @@ def create_app(
                 scope_principal(request.scope), agent_cli=AGENT_CLI_HEADER in request.headers
             ):
                 result = await dispatch_rpc(request.app.state, payload)
-                principal = scope_principal(request.scope)
-                answer = cast(
-                    JsonObject,
-                    file_delivery.bind_payload(result, principal.actor if principal else None),
+                return _rpc_response(
+                    result, delivery=file_delivery, actor=_file_actor(request.scope)
                 )
         except Exception:
             # The dispatcher logged the original failure; never expose its details.
@@ -487,7 +485,6 @@ def create_app(
                 },
                 status_code=500,
             )
-        return _rpc_response(answer)
 
     register_transfer_routes(app)
     register_upload_routes(app)
@@ -772,7 +769,7 @@ def create_app(
 _RPC_ANSWER: Any = TypeAdapter(JsonObject) if TypeAdapter is not None else None
 
 
-def _rpc_response(answer: JsonObject, *, status_code: int = 200) -> Response:
+def _rpc_json(answer: JsonObject) -> bytes:
     """Encode one RPC answer the way FastAPI encodes a returned object.
 
     Text a Model, a file name or a Provider produced can hold lone surrogates,
@@ -781,9 +778,23 @@ def _rpc_response(answer: JsonObject, *, status_code: int = 200) -> Response:
     FastAPI's own single encoding pass.
     """
     try:
-        body = _RPC_ANSWER.dump_json(answer)
+        return cast(bytes, _RPC_ANSWER.dump_json(answer))
     except PydanticSerializationError:
-        body = _RPC_ANSWER.dump_json(without_lone_surrogates(answer))
+        return cast(bytes, _RPC_ANSWER.dump_json(without_lone_surrogates(answer)))
+
+
+def _rpc_response(
+    answer: JsonObject,
+    *,
+    status_code: int = 200,
+    delivery: FileDelivery | None = None,
+    actor: str | None = None,
+) -> Response:
+    body = _rpc_json(answer)
+    if delivery is not None:
+        projected = delivery.bind_payload(answer, actor, encoded=body)
+        if projected is not answer:
+            body = _rpc_json(projected)
     return Response(content=body, media_type="application/json", status_code=status_code)
 
 
