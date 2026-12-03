@@ -59,6 +59,7 @@ import sysconfig
 import zipfile
 from collections.abc import Container, Mapping
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -216,6 +217,7 @@ def command_environment(
     *,
     cli_launchers: CliLaunchers = NO_CLI_LAUNCHERS,
     shell_cli: str | None = None,
+    base: dict[str, str] | None = None,
     variables: Mapping[str, str] | None = None,
     credentials: Mapping[str, str] | None = None,
     scratch: ScratchFolder | None = None,
@@ -229,7 +231,8 @@ def command_environment(
     PATH entry. Both confined forms keep the Scratch folder and strip the login
     credentials named in *credential_names* before applying granted credentials.
     """
-    base = _command_base(cli_launchers)
+    if base is None:
+        base = _command_base(cli_launchers)
     environment = dict(base)
     if confined:
         _withhold(environment, credential_names)
@@ -613,7 +616,8 @@ def _key(environment: Mapping[str, str], name: str) -> str | None:
     return next((key for key in environment if key.upper() == folded), None)
 
 
-def _windows_login_environment() -> dict[str, str]:
+@cache
+def _windows_environment_api() -> tuple[Any, Any, Any]:
     import ctypes
     from ctypes import wintypes
 
@@ -639,6 +643,15 @@ def _windows_login_environment() -> dict[str, str]:
     userenv.DestroyEnvironmentBlock.argtypes = [ctypes.c_void_p]
     userenv.DestroyEnvironmentBlock.restype = wintypes.BOOL
 
+    return advapi32, kernel32, userenv
+
+
+def _windows_login_environment() -> dict[str, str]:
+    import ctypes
+    from ctypes import wintypes
+
+    native = cast(Any, ctypes)
+    advapi32, kernel32, userenv = _windows_environment_api()
     token_query, token_duplicate = 0x0008, 0x0002
     token = wintypes.HANDLE()
     if not advapi32.OpenProcessToken(

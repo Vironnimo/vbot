@@ -542,6 +542,19 @@ async def live_run_permission_boundary(
             resolved = None
         if ssh_work:
             require_ssh_prompt_access(agent, before.overrides.ceiling())
+        # The resolver may discover Project rule sources while reading them.
+        # Stamp the complete set before resolving again: a later stamp alone
+        # cannot show whether the file changed after the resolver opened it.
+        sources = PermissionInputs.files(
+            Path(dependencies.storage.data_dir), address, tuple(agent.rule_files)
+        )
+        if (
+            sources != before.sources
+            or before.verify_documents != ssh_work
+            or (not retried and revision != documents_written())
+        ):
+            retried = True
+            continue
         permissions = await run_permission_boundary(
             dependencies,
             run,

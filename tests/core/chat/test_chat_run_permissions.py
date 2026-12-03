@@ -729,6 +729,49 @@ async def test_ssh_tool_checks_the_project_and_permissions_after_the_model_reque
 
 
 @pytest.mark.asyncio
+async def test_discovered_rule_file_is_stamped_before_building_the_first_boundary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rule = tmp_path / "rules.txt"
+    rule.write_text("allow", encoding="utf-8")
+    runtime, seen = _runtime(tmp_path, {"write": "work_area"})
+    resolve = runtime.agent_resolver.resolve_agent_async
+
+    async def read_then_edit(*args: Any, **kwargs: Any) -> Any:
+        agent = await resolve(*args, **kwargs)
+        previous = rule.read_text(encoding="utf-8")
+        if previous == "allow":
+            # The first resolution is the first time Chat learns this path.
+            rule.write_text("deny", encoding="utf-8")
+        return replace(
+            agent,
+            rule_files=(rule,),
+            permission_rules=normalize_permission_rules(
+                {
+                    "write": "work_area",
+                    "deny": ["Read({workdir}/private.txt)"] if previous == "deny" else [],
+                }
+            ),
+        )
+
+    built = []
+    build = run_permissions._build_run_permissions
+
+    def count(*args: Any, **kwargs: Any) -> Any:
+        result = build(*args, **kwargs)
+        built.append(result.boundary)
+        return result
+
+    monkeypatch.setattr(runtime.agent_resolver, "resolve_agent_async", read_then_edit)
+    monkeypatch.setattr(run_permissions, "_build_run_permissions", count)
+    await build_chat_loop(runtime).send("coder", "Work", session_id="s1")
+    [context] = seen
+    assert built == [context.permissions]
+    denied = context.permissions.check_path(tmp_path / "workspace" / "private.txt", "read")
+    assert denied is not None and denied.reason == "deny_rule"
+
+
+@pytest.mark.asyncio
 async def test_ssh_reuses_permissions_until_the_local_rule_contents_change(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

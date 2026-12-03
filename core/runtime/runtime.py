@@ -238,10 +238,13 @@ class Runtime(RuntimeServiceGraph):
         shell: str,
         cwd: Path | PurePosixPath,
         environment: Mapping[str, str],
-    ) -> bool:
+    ) -> bool | Literal["no_reviewers"]:
         registry = self._extensions
-        if registry is None:
-            return True
+        if registry is None or not any(
+            record.status == "loaded" and record.declarations.shell_reviewer is not None
+            for record in registry.records()
+        ):
+            return "no_reviewers"
         return await registry.review_shell(
             context, arguments, command=command, shell=shell, cwd=cwd, environment=environment
         )

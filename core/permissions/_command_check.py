@@ -21,7 +21,7 @@ import os
 import re
 import sys
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
@@ -89,6 +89,46 @@ _CWD_HINT_WITH_WORKDIR: Final = (
 _UNAVAILABLE_HINT: Final = "Run it again; if this repeats, tell the user."
 # A recursive read over a denied folder: what reads the same files and works.
 _DENIED_BELOW_HINT: Final = "Name only the allowed files or folders the command needs."
+
+
+@dataclass(slots=True)
+class CommandAnalysisCache:
+    """One Tool invocation's lexical analysis. No access decision is retained."""
+
+    _key: (
+        tuple[
+            CommandAnalyzer,
+            str | tuple[str, ...],
+            ShellKind | None,
+            str,
+            str,
+            tuple[tuple[str, str], ...],
+        ]
+        | None
+    ) = field(default=None, init=False, repr=False)
+    _plan: CommandPlan | None = field(default=None, init=False)
+
+    async def analyze(
+        self,
+        analyzer: CommandAnalyzer,
+        command: str | tuple[str, ...],
+        shell: ShellKind | None,
+        cwd: Path,
+        env: Mapping[str, str],
+        home: Path,
+    ) -> CommandPlan:
+        values = tuple(env.items())
+        key = (analyzer, command, shell, str(cwd), str(home), values)
+        if self._plan is not None and self._key == key:
+            return self._plan
+        snapshot = dict(values)
+        if isinstance(command, str):
+            assert shell is not None
+            plan = await analyzer.analyze(command, shell=shell, cwd=cwd, env=snapshot, home=home)
+        else:
+            plan = await analyzer.analyze_argv(command, cwd=cwd, env=snapshot, home=home)
+        self._key, self._plan = key, plan
+        return plan
 
 
 @dataclass(frozen=True, slots=True)
@@ -490,17 +530,17 @@ class CommandChecker:
         home: Path,
         workdir_parameter: bool = False,
         computer_id: str = "server",
+        analysis: CommandAnalysisCache | None = None,
         allows_instance_cli: Callable[[], Awaitable[bool]] | None = None,
     ) -> tuple[CommandPlan | None, CommandDecision]:
         """Return the exact plan, refusals and paired grants for Tool preflight."""
         if not boundary.restricted:
             return None, CommandDecision()
+        analysis = analysis or CommandAnalysisCache()
         plan = await self._analyze(
             boundary,
             command_line,
-            lambda analyzer: analyzer.analyze(
-                command_line, shell=shell, cwd=cwd, env=env, home=home
-            ),
+            lambda analyzer: analysis.analyze(analyzer, command_line, shell, cwd, env, home),
         )
         if isinstance(plan, PermissionRefusal):
             return None, CommandDecision(((plan, None),))
@@ -531,14 +571,16 @@ class CommandChecker:
         env: Mapping[str, str],
         home: Path,
         computer_id: str = "server",
+        analysis: CommandAnalysisCache | None = None,
     ) -> tuple[CommandPlan | None, CommandDecision]:
         if not boundary.restricted:
             return None, CommandDecision()
         text = " ".join(argv)
+        analysis = analysis or CommandAnalysisCache()
         plan = await self._analyze(
             boundary,
             text,
-            lambda analyzer: analyzer.analyze_argv(argv, cwd=cwd, env=env, home=home),
+            lambda analyzer: analysis.analyze(analyzer, tuple(argv), None, cwd, env, home),
         )
         if isinstance(plan, PermissionRefusal):
             return None, CommandDecision(((plan, None),))
