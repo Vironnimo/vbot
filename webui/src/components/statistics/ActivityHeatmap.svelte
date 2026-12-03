@@ -71,7 +71,7 @@
   const cells = $derived(calendar.weeks.flat().filter(Boolean));
 
   let activeDate = $state('');
-  let cellElements = $state({});
+  let gridElement;
 
   const focusDate = $derived(
     cells.some((cell) => cell.date === activeDate)
@@ -109,7 +109,7 @@
     if (!target) return;
     activeDate = target.date;
     await tick();
-    cellElements[target.date]?.focus();
+    gridElement?.querySelector(`[data-date="${target.date}"]`)?.focus();
   }
 </script>
 
@@ -131,7 +131,15 @@
         <span>{label}</span>
       {/each}
     </div>
-    <div class="stats-heatmap__grid" role="group" aria-label={ariaLabel}>
+    <div
+      bind:this={gridElement}
+      class="stats-heatmap__grid"
+      role="group"
+      aria-label={ariaLabel}
+      onfocusin={(event) => {
+        if (event.target.dataset.date) activeDate = event.target.dataset.date;
+      }}
+    >
       {#each calendar.weeks as week, column (column)}
         {#each week as cell, row (row)}
           {#if cell}
@@ -145,8 +153,7 @@
               style:grid-row={row + 1}
               tabindex={cell.date === focusDate ? 0 : -1}
               aria-label={cellLabel(cell)}
-              bind:this={cellElements[cell.date]}
-              onfocus={() => (activeDate = cell.date)}
+              data-date={cell.date}
               onkeydown={(event) => moveFocus(event, column, row)}
               use:tooltip={() => cellTooltip(cell)}
             ></button>

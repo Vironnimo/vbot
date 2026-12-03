@@ -453,19 +453,23 @@ describe('tooltip action', () => {
     expect(isVisible()).toBe(false);
   });
 
-  it('lets the innermost anchor own a bubbling keyboard focus', () => {
-    const wrapper = document.createElement('div');
-    document.body.appendChild(wrapper);
-    const inner = button('Inner', wrapper);
-    action = tooltip(wrapper, 'Outer hint');
-    const innerAction = tooltip(inner, 'Inner hint');
+  it.each(['light', 'open', 'closed'])(
+    'lets the innermost anchor own keyboard focus in a %s root',
+    (mode) => {
+      const wrapper = document.createElement('div');
+      document.body.appendChild(wrapper);
+      const root = mode === 'light' ? wrapper : wrapper.attachShadow({ mode });
+      const inner = button('Inner', root);
+      action = tooltip(wrapper, 'Outer hint');
+      const innerAction = tooltip(inner, 'Inner hint');
 
-    pressKey(document.body, 'Tab');
-    inner.focus();
-    expect(tooltipElement().textContent).toBe('Inner hint');
+      pressKey(document.body, 'Tab');
+      inner.focus();
+      expect(tooltipElement().textContent).toBe('Inner hint');
 
-    innerAction.destroy();
-  });
+      innerAction.destroy();
+    },
+  );
 
   it('never shows for empty text, and update() enables, swaps and disables it in place', () => {
     action = tooltip(node, '');

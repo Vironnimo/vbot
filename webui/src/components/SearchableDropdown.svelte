@@ -1,5 +1,6 @@
 <script>
   import { onDestroy, tick, untrack } from 'svelte';
+  import { SvelteMap } from 'svelte/reactivity';
 
   import {
     computePanelPosition,
@@ -135,6 +136,110 @@
   );
   let activeDescendantId = $derived(activeRow?.domId);
 
+  // Mount complete runs of up to 16 rows. Measured chunk heights also accommodate
+  // custom panels with stacked Model names and secondary labels.
+  const chunkHeights = new SvelteMap();
+  let scrollOffset = $state(0);
+  let viewportHeight = $state(200);
+  let chunks = $derived.by(() => {
+    const count = collapsibleGroups ? treeRows.length : filteredOptions.length;
+    if (count <= 96) return [];
+    const result = [];
+    const sections = collapsibleGroups ? [{ items: treeRows }] : optionSections;
+    for (const [index, section] of sections.entries()) {
+      for (let start = 0; start < section.items.length; start += 16) {
+        const items = section.items.slice(start, start + 16);
+        // A favorite toggle publishes fresh options in the same order. Keep the
+        // measured height and mounted DOM for these same rows under the pointer.
+        const key = JSON.stringify([
+          index,
+          section.label ?? null,
+          items.map((row) => row.key ?? optionKey(row.option.value)),
+        ]);
+        result.push({
+          key,
+          items,
+          label: section.label,
+          groupId: listboxId + '-group-' + index,
+          heading: Boolean(section.label && !start),
+          separated: Boolean(
+            section.label && !start && sections[index - 1]?.label,
+          ),
+          setSize: section.items.length,
+          start,
+        });
+      }
+    }
+    return result;
+  });
+  $effect(() => {
+    if (!isOpen) {
+      untrack(() => chunkHeights.clear());
+      return;
+    }
+    const live = new Set(chunks.map((chunk) => chunk.key));
+    untrack(() => {
+      for (const key of chunkHeights.keys())
+        if (!live.has(key)) chunkHeights.delete(key);
+    });
+  });
+
+  let activeChunk = $derived(
+    chunks.find((chunk) =>
+      chunk.items.some(
+        (row) => (row.key ?? optionKey(row.option.value)) === activeKey,
+      ),
+    ),
+  );
+  let windowParts = $derived.by(() => {
+    const parts = [];
+    const heightInView = viewportHeight || 200;
+    let offset = 0;
+    let skipped = 0;
+    for (const [index, chunk] of chunks.entries()) {
+      const height =
+        chunkHeights.get(chunk.key) ??
+        chunk.items.length * 32 + (chunk.heading ? 28 : 0);
+      const end = offset + height;
+      // Overscan one viewport to keep wheel and touch scrolling continuous.
+      if (
+        chunk === activeChunk ||
+        (end >= scrollOffset - heightInView &&
+          offset <= scrollOffset + 2 * heightInView)
+      ) {
+        if (skipped) parts.push({ key: 'gap-' + index, height: skipped });
+        skipped = 0;
+        parts.push({ key: chunk.key, chunk });
+      } else {
+        skipped += height;
+      }
+      offset = end;
+    }
+    if (skipped) parts.push({ key: 'tail', height: skipped });
+    return parts;
+  });
+
+  function measureChunk(node, key) {
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(([entry]) => {
+      const height = entry.borderBoxSize?.[0]?.blockSize ?? node.offsetHeight;
+      if (height > 0) chunkHeights.set(key, height);
+    });
+    observer.observe(node);
+    return { destroy: () => observer.disconnect() };
+  }
+
+  function scrollToActiveRow() {
+    const element = document.getElementById(activeDescendantId);
+    if (!element || !optionsElement) return;
+    const row = element.getBoundingClientRect();
+    const view = optionsElement.getBoundingClientRect();
+    if (row.top < view.top) optionsElement.scrollTop += row.top - view.top;
+    else if (row.bottom > view.bottom)
+      optionsElement.scrollTop += row.bottom - view.bottom;
+    scrollOffset = optionsElement.scrollTop;
+  }
+
   function optionKey(optionValue) {
     return `option:${optionValue}`;
   }
@@ -150,6 +255,7 @@
           value: option,
           label: option,
           searchText: option,
+          searchKey: option.toLowerCase(),
           disabled: false,
           labelLead: '',
           ...optionDecorations(null),
@@ -158,6 +264,8 @@
 
       const label = option?.label ?? option?.value ?? '';
       const secondaryLabel = option?.secondaryLabel ?? '';
+      const searchText =
+        option?.searchText ?? `${label} ${secondaryLabel}`.trim();
 
       return {
         value: option?.value ?? '',
@@ -170,7 +278,9 @@
         // Shown on the trigger in place of `label` while selected.
         triggerLabel: option?.triggerLabel ?? '',
         group: option?.group ?? '',
-        searchText: option?.searchText ?? `${label} ${secondaryLabel}`.trim(),
+        searchText,
+        searchKey: searchText.toLowerCase(),
+        groupSearchKey: String(option?.group ?? '').toLowerCase(),
         // `{ active, toggle }`: the row offers a star next to its option.
         favorite: option?.favorite ?? null,
         ...optionDecorations(option),
@@ -196,6 +306,7 @@
     return {
       id: groupId,
       label: group?.label ?? groupId,
+      searchKey: String(group?.label ?? groupId).toLowerCase(),
       warning: typeof group?.warning === 'string' ? group.warning : '',
       ...optionDecorations(group),
     };
@@ -207,13 +318,20 @@
   // label, so the arrow keys move through the matches alone.
   function buildTreeRows(items) {
     const rows = [];
+    const siblingCounts = Object.create(null);
+    function addRow(row) {
+      const parent = row.groupId || '';
+      row.position = (siblingCounts[parent] ?? 0) + 1;
+      siblingCounts[parent] = row.position;
+      rows.push(row);
+    }
     let openGroup = null;
     let lastGroup = null;
     items.forEach((option) => {
       const groupId = option.group;
       if (groupId && groupId !== lastGroup) {
         const expanded = searching || expandedGroups.includes(groupId);
-        rows.push({
+        addRow({
           key: groupKey(groupId),
           kind: 'group',
           group: groupsById.get(groupId) ?? fallbackGroup(groupId),
@@ -228,7 +346,7 @@
       if (groupId && groupId !== openGroup) {
         return;
       }
-      rows.push({
+      addRow({
         key: optionKey(option.value),
         kind: 'option',
         option,
@@ -238,6 +356,7 @@
         domId: `${listboxId}-row-${rows.length}`,
       });
     });
+    for (const row of rows) row.setSize = siblingCounts[row.groupId || ''];
     return rows;
   }
 
@@ -264,12 +383,12 @@
     // In collapsible mode a group's name matches all of its options.
     return items.filter(
       (option) =>
-        option.searchText.toLowerCase().includes(normalizedQuery) ||
+        option.searchKey.includes(normalizedQuery) ||
         (collapsibleGroups &&
           option.group &&
-          String(groupsById.get(option.group)?.label ?? option.group)
-            .toLowerCase()
-            .includes(normalizedQuery)),
+          (
+            groupsById.get(option.group)?.searchKey ?? option.groupSearchKey
+          ).includes(normalizedQuery)),
     );
   }
 
@@ -285,6 +404,7 @@
     if (!wasOpen) onOpenChange(true);
     await tick();
     updatePanelPosition();
+    if (chunks.length) scrollToActiveRow();
     searchInputElement?.focus();
   }
 
@@ -294,6 +414,7 @@
     }
 
     isOpen = false;
+    scrollOffset = 0;
     searchQuery = searchText;
     panelStyle = '';
     panelPlacement = 'bottom';
@@ -333,9 +454,7 @@
   async function activateKey(key) {
     activeKey = key;
     await tick();
-    document
-      .getElementById(activeDescendantId)
-      ?.scrollIntoView?.({ block: 'nearest' });
+    scrollToActiveRow();
   }
 
   async function moveActiveOption(direction) {
@@ -406,8 +525,11 @@
     });
   }
 
-  function handleSearchInput() {
+  async function handleSearchInput(event) {
+    searchQuery = event.currentTarget.value;
     setInitialActiveOption('selected');
+    await tick();
+    scrollToActiveRow();
   }
 
   async function handleSearchKeyDown(event) {
@@ -559,15 +681,21 @@
       return undefined;
     }
 
+    document.addEventListener('mousedown', handleDocumentMouseDown);
+    document.addEventListener('keydown', handleDocumentKeyDown);
+    window.addEventListener('resize', handleWindowResize);
     window.addEventListener('scroll', handleWindowScroll, true);
 
     return () => {
+      document.removeEventListener('mousedown', handleDocumentMouseDown);
+      document.removeEventListener('keydown', handleDocumentKeyDown);
+      window.removeEventListener('resize', handleWindowResize);
       window.removeEventListener('scroll', handleWindowScroll, true);
     };
   });
 </script>
 
-{#snippet optionButton(option, domId, treeLevel = 0)}
+{#snippet optionButton(option, domId, treeLevel = 0, position, setSize)}
   <button
     class="s-dropdown-opt searchable-dropdown__option"
     class:searchable-dropdown__option--nested={treeLevel > 1}
@@ -575,6 +703,8 @@
     type="button"
     role={treeLevel ? 'treeitem' : 'option'}
     aria-level={treeLevel || undefined}
+    aria-posinset={position}
+    aria-setsize={setSize}
     id={domId}
     tabindex="-1"
     disabled={option.disabled}
@@ -607,14 +737,14 @@
   </button>
 {/snippet}
 
-{#snippet optionRow(option, domId, treeLevel = 0)}
+{#snippet optionRow(option, domId, treeLevel = 0, position, setSize)}
   {#if option.favorite}
     <div
       class="searchable-dropdown__option-row"
       class:searchable-dropdown__option-row--favorite={option.favorite.active}
       role="none"
     >
-      {@render optionButton(option, domId, treeLevel)}
+      {@render optionButton(option, domId, treeLevel, position, setSize)}
       <button
         class="searchable-dropdown__favorite"
         type="button"
@@ -640,7 +770,7 @@
       </button>
     </div>
   {:else}
-    {@render optionButton(option, domId, treeLevel)}
+    {@render optionButton(option, domId, treeLevel, position, setSize)}
   {/if}
 {/snippet}
 
@@ -657,6 +787,8 @@
     type="button"
     role="treeitem"
     aria-level="1"
+    aria-posinset={row.position}
+    aria-setsize={row.setSize}
     aria-expanded={row.expanded}
     aria-selected="false"
     id={row.domId}
@@ -697,13 +829,6 @@
     {/if}
   </button>
 {/snippet}
-
-<svelte:document
-  onmousedown={handleDocumentMouseDown}
-  onkeydown={handleDocumentKeyDown}
-/>
-
-<svelte:window onresize={handleWindowResize} />
 
 <div
   bind:this={rootElement}
@@ -777,7 +902,7 @@
         <input
           bind:this={searchInputElement}
           type="text"
-          bind:value={searchQuery}
+          value={searchQuery}
           placeholder={searchPlaceholder}
           aria-label={searchPlaceholder}
           role="combobox"
@@ -792,18 +917,63 @@
 
       <div
         bind:this={optionsElement}
+        bind:clientHeight={viewportHeight}
+        onscroll={(event) => (scrollOffset = event.currentTarget.scrollTop)}
         class="s-dropdown-options searchable-dropdown__options"
         id={listboxId}
         role={collapsibleGroups ? 'tree' : 'listbox'}
         tabindex="-1"
         aria-label={ariaLabel || placeholder}
       >
-        {#if filteredOptions.length > 0 && collapsibleGroups}
+        {#if chunks.length}
+          {#each windowParts as part (part.key)}
+            {#if part.chunk}
+              {@const chunk = part.chunk}
+              <div
+                use:measureChunk={chunk.key}
+                role={chunk.label ? 'group' : 'presentation'}
+                aria-label={chunk.label || undefined}
+                style:display="flow-root"
+                class:searchable-dropdown__group--separated={chunk.separated}
+              >
+                {#if chunk.heading}
+                  <div
+                    class="searchable-dropdown__group-label"
+                    id={chunk.groupId}
+                  >
+                    {chunk.label}
+                  </div>
+                {/if}
+                {#each chunk.items as row, index (row.key ?? row.option.value)}
+                  {#if row.kind === 'group'}
+                    {@render groupRow(row)}
+                  {:else}
+                    {@render optionRow(
+                      row.option,
+                      row.domId ?? listboxId + '-option-' + row.index,
+                      row.level,
+                      row.position ?? chunk.start + index + 1,
+                      row.setSize ?? chunk.setSize,
+                    )}
+                  {/if}
+                {/each}
+              </div>
+            {:else}
+              <div aria-hidden="true" style:height={part.height + 'px'}></div>
+            {/if}
+          {/each}
+        {:else if filteredOptions.length > 0 && collapsibleGroups}
           {#each treeRows as row (row.key)}
             {#if row.kind === 'group'}
               {@render groupRow(row)}
             {:else}
-              {@render optionRow(row.option, row.domId, row.level)}
+              {@render optionRow(
+                row.option,
+                row.domId,
+                row.level,
+                row.position,
+                row.setSize,
+              )}
             {/if}
           {/each}
         {:else if filteredOptions.length > 0}

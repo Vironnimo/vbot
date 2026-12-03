@@ -325,6 +325,71 @@ const handledFocusEvents = new WeakSet();
 // inside a list row) hands the tooltip back to the enclosing one.
 const anchorEntries = new WeakMap();
 
+// One set of listeners per document or shadow root. Native enter/leave fire
+// on each crossed element; bubbling events reach nested anchors inside out.
+const anchorRoots = new WeakMap();
+const anchorEvents = [
+  'pointerenter',
+  'pointerleave',
+  'pointermove',
+  'pointerdown',
+  'focusin',
+  'focusout',
+];
+
+function routeDirectEvent(event) {
+  if (
+    !event.bubbles ||
+    event.type === 'pointerenter' ||
+    event.type === 'pointerleave'
+  ) {
+    const entry = anchorEntries.get(event.target);
+    if (entry?.host === event.currentTarget) entry[event.type](event);
+  }
+}
+
+function routeBubblingEvent(event) {
+  if (
+    !event.bubbles ||
+    (event.type === 'pointermove' && !activeAnchor && !showTimerOwner)
+  )
+    return;
+  for (const element of event.composedPath()) {
+    if (element === event.currentTarget) break;
+    const entry = anchorEntries.get(element);
+    if (entry?.host === event.currentTarget) entry[event.type](event);
+  }
+}
+
+function registerAnchor(node, handlers) {
+  const root = node.getRootNode();
+  const host = root instanceof ShadowRoot ? root : node.ownerDocument;
+  const count = anchorRoots.get(host) ?? 0;
+  if (!count) {
+    for (const type of anchorEvents) {
+      host.addEventListener(type, routeDirectEvent, true);
+      if (type !== 'pointerenter' && type !== 'pointerleave')
+        host.addEventListener(type, routeBubblingEvent);
+    }
+  }
+  anchorRoots.set(host, count + 1);
+  anchorEntries.set(node, { host, ...handlers });
+  return () => {
+    anchorEntries.delete(node);
+    const remaining = anchorRoots.get(host) - 1;
+    if (remaining) {
+      anchorRoots.set(host, remaining);
+    } else {
+      for (const type of anchorEvents) {
+        host.removeEventListener(type, routeDirectEvent, true);
+        if (type !== 'pointerenter' && type !== 'pointerleave')
+          host.removeEventListener(type, routeBubblingEvent);
+      }
+      anchorRoots.delete(host);
+    }
+  };
+}
+
 // The node the bubble is placed against: the anchor, or the element inside it
 // that `alignTo` selects (a list row's name).
 function positionAnchor() {
@@ -502,18 +567,11 @@ function enclosingAnchorEntry(node, target) {
  */
 export function tooltip(node, content = '') {
   let contentSource = content;
-  // Function content is resolved only when the tooltip is about to show:
-  // again at every hover, focus or tap.
-  let currentContent =
-    typeof content === 'function'
-      ? EMPTY_CONTENT
-      : normalizeTooltipContent(content);
+  let currentContent = EMPTY_CONTENT;
   const releaseModality = trackInputModality();
 
   function available() {
-    if (typeof contentSource === 'function') {
-      currentContent = normalizeTooltipContent(contentSource);
-    }
+    currentContent = normalizeTooltipContent(contentSource);
     return (
       !isEmpty(currentContent) &&
       (!currentContent.whenTruncated || clipsContent(node))
@@ -657,18 +715,20 @@ export function tooltip(node, content = '') {
     }
   }
 
-  anchorEntries.set(node, { beginHover });
-  node.addEventListener('pointerenter', handlePointerEnter);
-  node.addEventListener('pointermove', handlePointerMove);
-  node.addEventListener('pointerleave', handlePointerLeave);
-  node.addEventListener('pointerdown', handlePointerDown);
-  node.addEventListener('focusin', handleFocusIn);
-  node.addEventListener('focusout', handleFocusOut);
+  const releaseAnchor = registerAnchor(node, {
+    beginHover,
+    pointerenter: handlePointerEnter,
+    pointermove: handlePointerMove,
+    pointerleave: handlePointerLeave,
+    pointerdown: handlePointerDown,
+    focusin: handleFocusIn,
+    focusout: handleFocusOut,
+  });
 
   return {
     update(nextContent = '') {
       contentSource = nextContent;
-      if (typeof nextContent === 'function' && activeAnchor !== node) {
+      if (activeAnchor !== node && showTimerOwner !== node) {
         return;
       }
       currentContent = normalizeTooltipContent(nextContent);
@@ -687,13 +747,7 @@ export function tooltip(node, content = '') {
       if (activeAnchor === node) {
         hideTooltip();
       }
-      anchorEntries.delete(node);
-      node.removeEventListener('pointerenter', handlePointerEnter);
-      node.removeEventListener('pointermove', handlePointerMove);
-      node.removeEventListener('pointerleave', handlePointerLeave);
-      node.removeEventListener('pointerdown', handlePointerDown);
-      node.removeEventListener('focusin', handleFocusIn);
-      node.removeEventListener('focusout', handleFocusOut);
+      releaseAnchor();
       releaseModality();
     },
   };

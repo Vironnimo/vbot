@@ -373,20 +373,19 @@
       return undefined;
     }
 
+    document.addEventListener('mousedown', handleDocumentMouseDown);
+    document.addEventListener('keydown', handleDocumentKeyDown);
+    window.addEventListener('resize', handleWindowResize);
     window.addEventListener('scroll', handleWindowScroll, true);
 
     return () => {
+      document.removeEventListener('mousedown', handleDocumentMouseDown);
+      document.removeEventListener('keydown', handleDocumentKeyDown);
+      window.removeEventListener('resize', handleWindowResize);
       window.removeEventListener('scroll', handleWindowScroll, true);
     };
   });
 </script>
-
-<svelte:document
-  onmousedown={handleDocumentMouseDown}
-  onkeydown={handleDocumentKeyDown}
-/>
-
-<svelte:window onresize={handleWindowResize} />
 
 {#snippet optionButton(option, optionIndex)}
   <button
