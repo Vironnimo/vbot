@@ -80,7 +80,7 @@ The App skips unusable or duplicate keys in Agent, Project, Extension page and C
 
 ## Navigation
 
-Reload ignores invalid stored Locations and uses the current URL when the browser's history state is unusable. The navigation mirror stores known entries by index, so restoring its bounded window does not allocate the preceding history.
+Reload ignores invalid stored Locations and uses the current URL when the browser's history state is unusable. The navigation mirror stores known entries by index and each view's last place separately. Reload preserves the last visit even after Back, a hidden Chat correction or a forgotten destination.
 
 When browser policy denies access to sessionStorage, the navigator starts and keeps its in-memory stack for the current document.
 

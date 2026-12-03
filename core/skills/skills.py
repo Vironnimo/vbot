@@ -593,10 +593,15 @@ def _load_skill_root(
         )
         if not skill_directories:
             return
+        # A configured folder is its own policy location, even when it points
+        # directly to a package. Individually selected shared and bundled
+        # packages are disabled in their containing home.
+        configured_folder = package_source is not None and package_source[0] == "folder"
+        home = skills_dir
+        if skill_directories == (skills_dir,) and not configured_folder:
+            home = skills_dir.parent
+        home = resolve(home)
         package_source = package_source or ("folder", resolve(skills_dir).as_posix())
-        # A package root belongs to its parent home; ordinary roots own their
-        # candidates. Resolve once, with the same I/O isolation as enumeration.
-        home = resolve(skills_dir.parent if skill_directories == (skills_dir,) else skills_dir)
     except OSError as exc:
         warnings = [f"Cannot scan skill directory {skills_dir}: {exc}"]
         diagnostics.append(

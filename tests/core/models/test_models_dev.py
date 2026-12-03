@@ -16,6 +16,7 @@ from typing import Any
 import httpx
 import pytest
 
+from core.models.models import ModelRegistry
 from core.models.models_dev import (
     MODELS_DEV_CATALOG_URL,
     ModelsDevCatalog,
@@ -176,6 +177,17 @@ def test_provider_sections_supply_the_facts_bare_endpoints_omit(
     }
     # The lab does not deviate from its own spec; the Model inherits it at load.
     assert catalog.model(**lab_v4).reasoning_block is None
+    lab_model = catalog.providers["deepseek"]["models"]["deepseek-v4-pro"]
+    reseller = ModelsDevCatalog(
+        {
+            "models": catalog.models,
+            "providers": {
+                **catalog.providers,
+                "reseller": {"models": {"deepseek/deepseek-v4-pro": lab_model}},
+            },
+        }
+    )
+    assert reseller.model("reseller", "deepseek/deepseek-v4-pro").reasoning_block is None
     assert catalog.model(**openrouter_v4).interleaved_field == "reasoning_content"
     assert catalog.model(**openrouter_gemini).interleaved_field is None
     assert catalog.model(**openrouter_v4).limits == (1048576, 384000)
@@ -251,7 +263,7 @@ async def test_canonical_refresh_writes_the_layer_and_seeds_overrides(
 
 @pytest.mark.asyncio
 async def test_canonical_refresh_keeps_hand_overrides(
-    tmp_path: Path, catalog: ModelsDevCatalog
+    tmp_path: Path, catalog: ModelsDevCatalog, deny_access, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     models_dir = tmp_path / "models"
     models_dir.mkdir(parents=True)
@@ -259,9 +271,11 @@ async def test_canonical_refresh_keeps_hand_overrides(
         "models": {"meta/llama-4-scout-17b-instruct": {"capabilities": {"reasoning": {}}}}
     }
     (models_dir / "models.overrides.json").write_text(json.dumps(hand), encoding="utf-8")
+    deny_access(models_dir / "models.overrides.json")
 
     await refresh_canonical_layer(tmp_path, catalog=catalog)
 
+    monkeypatch.undo()
     assert json.loads((models_dir / "models.overrides.json").read_text(encoding="utf-8")) == hand
 
 
@@ -286,7 +300,15 @@ async def test_canonical_refresh_prices_provider_files_without_credentials(
                 "provider_id": "gateway",
                 "models": {
                     "gpt-5.5": {
-                        "pricing": {"source": "models.dev:openai/gpt-5.5", "rates": {"input": 99}}
+                        "canonical": "openai/gpt-5.5",
+                        "name": "Gateway Model",
+                        "capabilities": {
+                            "vision": False,
+                            "tools": True,
+                            "json_mode": False,
+                            "reasoning": {"supported": True},
+                        },
+                        "pricing": {"source": "models.dev:openai/gpt-5.5", "rates": {"input": 99}},
                     },
                     "gpt-5.5-guess": {
                         "pricing": {
@@ -300,6 +322,7 @@ async def test_canonical_refresh_prices_provider_files_without_credentials(
                             "rates": {"input": 1},
                         }
                     },
+                    "malformed": None,
                     # The Provider's own catalog price wins over models.dev.
                     "text-embedding-3-small": {
                         "pricing": {
@@ -313,12 +336,18 @@ async def test_canonical_refresh_prices_provider_files_without_credentials(
         encoding="utf-8",
     )
 
+    raw["providers"]["openai"]["models"]["malformed"] = {"cost": {"input": 4}}
+    old_price = ModelRegistry.load(tmp_path).pricing_for("gateway/gpt-5.5")
+    assert old_price is not None and old_price.rates.input == 99
     await refresh_canonical_layer(
         tmp_path, catalog=ModelsDevCatalog(raw), provider_catalog_ids={"gateway": "openai"}
     )
 
     models = json.loads(path.read_text(encoding="utf-8"))["models"]
     assert models["gpt-5.5"]["pricing"]["rates"] == {"input": 2, "output": 8, "cache_read": 0.2}
+    fresh_price = ModelRegistry.load(tmp_path).pricing_for("gateway/gpt-5.5")
+    assert fresh_price is not None and fresh_price.rates.input == 2
+    assert models["malformed"] is None
     assert models["gpt-5.5-guess"]["pricing"]["rates"] == {"input": 99}
     assert "pricing" not in models["price-removed"]
     assert models["text-embedding-3-small"]["pricing"]["rates"] == {"input": 0.03}
@@ -342,18 +371,22 @@ async def test_fetch_catalog_reads_the_public_endpoint() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "payload",
+    "response",
     [
-        pytest.param({"models": {"x/y": {}}}, id="missing-providers"),
+        pytest.param(httpx.Response(200, content=b"<html>Outage</html>"), id="html"),
+        pytest.param(httpx.Response(200, json={"models": {"x/y": {}}}), id="missing-providers"),
         pytest.param(
-            {"models": {"x/y": {"reasoning": True}}, "providers": {"p": {"models": {}}}},
+            httpx.Response(
+                200,
+                json={"models": {"x/y": {"reasoning": True}}, "providers": {"p": {"models": {}}}},
+            ),
             id="model-without-modalities",
         ),
     ],
 )
-async def test_fetch_catalog_aborts_on_a_diverged_shape(payload: dict[str, Any]) -> None:
+async def test_fetch_catalog_aborts_on_a_diverged_shape(response: httpx.Response) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json=payload)
+        return response
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         with pytest.raises(ModelsDevError):

@@ -191,13 +191,21 @@
       : null;
   }
 
+  function retryLogLoad() {
+    return loadCatalogAndMaybeFile({
+      forceReload: true,
+      reconnecting: viewState.streamStatus === LOGS_STREAM_STATUS_RECONNECTING,
+    });
+  }
+
   async function loadCatalogAndMaybeFile(options = {}) {
+    clearReconnectTimer();
     const requestId = ++activeCatalogRequest;
     const readRequest = activeReadRequest;
     const isCurrent = () =>
       !destroyed &&
       requestId === activeCatalogRequest &&
-      (!options.reconnecting || readRequest === activeReadRequest);
+      readRequest === activeReadRequest;
     const previousSelection = viewState.selectedFile;
     viewState.loadingCatalog = options.silent !== true;
     viewState.catalogError = '';
@@ -217,10 +225,7 @@
           logEntryCount(viewState) === 0);
 
       if (!selectedFile) {
-        viewState.readError = '';
-        viewState.streamError = '';
-        viewState.streamStatus = LOGS_STREAM_STATUS_IDLE;
-        closeCurrentStream();
+        waitForLogFiles();
         return;
       }
 
@@ -397,14 +402,20 @@
     }
 
     if (!selectedFile) {
-      viewState.readError = '';
-      viewState.streamError = '';
-      viewState.streamStatus = LOGS_STREAM_STATUS_IDLE;
-      closeCurrentStream();
+      waitForLogFiles();
       return;
     }
 
     void loadSelectedFile(selectedFile);
+  }
+
+  function waitForLogFiles() {
+    viewState.readError = '';
+    viewState.streamError = '';
+    viewState.streamStatus = LOGS_STREAM_STATUS_IDLE;
+    closeCurrentStream();
+    // Without a file there is no log socket to announce the next arrival.
+    scheduleReconnect('');
   }
 
   function clearReconnectTimer() {
@@ -471,15 +482,6 @@
         );
       }
     }
-  }
-
-  async function retryCurrentFile() {
-    if (!viewState.selectedFile) {
-      await loadCatalogAndMaybeFile({ forceReload: true });
-      return;
-    }
-
-    await loadSelectedFile(viewState.selectedFile);
   }
 
   function streamStatusLabel(status) {
@@ -552,10 +554,7 @@
   {#if viewState.catalogError}
     <Banner variant="error" aria-live="polite">
       <span>{viewState.catalogError}</span>
-      <Button
-        variant="secondary"
-        onClick={() => loadCatalogAndMaybeFile({ forceReload: true })}
-      >
+      <Button variant="secondary" onClick={retryLogLoad}>
         {t('common.retry')}
       </Button>
     </Banner>
@@ -564,7 +563,7 @@
   {#if viewState.readError}
     <Banner variant="error" aria-live="polite">
       <span>{viewState.readError}</span>
-      <Button variant="secondary" onClick={retryCurrentFile}>
+      <Button variant="secondary" onClick={retryLogLoad}>
         {t('common.retry')}
       </Button>
     </Banner>

@@ -146,6 +146,47 @@ def test_schema_resolution_failure_is_a_task_configuration_error() -> None:
         resolver.resolve("speech_to_text")
 
 
+@pytest.mark.asyncio
+async def test_catalog_voice_removal_skips_the_affected_binding_before_sending():
+    from core.model_tasks import TASK_TEXT_TO_SPEECH, TaskModelService
+    from tests.core.model_tasks.model_tasks_test_support import (
+        _Credentials,
+        _model,
+        _Models,
+        _Providers,
+        _Storage,
+    )
+
+    task = TASK_TEXT_TO_SPEECH
+    model = _model("voice", (task,), supported_voices=("selected",))
+    backup = _model("backup", (task,), supported_voices=("backup",))
+    service = TaskModelService(_Providers(), _Models([model, backup]), _Credentials(), _Storage())
+    service.update(
+        {task: {"target": "openrouter/voice::api-key", "options": {"voice": "selected"}}}
+    )
+    model.capabilities.supported_voices = ("new",)
+    assert not service.binding_is_usable(task)
+
+    service.update(
+        {
+            task: {
+                "fallbacks": [
+                    {"target": "openrouter/backup::api-key", "options": {"voice": "backup"}}
+                ]
+            }
+        }
+    )
+    assert service.binding_is_usable(task)
+    calls = []
+
+    async def send(attempt):
+        calls.append((attempt.target.model_id, attempt.options["voice"]))
+
+    resolver = TaskBindingResolver(service, configuration_error=_StubConfigurationError)
+    await resolver.execute(task, send)
+    assert calls == [("backup", "backup")]
+
+
 def test_missing_local_target_is_a_task_configuration_error() -> None:
     from core.model_tasks import TASK_SPEECH_TO_TEXT, TaskModelService
     from tests.core.model_tasks.model_tasks_test_support import (

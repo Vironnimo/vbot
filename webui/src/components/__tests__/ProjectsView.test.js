@@ -704,8 +704,10 @@ describe('ProjectsView Project settings', () => {
       let entries = [
         { id: 1, scope: 'project', content: 'Discuss rollout first.' },
       ];
+      let scopeVersion = 'initial';
       const response = () => ({
         project_id: 'demo',
+        scope_versions: { project: scopeVersion },
         scopes: { project: entries },
       });
       const catalogs = rpcMock.getMockImplementation();
@@ -722,6 +724,7 @@ describe('ProjectsView Project settings', () => {
           ];
         if (method === 'memory.replace') {
           await replacing.promise;
+          scopeVersion = 'after-edit';
           entries = entries.map((entry) =>
             entry.id === params.entry_id
               ? { ...entry, content: params.content }
@@ -730,8 +733,10 @@ describe('ProjectsView Project settings', () => {
         }
         if (method === 'memory.remove')
           entries = entries.filter((entry) => entry.id !== params.entry_id);
-        if (method === 'memory.revert')
+        if (method === 'memory.revert') {
+          scopeVersion = 'after-revert';
           entries = entries.filter((entry) => entry.id !== 2);
+        }
         if (method === 'memory.history')
           return {
             project_id: 'demo',
@@ -819,6 +824,7 @@ describe('ProjectsView Project settings', () => {
         scope: 'project',
         entry_id: 1,
         content: 'Agree on rollout before deployment.',
+        expected_scope_version: 'initial',
       });
 
       const add = scope.querySelector(
@@ -859,6 +865,7 @@ describe('ProjectsView Project settings', () => {
         project_id: 'demo',
         scope: 'project',
         entry_id: 1,
+        expected_scope_version: 'after-revert',
       });
       expect(onToast.mock.calls.map(([toast]) => toast)).toEqual([
         { title: t('memory.updated'), variant: 'success' },

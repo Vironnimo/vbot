@@ -47,6 +47,23 @@ describe('App selection', () => {
     expect(selection.selectedAgentId).toBe('hidden');
   });
 
+  it.each([
+    ['browsed', 'browsed'],
+    [null, 'working'],
+  ])(
+    'restores management selection %s alongside the Chat Project',
+    (saved, expected) => {
+      selection.destroy();
+      dispose();
+      localStorage.setItem('vbot.selectedProjectId', 'working');
+      if (saved) localStorage.setItem('vbot.managedProjectId', saved);
+      ({ selection, dispose } = createSelectionHarness());
+
+      expect(selection.selectedProjectId).toBe('working');
+      expect(selection.managedProjectId).toBe(expected);
+    },
+  );
+
   it('keeps the newest roster and selection when an older server read arrives last', async () => {
     const older = deferred();
     listAgents
@@ -201,5 +218,31 @@ describe('App selection', () => {
     );
     expect(reorderProjects).toHaveBeenLastCalledWith(['alpha', 'beta'], 4);
     await vi.waitFor(() => expect(projectIds()).toEqual(['beta', 'alpha']));
+  });
+
+  it('applies catalog changes received while saving the Project order', async () => {
+    const alpha = { project_id: 'alpha' };
+    const beta = { project_id: 'beta' };
+    const original = { projects: [alpha, beta], order_revision: 3 };
+    const ordered = {
+      projects: [beta, { ...alpha, display_name: 'Updated' }],
+      order_revision: 4,
+    };
+    const write = deferred();
+    let server = original;
+    listProjects.mockImplementation(async () => server);
+    reorderProjects.mockReturnValueOnce(write.promise);
+    await selection.loadProjects();
+
+    const saving = selection.saveProjectOrder(['beta', 'alpha']);
+    await selection.loadProjects();
+    expect(selection.projects.map((row) => row.project_id)).toEqual([
+      'beta',
+      'alpha',
+    ]);
+    server = ordered;
+    write.resolve({ order_revision: 4 });
+    await saving;
+    expect(selection.projects).toEqual(ordered.projects);
   });
 });

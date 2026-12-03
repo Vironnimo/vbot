@@ -81,6 +81,7 @@ A `pdf` input contributes the `file_input` task and, with text output, `file_und
 - Override-only models/providers load when assembly supplies `name` and `capabilities.reasoning.supported`, directly or through a canonical join; otherwise the "Ignoring invalid Model DB model ..." warning (like every Load issue, logged once per process per distinct message) marks the entry Override-only - typically a Model the Provider catalog no longer lists, whose stale Override should be removed. Keep overrides minimal instead of duplicating inherited fields.
 - Directory enumeration and canonical reads report permission and I/O failures; only confirmed missing paths count as absent layers.
 - Models are immutable after load - change layer files, then invalidate/reload; never mutate a loaded `Model`.
+- Model-wide token limits accept non-negative integers, including a catalog's explicit zero. Load reports invalid limits and leaves those facts unknown so they cannot break filtering or request budgeting.
 
 ## References
 

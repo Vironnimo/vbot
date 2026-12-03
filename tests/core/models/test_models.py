@@ -458,6 +458,12 @@ _MANDATORY_FIELD = ["capabilities.reasoning.mandatory"]
             _MANDATORY_FIELD,
             id="mandatory-without-reasoning",
         ),
+        pytest.param(
+            {"context_window": "4096", "max_output_tokens": True},
+            "non-negative integer",
+            ["context_window", "max_output_tokens"],
+            id="invalid-token-limits",
+        ),
     ],
 )
 def test_invalid_optional_facts_are_ignored_without_hiding_the_model(
@@ -470,10 +476,15 @@ def test_invalid_optional_facts_are_ignored_without_hiding_the_model(
     _write_catalog(tmp_path, "p", {"m": _record(**changes)})
 
     with caplog.at_level(logging.WARNING, logger="vbot.models"):
-        model = ModelRegistry.load(tmp_path).get("p", "m")
+        registry = ModelRegistry.load(tmp_path)
+        model = registry.get("p", "m")
 
     assert (model.recommended_temperature, model.recommended_top_p) == (None, None)
     assert model.capabilities.reasoning.mandatory is False
+    if "context_window" in changes:
+        assert model.max_output_tokens is None
+        assert model.context_window is None
+        assert registry.query(ModelQuery(min_context_window=1)) == []
     assert [
         record.getMessage().split()[0]
         for record in caplog.records
@@ -749,6 +760,46 @@ def test_reload_swaps_contents_in_place_and_repoints_the_cache(tmp_path: Path) -
     assert registry.get("provider", "inherited").name == "Updated"
     assert registry.get("provider", "overridden").name == "Updated override"
     assert ModelRegistry.load(tmp_path) is registry
+
+    other = tmp_path / "other"
+    _write_catalog(other, "provider", {"inherited": _record("Other directory")})
+    registry.reload(other)
+    assert ModelRegistry.load(other) is registry
+    assert ModelRegistry.load(tmp_path).get("provider", "inherited").name == "Updated"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reload_registry", [False, True], ids=["load", "reload"])
+async def test_invalidated_load_cannot_publish_an_old_catalog(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reload_registry: bool
+) -> None:
+    _write_catalog(tmp_path, "p", {"m": _record("Old")})
+    registry = ModelRegistry.load(tmp_path) if reload_registry else None
+    assemble = ModelRegistry._assemble_models.__func__  # type: ignore[attr-defined]
+    read_old = threading.Event()
+    release = threading.Event()
+
+    def pause_old(cls: Any, *args: Any) -> Any:
+        models = assemble(cls, *args)
+        if models[("p", "m")].name == "Old":
+            read_old.set()
+            assert release.wait(5)
+        return models
+
+    monkeypatch.setattr(ModelRegistry, "_assemble_models", classmethod(pause_old))
+    loading = asyncio.create_task(
+        asyncio.to_thread(registry.reload if registry is not None else ModelRegistry.load, tmp_path)
+    )
+    try:
+        assert await asyncio.to_thread(read_old.wait, 5)
+        _write_catalog(tmp_path, "p", {"m": _record("Fresh")})
+        ModelRegistry.invalidate(tmp_path)
+        fresh = ModelRegistry.load(tmp_path)
+    finally:
+        release.set()
+        completed = await loading
+    assert completed is (False if reload_registry else fresh)
+    assert ModelRegistry.load(tmp_path).get("p", "m").name == "Fresh"
 
 
 @pytest.mark.asyncio

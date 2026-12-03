@@ -237,8 +237,16 @@ def test_live_voice_update_validates_backend_against_the_same_choices() -> None:
     assert service.options_with_defaults(binding) == {
         "voice": "juniper",
         "backend": "vbot",
-        "openai_backend_model": "luna",
     }
+
+    # A catalog update can retire a saved hosted Model while vBot still handles the call.
+    for backend, usable in (("vbot", True), ("openai", False)):
+        stale = {"backend": backend, "openai_backend_model": "retired"}
+        service = _live_voice_service(
+            _Storage({TASK_LIVE_VOICE: {"target": target, "options": stale}})
+        )
+        assert service.binding_is_usable(TASK_LIVE_VOICE) is usable
+        assert service.binding_for(TASK_LIVE_VOICE).options == stale
 
 
 def test_live_voice_patch_sets_and_unsets_the_backend() -> None:
@@ -257,5 +265,4 @@ def test_live_voice_patch_sets_and_unsets_the_backend() -> None:
     assert service.options_with_defaults(service.binding_for(TASK_LIVE_VOICE)) == {
         "voice": "cove",
         "backend": "vbot",
-        "openai_backend_model": "luna",
     }

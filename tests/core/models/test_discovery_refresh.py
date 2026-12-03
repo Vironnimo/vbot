@@ -420,7 +420,7 @@ async def test_connection_refresh_preserves_other_memberships_of_unscoped_models
         config,
         API_KEY,
         credential_connection=primary,
-        raw_models=[{"id": "shared", "context_window": 8_000}],
+        raw_models=[{"id": "shared", "context_window": 8_000}, {"id": "vectors"}],
     )
     # A sibling publication lands after the primary Connection's fetch.
     catalog = tmp_path / "models" / "simple.json"
@@ -431,6 +431,15 @@ async def test_connection_refresh_preserves_other_memberships_of_unscoped_models
                 "provider_id": config.id,
                 "models": {
                     "shared": model_data("Shared") | {"context_window": 10_000},
+                    "vectors": model_data("Vector Model")
+                    | {
+                        "capabilities": model_data()["capabilities"]
+                        | {
+                            "output_modalities": ["embeddings"],
+                            "task_types": ["text_embedding"],
+                            "task_options": {"text_embedding": {"parameters": {}}},
+                        }
+                    },
                     "removed": _existing_model("Removed from primary", []),
                 },
             }
@@ -439,7 +448,7 @@ async def test_connection_refresh_preserves_other_memberships_of_unscoped_models
     )
 
     report = await MODEL_DB_WORKERS.run(fetched.write, tmp_path)
-    assert report["model_count"] == 2
+    assert report["model_count"] == 3
 
     registry = ModelRegistry.load(tmp_path)
     shared = registry.get(config.id, "shared")
@@ -447,6 +456,11 @@ async def test_connection_refresh_preserves_other_memberships_of_unscoped_models
     assert shared.context_window_for(primary.id) == 8_000
     assert shared.context_window_for(secondary.id) == 10_000
     assert registry.get(config.id, "removed").connections == (secondary.id,)
+    vectors = registry.get(config.id, "vectors")
+    assert vectors.name == "Vector Model"
+    assert vectors.capabilities.output_modalities == ("embeddings",)
+    assert vectors.capabilities.task_types == ("text_embedding",)
+    assert "text_embedding" in vectors.capabilities.task_options
 
 
 @respx.mock

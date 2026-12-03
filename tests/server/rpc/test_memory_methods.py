@@ -12,6 +12,7 @@ from typing import Any, Literal, override
 
 import pytest
 
+import core.memory._file_backend as memory_backend
 import core.memory._files as memory_module
 from core.agents import AgentStore
 from core.computers.ssh import SshDirectory
@@ -58,7 +59,7 @@ async def test_memory_crud_works_independently_of_prompt_mode(tmp_path: Path) ->
     )
     removed = await rpc_result(state, "memory.remove", agent_id="coder", scope="user", entry_id=1)
 
-    assert listed == {"agent_id": "coder", "scopes": {"agent": [], "user": []}}
+    assert listed["agent_id"] == "coder" and listed["scopes"] == {"agent": [], "user": []}
     assert added_agent["entry"] == {"id": 1, "scope": "agent", "content": "Keep releases small."}
     assert added_user["scopes"]["user"][0]["content"] == "Prefers concise answers."
     assert replaced["scopes"] == {
@@ -71,6 +72,53 @@ async def test_memory_crud_works_independently_of_prompt_mode(tmp_path: Path) ->
     assert (workspace / "USER.md").read_text(encoding="utf-8") == ""
     # Each mutation announces a content-free invalidation scoped to its Agent.
     assert resource_changes(state) == [_CODER_MEMORIES] * 4
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "same_text", [False, True], ids=["shifted-position", "identical-text-new-occurrence"]
+)
+async def test_memory_editor_refuses_an_entry_number_from_a_changed_list(
+    tmp_path: Path, same_text: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = make_state(tmp_path, StubAdapter())
+    (tmp_path / "agents" / "coder").mkdir(parents=True)
+    if same_text:
+        # Even a filesystem that recycles the opened file's identity and timestamps
+        # cannot make a different revision with the same bytes match the editor.
+        monkeypatch.setattr(memory_backend, "_identity", lambda _status: (0, 0, 0, 0))
+    state.runtime.agents.update("coder", workspace=str(tmp_path / "workspace"))
+    owner = {"agent_id": "coder", "scope": "agent"}
+    for fact in ("A", "B") if same_text else ("A", "B", "C"):
+        await rpc_result(state, "memory.add", **owner, content=fact)
+    if same_text:
+        await rpc_result(state, "memory.replace", **owner, entry_id=2, content="A")
+    opened = await rpc_result(state, "memory.list", agent_id="coder")
+    expected = opened["scope_versions"]["agent"]
+    await rpc_result(state, "memory.remove", **owner, entry_id=1)
+    if same_text:
+        await rpc_result(state, "memory.add", **owner, content="C")
+        await rpc_result(state, "memory.replace", **owner, entry_id=2, content="A")
+    changes_before = list(resource_changes(state))
+    for method, fields in (("memory.replace", {"content": "B edited"}), ("memory.remove", {})):
+        error = await rpc_error(
+            state, method, **owner, entry_id=2, expected_scope_version=expected, **fields
+        )
+        assert error["code"] == "domain_error"
+    assert resource_changes(state) == changes_before
+    current = await rpc_result(state, "memory.list", agent_id="coder")
+    entries = [entry["content"] for entry in current["scopes"]["agent"]]
+    assert entries == (["A", "A"] if same_text else ["B", "C"])
+    await rpc_result(state, "memory.add", agent_id="coder", scope="user", content="Another scope")
+    saved = await rpc_result(
+        state,
+        "memory.replace",
+        **owner,
+        entry_id=1,
+        content="B edited",
+        expected_scope_version=current["scope_versions"]["agent"],
+    )
+    assert [entry["content"] for entry in saved["scopes"]["agent"]] == ["B edited", entries[1]]
 
 
 @pytest.mark.asyncio
@@ -149,7 +197,7 @@ async def test_stalled_project_memory_read_leaves_other_owners_available(
     entered = asyncio.Event()
     release = threading.Event()
     loop = asyncio.get_running_loop()
-    list_entries = state.runtime.memory.list_entries
+    list_entries = state.runtime.memory.list_entries_with_version
 
     def delayed_read(workspace: Path, *args: Any, **kwargs: Any) -> Any:
         if workspace == slow_workspace:
@@ -157,7 +205,7 @@ async def test_stalled_project_memory_read_leaves_other_owners_available(
             assert release.wait(10)
         return list_entries(workspace, *args, **kwargs)
 
-    monkeypatch.setattr(state.runtime.memory, "list_entries", delayed_read)
+    monkeypatch.setattr(state.runtime.memory, "list_entries_with_version", delayed_read)
     reading = asyncio.create_task(call(state, "memory.list", project_id="slow"))
     tasks = [reading]
     try:
@@ -329,7 +377,7 @@ async def test_project_memory_crud_and_history_work_with_memory_disabled(tmp_pat
     finally:
         projects.close()
 
-    assert listed == {"project_id": "demo", "scopes": {"project": []}}
+    assert listed["project_id"] == "demo" and listed["scopes"] == {"project": []}
     assert added["entry"] == {"id": 1, "scope": "project", "content": "Discuss first."}
     assert history["total"] == 2
     assert [revision["scope"] for revision in history["revisions"]] == ["project", "project"]

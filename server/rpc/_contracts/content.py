@@ -65,7 +65,11 @@ _AGENT_PROFILE = {
     "expected_incarnation": _text("Creation stamp of the Identity Agent the caller opened.")
 }
 _MEMORY_SCOPE = enum("agent", "user", "project")
-_MEMORY_ENTRY = {"scope": _MEMORY_SCOPE, "entry_id": _POSITIVE}
+_MEMORY_ENTRY = {
+    "scope": _MEMORY_SCOPE,
+    "entry_id": _POSITIVE,
+    "expected_scope_version": _text("Version of the scope when the caller selected the entry."),
+}
 _RUN_OVERRIDES = obj(
     {
         "model": nullable(_text("Provider/Model selection; null restores inheritance.")),

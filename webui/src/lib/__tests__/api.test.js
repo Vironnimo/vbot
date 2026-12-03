@@ -433,12 +433,17 @@ describe('RPC wrappers', () => {
     ],
     [
       'memory.replace',
-      (o) => api.replaceAgentMemory('coder', 'user', 2, 'Deterministic.', o),
+      (o) =>
+        api.replaceAgentMemory('coder', 'user', 2, 'Deterministic.', {
+          ...o,
+          expected_scope_version: 'seen',
+        }),
       {
         agent_id: 'coder',
         scope: 'user',
         entry_id: 2,
         content: 'Deterministic.',
+        expected_scope_version: 'seen',
       },
     ],
     [

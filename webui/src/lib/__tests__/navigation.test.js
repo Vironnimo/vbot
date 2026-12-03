@@ -471,12 +471,21 @@ describe('createNavigator', () => {
   it('keeps a startup Extension page link until the page catalog loads', () => {
     const known = new Set(VIEWS);
     const route = 'extension:swarm:swarms';
+    const storage = createStorage();
+    const previous = setup({ storage, isKnownView: () => true });
+    previous.navigator.view('chat').replace(['alpha', 's1']);
+    previous.navigator.navigate(route, ['swarms', 's1']);
     const { navigator, browser } = setup({
-      browser: createBrowser({ hash: `#${route}/swarms/s1` }),
+      browser: previous.browser.reloaded(),
+      storage,
       isKnownView: (view) => known.has(view),
     });
 
-    expect(shown(navigator).view).toBe('chat');
+    expect(shown(navigator)).toEqual({
+      view: 'chat',
+      place: ['alpha', 's1'],
+      extra: null,
+    });
     expect(browser.location.hash).toBe(`#${route}/swarms/s1`);
 
     known.add(route);
@@ -486,24 +495,29 @@ describe('createNavigator', () => {
       place: ['swarms', 's1'],
       extra: null,
     });
-    expect(browser.stack).toHaveLength(1);
+    expect(browser.stack).toHaveLength(2);
+    navigator.open('chat');
+    expect(browser.location.hash).toBe('#chat/alpha/s1');
   });
 
-  it('forgets a pending startup link once the user navigates', () => {
-    const known = new Set(VIEWS);
-    const route = 'extension:swarm:swarms';
-    const { navigator, browser } = setup({
-      browser: createBrowser({ hash: `#${route}` }),
-      isKnownView: (view) => known.has(view),
-    });
+  it.each(['settings', 'chat'])(
+    'forgets a pending startup link once the user chooses %s',
+    (view) => {
+      const known = new Set(VIEWS);
+      const route = 'extension:swarm:swarms';
+      const { navigator, browser } = setup({
+        browser: createBrowser({ hash: `#${route}` }),
+        isKnownView: (view) => known.has(view),
+      });
 
-    navigator.navigate('settings');
-    known.add(route);
+      navigator.open(view);
+      known.add(route);
 
-    expect(navigator.resolvePendingStart()).toBe(false);
-    expect(shown(navigator).view).toBe('settings');
-    expect(browser.location.hash).toBe('#settings');
-  });
+      expect(navigator.resolvePendingStart()).toBe(false);
+      expect(shown(navigator).view).toBe(view);
+      expect(browser.location.hash).toBe(`#${view}`);
+    },
+  );
 
   it('restores the place, extra state, last places and forward entries after a reload, not in a new document', async () => {
     const storage = createStorage();
@@ -529,6 +543,7 @@ describe('createNavigator', () => {
       place: ['alpha', 's1'],
       extra: { subAgent: true },
     });
+    expect(navigator.view('agents').place).toEqual(['alpha']);
     navigator.forward();
     await settle();
     expect(shown(navigator).view).toBe('agents');
@@ -545,6 +560,20 @@ describe('createNavigator', () => {
     const opened = setup({ storage });
     expect(opened.navigator.back()).toBe(false);
     expect(opened.navigator.forward()).toBe(false);
+  });
+
+  it('keeps hidden corrections and forgotten destinations across a reload', () => {
+    const storage = createStorage();
+    const { navigator, browser } = setup({ storage });
+    navigator.navigate('chat', ['alpha', 'old-session']);
+    navigator.navigate('agents', ['alpha']);
+    navigator.navigate('skills', ['all']);
+    navigator.view('chat').replace(['alpha', 'current-session']);
+    navigator.forget('agents');
+
+    const restored = setup({ browser: browser.reloaded(), storage }).navigator;
+    expect(restored.view('chat').place).toEqual(['alpha', 'current-session']);
+    expect(restored.view('agents').place).toEqual([]);
   });
 
   it('maps unavailable and renamed destinations when restoring', async () => {

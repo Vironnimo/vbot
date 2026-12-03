@@ -294,12 +294,39 @@ async def test_an_unanswered_judgment_is_asked_again(failure):
 
 @pytest.mark.asyncio
 @respx.mock
-async def test_a_body_that_is_not_json_is_an_invalid_result_and_not_repeated():
-    route = respx.post("https://openrouter.ai/api/alpha/decisions").respond(200, text="<html>")
+@pytest.mark.parametrize(
+    "response",
+    [
+        pytest.param(httpx.Response(200, text="<html>"), id="non-json"),
+        pytest.param(
+            httpx.Response(
+                200,
+                text='{"model":"m","answers":{"q1":{"type":"noul","noul":0.1},'
+                '"q1":{"type":"noul","noul":0.9}}}',
+            ),
+            id="duplicate-wire-id",
+        ),
+        pytest.param(
+            httpx.Response(
+                200,
+                json={
+                    "model": "decider",
+                    "answers": {
+                        "q1": {"type": "noul", "noul": 0.1},
+                        "uncertain?": {"type": "noul", "noul": 0.9},
+                    },
+                },
+            ),
+            id="extra-id-collides-after-remapping",
+        ),
+    ],
+)
+async def test_an_invalid_response_is_rejected_and_not_repeated(response):
+    route = respx.post("https://openrouter.ai/api/alpha/decisions").mock(return_value=response)
 
     with pytest.raises(DecisionError) as error:
         await client().evaluate(
-            "state", [{"id": "id", "type": "noul", "instructions": "Has data?"}]
+            "state", [{"id": "uncertain?", "type": "noul", "instructions": "Has data?"}]
         )
 
     assert error.value.code == "invalid_result"

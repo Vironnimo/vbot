@@ -373,6 +373,18 @@ class CaptureSubscription:
         if on_close is not None:
             on_close(self)
 
+    def drain_pending(self) -> deque[AudioBlock | CaptureGap] | None:
+        """Take all currently buffered blocks and gaps, or None if capture already closed."""
+        with self._condition:
+            if self._closed:
+                return None
+            items, self._items = self._items, deque()
+            if self._overrun:
+                items.appendleft(CaptureGap(GAP_OVERRUN))
+            self._overrun = False
+            self._buffered_seconds = 0.0
+            return items
+
     def _end(self) -> Callable[[CaptureSubscription], None] | None:
         with self._condition:
             if self._closed:

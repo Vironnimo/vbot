@@ -38,6 +38,7 @@ import functools
 import logging
 import queue
 import threading
+from collections import deque
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
@@ -572,6 +573,7 @@ class DictationController:
         stream_opened = False
         has_audio = False
         end_at: float | None = None
+        buffered: deque[AudioBlock | CaptureGap] | None = None
         try:
             while True:
                 if take.cancelled.is_set():
@@ -586,16 +588,27 @@ class DictationController:
                         self._play(CUE_CANCEL)
                         raise _Cancelled
                     end_at = self._clock() + TAIL_SECONDS
-                state = capture.status.state
-                if state == CAPTURE_CAPTURING:
-                    stream_opened = True
-                elif stream_opened:
-                    raise _Failed(ERROR_MICROPHONE_READ_FAILED)
-                elif state != CAPTURE_OPENING:
-                    raise _Failed(ERROR_MICROPHONE_UNAVAILABLE)
-                if end_at is not None and self._clock() >= end_at:
+                if buffered is None:
+                    state = capture.status.state
+                    if state == CAPTURE_CAPTURING:
+                        stream_opened = True
+                    elif stream_opened:
+                        raise _Failed(ERROR_MICROPHONE_READ_FAILED)
+                    elif state != CAPTURE_OPENING:
+                        raise _Failed(ERROR_MICROPHONE_UNAVAILABLE)
+                    if end_at is not None and self._clock() >= end_at:
+                        # The microphone can be ahead of the piece cutter. Freeze
+                        # its pending audio before stopping capture closes the queue.
+                        buffered = subscription.drain_pending()
+                        if buffered is None:
+                            raise _Failed(ERROR_MICROPHONE_READ_FAILED)
+                        stop.set()
+                        continue
+                    item = subscription.read(timeout=_READ_TIMEOUT_SECONDS)
+                elif buffered:
+                    item = buffered.popleft()
+                else:
                     break
-                item = subscription.read(timeout=_READ_TIMEOUT_SECONDS)
                 if isinstance(item, CaptureGap):
                     logger.debug("Dictation capture lost audio (reason=%s)", item.reason)
                     raise _Failed(

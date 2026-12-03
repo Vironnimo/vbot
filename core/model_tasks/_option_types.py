@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Any
 
@@ -337,6 +337,19 @@ class TaskModelOptionSchema:
             if field.default is not None:
                 defaults[field.name] = field.default
         return defaults
+
+    def for_execution(self, stored: Mapping[str, Any]) -> TaskModelOptionSchema:
+        """Omit controls that the selected backend or engine does not use."""
+        selected = {**self.default_options(), **stored}
+
+        def active(field: TaskModelOptionField) -> bool:
+            dependency = field.options_by
+            if dependency is None:
+                return True
+            value = selected.get(dependency.field)
+            return not isinstance(value, str) or dependency.values.get(value) != ()
+
+        return replace(self, fields=tuple(field for field in self.fields if active(field)))
 
     def to_dict(self) -> JsonObject:
         return {

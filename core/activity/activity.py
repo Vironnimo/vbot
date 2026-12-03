@@ -239,6 +239,7 @@ class SessionActivity:
         self._callbacks: list[SessionActivityCallback] = []
         self._link_read_errors = LoggedConditions()
         self._answer_read_errors = LoggedConditions()
+        self._idle_read_errors = LoggedConditions()
         self._closed = False
         self._unsubscribers = [
             runs.add_run_started_callback(self._on_run_started),
@@ -390,8 +391,8 @@ class SessionActivity:
         try:
             while entry.dirty and not self._closed:
                 entry.dirty = False
-                computed = await self._compute(address)
-                if entry.dirty:
+                computed = await self._compute(address, confirm_idle=entry.settled)
+                if computed is None or entry.dirty:
                     # Reading child links yields to source changes. Never publish
                     # their stale snapshot, especially a completed idle recheck
                     # after a new Run has already continued the work span.
@@ -413,7 +414,7 @@ class SessionActivity:
             ):
                 del self._entries[address]
 
-    async def _compute(self, address: SessionAddress) -> _Computed:
+    async def _compute(self, address: SessionAddress, *, confirm_idle: bool) -> _Computed | None:
         active = self._runs.active_run(
             agent_id=address.agent_id, session_id=address.session_id, project_id=address.project_id
         )
@@ -426,6 +427,31 @@ class SessionActivity:
             )
             return _Computed("working", contributes=contributes)
         pending = await self._waiting_for(address, seen=frozenset({address}))
+        if (
+            confirm_idle
+            and not pending
+            and any(other != address and other not in self._parents for other in self._entries)
+        ):
+            # A child's first Parent-link read can outlast the entire settle
+            # period. Check this Session's durable subtree before ending its span.
+            try:
+                pending = await self.pending_wakes(address)
+            except OSError, DatabaseUnavailableError:
+                self._retry_read(address)
+                if self._idle_read_errors.started(address):
+                    _LOGGER.warning(
+                        "Session activity could not confirm idle (agent=%s session=%s)",
+                        address.agent_id,
+                        address.session_id,
+                        exc_info=True,
+                    )
+                return None
+        if self._idle_read_errors.ended(address):
+            _LOGGER.info(
+                "Session activity resumed (agent=%s session=%s)",
+                address.agent_id,
+                address.session_id,
+            )
         return _Computed("waiting", pending) if pending else _Computed("idle")
 
     async def _waiting_for(

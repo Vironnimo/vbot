@@ -451,8 +451,8 @@ def _model_from_record(
         model_id=model_id,
         name=_required_field(record, "name"),
         capabilities=capabilities,
-        context_window=record.get("context_window"),
-        max_output_tokens=record.get("max_output_tokens"),
+        context_window=_token_limit(record, "context_window", report),
+        max_output_tokens=_token_limit(record, "max_output_tokens", report),
         family=record.get("family", ""),
         metadata=record.get("metadata", {}),
         connections=tuple(record.get("connections", ())),
@@ -477,6 +477,18 @@ def _required_field(record: Mapping[str, Any], *keys: str) -> Any:
             raise KeyError(".".join(keys[: depth + 1]))
         value = value[key]
     return value
+
+
+def _token_limit(
+    record: Mapping[str, Any], field_name: str, report: ModelDataIssueReport
+) -> int | None:
+    value = record.get(field_name)
+    if value is None:
+        return None
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    report(f"{field_name} must be a non-negative integer; ignoring")
+    return None
 
 
 def _describe_model_data_error(exc: Exception) -> str:

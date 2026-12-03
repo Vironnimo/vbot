@@ -343,6 +343,7 @@ def test_global_skill_sources_follow_the_documented_precedence(
     extra = tmp_path / "external"
     write_skill(extra, "weather", "From skill_directories.")
     write_skill(extra, "shared", "From skill_directories.")
+    direct_package = write_skill(tmp_path, "weather", "From a configured package root.")
     extension_skills = write_extension_with_skill(data_dir, "ext-a", "pdf", "From the extension.")
     extension_skills = extension_skills / "skills"
     write_skill(extension_skills, "shared", "Ext.")
@@ -353,13 +354,17 @@ def test_global_skill_sources_follow_the_documented_precedence(
     # A disabled Extension is never imported, so its bundled Skill stays out.
     write_extension_with_skill(data_dir, "ext-off", "off-skill", "From a disabled extension.")
     write_settings(
-        data_dir, {"skill_directories": [str(extra)], "extensions": {"disabled": ["ext-off"]}}
+        data_dir,
+        {
+            "skill_directories": [str(direct_package), str(extra)],
+            "extensions": {"disabled": ["ext-off"]},
+        },
     )
     runtime = Runtime(config)
     runtime.start()
     try:
         for name, description in (
-            ("weather", "From skill_directories."),
+            ("weather", "From a configured package root."),
             ("pdf", "From the extension."),
             ("ext-skill", "From an extension."),
             ("coding-agents", "My own global skill."),
@@ -396,6 +401,7 @@ def test_global_skill_sources_follow_the_documented_precedence(
 
         # A package turned off gives its name to the next source that has one.
         for name, description in (
+            ("weather", "From a configured package root."),
             ("shared", "From skill_directories."),
             ("pdf", "From the extension."),
         ):
@@ -403,6 +409,7 @@ def test_global_skill_sources_follow_the_documented_precedence(
                 _package_id(runtime, name, description), disabled=True
             )
         runtime.reload_skills()
+        assert runtime.skills.get("weather").description == "From skill_directories."
         assert runtime.skills.get("shared").description == "Ext."
         assert runtime.skills.get("pdf").origin == "bundled"
 

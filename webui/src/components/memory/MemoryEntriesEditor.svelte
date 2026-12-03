@@ -43,6 +43,7 @@
   let memoryError = $state('');
 
   let memoriesByScope = $state({ agent: [], user: [], project: [] });
+  let scopeVersions = $state({});
 
   let memoryDrafts = $state({ agent: '', user: '', project: '' });
 
@@ -109,6 +110,7 @@
 
   function applyMemoryResponse(result) {
     const scopes = result?.scopes;
+    scopeVersions = result?.scope_versions ?? {};
     memoriesByScope = {
       agent: normalizeMemoryEntries(scopes?.agent, 'agent'),
       user: normalizeMemoryEntries(scopes?.user, 'user'),
@@ -227,11 +229,29 @@
     }
   }
 
+  function memoryEntryTarget(scope, entry) {
+    return {
+      scope,
+      id: entry.id,
+      scopeVersion: scopeVersions[scope],
+    };
+  }
+
+  function entryMutationOptions(target) {
+    return {
+      ...(projectId ? {} : agentProfileParams(binding, agentId)),
+      expected_scope_version: target.scopeVersion,
+    };
+  }
+
   function startEditingMemory(scope, entry) {
     if (memoryMutation || historyBusy) {
       return;
     }
-    editingMemory = { scope, id: entry.id, content: entry.content };
+    editingMemory = {
+      ...memoryEntryTarget(scope, entry),
+      content: entry.content,
+    };
     memoryError = '';
   }
 
@@ -252,13 +272,18 @@
     memoryError = '';
     try {
       const result = await (projectId
-        ? replaceProjectMemory(ownerId, edit.id, content)
+        ? replaceProjectMemory(
+            ownerId,
+            edit.id,
+            content,
+            entryMutationOptions(edit),
+          )
         : replaceAgentMemory(
             ownerId,
             edit.scope,
             edit.id,
             content,
-            agentProfileParams(binding, ownerId),
+            entryMutationOptions(edit),
           ));
       if (destroyed) {
         return;
@@ -282,7 +307,7 @@
     if (memoryMutation || historyBusy) {
       return;
     }
-    deletingMemory = { scope, id: entry.id };
+    deletingMemory = memoryEntryTarget(scope, entry);
   }
 
   function cancelDeleteMemory() {
@@ -302,12 +327,12 @@
     memoryError = '';
     try {
       const result = await (projectId
-        ? removeProjectMemory(ownerId, target.id)
+        ? removeProjectMemory(ownerId, target.id, entryMutationOptions(target))
         : removeAgentMemory(
             ownerId,
             target.scope,
             target.id,
-            agentProfileParams(binding, ownerId),
+            entryMutationOptions(target),
           ));
       if (destroyed) {
         return;

@@ -117,18 +117,20 @@ export function rpcBackedApiMock(rpcMock, overrides = {}) {
       call('memory.list', { project_id: projectId }),
     addProjectMemory: (projectId, content) =>
       call('memory.add', { project_id: projectId, scope: 'project', content }),
-    replaceProjectMemory: (projectId, entryId, content) =>
+    replaceProjectMemory: (projectId, entryId, content, options) =>
       call('memory.replace', {
         project_id: projectId,
         scope: 'project',
         entry_id: entryId,
         content,
+        ...options,
       }),
-    removeProjectMemory: (projectId, entryId) =>
+    removeProjectMemory: (projectId, entryId, options) =>
       call('memory.remove', {
         project_id: projectId,
         scope: 'project',
         entry_id: entryId,
+        ...options,
       }),
     listProjectMemoryHistory: (projectId) =>
       call('memory.history', { project_id: projectId }),
@@ -136,18 +138,20 @@ export function rpcBackedApiMock(rpcMock, overrides = {}) {
       call('memory.revert', { project_id: projectId, revisions: [revision] }),
     addAgentMemory: (agentId, scope, content) =>
       call('memory.add', { agent_id: agentId, scope, content }),
-    replaceAgentMemory: (agentId, scope, entryId, content) =>
+    replaceAgentMemory: (agentId, scope, entryId, content, options) =>
       call('memory.replace', {
         agent_id: agentId,
         scope,
         entry_id: entryId,
         content,
+        ...options,
       }),
-    removeAgentMemory: (agentId, scope, entryId) =>
+    removeAgentMemory: (agentId, scope, entryId, options) =>
       call('memory.remove', {
         agent_id: agentId,
         scope,
         entry_id: entryId,
+        ...options,
       }),
     listModelFavorites: () => call('model.favorites'),
     setModelFavorite: (model, favorite) =>

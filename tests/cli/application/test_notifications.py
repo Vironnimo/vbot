@@ -449,6 +449,56 @@ def test_run_toast_respects_its_setting_and_the_read_acknowledgement(
     [
         pytest.param([_WORKING, _run_event()], [], id="still-working"),
         pytest.param(
+            [_hello(), _run_event(timing={"work_started_at": _SPAN}), _activity("waiting")],
+            [],
+            id="completion-before-first-activity",
+        ),
+        pytest.param(
+            [_hello(), _run_event(timing={"work_started_at": _SPAN}), _activity("working"), _IDLE],
+            [("run:run_1", "Fix login\nFinished after 12m 5s")],
+            id="fast-run-duration",
+        ),
+        pytest.param(
+            [_WORKING, _IDLE, _run_event(timing={"work_started_at": _SPAN})],
+            [("run:run_1", "Fix login\nFinished after 12m 5s")],
+            id="late-completion-after-idle",
+        ),
+        pytest.param(
+            [
+                _WORKING,
+                _run_event(timing={"work_started_at": _SPAN}),
+                _run_event(run_id="run_2", timing={"work_started_at": _NEXT_SPAN}),
+                _IDLE,
+                _activity("working", work_started_at=_NEXT_SPAN),
+                _activity("idle", finished_work={"started_at": _NEXT_SPAN, "duration_ms": 8000}),
+            ],
+            [
+                ("run:run_1", "Fix login\nFinished after 12m 5s"),
+                ("run:run_2", "Fix login\nFinished after 8.0s"),
+            ],
+            id="next-completion-precedes-previous-spans-idle",
+        ),
+        pytest.param(
+            [
+                _WORKING,
+                _run_event(run_id="run_2", terminal_sequence=8),
+                _IDLE,
+                _run_event(terminal_sequence=3, timing={"work_started_at": _SPAN}),
+            ],
+            [("run:run_2", "Fix login\nFinished after 12m 5s")],
+            id="older-completion-arrives-after-span-toast",
+        ),
+        pytest.param(
+            [
+                _WORKING,
+                _run_event("run_failed", run_id="run_2", terminal_sequence=8, error="Failed"),
+                _run_event(terminal_sequence=3, timing={"work_started_at": _SPAN}),
+                _IDLE,
+            ],
+            [("run:run_2", "Fix login\nFailed")],
+            id="out-of-order-completion-after-failure",
+        ),
+        pytest.param(
             [_WORKING, _run_event(), _IDLE],
             [("run:run_1", "Fix login\nFinished after 12m 5s")],
             id="shown-once-idle",
@@ -475,6 +525,16 @@ def test_run_toast_respects_its_setting_and_the_read_acknowledgement(
             [_WORKING, _run_event("run_failed", error="Provider refused")],
             [("run:run_1", "Fix login\nProvider refused")],
             id="failure-at-once",
+        ),
+        pytest.param(
+            [
+                _WORKING,
+                _run_event(),
+                _run_event("run_failed", run_id="run_2", error="Failed"),
+                _IDLE,
+            ],
+            [("run:run_2", "Fix login\nFailed")],
+            id="later-failure-supersedes-success",
         ),
         pytest.param([_WORKING, _run_event(), _read(), _IDLE], [], id="read-meanwhile"),
         # The idle report was lost with the connection: the hello settles it.

@@ -17,6 +17,7 @@ from core.utils.logging import (
     extract_websocket_path_from_message,
     is_routine_websocket_lifecycle_message,
 )
+from core.utils.surrogates import replace_lone_surrogates
 
 JsonObject = dict[str, Any]
 
@@ -73,31 +74,42 @@ class _ParsedEntry:
     fields: JsonObject
 
 
+@dataclass(frozen=True, slots=True)
+class _OpenEntry:
+    start: int
+    fields: JsonObject | None
+    digest: bytes
+
+
+def _open_entry(data: bytes, base: int, last: _ParsedEntry | None) -> _OpenEntry:
+    start = last.offset if last is not None else base + len(data)
+    digest = hashlib.sha256(memoryview(data)[start - base :]).digest()
+    return _OpenEntry(start, last.fields if last is not None and last.visible else None, digest)
+
+
 @dataclass(slots=True)
 class _Page:
     entries: list[JsonObject]
     next_before: int | None
     # The last entry up to the page end, visible or not: where a tail starts.
-    last_start: int
-    last_entry: JsonObject | None
+    open_entry: _OpenEntry
+    cursor_window: bytes
 
 
 @dataclass(frozen=True, slots=True)
 class _LogTail:
     """How far one reader of a log file got.
 
-    Everything before ``open_start`` is final. The entry starting there may
-    still grow (a traceback being written, a partial last line), so the next
-    read parses the file again from that offset; ``open_entry`` is that entry
-    as the reader last saw it, or ``None`` when it is hidden or absent.
+    The next read starts at the last entry, which may still grow (a traceback
+    being written, a partial last line). Its digest verifies the old bytes
+    before the reader treats a larger file as an append.
     """
 
     exists: bool
     size: int = 0
     modified_ns: int | None = None
     identity: tuple[int, int] | None = None
-    open_start: int = 0
-    open_entry: JsonObject | None = None
+    open_entry: _OpenEntry = _open_entry(b"", 0, None)
 
 
 _MISSING_TAIL = _LogTail(exists=False)
@@ -210,14 +222,14 @@ def _read_range(handle: BinaryIO, start: int, end: int) -> bytes:
     return handle.read(end - start)
 
 
-def _read_page(handle: BinaryIO, end: int, limit: int) -> _Page:
+def _read_page(handle: BinaryIO, end: int, limit: int, *, cursor_window_size: int = 0) -> _Page:
     """Parse the newest ``limit`` visible entries that start before byte ``end``.
 
     ``next_before`` is the offset to page on from, or ``None`` at the file start.
     With ``limit`` 0 only the last entry, where a tail starts, is looked for.
     """
 
-    size = _PAGE_CHUNK_BYTES
+    size = max(_PAGE_CHUNK_BYTES, min(cursor_window_size, LOG_READ_MAX_BYTES))
     while True:
         read_start = max(0, end - size)
         capped = size >= LOG_READ_MAX_BYTES
@@ -256,18 +268,18 @@ def _read_page(handle: BinaryIO, end: int, limit: int) -> _Page:
     return _Page(
         entries=entries,
         next_before=next_before or None,
-        last_start=last.offset if last is not None else end,
-        last_entry=last.fields if last is not None and last.visible else None,
+        open_entry=_open_entry(data, read_start, last),
+        # A concurrent rewrite must never sign different bytes from the parsed page.
+        cursor_window=data[-cursor_window_size:] if cursor_window_size else b"",
     )
 
 
-def _tail_at(stat: os.stat_result, open_start: int, open_entry: JsonObject | None) -> _LogTail:
+def _tail_at(stat: os.stat_result, open_entry: _OpenEntry, *, size: int | None = None) -> _LogTail:
     return _LogTail(
         exists=True,
-        size=stat.st_size,
+        size=stat.st_size if size is None else size,
         modified_ns=stat.st_mtime_ns,
         identity=(stat.st_dev, stat.st_ino),
-        open_start=open_start,
         open_entry=open_entry,
     )
 
@@ -280,7 +292,7 @@ def _newest_page(
     handle: BinaryIO, stat: os.stat_result, file_name: str
 ) -> tuple[_LogTail, JsonObject]:
     page = _read_page(handle, stat.st_size, LOG_PAGE_ENTRIES)
-    tail = _tail_at(stat, page.last_start, page.last_entry)
+    tail = _tail_at(stat, page.open_entry)
     return tail, _reset_event(file_name, page.entries, page.next_before)
 
 
@@ -307,25 +319,25 @@ def _advance_open(
         not tail.exists
         or identity != tail.identity
         or stat.st_size <= tail.size
-        or stat.st_size - tail.open_start > LOG_READ_MAX_BYTES
+        or stat.st_size - tail.open_entry.start > LOG_READ_MAX_BYTES
     ):
         return _newest_page(handle, stat, file_name)
 
-    data = _read_range(handle, tail.open_start, stat.st_size)
-    parsed = _parse_lines(data, tail.open_start, skip_leading_fragment=False)
+    data = _read_range(handle, tail.open_entry.start, stat.st_size)
+    previous = memoryview(data)[: tail.size - tail.open_entry.start]
+    if hashlib.sha256(previous).digest() != tail.open_entry.digest:
+        # The same file was truncated and refilled between watcher ticks.
+        return _newest_page(handle, stat, file_name)
+    parsed = _parse_lines(data, tail.open_entry.start, skip_leading_fragment=False)
     last = parsed[-1] if parsed else None
-    next_tail = _tail_at(
-        stat,
-        last.offset if last is not None else tail.open_start,
-        last.fields if last is not None and last.visible else None,
-    )
+    next_tail = _tail_at(stat, _open_entry(data, tail.open_entry.start, last))
     entries = [entry.fields for entry in parsed if entry.visible]
     from_offset: int | None
-    if tail.open_entry is not None and entries and entries[0] == tail.open_entry:
+    if tail.open_entry.fields is not None and entries and entries[0] == tail.open_entry.fields:
         entries = entries[1:]
         from_offset = entries[0]["offset"] if entries else None
-    elif tail.open_entry is not None:
-        from_offset = tail.open_start
+    elif tail.open_entry.fields is not None:
+        from_offset = tail.open_entry.start
     else:
         from_offset = entries[0]["offset"] if entries else None
     if from_offset is None:
@@ -371,7 +383,7 @@ def _read_tail(file_path: Path) -> _LogTail:
     with handle:
         stat = os.fstat(handle.fileno())
         page = _read_page(handle, stat.st_size, 0)
-    return _tail_at(stat, page.last_start, page.last_entry)
+    return _tail_at(stat, page.open_entry)
 
 
 def _read_subscribe_start(
@@ -410,23 +422,12 @@ def _cursor_tail(
 
     if cursor.byte_length > stat.st_size:
         return None
-    if _cursor_digest(handle, file_name, cursor.byte_length) != cursor.digest:
+    page = _read_page(handle, cursor.byte_length, 0, cursor_window_size=_CURSOR_WINDOW_BYTES)
+    if _cursor_digest(file_name, page.cursor_window) != cursor.digest:
         return None
-    page = _read_page(handle, cursor.byte_length, 0)
     # At equal size the digest already verified the cursor's window. A larger
     # file still advances from the cursor's open entry.
-    return _LogTail(
-        exists=True,
-        size=cursor.byte_length,
-        modified_ns=stat.st_mtime_ns,
-        identity=(stat.st_dev, stat.st_ino),
-        open_start=page.last_start,
-        open_entry=page.last_entry,
-    )
-
-
-def _encode_cursor(handle: BinaryIO, file_name: str, byte_length: int) -> str:
-    return f"v1.{byte_length}.{_cursor_digest(handle, file_name, byte_length)}"
+    return _tail_at(stat, page.open_entry, size=cursor.byte_length)
 
 
 def _parse_cursor(cursor: object) -> _ReadCursor:
@@ -436,15 +437,14 @@ def _parse_cursor(cursor: object) -> _ReadCursor:
     return _ReadCursor(byte_length=int(match.group(1)), digest=match.group(2))
 
 
-def _cursor_digest(handle: BinaryIO, file_name: str, byte_length: int) -> str:
-    """Digest of the bytes just before ``byte_length``, bound to the file name.
+def _cursor_digest(file_name: str, window: bytes) -> str:
+    """Digest of the bytes at the end of the parsed page, bound to the file name.
 
     Binding the name means a cursor never fits another file; bounding the bytes
     to ``_CURSOR_WINDOW_BYTES`` keeps issuing and checking a cursor independent
     of the file's size.
     """
 
-    window = _read_range(handle, max(0, byte_length - _CURSOR_WINDOW_BYTES), byte_length)
     digest = hashlib.sha256(os.fsencode(file_name))
     digest.update(b"\0")
     digest.update(window)
@@ -501,6 +501,16 @@ def _file_metadata_changed(file_path: Path, tail: _LogTail) -> bool:
     )
 
 
+def _is_log_basename(name: str) -> bool:
+    # Every catalog name must address the same file after a UTF-8 round trip.
+    return (
+        bool(name)
+        and name not in {".", ".."}
+        and not is_reserved_name(name)
+        and replace_lone_surrogates(name) == name
+    )
+
+
 class LogReader:
     """The configured log sources and their bounded blocking read operations."""
 
@@ -529,9 +539,10 @@ class LogReader:
         file_path = self.resolve_existing_file(file_name)
         with file_path.open("rb") as handle:
             size = os.fstat(handle.fileno()).st_size
-            page = _read_page(handle, size, LOG_PAGE_ENTRIES)
-            cursor = _encode_cursor(handle, file_name, size)
-        return file_name, page, cursor
+            page = _read_page(
+                handle, size, LOG_PAGE_ENTRIES, cursor_window_size=_CURSOR_WINDOW_BYTES
+            )
+        return file_name, page, f"v1.{size}.{_cursor_digest(file_name, page.cursor_window)}"
 
     def read_older(self, file_name: str, before: int) -> tuple[str, _Page]:
         if isinstance(before, bool) or not isinstance(before, int) or before <= 0:
@@ -577,7 +588,7 @@ class LogReader:
                 if is_link_status(directory.lstat()):
                     continue
                 for path in directory.iterdir():
-                    if is_reserved_name(path.name):
+                    if not _is_log_basename(path.name):
                         continue
                     try:
                         status = path.lstat()
@@ -613,11 +624,7 @@ class LogReader:
         if (
             namespace not in self._directories
             or (not namespace and "/" in file_name)
-            or not name
-            or is_reserved_name(name)
-            or Path(name).name != name
-            or name in {".", ".."}
-            or "\\" in file_name
+            or not _is_log_basename(name)
         ):
             raise ValueError(f"invalid log file name: {file_name}")
         return file_name

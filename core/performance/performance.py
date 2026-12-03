@@ -71,7 +71,7 @@ from core.performance._recording import (
 )
 from core.utils.errors import VBotError
 from core.utils.logging import get_logger
-from core.utils.surrogates import replace_lone_surrogates
+from core.utils.surrogates import replace_lone_surrogates, without_lone_surrogates
 
 _LOGGER = get_logger("performance")
 
@@ -760,7 +760,8 @@ class PerformanceService:
         )
 
     def _record_stall(self, stall: StallRecord) -> None:
-        record = stall.to_dict()
+        # Python can represent undecodable filenames in sampled frames with surrogates.
+        record = without_lone_surrogates(stall.to_dict())
         with self._stall_lock:
             self._stalls.append(record)
             if len(self._window_stalls) < MAX_WINDOW_STALLS:

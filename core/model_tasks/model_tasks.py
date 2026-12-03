@@ -355,14 +355,6 @@ class TaskModelService:
             )
         if not isinstance(options, Mapping):
             raise TaskModelValidationError(f"{normalized_task_type} options must be an object")
-        if normalized_task_type == TASK_TEXT_EMBEDDING:
-            try:
-                validate_text_embedding_options(
-                    options, provider_id=parse_task_model_target_id(target).provider_id
-                )
-            except TaskModelOptionValidationError as error:
-                raise TaskModelValidationError(str(error)) from error
-
         try:
             fallbacks = normalize_fallbacks(
                 normalized_task_type, raw_binding.get("fallbacks", []), primary_target=target
@@ -374,13 +366,7 @@ class TaskModelService:
 
         normalized_target = target.strip()
         self._validate_target(normalized_task_type, normalized_target)
-        try:
-            validate_task_model_options(
-                self.options(normalized_task_type, normalized_target),
-                options,
-            )
-        except TaskModelOptionValidationError as error:
-            raise TaskModelValidationError(str(error)) from error
+        _validate_binding_options(self.options(normalized_task_type, normalized_target), options)
 
     def prepare_update(
         self, model_tasks: Mapping[str, Any], *, current: Mapping[str, Any] | None = None
@@ -598,12 +584,12 @@ class TaskModelService:
         for binding in (primary, *primary.fallbacks):
             try:
                 target_ref = self.validate_execution_target(binding)
-                if target_ref.kind == "local":
-                    self.validate_binding(
-                        task_type, {"target": binding.target, "options": dict(binding.options)}
-                    )
-                    if not self._local_targets.get(target_ref.local_id).can_execute():
-                        continue
+                self.options_with_defaults(binding)
+                if (
+                    target_ref.kind == "local"
+                    and not self._local_targets.get(target_ref.local_id).can_execute()
+                ):
+                    continue
                 return True
             except VBotError, ValueError:
                 continue
@@ -751,12 +737,14 @@ class TaskModelService:
     def options_with_defaults(self, binding: TaskModelBinding) -> JsonObject:
         """Return binding options merged over schema defaults."""
 
-        schema = self.options(binding.task_type, binding.target)
+        schema = self.options(binding.task_type, binding.target).for_execution(binding.options)
         # A stored option the current schema no longer offers (its Model or
         # wire dropped it) is inert: it never reaches a request.
         names = {field.name for field in schema.fields}
         stored = {name: value for name, value in binding.options.items() if name in names}
-        return {**schema.default_options(), **schema.resolve_voice_spelling(stored)}
+        resolved = schema.resolve_voice_spelling(stored)
+        _validate_binding_options(schema, resolved)
+        return {**schema.default_options(), **resolved}
 
     def _provider_targets(self, task_type: str) -> list[TaskModelTarget]:
         """Return provider targets for *task_type*, filtered by capability and credentials.
@@ -873,6 +861,17 @@ class TaskModelService:
             )
             for descriptor in self._local_targets.list_for_task(task_type)
         ]
+
+
+def _validate_binding_options(schema: TaskModelOptionSchema, options: Mapping[str, Any]) -> None:
+    try:
+        if schema.task_type == TASK_TEXT_EMBEDDING:
+            validate_text_embedding_options(
+                options, provider_id=parse_task_model_target_id(schema.target).provider_id
+            )
+        validate_task_model_options(schema, options)
+    except TaskModelOptionValidationError as error:
+        raise TaskModelValidationError(str(error)) from error
 
 
 def _decision_target_facts(profile: DecisionProfile) -> JsonObject:

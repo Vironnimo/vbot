@@ -200,7 +200,7 @@ def _parse(
     model_id: str,
 ) -> dict[str, Any]:
     try:
-        payload = response.json()
+        payload = response.json(object_pairs_hook=_unique_fields)
     except ValueError, UnicodeError:
         payload = None
     if isinstance(payload, dict) and profile.wire.protocol == "google_decisions":
@@ -218,15 +218,26 @@ def _parse(
         payload = dict(payload)
         if profile.wire.protocol == "openai_decisions":
             payload["answers"] = _openai_answers(payload.get("answers"))
-        elif isinstance(payload.get("answers"), dict):
-            payload["answers"] = {
-                ids.get(key, key): value for key, value in payload["answers"].items()
-            }
+        elif isinstance(answers := payload.get("answers"), dict):
+            # Validate wire ids before translation, where an unexpected caller id
+            # could otherwise overwrite the genuine answer to a remapped question.
+            payload["answers"] = (
+                {ids[key]: value for key, value in answers.items()}
+                if answers.keys() == ids.keys()
+                else None
+            )
     result = validate_answers(payload, questions)
     if isinstance(raw_usage := payload.get("usage"), Mapping):
         result["usage"].update(opencode_usage(raw_usage))
     result["usage"] = price_decision_usage(result["usage"], profile.pricing)
     return result
+
+
+def _unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("Duplicate field in Decision response")
+    return fields
 
 
 def _openai_answers(answers: Any) -> Any:

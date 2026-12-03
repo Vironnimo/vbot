@@ -10,6 +10,8 @@ Refresh (`discovery.py` + `models_dev.py`) fetches provider `/models`, the publi
 
 OpenCode's public lists can degrade to identity fields during an upstream catalog outage. Refresh preserves a previously discovered native route and its capabilities for IDs still listed. A fresh detailed row regains precedence, including explicit narrower modalities and reasoning ladders. The gateway's published sampling flags stay in its metadata. `supported_parameters` reflects what vBot can send over the resolved wire.
 
+For an identity-only listing, refresh retains the known display name when the normalizer falls back to the wire id. It preserves existing task routes and options before applying wire restrictions. A previously identified embedding Model stays available for embeddings. Repeated sparse chat listings take updated capability flags and modalities from the exact models.dev entry, including a correction back to text-only input.
+
 OpenCode chat Models retain their published input MIME types in Provider metadata. The Model DB advertises the input modalities at least one admitted Connection can transport and derives chat tasks from those inputs. On a selected Connection the wire profile narrows the inputs to its codec's supported types, which also govern Attachment conversion and delivery.
 
 ## Roots, manifest and selection
@@ -19,6 +21,8 @@ System root is the tracked `resources/models/`; runtime root is `<data_dir>/arti
 Load (`select_model_database_files`, `core/models/database.py`) selects every catalog file on its own: the runtime copy when the runtime manifest is compatible, records that file, the file exists, and either the system root does not ship it or the runtime record is later than the system record (an unrecorded system file such as the `nous.json` seed counts as oldest); otherwise the system copy, which also wins ties. An unrecorded runtime file is never read. So a vBot update's newer bundled catalogs win over older runtime copies, while catalogs only this installation produces (Custom Providers, local servers) keep coming from the runtime root. Staging leaves out the legacy `*.raw.json` dumps older refreshes wrote; Load ignores any that remain.
 
 Load reports unavailable catalogs, roots and manifests independently, keeping unrelated readable Models. An unavailable selected runtime catalog is omitted without substituting its older system copy. Refresh staging and publication raise on catalog or manifest access failures. Startup defers restoration while it cannot read the runtime manifest.
+
+An unreadable public feed payload counts as a models.dev outage. Repricing skips malformed local files and entries, which staged validation reports separately. Canonical projection creates the initial Overrides file exclusively and invalidates the registry cache for the refreshed root.
 
 ## Staging and publication
 
@@ -47,6 +51,8 @@ Connection-aware refresh preserves each surviving Connection's effective window 
 ## Reload concurrency
 
 `ModelRegistry.reload` and `reload_async` share one generation guard: once a newer reload begins, an older in-flight assembly cannot publish its catalog or cache entry. Readers retain the last published state until the newest reload succeeds. Both return whether the swap changed the assembled catalog (`False` for an identical or superseded reload); the local catalog sweep signals Model changes only on `True` (`providers/catalog-discovery.md`).
+
+Invalidation also supersedes bundled loads still assembling that root. Reloading a cached registry with Custom Providers or with different roots detaches it from its old cache key. Subsequent bundled loads see only the catalogs for their requested roots.
 
 `model.list` and `model.get` share the Settings mutation lock while selecting Models, resolving credential snapshots on workers and projecting their live wire facts. A concurrent Provider deletion or credential edit cannot replace the registries midway through a response. The local catalog refresh wait occurs before acquiring that lock.
 

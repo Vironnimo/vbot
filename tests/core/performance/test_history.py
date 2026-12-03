@@ -61,7 +61,7 @@ async def test_windows_hold_only_their_own_changes_and_outlive_the_process(
     set_gauge("test.level", 7)
     set_gauge("test.level", 2)
     stack = tuple(f"core/x.py:{line} f" for line in range(3))
-    samples = tuple((5 - index, (f"core/y.py:{index} g", *stack)) for index in range(5))
+    samples = tuple((5 - index, (f"core/y\udcff.py:{index} g", *stack)) for index in range(5))
     service._record_stall(  # noqa: SLF001 - watchdog callback.
         StallRecord(
             started_perf=time.perf_counter(),
@@ -104,6 +104,7 @@ async def test_windows_hold_only_their_own_changes_and_outlive_the_process(
     assert first["counters"]["test.events"] == 3
     assert (first["gauges"]["test.level"], first["gauges_max"]["test.level"]) == (2, 7)
     assert [len(stall["samples"]) for stall in first["stalls"]] == [3]
+    assert first["stalls"][0]["samples"][0]["stack"][0] == "core/y\ufffd.py:0 g"
     # Other threads keep only their most frequent stack.
     assert [len(thread["samples"]) for thread in first["stalls"][0]["threads"]] == [1]
     assert first["stalls"][0]["awaited_by"] == list(stack)
