@@ -1,5 +1,5 @@
 {
-  "fetched_at": "2026-12-02T22:42:57.119632+00:00",
+  "fetched_at": "2026-12-03T14:05:11.711473+00:00",
   "models": {
     "beam-contributor": {
       "capabilities": {
@@ -623,6 +623,81 @@
           "output": 0.5
         },
         "source": "models.dev:opencode-go/glm-5.3-flash"
+      }
+    },
+    "glm-5.4": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image"
+        ],
+        "json_mode": true,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "control": "levels",
+          "levels": [
+            "low",
+            "high",
+            "max"
+          ],
+          "supported": true
+        },
+        "supported_parameters": [
+          "response_format",
+          "temperature",
+          "tools",
+          "top_k",
+          "top_p"
+        ],
+        "supported_voices": [],
+        "task_types": [
+          "chat",
+          "text_output",
+          "image_input",
+          "image_understanding"
+        ],
+        "tools": true,
+        "vision": true
+      },
+      "connections": [
+        "api-key"
+      ],
+      "context_window": 1000000,
+      "family": "glm",
+      "max_output_tokens": 131072,
+      "metadata": {
+        "opencode_go": {
+          "catalog_protocol": "chat_completions",
+          "interleaved_field": "reasoning_content",
+          "reported_modalities": {
+            "input_modalities": [
+              "text",
+              "image/jpeg",
+              "image/png",
+              "application/pdf"
+            ],
+            "output_modalities": [
+              "text"
+            ]
+          },
+          "sampling": {
+            "temperature": true,
+            "top_k": true,
+            "top_p": true
+          },
+          "structured_output": true
+        }
+      },
+      "name": "GLM-5.4",
+      "pricing": {
+        "rates": {
+          "cache_read": 0.26,
+          "input": 1.4,
+          "output": 4.4
+        },
+        "source": "models.dev:opencode-go/glm-5.4"
       }
     },
     "gpt-5.6-luna": {

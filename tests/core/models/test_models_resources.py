@@ -311,6 +311,7 @@ def test_opencode_go_current_endpoint_profiles_load(registry: ModelRegistry) -> 
             "hy4-flash",
             "glm-5.3-flash",
             "glm-5.3",
+            "glm-5.4",
             "kimi-k3",
             "kimi-k3.1-pro",
             "longcat-2.5",

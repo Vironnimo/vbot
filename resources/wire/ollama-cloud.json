@@ -17,6 +17,11 @@
   },
   "rules": [
     {
+      "when": {"ids": ["glm-5.4"]},
+      "set": {"request": {"on_demand_tools": false}},
+      "note": "GLM 5.4 repeatedly loaded web Tool definitions without invoking them in a user Session and a fresh dev Session (2026-12-03). Use the fixed call_tool transport for this Model."
+    },
+    {
       "when": {"ids": ["minimax-m3.1-flash", "beam", "glm-5.4"]},
       "set": {"reasoning": {"off": "low"}},
       "note": "These Models still return reasoning at none. Send their lowest supported effort for an off selection."
