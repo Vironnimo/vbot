@@ -134,6 +134,15 @@ async def test_short_names_are_claimed_without_reusing_occupied_areas_or_partici
     assert next_folder.own.name == "sub2"
     assert (await owner.folder_for(child)).own == child_folder.own
 
+    pointer = owner.state_root / f".area-{tree.generations[root]}"
+    marker = owner.state_root / root_folder.area.name / ".owner"
+    marker.write_text(tree.generations[other], encoding="ascii")
+    pointer.unlink()
+    assert (await owner.folder_for(root)).own == root_folder.own
+    assert marker.read_text(encoding="ascii") == tree.generations[root]
+    assert pointer.read_text(encoding="ascii") == root_folder.area.name
+    assert (await tree.owner().folder_for(root)).own == root_folder.own
+
 
 @pytest.mark.asyncio
 async def test_existing_generation_paths_survive_upgrade_until_normal_retirement(
