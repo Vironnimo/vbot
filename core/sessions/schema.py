@@ -924,10 +924,11 @@ FTS_MEMBERSHIP_SQL = (
     f"e.searchable = 1 AND ({own_current('e')} OR EXISTS ("
     f"SELECT 1 FROM session_lineage AS l WHERE {segment_admits('e', 'l')}))"
 )
-FTS_TRIGRAM_MEMBERSHIP_SQL = (
-    f"{FTS_MEMBERSHIP_SQL} AND e.role IN ({', '.join(repr(role) for role in FTS_TRIGRAM_ROLES)}) "
+FTS_TRIGRAM_CONTENT_SQL = (
+    f"e.role IN ({', '.join(repr(role) for role in FTS_TRIGRAM_ROLES)}) "
     "AND EXISTS (SELECT 1 FROM entry_text AS x WHERE x.entry_key = e.entry_key)"
 )
+FTS_TRIGRAM_MEMBERSHIP_SQL = f"{FTS_MEMBERSHIP_SQL} AND {FTS_TRIGRAM_CONTENT_SQL}"
 
 # The standard index holds the entry text and the text of User Content Blocks,
 # the only columns search matches. Reasoning, Tool names and arguments and error

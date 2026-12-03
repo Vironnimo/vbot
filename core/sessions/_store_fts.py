@@ -33,7 +33,7 @@ from core.sessions.schema import (
     FTS_STORAGE_VERSION_KEY,
     FTS_TABLE,
     FTS_TARGET_HIGH_WATER_KEY,
-    FTS_TRIGRAM_MEMBERSHIP_SQL,
+    FTS_TRIGRAM_CONTENT_SQL,
     FTS_TRIGRAM_TABLE,
     FTS_TRIGRAM_VIEW,
     FTS_VIEW,
@@ -203,31 +203,44 @@ def fts_index_keys(connection: sqlite3.Connection, keys: Sequence[int]) -> None:
         fts_index(connection, _KEY_LIST_SQL, (_store_values._key_list(keys),))
 
 
-def _coverage_mismatch(connection: sqlite3.Connection, table: str, membership: str) -> bool:
-    """Whether the index misses a member entry or holds a row that is not one."""
-    mismatch = connection.execute(
-        f"SELECT 1 FROM entries AS e LEFT JOIN {table}_docsize AS d ON d.id = e.entry_key "
-        f"WHERE CASE WHEN {membership} THEN d.id IS NULL ELSE d.id IS NOT NULL END LIMIT 1"
-    ).fetchone()
-    if mismatch is not None:
-        return True
-    orphan = connection.execute(
-        f"SELECT 1 FROM {table}_docsize AS d "
-        "WHERE NOT EXISTS (SELECT 1 FROM entries WHERE entry_key = d.id) LIMIT 1"
-    ).fetchone()
-    return orphan is not None
-
-
 def _fts_coverage_ok(
     connection: sqlite3.Connection, *, verify_internal_index: bool = True
 ) -> tuple[bool, str | None]:
     if not _fts_table_exists(connection):
         return False, "FTS tables are missing"
     trigram = _fts_table_exists(connection, FTS_TRIGRAM_TABLE)
-    if _coverage_mismatch(connection, FTS_TABLE, FTS_MEMBERSHIP_SQL):
-        return False, "search index coverage does not match current entries"
-    if trigram and _coverage_mismatch(connection, FTS_TRIGRAM_TABLE, FTS_TRIGRAM_MEMBERSHIP_SQL):
-        return False, "trigram index coverage does not match current conversation entries"
+    # Both indexes share the outer membership test. Walk entries once, and
+    # stop as soon as either index disagrees, even on a partial rebuild.
+    joins = f"LEFT JOIN {FTS_TABLE}_docsize AS d ON d.id = e.entry_key"
+    member = "WHEN d.id IS NULL THEN 'standard'"
+    nonmember = "WHEN d.id IS NOT NULL THEN 'standard'"
+    tables = [FTS_TABLE]
+    if trigram:
+        tables.append(FTS_TRIGRAM_TABLE)
+        joins += f" LEFT JOIN {FTS_TRIGRAM_TABLE}_docsize AS t ON t.id = e.entry_key"
+        member += (
+            f" WHEN {FTS_TRIGRAM_CONTENT_SQL} THEN CASE WHEN t.id IS NULL THEN 'trigram' END"
+            " WHEN t.id IS NOT NULL THEN 'trigram'"
+        )
+        nonmember += " WHEN t.id IS NOT NULL THEN 'trigram'"
+
+    reasons = {
+        FTS_TABLE: "search index coverage does not match current entries",
+        FTS_TRIGRAM_TABLE: "trigram index coverage does not match current conversation entries",
+    }
+    mismatch = connection.execute(
+        f"SELECT CASE WHEN {FTS_MEMBERSHIP_SQL} THEN CASE {member} END "
+        f"{nonmember} END AS mismatch FROM entries AS e {joins} "
+        "WHERE mismatch IS NOT NULL LIMIT 1"
+    ).fetchone()
+    if mismatch:
+        return False, reasons[FTS_TABLE if mismatch[0] == "standard" else FTS_TRIGRAM_TABLE]
+    for table in tables:
+        if connection.execute(
+            f"SELECT 1 FROM {table}_docsize AS d LEFT JOIN entries AS e ON e.entry_key = d.id "
+            "WHERE e.entry_key IS NULL LIMIT 1"
+        ).fetchone():
+            return False, reasons[table]
     if verify_internal_index:
         try:
             connection.execute(
