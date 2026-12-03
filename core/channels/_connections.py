@@ -234,6 +234,18 @@ class ChannelConnections:
             config = self._storage.cached(normalized_id)
 
         self._validate_agent_exists(config.agent_id)
+        self._start_config(config, reset_backoff, config_override)
+
+    def start_validated_channel(self, config: ChannelConfig) -> None:
+        """Start a saved configuration whose Agent the Channel mutation just verified."""
+        saved = replace(config)
+        saved.validate()
+        self._start_config(saved, True, config)
+
+    def _start_config(
+        self, config: ChannelConfig, reset_backoff: bool, config_override: ChannelConfig | None
+    ) -> None:
+        normalized_id = config.id
         self._cancel_restart_task(normalized_id)
         if reset_backoff:
             self._adapter_restart_attempts.pop(normalized_id, None)

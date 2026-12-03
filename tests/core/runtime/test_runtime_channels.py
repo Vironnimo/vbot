@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from pathlib import Path
 
 import pytest
@@ -82,8 +83,23 @@ async def test_runtime_start_runs_enabled_channel_adapters_until_stop(
     runtime.start()
     try:
         await asyncio.wait_for(adapter.started.wait(), timeout=5)
-        assert "channel_send" in [tool.name for tool in runtime.tools.list_tools()]
-        assert runtime.channel_service.has_active_channels() is True
+        tool = runtime.tools.get("channel_send")
+        service = runtime.channel_service
+        assert service.has_active_channels() is True
+        loop_thread = threading.get_ident()
+        validations = []
+        validate = service._validate_agent_exists
+
+        def checked(agent_id: str) -> None:
+            validations.append(threading.get_ident())
+            validate(agent_id)
+
+        monkeypatch.setattr(service, "_validate_agent_exists", checked)
+        await service.enable_channel("tg-assistant")
+        assert runtime.tools.get("channel_send") is tool
+        await service.disable_channel("tg-assistant")
+        assert "channel_send" not in [entry.name for entry in runtime.tools.list_tools()]
+        assert validations and loop_thread not in validations
     finally:
         await runtime.aclose()
     assert adapter.stopped.is_set()

@@ -296,24 +296,19 @@ async def test_a_failed_platform_change_binds_the_state_back_to_the_previous_pla
         adapters.append(BlockingAdapter())
         return adapters[-1]
 
-    real_start_channel = service.start_channel
+    real_start_channel = service._connections.start_validated_channel
 
-    def start_channel(
-        channel_id: str,
-        *,
-        reset_backoff: bool = True,
-        config_override: ChannelConfig | None = None,
-    ) -> None:
-        if config_override is not None and config_override.platform == "discord":
+    def start_channel(config: ChannelConfig) -> None:
+        if config.platform == "discord":
             raise ChannelConfigError("start failed")
-        real_start_channel(channel_id, reset_backoff=reset_backoff, config_override=config_override)
+        real_start_channel(config)
 
     monkeypatch.setattr(service, "_create_adapter", create_adapter)
     monkeypatch.setattr(service, "_preflight_adapter_start", lambda _config: None)
     service.start()
     try:
         await asyncio.wait_for(adapters[0].started.wait(), timeout=1)
-        monkeypatch.setattr(service, "start_channel", start_channel)
+        monkeypatch.setattr(service._connections, "start_validated_channel", start_channel)
 
         with pytest.raises(ChannelConfigError, match="start failed"):
             await service.update_channel(_CHANNEL, **_TO_DISCORD)

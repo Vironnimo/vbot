@@ -981,8 +981,8 @@ def bootstrap(runtime: Runtime) -> None:
             )
             runtime._goal_service.set_run_relay(runtime._channel_service.relay_completion_run)
             runtime._channel_service.set_mail_sink(runtime._cron_service)
-            runtime._channel_service._notify_tool_registration_changed_hook = (
-                runtime._reload_channel_tool_if_started
+            runtime._channel_service._notify_tool_registration_changed_hook = partial(
+                runtime._reload_channel_tool_if_started, runtime._channel_service
             )
         runtime._cron_service.set_chat_delivery(
             runtime._channel_service, reference_lock=runtime._automation_references.lock

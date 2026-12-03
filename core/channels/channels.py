@@ -5,8 +5,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
-from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager, nullcontext
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -149,7 +149,8 @@ class ChannelService:
             create_adapter=lambda config: self._create_adapter(config),
             recover_observations=self._recover_observations,
         )
-        self._notify_tool_registration_changed_hook: Callable[[], None] = lambda: None
+        self._tool_registration_lock = asyncio.Lock()
+        self._notify_tool_registration_changed_hook: Callable[[bool], None] | None = None
         self._mail_sink: InboundMailSink | None = None
 
     def register_platform(
@@ -332,17 +333,17 @@ class ChannelService:
         """
         normalized_id = _normalize_channel_id(channel_id)
         self._require_idle(normalized_id)
-        with self._config_change(normalized_id):
+        async with self._config_change(normalized_id):
             config = await self.get_channel(normalized_id)
-        self._validate_agent_exists(config.agent_id)
-        self._preflight_adapter_start(config)
+            await self._state.database.run_async(self._validate_agent_exists, config.agent_id)
+            self._preflight_adapter_start(config)
 
-        if not config.enabled:
-            return False
+            if not config.enabled:
+                return False
 
-        self.stop_channel(normalized_id)
-        self.start_channel(normalized_id, config_override=config)
-        return True
+            self.stop_channel(normalized_id)
+            self._connections.start_validated_channel(config)
+            return True
 
     async def send(
         self,
@@ -516,11 +517,10 @@ class ChannelService:
         # The id names the Channel's directory; existing Channels keep theirs.
         if is_reserved_name(config.id):
             raise ChannelConfigError(reserved_name_message("Channel id", config.id))
-        self._validate_agent_exists(config.agent_id)
         self._require_idle(config.id)
-        had_enabled_channels = self.has_enabled_channels()
 
-        with self._config_change(config.id):
+        async with self._config_change(config.id):
+            await self._state.database.run_async(self._validate_agent_exists, config.agent_id)
             try:
                 await self.get_channel(config.id)
             except ChannelNotFoundError:
@@ -539,7 +539,7 @@ class ChannelService:
             try:
                 await self._state.database.run_async(persist)
                 if config.enabled:
-                    self.start_channel(config.id, config_override=config)
+                    await self._start_saved_channel(config)
             except BaseException:
                 if persisted:
                     await _settle(
@@ -548,7 +548,6 @@ class ChannelService:
                         f"(channel={config.id})",
                     )
                 raise
-        self._notify_tool_registration_if_changed(had_enabled_channels)
 
     async def update_channel(self, channel_id: str, **fields: Any) -> None:
         """Update mutable fields, persist them, and rebuild the adapter to match.
@@ -560,7 +559,7 @@ class ChannelService:
         """
         normalized_id = _normalize_channel_id(channel_id)
         self._require_idle(normalized_id)
-        with self._config_change(normalized_id):
+        async with self._config_change(normalized_id):
             config = await self.get_channel(normalized_id)
             unknown_fields = sorted(set(fields) - _MUTABLE_FIELDS)
             if unknown_fields:
@@ -579,7 +578,7 @@ class ChannelService:
             self._platforms.validate(
                 updated, available=updated.enabled or updated.platform != config.platform
             )
-            self._validate_agent_exists(updated.agent_id)
+            await self._state.database.run_async(self._validate_agent_exists, updated.agent_id)
             self._preflight_adapter_start(updated)
             await self._change_config(config, updated)
 
@@ -651,12 +650,12 @@ class ChannelService:
         for config in await self.list_channels_async():
             if config.agent_id == agent_id:
                 self._require_idle(config.id)
-                with self._config_change(config.id):
+                async with self._config_change(config.id):
                     current = await self.get_channel(config.id)
                     if current.agent_id != agent_id:
                         continue
                     updated = replace(current, agent_id=new_agent_id)
-                    self._validate_agent_exists(new_agent_id)
+                    await self._state.database.run_async(self._validate_agent_exists, new_agent_id)
                     await self._change_config(current, updated, agent_renamed=True)
                 changed.append(config.id)
         return tuple(changed)
@@ -672,7 +671,6 @@ class ChannelService:
         """
         normalized_id = _normalize_channel_id(channel_id)
         self._require_idle(normalized_id)
-        had_enabled_channels = self.has_enabled_channels()
         config_removed = False
         resume_if_retained = False
 
@@ -684,7 +682,7 @@ class ChannelService:
             self._state.unregister(normalized_id)
 
         try:
-            with self._config_change(normalized_id):
+            async with self._config_change(normalized_id):
                 config = await self.get_channel(normalized_id)
                 if config.platform in {"whatsapp", "slack", "mattermost"} and (
                     self._connections.is_running(normalized_id)
@@ -709,7 +707,6 @@ class ChannelService:
                 self._whatsapp_setup_states.pop(normalized_id, None)
                 self._whatsapp_setup_tasks.pop(normalized_id, None)
                 self._whatsapp_operations.pop(normalized_id, None)
-                self._notify_tool_registration_if_changed(had_enabled_channels)
             elif resume_if_retained:
                 self._connections.resume_after_failed_change(normalized_id)
 
@@ -721,12 +718,12 @@ class ChannelService:
 
     async def _enable_channel(self, channel_id: str) -> None:
         """Apply enable after public exclusion checks or inside the pairing owner."""
-        with self._config_change(channel_id):
+        async with self._config_change(channel_id):
             config = await self.get_channel(channel_id)
-            self._validate_agent_exists(config.agent_id)
+            await self._state.database.run_async(self._validate_agent_exists, config.agent_id)
             if config.enabled:
                 # Nothing to persist; (re)start a stopped or failed adapter.
-                self.start_channel(channel_id, config_override=config)
+                self._connections.start_validated_channel(config)
                 return
             self._platforms.validate(config)
             await self._change_config(config, replace(config, enabled=True))
@@ -735,7 +732,7 @@ class ChannelService:
         """Disable one channel and stop its adapter task."""
         normalized_id = _normalize_channel_id(channel_id)
         self._require_idle(normalized_id)
-        with self._config_change(normalized_id):
+        async with self._config_change(normalized_id):
             config = await self.get_channel(normalized_id)
             if not config.enabled:
                 self.stop_channel(normalized_id)
@@ -800,16 +797,16 @@ class ChannelService:
             return True
         return False
 
-    def _notify_tool_registration_changed(self) -> None:
-        try:
-            self._notify_tool_registration_changed_hook()
-        except Exception:
-            _LOGGER.exception("Channel tool-registration hook failed")
-
-    def _notify_tool_registration_if_changed(self, had_enabled_channels: bool) -> None:
-        if had_enabled_channels == self.has_enabled_channels():
-            return
-        self._notify_tool_registration_changed()
+    async def refresh_tool_registration(self) -> None:
+        """Publish the current enabled-Channel fact in scan order, on the Event Loop."""
+        hook = self._notify_tool_registration_changed_hook
+        if hook is not None:
+            async with self._tool_registration_lock:
+                try:
+                    enabled = await self._state.database.run_async(self.has_enabled_channels)
+                    hook(enabled)
+                except Exception:
+                    _LOGGER.exception("Channel tool-registration hook failed")
 
     def _new_engine(self, config: ChannelConfig) -> ChannelConversationEngine:
         return ChannelConversationEngine(
@@ -993,8 +990,8 @@ class ChannelService:
         if channel_id in self._pending_config_changes:
             raise ChannelError("Wait for the current change of this Channel to finish")
 
-    @contextmanager
-    def _config_change(self, channel_id: str) -> Iterator[None]:
+    @asynccontextmanager
+    async def _config_change(self, channel_id: str) -> AsyncIterator[None]:
         """Mark a config change of ``channel_id`` in flight; refuse overlapping ones."""
         self._require_no_config_change(channel_id)
         if not self._config_lease(channel_id).acquire(blocking=False):
@@ -1006,6 +1003,8 @@ class ChannelService:
         finally:
             self._release_config_lease(channel_id)
             self._pending_config_changes.discard(channel_id)
+            if self._notify_tool_registration_changed_hook is not None:
+                await settle_before_cancelling(self.refresh_tool_registration())
 
     def _config_lease(self, channel_id: str) -> threading.Lock:
         return self._config_leases.setdefault(channel_id, threading.Lock())
@@ -1036,17 +1035,13 @@ class ChannelService:
         persisted = False
         was_supervised = False
 
-        def persist() -> tuple[bool, bool]:
+        def persist() -> None:
             nonlocal persisted
-            had_enabled_channels = self.has_enabled_channels()
             self._storage.save(updated)
             persisted = True
-            return had_enabled_channels, self.has_enabled_channels()
 
         try:
-            had_enabled_channels, has_enabled_channels = await self._state.database.run_async(
-                persist
-            )
+            await self._state.database.run_async(persist)
             was_supervised = self._connections.supervises(channel_id)
             if platform_changed and previous.platform == "telegram":
                 self._rollback_chat_migrations[channel_id] = []
@@ -1071,7 +1066,7 @@ class ChannelService:
                     updated = await self.get_channel(channel_id)
             if updated.enabled:
                 try:
-                    self.start_channel(channel_id, config_override=updated)
+                    await self._start_saved_channel(updated)
                 except Exception as error:
                     if not agent_renamed:
                         raise
@@ -1095,8 +1090,10 @@ class ChannelService:
             raise
         finally:
             self._rollback_chat_migrations.pop(channel_id, None)
-        if had_enabled_channels != has_enabled_channels:
-            self._notify_tool_registration_changed()
+
+    async def _start_saved_channel(self, config: ChannelConfig) -> None:
+        await self._state.database.run_async(self._validate_agent_exists, config.agent_id)
+        self._connections.start_validated_channel(config)
 
     def _preflight_adapter_start(self, config: ChannelConfig) -> None:
         if not config.enabled:
@@ -1207,7 +1204,7 @@ class ChannelService:
             cancelled = True
         if restart_adapter and previous.enabled and self._connections.started:
             try:
-                self.start_channel(channel_id, config_override=restored)
+                await self._start_saved_channel(restored)
             except Exception as error:
                 self._connections.mark_failed(channel_id, str(error) or type(error).__name__)
                 if not isinstance(error, ChannelPlatformUnavailableError):
