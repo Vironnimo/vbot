@@ -1,0 +1,232 @@
+"""Build the shell Tool's immediate result and hand long commands to background delivery."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from core.sessions import SessionAddress
+from core.tools._background_tasks_arguments import BACKGROUND_TASKS_TOOL_NAME
+from core.tools._shell_arguments import _ShellCall
+from core.tools._shell_definition import SHELL_DEFAULT_WAIT_SECONDS
+from core.tools._shell_display import record_command_stop
+from core.tools._shell_results import (
+    SHELL_TOOL_NAME,
+    ToolNames,
+    duration,
+    ended_result,
+    holding_stage,
+    not_run_problem,
+    output_encoding_note,
+    running_output_note,
+    running_output_text,
+    silence_note,
+    stop_action,
+)
+from core.tools.command_manager import CommandCheckpointError, CommandManager, CommandReport
+from core.tools.shell_hints import sleeps
+from core.tools.tools import JsonObject, ToolContext, tool_failure, tool_success
+from core.utils.logging import get_logger
+
+if TYPE_CHECKING:
+    from core.subagents import SubAgentTree
+
+_LOGGER = get_logger("tools.shell")
+
+
+# A command that sleeps and runs this long while work that wakes the caller
+# still runs is waiting for that work (Session, 2026-10-23: an Agent slept
+# 45-270 seconds per call for 17 minutes while its Sub-Agents worked).
+_WAITED_SECONDS = 20.0
+# The waiting hint names at most this many of the caller's running tasks.
+_WAITED_SHOWN = 5
+
+
+async def waited_hint(
+    commands: CommandManager,
+    subagents: SubAgentTree | None,
+    context: ToolContext,
+    report: CommandReport,
+) -> str | None:
+    """Tell a command that slept while the caller's own work runs how to wait instead.
+
+    That work is its direct Sub-Agents whose answers reach it and its
+    background commands that will deliver a result.
+    """
+    if report.elapsed_seconds < _WAITED_SECONDS or not sleeps(report.command):
+        return None
+    caller = SessionAddress(context.project_id, context.agent_id, context.session_id)
+    running = [f"command {command_id}" for command_id in commands.pending_wake_ids(caller)]
+    if subagents is not None:
+        try:
+            tree = await subagents.subagents(caller)
+        except Exception:
+            _LOGGER.warning("Reading the Sub-Agents of %s failed", caller, exc_info=True)
+            tree = []
+        running[:0] = [
+            f"Sub-Agent {item.id} ({item.title})" for item in tree if item.answer_pending
+        ]
+    if not running:
+        return None
+    named = ", ".join(running[:_WAITED_SHOWN])
+    if len(running) > _WAITED_SHOWN:
+        named += f" and {len(running) - _WAITED_SHOWN} more"
+    return (
+        f"This command took {duration(report.elapsed_seconds)} and slept while work that "
+        f"reports to you still runs: {named}. Each result arrives as a new message by "
+        "itself; sleeping or checking files and logs does not bring it sooner. Continue with "
+        "other work your task still needs. When no such work is left, end your turn: reply "
+        "with a short status and no tool call. Your next turn starts when a result arrives."
+    )
+
+
+async def background_result(
+    commands: CommandManager,
+    call: _ShellCall,
+    command_id: str,
+    names: ToolNames,
+    context: ToolContext,
+    *,
+    reason: str,
+    idle: bool = False,
+) -> JsonObject:
+    recovery_failed = False
+    try:
+        report = await commands.to_background_durably(
+            command_id,
+            deliver=not commands.report(command_id).ended,
+        )
+    except CommandCheckpointError:
+        _LOGGER.warning(
+            "Command recovery state unavailable (command=%s)", command_id, exc_info=True
+        )
+        report = commands.report(command_id)
+        recovery_failed = True
+    return shell_result(
+        call,
+        report,
+        names,
+        context,
+        reason=reason,
+        idle=idle,
+        recovery_failed=recovery_failed,
+    )
+
+
+def shell_result(
+    call: _ShellCall,
+    report: CommandReport,
+    names: ToolNames,
+    context: ToolContext,
+    *,
+    reason: str = "",
+    idle: bool = False,
+    recovery_failed: bool = False,
+    waited: str | None = None,
+) -> JsonObject:
+    """The Tool result of one call; *reason* says why a running command was
+    returned, *idle* that its processes were idle when the wait passed, and
+    *waited* is the hint for an ended command that slept while the caller's
+    own work runs, shown when no other hint is."""
+    shell_name = context.model_tool_name(SHELL_TOOL_NAME)
+    if report.ended:
+        not_run = not_run_problem(report)
+        if not_run is not None:
+            problem, retryable = not_run
+            return tool_failure(
+                "command_not_started",
+                f"{shell_name} was not run: {problem}",
+                retryable=retryable,
+            )
+        data = ended_result(report, names, permissions=context.permissions)
+        record_command_stop(context, report)
+        if waited is not None and "hint" not in data:
+            data["hint"] = waited
+    else:
+        data = {"status": "running", "command_id": report.command_id}
+        output = running_output_text(report)
+        if output:
+            data["output"] = output
+        data["next"] = _running_next(
+            report, names, reason=reason, wait_seconds=call.wait_seconds, idle=idle
+        )
+    if call.notes:
+        data.setdefault("notes", []).extend(call.notes)
+    if not report.ended and (encoding_note := output_encoding_note(report)) is not None:
+        data.setdefault("notes", []).append(encoding_note)
+    if recovery_failed:
+        data.setdefault("notes", []).append(
+            "vBot could not save recovery state for this command. The command has already "
+            "started; its completion notification is not guaranteed. Check its status and "
+            "effects before repeating it."
+        )
+        if not report.ended:
+            data["next"] = (
+                f"The command continues as {report.command_id}."
+                f"{running_output_note(report, can_page=names(BACKGROUND_TASKS_TOOL_NAME))} "
+                f"If you no longer need it, {stop_action(report, names)}."
+            ).rstrip()
+    return tool_success(data)
+
+
+def _running_next(
+    report: CommandReport, names: ToolNames, *, reason: str, wait_seconds: float, idle: bool
+) -> str:
+    """What to do about a command that continues in the background.
+
+    *reason* is ``background`` for a call with ``run_in_background``, ``moved``
+    when the user moved it, ``timeout`` when the Agent's timeout passed, and
+    ``default`` when the default wait passed. *idle*: the command's processes
+    were idle over the end of the wait (``CommandManager.wait``).
+    """
+    command_id = report.command_id
+    log = running_output_note(report, can_page=names(BACKGROUND_TASKS_TOOL_NAME))
+    silence = silence_note(report)
+    stop = stop_action(report, names)
+    if reason == "background":
+        # Often a server: its result arrives only once it is stopped, and the
+        # Agent checks that it is ready itself.
+        return (
+            f"The command runs in the background as {command_id}.{log} Its result arrives as a "
+            "new message when it exits; do not start it again, and do not sleep or poll for "
+            "that result. If it runs until stopped, such as a server, check that it is ready "
+            "before you use it, for example with a request to its port, and "
+            f"{stop} once it is no longer needed. Otherwise continue with other work your task "
+            "still needs. When no such work is left, end your turn: reply with a short status "
+            "and no tool call. Your next turn starts when the result arrives."
+        )
+    # "or it runs until stopped" keeps an Agent from waiting for a server's exit.
+    stopping = f"If you no longer need it, or it runs until stopped, such as a server, {stop}."
+    if (
+        idle
+        and reason in ("timeout", "default")
+        and not report.transcript.total_lines
+        # A stage that holds the output until the end explains the silence, and an
+        # idle program behind it, such as one in a retry back-off, may print later.
+        and holding_stage(report.command) is None
+    ):
+        # A program that waits for the console never ends, and its result
+        # otherwise reads like a slow command's that delivers later.
+        silence = ""
+        stopping = (
+            "It has printed nothing and its processes are idle. If it waits for console input, "
+            f"which commands never get, {stop} and pass the answer as an option or "
+            "argument. If you no longer need it, or it runs until stopped, such as a server, "
+            "stop it the same way."
+        )
+    tail = (
+        "Its result arrives as a new message when it exits; do not start it again, and do not "
+        f"sleep or poll for that result. {stopping} Otherwise continue with other work your "
+        "task still needs. When no such work is left, end your turn: reply with a short status "
+        "and no tool call. Your next turn starts when the result arrives."
+    )
+    if reason == "moved":
+        return (
+            "The user moved the command to the background after "
+            f"{duration(report.elapsed_seconds)}; it continues as {command_id}."
+            f"{silence}{log} {tail}"
+        )
+    if reason == "timeout":
+        opening = f"The command was still running at its {wait_seconds:g}-second timeout"
+    else:
+        opening = f"The command was still running after {SHELL_DEFAULT_WAIT_SECONDS:g} seconds"
+    return f"{opening} and continues in the background as {command_id}.{silence}{log} {tail}"

@@ -917,13 +917,7 @@ def _workdir(context: ToolContext, arguments: JsonObject, projects: ProjectStore
     return workdir
 
 
-def validate_workdir(
-    context: ToolContext, arguments: JsonObject, workdir: Path | PurePosixPath
-) -> None:
-    if context.ssh_directory is not None:
-        # The remote launch enters this directory before running the command.
-        return
-    assert isinstance(workdir, Path)
+def validate_workdir(context: ToolContext, arguments: JsonObject, workdir: Path) -> None:
     raw = optional_string(arguments.get("workdir"), field_name="workdir")
     if raw and is_project_workdir(raw):
         try:

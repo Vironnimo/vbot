@@ -24,7 +24,6 @@ from core.secrets.agent_secrets import (
     describe_uses,
 )
 from core.sessions import SessionAddress
-from core.tools._background_tasks_arguments import BACKGROUND_TASKS_TOOL_NAME
 from core.tools._permission_preflight import authorize_command
 from core.tools._powershell import (
     PowerShellRequest,
@@ -44,7 +43,8 @@ from core.tools._shell_arguments import (
 from core.tools._shell_arguments import (
     shell_display_values as shell_display_values,
 )
-from core.tools._shell_display import record_command_stop, shell_detail_blocks
+from core.tools._shell_call_result import background_result, shell_result, waited_hint
+from core.tools._shell_display import shell_detail_blocks
 from core.tools._shell_results import (
     COMMAND_STATUS_NOTE_MARKER,
     COMMAND_STATUS_TOOL_NAMES,
@@ -52,33 +52,25 @@ from core.tools._shell_results import (
     SHELL_TOOL_NAME,
     TERMINAL_TOOL_NAME,
     ToolNames,
-    _cannot_start,
-    _NotStartedError,
-    _start_failure,
     background_command_statuses,
     command_output_text,
     delivery_names,
-    duration,
-    ended_result,
     format_command_delivery,
-    holding_stage,
     named_tools,
-    not_run_problem,
-    output_encoding_note,
-    running_output_note,
-    running_output_text,
-    silence_note,
-    stop_action,
+)
+from core.tools._shell_start_errors import (
+    _cannot_start,
+    _NotStartedError,
+    _ssh_preparation_failure,
+    _start_failure,
 )
 from core.tools._tool_context import ToolApprovalCancelledError
 from core.tools._tool_workers import run_tool_worker, run_tool_worker_guarded
 from core.tools.command_manager import (
-    CommandCheckpointError,
     CommandManager,
     CommandManagerError,
     CommandNotFoundError,
     CommandOwner,
-    CommandReport,
     CommandWaitOutcome,
     StopReason,
 )
@@ -92,7 +84,6 @@ from core.tools.shell_environment import (
     RunIdentity,
     command_environment,
 )
-from core.tools.shell_hints import sleeps
 from core.tools.tools import (
     JsonObject,
     ToolContext,
@@ -100,7 +91,6 @@ from core.tools.tools import (
     ToolPromptBlockRegistry,
     ToolRegistry,
     tool_failure,
-    tool_success,
 )
 from core.tools.update_handoff import UpdateHandoffGrant, UpdateHandoffs, issue_for_tool_context
 from core.utils.logging import get_logger
@@ -151,12 +141,6 @@ class ShellReviewer(Protocol):
 _CONSOLE_READS_WAIT = sys.platform == "win32"
 # The language of the host shell, for command analysis under Permission Rules.
 HOST_SHELL_KIND: Literal["powershell", "bash"] = "powershell" if sys.platform == "win32" else "bash"
-# A command that sleeps and runs this long while work that wakes the caller
-# still runs is waiting for that work (Session, 2026-10-23: an Agent slept
-# 45-270 seconds per call for 17 minutes while its Sub-Agents worked).
-_WAITED_SECONDS = 20.0
-# The waiting hint names at most this many of the caller's running tasks.
-_WAITED_SHOWN = 5
 
 
 @dataclass(frozen=True)
@@ -267,8 +251,15 @@ def check_ssh_workdir(directory: SshDirectory) -> SshDirectory:
                 "if ((Get-Command Remove-Item).ImplementingType.Name -eq 'VBotRemoveItem') { "
                 "[Console]::Write('vbot-ssh-guards') }",
             )
-            assert isinstance(start.request, PowerShellRequest)
-            assert start.request.ssh_prefix is not None
+            if not isinstance(start.request, PowerShellRequest) or start.request.ssh_prefix is None:
+                raise SshSetupError(
+                    "shell",
+                    target.host,
+                    hint=(
+                        "vBot could not prepare its Windows SSH guard check. "
+                        "Check the vBot server installation."
+                    ),
+                )
             prefix = start.request.ssh_prefix
             marker = prefix + b"R\r\nvbot-ssh-guards"
             reply = probe_output(start.argv, request=start.request.data)
@@ -316,6 +307,17 @@ def _shell_start(
             "The shell request contains an unpaired Unicode surrogate. "
             "Check the working directory and shell environment for invalid Unicode."
         ) from None
+
+
+async def _revalidate_preparation(
+    context: ToolContext, confined: bool, *, force_refresh: bool = False
+) -> None:
+    """After waiting, the prepared command still needs the authority it was built for."""
+    await context.revalidate_permissions(force_refresh=force_refresh)
+    if context.permissions.restricted != confined:
+        raise ToolContractError(
+            "Permission Rules changed while the command was prepared. Call it again."
+        )
 
 
 class ShellTool:
@@ -396,11 +398,10 @@ class ShellTool:
             try:
                 call = await run_tool_worker_guarded(context.revalidate_permissions, parse)
             except OSError as error:
-                return tool_failure(
-                    "command_not_started",
-                    f"{shell_name} was not run: the SSH workdir could not be resolved ({error}).",
-                    retryable=False,
+                failure = await run_tool_worker(
+                    _ssh_preparation_failure, target, error, resolving_home=True
                 )
+                return failure.result
         credential_sources = {name: name for name in call.credential_names}
         for key in call.secret_keys:
             for name, labels in secret_targets[key.upper()].items():
@@ -419,37 +420,11 @@ class ShellTool:
             uses_cli = await self._check_permissions(
                 context, call, scratch, withheld, arguments, opaque_names
             )
-        await run_tool_worker(validate_workdir, context, arguments, call.workdir)
-        if self._review_shell is not None:
-            reviewed_cwd = (
-                call.workdir
-                if target is not None
-                else await run_tool_worker(call.local_workdir.resolve)
+        if not await self._review(context, arguments, call, confined):
+            return tool_failure(
+                "command_not_approved",
+                f"{shell_name} was not run: the command was not approved.",
             )
-            public_environment = {**call.variables, **dict(call.secret_variables)}
-            approved = await self._review_shell(
-                context,
-                arguments,
-                command=call.command,
-                shell=target.shell_name if target is not None else HOST_SHELL_KIND,
-                cwd=reviewed_cwd,
-                environment=public_environment,
-            )
-            if not approved:
-                return tool_failure(
-                    "command_not_approved",
-                    f"{shell_name} was not run: the command was not approved.",
-                )
-            await context.revalidate_permissions()
-            if target is None and await run_tool_worker(call.local_workdir.resolve) != reviewed_cwd:
-                raise ToolContractError(
-                    "The command's paths changed while the Tool was waiting. Call it again."
-                )
-            if context.permissions.restricted != confined:
-                raise ToolContractError(
-                    "Permission Rules changed while the command was prepared. Call it again."
-                )
-            await run_tool_worker(validate_workdir, context, arguments, call.workdir)
         try:
             secret_environment, secret_uses = await self._secret_environment(
                 context, call, secret_targets
@@ -459,11 +434,7 @@ class ShellTool:
                 "secret_unavailable",
                 f"{shell_name} was not run: {error}",
             )
-        await context.revalidate_permissions()
-        if context.permissions.restricted != confined:
-            raise ToolContractError(
-                "Permission Rules changed while the command was prepared. Call it again."
-            )
+        await _revalidate_preparation(context, confined)
         cli_grant = None
         with contextlib.ExitStack() as grants:
             handoff = None
@@ -494,8 +465,8 @@ class ShellTool:
             if handoff is not None or cli_grant is not None:
                 self._keep(self._release_when_finished(command_id, grants.pop_all().close))
         if call.background:
-            result = await self._background_result(
-                call, command_id, names, context, reason="background"
+            result = await background_result(
+                self._commands, call, command_id, names, context, reason="background"
             )
         else:
             result = await self._wait(context, call, command_id, names, cli_grant)
@@ -579,6 +550,39 @@ class ShellTool:
         )
         return plan is not None and plan.instance_cli_only
 
+    async def _review(
+        self, context: ToolContext, arguments: JsonObject, call: _ShellCall, confined: bool
+    ) -> bool:
+        """Review a valid workdir, then confirm the same paths and authority after the wait."""
+        target = context.ssh_directory
+        check_workdir = partial(validate_workdir, context, arguments)
+        if target is None:
+            await run_tool_worker(check_workdir, call.local_workdir)
+        if self._review_shell is None:
+            return True
+        reviewed_cwd = (
+            call.workdir
+            if target is not None
+            else await run_tool_worker(call.local_workdir.resolve)
+        )
+        approved = await self._review_shell(
+            context,
+            arguments,
+            command=call.command,
+            shell=target.shell_name if target is not None else HOST_SHELL_KIND,
+            cwd=reviewed_cwd,
+            environment={**call.variables, **dict(call.secret_variables)},
+        )
+        if approved:
+            await _revalidate_preparation(context, confined)
+            if target is None:
+                if await run_tool_worker(call.local_workdir.resolve) != reviewed_cwd:
+                    raise ToolContractError(
+                        "The command's paths changed while the Tool was waiting. Call it again."
+                    )
+                await run_tool_worker(check_workdir, call.local_workdir)
+        return approved
+
     async def _secret_environment(
         self, context: ToolContext, call: _ShellCall, targets: SecretEnvironmentTargets
     ) -> tuple[dict[str, str], list[SecretUse]]:
@@ -620,38 +624,6 @@ class ShellTool:
             uses.extend(found_uses)
         return variables, uses
 
-    async def _background_result(
-        self,
-        call: _ShellCall,
-        command_id: str,
-        names: ToolNames,
-        context: ToolContext,
-        *,
-        reason: str,
-        idle: bool = False,
-    ) -> JsonObject:
-        recovery_failed = False
-        try:
-            report = await self._commands.to_background_durably(
-                command_id,
-                deliver=not self._commands.report(command_id).ended,
-            )
-        except CommandCheckpointError:
-            _LOGGER.warning(
-                "Command recovery state unavailable (command=%s)", command_id, exc_info=True
-            )
-            report = self._commands.report(command_id)
-            recovery_failed = True
-        return _result(
-            call,
-            report,
-            names,
-            context,
-            reason=reason,
-            idle=idle,
-            recovery_failed=recovery_failed,
-        )
-
     async def _start(
         self,
         context: ToolContext,
@@ -666,27 +638,34 @@ class ShellTool:
         cli_grant: ShellCliGrant | None,
     ) -> str:
         shell_name = context.model_tool_name(SHELL_TOOL_NAME)
-        credentials = {name: self._resolve_credential(name) for name in call.credential_names}
-        for name, value in (credentials | secret_environment).items():
-            if replace_lone_surrogates(value) is not value:
-                raise ToolContractError(
-                    f"{shell_name} was not run: the value supplied for {name} contains "
-                    "an unpaired Unicode surrogate. Ask the user to correct its source."
-                )
-        if self._secrets is not None:
-            # A credential the process inherited is masked once a command got it.
-            for value in credentials.values():
-                self._secrets.remember_value(value)
-        credentials.update(secret_environment)
-
         target = context.ssh_directory
 
         def prepare() -> HostShellStart:
             if target is not None:
                 try:
                     return ssh_shell_start(target, call.command, call.workdir.as_posix())
-                except (OSError, ValueError) as error:
-                    raise _cannot_start(str(error), tool_name=target.shell_name) from error
+                except OSError as error:
+                    raise _ssh_preparation_failure(target, error) from error
+                except ValueError as error:
+                    problem = (
+                        "SSH commands cannot contain a NUL character. Remove it from command."
+                        if "\0" in call.command
+                        else f"vBot could not prepare the command for {target.host}. "
+                        "Check the command and pass a valid remote workdir."
+                    )
+                    raise _cannot_start(problem, tool_name=target.shell_name) from error
+            credentials = {name: self._resolve_credential(name) for name in call.credential_names}
+            for name, value in (credentials | secret_environment).items():
+                if replace_lone_surrogates(value) is not value:
+                    raise ToolContractError(
+                        f"{shell_name} was not run: the value supplied for {name} contains "
+                        "an unpaired Unicode surrogate. Ask the user to correct its source."
+                    )
+            if self._secrets is not None:
+                # A credential the process inherited is masked once a command got it.
+                for value in credentials.values():
+                    self._secrets.remember_value(value)
+            credentials.update(secret_environment)
             environment = command_environment(
                 RunIdentity(
                     context.agent_id,
@@ -717,15 +696,13 @@ class ShellTool:
         confined = context.permissions.restricted
         start = await run_tool_worker(prepare)
 
-        async def authorize_launch() -> None:
-            await context.revalidate_permissions(force_refresh=target is not None)
-            if context.permissions.restricted != confined:
-                raise ToolContractError(
-                    "Permission Rules changed while the command was prepared. Call it again."
-                )
-
-        await authorize_launch()
-        await run_tool_worker(validate_workdir, context, arguments, call.workdir)
+        authorize_launch = partial(
+            _revalidate_preparation, context, confined, force_refresh=target is not None
+        )
+        if target is None:
+            await run_tool_worker_guarded(
+                authorize_launch, validate_workdir, context, arguments, call.local_workdir
+            )
         # Output can arrive before the launch returns the command's id.
         started: asyncio.Future[str] = asyncio.get_running_loop().create_future()
 
@@ -814,10 +791,7 @@ class ShellTool:
             )
         except (OSError, CommandManagerError) as error:
             started.cancel()
-            if target is not None:
-                result = tool_failure("command_not_started", f"SSH could not start: {error}")
-            else:
-                result = await run_tool_worker(_start_failure, error, call, context, names)
+            result = await run_tool_worker(_start_failure, error, call, context, names)
             if spent:
                 result["error"]["message"] += f" {CONSUMED_SECRETS_NOTE}"
                 result["error"]["retryable"] = False
@@ -888,50 +862,16 @@ class ShellTool:
         idle = waiting.done() and not waiting.cancelled() and waiting.result() == "idle"
         report = self._commands.report(command_id)
         if report.ended and not report.still_running:
-            waited = await self._waited_hint(context, report)
-            return _result(call, report, names, context, waited=waited)
+            waited = await waited_hint(self._commands, self._subagents, context, report)
+            return shell_result(call, report, names, context, waited=waited)
         # Listed from now on, so the user and the Agent can see and stop it; a
         # command that ended is delivered by this result, not later.
         handed_off = True
         reason = "timeout" if call.timeout_given else "default"
         if moved.is_set():
             reason = "moved"
-        return await self._background_result(
-            call, command_id, names, context, reason=reason, idle=idle
-        )
-
-    async def _waited_hint(self, context: ToolContext, report: CommandReport) -> str | None:
-        """Tell a command that slept while the caller's own work runs how to wait instead.
-
-        That work is its direct Sub-Agents whose answers reach it and its
-        background commands that will deliver a result.
-        """
-        if report.elapsed_seconds < _WAITED_SECONDS or not sleeps(report.command):
-            return None
-        caller = SessionAddress(context.project_id, context.agent_id, context.session_id)
-        running = [
-            f"command {command_id}" for command_id in self._commands.pending_wake_ids(caller)
-        ]
-        if self._subagents is not None:
-            try:
-                tree = await self._subagents.subagents(caller)
-            except Exception:
-                _LOGGER.warning("Reading the Sub-Agents of %s failed", caller, exc_info=True)
-                tree = []
-            running[:0] = [
-                f"Sub-Agent {item.id} ({item.title})" for item in tree if item.answer_pending
-            ]
-        if not running:
-            return None
-        named = ", ".join(running[:_WAITED_SHOWN])
-        if len(running) > _WAITED_SHOWN:
-            named += f" and {len(running) - _WAITED_SHOWN} more"
-        return (
-            f"This command took {duration(report.elapsed_seconds)} and slept while work that "
-            f"reports to you still runs: {named}. Each result arrives as a new message by "
-            "itself; sleeping or checking files and logs does not bring it sooner. Continue with "
-            "other work your task still needs. When no such work is left, end your turn: reply "
-            "with a short status and no tool call. Your next turn starts when a result arrives."
+        return await background_result(
+            self._commands, call, command_id, names, context, reason=reason, idle=idle
         )
 
     async def _stop(self, command_id: str, reason: StopReason) -> None:
@@ -961,130 +901,6 @@ class ShellTool:
             pass
         finally:
             release()
-
-
-# Results
-
-
-def _result(
-    call: _ShellCall,
-    report: CommandReport,
-    names: ToolNames,
-    context: ToolContext,
-    *,
-    reason: str = "",
-    idle: bool = False,
-    recovery_failed: bool = False,
-    waited: str | None = None,
-) -> JsonObject:
-    """The Tool result of one call; *reason* says why a running command was
-    returned, *idle* that its processes were idle when the wait passed, and
-    *waited* is the hint for an ended command that slept while the caller's
-    own work runs, shown when no other hint is."""
-    shell_name = context.model_tool_name(SHELL_TOOL_NAME)
-    if report.ended:
-        not_run = not_run_problem(report)
-        if not_run is not None:
-            problem, retryable = not_run
-            return tool_failure(
-                "command_not_started",
-                f"{shell_name} was not run: {problem}",
-                retryable=retryable,
-            )
-        data = ended_result(report, names, permissions=context.permissions)
-        record_command_stop(context, report)
-        if waited is not None and "hint" not in data:
-            data["hint"] = waited
-    else:
-        data = {"status": "running", "command_id": report.command_id}
-        output = running_output_text(report)
-        if output:
-            data["output"] = output
-        data["next"] = _running_next(
-            report, names, reason=reason, wait_seconds=call.wait_seconds, idle=idle
-        )
-    if call.notes:
-        data.setdefault("notes", []).extend(call.notes)
-    if not report.ended and (encoding_note := output_encoding_note(report)) is not None:
-        data.setdefault("notes", []).append(encoding_note)
-    if recovery_failed:
-        data.setdefault("notes", []).append(
-            "vBot could not save recovery state for this command. The command has already "
-            "started; its completion notification is not guaranteed. Check its status and "
-            "effects before repeating it."
-        )
-        if not report.ended:
-            data["next"] = (
-                f"The command continues as {report.command_id}."
-                f"{running_output_note(report, can_page=names(BACKGROUND_TASKS_TOOL_NAME))} "
-                f"If you no longer need it, {stop_action(report, names)}."
-            ).rstrip()
-    return tool_success(data)
-
-
-def _running_next(
-    report: CommandReport, names: ToolNames, *, reason: str, wait_seconds: float, idle: bool
-) -> str:
-    """What to do about a command that continues in the background.
-
-    *reason* is ``background`` for a call with ``run_in_background``, ``moved``
-    when the user moved it, ``timeout`` when the Agent's timeout passed, and
-    ``default`` when the default wait passed. *idle*: the command's processes
-    were idle over the end of the wait (``CommandManager.wait``).
-    """
-    command_id = report.command_id
-    log = running_output_note(report, can_page=names(BACKGROUND_TASKS_TOOL_NAME))
-    silence = silence_note(report)
-    stop = stop_action(report, names)
-    if reason == "background":
-        # Often a server: its result arrives only once it is stopped, and the
-        # Agent checks that it is ready itself.
-        return (
-            f"The command runs in the background as {command_id}.{log} Its result arrives as a "
-            "new message when it exits; do not start it again, and do not sleep or poll for "
-            "that result. If it runs until stopped, such as a server, check that it is ready "
-            "before you use it, for example with a request to its port, and "
-            f"{stop} once it is no longer needed. Otherwise continue with other work your task "
-            "still needs. When no such work is left, end your turn: reply with a short status "
-            "and no tool call. Your next turn starts when the result arrives."
-        )
-    # "or it runs until stopped" keeps an Agent from waiting for a server's exit.
-    stopping = f"If you no longer need it, or it runs until stopped, such as a server, {stop}."
-    if (
-        _CONSOLE_READS_WAIT
-        and idle
-        and reason in ("timeout", "default")
-        and not report.transcript.total_lines
-        # A stage that holds the output until the end explains the silence, and an
-        # idle program behind it, such as one in a retry back-off, may print later.
-        and holding_stage(report.command) is None
-    ):
-        # A program that waits for the console never ends, and its result
-        # otherwise reads like a slow command's that delivers later.
-        silence = ""
-        stopping = (
-            "It has printed nothing and its processes are idle. If it waits for console input, "
-            f"which commands never get, {stop} and pass the answer as an option or "
-            "argument. If you no longer need it, or it runs until stopped, such as a server, "
-            "stop it the same way."
-        )
-    tail = (
-        "Its result arrives as a new message when it exits; do not start it again, and do not "
-        f"sleep or poll for that result. {stopping} Otherwise continue with other work your "
-        "task still needs. When no such work is left, end your turn: reply with a short status "
-        "and no tool call. Your next turn starts when the result arrives."
-    )
-    if reason == "moved":
-        return (
-            "The user moved the command to the background after "
-            f"{duration(report.elapsed_seconds)}; it continues as {command_id}."
-            f"{silence}{log} {tail}"
-        )
-    if reason == "timeout":
-        opening = f"The command was still running at its {wait_seconds:g}-second timeout"
-    else:
-        opening = f"The command was still running after {SHELL_DEFAULT_WAIT_SECONDS:g} seconds"
-    return f"{opening} and continues in the background as {command_id}.{silence}{log} {tail}"
 
 
 def register_shell_tool(

@@ -648,7 +648,7 @@ def _delivery_boundary(
         ceilings=(),
         # SSH grants do not admit server path hints. Keep an old stored ceiling
         # anchored on server data even when its command ran on a different OS.
-        workdir=report.workdir if isinstance(report.workdir, Path) else data_dir,
+        workdir=report.local_workdir or data_dir,
         project_root=None,
         workspace=None,
         agent_config=None,
