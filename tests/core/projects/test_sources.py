@@ -532,6 +532,17 @@ def test_mixed_sources_priority_and_new_detection_preserve_winners(repo):
     (repo / ".claude/agents/reviewer.md").unlink()
     assert read_profile(repo, sources, "reviewer", selected=selected) == fallback
 
+    write(repo, ".claude/agents/calendar.md", "---\ndate: 2025-02-31\n---\nCalendar.")
+    write(repo, ".claude/agents/duplicate.md", "---\nmeta: {key: 1, key: 2}\n---\nDuplicate.")
+    invalid = {
+        finding.agent_id: finding.detail
+        for finding in scan_project(repo, sources=sources).report.findings_of(
+            FindingType.INVALID_SOURCE
+        )
+    }
+    assert "Invalid YAML metadata" in invalid["calendar"]
+    assert "unique string keys" in invalid["duplicate"]
+
 
 def test_profile_fallback_isolates_an_unavailable_independent_source(
     repo: Path, deny_access: Callable[[Path], None]
