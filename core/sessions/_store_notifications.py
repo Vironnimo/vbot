@@ -125,22 +125,34 @@ def schedule_activity(
     for row in activity.values():
         row["visible_unread_count"] = row["unread_count"]
         row["visible_unread_error_count"] = row["unread_error_count"]
-    # Work state is process-local and owned by SessionActivity. Its snapshot
-    # filters attention, never durable read state or the history itself.
-    for address in busy:
-        for row in connection.execute(
-            "SELECT n.schedule_id, COUNT(*) AS unread_count, "
-            "SUM(r.status IN ('failed', 'interrupted')) AS unread_error_count "
-            "FROM run_notifications AS n JOIN runs AS r ON r.run_key = n.run_key "
-            "WHERE n.session_key = (SELECT session_key FROM sessions WHERE state = 'live' "
-            "AND project_id = ? AND agent_id = ? AND session_id = ?) "
-            "AND n.eligible = 1 AND n.is_read = 0 AND n.schedule_id IS NOT NULL "
-            "GROUP BY n.schedule_id",
-            (address.project_id or "", address.agent_id, address.session_id),
-        ):
-            if item := activity.get(row["schedule_id"]):
-                item["visible_unread_count"] -= row["unread_count"]
-                item["visible_unread_error_count"] -= row["unread_error_count"]
+    if not any(item["unread_count"] for item in activity.values()):
+        return activity
+
+    # Only Sessions with unread schedule results can change the badge on a
+    # work-state transition. Read their addresses and counts together.
+    busy_addresses = set(busy)
+    for row in connection.execute(
+        "SELECT n.schedule_id, s.project_id, s.agent_id, s.session_id, COUNT(*) AS unread_count, "
+        "SUM(r.status IN ('failed', 'interrupted')) AS error_count "
+        "FROM run_notifications AS n JOIN sessions AS s ON s.session_key = n.session_key "
+        "JOIN runs AS r ON r.run_key = n.run_key WHERE n.is_read = 0 AND n.eligible = 1 "
+        "AND n.schedule_id IS NOT NULL AND s.state = 'live' "
+        "AND NOT EXISTS (SELECT 1 FROM entries AS e WHERE e.entry_key = r.end_entry_key "
+        "AND e.superseded_at_seq IS NOT NULL) GROUP BY n.schedule_id, n.session_key "
+        "ORDER BY n.schedule_id, n.session_key"
+    ):
+        item = activity[row["schedule_id"]]
+        address = SessionAddress(row["project_id"] or None, row["agent_id"], row["session_id"])
+        item.setdefault("unread_sessions", []).append(
+            {
+                "project_id": address.project_id,
+                "agent_id": address.agent_id,
+                "session_id": address.session_id,
+            }
+        )
+        if address in busy_addresses:
+            item["visible_unread_count"] -= row["unread_count"]
+            item["visible_unread_error_count"] -= row["error_count"]
     return activity
 
 

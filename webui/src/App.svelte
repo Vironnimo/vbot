@@ -328,14 +328,8 @@
   let connectionSnapshot = $derived(appControllerState.connectionSnapshot);
 
   const schedules = createScheduleActivity({
-    get sessionActivity() {
-      return sessionActivity;
-    },
     get refreshToken() {
       return `${cronRefreshToken}:${sessionsRefreshToken}`;
-    },
-    get sessionInvalidations() {
-      return sessionInvalidations;
     },
     get connection() {
       return connectionSnapshot;
@@ -664,6 +658,7 @@
     onReloadExtensionPages: extensions.loadExtensionPages,
     onExtensionChange: extensions.publishChange,
     onPublicResourceChange: extensions.publicChange,
+    onScheduleSessionChange: schedules.sessionChanged,
     onExtensionResourceChange: extensions.publishResourceChange,
     onExtensionNotification: extensions.notify,
     onPortalsChanged: invalidatePortals,

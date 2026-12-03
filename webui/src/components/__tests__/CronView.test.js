@@ -608,6 +608,30 @@ describe('CronView', () => {
     ).toContain('Provider timed out');
   });
 
+  it('suspends Overview reads while hidden and catches up on return', async () => {
+    vi.useFakeTimers();
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    mountView();
+    await vi.advanceTimersByTimeAsync(301000);
+    expect(
+      rpcMock.mock.calls.some(([name]) => name === 'automation.overview'),
+    ).toBe(false);
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event('visibilitychange'));
+    flushSync();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(
+      rpcMock.mock.calls.filter(([name]) => name === 'automation.overview'),
+    ).toHaveLength(1);
+    hidden.mockReturnValue(true);
+    document.dispatchEvent(new Event('visibilitychange'));
+    flushSync();
+    await vi.advanceTimersByTimeAsync(301000);
+    expect(
+      rpcMock.mock.calls.filter(([name]) => name === 'automation.overview'),
+    ).toHaveLength(1);
+  });
+
   it('opens Overview with its numbers, timeline, week ahead and paged Runs', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-10-24T12:00:00Z'));

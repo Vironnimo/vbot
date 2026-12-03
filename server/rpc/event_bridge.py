@@ -449,6 +449,7 @@ async def _publish_run_events(
 ) -> None:
     # A review Run carries the Session it examines; stamping it needs no read.
     source_session_id = run.source_session_id or ""
+    history_edit_pending = run.history_edit
     after_sequence = 0
     while True:
         previous_sequence = after_sequence
@@ -462,9 +463,17 @@ async def _publish_run_events(
                     file_delivery=file_delivery,
                     source_session_id=source_session_id,
                 )
+                terminal = event.type in RUN_TERMINAL_EVENT_TYPES
+                if run.schedule_id and (event.type == RUN_STARTED_EVENT or terminal):
+                    summary["payload"]["schedule_id"] = run.schedule_id
+                # The first persisted User message follows the edit commit. A
+                # late bridge may first see only the retained terminal event.
+                if history_edit_pending and (event.type == USER_MESSAGE_EVENT or terminal):
+                    summary["payload"]["history"] = "replaced"
+                    history_edit_pending = False
                 event_bus.publish(summary["type"], summary["payload"])
                 after_sequence = event.sequence
-                if event.type not in RUN_TERMINAL_EVENT_TYPES:
+                if not terminal:
                     continue
                 event_bus.publish(
                     RESOURCE_CHANGED_EVENT,

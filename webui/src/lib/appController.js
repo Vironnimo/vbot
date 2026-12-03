@@ -189,6 +189,7 @@ export function createAppController({
   onReloadExtensionPages = async () => {},
   onExtensionChange = () => {},
   onPublicResourceChange = () => {},
+  onScheduleSessionChange = () => {},
   onExtensionResourceChange = () => {},
   onExtensionNotification = () => {},
   // A Session's Portals changed (its `portals` scope), or, with null, every
@@ -441,6 +442,8 @@ export function createAppController({
     }
     if (isRunServerEvent(event.type)) {
       onSpeechEvent(event);
+      if (event.payload?.schedule_id || event.payload?.history === 'replaced')
+        onScheduleSessionChange(event.payload);
       runEvents.append(event);
       return;
     }
@@ -502,6 +505,7 @@ export function createAppController({
         state.sessionActivity,
         event.payload,
       );
+      onScheduleSessionChange(event.payload, true);
       return;
     }
     if (event.type === 'recall_index_status') {
@@ -580,6 +584,7 @@ export function createAppController({
       await onLoadProjects();
     }
     if (tokenKeys.includes(RESOURCE_TOKEN_SESSIONS)) {
+      onScheduleSessionChange(event.payload?.scope);
       sessionInvalidationSequence += 1;
       state.sessionInvalidations = appendSessionInvalidation(
         state.sessionInvalidations,
@@ -637,6 +642,7 @@ export function createAppController({
       state.skillsRefreshToken += 1;
     }
     if (tokenKeys.includes(RESOURCE_TOKEN_ARCHIVE)) {
+      onScheduleSessionChange();
       state.archiveRefreshToken += 1;
     }
     if (tokenKeys.includes(RESOURCE_TOKEN_AGENTS)) {
