@@ -32,13 +32,8 @@ Without a proven generation the saved attribution stands; address or Run-id reus
 
 - `last_request_usage(usage)` selects the final physical request measurement when the optional snapshot is present, including an empty or partial snapshot; otherwise it returns the ordinary Usage. Chat Context, Reasoning replay, output speed, Compaction and Decision calibration use this shared Usage boundary.
 
-- `start(model, kind, ...scope)` durably allocates a `use_` id immediately before
-  request dispatch. Model identity is `provider/model`; Connection is separate
-  (`connection_id`, `provider:connection`). Chat passes the Connection serving each
-  attempt since 2026-10-30; its earlier requests have none, and `model list`
-  ranks routes by it (`models/model-list.md`). Each new Chat attempt records
-  `chat_origin` from its admitted Run kind, Sub-Agent Session and execution
-  owner. This origin serves Model ranking without changing Usage reporting.
+- `start(model, kind, ...scope)` durably allocates a `use_` id before dispatch. Chat overlaps it with message and Tool projection. Both must finish before Adapter dispatch. A failed or cancelled projection settles the intent.
+  Model identity is `provider/model`. Chat records the serving Connection (`connection_id`, `provider:connection`) since 2026-10-30. Earlier attempts lack it. `model list` ranks routes by Connection and `chat_origin`, derived from the Run kind, Sub-Agent Session and execution owner (`models/model-list.md`). Usage reporting is independent of this ranking.
 - `finish(id, usage, status=..., failure=..., input_estimate=None)` stores known canonical counters,
   their per-field estimate provenance and a cost snapshot, returning Usage with
   `usage_call_id`. Missing counters remain absent. Provider-reported cost takes

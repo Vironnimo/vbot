@@ -635,9 +635,18 @@ async def test_cancel_before_visible_output_keeps_reported_counters(tmp_path: Pa
 
 
 @pytest.mark.asyncio
-async def test_fatal_request_without_counters_records_unknown_usage(tmp_path: Path) -> None:
-    runtime = _runtime(tmp_path, StubAdapter([ProviderError("not available", retryable=False)]))
+@pytest.mark.parametrize("fail_projection", [False, True])
+async def test_fatal_request_without_counters_records_unknown_usage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail_projection: bool
+) -> None:
+    error = ProviderError("not available", retryable=False)
+    adapter = StubAdapter([error])
+    runtime = _runtime(tmp_path, adapter)
     recorder = runtime.usage_recorder = RecordingUsageRecorder()
+    if fail_projection:
+        monkeypatch.setattr(
+            "core.chat.request_runner.model_facing_request", Mock(side_effect=error)
+        )
 
     with pytest.raises(ProviderError):
         await build_chat_loop(runtime).send("coder", "Work", session_id="session-one")
@@ -646,6 +655,7 @@ async def test_fatal_request_without_counters_records_unknown_usage(tmp_path: Pa
     assert call["status"] == "failed"
     assert call["failure_class"] == "provider"
     assert call["usage"] == {"usage_call_id": call["id"]}
+    assert bool(adapter.stream_requests or adapter.requests) is not fail_projection
 
 
 @pytest.mark.asyncio

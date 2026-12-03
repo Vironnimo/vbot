@@ -461,12 +461,12 @@ async def test_settlement_records_duration_and_only_a_failure_keeps_its_class(
         if retry:
             write = owner.database.write
 
-            def failed_write(operation):
+            def failed_write(operation, **options):
                 def fail(connection):
                     operation(connection)
                     raise DatabaseUnavailableError("test settlement rollback")
 
-                return write(fail)
+                return write(fail, **options)
 
             with monkeypatch.context() as blocked:
                 blocked.setattr(owner.database, "write", failed_write)
@@ -551,15 +551,14 @@ async def test_cancelled_writes_settle_before_repeated_cancellation(recorder, mo
     """A started call never stays started, and reported Usage is never lost, on cancel."""
     identifier = await recorder.start(model="p/m", kind="chat") if step == "finish" else None
     entered, release = threading.Event(), threading.Event()
-    owner, name = (recorder, "_save") if step == "finish" else (recorder.database, "write")
-    original = getattr(owner, name)
+    original = recorder.database.write
 
     def delayed(*args, **kwargs):
         entered.set()
         assert release.wait(timeout=5)
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(owner, name, delayed)
+    monkeypatch.setattr(recorder.database, "write", delayed)
     pending = asyncio.create_task(
         recorder.finish(identifier, {"input_tokens": 8})
         if identifier is not None

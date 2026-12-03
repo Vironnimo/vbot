@@ -674,11 +674,7 @@ class UsageRecorder:
         # Once a response has supplied Usage, cancellation must not discard it
         # while its persistence is waiting for worker admission.
         result, cancelled = await _settled(
-            asyncio.create_task(
-                self.database.run_async(
-                    self._save, call_id, usage, status, settlement, input_estimate
-                )
-            )
+            asyncio.create_task(self._save(call_id, usage, status, settlement, input_estimate))
         )
         if status is not None:
             self._dispatched.pop(call_id, None)
@@ -686,7 +682,7 @@ class UsageRecorder:
             raise cancelled
         return result
 
-    def _save(
+    async def _save(
         self,
         call_id: str,
         usage: Mapping[str, Any] | None,
@@ -695,9 +691,16 @@ class UsageRecorder:
         input_estimate: tuple[str, int] | None,
     ) -> dict[str, Any]:
         ledger = self._require_ledger()
-        if usage is not None:
-            usage = normalize_request_usage(usage)
-        incoming = _usage_fields(usage)
+
+        # Historical token parts and tiered pricing may need unbounded validation.
+        # Release the general worker before admission to the serialized writer.
+        def prepare(
+            value: Mapping[str, Any] | None,
+        ) -> tuple[Mapping[str, Any] | None, dict[str, Any]]:
+            normalized = normalize_request_usage(value) if value is not None else None
+            return normalized, _usage_fields(normalized)
+
+        usage, incoming = await ledger.database.run_async(prepare, usage)
 
         def operation(
             connection: sqlite3.Connection,
@@ -829,7 +832,7 @@ class UsageRecorder:
             }
             return {**result, **merged}, learned
 
-        saved, learned = ledger.database.write(operation)
+        saved, learned = await ledger.database.write_async(operation)
         ledger.calibration.adopt(learned)
         return saved
 
