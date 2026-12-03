@@ -6,8 +6,6 @@ import json
 from pathlib import Path
 from typing import Any
 
-import yaml
-
 from core.projects._source_cache import SnapshotPath
 from core.utils.file_status import is_dir_strict, is_file_strict, is_link_status, stat_or_none
 
@@ -69,17 +67,6 @@ def unique_mapping(pairs: list[tuple[Any, Any]]) -> dict[str, Any]:
     return result
 
 
-class _YamlLoader(yaml.SafeLoader):
-    pass
-
-
-def _yaml_mapping(loader: _YamlLoader, node: yaml.MappingNode) -> dict[str, Any]:
-    return unique_mapping(loader.construct_pairs(node, deep=True))
-
-
-_YamlLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _yaml_mapping)
-
-
 def has_frontmatter(content: str) -> bool:
     return content.partition("\n")[0].strip() == "---"
 
@@ -91,9 +78,13 @@ def markdown(content: str) -> tuple[dict[str, Any], str]:
     closing = next((i for i in range(1, len(lines)) if lines[i].strip() == "---"), None)
     if closing is None:
         raise SourceError("Unterminated YAML frontmatter.")
+    from core.utils.yaml_loader import YAML_READ_ERRORS, load_yaml
+
     try:
-        fields = yaml.load("".join(lines[1:closing]), Loader=_YamlLoader)
-    except (yaml.YAMLError, RecursionError) as error:
+        fields = load_yaml("".join(lines[1:closing]), mapping=unique_mapping)
+    except SourceError:
+        raise
+    except YAML_READ_ERRORS as error:
         raise SourceError(f"Invalid YAML metadata: {error}") from error
     if fields is None:
         fields = {}

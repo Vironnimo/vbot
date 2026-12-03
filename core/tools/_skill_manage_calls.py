@@ -8,8 +8,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-import yaml
-
 from core.skills.authoring import SkillAuthoringError, normalize_skill_file_path
 from core.skills.skill_validator import (
     MAX_SKILL_NAME_LENGTH,
@@ -514,6 +512,8 @@ def _assemble(fields: dict[str, Any], description: str, body: str) -> str:
     fields.pop("description", None)
     ordered.update(fields)
     # One line per scalar keeps the author's lines, so a patch copied from them matches.
+    import yaml
+
     front = yaml.safe_dump(ordered, sort_keys=False, allow_unicode=True, width=float("inf")).strip()
     return f"---\n{front}\n---\n\n{body.strip(chr(10))}\n"
 
