@@ -141,6 +141,8 @@ class RunExecution:
         run: Run,
         request: _RunRequest,
     ) -> ChatMessage:
+        from core.providers._chat_completions_wire import cache_tool_argument_encodings
+
         address = SessionAddress(run.project_id, run.agent_id, run.session_id)
         metadata_revision = self._dependencies.sessions.metadata_revision
         session, metadata = await self._dependencies.sessions.get_with_metadata_async(
@@ -156,6 +158,7 @@ class RunExecution:
             ),
             admitted_ssh_scope(authority),
             cache_tool_result_text(),
+            cache_tool_argument_encodings(),
         ):
             return await self._execute_admitted_run(
                 run, request, session.for_run(run.id), metadata, metadata_revision

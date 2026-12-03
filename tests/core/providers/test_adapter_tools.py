@@ -816,6 +816,30 @@ def test_tool_result_text_renders_envelopes_once_and_passes_other_content_throug
         assert tool_result_text(content, content_blocks=content_blocks) == expected
 
 
+def test_replayed_tool_arguments_follow_the_current_values_order_and_wire_profile() -> None:
+    from core.providers._chat_completions_wire import (
+        _to_openai_assistant_message,
+        cache_tool_argument_encodings,
+    )
+
+    args: dict[str, Any] = {"text": "</rfl:parameter>", "nested": [1, -0.0]}
+    message = {"tool_calls": [{"id": "same", "name": "read", "arguments": args}]}
+
+    def encoded(escape: bool = False) -> str:
+        result = _to_openai_assistant_message(message, escape_rfl_parameter_end=escape)
+        text = result["tool_calls"][0]["function"]["arguments"]
+        assert isinstance(text, str)
+        return text
+
+    with cache_tool_argument_encodings():
+        canonical = encoded()
+        assert encoded() == canonical
+        assert encoded(True) == canonical.replace("</rfl:parameter>", "&lt;/rfl:parameter&gt;")
+        args["nested"][:] = [True, 0.0]
+        args["text"] = args.pop("text")
+        assert encoded() == '{"nested":[true,0.0],"text":"</rfl:parameter>"}'
+
+
 @pytest.mark.parametrize(
     ("content", "expected"),
     [

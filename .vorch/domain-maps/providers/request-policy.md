@@ -2,6 +2,8 @@
 
 Read this reference only for Adapter request/response/SSE translation, shared HTTP behavior, reasoning, CoT replay, media support, output/context limits, or Provider-backed task HTTP clients.
 
+Chat Completions reuses compact Tool argument JSON within a Run only for identical projected values and the same reserved-delimiter policy. Its bounded encoding cache includes nested values, member order and numeric types; masking and wire-profile changes apply before lookup.
+
 ## Adapter ownership
 
 `adapter.py::close_inactive_adapter` bounds transport cleanup for finished Compaction and image Model tasks to ten seconds. On timeout it cancels and tracks the late cleanup through settlement so a slow transport cannot occupy the next Run or image-analysis slot. Active Model requests retain their own cancellation and execution deadlines.

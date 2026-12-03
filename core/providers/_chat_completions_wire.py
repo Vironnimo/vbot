@@ -3,8 +3,13 @@
 from __future__ import annotations
 
 import json
+import marshal
 import math
-from collections.abc import Mapping, Sequence
+from collections import OrderedDict
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
+from threading import Lock
 from typing import Any
 
 from core.providers._chat_completions_constants import (
@@ -219,6 +224,68 @@ def _to_openai_file_part(part: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+class _ArgumentEncodings:
+    """Bounded JSON renderings shared by the wire workers of one Run."""
+
+    def __init__(self) -> None:
+        self.items: OrderedDict[tuple[bool, bytes], str] = OrderedDict()
+        self.size = 0
+        self.lock = Lock()
+
+
+_ARGUMENT_ENCODINGS: ContextVar[_ArgumentEncodings | None] = ContextVar(
+    "argument_encodings", default=None
+)
+
+
+@contextmanager
+def cache_tool_argument_encodings() -> Iterator[None]:
+    """Reuse only equal outgoing arguments after history masking and route selection."""
+    cache = _ArgumentEncodings()
+    try:
+        with _ARGUMENT_ENCODINGS.set(cache):
+            yield
+    finally:
+        with cache.lock:
+            cache.items.clear()
+            cache.size = 0
+
+
+def _arguments_json(arguments: Any, escape: bool) -> str:
+    cache = _ARGUMENT_ENCODINGS.get()
+    key: tuple[bool, bytes] | None = None
+    if cache is not None:
+        try:
+            # This in-process value snapshot preserves JSON member order, numeric
+            # types and negative zero, even after a caller mutates a nested value.
+            # This key never crosses a trust or process boundary.
+            snapshot = marshal.dumps(arguments, 2, allow_code=False)
+        except ValueError, TypeError, RecursionError:
+            pass  # The ordinary JSON encoder decides unsupported inputs.
+        else:
+            if len(snapshot) <= 256 * 1024:
+                key = (escape, snapshot)
+                with cache.lock:
+                    if (existing := cache.items.get(key)) is not None:
+                        cache.items.move_to_end(key)
+                        return existing
+                # Encode the exact snapshot even if a different task now edits
+                # the original argument object. Only locally produced keys enter here.
+                arguments = marshal.loads(snapshot, allow_code=False)
+    encoded = json.dumps(
+        _escape_rfl_parameter_end(arguments) if escape else arguments, separators=(",", ":")
+    )
+    if cache is not None and key is not None and len(encoded) <= 256 * 1024:
+        with cache.lock:
+            if key not in cache.items:
+                cache.items[key] = encoded
+                cache.size += len(key[1]) + len(encoded)
+                while cache.size > 4 * 1024 * 1024 or len(cache.items) > 1024:
+                    (_, data), value = cache.items.popitem(last=False)
+                    cache.size -= len(data) + len(value)
+    return encoded
+
+
 def _to_openai_assistant_message(
     message: dict[str, Any], *, escape_rfl_parameter_end: bool = False
 ) -> dict[str, Any]:
@@ -233,11 +300,8 @@ def _to_openai_assistant_message(
                 "type": "function",
                 "function": {
                     "name": tool_call["name"],
-                    "arguments": json.dumps(
-                        _escape_rfl_parameter_end(tool_call.get("arguments", {}))
-                        if escape_rfl_parameter_end
-                        else tool_call.get("arguments", {}),
-                        separators=(",", ":"),
+                    "arguments": _arguments_json(
+                        tool_call.get("arguments", {}), escape_rfl_parameter_end
                     ),
                 },
             }
