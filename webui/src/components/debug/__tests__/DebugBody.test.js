@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mount, unmount, flushSync } from 'svelte';
 import { init } from '../../../lib/i18n.js';
+import { inspectDebugBody } from '../../../lib/debugView.js';
 
 vi.mock(
   'svelte',
@@ -20,7 +21,10 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 function render(body) {
-  component = mount(DebugBody, { target: document.body, props: { body } });
+  component = mount(DebugBody, {
+    target: document.body,
+    props: { inspection: inspectDebugBody(body) },
+  });
   flushSync();
 }
 function tab(id) {

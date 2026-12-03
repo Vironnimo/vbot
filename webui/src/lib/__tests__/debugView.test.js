@@ -15,7 +15,7 @@ import {
   formatHeadersForDisplay,
   formatTraceStatus,
   formattedBodyText,
-  hasParseableBody,
+  inspectDebugBody,
   modelProbeCanProbe,
   modelProbeConnectionOptions,
   rawBodyText,
@@ -332,12 +332,22 @@ describe('debugView body projections', () => {
     }
   });
 
-  it('reports a parseable body only for non-empty JSON text', () => {
-    expect(
-      ['{"a":1}', '"a string"', '1234', 'not json', '', null, 42, { a: 1 }].map(
-        hasParseableBody,
-      ),
-    ).toEqual([true, true, true, false, false, false, false, false]);
+  it('inspects captured JSON primitives and counts the exact UTF-8 bytes', () => {
+    expect(inspectDebugBody('null').parsed).toBeNull();
+    expect(inspectDebugBody('false').parsed).toBe(false);
+    for (const raw of [
+      '',
+      '1234',
+      'not json',
+      'ä漢😀\ud800x\udfff',
+      '{"🍵":true}',
+    ]) {
+      const body = inspectDebugBody(raw);
+      expect(body.raw).toBe(raw);
+      expect(body.bytes).toBe(new TextEncoder().encode(raw).length);
+      expect(body.formatted).toBe(formattedBodyText(raw));
+    }
+    expect(inspectDebugBody('not json').parsed).toBeUndefined();
   });
 
   it('formats headers as name-value lines', () => {

@@ -2,28 +2,23 @@
   import { tick } from 'svelte';
   import { t, activeLocaleTag } from '$lib/i18n.js';
   import { isImeComposing } from '$lib/keyboard.js';
-  import {
-    rawBodyText,
-    formattedBodyText,
-    hasParseableBody,
-    bodyMatchOffsets,
-  } from '$lib/debugView.js';
+  import { bodyMatchOffsets } from '$lib/debugView.js';
   import Toggle from '../ui/Toggle.svelte';
   import TabList from '../ui/TabList.svelte';
   import CopyButton from '../ui/CopyButton.svelte';
   import Button from '../ui/Button.svelte';
   import DebugJsonValue from './DebugJsonValue.svelte';
 
-  let { body = '', idPrefix = 'debug-body' } = $props();
+  let { inspection, idPrefix = 'debug-body' } = $props();
   let view = $state('readable');
   let wrap = $state(true);
   let query = $state('');
   let matchIndex = $state(0);
   let activeMatch = $state(null);
   let visibleCount = $state(50);
-  let raw = $derived(rawBodyText(body));
-  let parseable = $derived(hasParseableBody(raw));
-  let parsed = $derived(parseable ? JSON.parse(raw) : null);
+  let raw = $derived(inspection.raw);
+  let parsed = $derived(inspection.parsed);
+  let parseable = $derived(parsed !== undefined);
   let entries = $derived(
     parsed !== null && typeof parsed === 'object'
       ? Object.entries(parsed)
@@ -31,12 +26,11 @@
   );
   let effectiveView = $derived(parseable ? view : 'raw');
   let text = $derived(
-    effectiveView === 'formatted' ? formattedBodyText(raw) : raw,
+    effectiveView === 'formatted' ? inspection.formatted : raw,
   );
   let matches = $derived(bodyMatchOffsets(text, query));
   let match = $derived(matches.length ? matchIndex % matches.length : 0);
   let offset = $derived(matches[match] ?? -1);
-  let bytes = $derived(new TextEncoder().encode(raw).length);
   let tabs = $derived([
     { id: 'readable', label: t('debug.readable') },
     { id: 'formatted', label: t('debug.formatted') },
@@ -70,7 +64,9 @@
     <h4 class="debug-view__detail-heading">{t('debug.requestBody')}</h4>
     <span class="body-size"
       >{t('debug.bodyBytes', {
-        count: new Intl.NumberFormat(activeLocaleTag()).format(bytes),
+        count: new Intl.NumberFormat(activeLocaleTag()).format(
+          inspection.bytes,
+        ),
       })}</span
     >
     {#if parseable}

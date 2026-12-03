@@ -3,6 +3,7 @@
   import { formatDateTimeInApplicationZone } from '$lib/dateTimePrefs.svelte.js';
   import {
     formatHeadersForDisplay,
+    inspectDebugBody,
     formatTraceStatus,
     traceLabel,
     traceStatusTone,
@@ -32,6 +33,8 @@
   let headers = $derived(formatHeadersForDisplay(exchange?.headers));
   let label = $derived(traceLabel(trace));
   let traceJson = $derived(JSON.stringify(trace, null, 2));
+  let requestBody = $derived(inspectDebugBody(trace?.request?.body));
+  let responseBody = $derived(inspectDebugBody(trace?.response?.body));
   let timestamp = $derived(
     trace
       ? formatDateTimeInApplicationZone(trace.timestamp, activeLocaleTag(), {
@@ -82,7 +85,7 @@
         <h3 class:detail-title--path={label.mono}>
           {label.text}
         </h3>
-        <CopyButton text={traceJson} label={t('debug.copyTrace')} />
+        <CopyButton text={() => traceJson} label={t('debug.copyTrace')} />
         <Button
           variant="tertiary"
           icon
@@ -170,7 +173,7 @@
             </div>
           </details>
           <DebugBody
-            body={exchange?.body}
+            inspection={detailTab === 'request' ? requestBody : responseBody}
             idPrefix={`debug-${detailTab}-body`}
           />
         {/key}
