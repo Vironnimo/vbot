@@ -11,6 +11,7 @@ import os
 import re
 import secrets
 import stat
+import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -760,25 +761,52 @@ class FileDelivery:
         entries: list[tuple[str, tuple[int, int, int, int, int]]] = []
         count = 0
         try:
-            # Path.walk lists links, Windows junctions included, among the files.
-            for base, dirs, files in root.walk():
-                count += len(dirs) + len(files)
-                if count > PREVIEW_MAX_ENTRIES:
-                    raise ValueError("Preview folder is too large; use a dedicated website folder")
-                dirs[:] = sorted(
-                    name
-                    for name in dirs
-                    if not name.startswith(".")
-                    and name.casefold() not in PREVIEW_EXCLUDED
-                    and (base / name).resolve() == base / name
+            directories = [(root, "")]
+            while directories:
+                base, prefix = directories.pop()
+                # A queued directory or one of its parents may have become a link.
+                if base != root and base.resolve() != base:
+                    continue
+                children = []
+                files = []
+                try:
+                    listing = os.scandir(base)
+                except OSError:
+                    # Path.walk skipped subtrees that were unreadable or disappeared.
+                    continue
+                with listing:
+                    for entry in listing:
+                        count += 1
+                        if count > PREVIEW_MAX_ENTRIES:
+                            raise ValueError(
+                                "Preview folder is too large; use a dedicated website folder"
+                            )
+                        name = entry.name
+                        if name.startswith("."):
+                            continue
+                        if entry.is_dir(follow_symlinks=False):
+                            if name.casefold() not in PREVIEW_EXCLUDED and not is_link_status(
+                                entry.stat(follow_symlinks=False)
+                            ):
+                                children.append(name)
+                        elif os.path.splitext(name)[1].lower() in PREVIEW_TYPES:
+                            # Win32 directory listings omit device/inode. The real
+                            # identity distinguishes same-size/mtime replacements.
+                            status = (
+                                os.stat(entry.path, follow_symlinks=False)
+                                if sys.platform == "win32"
+                                else entry.stat(follow_symlinks=False)
+                            )
+                            if not is_link_status(status):
+                                files.append((prefix + name, _file_revision(status)))
+                if base.resolve() != base:
+                    if base == root:
+                        raise ValueError("Preview folder changed during scan")
+                    continue
+                entries.extend(sorted(files))
+                directories.extend(
+                    (base / name, prefix + name + "/") for name in sorted(children, reverse=True)
                 )
-                for name in sorted(files):
-                    if name.startswith(".") or Path(name).suffix.lower() not in PREVIEW_TYPES:
-                        continue
-                    path = base / name
-                    if path.resolve() != path:
-                        continue
-                    entries.append((path.relative_to(root).as_posix(), _file_revision(path.stat())))
         except OSError as exc:
             raise ValueError("Preview folder could not be read") from exc
         return hashlib.sha256(json.dumps(entries, separators=(",", ":")).encode()).hexdigest()

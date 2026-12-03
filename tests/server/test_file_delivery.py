@@ -35,6 +35,7 @@ from server.file_delivery import (
     FileDelivery,
 )
 from server.rpc.payloads import _visible_message
+from tests.directory_links import link_directory
 from tests.server.rpc_test_support import StubAdapter, StubRuntime, rpc_result
 
 _FILE_URL_PATTERN = re.compile(r"\(/api/files/([^\s)]+)(?=[\s)])")
@@ -487,7 +488,8 @@ def test_preview_rejects_symlink_escape_and_oversized_tree(
     outside = tmp_path / "private.html"
     outside.write_text("private sentinel")
     delivery = FileDelivery()
-    token = delivery.open_preview(str(entry))["token"]
+    preview = delivery.open_preview(str(entry))
+    token = preview["token"]
     link = site / "escape.html"
     try:
         link.symlink_to(outside)
@@ -497,6 +499,11 @@ def test_preview_rejects_symlink_escape_and_oversized_tree(
     else:
         with pytest.raises(ValueError):
             delivery.preview_file(token, "escape.html")
+    external_assets = tmp_path / "external"
+    external_assets.mkdir()
+    (external_assets / "style.css").write_text("external")
+    link_directory(site / "linked", external_assets)
+    assert delivery.preview_revision(token) == preview["revision"]
     monkeypatch.setattr("server.file_delivery.PREVIEW_MAX_ENTRIES", 0)
     with pytest.raises(ValueError):
         delivery.preview_revision(token)
