@@ -764,6 +764,9 @@ def _compact_reasoning_details(details: list[Any]) -> tuple[list[Any], int]:
     return compacted, blob_count
 
 
+_REASONING_TEXT_FIELDS = frozenset({"id", "type", "format", "index", "text"})
+
+
 def continues_reasoning_text_block(previous: Any, incoming: Any) -> bool:
     """Whether a reasoning-details fragment continues the previous block.
 
@@ -790,6 +793,16 @@ def continues_reasoning_text_block(previous: Any, incoming: Any) -> bool:
         and previous.get("type") == incoming.get("type")
         and previous.get("format") == incoming.get("format")
         and previous.get("index") == incoming.get("index")
+        # A signature or another opaque Provider field starts a different
+        # replay record, even when the readable text looks like a continuation.
+        and (
+            (
+                _REASONING_TEXT_FIELDS.issuperset(previous)
+                and _REASONING_TEXT_FIELDS.issuperset(incoming)
+            )
+            or {k: v for k, v in previous.items() if k not in _REASONING_TEXT_FIELDS}
+            == {k: v for k, v in incoming.items() if k not in _REASONING_TEXT_FIELDS}
+        )
     )
 
 

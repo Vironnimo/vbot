@@ -553,6 +553,8 @@ class StreamingAccumulator:
         self._reasoning_summary: list[list[str]] = []
         self._last_text_delta_type: str | None = None
         self._reasoning_meta: JsonObject | None = None
+        self._meta_text_field: str | None = None
+        self._meta_text_parts: list[str] = []
         self._reasoning_started_perf: float | None = None
         self._reasoning_ended_perf: float | None = None
         self._reasoning_started_at: datetime | None = None
@@ -708,7 +710,7 @@ class StreamingAccumulator:
         return StreamingAssistantFields(
             content=content,
             reasoning=reasoning,
-            reasoning_meta=dict(self._reasoning_meta) if self._reasoning_meta is not None else None,
+            reasoning_meta=self._reasoning_snapshot(),
             tool_calls=tool_calls or None,
             finish_reason=self._finish_reason,
             usage=dict(self._usage) if self._usage is not None else None,
@@ -729,7 +731,7 @@ class StreamingAccumulator:
         return StreamingAssistantFields(
             content=content,
             reasoning=reasoning,
-            reasoning_meta=dict(self._reasoning_meta) if self._reasoning_meta is not None else None,
+            reasoning_meta=self._reasoning_snapshot(),
             tool_calls=taken or None,
             finish_reason=None,
             usage=dict(self._usage) if self._usage is not None else None,
@@ -816,6 +818,8 @@ class StreamingAccumulator:
         # An altered response cannot replay its signed Reasoning, and display
         # sections from the rejected output must not reintroduce its loop.
         self._reasoning_meta = None
+        self._meta_text_field = None
+        self._meta_text_parts.clear()
         self._reasoning_summary.clear()
         raise StreamingRepetitionError(channel)
 
@@ -884,7 +888,40 @@ class StreamingAccumulator:
         reasoning_meta = delta.get("reasoning_meta")
         if not isinstance(reasoning_meta, dict):
             raise StreamingDeltaError("reasoning_meta delta must include an object")
+        if (field := delta.get("append_text_to")) is not None:
+            text = _require_delta_string(delta, "text")
+            if field != self._meta_text_field or self._meta_text_field is None:
+                base = self._reasoning_snapshot() or {}
+                rows = base.get(field) if isinstance(field, str) else None
+                if (
+                    not isinstance(rows, list)
+                    or not rows
+                    or not isinstance(rows[-1], dict)
+                    or not isinstance(rows[-1].get("text"), str)
+                ):
+                    raise StreamingDeltaError(
+                        "reasoning_meta text append requires a preceding text item"
+                    )
+                self._reasoning_meta = base
+                self._meta_text_field = field
+                self._meta_text_parts.clear()
+            self._meta_text_parts.append(text)
+            return
+        if self._meta_text_field is not None and self._meta_text_field in reasoning_meta:
+            self._meta_text_parts.clear()
+            self._meta_text_field = None
         self._reasoning_meta = merge_reasoning_meta(self._reasoning_meta, reasoning_meta)
+
+    def _reasoning_snapshot(self) -> JsonObject | None:
+        if self._reasoning_meta is None:
+            return None
+        result = self._reasoning_meta.copy()
+        if self._meta_text_field is not None:
+            rows = result[self._meta_text_field].copy()
+            last = rows[-1]
+            rows[-1] = {**last, "text": last["text"] + "".join(self._meta_text_parts)}
+            result[self._meta_text_field] = rows
+        return result
 
     def _add_usage(self, delta: JsonObject) -> None:
         from core.models.pricing import nonnegative_amount, project_cost

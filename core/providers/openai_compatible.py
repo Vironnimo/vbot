@@ -50,6 +50,7 @@ from core.providers._chat_completions_constants import (
 )
 from core.providers._chat_completions_stream import (
     _normalize_openai_stream_chunk,
+    flush_reasoning_details,
 )
 from core.providers._chat_completions_wire import (
     _apply_openai_tools,
@@ -969,6 +970,8 @@ class OpenAICompatibleAdapter(ProviderAdapter):
                     if isinstance(field, str):
                         self.wire.observe_reasoning_field(model_id, field)
                         observed_reasoning_field = True
+            for delta in flush_reasoning_details(normalization_state):
+                yield delta
             if not seen_done_marker:
                 raise NetworkError("Stream ended without [DONE] marker")
         except httpx.TimeoutException as exc:
