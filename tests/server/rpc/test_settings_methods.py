@@ -95,12 +95,17 @@ async def test_settings_get_returns_normalized_settings_payload_without_secrets(
     loop_thread = threading.get_ident()
     load_settings = state.runtime.storage.load_settings
 
+    reads = 0
+
     def worker_settings() -> JsonObject:
+        nonlocal reads
+        reads += 1
         assert threading.get_ident() != loop_thread
         return dict(load_settings())
 
     monkeypatch.setattr(state.runtime.storage, "load_settings", worker_settings)
     result = await rpc_result(state, "settings.get")
+    assert reads == 1
 
     timezone = result["general"].pop("timezone")
     available_timezones = result["general"].pop("available_timezones")

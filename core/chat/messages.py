@@ -7,7 +7,7 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from typing import Any, Literal, cast
+from typing import Any, Literal
 
 from core.chat import _message_history, _message_validation
 from core.chat._message_records import (
@@ -167,6 +167,41 @@ from core.utils.timestamps import format_canonical_timestamp
 COMPACTION_USER_QUOTE_PREFIX = (
     "Latest User message in the summarized history "
     "(JSON-quoted; already received, not a new request):\n"
+)
+
+
+_OPTIONAL_STRING_FIELDS = frozenset(
+    {
+        "model",
+        "thinking_effort",
+        "reasoning",
+        "reasoning_scope",
+        "phase",
+        "tool_call_id",
+        "name",
+        "error_kind",
+        "compaction_policy",
+        "compaction_strategy",
+        "run_id",
+        "work_id",
+        "status",
+        "completion_reason",
+        "target_message_id",
+        "subagent_reply_target",
+        "parent_tool_call_id",
+        "interruption_cause",
+    }
+)
+_OBJECT_FIELDS = frozenset(
+    {
+        "reasoning_meta",
+        "reasoning_timing",
+        "usage",
+        "timing",
+        "tool_display",
+        "change_stats",
+        "unanswered_approval",
+    }
 )
 
 
@@ -674,166 +709,102 @@ class ChatMessage:
         return message
 
     @classmethod
-    def from_dict(cls, data: JsonObject) -> ChatMessage:
-        """Build a chat message from a canonical JSON object."""
+    def from_dict(cls, data: JsonObject, *, take_ownership: bool = False) -> ChatMessage:
+        """Decode and validate canonical fields. Storage may transfer its fresh JSON tree."""
         role = _message_validation._require_role(data)
-        tool_calls = _message_validation._parse_tool_calls(data.get("tool_calls"))
-        reasoning_meta = data.get("reasoning_meta")
-        if reasoning_meta is not None and not isinstance(reasoning_meta, dict):
-            raise ChatMessageValidationError("reasoning_meta must be an object")
-        reasoning_timing = data.get("reasoning_timing")
-        if reasoning_timing is not None and not isinstance(reasoning_timing, dict):
-            raise ChatMessageValidationError("reasoning_timing must be an object")
-        usage = data.get("usage")
-        if usage is not None and not isinstance(usage, dict):
-            raise ChatMessageValidationError("usage must be an object")
-        timing = data.get("timing")
-        if timing is not None and not isinstance(timing, dict):
-            raise ChatMessageValidationError("timing must be an object")
-        tool_display = data.get("tool_display")
-        if tool_display is not None and not isinstance(tool_display, dict):
-            raise ChatMessageValidationError("tool_display must be an object")
-        tool_media = data.get("tool_media")
-        if tool_media is not None and (
-            not isinstance(tool_media, list)
-            or not all(isinstance(item, dict) for item in tool_media)
-        ):
-            raise ChatMessageValidationError("tool_media must be an array of objects")
-        sender_data = data.get("sender")
-        if sender_data is not None and not isinstance(sender_data, dict):
-            raise ChatMessageValidationError("sender must be an object")
-        interrupted = data.get("interrupted", False)
-        if not isinstance(interrupted, bool):
-            raise ChatMessageValidationError("interrupted must be a boolean")
-        programmatic = data.get("programmatic", False)
-        if not isinstance(programmatic, bool):
-            raise ChatMessageValidationError("programmatic must be a boolean")
-        interruption_cause = _message_validation._optional_string(data, "interruption_cause")
-        input_origin = _message_validation._optional_string(data, "input_origin")
-        if input_origin is not None and input_origin not in INPUT_ORIGINS:
-            raise ChatMessageValidationError(
-                f"input_origin must be one of: {', '.join(sorted(INPUT_ORIGINS))}"
-            )
-        iteration_count = data.get("iteration_count")
-        if "iteration_count" in data and (
-            isinstance(iteration_count, bool)
-            or not isinstance(iteration_count, int)
-            or iteration_count < 0
-        ):
-            raise ChatMessageValidationError("iteration_count must be a non-negative integer")
-        change_stats = data.get("change_stats")
-        if change_stats is not None and not isinstance(change_stats, dict):
-            raise ChatMessageValidationError("change_stats must be an object")
-        unanswered_approval = data.get("unanswered_approval")
-        if unanswered_approval is not None and not isinstance(unanswered_approval, dict):
-            raise ChatMessageValidationError("unanswered_approval must be an object")
-
-        projection_data = data.get("projection")
-        if projection_data is not None:
-            if not isinstance(projection_data, list):
-                raise ChatMessageValidationError("projection must be an array")
-            if not all(isinstance(entry, dict) for entry in projection_data):
-                raise ChatMessageValidationError("projection entries must be objects")
-
-        output_files_data = data.get("output_files")
-        if output_files_data is not None and not isinstance(output_files_data, list):
-            raise ChatMessageValidationError("output_files must be an array")
-        output_files = (
-            [AssistantFileReference.from_dict(entry) for entry in output_files_data]
-            if output_files_data is not None
-            else None
-        )
-        model_fallback_data = data.get("model_fallback")
-        model_fallback = (
-            ModelFallback.from_dict(model_fallback_data)
-            if model_fallback_data is not None
-            else None
-        )
-        goal_event_data = data.get("goal_event")
-        goal_event = GoalEvent.from_dict(goal_event_data) if goal_event_data is not None else None
-        subagent_messages_data = data.get("subagent_messages")
-        if subagent_messages_data is not None and (
-            not isinstance(subagent_messages_data, list) or not subagent_messages_data
-        ):
-            raise ChatMessageValidationError("subagent_messages must be a non-empty array")
-        subagent_messages = (
-            tuple(SubAgentMessage.from_dict(entry) for entry in subagent_messages_data)
-            if subagent_messages_data is not None
-            else None
-        )
-        widget_states_data = data.get("widget_states")
-        if widget_states_data is not None and (
-            not isinstance(widget_states_data, list) or not widget_states_data
-        ):
-            raise ChatMessageValidationError("widget_states must be a non-empty array")
-        widget_states = (
-            tuple(WidgetState.from_dict(entry) for entry in widget_states_data)
-            if widget_states_data is not None
-            else None
-        )
-        try:
-            package_data = data.get("skill_package")
-            skill_package = (
-                SkillPackageRef.from_dict(package_data) if package_data is not None else None
-            )
-        except ValueError as error:
-            raise ChatMessageValidationError(str(error)) from error
-        if skill_package is not None and role not in {"note", "tool"}:
-            raise ChatMessageValidationError("skill_package requires a Note or Tool Result")
-
-        message = cls(
-            id=_message_validation._require_string(data, "id"),
-            timestamp=_message_validation._require_string(data, "timestamp"),
-            role=role,
-            programmatic=programmatic,
-            parent_tool_call_id=_message_validation._optional_string(data, "parent_tool_call_id"),
-            subagent_reply_target=_message_validation._optional_string(
-                data, "subagent_reply_target"
-            ),
-            skill_package=skill_package,
-            content=_message_validation._parse_content(data),
-            model=_message_validation._optional_string(data, "model"),
-            thinking_effort=_message_validation._optional_string(data, "thinking_effort"),
-            reasoning=_message_validation._optional_string(data, "reasoning"),
-            reasoning_meta=dict(reasoning_meta) if reasoning_meta is not None else None,
-            reasoning_summary=data.get("reasoning_summary"),
-            reasoning_scope=_message_validation._optional_string(data, "reasoning_scope"),
-            reasoning_timing=(dict(reasoning_timing) if reasoning_timing is not None else None),
-            phase=_message_validation._optional_string(data, "phase"),
-            usage=dict(usage) if usage is not None else None,
-            timing=dict(timing) if timing is not None else None,
-            tool_display=dict(tool_display) if tool_display is not None else None,
-            tool_media=[dict(item) for item in tool_media] if tool_media is not None else None,
-            tool_calls=tool_calls,
-            tool_call_id=_message_validation._optional_string(data, "tool_call_id"),
-            name=_message_validation._optional_string(data, "name"),
-            error_kind=_message_validation._optional_string(data, "error_kind"),
-            projection=(
-                [dict(entry) for entry in projection_data] if projection_data is not None else None
-            ),
-            compaction_policy=_message_validation._optional_string(data, "compaction_policy"),
-            compaction_strategy=_message_validation._optional_string(data, "compaction_strategy"),
-            run_id=_message_validation._optional_string(data, "run_id"),
-            work_id=_message_validation._optional_string(data, "work_id"),
-            status=_message_validation._optional_string(data, "status"),
-            iteration_count=iteration_count,
-            change_stats=dict(change_stats) if change_stats is not None else None,
-            completion_reason=_message_validation._optional_string(data, "completion_reason"),
-            unanswered_approval=(
-                dict(unanswered_approval) if unanswered_approval is not None else None
-            ),
-            target_message_id=_message_validation._optional_string(data, "target_message_id"),
-            sender=MessageSender.from_dict(sender_data) if sender_data is not None else None,
-            input_origin=cast("InputOrigin | None", input_origin),
-            interrupted=interrupted,
-            interruption_cause=interruption_cause,
-            output_files=output_files,
-            model_fallback=model_fallback,
-            goal_event=goal_event,
-            subagent_messages=subagent_messages,
-            widget_states=widget_states,
-            external_history=data.get("external_history"),
-        )
+        _message_validation._require_string(data, "id")
+        _message_validation._require_string(data, "timestamp")
+        fields = data if take_ownership else dict(data)
+        # SQLite returns sparse role-specific fields. Parse only those present and
+        # leave missing values to the dataclass defaults. Ignore unknown and writer-only keys.
+        for key in tuple(fields):
+            value = fields[key]
+            if key in _OPTIONAL_STRING_FIELDS:
+                if value is not None and not isinstance(value, str):
+                    raise ChatMessageValidationError(f"{key} must be a string")
+            elif key in _OBJECT_FIELDS:
+                if value is not None:
+                    if not isinstance(value, dict):
+                        raise ChatMessageValidationError(f"{key} must be an object")
+                    if not take_ownership:
+                        fields[key] = dict(value)
+            elif key in {"id", "role", "timestamp", "reasoning_summary", "external_history"}:
+                continue
+            elif key == "content":
+                fields[key] = _message_validation._parse_content(fields)
+            elif key == "tool_calls":
+                fields[key] = _message_validation._parse_tool_calls(value)
+            elif key in {"programmatic", "interrupted"}:
+                if not isinstance(value, bool):
+                    raise ChatMessageValidationError(f"{key} must be a boolean")
+            elif key == "iteration_count":
+                if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                    raise ChatMessageValidationError(
+                        "iteration_count must be a non-negative integer"
+                    )
+            elif key == "input_origin":
+                origin = _message_validation._optional_string(fields, key)
+                if origin is not None and origin not in INPUT_ORIGINS:
+                    raise ChatMessageValidationError(
+                        f"input_origin must be one of: {', '.join(sorted(INPUT_ORIGINS))}"
+                    )
+            elif key in {"tool_media", "projection"}:
+                if value is not None:
+                    if not isinstance(value, list):
+                        error = (
+                            "projection must be an array"
+                            if key == "projection"
+                            else "tool_media must be an array of objects"
+                        )
+                        raise ChatMessageValidationError(error)
+                    if not all(isinstance(item, dict) for item in value):
+                        error = (
+                            "projection entries must be objects"
+                            if key == "projection"
+                            else "tool_media must be an array of objects"
+                        )
+                        raise ChatMessageValidationError(error)
+                    if not take_ownership:
+                        fields[key] = [dict(item) for item in value]
+            elif key == "sender":
+                if value is not None:
+                    if not isinstance(value, dict):
+                        raise ChatMessageValidationError("sender must be an object")
+                    fields[key] = MessageSender.from_dict(value)
+            elif key == "output_files":
+                if value is not None:
+                    if not isinstance(value, list):
+                        raise ChatMessageValidationError("output_files must be an array")
+                    fields[key] = [AssistantFileReference.from_dict(item) for item in value]
+            elif key in {"subagent_messages", "widget_states"}:
+                if value is not None:
+                    if not isinstance(value, list) or not value:
+                        raise ChatMessageValidationError(f"{key} must be a non-empty array")
+                    parse = (
+                        SubAgentMessage.from_dict
+                        if key == "subagent_messages"
+                        else WidgetState.from_dict
+                    )
+                    fields[key] = tuple(parse(item) for item in value)
+            elif key == "model_fallback":
+                if value is not None:
+                    fields[key] = ModelFallback.from_dict(value)
+            elif key == "goal_event":
+                if value is not None:
+                    fields[key] = GoalEvent.from_dict(value)
+            elif key == "skill_package":
+                if value is not None:
+                    try:
+                        fields[key] = SkillPackageRef.from_dict(value)
+                    except ValueError as error:
+                        raise ChatMessageValidationError(str(error)) from error
+                    if role not in {"note", "tool"}:
+                        raise ChatMessageValidationError(
+                            "skill_package requires a Note or Tool Result"
+                        )
+            else:
+                del fields[key]
+        message = cls(**fields)
         message.validate()
         return message
 

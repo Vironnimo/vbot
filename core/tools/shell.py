@@ -65,6 +65,7 @@ from core.tools._shell_start_errors import (
     _start_failure,
 )
 from core.tools._tool_context import ToolApprovalCancelledError
+from core.tools._tool_display import _builtin_display
 from core.tools._tool_workers import run_tool_worker, run_tool_worker_guarded
 from core.tools.command_manager import (
     CommandManager,
@@ -133,7 +134,7 @@ class ShellReviewer(Protocol):
         shell: str,
         cwd: Path | PurePosixPath,
         environment: Mapping[str, str],
-    ) -> Awaitable[bool]: ...
+    ) -> Awaitable[bool | Literal["no_reviewers"]]: ...
 
 
 # On Windows a command's processes have a hidden console whose input nothing
@@ -142,6 +143,23 @@ class ShellReviewer(Protocol):
 _CONSOLE_READS_WAIT = sys.platform == "win32"
 # The language of the host shell, for command analysis under Permission Rules.
 HOST_SHELL_KIND: Literal["powershell", "bash"] = "powershell" if sys.platform == "win32" else "bash"
+
+
+@dataclass
+class _ShellPermissionEnvironment:
+    # This mapping is also used by the preflight's live permission recheck.
+    environment: CommandEnvironment
+    visible: dict[str, str]
+    opaque: set[str]
+    withheld: set[str]
+
+    def update_visible(self, environment: CommandEnvironment) -> None:
+        self.visible.clear()
+        self.visible.update(
+            (key, value)
+            for key, value in environment.complete().items()
+            if environment_name(key) not in self.opaque
+        )
 
 
 @dataclass(frozen=True)
@@ -416,12 +434,32 @@ class ShellTool:
             call = call.with_scratch(scratch, opaque_names)
         object.__setattr__(context, "shell_credential_sources", tuple(credential_sources.items()))
         uses_cli = False
+        checked_environment = None
         if confined:
-            # Before any Agent Secret is used and before a command grant exists.
-            uses_cli = await self._check_permissions(
-                context, call, scratch, withheld, arguments, opaque_names
+            # Check the command before any Agent Secret is used or CLI grant exists.
+            environment = await run_tool_worker(
+                partial(
+                    command_environment,
+                    None,
+                    cli_launchers=self._cli_launchers,
+                    variables=call.variables,
+                    scratch=scratch,
+                    confined=True,
+                    credential_names=withheld,
+                )
             )
-        if not await self._review(context, arguments, call, confined):
+            checked_environment = _ShellPermissionEnvironment(
+                environment,
+                {},
+                {environment_name(name) for name in opaque_names},
+                {name for name in environment.base if name in withheld},
+            )
+            checked_environment.update_visible(environment)
+            uses_cli = await self._check_permissions(
+                context, call, arguments, checked_environment.visible
+            )
+        review = await self._review(context, arguments, call, confined)
+        if review is False:
             return tool_failure(
                 "command_not_approved",
                 f"{shell_name} was not run: the command was not approved.",
@@ -435,7 +473,8 @@ class ShellTool:
                 "secret_unavailable",
                 f"{shell_name} was not run: {error}",
             )
-        await _revalidate_preparation(context, confined)
+        if secret_uses or uses_cli or not confined:
+            await _revalidate_preparation(context, confined)
         cli_grant = None
         with contextlib.ExitStack() as grants:
             handoff = None
@@ -460,6 +499,10 @@ class ShellTool:
                     scratch,
                     withheld,
                     cli_grant,
+                    checked_environment,
+                    refresh_environment=context.approval_requested
+                    or review is True
+                    or bool(call.credential_names or call.secret_keys or call.secret_variables),
                 )
             except _NotStartedError as failure:
                 return failure.result
@@ -501,10 +544,8 @@ class ShellTool:
         self,
         context: ToolContext,
         call: _ShellCall,
-        scratch: ScratchFolder | None,
-        withheld: Container[str],
         arguments: JsonObject,
-        opaque_names: set[str],
+        visible_env: dict[str, str],
     ) -> bool:
         """Authorize the whole command and identify an invocation of the reviewed CLI."""
         boundary = context.permissions
@@ -517,26 +558,6 @@ class ShellTool:
                     detail="this vBot cannot analyze commands to check them",
                 )
             )
-        environment = await run_tool_worker(
-            partial(
-                command_environment,
-                None,
-                cli_launchers=self._cli_launchers,
-                variables=call.variables,
-                scratch=scratch,
-                confined=True,
-                credential_names=withheld,
-            )
-        )
-        # Unknown in the analysis, even when a call replaces an inherited value.
-        opaque_keys = (
-            {name.upper() for name in opaque_names} if sys.platform == "win32" else opaque_names
-        )
-        visible_env = {
-            name: value
-            for name, value in environment.complete().items()
-            if (name.upper() if sys.platform == "win32" else name) not in opaque_keys
-        }
         plan = await authorize_command(
             context,
             self._checker,
@@ -554,14 +575,14 @@ class ShellTool:
 
     async def _review(
         self, context: ToolContext, arguments: JsonObject, call: _ShellCall, confined: bool
-    ) -> bool:
+    ) -> bool | None:
         """Review a valid workdir, then confirm the same paths and authority after the wait."""
         target = context.ssh_directory
         check_workdir = partial(validate_workdir, context, arguments)
         if target is None:
             await run_tool_worker(check_workdir, call.local_workdir)
         if self._review_shell is None:
-            return True
+            return None
         reviewed_cwd = (
             call.workdir
             if target is not None
@@ -575,6 +596,8 @@ class ShellTool:
             cwd=reviewed_cwd,
             environment={**call.variables, **dict(call.secret_variables)},
         )
+        if approved == "no_reviewers":
+            return None
         if approved:
             await _revalidate_preparation(context, confined)
             if target is None:
@@ -583,7 +606,7 @@ class ShellTool:
                         "The command's paths changed while the Tool was waiting. Call it again."
                     )
                 await run_tool_worker(check_workdir, call.local_workdir)
-        return approved
+        return bool(approved)
 
     async def _secret_environment(
         self, context: ToolContext, call: _ShellCall, targets: SecretEnvironmentTargets
@@ -638,11 +661,21 @@ class ShellTool:
         scratch: ScratchFolder | None,
         withheld: Container[str],
         cli_grant: ShellCliGrant | None,
+        checked: _ShellPermissionEnvironment | None,
+        *,
+        refresh_environment: bool,
     ) -> str:
         shell_name = context.model_tool_name(SHELL_TOOL_NAME)
         target = context.ssh_directory
 
+        if checked is not None:
+            withheld = self._credential_names()
+            if checked.withheld != {name for name in checked.environment.base if name in withheld}:
+                refresh_environment = True
+        public_environment: CommandEnvironment | None = None
+
         def prepare() -> HostShellStart:
+            nonlocal public_environment
             if target is not None:
                 try:
                     return ssh_shell_start(target, call.command, call.workdir.as_posix())
@@ -668,21 +701,37 @@ class ShellTool:
                 for value in credentials.values():
                     self._secrets.remember_value(value)
             credentials.update(secret_environment)
-            environment = command_environment(
-                RunIdentity(
-                    context.agent_id,
-                    context.session_id,
-                    context.project_id,
-                    handoff.token if handoff is not None else None,
-                ),
-                cli_launchers=self._cli_launchers,
-                shell_cli=cli_grant.environment_value if cli_grant else None,
-                variables=call.variables,
-                credentials=credentials,
-                scratch=scratch,
-                confined=context.permissions.restricted,
-                credential_names=withheld,
-            )
+            if checked is not None and not refresh_environment and cli_grant is None:
+                environment = checked.environment
+            else:
+                environment = command_environment(
+                    RunIdentity(
+                        context.agent_id,
+                        context.session_id,
+                        context.project_id,
+                        handoff.token if handoff is not None else None,
+                    ),
+                    base=checked.environment.base if checked and not refresh_environment else None,
+                    cli_launchers=self._cli_launchers,
+                    shell_cli=cli_grant.environment_value if cli_grant else None,
+                    variables=call.variables,
+                    credentials=credentials,
+                    scratch=scratch,
+                    confined=context.permissions.restricted,
+                    credential_names=withheld,
+                )
+            if checked is not None and refresh_environment:
+                # Match the fresh launch base without revealing credential values
+                # or the reviewed CLI token to the command analyzer.
+                public_environment = command_environment(
+                    None,
+                    base=environment.base,
+                    cli_launchers=self._cli_launchers,
+                    variables=call.variables,
+                    scratch=scratch,
+                    confined=True,
+                    credential_names=withheld,
+                )
             # PATH lookup probes the filesystem and uses this call's fresh environment.
             if call.inherited_variables:
                 available = {environment_name(key) for key in environment.complete()}
@@ -697,6 +746,8 @@ class ShellTool:
 
         confined = context.permissions.restricted
         start = await run_tool_worker(prepare)
+        if checked is not None and public_environment is not None:
+            checked.update_visible(public_environment)
 
         authorize_launch = partial(
             _revalidate_preparation, context, confined, force_refresh=target is not None
@@ -962,10 +1013,13 @@ def register_shell_tool(
             windows=context.ssh_directory.platform == "windows" if context.ssh_directory else None,
         ),
         result_schema={"type": "object", "required": ["status"]},
-        display=ToolDisplay(
-            parts_builder=shell_display_parts,
-            detail_builder=shell_detail_blocks,
-            hidden_argument_keys=("description",),
+        display=_builtin_display(
+            ToolDisplay(
+                parts_builder=shell_display_parts,
+                detail_builder=shell_detail_blocks,
+                hidden_argument_keys=("description",),
+            ),
+            "memory",
         ),
     )
     if prompt_blocks is not None:

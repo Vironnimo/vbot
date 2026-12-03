@@ -186,6 +186,10 @@ class DebugTraceStore:
         """Event-Loop-safe :meth:`get_traces`."""
         return await _TRACE_THREAD.call_async(self._list)
 
+    async def count_traces_async(self) -> int:
+        """Count readable index entries after all earlier trace writes."""
+        return await _TRACE_THREAD.call_async(lambda: len(self._listed_entries()))
+
     def get_trace(self, trace_id: str) -> dict[str, Any]:
         """Return the full trace JSON for *trace_id* (blocking).
 
@@ -279,12 +283,15 @@ class DebugTraceStore:
             _LOADED_INDEXES.pop(self._index_path, None)
             raise
 
-    def _list(self) -> list[dict[str, Any]]:
+    def _listed_entries(self) -> list[dict[str, Any]]:
         try:
-            entries = [dict(entry) for entry in self._catalog().entries]
+            return self._catalog().entries
         except OSError, ValueError:
             _logger.warning("Debug trace index is unreadable; traces left unchanged")
             return []
+
+    def _list(self) -> list[dict[str, Any]]:
+        entries = [dict(entry) for entry in self._listed_entries()]
         entries.sort(key=lambda entry: entry.get("timestamp", ""), reverse=True)
         return entries
 

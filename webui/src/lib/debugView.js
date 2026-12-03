@@ -286,12 +286,12 @@ function retainSelectedTrace(state) {
     : null;
 }
 
-function isJsonParseableText(value) {
+function parseBodyText(value) {
+  if (!value) return undefined;
   try {
-    JSON.parse(value);
-    return true;
+    return JSON.parse(value);
   } catch {
-    return false;
+    return undefined;
   }
 }
 
@@ -309,26 +309,36 @@ export function rawBodyText(body) {
 }
 
 export function formattedBodyText(body) {
-  if (body === null || body === undefined || body === '') {
-    return '';
-  }
-  if (typeof body === 'string') {
-    if (!isJsonParseableText(body)) {
-      return body;
-    }
-    return JSON.stringify(JSON.parse(body), null, 2);
-  }
-  if (typeof body === 'object') {
-    return safeStringify(body);
-  }
-  return String(body);
+  if (typeof body !== 'string') return rawBodyText(body);
+  const parsed = parseBodyText(body);
+  return parsed === undefined ? body : JSON.stringify(parsed, null, 2);
 }
 
-export function hasParseableBody(body) {
-  if (typeof body !== 'string' || body.length === 0) {
-    return false;
+function utf8BodyBytes(raw) {
+  let bytes = raw.length;
+  const first = raw.search(/[\u0080-\uFFFF]/);
+  if (first < 0) return bytes;
+  for (let i = first; i < raw.length; i++) {
+    const point = raw.codePointAt(i);
+    if (point >= 0x80) bytes += point < 0x800 ? 1 : 2;
+    if (point > 0xffff) i++;
   }
-  return isJsonParseableText(body);
+  return bytes;
+}
+
+export function inspectDebugBody(body) {
+  const raw = rawBodyText(body);
+  const parsed = parseBodyText(raw);
+  let formatted;
+  return {
+    raw,
+    parsed,
+    bytes: utf8BodyBytes(raw),
+    get formatted() {
+      return (formatted ??=
+        parsed === undefined ? raw : JSON.stringify(parsed, null, 2));
+    },
+  };
 }
 
 export function formatHeadersForDisplay(headers) {

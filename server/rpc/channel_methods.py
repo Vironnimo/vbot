@@ -17,7 +17,9 @@ from core.channels import (
 )
 from core.channels._choices import ALLOWED_CHANNEL_PLATFORMS
 from core.database import DatabaseError
+from core.secrets import credential_name_key
 from core.utils.logging import get_logger
+from core.utils.workers import BoundedWorkerPool
 from server.events import RESOURCE_KIND_CHANNELS, RESOURCE_KIND_DATA_STORE
 from server.rpc._mutations import serialized_mutation
 from server.rpc.agent_refs import _agent_reference_lock
@@ -37,6 +39,7 @@ from server.rpc.validation import (
 
 JsonObject = dict[str, Any]
 _LOGGER = get_logger("server.rpc.channels")
+_CHANNEL_WORKERS = BoundedWorkerPool(name="channel-rpc", max_workers=2)
 
 
 async def _list_channels(state: Any, params: JsonObject) -> JsonObject:
@@ -80,37 +83,32 @@ async def _create_channel(state: Any, params: JsonObject) -> JsonObject:
 
     credential_result: JsonObject | None = None
     app_key = config.app_token_env_var
-    previous_app_value = None
-    app_written = False
+    requested = {}
+    if "app_token" in params:
+        requested[app_key] = _required_string(params, "app_token")
+    if managed_token is not None:
+        requested[token_env_var] = managed_token
+    previous: dict[str, tuple[str, str] | None] = {}
     try:
         channel_service = state.runtime.channel_service
-        _validate_channel_agent_exists(state, config.agent_id)
+        await _CHANNEL_WORKERS.run(_validate_channel_agent_exists, state, config.agent_id)
         config.validate()
-        if "app_token" in params:
-            previous_app_value = state.runtime.storage.load_environment().get(app_key)
-            _store_channel_token(state.runtime, app_key, _required_string(params, "app_token"))
-            app_written = True
-        if managed_token is None:
-            await channel_service.create_channel(config)
-        else:
-            previous_value = state.runtime.storage.load_environment().get(token_env_var)
-            try:
-                credential_result = _store_channel_token(
-                    state.runtime,
-                    token_env_var,
-                    managed_token,
+        if requested:
+            await _CHANNEL_WORKERS.run(
+                _save_channel_tokens, state.runtime.storage, requested, previous
+            )
+            await state.runtime.reload_environment_credentials_async()
+            if managed_token is not None:
+                credential_result = _credential_result(
+                    state.runtime, token_env_var, managed_token, previous[token_env_var]
                 )
-                await channel_service.create_channel(config)
-            except Exception:
-                _restore_channel_token(state.runtime, token_env_var, previous_value)
-                raise
-        state.runtime.reload_channel_tool()
+        await channel_service.create_channel(config)
     except Exception as exc:
-        if app_written:
-            _restore_channel_token(state.runtime, app_key, previous_app_value)
+        if previous:
+            await _restore_channel_tokens(state.runtime, previous)
         raise _map_expected_error(exc) from exc
     publish_resource_changed(state, RESOURCE_KIND_CHANNELS)
-    if app_written or managed_token is not None:
+    if requested:
         # The Secret Store's status is part of the data store status.
         publish_resource_changed(state, RESOURCE_KIND_DATA_STORE)
     _LOGGER.info(
@@ -169,9 +167,10 @@ async def _update_channel(state: Any, params: JsonObject) -> JsonObject:
                 # Cron email admissions use this lock to read the Channel's
                 # owner and current receiving-server trust in one operation.
                 if "agent_id" in updates:
-                    _validate_channel_agent_exists(state, updates["agent_id"])
+                    await _CHANNEL_WORKERS.run(
+                        _validate_channel_agent_exists, state, updates["agent_id"]
+                    )
                 await channel_service.update_channel(channel_id, **updates)
-                state.runtime.reload_channel_tool()
         except Exception as exc:
             raise _map_expected_error(exc) from exc
         publish_resource_changed(state, RESOURCE_KIND_CHANNELS)
@@ -181,7 +180,6 @@ async def _update_channel(state: Any, params: JsonObject) -> JsonObject:
 
     try:
         await channel_service.update_channel(channel_id, **updates)
-        state.runtime.reload_channel_tool()
     except Exception as exc:
         raise _map_expected_error(exc) from exc
     publish_resource_changed(state, RESOURCE_KIND_CHANNELS)
@@ -196,7 +194,6 @@ async def _delete_channel(state: Any, params: JsonObject) -> JsonObject:
     channel_id = _required_string(params, "id")
     try:
         await state.runtime.channel_service.delete_channel(channel_id)
-        state.runtime.reload_channel_tool()
     except Exception as exc:
         raise _map_expected_error(exc) from exc
     publish_resource_changed(state, RESOURCE_KIND_CHANNELS)
@@ -213,7 +210,6 @@ async def _enable_channel(state: Any, params: JsonObject) -> JsonObject:
         previous_config = await channel_service.get_channel(channel_id)
         was_running = bool(channel_service.is_running(channel_id))
         await channel_service.enable_channel(channel_id)
-        state.runtime.reload_channel_tool()
     except Exception as exc:
         raise _map_expected_error(exc) from exc
     publish_resource_changed(state, RESOURCE_KIND_CHANNELS)
@@ -232,7 +228,6 @@ async def _disable_channel(state: Any, params: JsonObject) -> JsonObject:
         previous_config = await channel_service.get_channel(channel_id)
         was_running = bool(channel_service.is_running(channel_id))
         await channel_service.disable_channel(channel_id)
-        state.runtime.reload_channel_tool()
     except Exception as exc:
         raise _map_expected_error(exc) from exc
     publish_resource_changed(state, RESOURCE_KIND_CHANNELS)
@@ -263,21 +258,29 @@ async def _set_channel_token(state: Any, params: JsonObject) -> JsonObject:
             RPC_ERROR_INVALID_REQUEST, "This Channel does not support the requested token slot"
         )
     credential_key = config.app_token_env_var if slot == "app" else config.token_env_var
-    previous_value = state.runtime.storage.load_environment().get(credential_key)
+    previous: dict[str, tuple[str, str] | None] = {}
     previous_effective_value = state.runtime.resolve_environment_credential(credential_key)
     credential_result: JsonObject
     adapter_restart_requested = False
     adapter_restart_attempted = False
 
     try:
-        credential_result = _store_channel_token(state.runtime, credential_key, token)
+        await _CHANNEL_WORKERS.run(
+            _save_channel_tokens, state.runtime.storage, {credential_key: token}, previous
+        )
+        await state.runtime.reload_environment_credentials_async()
+        credential_result = _credential_result(
+            state.runtime, credential_key, token, previous[credential_key]
+        )
         effective_value = state.runtime.resolve_environment_credential(credential_key)
         if previous_effective_value != effective_value:
             adapter_restart_attempted = True
             adapter_restart_requested = bool(await channel_service.restart_channel(channel_id))
-        state.runtime.reload_channel_tool()
+        else:
+            await channel_service.refresh_tool_registration()
     except Exception as exc:
-        _restore_channel_token(state.runtime, credential_key, previous_value)
+        if previous:
+            await _restore_channel_tokens(state.runtime, previous)
         if adapter_restart_attempted:
             try:
                 await channel_service.restart_channel(channel_id)
@@ -539,41 +542,54 @@ async def _whatsapp_pair(state: Any, params: JsonObject) -> JsonObject:
         result = await state.runtime.channel_service.pair_whatsapp(
             _required_string(params, "id"), reset=_optional_bool(params, "reset", default=False)
         )
-        state.runtime.reload_channel_tool()
         publish_resource_changed(state, RESOURCE_KIND_CHANNELS)
         return cast(JsonObject, result)
     except Exception as exc:
         raise _map_expected_error(exc) from exc
 
 
-def _store_channel_token(runtime: Any, credential_key: str, token: str) -> JsonObject:
-    previous_value = runtime.storage.load_environment().get(credential_key)
-    runtime.storage.set_data_dir_credential(credential_key, token)
-    runtime.reload_environment_credentials()
+def _save_channel_tokens(
+    storage: Any, requested: dict[str, str], previous: dict[str, tuple[str, str] | None]
+) -> None:
+    """Capture the original spellings and record each completed atomic write for rollback."""
+    environment = {credential_name_key(k): (k, v) for k, v in storage.load_environment().items()}
+    for key, value in requested.items():
+        original = environment.get(credential_name_key(key))
+        storage.set_data_dir_credential(key, value)
+        previous[key] = original
+
+
+def _credential_result(
+    runtime: Any, credential_key: str, token: str, previous: tuple[str, str] | None
+) -> JsonObject:
     effective_source = runtime.environment_credential_source(credential_key)
     return {
         "key": credential_key,
         "saved": True,
-        "changed": previous_value != token,
+        "changed": previous is None or previous[1] != token,
         "effective_source": effective_source,
         "applied": effective_source == "data_dir",
     }
 
 
-def _restore_channel_token(runtime: Any, credential_key: str, previous_value: str | None) -> None:
+async def _restore_channel_tokens(
+    runtime: Any, previous: dict[str, tuple[str, str] | None]
+) -> None:
+    def restore() -> None:
+        for key, original in reversed(previous.items()):
+            try:
+                if original is None:
+                    runtime.storage.remove_data_dir_credential(key)
+                else:
+                    runtime.storage.set_data_dir_credential(*original)
+            except Exception:
+                _LOGGER.exception("Channel token rollback failed (credential_key=%s)", key)
+
+    await _CHANNEL_WORKERS.run(restore)
     try:
-        if previous_value is None:
-            runtime.storage.remove_data_dir_credential(credential_key)
-        else:
-            runtime.storage.set_data_dir_credential(credential_key, previous_value)
-        runtime.reload_environment_credentials()
-    except Exception as rollback_error:
-        _LOGGER.error(
-            "Channel token rollback failed (credential_key=%s): %s",
-            credential_key,
-            rollback_error,
-            exc_info=(type(rollback_error), rollback_error, rollback_error.__traceback__),
-        )
+        await runtime.reload_environment_credentials_async()
+    except Exception:
+        _LOGGER.exception("Channel token rollback could not reload credentials")
 
 
 def _channel_health(channel_service: Any, config: ChannelConfig) -> JsonObject:
@@ -689,8 +705,14 @@ def method_handlers() -> dict[str, RpcMethodHandler]:
             lock_attribute="_settings_mutation_lock",
             admission_lock=_agent_reference_lock,
         ),
-        "channel.update": _update_channel,
-        "channel.delete": _delete_channel,
+        # A token rotation must keep its original Channel and credential slot
+        # until rollback or adapter restart finishes.
+        "channel.update": serialized_mutation(
+            _update_channel, lock_attribute="_settings_mutation_lock"
+        ),
+        "channel.delete": serialized_mutation(
+            _delete_channel, lock_attribute="_settings_mutation_lock"
+        ),
         "channel.enable": _enable_channel,
         "channel.disable": _disable_channel,
         "channel.set_token": serialized_mutation(

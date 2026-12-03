@@ -1,16 +1,9 @@
 // Markdown rendering cost of a streamed assistant message.
 //
-// `markdown.stream[...]` replays how MarkdownContent renders a message while it
-// streams: the whole growing source is re-rendered with
-// renderMarkdownStreamingDocument after every 100-character chunk. One
-// operation is one complete stream. `markdown.render_final[...]` renders the
-// finished source once, which is the per-chunk cost once the message has
-// reached its final size.
-//
-// markdown.js memoizes rendered documents in a module-level LRU. Each operation
-// starts its source with a unique line so no operation reuses another's
-// renders, while prefixes repeated inside one stream (the text before an open
-// code fence) still hit the cache as they do in the app.
+// A mixed Markdown stream appends 100 characters at a time through one mounted
+// renderer, which retains completed blocks for that message. A final-render
+// operation parses the complete source once. Both exercise the production
+// renderer without retaining drafts in the shared finished-document cache.
 import { bench } from 'vitest';
 
 import {
@@ -68,3 +61,26 @@ for (const [label, size] of SIZES) {
     benchOptions(),
   );
 }
+// A long unfinished fence has blank lines inside one block. Measure it
+// separately from the mixed prose workload with its short closed fences.
+const openFence = '```js\n' + 'const thing = 12;\n\n'.repeat(1300);
+const fenceChunk = 400;
+bench(
+  benchName('markdown.stream_open_fence[25k]', {
+    items: Math.ceil(openFence.length / fenceChunk),
+    unit: 'chunk',
+    chars: openFence.length,
+    chunk_chars: fenceChunk,
+  }),
+  () => {
+    const render = createMarkdownStreamRenderer();
+    for (
+      let end = fenceChunk;
+      end < openFence.length + fenceChunk;
+      end += fenceChunk
+    ) {
+      render(openFence.slice(0, end));
+    }
+  },
+  benchOptions(),
+);

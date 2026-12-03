@@ -553,6 +553,8 @@ class StreamingAccumulator:
         self._reasoning_summary: list[list[str]] = []
         self._last_text_delta_type: str | None = None
         self._reasoning_meta: JsonObject | None = None
+        self._meta_text_field: str | None = None
+        self._meta_text_parts: list[str] = []
         self._reasoning_started_perf: float | None = None
         self._reasoning_ended_perf: float | None = None
         self._reasoning_started_at: datetime | None = None
@@ -708,7 +710,7 @@ class StreamingAccumulator:
         return StreamingAssistantFields(
             content=content,
             reasoning=reasoning,
-            reasoning_meta=dict(self._reasoning_meta) if self._reasoning_meta is not None else None,
+            reasoning_meta=self._reasoning_snapshot(),
             tool_calls=tool_calls or None,
             finish_reason=self._finish_reason,
             usage=dict(self._usage) if self._usage is not None else None,
@@ -729,7 +731,7 @@ class StreamingAccumulator:
         return StreamingAssistantFields(
             content=content,
             reasoning=reasoning,
-            reasoning_meta=dict(self._reasoning_meta) if self._reasoning_meta is not None else None,
+            reasoning_meta=self._reasoning_snapshot(),
             tool_calls=taken or None,
             finish_reason=None,
             usage=dict(self._usage) if self._usage is not None else None,
@@ -816,6 +818,8 @@ class StreamingAccumulator:
         # An altered response cannot replay its signed Reasoning, and display
         # sections from the rejected output must not reintroduce its loop.
         self._reasoning_meta = None
+        self._meta_text_field = None
+        self._meta_text_parts.clear()
         self._reasoning_summary.clear()
         raise StreamingRepetitionError(channel)
 
@@ -884,7 +888,40 @@ class StreamingAccumulator:
         reasoning_meta = delta.get("reasoning_meta")
         if not isinstance(reasoning_meta, dict):
             raise StreamingDeltaError("reasoning_meta delta must include an object")
+        if (field := delta.get("append_text_to")) is not None:
+            text = _require_delta_string(delta, "text")
+            if field != self._meta_text_field or self._meta_text_field is None:
+                base = self._reasoning_snapshot() or {}
+                rows = base.get(field) if isinstance(field, str) else None
+                if (
+                    not isinstance(rows, list)
+                    or not rows
+                    or not isinstance(rows[-1], dict)
+                    or not isinstance(rows[-1].get("text"), str)
+                ):
+                    raise StreamingDeltaError(
+                        "reasoning_meta text append requires a preceding text item"
+                    )
+                self._reasoning_meta = base
+                self._meta_text_field = field
+                self._meta_text_parts.clear()
+            self._meta_text_parts.append(text)
+            return
+        if self._meta_text_field is not None and self._meta_text_field in reasoning_meta:
+            self._meta_text_parts.clear()
+            self._meta_text_field = None
         self._reasoning_meta = merge_reasoning_meta(self._reasoning_meta, reasoning_meta)
+
+    def _reasoning_snapshot(self) -> JsonObject | None:
+        if self._reasoning_meta is None:
+            return None
+        result = self._reasoning_meta.copy()
+        if self._meta_text_field is not None:
+            rows = result[self._meta_text_field].copy()
+            last = rows[-1]
+            rows[-1] = {**last, "text": last["text"] + "".join(self._meta_text_parts)}
+            result[self._meta_text_field] = rows
+        return result
 
     def _add_usage(self, delta: JsonObject) -> None:
         from core.models.pricing import nonnegative_amount, project_cost
@@ -1160,6 +1197,45 @@ def _report_usage(on_usage: Callable[[JsonObject], None], usage: JsonObject) -> 
         _LOGGER.warning("Usage observer failed during a Model stream", exc_info=True)
 
 
+class _StreamReadTimer:
+    """One timer for a stream; only the task currently inside anext can time out."""
+
+    def __init__(self) -> None:
+        self.loop = asyncio.get_running_loop()
+        self.handle: asyncio.TimerHandle | None = None
+        self.scope: asyncio.Timeout | None = None
+        self.when = 0.0
+
+    async def read(self, iterator: AsyncIterator[JsonObject], delay: float) -> JsonObject:
+        if delay <= 0:
+            raise TimeoutError
+        self.when = self.loop.time() + delay
+        if self.handle is None or self.when < self.handle.when():
+            if self.handle is not None:
+                self.handle.cancel()
+            self.handle = self.loop.call_at(self.when, self._check)
+        self.scope = asyncio.Timeout(None)
+        try:
+            async with self.scope:
+                return await anext(iterator)
+        finally:
+            self.scope = None
+
+    def _check(self) -> None:
+        self.handle = None
+        if self.scope is None:
+            return
+        if self.when > self.loop.time():
+            self.handle = self.loop.call_at(self.when, self._check)
+        else:
+            self.scope.reschedule(self.loop.time())
+
+    def close(self) -> None:
+        if self.handle is not None:
+            self.handle.cancel()
+        self.scope = None
+
+
 async def iter_with_chunk_timeout(
     source: AsyncIterator[JsonObject],
     *,
@@ -1185,51 +1261,51 @@ async def iter_with_chunk_timeout(
             await asyncio.sleep(0)
         return
     iterator = source.__aiter__()
-    last_progress_at = time.monotonic()
-    while True:
-        progress_remaining = _remaining_progress_seconds(
-            last_progress_at,
-            progress_timeout_seconds,
-        )
-        deadline_remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
-        wait_timeout = _minimum_timeout(timeout_seconds, progress_remaining, deadline_remaining)
-        try:
-            chunk = await asyncio.wait_for(iterator.__anext__(), timeout=wait_timeout)
-        except StopAsyncIteration:
-            return
-        except TimeoutError as exc:
+    progress_remaining = progress_timeout_seconds
+    timer = _StreamReadTimer()
+    try:
+        while True:
+            started = time.monotonic()
+            deadline_remaining = None if deadline is None else max(0.0, deadline - started)
+            wait_timeout = _minimum_timeout(timeout_seconds, progress_remaining, deadline_remaining)
             try:
-                await _close_model_stream(iterator)
-            except asyncio.CancelledError:
-                task = asyncio.current_task()
-                if task is not None and task.cancelling():
-                    raise
-            # The bound that sized this wait decides the failure: ``wait_for`` can
-            # resume marginally before the bound it was given, so comparing the bound
-            # is race-free where a wall-clock comparison is not.
-            if deadline_remaining is not None and wait_timeout == deadline_remaining:
-                raise StreamingProgressTimeoutError("Model recovery time budget exhausted") from exc
-            if progress_remaining is not None and wait_timeout == progress_remaining:
-                raise StreamingProgressTimeoutError(
-                    "provider connection stayed alive but produced no Model delta for "
-                    f"{progress_timeout_seconds:g} seconds"
+                assert wait_timeout is not None
+                chunk = await timer.read(iterator, wait_timeout)
+            except StopAsyncIteration:
+                return
+            except TimeoutError as exc:
+                try:
+                    await _close_model_stream(iterator)
+                except asyncio.CancelledError:
+                    task = asyncio.current_task()
+                    if task is not None and task.cancelling():
+                        raise
+                # Attribute the failure to the bound that sized this read.
+                if deadline_remaining is not None and wait_timeout == deadline_remaining:
+                    raise StreamingProgressTimeoutError(
+                        "Model recovery time budget exhausted"
+                    ) from exc
+                if progress_remaining is not None and wait_timeout == progress_remaining:
+                    raise StreamingProgressTimeoutError(
+                        "provider connection stayed alive but produced no Model delta for "
+                        f"{progress_timeout_seconds:g} seconds"
+                    ) from exc
+                active_stall_seconds = (
+                    timeout_seconds if timeout_seconds is not None else wait_timeout
+                )
+                raise StreamingChunkTimeoutError(
+                    f"provider stream stalled for {active_stall_seconds or 0.0:g} seconds"
                 ) from exc
-            active_stall_seconds = timeout_seconds if timeout_seconds is not None else wait_timeout
-            raise StreamingChunkTimeoutError(
-                f"provider stream stalled for {active_stall_seconds or 0.0:g} seconds"
-            ) from exc
-        if chunk.get("type") != "heartbeat":
-            last_progress_at = time.monotonic()
-        yield chunk
-
-
-def _remaining_progress_seconds(
-    last_progress_at: float,
-    progress_timeout_seconds: float | None,
-) -> float | None:
-    if progress_timeout_seconds is None:
-        return None
-    return max(0.0, progress_timeout_seconds - (time.monotonic() - last_progress_at))
+            if progress_remaining is not None and chunk.get("type") == "heartbeat":
+                progress_remaining = max(0.0, progress_remaining - (time.monotonic() - started))
+            else:
+                progress_remaining = progress_timeout_seconds
+            yield chunk
+    except asyncio.CancelledError, GeneratorExit:
+        await _close_model_stream(iterator)
+        raise
+    finally:
+        timer.close()
 
 
 def _minimum_timeout(*timeouts: float | None) -> float | None:

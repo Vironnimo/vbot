@@ -66,6 +66,7 @@ class GeminiCompatibleAdapter(OpenAICompatibleAdapter):
             messages,
             media_types=profile.media.types,
             tools=tools if profile.request.forwards_tools else None,
+            copy_parameters=False,
         )
         history = estimate_structured_tokens(payload.pop("contents"), model_id=model_id)[0]
         return history + estimate_structured_tokens(payload, model_id=model_id)[0]

@@ -297,6 +297,7 @@ class SubAgentTreeControl:
         runtime = self._runtime
         sessions = runtime.chat_sessions
         tree = await sessions.run_async(descendants, sessions, caller)
+        activity_paths = await self._activities.paths(tree)
         ids = {link.session: link.id for link in tree}
         states: list[SubAgentState] = []
         for link in tree:
@@ -323,7 +324,7 @@ class SubAgentTreeControl:
                     parent_id=ids.get(link.parent) if link.parent != caller else None,
                     status=status,
                     last_tool=last_tool,
-                    activity_file=self._activities.path(address, link.generation_id),
+                    activity_file=activity_paths.get(address),
                     reply_target=link.reply_target,
                 )
             )

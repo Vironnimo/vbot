@@ -1,7 +1,11 @@
 """Permission Rules domain public API (``permissions.md``)."""
 
 from core.permissions._approval_access import ApprovalRequirement, PermissionGrant
-from core.permissions._command_check import CommandChecker, run_permission_decision
+from core.permissions._command_check import (
+    CommandAnalysisCache,
+    CommandChecker,
+    run_permission_decision,
+)
 from core.permissions._refusal import PermissionApprovalRejected
 from core.permissions._session_grants import (
     GrantSuggestion,
@@ -88,6 +92,7 @@ __all__ = [
     "PermissionGrant",
     "PermissionApprovalRejected",
     "BoundaryContext",
+    "CommandAnalysisCache",
     "CommandChecker",
     "run_permission_decision",
     "CommandsBase",

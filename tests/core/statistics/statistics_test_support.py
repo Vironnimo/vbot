@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import builtins
 import json
 import weakref
 from collections.abc import Callable
@@ -72,23 +71,13 @@ class _FakeProject:
 
 
 class _FakeProjects:
-    """Minimal :class:`ProjectDirectory` stand-in for project-scope discovery.
+    """The registered Projects. Canonical Session rows determine their owners."""
 
-    Maps each project id to the agents that own sessions under its anchor,
-    mirroring ``ProjectStore.session_owning_agents``.
-    """
+    def __init__(self, projects: dict[str, list[str]]) -> None:
+        self._projects = [_FakeProject(pid) for pid in sorted(projects)]
 
-    def __init__(self, owners_by_project: dict[str, list[str]]) -> None:
-        self._owners = {pid: list(agents) for pid, agents in owners_by_project.items()}
-
-    # ``session_owning_agents`` references ``list[str]`` in its annotation; with a
-    # method named ``list`` in this class, ``builtins.list`` keeps that resolving
-    # to the builtin (mirrors the ProjectDirectory protocol in core/statistics).
-    def list(self) -> builtins.list[_FakeProject]:
-        return [_FakeProject(pid) for pid in sorted(self._owners)]
-
-    def session_owning_agents(self, project_id: str) -> builtins.list[str]:
-        return sorted(self._owners.get(project_id, []))
+    def list(self) -> list[_FakeProject]:
+        return self._projects
 
 
 def _timing(start: datetime, duration_ms: int) -> dict:

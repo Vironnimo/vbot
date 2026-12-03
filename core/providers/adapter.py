@@ -42,6 +42,7 @@ from core.providers._tool_calls import (
     tool_result_content_blocks,
 )
 from core.providers._tool_result_text import (
+    cache_tool_result_text,
     neutralize_system_reminder_tags,
     tool_result_function_response,
     tool_result_text,
@@ -89,6 +90,7 @@ __all__ = [
     "TerminalOutcome",
     "ToolCallIdProfile",
     "build_tool_call_rejection",
+    "cache_tool_result_text",
     "canonical_tool_result_is_error",
     "close_inactive_adapter",
     "estimate_wire_request_input_tokens",
@@ -779,6 +781,15 @@ class ProviderAdapter(ABC):
         wire profile's ``media.request_max_images``.
         """
         return self.wire_profile(model_id).media.request_max_images
+
+    def request_estimate_step_overlap(self) -> int | None:
+        """Excess tokens when adding two independently estimated, nonempty whole steps.
+
+        Only the default per-message sum opts in here. An overriding estimator
+        can depend on the complete request or route, so it needs its own proof.
+        """
+        method = getattr(self.estimate_request_input_tokens, "__func__", None)
+        return 0 if method is ProviderAdapter.estimate_request_input_tokens else None
 
     def estimate_request_input_tokens(
         self,

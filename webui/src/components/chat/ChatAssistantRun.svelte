@@ -175,15 +175,24 @@
   // part of a long Run.
   let latestActivityId = $derived(latestRunActivity(item)?.id ?? null);
 
-  let answerCopyText = $derived(
-    (item.runItems ?? visibleRunChildren(item))
+  const answerItems = $derived(item.runItems ?? visibleRunChildren(item));
+  const hasAnswer = $derived(
+    answerItems.some(
+      (child) =>
+        child.type === 'assistant_output' &&
+        typeof child.content === 'string' &&
+        /\S/.test(child.content),
+    ),
+  );
+  function answerCopyText() {
+    return answerItems
       .filter((child) => child.type === 'assistant_output')
       .map((child) =>
         typeof child.content === 'string' ? child.content.trim() : '',
       )
       .filter(Boolean)
-      .join('\n\n'),
-  );
+      .join('\n\n');
+  }
 
   async function handleSubAgentNavigate(event, tool) {
     event.preventDefault();
@@ -332,7 +341,7 @@
           >{formatTime(timestampForItem(item))}</button
         >
       {/if}
-      {#if answerCopyText}
+      {#if hasAnswer}
         <CopyButton
           text={answerCopyText}
           class="chat-copy-action message-copy"

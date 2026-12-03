@@ -9,8 +9,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-import yaml
-
 from core.utils.surrogates import replace_lone_surrogates
 from core.utils.text_pages import TEXT_PAGE_MAX_BYTES, TEXT_PAGE_MAX_LINES
 
@@ -55,61 +53,6 @@ _SKILL_NAME_SAFE_CHARSET_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 
 _SCALAR_WITH_COLON_PATTERN = re.compile(r"^(?P<key>[A-Za-z0-9_-]+):(?P<space>\s+)(?P<value>.+)$")
 _QUOTED_OR_STRUCTURED_PREFIXES = ('"', "'", "[", "{", "&", "*", "!", ">", "|", "#")
-# SafeConstructor also raises ordinary value errors for invalid tagged scalars
-# (for example a date outside the calendar or an unparseable !!timestamp).
-_YAML_READ_ERRORS = (
-    yaml.YAMLError,
-    RecursionError,
-    ValueError,
-    TypeError,
-    AttributeError,
-    OverflowError,
-)
-
-_LibyamlEventLoader: type | None = None
-if yaml.__with_libyaml__:
-
-    class _LibyamlEventLoader(  # type: ignore[no-redef]
-        yaml.composer.Composer,
-        yaml.cyaml.CParser,
-        yaml.constructor.SafeConstructor,
-        yaml.resolver.Resolver,
-    ):
-        """``yaml.SafeLoader`` with libyaml's scanner and parser.
-
-        Only reading the events moves to C: composing and constructing stay
-        PyYAML's Python code, so nesting still ends in ``RecursionError`` at the
-        same depth and the constructed values are the same.
-        """
-
-        def __init__(self, stream: str) -> None:
-            yaml.cyaml.CParser.__init__(self, stream)
-            yaml.composer.Composer.__init__(self)
-            yaml.constructor.SafeConstructor.__init__(self)
-            yaml.resolver.Resolver.__init__(self)
-
-
-# libyaml accepts some front matter the pure-Python scanner rejects, or reads
-# it differently: tabs as separators, a byte order mark after the start, tags,
-# a comment right after a block scalar header, and ``?`` in flow collections.
-# Such text goes straight to the pure-Python loader, which stays the reference.
-_PURE_LOADER_TEXT = re.compile(r"[\t﻿]|(?:^|[\s\[\]{},:?-])!|[|>][-+0-9]*#")
-
-
-def _load_yaml(text: str) -> Any:
-    """``yaml.safe_load`` with the same results, several times faster where it can be.
-
-    The pure-Python loader decides every document the libyaml reader is not
-    known to read alike, and every document libyaml fails on.
-    """
-    if _LibyamlEventLoader is not None and not (
-        _PURE_LOADER_TEXT.search(text) or ("?" in text and ("[" in text or "{" in text))
-    ):
-        try:
-            return yaml.load(text, Loader=_LibyamlEventLoader)
-        except Exception:
-            pass  # The pure-Python loader below decides how this document fails.
-    return yaml.safe_load(text)
 
 
 def triggered_skill_names(content: str) -> list[str]:
@@ -196,13 +139,17 @@ def split_skill_document(content: str) -> tuple[str, str, list[str]]:
 
 def _multiline_scalar_lines(front_matter: str) -> set[int]:
     """Document line indexes inside explicitly quoted, literal or folded YAML text."""
+    import yaml
+
+    from core.utils.yaml_loader import YAML_READ_ERRORS
+
     covered: set[int] = set()
     try:
         for token in yaml.scan(front_matter):
             if isinstance(token, yaml.tokens.ScalarToken) and token.style in ("|", ">", "'", '"'):
                 # The opening delimiter occupies line zero of the document.
                 covered.update(range(token.start_mark.line + 2, token.end_mark.line + 1))
-    except _YAML_READ_ERRORS:
+    except YAML_READ_ERRORS:
         pass  # Malformed headers keep the usual lenient delimiter handling.
     return covered
 
@@ -212,14 +159,16 @@ def parse_skill_front_matter(front_matter: str) -> tuple[Any, list[str]]:
 
     if not front_matter.strip():
         return {}, []
+    from core.utils.yaml_loader import YAML_READ_ERRORS, load_yaml
+
     try:
-        return _load_yaml(front_matter) or {}, []
-    except _YAML_READ_ERRORS:
+        return load_yaml(front_matter) or {}, []
+    except YAML_READ_ERRORS:
         repaired = repair_colon_scalars(front_matter)
         if repaired != front_matter:
             try:
-                return _load_yaml(repaired) or {}, [MALFORMED_YAML_FALLBACK_WARNING]
-            except _YAML_READ_ERRORS:
+                return load_yaml(repaired) or {}, [MALFORMED_YAML_FALLBACK_WARNING]
+            except YAML_READ_ERRORS:
                 pass
         return _parse_simple_key_values(front_matter), [SIMPLE_KEY_VALUE_FALLBACK_WARNING]
 

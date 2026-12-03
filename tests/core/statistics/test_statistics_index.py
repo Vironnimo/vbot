@@ -467,7 +467,7 @@ def test_deleted_session_is_pruned_from_index(
 @pytest.mark.parametrize(
     ("storage", "projection"), [("file", "report"), ("transient", "run_activity")]
 )
-@pytest.mark.parametrize("change", ["deleted", "replaced-before-version", "replaced-after-version"])
+@pytest.mark.parametrize("change", ["deleted", "replaced"])
 def test_all_statistics_reads_skip_session_generations_changed_after_listing(
     manager: ChatSessionManager,
     session: ChatSession,
@@ -481,28 +481,22 @@ def test_all_statistics_reads_skip_session_generations_changed_after_listing(
     if storage == "transient":
         _make_index_file_unavailable(monkeypatch)
     manager.set_title(session.address, "Old title")
-    list_history_versions = manager.list_history_versions
+    list_statistics_sessions = manager.list_statistics_sessions
 
-    def switch_generation() -> None:
+    def change_after_listing(*, include_skills: bool):
+        listed = list_statistics_sessions(include_skills=include_skills)
         manager.delete(session.address)
-        if change != "deleted":
+        if change == "replaced":
             replacement = manager.create(session.address.agent_id, session_id=session.id)
             seed_history(
                 replacement,
                 [_run_summary(status="completed", at=BASE, duration_ms=1, run_id="replacement")],
             )
             manager.set_title(replacement.address, "Replacement title")
-
-    def change_after_listing(addresses):
-        if change == "replaced-before-version":
-            switch_generation()
-            return list_history_versions(addresses)
-        versions = list_history_versions(addresses)
-        switch_generation()
-        return versions
+        return listed
 
     with monkeypatch.context() as changing:
-        changing.setattr(manager, "list_history_versions", change_after_listing)
+        changing.setattr(manager, "list_statistics_sessions", change_after_listing)
         if projection == "report":
             result = service.report()
             assert (_runs(result), result["overview"]["active_sessions"]) == (0, 0)
@@ -777,10 +771,10 @@ def test_canonical_read_failure_propagates_and_keeps_the_index(
     service = statistics()
     service.report()
 
-    def fail(_addresses):
+    def fail(*, include_skills):
         raise RuntimeError("canonical store unavailable")
 
-    monkeypatch.setattr(manager, "list_history_versions", fail)
+    monkeypatch.setattr(manager, "list_statistics_sessions", fail)
     with pytest.raises(RuntimeError, match="canonical store unavailable"):
         service.report()
 

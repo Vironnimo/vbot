@@ -8,7 +8,6 @@ import json
 import shutil
 import threading
 from collections.abc import Callable, Mapping
-from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote, quote_plus
@@ -29,7 +28,7 @@ from core.secrets.agent_secrets import (
 )
 from core.secrets.sources import SecretSourceError, SourceEntry, SourceStatus, UnlockField
 from core.secrets.store import SecretTransaction
-from core.sessions import ChatSessionManager, SessionAddress
+from core.sessions import ChatSessionManager, SessionAddress, SessionNotFoundError
 from core.storage import initialize_data_directory
 from tests.core.secrets.secrets_test_support import data_directory, open_store
 
@@ -733,6 +732,11 @@ def test_masking_replaces_known_values_and_their_encodings_with_references(
     # Too short to recognize safely.
     assert masker.mask("abc") == "abc"
     assert masker.mask_value(untouched) is untouched
+    shared = "word" * 400
+    ladder = SecretMasker({shared[:size]: str(size) for size in range(8, 42)})
+    assert ladder.mask(shared[:40] + "!") == "40!"
+    assert ladder.mask(shared[:41] + "!") == "41!"
+    assert SecretMasker({shared: "complete", shared + "tail": "longer"}).mask(shared) == "complete"
 
     [login] = [item for item in secrets.all() if item.name == "GITHUB"]
     # Unchanged records from a reload or metadata write are still active values.
@@ -757,18 +761,20 @@ def test_masking_replaces_known_values_and_their_encodings_with_references(
     assert secrets.masker.mask(TOKEN) == "[redacted]"  # the replaced system credential
 
 
-def test_reads_and_masking_never_wait_for_a_store_write(
+@pytest.mark.asyncio
+async def test_reads_and_masking_never_wait_for_a_store_write(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = open_store(tmp_path, data_directory(tmp_path))
     secrets = AgentSecrets(store, clock=Clock())
     secrets.reload()
     _login(secrets)
-    writing, release = threading.Event(), threading.Event()
+    writing, release = asyncio.Event(), threading.Event()
+    loop = asyncio.get_running_loop()
     update = store.update
 
     def slow_update[Result](change: Callable[[SecretTransaction], Result]) -> Result:
-        writing.set()
+        loop.call_soon_threadsafe(writing.set)
         release.wait(5)
         return update(change)
 
@@ -781,17 +787,45 @@ def test_reads_and_masking_never_wait_for_a_store_write(
             [item.name for item in secrets.all()],
         )
 
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        created = pool.submit(
+    created = asyncio.create_task(
+        secrets.run_async(
             secrets.create, name="api", kind="token", values={"value": TOKEN}, actor="user"
         )
-        assert writing.wait(5)
+    )
+    scoped: list[asyncio.Task[str]] = []
+    retired = threading.Event()
+    try:
+        await asyncio.wait_for(writing.wait(), 2)
         # The write holds its lock across the store write; the Event Loop's
         # reads and masking do not wait for it.
-        masked, names = pool.submit(read).result(timeout=2)
-        release.set()
-        created.result(timeout=5)
+        masked, names = await asyncio.wait_for(asyncio.to_thread(read), 2)
+        address = SessionAddress(None, "main", "s1")
 
+        def active_scope() -> tuple[SessionAddress, bool]:
+            return address, False
+
+        def retiring_scope() -> tuple[SessionAddress, bool] | None:
+            return None if retired.is_set() else active_scope()
+
+        # Generation-fenced completions are waiting for the writer. Ordinary
+        # shell output still has a reader even when all four completions arrive.
+        scoped = [
+            asyncio.create_task(
+                secrets.protect_output_async(address, PASSWORD, resolve_scope=resolve_scope)
+            )
+            for resolve_scope in (active_scope, active_scope, active_scope, retiring_scope)
+        ]
+        ordinary = asyncio.create_task(secrets.protect_output_async(address, PASSWORD))
+        assert await asyncio.wait_for(ordinary, 2) == masked
+        assert all(not task.done() for task in scoped)
+        retired.set()
+    finally:
+        release.set()
+        await created
+        completed = await asyncio.gather(*scoped, return_exceptions=True)
+
+    assert completed[:3] == [masked] * 3
+    assert isinstance(completed[3], SessionNotFoundError)
     assert (masked, names) == ("{{secret:GITHUB.password}}", ["GITHUB"])
     assert secrets.masker.mask(f"{TOKEN} runtime-value-123") == "[redacted] [redacted]"
 

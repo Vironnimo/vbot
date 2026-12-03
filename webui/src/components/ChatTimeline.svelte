@@ -4,7 +4,7 @@
 
   import {
     conversationTimelineRows,
-    dateKeyForTimestamp,
+    createTimelineDates,
     formatDate,
     groupTransientCards,
     groupRunChildren,
@@ -12,7 +12,7 @@
     userContentBlocks,
     labelForEvent,
     latestLiveClockStart,
-    runFooterGroups,
+    createRunFooterLookup,
     timestampForItem,
   } from '$lib/chatTimelinePresentation.js';
   import { t } from '$lib/i18n.js';
@@ -125,10 +125,9 @@
       ? sourceTimelineItems.find((item) => item.type === 'assistant_run')
       : null,
   );
-  const footerGroups = $derived(
-    runFooterGroups(sourceTimelineItems, {
-      workStartedAt: sessionWorkStartedAt,
-    }),
+  const footerLookup = createRunFooterLookup();
+  const footerRunsFor = $derived(
+    footerLookup(sourceTimelineItems, sessionWorkStartedAt),
   );
 
   let nowMs = $state(Date.now());
@@ -154,15 +153,14 @@
   // item it was anchored to; a card whose anchor is gone after a history
   // reload keeps its chronological position by creation time (see
   // `groupTransientCards`).
+  const emptyTransientGroups = groupTransientCards([], []);
   let transientCardGroups = $derived(
-    groupTransientCards(timelineItems, transientCards),
+    transientCards.length
+      ? groupTransientCards(timelineItems, transientCards)
+      : emptyTransientGroups,
   );
-  let timelineDateKeys = $derived(
-    timelineItems.map((item) => dateKeyForTimestamp(timestampForItem(item))),
-  );
-  let shouldShowTimelineDateSeparators = $derived(
-    new Set(timelineDateKeys.filter(Boolean)).size > 1,
-  );
+  const datesFor = createTimelineDates();
+  const dates = $derived(datesFor(timelineItems));
   let scrollContainer = $state();
   let timelineContent = $state();
   let lightboxImage = $state(null);
@@ -193,9 +191,6 @@
     const key = sessionScrollKey;
     return controller ? controller.renderPlan(items, key) : [];
   });
-  let itemIndexById = $derived(
-    new Map(timelineItems.map((item, index) => [item.id, index])),
-  );
   // The running Run's row stays mounted while the user reads elsewhere, so
   // its live output (a fresh speech result starting to play) does not depend
   // on the scroll position.
@@ -218,14 +213,26 @@
   // and user-scroll classification. Created once the scroll container binds.
   let controller = null;
 
-  const clockStart = $derived(
-    latestLiveClockStart(
-      presentedItems,
-      subAgentStatuses,
-      backgroundCommandStatuses,
-      commandStatuses,
+  // Only mounted rows can display a clock. A completed Run may still own
+  // a running Sub-Agent or background command.
+  const clockStarts = $derived(
+    Object.fromEntries(
+      renderEntries.flatMap(({ item }) => {
+        if (item?.type !== 'assistant_run') return [];
+        const start = latestLiveClockStart(
+          [item],
+          subAgentStatuses,
+          backgroundCommandStatuses,
+          commandStatuses,
+        );
+        return start === null ? [] : [[item.id, start]];
+      }),
     ),
   );
+  const clockStart = $derived.by(() => {
+    const times = Object.values(clockStarts);
+    return times.length ? Math.max(...times) : null;
+  });
   $effect(() => {
     const latestStart = clockStart;
     if (latestStart === null && !sessionWaiting) return;
@@ -581,13 +588,13 @@
   }
 
   function shouldRenderTimelineDateSeparator(itemIndex) {
-    if (!shouldShowTimelineDateSeparators || itemIndex === undefined) {
+    if (!dates.multiple || itemIndex === undefined) {
       return false;
     }
 
-    const currentDateKey = timelineDateKeys[itemIndex];
+    const currentDateKey = dates.keys[itemIndex];
     return Boolean(
-      currentDateKey && currentDateKey !== timelineDateKeys[itemIndex - 1],
+      currentDateKey && currentDateKey !== dates.keys[itemIndex - 1],
     );
   }
 
@@ -669,7 +676,7 @@
           style:height={`${entry.height}px`}
         ></div>
       {:else}
-        {@render timelineRow(entry.item)}
+        {@render timelineRow(entry.item, entry.index)}
       {/if}
     {/each}
     {#each transientCardGroups.trailing as card (card.id)}
@@ -722,8 +729,7 @@
 
 <ContextMenu menu={subAgentMenu} onClose={() => (subAgentMenu = null)} />
 
-{#snippet timelineRow(item)}
-  {@const itemIndex = itemIndexById.get(item.id)}
+{#snippet timelineRow(item, itemIndex)}
   <div class="timeline-item" data-timeline-item-id={item.id}>
     {#if shouldRenderTimelineDateSeparator(itemIndex)}
       <div class="date-sep">
@@ -758,9 +764,13 @@
         sessionWorkStartedAt={(item.sourceItemId ?? item.id) === latestRunItemId
           ? sessionWorkStartedAt
           : null}
-        footerRuns={footerGroups.get(item.sourceItemId ?? item.id) ?? null}
+        footerRuns={footerRunsFor(item.sourceItemId ?? item.id) ?? null}
         {firstRunWithOlderHistory}
-        {nowMs}
+        nowMs={item.status === 'running' ||
+        Object.hasOwn(clockStarts, item.id) ||
+        (sessionWaiting && (item.sourceItemId ?? item.id) === latestRunItemId)
+          ? nowMs
+          : undefined}
         {isReasoningOpen}
         onReasoningOpenChange={setReasoningOpen}
         {onNavigateToSubAgent}

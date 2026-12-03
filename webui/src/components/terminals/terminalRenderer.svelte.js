@@ -25,13 +25,12 @@ export function createTerminalRenderer({
 
   const tileRegistry = new SvelteMap();
 
-  const tileHosts = new SvelteMap();
-
-  const rendererPromises = new SvelteMap();
-
-  const pendingSnapshots = new SvelteMap();
-
-  const pendingOutputs = new SvelteMap();
+  /* eslint-disable svelte/prefer-svelte-reactivity -- renderer bookkeeping, never observed by the UI */
+  const tileHosts = new Map();
+  const rendererPromises = new Map();
+  const pendingSnapshots = new Map();
+  const pendingOutputs = new Map();
+  /* eslint-enable svelte/prefer-svelte-reactivity */
 
   const TERMINAL_BASE_FONT_SIZE = 12;
 
@@ -89,6 +88,7 @@ export function createTerminalRenderer({
     }
     tileRegistry.delete(terminalId);
     tile.resizeObserver?.disconnect();
+    if (tile.fitFrame !== null) cancelAnimationFrame(tile.fitFrame);
     tile.host.removeEventListener('pointerdown', tile.claimOnPointer, true);
     tile.inputDisposable?.dispose();
     tile.scrollDisposable?.dispose();
@@ -193,17 +193,16 @@ export function createTerminalRenderer({
     });
     let resizeObserverInstance = null;
     if (typeof globalThis.ResizeObserver === 'function') {
-      resizeObserverInstance = new ResizeObserver(() => {
-        // Only a real change of this tile's box is a layout change here;
-        // adopting another viewer's grid never resizes the host.
+      resizeObserverInstance = new ResizeObserver(([entry]) => {
+        // Compare the padding-free host box in the same whole CSS pixels as
+        // the initial client size. An adopted PTY grid never claims the tile.
         const tile = tileRegistry.get(terminalId);
-        if (
-          tile &&
-          (tile.hostWidth !== host.clientWidth ||
-            tile.hostHeight !== host.clientHeight)
-        ) {
-          tile.hostWidth = host.clientWidth;
-          tile.hostHeight = host.clientHeight;
+        if (tile?.host !== host) return;
+        const width = Math.round(entry.contentRect.width);
+        const height = Math.round(entry.contentRect.height);
+        if (tile.hostWidth !== width || tile.hostHeight !== height) {
+          tile.hostWidth = width;
+          tile.hostHeight = height;
           claim(terminalId, { refit: true });
         }
       });
@@ -223,7 +222,9 @@ export function createTerminalRenderer({
       // A claimed tile sizes the shared PTY to its own box; an unclaimed one
       // mirrors the grid another viewer set. Opening a tile claims it.
       claimed: true,
+      claimPending: false,
       fittedGrid: null,
+      fitFrame: null,
       hostWidth: host.clientWidth,
       hostHeight: host.clientHeight,
       writeInFlight: false,
@@ -288,7 +289,12 @@ export function createTerminalRenderer({
   }
 
   function scheduleFit(terminalId) {
-    queueMicrotask(() => fitTerminal(terminalId));
+    const tile = tileRegistry.get(terminalId);
+    if (!tile || tile.fitFrame !== null) return;
+    tile.fitFrame = requestAnimationFrame(() => {
+      tile.fitFrame = null;
+      fitTerminal(terminalId);
+    });
   }
 
   // Interaction with a tile (typing, pointer, a change of its box) makes it
@@ -299,26 +305,26 @@ export function createTerminalRenderer({
       return;
     }
     tile.claimed = true;
+    tile.claimPending = true;
     scheduleFit(terminalId);
   }
 
   function fitTerminal(terminalId) {
     const tile = tileRegistry.get(terminalId);
     const host = tileHosts.get(terminalId);
-    if (
-      !tile?.xterm ||
-      !tile.fitAddon ||
-      !host ||
-      tile.writeInFlight ||
-      host.clientWidth <= 0 ||
-      host.clientHeight <= 0
-    ) {
-      // A hidden tile keeps the PTY at its current size.
+    if (!tile?.xterm || !tile.fitAddon || !host) {
       return;
     }
+    if (host.clientWidth <= 0 || host.clientHeight <= 0) {
+      // A hidden tile keeps the PTY at its current size.
+      tile.claimPending = false;
+      return;
+    }
+    if (tile.writeInFlight) return;
     try {
       if (tile.claimed) {
         fitToTile(terminalId, tile);
+        tile.claimPending = false;
       } else {
         adoptServerGrid(terminalId, tile);
       }
@@ -407,6 +413,9 @@ export function createTerminalRenderer({
       !Number.isInteger(terminal?.rows) ||
       (tile.xterm.cols === terminal.columns &&
         tile.xterm.rows === terminal.rows) ||
+      // A local claim starts with the interaction, before its frame submits
+      // the socket resize. A repeated remote state must not undo that claim.
+      tile.claimPending ||
       getController().resizeSettling(terminalId)
     ) {
       return;

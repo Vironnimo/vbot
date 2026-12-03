@@ -328,6 +328,10 @@ CREATE INDEX run_notifications_by_session ON run_notifications (session_key, is_
 CREATE INDEX run_notifications_unread ON run_notifications (session_key, run_key DESC) WHERE eligible = 1 AND is_read = 0;
 CREATE INDEX run_notifications_by_schedule ON run_notifications (schedule_id, run_key DESC) WHERE schedule_id IS NOT NULL;
 
+-- Session-list visibility: scheduled and eligible chat results for each Session.
+CREATE INDEX run_notifications_session_schedule ON run_notifications (session_key) WHERE schedule_id IS NOT NULL;
+CREATE INDEX run_notifications_session_chat_eligible ON run_notifications (session_key) WHERE schedule_id IS NULL AND eligible = 1;
+
 -- Run lookups by Work id (Run summaries and results of delegated work).
 CREATE INDEX runs_by_work ON runs (session_key, work_id) WHERE work_id IS NOT NULL;
 
@@ -920,10 +924,11 @@ FTS_MEMBERSHIP_SQL = (
     f"e.searchable = 1 AND ({own_current('e')} OR EXISTS ("
     f"SELECT 1 FROM session_lineage AS l WHERE {segment_admits('e', 'l')}))"
 )
-FTS_TRIGRAM_MEMBERSHIP_SQL = (
-    f"{FTS_MEMBERSHIP_SQL} AND e.role IN ({', '.join(repr(role) for role in FTS_TRIGRAM_ROLES)}) "
+FTS_TRIGRAM_CONTENT_SQL = (
+    f"e.role IN ({', '.join(repr(role) for role in FTS_TRIGRAM_ROLES)}) "
     "AND EXISTS (SELECT 1 FROM entry_text AS x WHERE x.entry_key = e.entry_key)"
 )
+FTS_TRIGRAM_MEMBERSHIP_SQL = f"{FTS_MEMBERSHIP_SQL} AND {FTS_TRIGRAM_CONTENT_SQL}"
 
 # The standard index holds the entry text and the text of User Content Blocks,
 # the only columns search matches. Reasoning, Tool names and arguments and error

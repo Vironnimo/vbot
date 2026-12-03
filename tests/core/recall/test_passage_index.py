@@ -645,7 +645,17 @@ async def test_prune_remove_and_scope_eviction_affect_only_the_named_scope(
 # ---------------------------------------------------------------------------
 
 
-async def test_knn_returns_nearest_passages_by_cosine(tmp_path: Path) -> None:
+async def test_knn_returns_nearest_passages_by_cosine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cosine_blob = passage_index_module._cosine_blob
+
+    def serialize_on_worker(vector: Sequence[float]) -> bytes:
+        with pytest.raises(RuntimeError):
+            asyncio.get_running_loop()
+        return cosine_blob(vector)
+
+    monkeypatch.setattr(passage_index_module, "_cosine_blob", serialize_on_worker)
     index = PassageIndex(tmp_path)
     await _index(
         index,

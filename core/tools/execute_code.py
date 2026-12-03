@@ -7,7 +7,7 @@ import contextlib
 import json
 import os
 import tempfile
-from collections.abc import Callable, Container
+from collections.abc import Awaitable, Callable, Container
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -28,10 +28,12 @@ from core.tools.shell_environment import (
     CliLaunchers,
     RunIdentity,
     command_environment,
+    scratch_environment,
 )
 from core.tools.tools import (
     ToolContext,
     ToolDisplay,
+    ToolNotAllowedError,
     ToolRegistry,
     run_tool_worker,
     tool_failure,
@@ -135,12 +137,15 @@ class _ExecuteCode:
                 "Nothing was run: execute_code cannot call itself. "
                 "Continue in this Python program.",
             )
-        if not context.can_call("bash"):
-            return tool_failure(
-                "tool_not_allowed",
-                "Nothing was run: Python execution needs the same access as "
-                f"{context.model_tool_name('bash')}, which this Run does not allow.",
-            )
+
+        def require_shell_access() -> None:
+            if not context.can_call("bash"):
+                raise ToolNotAllowedError(
+                    "Nothing was run: Python execution needs the same access as "
+                    f"{context.model_tool_name('bash')}, which this Run does not allow."
+                )
+
+        require_shell_access()
         if not context.tool_calls_available:
             return tool_failure(
                 "code_unavailable",
@@ -159,21 +164,53 @@ class _ExecuteCode:
             cwd=cwd,
             env=environment,
         )
-        await context.revalidate_permissions()
-        if context.permissions.restricted != confined:
-            raise ToolContractError(
-                "Permission Rules changed while Python was prepared. Call it again."
-            )
-        context.record_worked_paths(cwd)
-        output_path = await run_tool_worker(_output_path, scratch)
+
+        generated_names = {"PIP_REQUIRE_VIRTUALENV"}
+        if scratch is not None:
+            generated_names.update(scratch_environment(scratch))
+
+        def withhold_new_credentials() -> bool:
+            if not confined:
+                return False
+            names = self._credential_names()
+            removed = [
+                name for name in environment if name not in generated_names and name in names
+            ]
+            for name in removed:
+                del environment[name]
+            return bool(removed)
+
+        async def authorize_start() -> None:
+            # The preflight recheck reads this same dictionary. If classification
+            # changes while checking authority, check again with the narrower input.
+            withhold_new_credentials()
+            while True:
+                await context.revalidate_permissions(force_refresh=not confined)
+                require_shell_access()
+                if context.permissions.restricted != confined:
+                    raise ToolContractError(
+                        "Permission Rules changed while Python was prepared. Call it again."
+                    )
+                if not withhold_new_credentials():
+                    return
+
+        output_path: Path | None = None
+
+        def allocate_output() -> Path | None:
+            nonlocal output_path
+            # Publish ownership in the admitted worker. Cancellation can drain
+            # that worker and discard its return value, but cleanup still owns the file.
+            if scratch is not None:
+                output_path = _output_path(scratch)
+            return output_path
+
         result: CodeExecutionResult | None = None
         try:
-            await context.revalidate_permissions()
-            if context.permissions.restricted != confined:
-                raise ToolContractError(
-                    "Permission Rules changed while Python was prepared. Call it again."
-                )
-            result = await self._run(context, code, cwd, environment, output_path, program_path)
+            result = await self._run(
+                context, code, cwd, environment, allocate_output, program_path, authorize_start
+            )
+            if result is not None and result.started:
+                context.record_worked_paths(cwd)
         finally:
             if output_path is not None and not (
                 result is not None
@@ -266,8 +303,9 @@ class _ExecuteCode:
         code: str,
         cwd: Path,
         environment: dict[str, str],
-        output_path: Path | None,
+        allocate_output: Callable[[], Path | None],
         program_path: Path,
+        authorize_start: Callable[[], Awaitable[None]],
     ) -> CodeExecutionResult | None:
         """Run the program; ``None`` when the user stopped it before it started."""
         current = asyncio.current_task()
@@ -292,8 +330,9 @@ class _ExecuteCode:
             cwd=cwd,
             environment=environment,
             invoke=context.call_tool,
+            authorize_start=authorize_start,
             program_path=program_path,
-            output_path=output_path,
+            allocate_output=allocate_output,
             stop=stop,
         )
 
@@ -325,9 +364,7 @@ class _ExecuteCode:
         return None
 
 
-def _output_path(scratch: ScratchFolder | None) -> Path | None:
-    if scratch is None:
-        return None
+def _output_path(scratch: ScratchFolder) -> Path:
     descriptor, name = tempfile.mkstemp(prefix="code-", suffix=".log", dir=scratch.tmp)
     os.close(descriptor)
     return Path(name)

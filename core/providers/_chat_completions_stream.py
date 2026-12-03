@@ -59,6 +59,7 @@ def _normalize_openai_stream_chunk(
 
         finish_reason = choice.get("finish_reason")
         if finish_reason is not None:
+            normalized_deltas.extend(flush_reasoning_details(state))
             transport_failure = _openai_transport_failure(
                 finish_reason,
                 choice.get("native_finish_reason"),
@@ -157,11 +158,10 @@ def _normalize_openai_message_delta(
         # Typed content is emitted as one complete replay payload at finish.
         reasoning_meta.pop("content_chunks", None)
     if reasoning_meta:
-        reasoning_meta = _accumulate_openai_stream_reasoning_details(
-            reasoning_meta,
-            normalization_state,
-        )
-        normalized_deltas.append({"type": "reasoning_meta", "reasoning_meta": reasoning_meta})
+        normalized_deltas.append(_reasoning_meta_delta(reasoning_meta, normalization_state))
+
+    if delta.get("tool_calls"):
+        normalized_deltas.extend(flush_reasoning_details(state))
 
     normalized_deltas.extend(
         _normalize_openai_tool_call_deltas(
@@ -296,64 +296,77 @@ def _redirect_reused_tool_call_index(
     return entry.active_slot
 
 
-def _accumulate_openai_stream_reasoning_details(
-    reasoning_meta: dict[str, Any],
-    normalization_state: dict[str, Any] | None,
-) -> dict[str, Any]:
-    """Preserve separately streamed reasoning details in Provider order.
+@dataclass
+class _StreamReasoningDetails:
+    items: list[Any] = field(default_factory=list)
+    slots: dict[str, int] = field(default_factory=dict)
+    suffix: list[str] = field(default_factory=list)
+    needs_snapshot: bool = False
 
-    OpenAI-compatible gateways may emit one ``reasoning_details`` array per
-    sibling Tool Call. Chat intentionally treats reasoning metadata as opaque
-    and therefore shallow-merges normalized metadata deltas. Emit the complete
-    accumulated array from this Adapter so a later sibling cannot overwrite an
-    earlier detail. Details carrying a stable ``id`` update in place, retaining
-    first-seen order while allowing a Provider's cumulative snapshot to refine
-    an earlier fragment. Consecutive id-less ``text`` fragments of identical
-    shape are per-delta continuations of one logical block and merge into it,
-    so a streamed reasoning text persists as one item instead of one item per
-    token (see :func:`continues_reasoning_text_block`).
-    """
+    def finish_text(self) -> None:
+        if self.suffix:
+            last = self.items[-1]
+            self.items[-1] = {**last, "text": last["text"] + "".join(self.suffix)}
+            self.suffix.clear()
 
-    details = reasoning_meta.get("reasoning_details")
-    if normalization_state is None or not isinstance(details, list):
-        return reasoning_meta
-
-    accumulated = normalization_state.get(_OPENAI_STREAM_REASONING_DETAILS_STATE_KEY)
-    if not isinstance(accumulated, list):
-        accumulated = []
-        normalization_state[_OPENAI_STREAM_REASONING_DETAILS_STATE_KEY] = accumulated
-
-    for detail in details:
-        normalized_detail = dict(detail) if isinstance(detail, Mapping) else detail
+    def add(self, detail: Any) -> bool:
+        if self.items and continues_reasoning_text_block(self.items[-1], detail):
+            self.suffix.append(detail["text"])
+            return True
+        self.finish_text()
         detail_id = detail.get("id") if isinstance(detail, Mapping) else None
         if isinstance(detail_id, str) and detail_id:
-            matching_index = next(
-                (
-                    index
-                    for index, existing in enumerate(accumulated)
-                    if isinstance(existing, Mapping) and existing.get("id") == detail_id
-                ),
-                None,
-            )
-            if matching_index is not None:
-                accumulated[matching_index] = normalized_detail
-                continue
-        previous = accumulated[-1] if accumulated else None
-        previous_text = previous.get("text") if isinstance(previous, Mapping) else None
-        if (
-            isinstance(previous, Mapping)
-            and isinstance(previous_text, str)
-            and continues_reasoning_text_block(previous, normalized_detail)
-        ):
-            accumulated[len(accumulated) - 1] = {
-                **previous,
-                "text": previous_text + normalized_detail["text"],
-            }
-            continue
-        accumulated.append(normalized_detail)
+            index = self.slots.setdefault(detail_id, len(self.items))
+            if index < len(self.items):
+                self.items[index] = detail
+                return False
+        self.items.append(detail)
+        return False
 
-    merged = dict(reasoning_meta)
-    merged["reasoning_details"] = [
-        dict(detail) if isinstance(detail, Mapping) else detail for detail in accumulated
-    ]
-    return merged
+    def snapshot(self) -> list[Any]:
+        self.needs_snapshot = False
+        self.finish_text()
+        # Rows are replaced, never mutated, when a later fragment arrives.
+        return [dict(detail) if isinstance(detail, Mapping) else detail for detail in self.items]
+
+
+def _reasoning_meta_delta(
+    meta: dict[str, Any],
+    state: dict[str, Any] | None,
+) -> dict[str, Any]:
+    details = meta.get("reasoning_details")
+    tracked = state.get(_OPENAI_STREAM_REASONING_DETAILS_STATE_KEY) if state is not None else None
+    if state is not None and isinstance(details, list):
+        if tracked is None:
+            tracked = _StreamReasoningDetails()
+            state[_OPENAI_STREAM_REASONING_DETAILS_STATE_KEY] = tracked
+        only_appends = bool(details)
+        for detail in details:
+            if not tracked.add(detail):
+                only_appends = False
+        if only_appends and len(meta) == 1 and not tracked.needs_snapshot:
+            return {
+                "type": "reasoning_meta",
+                "reasoning_meta": {},
+                "append_text_to": "reasoning_details",
+                "text": details[0]["text"]
+                if len(details) == 1
+                else "".join(detail["text"] for detail in details),
+            }
+        meta = {**meta, "reasoning_details": tracked.snapshot()}
+    elif tracked is not None:
+        if "reasoning_details" in meta:
+            # A non-list temporarily replaces the consumer's replay field.
+            # A later valid continuation must send the complete list again.
+            tracked.needs_snapshot = True
+        elif tracked.suffix and not tracked.needs_snapshot:
+            meta = {**meta, "reasoning_details": tracked.snapshot()}
+    return {"type": "reasoning_meta", "reasoning_meta": meta}
+
+
+def flush_reasoning_details(state: dict[str, Any]) -> list[dict[str, Any]]:
+    """Expose a complete replay snapshot at a Tool, finish or EOF boundary."""
+    tracked = state.get(_OPENAI_STREAM_REASONING_DETAILS_STATE_KEY)
+    if tracked is None or not tracked.suffix or tracked.needs_snapshot:
+        return []
+    return [{"type": "reasoning_meta", "reasoning_meta": {"reasoning_details": tracked.snapshot()}}]

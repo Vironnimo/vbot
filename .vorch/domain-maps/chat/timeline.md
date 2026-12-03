@@ -30,6 +30,8 @@ History pages include whole Run segments even when the requested message count f
 
 The timeline Run row carries `toolCallCount` from the live Run's dispatch counter or the History Run's recorded invocations (`sessions/history-api.md`). This counts calls independently of child windowing and presentation. History without a recorded Iteration count leaves `iterationCount` null.
 
+After an established text row receives only plain deltas, its stream sends the new chunks directly. Each reader keeps its own sequence and text diff base. A later snapshot can consume shared chunks, and a restart, canonical replacement or row change can end the append interval. In those cases the reader diffs the latest projection against what it has already delivered. Terminal settlement wakes a stream during its batching interval.
+
 The live Run snapshot and patches carry the serving route's exact `model_reference` in `state` once Chat acquires it. It follows Run-local fallback and identifies the Account even when a Session's selected Model changes mid-Run.
 
 ## Transport

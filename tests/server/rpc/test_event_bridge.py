@@ -30,6 +30,7 @@ from core.runs import (
     RUN_STARTED_EVENT,
     STREAM_ATTEMPT_RESTARTED_EVENT,
     TOOL_CALL_OUTPUT_EVENT,
+    USER_MESSAGE_EVENT,
     Run,
     RunEvent,
     RunKind,
@@ -399,6 +400,8 @@ def test_publish_resource_changed_rejects_unknown_kind() -> None:
     ("run_fields", "terminal_type", "lifecycle_fields"),
     [
         pytest.param({}, RUN_COMPLETED_EVENT, {"project_id": None}, id="identity-run"),
+        pytest.param({"schedule_id": "job-1"}, RUN_FAILED_EVENT, {}, id="schedule"),
+        pytest.param({"history_edit": True}, RUN_COMPLETED_EVENT, {}, id="edited-history"),
         pytest.param(
             {"project_id": "vbot"}, RUN_FAILED_EVENT, {"project_id": "vbot"}, id="project-run"
         ),
@@ -422,6 +425,8 @@ async def test_run_timeline_bridges_lifecycle_events_and_invalidates_its_exact_s
     event_bus = ServerEventBus()
     run = Run(run_id="run-one", agent_id="agent-1", session_id="session-1", **run_fields)
     run.emit(RUN_STARTED_EVENT, {"status": "running"})
+    if run.history_edit:
+        run.emit(USER_MESSAGE_EVENT, {"message": {"role": "user", "content": "replacement"}})
     run.emit(TOOL_CALL_OUTPUT_EVENT, {"tool_call_id": "call-1", "text": "streamed"})
     # A recorded widget id cannot be encoded, but the message and its Run
     # must reach accessors. The internal reference never becomes a fallback.
@@ -442,6 +447,10 @@ async def test_run_timeline_bridges_lifecycle_events_and_invalidates_its_exact_s
     lifecycle = [
         event["payload"] for event in event_bus.events if event["type"] != "resource_changed"
     ]
+    if run.history_edit:
+        replacement = lifecycle.pop(1)
+        assert replacement["run_event_type"] == USER_MESSAGE_EVENT
+        assert replacement["history"] == "replaced"
     # Process output deltas stream over SSE only.
     assert [payload["run_event_type"] for payload in lifecycle] == [
         RUN_STARTED_EVENT,
@@ -450,6 +459,9 @@ async def test_run_timeline_bridges_lifecycle_events_and_invalidates_its_exact_s
     ]
     assert lifecycle[1]["output"] == {"message": {"content": "Still here"}}
     assert all(payload.items() >= lifecycle_fields.items() for payload in lifecycle)
+    assert lifecycle[0].get("schedule_id") == lifecycle[-1].get("schedule_id") == run.schedule_id
+    assert "history" not in lifecycle[-1]
+    assert "schedule_id" not in lifecycle[1]
     assert [event["payload"] for event in event_bus.events[-2:]] == [
         {"kind": "debug_traces"},
         {
@@ -570,9 +582,12 @@ async def test_run_bridge_recovers_lag_during_projection(
             assert run.subscriber_count == 1
             run.emit(RUN_STARTED_EVENT, {"status": "running"})
         await asyncio.wait_for(projecting.wait(), timeout=1)
-        # Overflow both the live queue and retained replay while projection waits.
+        # Discard deltas at live fan-out, even while the bridge is busy; a
+        # historical reader instead resumes after those events leave retention.
         for index in range(4):
             run.emit(TOOL_CALL_OUTPUT_EVENT, {"text": str(index)})
+        if phase == "live":
+            assert run.subscriber_count == 1
         run.emit(ASSISTANT_OUTPUT_EVENT, {"message": {"content": "Finished output"}})
         if complete_during_projection:
             # Completion also compacts retained events before replay can catch up.

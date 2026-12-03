@@ -33,6 +33,7 @@
 
   let {
     settings = null,
+    active = true,
     onCommit = noop,
     onError = noop,
     onOpenSession = noop,
@@ -167,6 +168,7 @@
 </script>
 
 <SettingsSpecializedModelsPanel
+  {active}
   taskTypes={['live_voice']}
   showTaskLabels={false}
   {settings}

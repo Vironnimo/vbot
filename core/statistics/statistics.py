@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
@@ -64,14 +63,6 @@ from core.utils.timestamps import format_canonical_timestamp, parse_canonical_ti
 
 if TYPE_CHECKING:
     from core.usage import UsageRecorder
-
-
-@dataclass(frozen=True)
-class _ExtensionSession:
-    """One owner-managed participant Session: its index scope and report slice."""
-
-    scope: StatisticsScope
-    key: ExtensionSliceKey
 
 
 MAX_RUN_ACTIVITY = 200
@@ -160,15 +151,7 @@ class StatisticsService:
 
     def warm_index(self) -> None:
         """Reconcile the disposable index without building a report."""
-        self._import_session_usage()
-        scopes = _index_scopes(self._statistics_scopes(), self._extension_sessions())
-        self._index.read(
-            self._sessions,
-            scopes,
-            lambda _view: None,
-            usage_recorder=self._usage_recorder,
-            pricing_lookup=self._pricing_lookup,
-        )
+        self._read_all(lambda _view: None)
 
     async def warm_index_async(self) -> None:
         """``warm_index`` on the index database's worker pool."""
@@ -231,27 +214,25 @@ class StatisticsService:
         window = ReportWindow.create(
             since=since, until=until, timezone=timezone, now=now, measurement_period=period
         )
-        self._import_session_usage()
-        scopes = self._statistics_scopes()
-        extension_sessions = self._extension_sessions()
-        inventory = self._resolve_skills(scopes, extension_sessions) if "skills" in names else None
+        inventory: _ResolvedInventory | None = None
+
+        def discover() -> tuple[StatisticsScope, ...]:
+            nonlocal inventory
+            scopes = self._statistics_scopes(include_skills="skills" in names)
+            if "skills" in names:
+                inventory = self._resolve_skills(scopes)
+            return scopes
 
         def consume(view: IndexView) -> JsonObject:
             context = ReportContext(
                 view.connection,
                 window,
-                _live_sessions(view, scopes, extension_sessions),
+                _live_sessions(view),
                 skill_inventory=inventory,
             )
             return build_sections(context, names)
 
-        built = self._index.read(
-            self._sessions,
-            _index_scopes(scopes, extension_sessions),
-            consume,
-            usage_recorder=self._usage_recorder,
-            pricing_lookup=self._pricing_lookup,
-        )
+        built = self._read_all(consume, discover=discover)
         return {
             "generated_at": format_canonical_timestamp(now),
             "window": window.echo(),
@@ -261,8 +242,7 @@ class StatisticsService:
 
     def _resolve_skills(
         self,
-        scopes: tuple[StatisticsScope, ...],
-        extension_sessions: tuple[_ExtensionSession, ...],
+        scopes: Sequence[StatisticsScope],
     ) -> _ResolvedInventory:
         # Extension participant Agents own no private Skills, but their
         # Project contributes its Skills.
@@ -270,14 +250,9 @@ class StatisticsService:
             return empty_inventory()
         return resolve_inventory(
             self._skill_inventory,
-            agent_ids=frozenset(scope.agent_id for scope in scopes),
+            agent_ids=frozenset(scope.agent_id for scope in scopes if scope.owner_name is None),
             project_ids=frozenset(
-                project_id
-                for project_id in (
-                    *(scope.project_id for scope in scopes),
-                    *(entry.scope.project_id for entry in extension_sessions),
-                )
-                if project_id is not None
+                scope.project_id for scope in scopes if scope.project_id is not None
             ),
         )
 
@@ -296,26 +271,14 @@ class StatisticsService:
             raise ValueError(f"limit must be an integer between 1 and {MAX_RUN_ACTIVITY}")
         if type(offset) is not int or not 0 <= offset < 2**63:
             raise ValueError("offset must be a non-negative 64-bit integer")
-        self._import_session_usage()
-        scopes = self._statistics_scopes()
-        extension_sessions = self._extension_sessions()
 
         def consume(view: IndexView) -> tuple[int, list[RunActivity]]:
-            sessions = {
-                session.session_key: session
-                for session in _live_sessions(view, scopes, extension_sessions)
-            }
+            sessions = {session.session_key: session for session in _live_sessions(view)}
             return load_run_activity(
                 view.connection, sessions, since=since, until=until, limit=limit, offset=offset
             )
 
-        total_runs, runs = self._index.read(
-            self._sessions,
-            _index_scopes(scopes, extension_sessions),
-            consume,
-            usage_recorder=self._usage_recorder,
-            pricing_lookup=self._pricing_lookup,
-        )
+        total_runs, runs = self._read_all(consume)
         return RunActivityReport(
             generated_at=datetime.now(UTC).isoformat(),
             window=WindowInfo(since=since.isoformat(), until=until.isoformat()),
@@ -326,24 +289,19 @@ class StatisticsService:
 
     def skill_package_usage(self) -> tuple[SkillActivationUse, ...]:
         """Return actual package activations, retaining unqualified historical facts."""
-        self._import_session_usage()
-        scopes = self._statistics_scopes()
 
         def consume(view: IndexView) -> tuple[SkillActivationUse, ...]:
             owners = {
                 indexed.session_key: scope.agent_id
-                for scope in scopes
+                for scope in view.scopes
+                if scope.owner_name is None
                 for indexed, _session_id in _surviving(view, scope)
                 if counts_as_skill_use(indexed.summary)
             }
             return load_skill_package_use(view.connection, owners)
 
-        return self._index.read(
-            self._sessions,
-            _index_scopes(scopes, self._extension_sessions()),
-            consume,
-            usage_recorder=self._usage_recorder,
-            pricing_lookup=self._pricing_lookup,
+        return self._read_all(
+            consume, discover=lambda: self._statistics_scopes(include_skills=True)
         )
 
     async def skill_package_usage_async(self) -> tuple[SkillActivationUse, ...]:
@@ -356,14 +314,7 @@ class StatisticsService:
         A route is a Model and the Connection that served it; the count starts
         at the whole UTC hour containing ``since`` (`model_routes.py`).
         """
-        self._import_session_usage()
-        return self._index.read(
-            self._sessions,
-            _index_scopes(self._statistics_scopes(), self._extension_sessions()),
-            lambda view: load_model_route_use(view.connection, since=since),
-            usage_recorder=self._usage_recorder,
-            pricing_lookup=self._pricing_lookup,
-        )
+        return self._read_all(lambda view: load_model_route_use(view.connection, since=since))
 
     async def model_route_usage_async(self, *, since: datetime) -> tuple[ModelRouteUse, ...]:
         """``model_route_usage`` on the index database's worker pool."""
@@ -567,84 +518,76 @@ class StatisticsService:
         if self._usage_recorder is not None:
             self._usage_recorder.import_session_history(self._sessions)
 
-    def _project_scopes(self) -> list[tuple[str, str]]:
-        """Return ``(project_id, agent_id)`` for every session-owning project agent."""
-        if self._projects is None:
-            return []
-        scopes: list[tuple[str, str]] = []
-        for project in self._projects.list():
-            project_id = project.project_id
-            for agent_id in self._projects.session_owning_agents(project_id):
-                scopes.append((project_id, agent_id))
-        return scopes
+    def _read_all[Result](
+        self,
+        consume: Callable[[IndexView], Result],
+        *,
+        discover: Callable[[], tuple[StatisticsScope, ...]] | None = None,
+    ) -> Result:
+        self._import_session_usage()
+        return self._index.read(
+            self._sessions,
+            discover or self._statistics_scopes,
+            consume,
+            usage_recorder=self._usage_recorder,
+            pricing_lookup=self._pricing_lookup,
+        )
 
-    def _statistics_scopes(self) -> tuple[StatisticsScope, ...]:
-        scopes = [
-            StatisticsScope(
-                project_id=None,
-                agent_id=agent.id,
-                display_key=agent.id,
-                summaries=tuple(
-                    self._sessions.list_summaries(
-                        agent.id,
-                        None,
-                        metadata_keys=_SUMMARY_FIELDS,
-                    )
-                ),
-            )
-            for agent in self._agents.list_with_builtins()
-        ]
-        for project_id, agent_id in self._project_scopes():
-            scopes.append(
-                StatisticsScope(
-                    project_id=project_id,
-                    agent_id=agent_id,
-                    display_key=format_agent_address(agent_id, project_id),
-                    summaries=tuple(
-                        self._sessions.list_summaries(
-                            agent_id,
-                            project_id,
-                            metadata_keys=_SUMMARY_FIELDS,
-                        )
-                    ),
-                )
-            )
-        return tuple(scopes)
-
-    def _extension_sessions(self) -> tuple[_ExtensionSession, ...]:
-        """Discover every live Extension-owned participant Session in one read."""
-        entries: list[_ExtensionSession] = []
-        for owned in self._sessions.list_owned_session_summaries(metadata_keys=_SUMMARY_FIELDS):
-            summary = extension_session_summary(owned)
-            created_at = summary.get("created_at")
-            entries.append(
-                _ExtensionSession(
-                    scope=StatisticsScope(
-                        project_id=owned.address.project_id,
-                        agent_id=owned.address.agent_id,
-                        display_key=extension_actor_key(owned.owner_name),
-                        summaries=(summary,),
-                        owner_name=owned.owner_name,
-                    ),
-                    key=ExtensionSliceKey(
-                        owner_name=owned.owner_name,
-                        group_id=owned.group_id,
-                        group_title=owned.group_title,
-                        participant_id=owned.participant_id,
-                        participant_name=owned.participant_name,
-                        model=owned.model,
-                        session_id=owned.address.session_id,
-                        created_at=created_at if isinstance(created_at, str) else None,
-                    ),
-                )
-            )
-        return tuple(entries)
+    def _statistics_scopes(self, *, include_skills: bool = False) -> tuple[StatisticsScope, ...]:
+        agents = [agent.id for agent in self._agents.list_with_builtins()]
+        projects = (
+            [project.project_id for project in self._projects.list()] if self._projects else []
+        )
+        ordinary, owned = self._sessions.list_statistics_sessions(include_skills=include_skills)
+        return (
+            *_ordinary_scopes(agents, projects, ordinary),
+            *(_extension_scope(session) for session in owned),
+        )
 
 
-def _index_scopes(
-    scopes: tuple[StatisticsScope, ...], extension_sessions: tuple[_ExtensionSession, ...]
+def _ordinary_scopes(
+    agents: list[str], projects: list[str], summaries: list[JsonObject]
 ) -> tuple[StatisticsScope, ...]:
-    return (*scopes, *(entry.scope for entry in extension_sessions))
+    # Include empty Identity Agent scopes for the Skill inventory. A Project
+    # scope exists for every unowned canonical Session under a registered Project.
+    identity: dict[str, list[JsonObject]] = {agent: [] for agent in agents}
+    by_project: dict[str, dict[str, list[JsonObject]]] = {project: {} for project in projects}
+    for summary in summaries:
+        project, agent = summary["project_id"], summary["agent_id"]
+        if project is None and agent in identity:
+            identity[agent].append(summary)
+        elif project in by_project:
+            by_project[project].setdefault(agent, []).append(summary)
+
+    scopes = [StatisticsScope(None, agent, agent, tuple(rows)) for agent, rows in identity.items()]
+    for project, owners in by_project.items():
+        for agent, rows in sorted(owners.items()):
+            scopes.append(
+                StatisticsScope(project, agent, format_agent_address(agent, project), tuple(rows))
+            )
+    return tuple(scopes)
+
+
+def _extension_scope(owned: OwnedSessionSummary) -> StatisticsScope:
+    summary = extension_session_summary(owned)
+    created_at = summary.get("created_at")
+    return StatisticsScope(
+        project_id=owned.address.project_id,
+        agent_id=owned.address.agent_id,
+        display_key=extension_actor_key(owned.owner_name),
+        summaries=(summary,),
+        owner_name=owned.owner_name,
+        extension=ExtensionSliceKey(
+            owner_name=owned.owner_name,
+            group_id=owned.group_id,
+            group_title=owned.group_title,
+            participant_id=owned.participant_id,
+            participant_name=owned.participant_name,
+            model=owned.model,
+            session_id=owned.address.session_id,
+            created_at=created_at if isinstance(created_at, str) else None,
+        ),
+    )
 
 
 def _surviving(view: IndexView, scope: StatisticsScope) -> list[tuple[IndexedSession, str]]:
@@ -658,22 +601,14 @@ def _surviving(view: IndexView, scope: StatisticsScope) -> list[tuple[IndexedSes
     return surviving
 
 
-def _live_sessions(
-    view: IndexView,
-    scopes: tuple[StatisticsScope, ...],
-    extension_sessions: tuple[_ExtensionSession, ...],
-) -> list[LiveSession]:
+def _live_sessions(view: IndexView) -> list[LiveSession]:
     """The listed Sessions that survived reconciliation, in report listing order.
 
     Extension-owned Sessions count once per owner under its reserved actor
     key, never under their synthetic participant Agent ids.
     """
-    entries: list[tuple[StatisticsScope, ExtensionSliceKey | None]] = [
-        (scope, None) for scope in scopes
-    ]
-    entries.extend((entry.scope, entry.key) for entry in extension_sessions)
     sessions: list[LiveSession] = []
-    for scope, extension in entries:
+    for scope in view.scopes:
         for indexed, session_id in _surviving(view, scope):
             created_at = indexed.summary.get("created_at")
             sessions.append(
@@ -686,7 +621,7 @@ def _live_sessions(
                     created_at=created_at if isinstance(created_at, str) else None,
                     offered_skills=tuple(offered_skill_names(indexed.summary)),
                     skill_use=counts_as_skill_use(indexed.summary),
-                    extension=extension,
+                    extension=scope.extension,
                 )
             )
     return sessions

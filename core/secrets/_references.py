@@ -19,6 +19,8 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from copy import copy
 from dataclasses import dataclass
 from heapq import merge
+from itertools import groupby
+from os.path import commonprefix
 from typing import TYPE_CHECKING, Any, Final, cast
 from urllib.parse import quote, quote_plus
 
@@ -167,6 +169,27 @@ def substitute(text: str, resolve: Callable[[Reference], str]) -> str:
     return "".join(parts)
 
 
+def _literal_expression(words: list[str], depth: int = 0) -> str:
+    """Factor sorted literal alternatives, preferring longer matches at the same start."""
+    if len(words) == 1:
+        return re.escape(words[0])
+    if depth >= 12:
+        # A ladder of literal prefixes can have arbitrary depth. Keep the regex
+        # parser's nesting bounded for user-supplied values of any length.
+        return "(?:" + "|".join(re.escape(w) for w in sorted(words, key=len, reverse=True)) + ")"
+    branches = []
+    for initial, group in groupby(words, key=lambda word: word[:1]):
+        if not initial:
+            continue
+        siblings = list(group)
+        prefix = commonprefix((siblings[0], siblings[-1]))
+        suffixes = [word[len(prefix) :] for word in siblings]
+        branches.append(re.escape(prefix) + _literal_expression(suffixes, depth + 1))
+    if not words[0]:
+        branches.append("")  # End at this prefix only after trying every extension.
+    return "(?:" + "|".join(branches) + ")"
+
+
 class SecretMasker:
     """Replaces known values, and common encodings of them, with their references.
 
@@ -197,21 +220,18 @@ class SecretMasker:
             value for value in variants if len(value) > _GROWING_TAIL_LIMIT or "\n" in value
         ]
         self._longest = max(map(len, variants), default=0)
-        ordered = sorted(variants, key=len, reverse=True)
-        expressions = [re.escape(item) for item in ordered]
+        literals = self._ordered
+        if self.filters_references and any(item in REDACTED for item in literals):
+            literals = sorted({*literals, REDACTED})
+        expression = _literal_expression(literals) if literals else ""
+        self._literals = re.compile(expression) if expression else None
+        expressions = [expression] if expression else []
         self._overlap_pattern: re.Pattern[str] | None = None
         if self.filters_references:
-            if any(item in REDACTED for item in variants):
-                longer = [
-                    re.escape(item)
-                    for item in ordered
-                    if item.startswith(REDACTED) and item != REDACTED
-                ]
-                expressions = [*longer, re.escape(REDACTED), *expressions]
             # A value containing braces may cross a reference boundary. Find
             # both full spans in that case, so neither can release the other's tail.
             if any("{" in item or "}" in item for item in variants):
-                self._overlap_pattern = re.compile("|".join(expressions))
+                self._overlap_pattern = self._literals
             expressions.insert(0, f"({REFERENCE_PATTERN.pattern})")
         self._pattern = re.compile("|".join(expressions)) if expressions else None
 
@@ -308,6 +328,10 @@ class SecretMasker:
     def mask(self, text: str) -> str:
         if self._pattern is None or not text:
             return text
+        if "{{" not in text:
+            if self._literals is None:
+                return text
+            return self._literals.sub(lambda m: self._literal_replacement(m[0]), text)
         if self._overlap_pattern is None or "{{" not in text:
             return self._pattern.sub(self._replacement, text)
         return self._replace_spans(text, self._spans(text))
@@ -512,17 +536,29 @@ class SecretMasker:
 
     def mask_value[T](self, value: T, *, include_keys: bool = False) -> T:
         """``value`` (JSON-like) with every string masked; ``value`` itself when none matches."""
-        if not self or not any(
-            self.contains(text) for text in iter_strings(value, include_keys=include_keys)
-        ):
+        if not self:
             return value
-        return cast(T, map_strings(value, self.mask, include_keys=include_keys))
+        if isinstance(value, str):
+            masked = self.mask(value)
+            return value if masked == value else cast(T, masked)
+        # Scan strings only once. A changed projection still detaches the whole
+        # JSON tree and uses the ordinary collision rules for masked keys.
+        replacements = {}
+        for text in iter_strings(value, include_keys=include_keys):
+            masked = self.mask(text)
+            if masked != text:
+                replacements[text] = masked
+        if not replacements:
+            return value
+        return cast(
+            T, map_strings(value, lambda s: replacements.get(s, s), include_keys=include_keys)
+        )
 
     def contains(self, text: str) -> bool:
         if self._pattern is None:
             return False
         if not self.filters_references or ("{{" not in text and REDACTED not in text):
-            return self._pattern.search(text) is not None
+            return self._literals is not None and self._literals.search(text) is not None
         return any(replacement != text[start:end] for start, end, replacement in self._spans(text))
 
     def mask_unbound[T](self, value: T) -> T:

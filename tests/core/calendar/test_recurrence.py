@@ -5,11 +5,14 @@ from __future__ import annotations
 import asyncio
 import json
 from datetime import datetime, timedelta
+from itertools import islice
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 
 from core.calendar import CalendarService, CalendarValidationError, occurrence_id
+from core.calendar.recurrence import build_rule
 
 
 @pytest.fixture()
@@ -359,6 +362,33 @@ def test_all_day_rule_repeats_whole_days(service: CalendarService) -> None:
         ("2026-09-24", "2026-09-26"),
     ]
     assert all(item.all_day for item in occurrences)
+
+
+@pytest.mark.parametrize(
+    ("start", "anchor", "rule"),
+    [
+        ("2012-02-29T09:00", None, "FREQ=YEARLY"),
+        ("2012-01-31T09:00", None, "FREQ=MONTHLY;INTERVAL=3"),
+        ("2012-01-31T09:00", None, "FREQ=WEEKLY;INTERVAL=3;WKST=SU;BYDAY=MO,WE,SA;BYSETPOS=-2"),
+        (
+            "2021-10-31T02:30",
+            "2021-10-31T01:30+00:00",
+            "FREQ=DAILY;BYHOUR=2,3;BYMINUTE=0,30;UNTIL=20261025T013000Z",
+        ),
+        ("2020-03-29T02:30", None, "FREQ=DAILY;INTERVAL=7;BYHOUR=2,3;BYMINUTE=0,30;COUNT=500"),
+    ],
+)
+def test_recurrence_window_matches_expansion_from_the_original_anchor(
+    start: str, anchor: str | None, rule: str
+) -> None:
+    local_start = datetime.fromisoformat(start)
+    zone = ZoneInfo("Europe/Berlin")
+    lower = datetime(2026, 10, 24, 2, 15)
+    original = build_rule(rule, local_start, zone, anchor)
+    window = build_rule(rule, local_start, zone, anchor, lower=lower)
+    assert list(islice(window.xafter(lower, inc=True), 10)) == list(
+        islice(original.xafter(lower, inc=True), 10)
+    )
 
 
 @pytest.mark.parametrize("ending", ["COUNT=3", "UNTIL=20261026T013000Z"])

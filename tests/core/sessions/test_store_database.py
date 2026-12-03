@@ -106,7 +106,7 @@ def test_opening_registers_the_database_and_keeps_its_identity_in_kernel_meta(
     assert "projection_version" not in store_meta
 
 
-def test_session_writes_keep_owner_errors_and_classify_storage_failures(tmp_path: Path) -> None:
+def test_session_operations_keep_owner_errors_and_classify_storage_failures(tmp_path: Path) -> None:
     # Corrupt Session rows are a database corruption, never an owner error.
     assert issubclass(SessionStoreCorruptError, DatabaseCorruptError)
     assert not issubclass(SessionStoreCorruptError, ChatSessionError)
@@ -117,6 +117,17 @@ def test_session_writes_keep_owner_errors_and_classify_storage_failures(tmp_path
         with pytest.raises(ChatSessionError) as duplicate:
             store.create(address)
         assert not isinstance(duplicate.value, DatabaseError)
+
+        session = ChatSessionManager(tmp_path, store).create("coder", "corrupt-entry")
+        entry = ChatMessage.user("Read this entry.")
+        session.append(entry)
+        store._execute_write(
+            lambda connection: connection.execute(
+                "UPDATE entries SET created_at = 'missing-offset' WHERE entry_id = ?", (entry.id,)
+            )
+        )
+        with pytest.raises(SessionStoreCorruptError, match="invalid stored Session entry"):
+            session.load()
 
         for message, expected in (
             ("database disk image is malformed", DatabaseCorruptError),

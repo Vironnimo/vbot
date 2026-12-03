@@ -108,7 +108,11 @@ async def _validate_permission_rules(state: Any, params: JsonObject) -> JsonObje
     inherited: PermissionRules | None = None
     values: dict[str, str | None] = {}
     if new_agent:
-        inherited = _rules_or_none(state.runtime.agent_resolver.inherited_permission_rules())
+        inherited = _rules_or_none(
+            await state.runtime.chat_sessions.run_async(
+                state.runtime.agent_resolver.inherited_permission_rules
+            )
+        )
         values = {"project": None, "home": str(Path.home())}
     elif address is not None:
         agent_id, project_id = address

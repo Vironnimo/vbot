@@ -82,7 +82,7 @@ BENCHMARKS = (
         name="provider.stream_parse[content_2000,chunk_timeout]",
         description=(
             "The content_2000 stream consumed through Chat's iter_with_chunk_timeout "
-            "wrapper (asyncio.wait_for per chunk), as the Chat request runner does."
+            "wrapper, as the Chat request runner does."
         ),
         setup=_stream_setup(content_stream_events, "content_delta", chunk_timeout=True),
     ),

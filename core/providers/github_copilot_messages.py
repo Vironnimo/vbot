@@ -139,7 +139,9 @@ def estimate_copilot_messages_input_tokens(
     payload: dict[str, Any] = {"messages": _to_copilot_messages(conversation_messages)}
     if system is not None:
         payload["system"] = system
-    _apply_safe_messages_tools(payload, {"tools": list(tools)} if tools else {})
+    _apply_safe_messages_tools(
+        payload, {"tools": list(tools)} if tools else {}, copy_parameters=False
+    )
     # Count the growing history apart from the stable System Prompt and Tools so
     # the shared per-item count cache also serves this wire.
     history_tokens = estimate_structured_tokens(payload.pop("messages"), model_id=model_id)[0]
@@ -381,6 +383,8 @@ def _safe_reasoning_block(block: Any) -> dict[str, Any]:
 def _apply_safe_messages_tools(
     payload: dict[str, Any],
     kwargs: dict[str, Any],
+    *,
+    copy_parameters: bool = True,
 ) -> None:
     tools = kwargs.pop("tools", None)
     tool_choice = kwargs.pop("tool_choice", None)
@@ -388,7 +392,9 @@ def _apply_safe_messages_tools(
     if not isinstance(tools, list) or not tools:
         return
 
-    rendered = render_tool_definitions(tools, profile="omit_strict")
+    rendered = render_tool_definitions(
+        tools, profile="omit_strict", copy_parameters=copy_parameters
+    )
     payload["tools"] = [tool for tool in (_safe_tool(tool) for tool in rendered) if tool]
     if not payload["tools"]:
         payload.pop("tools")

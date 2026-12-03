@@ -265,21 +265,27 @@ class ModelStepBoundary:
             await self._requests.persist_image_retirement(context.session, context.image_budget)
         recorder = self._dependencies.usage_recorder
         calibrated = recorder is not None and context.context_usage.calibration is recorder
-        return await _CHAT_TRANSFORM_WORKERS.run(
-            _prepare_assistant_context,
-            assistant_message,
-            messages_for_request,
-            request_estimate,
-            replay_policy=target.replay_policy,
-            accounting=context.context_usage,
-            calibrated=calibrated,
-            target=target,
-            tools=request_tools,
-            scope=context.prompt_cache_affinity_id,
-            context_window=await self._requests.targets.resolve_context_capacity_async(
-                context.agent, target
-            ),
-        )
+
+        def prepare_with_current_capacity() -> tuple[
+            ChatMessage, JsonObject, list[JsonObject], JsonObject, RequestContextEstimate
+        ]:
+            # Loading a local Model can reveal its actual window during the response.
+            return _prepare_assistant_context(
+                assistant_message,
+                messages_for_request,
+                request_estimate,
+                replay_policy=target.replay_policy,
+                accounting=context.context_usage,
+                calibrated=calibrated,
+                target=target,
+                tools=request_tools,
+                scope=context.prompt_cache_affinity_id,
+                context_window=self._requests.targets.resolve_context_capacity(
+                    context.agent, target
+                ),
+            )
+
+        return await _CHAT_TRANSFORM_WORKERS.run(prepare_with_current_capacity)
 
     def tool_context(
         self,

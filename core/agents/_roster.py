@@ -52,8 +52,10 @@ class AgentRoster:
 
     def list_with_builtins(self) -> builtins.list[Agent]:
         """Return the roster followed by the built-in Agents that are available."""
-        available = (self._owner.builtin_agent(builtin) for builtin in BUILTIN_AGENT_IDS)
-        return [*self.list(), *(agent for agent in available if agent is not None)]
+        listing = self._owner._repairing_read(
+            lambda: self._list_with_order(personal_only=False, include_builtins=True)
+        )
+        return list(listing.agents)
 
     def list_with_order(self, *, personal_only: bool = False) -> AgentListResult:
         """Return the canonical roster plus its conflict-detection revision.
@@ -66,7 +68,9 @@ class AgentRoster:
         """
         return self._owner._repairing_read(lambda: self._list_with_order(personal_only))
 
-    def _list_with_order(self, personal_only: bool) -> AgentListResult:
+    def _list_with_order(
+        self, personal_only: bool, *, include_builtins: bool = False
+    ) -> AgentListResult:
         """:meth:`list_with_order` under the store lock."""
         agents_dir = self._owner._data_dir / "agents"
         defaults = self._owner._agent_defaults()
@@ -99,7 +103,7 @@ class AgentRoster:
                     complete = False
                 _LOGGER.warning("Skipping invalid Agent config %s: %s", agent_path, error)
                 continue
-            if agent.builtin is not None:
+            if agent.builtin is not None and not include_builtins:
                 continue
             if personal_only and agent.placement is None:
                 owners[agent.id] = agent
@@ -109,11 +113,15 @@ class AgentRoster:
         live = self._owner._live_current_session_agent_ids([agent for _path, agent in loaded])
         agents: list[Agent] = []
         extension_agents: list[Agent] = []
+        builtin_agents: dict[str, Agent] = {}
         persisted: dict[str, Agent] = {}
         for agent_path, raw_agent in loaded:
             try:
                 if raw_agent.current_session_id and raw_agent.id not in live:
                     raw_agent = self._owner._clear_current_session(raw_agent)
+                if raw_agent.builtin is not None:
+                    builtin_agents[raw_agent.id] = _apply_defaults(raw_agent, defaults)
+                    continue
                 collection = agents if raw_agent.extension_owner is None else extension_agents
                 collection.append(_apply_defaults(raw_agent, defaults))
                 persisted[raw_agent.id] = raw_agent
@@ -125,6 +133,11 @@ class AgentRoster:
         ordered_agents = apply_order(
             agents, order.agent_ids if order is not None else (), item_id=lambda agent: agent.id
         )
+        listed_agents = (
+            *ordered_agents,
+            *extension_agents,
+            *(builtin_agents[id_] for id_ in BUILTIN_AGENT_IDS.values() if id_ in builtin_agents),
+        )
         placements = (
             {agent.id: resolved(agent, owners.get) for agent in ordered_agents}
             if personal_only
@@ -132,7 +145,7 @@ class AgentRoster:
         )
         if not complete or (not agents and order is None):
             return AgentListResult(
-                agents=(*ordered_agents, *extension_agents),
+                agents=listed_agents,
                 order_revision=order.revision if order is not None else 0,
                 persisted=persisted,
                 placements=placements,
@@ -166,7 +179,7 @@ class AgentRoster:
                 order = reconciled
 
         return AgentListResult(
-            agents=(*ordered_agents, *extension_agents),
+            agents=listed_agents,
             order_revision=order.revision if order is not None else 0,
             persisted=persisted,
             placements=placements,

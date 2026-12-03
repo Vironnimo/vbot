@@ -11,7 +11,7 @@ import threading
 from collections.abc import AsyncIterator
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, override
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -431,6 +431,78 @@ async def test_shell_approval_names_the_server_with_a_desktop_default(tmp_path: 
         (await shell.started()).exit(0)
         assert data(await shell.returned(accepted))["status"] == "exited"
     assert computers == ["server", "server"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wait", ["none", "review", "approval", "credential_change"])
+async def test_shell_checks_the_login_values_it_will_launch_with(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wait: str
+) -> None:
+    login = shell_environment._login_environment
+    target = tmp_path / "allowed.txt"
+    denied = tmp_path / "denied.txt"
+    read_login = Mock(side_effect=lambda: {**login(), "TARGET": str(target), "EXAMPLE": "sample"})
+    known_credentials: set[str] = set()
+    monkeypatch.setattr(shell_environment, "_login_environment", read_login)
+
+    class Analyzer(FakeAnalyzer):
+        @override
+        async def analyze(self, command_line: str, **kwargs: Any) -> Any:
+            self.result = plan("read-target", reads=[Path(kwargs["env"]["TARGET"])])
+            return await super().analyze(command_line, **kwargs)
+
+    async def change_target(*_args: Any, **_kwargs: Any) -> bool:
+        nonlocal target
+        if wait == "credential_change":
+            known_credentials.add("EXAMPLE")
+        else:
+            target = denied
+        return True
+
+    analyzer = Analyzer()
+    rules = restricted(
+        tmp_path,
+        deny=[f"Read({denied.as_posix()})"],
+        commands="listed" if wait == "approval" else "any",
+    )
+    async with started_shell(
+        tmp_path,
+        analyzer=analyzer,
+        permissions=rules,
+        review_shell=change_target if wait in {"review", "credential_change"} else None,
+        credential_names=known_credentials,
+    ) as shell:
+        context = shell.context()
+        context = replace(
+            context,
+            approval_hook=change_target,
+            approval_refresh_hook=AsyncMock(return_value=(rules, context.execution)),
+        )
+        result = await dispatch_as_executor(
+            shell.registry,
+            context,
+            {
+                "command": "read-target",
+                "run_in_background": True,
+            },
+        )
+        if wait == "none":
+            assert data(result)["status"] == "running"
+            assert launched(shell.launcher)[1]["TARGET"] == str(target)
+            assert read_login.call_count == len(analyzer.lines) == 1
+        elif wait == "credential_change":
+            assert data(result)["status"] == "running"
+            assert "EXAMPLE" not in launched(shell.launcher)[1]
+            assert "EXAMPLE" in analyzer.lines[0][3] and "EXAMPLE" not in analyzer.lines[1][3]
+            assert read_login.call_count == len(analyzer.lines) == 2
+        else:
+            assert result["error"]["code"] == "permission_denied"
+            assert not shell.launcher.processes
+            assert [line[3]["TARGET"] for line in analyzer.lines] == [
+                str(tmp_path / "allowed.txt"),
+                str(denied),
+            ]
+            assert read_login.call_count == 2
 
 
 @pytest.mark.asyncio

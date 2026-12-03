@@ -482,7 +482,6 @@ class ScratchAreas:
         trash = None
         with self._area_lock(root_id):
             self._ensure_root()
-            self._ensure_state_root()
             area_name = self._area_name(root_id, create=True)
             assert area_name is not None
             area = self.root / area_name
@@ -501,7 +500,9 @@ class ScratchAreas:
             incarnation, new_incarnation = self._incarnation_for(
                 area.name, own.name, own, tmp, force_new=recreated or tmp_recreated
             )
-            self._touch(area)
+            # A normal short-name lookup already checked the owner under this root's
+            # lock. A sweep entering through _touch must check the owner itself.
+            self._touch_activity(self._state_directory(area.name))
             folder = ScratchFolder(own, area, tmp, recreated or new_incarnation, incarnation)
         if trash is not None:
             try:
@@ -516,6 +517,9 @@ class ScratchAreas:
             root_id = self._area_roots.get(area.name)
         if root_id is not None:
             _save_state_text(directory / ".owner", root_id, within=self.state_root)
+        self._touch_activity(directory)
+
+    def _touch_activity(self, directory: Path) -> None:
         marker = directory / ".activity"
         _repair_regular_file(marker, within=self.state_root)
         now = self._clock()
@@ -770,7 +774,9 @@ def _remove_disposable(path: Path, *, within: Path) -> None:
 
 def _repair_directory(path: Path, *, within: Path) -> bool:
     status = stat_or_none(path, follow_symlinks=False)
-    if status is not None and (is_link_status(status) or not stat.S_ISDIR(status.st_mode)):
+    if status is not None:
+        if not is_link_status(status) and stat.S_ISDIR(status.st_mode):
+            return False
         _remove_disposable(path, within=within)
     return _ensure_directory(path)
 

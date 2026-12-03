@@ -725,13 +725,13 @@ async def test_queue_removal_cancellation_respects_mutation_admission(tmp_path, 
             mutation_boundary = runtime.chat_runs.queued_input_mutation
 
             @asynccontextmanager
-            async def observed_boundary():
+            async def observed_boundary(target):
                 attempting.set()
-                async with mutation_boundary():
+                async with mutation_boundary(target):
                     yield
 
             monkeypatch.setattr(runtime.chat_runs, "queued_input_mutation", observed_boundary)
-            async with mutation_boundary():
+            async with mutation_boundary(address):
                 removal = asyncio.create_task(
                     loop.remove_accessor_queued(address, queued.record.queue_id)
                 )

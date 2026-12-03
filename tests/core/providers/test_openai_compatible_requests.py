@@ -215,7 +215,9 @@ async def test_output_allowance_prefers_caller_then_model_ceiling_then_config(
 
 
 @pytest.mark.asyncio
-async def test_output_allowance_leaves_room_for_the_tool_inclusive_request() -> None:
+async def test_output_allowance_leaves_room_for_the_tool_inclusive_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Regression: Nemo's 256K output ceiling must not consume its whole context."""
     model_id = "nvidia/nemotron-nano-9b-v2:free"
     adapter = make_adapter(
@@ -234,8 +236,18 @@ async def test_output_allowance_leaves_room_for_the_tool_inclusive_request() -> 
         }
     ]
 
+    formatter = adapter._format_messages
+    format_calls = 0
+
+    def format_messages(*args, **kwargs):
+        nonlocal format_calls
+        format_calls += 1
+        return formatter(*args, **kwargs)
+
+    monkeypatch.setattr(adapter, "_format_messages", format_messages)
     payload = await sent_payload(adapter, messages, url=MINIMAL_URL, model_id=model_id, tools=tools)
 
+    assert format_calls == 1
     estimated_input = adapter.estimate_request_input_tokens(
         messages, model_id=model_id, tools=tools
     )

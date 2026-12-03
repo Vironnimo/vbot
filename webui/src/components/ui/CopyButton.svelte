@@ -27,13 +27,17 @@
   let copied = $state(false);
   let resetTimer = null;
 
-  let copyText = $derived(typeof text === 'string' ? text : '');
+  // A getter builds large joined values only when the user copies them.
+  let canCopy = $derived(
+    typeof text === 'function' || (typeof text === 'string' && text.length > 0),
+  );
   let restingLabel = $derived(label || t('common.copy'));
   let doneLabel = $derived(copiedLabel || t('common.copied'));
   let currentLabel = $derived(copied ? doneLabel : restingLabel);
 
   async function handleCopy() {
-    if (!copyText) {
+    const copyText = typeof text === 'function' ? text() : text;
+    if (typeof copyText !== 'string' || !copyText) {
       return;
     }
 
@@ -68,7 +72,7 @@
   class={`copy-button ${className}`.trim()}
   ariaLabel={currentLabel}
   tooltip={currentLabel}
-  disabled={disabled || !copyText}
+  disabled={disabled || !canCopy}
   onClick={handleCopy}
 >
   {#if copied}

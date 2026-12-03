@@ -30,6 +30,23 @@ _LINE_NUMBER_GUTTER_MIN_LINES = 2
 _SUPPORTED_LINE_ENDINGS = ("\r\n", "\n", "\r")
 
 
+def count_line_breaks(text: str, start: int = 0, end: int | None = None) -> int:
+    """Count LF, CR and CRLF breaks whose final character is in the range."""
+    if end is not None and text.startswith("\r\n", end - 1):
+        # A position between CR and LF still belongs to the line they terminate.
+        end -= 1
+    return (
+        text.count("\n", start, end) + text.count("\r", start, end) - text.count("\r\n", start, end)
+    )
+
+
+def text_line_start(text: str, position: int) -> int:
+    """Start of the line holding this position, including either byte of its CRLF."""
+    if text.startswith("\r\n", position - 1):
+        position -= 1
+    return max(text.rfind("\n", 0, position), text.rfind("\r", 0, position)) + 1
+
+
 def invalid_unicode_arguments(tool_name: str) -> str:
     return (
         f"{tool_name} was not run: its arguments contain an unpaired Unicode surrogate. "

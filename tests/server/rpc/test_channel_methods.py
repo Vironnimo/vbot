@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock, call
@@ -41,16 +42,21 @@ _EMAIL = {
 class _CredentialStorage:
     def __init__(self) -> None:
         self.credentials: dict[str, str] = {}
+        self.loop_thread = threading.get_ident()
+        self.vault_threads: list[int] = []
 
     def load_environment(self) -> dict[str, str]:
+        self.vault_threads.append(threading.get_ident())
         return dict(self.credentials)
 
     def set_data_dir_credential(self, key: str, value: str) -> bool:
+        self.vault_threads.append(threading.get_ident())
         changed = self.credentials.get(key) != value
         self.credentials[key] = value
         return changed
 
     def remove_data_dir_credential(self, key: str) -> bool:
+        self.vault_threads.append(threading.get_ident())
         return self.credentials.pop(key, None) is not None
 
 
@@ -79,6 +85,7 @@ def _channel_service(*configs: ChannelConfig) -> Mock:
         "enable_channel",
         "disable_channel",
         "restart_channel",
+        "refresh_tool_registration",
     ):
         setattr(service, name, AsyncMock())
     saved = {config.id: config for config in configs}
@@ -126,7 +133,6 @@ def _state(
     agents.get.return_value = SimpleNamespace(id="assistant")
     runtime = SimpleNamespace(
         channel_service=channel_service if channel_service is not None else _channel_service(),
-        reload_channel_tool=Mock(),
         reload_environment_credentials=reload_environment_credentials,
         reload_environment_credentials_async=AsyncMock(side_effect=reload_environment_credentials),
         resolve_environment_credential=resolve_environment_credential,
@@ -219,9 +225,7 @@ async def test_channel_list_returns_serialized_channels() -> None:
     ],
     ids=["telegram", "discord", "email", "extension"],
 )
-async def test_channel_create_saves_the_config_and_reloads_the_channel_tool(
-    params: JsonObject, expected: ChannelConfig
-) -> None:
+async def test_channel_create_saves_the_config(params: JsonObject, expected: ChannelConfig) -> None:
     state = _state()
     service = state.runtime.channel_service
 
@@ -232,7 +236,6 @@ async def test_channel_create_saves_the_config_and_reloads_the_channel_tool(
     assert created.to_dict() == expected.to_dict()
     assert result == expected.to_dict()
     state.runtime.agents.get.assert_called_once_with("assistant")
-    state.runtime.reload_channel_tool.assert_called_once_with()
     assert resource_changes(state) == [_CHANNELS_CHANGED]
 
 
@@ -261,6 +264,9 @@ async def test_channel_create_with_managed_token_stores_secret_without_returning
     assert (result["running"], result["failed"]) == (True, False)
     assert state.runtime.storage.credentials == {_MANAGED_KEY: "super-secret-token"}
     assert state.runtime.live_credentials == {_MANAGED_KEY: "super-secret-token"}
+    assert state.runtime.storage.vault_threads
+    assert state.runtime.storage.loop_thread not in state.runtime.storage.vault_threads
+    state.runtime.reload_environment_credentials_async.assert_awaited_once_with()
     [created] = state.runtime.channel_service.create_channel.call_args.args
     assert created.token_env_var == _MANAGED_KEY
     assert resource_changes(state) == [_CHANNELS_CHANGED, _DATA_STORE_CHANGED]
@@ -349,7 +355,7 @@ async def test_whatsapp_creation_needs_no_token_and_pairing_uses_dedicated_rpc()
     ],
     ids=["fields", "agent"],
 )
-async def test_channel_update_saves_normalized_fields_and_reloads(
+async def test_channel_update_saves_normalized_fields(
     params: JsonObject, updates: JsonObject, validates_agent: bool
 ) -> None:
     saved = _channel_config(dm_scope="main", allowed_chat_ids=["12345", "-100"], enabled=False)
@@ -360,7 +366,6 @@ async def test_channel_update_saves_normalized_fields_and_reloads(
     assert result == saved.to_dict()
     state.runtime.channel_service.update_channel.assert_called_once_with("tg-assistant", **updates)
     assert state.runtime.agents.get.called is validates_agent
-    state.runtime.reload_channel_tool.assert_called_once_with()
     assert resource_changes(state) == [_CHANNELS_CHANGED]
 
 
@@ -373,9 +378,7 @@ async def test_channel_update_saves_normalized_fields_and_reloads(
         ("channel.disable", "disable_channel"),
     ],
 )
-async def test_channel_lifecycle_methods_call_service_and_reload(
-    method: str, service_method: str
-) -> None:
+async def test_channel_lifecycle_methods_call_service(method: str, service_method: str) -> None:
     config = _channel_config(enabled=method != "channel.disable")
     state = _state(_channel_service(config))
 
@@ -383,7 +386,6 @@ async def test_channel_lifecycle_methods_call_service_and_reload(
 
     assert result == ({"ok": True} if method == "channel.delete" else config.to_dict())
     getattr(state.runtime.channel_service, service_method).assert_called_once_with("tg-assistant")
-    state.runtime.reload_channel_tool.assert_called_once_with()
     assert resource_changes(state) == [_CHANNELS_CHANGED]
 
 
@@ -430,15 +432,14 @@ async def test_channel_set_token_saves_the_credential_and_restarts_only_when_it_
     assert service.restart_channel.await_args_list == (
         [] if process_override else [call("tg-assistant")]
     )
-    state.runtime.reload_channel_tool.assert_called_once_with()
     assert resource_changes(state) == [_CHANNELS_CHANGED, _DATA_STORE_CHANGED]
     assert all("rotated-secret" not in record.getMessage() for record in caplog.records)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("concurrent_update", [False, True])
+@pytest.mark.parametrize("concurrent_update", [None, "credential", "channel"])
 async def test_channel_set_token_rolls_back_credential_when_restart_fails(
-    concurrent_update: bool, monkeypatch: pytest.MonkeyPatch
+    concurrent_update: str | None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     config = _channel_config()
     service = _channel_service(config)
@@ -474,6 +475,10 @@ async def test_channel_set_token_rolls_back_credential_when_restart_fails(
 
             async def replace_credential() -> JsonObject:
                 replacing.set()
+                if concurrent_update == "channel":
+                    return await rpc_result(
+                        state, "channel.update", id="tg-assistant", token_env_var="OTHER_SLOT"
+                    )
                 return await rpc_result(
                     state, "secrets.set", name=_TOKEN_KEY, value="independent-update"
                 )
@@ -488,13 +493,18 @@ async def test_channel_set_token_rolls_back_credential_when_restart_fails(
             await replacement
 
     assert error["code"] == "channel_config_error"
-    expected = "independent-update" if concurrent_update else "old-token"
+    expected = "independent-update" if concurrent_update == "credential" else "old-token"
     assert state.runtime.storage.credentials == {_TOKEN_KEY: expected}
     assert state.runtime.live_credentials == {_TOKEN_KEY: expected}
     # The adapter is restarted again on the restored token.
     assert service.restart_channel.await_count == 2
-    assert resource_changes(state) == (
-        [_DATA_STORE_CHANGED, {"kind": "providers"}] if concurrent_update else []
+    assert (
+        resource_changes(state)
+        == {
+            None: [],
+            "credential": [_DATA_STORE_CHANGED, {"kind": "providers"}],
+            "channel": [_CHANNELS_CHANGED],
+        }[concurrent_update]
     )
 
 
@@ -531,7 +541,6 @@ async def test_channel_credential_mutations_settle_before_cancellation(operation
     assert finished
     assert state.runtime.storage.credentials == {key: "new"}
     assert state.runtime.live_credentials == {key: "new"}
-    state.runtime.reload_channel_tool.assert_called_once_with()
     assert resource_changes(state) == [_CHANNELS_CHANGED, _DATA_STORE_CHANGED]
 
 
@@ -657,7 +666,6 @@ async def test_channel_access_methods_return_saved_state_without_runtime_reload(
 
     assert result == saved
     getattr(service, service_method).assert_awaited_once_with(*service_args)
-    state.runtime.reload_channel_tool.assert_not_called()
     # Platform user and group ids stay in the saved state; logs name only the channel.
     external_ids = [str(value) for key, value in params.items() if key != "id"]
     messages = [record.getMessage() for record in caplog.records]
@@ -789,7 +797,6 @@ async def test_channel_refusals_store_and_publish_nothing(
     assert error["code"] == code
     assert named in error["message"]
     assert state.runtime.storage.credentials == {}
-    state.runtime.reload_channel_tool.assert_not_called()
     assert resource_changes(state) == []
     if failure is None:
         state.runtime.channel_service.create_channel.assert_not_called()

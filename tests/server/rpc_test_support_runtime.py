@@ -873,6 +873,11 @@ class StubRuntime:
         runtime = self
 
         class CredentialResolver:
+            def snapshot_connection_settings(
+                self, overrides: Mapping[str, bool] | None = None
+            ) -> CredentialResolver:
+                return self
+
             def list_accounts(
                 self, provider_id: str, local_connection_id: str
             ) -> list[ProviderAccount]:

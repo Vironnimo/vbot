@@ -33,7 +33,11 @@ def collect_session_orphans(store: AttachmentStore, sessions: ChatSessionManager
             or root.resolve() != DataDirectoryLayout(store._data_dir.resolve()).attachments
         ):
             raise AttachmentError("Attachment collection requires its canonical directory")
-        expired = _expired_upload_ids(store) if status is not None else ()
+        expired = (
+            _expired_upload_ids(store, sessions.referenced_attachment_ids())
+            if status is not None
+            else ()
+        )
         candidates = sessions.unreferenced_attachment_ids(additional=expired)
         if not candidates:
             return 0
@@ -77,12 +81,12 @@ def collect_session_orphans(store: AttachmentStore, sessions: ChatSessionManager
     return removed
 
 
-def _expired_upload_ids(store: AttachmentStore) -> tuple[str, ...]:
+def _expired_upload_ids(store: AttachmentStore, referenced: frozenset[str]) -> tuple[str, ...]:
     """Valid ten-day-old uploads are candidates, never authority to delete them."""
     cutoff = parse_timestamp(utc_now_timestamp()) - UNUSED_UPLOAD_LIFETIME
     expired: list[str] = []
     for sidecar in store._attachments_dir.iterdir():
-        if sidecar.suffix != ".json":
+        if sidecar.suffix != ".json" or sidecar.stem.lower() in referenced:
             continue
         try:
             status = stat_or_none(sidecar, follow_symlinks=False)

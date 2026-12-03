@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Collection, Mapping
 from contextlib import suppress
 from copy import deepcopy
@@ -30,7 +31,7 @@ from core.settings import (
 )
 from core.settings.agent_defaults import effective_agent_defaults
 from core.settings.normalizers import normalize_model_task_settings
-from core.settings.settings import available_timezone_names, effective_timezone_name
+from core.settings.settings import available_timezone_names
 from core.settings.updates import apply_settings_update
 from core.tools.web_fetch import find_local_browser
 from core.utils.errors import StorageError
@@ -51,7 +52,7 @@ from server.rpc.dispatcher import RpcMethodHandler
 from server.rpc.error_mapping import _map_expected_error
 from server.rpc.errors import RPC_ERROR_INVALID_REQUEST, RpcError
 from server.rpc.event_bridge import publish_resource_changed
-from server.rpc.provider_access import _provider_has_credentials, _provider_settings_connection
+from server.rpc.provider_access import _provider_settings_connection
 from server.rpc.validation import (
     _ensure_model_connection_supported,
     _reject_unsupported,
@@ -72,12 +73,6 @@ _MISSING = object()
 # The only variables settings.set_service_key may write: the keys the web Tools read.
 _SERVICE_KEY_VARIABLES = frozenset(
     (*WEB_SEARCH_CREDENTIALS.values(), *WEB_FETCH_CREDENTIALS.values())
-)
-
-SUBAGENT_SETTING_FIELDS = (
-    "max_subagent_depth",
-    "max_active_subagents",
-    "max_active_subagents_total",
 )
 
 
@@ -106,35 +101,37 @@ async def _settings_catalog(state: Any, params: JsonObject) -> JsonObject:
     prefix = params.get("prefix")
     if prefix is not None and not isinstance(prefix, str):
         raise RpcError(RPC_ERROR_INVALID_REQUEST, "params.prefix must be a string")
-    try:
+
+    def project() -> JsonObject:
+        raw_settings = state.runtime.storage.load_settings()
+        effective = build_effective_settings(raw_settings)
+        credentials = state.runtime.provider_credentials.snapshot_connection_settings(
+            effective["providers"]["connections"]
+        )
         entries = catalog_payload(prefix)
-        raw_settings = await SETTINGS_RPC_WORKERS.run(state.runtime.storage.load_settings)
         for entry in entries:
             if "<" in str(entry.get("path", "")):
                 continue
-            details = await SETTINGS_RPC_WORKERS.run(
-                _runtime_setting_details, state, raw_settings, str(entry["path"]), True
+            details = _runtime_setting_details(
+                state,
+                raw_settings,
+                str(entry["path"]),
+                True,
+                effective=effective,
+                credentials=credentials,
             )
-            entry.update(
-                {
-                    key: value
-                    for key, value in details.items()
-                    if key
-                    in {
-                        "value",
-                        "configured",
-                        "configured_value",
-                        "source",
-                        "restart_required",
-                    }
-                }
-            )
+            for key in ("value", "configured", "configured_value", "source", "restart_required"):
+                if key in details:
+                    entry[key] = details[key]
         entries.extend(
-            await SETTINGS_RPC_WORKERS.run(_dynamic_catalog_entries, state, raw_settings, prefix)
+            _dynamic_catalog_entries(state, raw_settings, prefix, effective, credentials)
         )
         if prefix and not entries:
             raise SettingsPathError(f"no settings paths match {prefix!r}")
         return {"settings": entries}
+
+    try:
+        return await SETTINGS_RPC_WORKERS.run(project)
     except SettingsPathError as exc:
         raise RpcError(RPC_ERROR_INVALID_REQUEST, str(exc)) from exc
     except Exception as exc:
@@ -454,11 +451,16 @@ def _runtime_setting_details(
     raw_settings: JsonObject,
     path: str,
     allow_missing: bool,
+    *,
+    effective: JsonObject | None = None,
+    credentials: Any = None,
 ) -> JsonObject:
     parsed = parse_settings_path(path)
     values = parsed.values
     _reject_secret_extension_path(state.runtime, values, path)
-    details = setting_details(raw_settings, parsed, allow_missing=allow_missing)
+    details = setting_details(
+        raw_settings, parsed, allow_missing=allow_missing, effective=effective
+    )
 
     if values == ("server", "port"):
         desired = details.get("value")
@@ -485,9 +487,9 @@ def _runtime_setting_details(
     elif values[:2] == ("providers", "connections"):
         connection_key = values[2]
         provider_id = connection_key.split(":", 1)[0]
-        details["value"] = bool(
-            state.runtime.provider_credentials.is_connection_enabled(provider_id, connection_key)
-        )
+        if credentials is None:
+            credentials = state.runtime.provider_credentials
+        details["value"] = bool(credentials.is_connection_enabled(provider_id, connection_key))
         if not details.get("configured"):
             details["source"] = "provider_default"
 
@@ -565,6 +567,8 @@ def _dynamic_catalog_entries(
     state: Any,
     raw_settings: JsonObject,
     prefix: str | None,
+    effective: JsonObject,
+    credentials: Any,
 ) -> list[JsonObject]:
     paths: set[str] = set()
     for provider_id in state.runtime.providers.list_ids():
@@ -573,7 +577,6 @@ def _dynamic_catalog_entries(
             key = f"{provider_id}:{connection.id}"
             paths.add(f"providers.connections[{json.dumps(key, ensure_ascii=False)}]")
 
-    effective = build_effective_settings(raw_settings)
     for model in effective["local_models"]["context_windows"]:
         paths.add(f"local_models.context_windows[{json.dumps(model, ensure_ascii=False)}]")
     for task in set(SUPPORTED_TASK_TYPES) | set(effective["model_tasks"]):
@@ -599,7 +602,11 @@ def _dynamic_catalog_entries(
         if normalized_prefix and not path.startswith(normalized_prefix):
             continue
         try:
-            entries.append(_runtime_setting_details(state, raw_settings, path, True))
+            entries.append(
+                _runtime_setting_details(
+                    state, raw_settings, path, True, effective=effective, credentials=credentials
+                )
+            )
         except SettingsPathError:
             continue
     return entries
@@ -706,40 +713,36 @@ async def _settings_response(state: Any) -> JsonObject:
 
 def _settings_response_payload(state: Any) -> JsonObject:
     runtime = state.runtime
-    appearance = runtime.storage.load_appearance_settings()
-    subagents = runtime.storage.load_subagent_settings()
-    compaction = runtime.storage.load_compaction_settings()
-    recall = runtime.storage.load_recall_settings()
-    web_search = runtime.storage.load_web_search_settings()
-    debug = runtime.storage.load_debug_settings()
-    reflection = runtime.storage.load_reflection_settings()
-    speech = runtime.storage.load_speech_settings()
-    model_tasks = runtime.storage.load_model_task_settings()
-    session_titles = runtime.storage.load_session_title_settings()
-    defaults = runtime.storage.load_defaults()
-    # Agents inherit vBot's own value of a field the user leaves unset, so the
-    # Shared defaults show it too.
-    defaults["agent"] = effective_agent_defaults(defaults.get("agent"))
-    server_bind = _server_bind_response(state)
     raw_settings = runtime.storage.load_settings()
+    effective = build_effective_settings(raw_settings)
+    appearance = effective["appearance"]
+    web_search = effective["web_search"]
+    defaults = effective["defaults"]
+    defaults["agent"] = effective_agent_defaults(defaults.get("agent"))
+    providers = effective["providers"]
+    credentials = runtime.provider_credentials.snapshot_connection_settings(
+        providers["connections"]
+    )
 
     response = {
         "general": {
-            "server": server_bind,
+            "server": _server_bind_response(state),
             "data_directory": str(runtime.storage.data_dir),
             "build": runtime.build.to_payload(),
-            "keep_awake": raw_settings.get("keep_awake") is True,
-            "timezone": effective_timezone_name(raw_settings),
+            "keep_awake": effective["server"]["keep_awake"],
+            "timezone": effective["server"]["timezone"],
             "available_timezones": list(available_timezone_names()),
         },
         "providers": {
             "items": [
-                _provider_settings_item(runtime, provider_id)
+                _provider_settings_item(runtime, provider_id, providers, credentials)
                 for provider_id in runtime.providers.list_ids()
             ],
             "custom_endpoints": {
                 "supported": True,
-                "items": custom_provider_items(runtime),
+                "items": custom_provider_items(
+                    runtime, providers=providers["custom"], credentials=credentials
+                ),
             },
         },
         "appearance": {
@@ -750,17 +753,17 @@ def _settings_response_payload(state: Any) -> JsonObject:
             "ui_layout": appearance["ui_layout"],
         },
         "defaults": defaults,
-        "subagents": {field: subagents[field] for field in SUBAGENT_SETTING_FIELDS},
-        "compaction": dict(compaction),
+        "subagents": effective["subagents"],
+        "compaction": effective["compaction"],
         "recall": {
-            "backend": recall["backend"],
+            "backend": effective["recall"]["backend"],
             "available_backends": _available_recall_backends(runtime),
         },
         "web_fetch": {
-            **runtime.storage.load_web_fetch_settings(),
+            **effective["web_fetch"],
             "available_providers": list(WEB_FETCH_PROVIDERS),
             # The installed browser the fallback would use, or None.
-            "local_browser": (browser.name if (browser := find_local_browser()) else None),
+            "local_browser": _settings_browser_name(state),
             "services": [
                 {**item, "pricing_url": WEB_FETCH_PRICING[item["id"]]}
                 for item in _service_key_items(runtime, WEB_FETCH_CREDENTIALS)
@@ -776,25 +779,40 @@ def _settings_response_payload(state: Any) -> JsonObject:
             "services": _service_key_items(runtime, WEB_SEARCH_CREDENTIALS),
         },
         "debug": {
-            "enabled": debug["enabled"],
-            "trace_limit": debug["trace_limit"],
-            "speech_recording_limit": debug["speech_recording_limit"],
+            "enabled": effective["debug"]["enabled"],
+            "trace_limit": effective["debug"]["trace_limit"],
+            "speech_recording_limit": effective["debug"]["speech_recording_limit"],
             "trace_count": 0,
         },
-        "archive": runtime.storage.load_archive_settings(),
-        "reflection": dict(reflection),
-        "librarian": runtime.storage.load_librarian_settings(),
-        "speech": speech,
-        "model_tasks": model_tasks,
-        "session_titles": session_titles,
-        "notifications": runtime.storage.load_notification_settings(),
-        "local_models": runtime.storage.load_local_models_settings(),
+        "archive": effective["archive"],
+        "reflection": effective["reflection"],
+        "librarian": effective["librarian"],
+        "speech": {
+            key: value
+            for key, value in effective["speech"].items()
+            if key != "upload_max_size_bytes"
+        },
+        "model_tasks": effective["model_tasks"],
+        "session_titles": effective["session_titles"],
+        "notifications": effective["notifications"],
+        "local_models": effective["local_models"],
         "skills": {
             "default_directory": str(runtime.storage.data_dir / "skills"),
-            "directories": runtime.storage.load_skill_directory_settings(),
+            "directories": effective["skills"]["directories"],
         },
     }
     return response
+
+
+def _settings_browser_name(state: Any) -> str | None:
+    """Briefly reuse the installed-browser label when Settings views refresh together."""
+    now = time.monotonic()
+    cached = getattr(state, "_settings_browser", None)
+    if cached is None or now >= cached[0]:
+        browser = find_local_browser()
+        cached = (now + 3.0, browser.name if browser else None)
+        state._settings_browser = cached
+    return cached[1]
 
 
 def _service_key_items(runtime: Any, credentials: Mapping[str, str]) -> list[JsonObject]:
@@ -888,7 +906,7 @@ async def _trace_count(runtime: Any, trace_limit: int) -> int:
             data_dir=runtime.storage.data_dir,
             trace_limit=trace_limit,
         )
-        return len(await store.get_traces_async())
+        return await store.count_traces_async()
     except FileNotFoundError, OSError:
         # Expected when the trace store has never been written; not an error.
         return 0
@@ -901,16 +919,18 @@ def _server_bind_response(state: Any) -> JsonObject:
     return dict(state.server_bind)
 
 
-def _provider_settings_item(runtime: Any, provider_id: str) -> JsonObject:
+def _provider_settings_item(
+    runtime: Any, provider_id: str, providers: JsonObject, credentials: Any
+) -> JsonObject:
     provider = runtime.providers.get(provider_id)
-    credentials_configured = _provider_has_credentials(runtime, provider_id)
+    credentials_configured = credentials.has_credentials(provider_id)
     item: JsonObject = {
         "id": provider.id,
         "name": provider.name,
         "base_url": provider.base_url,
         "models_endpoint": getattr(provider, "models_endpoint", None),
         "connections": [
-            _provider_settings_connection(runtime, provider, connection)
+            _provider_settings_connection(runtime, credentials, provider, connection)
             for connection in provider.connections
         ],
         "credentials_configured": credentials_configured,
@@ -923,11 +943,9 @@ def _provider_settings_item(runtime: Any, provider_id: str) -> JsonObject:
         item["custom"] = True
         item["adapter"] = provider.adapter
     if provider.id == "openrouter":
-        item["routing"] = runtime.storage.load_openrouter_routing_settings()
+        item["routing"] = providers["openrouter"]["routing"]
     if getattr(provider, "adapter", None) == "claude_agent":
-        item["executable_path"] = build_effective_settings(runtime.storage.load_settings())[
-            "providers"
-        ]["claude_agent"]["executable_path"]
+        item["executable_path"] = providers["claude_agent"]["executable_path"]
     return item
 
 

@@ -185,7 +185,7 @@ class SessionLifecycle:
         _validate_session_id(source.session_id)
         _validate_creatable_address(target)
         async with self.write_lock(source):
-            generation = await self._store.run_async(
+            generation = await self._store.write_async(
                 self._store.move,
                 source,
                 target,
@@ -232,7 +232,7 @@ class SessionLifecycle:
         normalized_title = None if title is None else _normalize_session_title(title) or ""
         same_scope = agent_id == source.agent_id and target_project_id == source.project_id
         async with self.write_lock(source):
-            target, created, generation_id = await self._store.run_async(
+            target, created, generation_id = await self._store.write_async(
                 lambda: self._store.fork(
                     source,
                     SessionAddress(target_project_id, agent_id, ""),
@@ -263,7 +263,7 @@ class SessionLifecycle:
         An expiry keeps the Session if it became active or non-Ephemeral.
         """
         async with self.write_lock(address):
-            entry = await self._store.run_async(
+            entry = await self._store.write_async(
                 self._store.archive,
                 address,
                 facts=facts,
@@ -368,7 +368,7 @@ class SessionLifecycle:
 
     async def delete_temporary_group(self, *, owner_name: str, group_id: str) -> int:
         """Delete bound participant Sessions after their owner has drained execution."""
-        deleted = await self._store.run_async(
+        deleted = await self._store.write_async(
             lambda: self._store.execution.delete_temporary_group(
                 owner_name=owner_name, group_id=group_id
             )
@@ -392,7 +392,7 @@ class SessionLifecycle:
         Sessions remain owner-managed provenance: usage keeps its attribution
         and a later group delete still removes them.
         """
-        archived, entry = await self._store.run_async(
+        archived, entry = await self._store.write_async(
             lambda: self._store.execution.archive_temporary_group(
                 owner_name=owner_name, group_id=group_id, reason=reason
             )

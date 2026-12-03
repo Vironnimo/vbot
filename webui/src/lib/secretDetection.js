@@ -3,15 +3,23 @@
 import specification from '../../../core/secrets/api_key_rules.json';
 
 const token = specification.token_characters;
+function literalAlternatives(prefixes) {
+  return prefixes
+    .map((prefix) => prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    .join('|');
+}
 const rules = specification.rules.map((rule) => ({
   ...rule,
   expression: new RegExp(
-    `(?<![${token}])(?:${rule.pattern})(?![${token}])`,
+    `(?<![${token}])(?:${literalAlternatives(rule.prefixes)})(?:${rule.body})(?![${token}])`,
     'g',
   ),
 }));
+const prefixes = [
+  ...new Set(specification.rules.flatMap((rule) => rule.prefixes)),
+];
 const prefixExpression = new RegExp(
-  `(?<![${token}])(?:${specification.draft_prefixes.join('|')})`,
+  `(?<![${token}])(?:${literalAlternatives(prefixes)})`,
 );
 
 function entropy(value) {
@@ -28,7 +36,11 @@ function entropy(value) {
 }
 
 export function detectApiKeys(text) {
-  if (typeof text !== 'string') return [];
+  if (
+    typeof text !== 'string' ||
+    !prefixes.some((prefix) => text.includes(prefix))
+  )
+    return [];
   const found = [];
   for (const rule of rules) {
     for (const match of text.matchAll(rule.expression)) {

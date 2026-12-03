@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 
 import { init } from '../../lib/i18n.js';
+import { reactiveProps } from './reactiveProps.support.svelte.js';
 
 vi.mock('svelte', async () => {
   return import('../../../node_modules/svelte/src/index-client.js');
@@ -29,6 +30,66 @@ describe('SearchableDropdown', () => {
 
     document.body.innerHTML = '';
   });
+
+  it.each([false, true])(
+    'keeps the keyboard target mounted in a large grouped picker (tree %s)',
+    async (tree) => {
+      const options = Array.from({ length: 450 }, (_, index) => ({
+        value: String(index),
+        label: 'Model ' + index,
+        group: 'example',
+        favorite: { active: false, toggle: () => {} },
+      }));
+      const onValueChange = vi.fn();
+      const props = reactiveProps({
+        options,
+        onValueChange,
+        value: '187',
+        collapsibleGroups: tree,
+        groups: [{ id: 'example', label: 'Provider' }],
+        expandedGroups: ['example'],
+      });
+      mountedComponent = mount(SearchableDropdown, {
+        target: document.body,
+        props,
+      });
+      flushSync();
+      await mountedComponent.open();
+      const input = document.querySelector('[role="combobox"]');
+      const list = document.getElementById(input.getAttribute('aria-controls'));
+      const active = () =>
+        document.getElementById(input.getAttribute('aria-activedescendant'));
+      expect(active().textContent.trim()).toBe('Model 187');
+      expect(
+        list.querySelectorAll('[role=option], [role=treeitem]').length,
+      ).toBeLessThan(100);
+      const previous = active();
+      props.options = options.map((option) => ({
+        ...option,
+        favorite: { ...option.favorite, active: option.value === '187' },
+      }));
+      flushSync();
+      expect(active()).toBe(previous);
+      expect(previous.nextElementSibling.getAttribute('aria-pressed')).toBe(
+        'true',
+      );
+      input.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'End', bubbles: true }),
+      );
+      await vi.waitFor(() =>
+        expect(active()?.textContent.trim()).toBe('Model 449'),
+      );
+      input.value = 'MODEL 372';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      await vi.waitFor(() =>
+        expect(active()?.textContent.trim()).toBe('Model 372'),
+      );
+      input.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+      expect(onValueChange.mock.calls[0][0]).toBe('372');
+    },
+  );
 
   it('balances open-state callbacks when reopened or removed while open', async () => {
     const onOpenChange = vi.fn();

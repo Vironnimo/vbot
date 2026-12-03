@@ -658,9 +658,11 @@ def test_parser_resource_failure_keeps_the_successful_file_change(
         (None, "data.json", '{"a": 1,}', WRITE_WARNING + "JSONDecodeError"),
         (None, "data.json", '{"a": 1, "b": [2, 3]}', None),
         (None, "config.yaml", "a: 1\n  b: 2\n bad: indent", WRITE_WARNING + "YAMLError"),
+        (None, "date.yaml", "date: 2025-02-31", WRITE_WARNING + "YAMLError"),
         (None, "config.yml", "a: 1\nb:\n  - 2", None),
         (None, "pyproject.toml", "key = = 1", WRITE_WARNING + "TOMLDecodeError"),
         (None, "pyproject.toml", '[tool]\nname = "x"', None),
+        (None, "tab.yml", "name:	value", WRITE_WARNING + "YAMLError"),
         (None, "notes.txt", "this is not { valid json but txt is unchecked", None),
         # A full replacement is checked even where the original did not parse.
         (b"def old(\n", "file.py", "def new(", WRITE_WARNING + "SyntaxError"),

@@ -13,7 +13,7 @@ SOURCE_DIRECTORY = "src"
 SOURCE_FILE_COUNT = 12
 SOURCE_FILE_FUNCTIONS = 30
 SEARCH_NEEDLE = "PERF_NEEDLE"
-BASH_COMMAND = 'python -c "print(1)"'
+BASH_COMMAND = "python --version"
 PROJECT_DISPLAY_NAME = "perf-fixture"
 
 _AGENTS_MD = """# Perf fixture

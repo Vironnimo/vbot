@@ -49,6 +49,7 @@ from core.tools._ssh_files import (
     file_access,
 )
 from core.tools._swarm_references import wiki_page_call
+from core.tools._tool_display import _builtin_display
 from core.tools._tool_workers import run_tool_worker_guarded
 from core.tools.arguments import optional_int, split_text_lines
 from core.tools.contracts import ToolContractError
@@ -961,7 +962,10 @@ def register_read_tool(
         summary="Read files, list directories, view images and transcribe audio.",
         family="files",
         result_schema={"type": "object", "required": ["content"]},
-        display=ToolDisplay(parts_builder=_display_parts, fact_builder=_read_line_range_facts),
+        display=_builtin_display(
+            ToolDisplay(parts_builder=_display_parts, fact_builder=_read_line_range_facts),
+            "argument_paths",
+        ),
         parallel_safe=True,
         open_input_schema=True,
         # A command that changes a file, or a Swarm Board post in place of a path,

@@ -38,16 +38,16 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import replace
-from os.path import commonprefix
 
 from core.tools._edit_hunks import _apply_line_hunk
-from core.tools._edit_locations import _BREAK, _change_end_line
 from core.tools._edit_locations import AlreadyApplied as AlreadyApplied
 from core.tools._edit_locations import DeviationNote as DeviationNote
+from core.tools._edit_locations import EditSpan, PlacedEdit
 from core.tools._edit_locations import file_excerpt as file_excerpt
 from core.tools._edit_locations import line_ending as line_ending
 from core.tools._edit_replacement import _apply_replacement
 from core.tools._patch_syntax import _Hunk, _PatchError, _Replacement
+from core.tools.arguments import count_line_breaks, text_line_start
 from core.tools.fuzzy_match import (
     replace_fuzzy,
 )
@@ -87,7 +87,8 @@ def apply_hunks(
         if failures:
             hunk = replace(hunk, precise_only=True)
         try:
-            edited, placed = _place(content, hunk, path, previous)
+            placement = _place(content, hunk, path, previous)
+            edited, placed = placement.text, placement.notes
             if failures is not None and "\x00" in edited:
                 # Only binary files hold it; the call's other changes still apply.
                 raise _PatchError("binary_file", template="nul_text", path=path, label=hunk.label)
@@ -105,12 +106,16 @@ def apply_hunks(
             continue
         applied = [note for note in placed if isinstance(note, AlreadyApplied)]
         placed = [note for note in placed if not isinstance(note, AlreadyApplied)]
-        if edited == content and unchanged is not None and hunk.replacement is not None:
+        span = (
+            placement.span.changed_region(content, edited) if placement.span is not None else None
+        )
+        if span is None and unchanged is not None and hunk.replacement is not None:
             unchanged[hunk.label] = applied[0] if applied else ""
-        if edited != content:
+        if span is not None:
             seen.append((hunk.label, content))
-            previous = _change_end_line(content, edited)
-            written = _track_written(written, content, edited, hunk.label)
+            end = max(span.start, span.new_end - 1)
+            previous = text_line_start(edited, end)
+            written = _track_written(written, content, edited, span, hunk.label)
         content = edited
         notes.extend(placed)
     return content, notes, previous
@@ -120,7 +125,7 @@ def apply_hunks(
 _NOT_FOUND = frozenset({"text_not_found", "context_not_found"})
 
 
-def _place(content: str, hunk: _Hunk, path: object, previous: int | None) -> tuple[str, list[str]]:
+def _place(content: str, hunk: _Hunk, path: object, previous: int | None) -> PlacedEdit:
     """Place one hunk; with a literal reading, as the reading the file holds."""
     literal = hunk.literal
     if literal is None:
@@ -132,21 +137,15 @@ def _place(content: str, hunk: _Hunk, path: object, previous: int | None) -> tup
         if error.code not in _NOT_FOUND:
             raise
     try:
-        edited, placed = _place_reading(
-            content, replace(literal, precise_only=True), path, previous
-        )
+        placed = _place_reading(content, replace(literal, precise_only=True), path, previous)
     except _PatchError:
         return _place_reading(content, hunk, path, previous)
     kept = " and ".join(literal.kept_references)
-    return edited, [
-        *placed,
-        f"Kept {kept} as text: the file holds that text, not the Secret's value.",
-    ]
+    placed.notes.append(f"Kept {kept} as text: the file holds that text, not the Secret's value.")
+    return placed
 
 
-def _place_reading(
-    content: str, hunk: _Hunk, path: object, previous: int | None
-) -> tuple[str, list[str]]:
+def _place_reading(content: str, hunk: _Hunk, path: object, previous: int | None) -> PlacedEdit:
     if hunk.replacement is not None:
         return _apply_replacement(content, hunk, path)
     return _apply_line_hunk(content, hunk, path, previous)
@@ -217,25 +216,26 @@ def _replaced_by(seen: list[tuple[str, str]], hunk: _Hunk) -> str | None:
 
 
 def _track_written(
-    written: list[tuple[str, int, int]], before: str, after: str, label: str
+    written: list[tuple[str, int, int]], before: str, after: str, span: EditSpan, label: str
 ) -> list[tuple[str, int, int]]:
     """Move earlier hunks' written lines past the change from ``before`` to ``after``.
 
     The change's own lines are added under ``label``; lines it replaced drop out
     of the earlier ranges.
     """
-    prefix = len(commonprefix((before, after)))
-    limit = min(len(before), len(after)) - prefix
-    suffix = len(commonprefix((before[::-1][:limit], after[::-1][:limit])))
-    old_end, new_end = len(before) - suffix, len(after) - suffix
-    first = len(_BREAK.findall(before, 0, prefix)) + 1
+    prefix, old_end, new_end = span
+    first = count_line_breaks(before, 0, prefix) + 1
     if old_end > prefix:
-        last = len(_BREAK.findall(before, 0, old_end - 1)) + 1
+        last = count_line_breaks(before, 0, old_end - 1) + 1
     elif prefix == 0 or before[prefix - 1] in "\r\n":
         last = first - 1  # whole lines inserted: no earlier line changes
     else:
         last = first
-    delta = len(_BREAK.findall(after)) - len(_BREAK.findall(before))
+    # Include the adjacent characters: an edit can form or split a CRLF.
+    left = max(0, prefix - 1)
+    delta = count_line_breaks(after, left, new_end + 1) - count_line_breaks(
+        before, left, old_end + 1
+    )
     moved: list[tuple[str, int, int]] = []
     for name, start, end in written:
         if start < first:
@@ -243,6 +243,5 @@ def _track_written(
         if end > last:
             moved.append((name, max(start, last + 1) + delta, end + delta))
     if new_end > prefix:
-        start = len(_BREAK.findall(after, 0, prefix)) + 1
-        moved.append((label, start, len(_BREAK.findall(after, 0, new_end - 1)) + 1))
+        moved.append((label, first, count_line_breaks(after, 0, new_end - 1) + 1))
     return moved

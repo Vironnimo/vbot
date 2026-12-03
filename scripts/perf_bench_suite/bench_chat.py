@@ -12,7 +12,7 @@ against an ``openai_compatible`` Model:
   request-body worker without a prepared Context budget (``_build_payload`` including
   its full-request token estimate, then ``_prepare_stream_payload``).
 * ``chat.request_wire_scoped`` - the same payload construction with Chat's
-  already-prepared Context budget, as ordinary Agentic requests send it.
+  already-prepared Context budget and the Run's cached Tool argument/Result encodings.
 * ``chat.request_encode`` - that payload to the HTTP request body with httpx,
   the same encoding the client performs before sending.
 * ``chat.estimate_tokens`` - the Adapter's request token estimate alone, with
@@ -25,6 +25,8 @@ Streaming benchmarks feed ``StreamingDeltaBatcher`` and
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import ExitStack
+from contextvars import copy_context
 from dataclasses import dataclass
 from typing import Any
 
@@ -41,7 +43,8 @@ from core.chat.streaming import (
     StreamingVisibleDelta,
 )
 from core.chat.wire_shaping import limit_request_images
-from core.providers.adapter import request_input_budget
+from core.providers._chat_completions_wire import cache_tool_argument_encodings
+from core.providers.adapter import cache_tool_result_text, request_input_budget
 from core.providers.openai_compatible import OpenAICompatibleAdapter
 from core.providers.providers import RequestInput
 from core.runs import ASSISTANT_OUTPUT_DELTA_EVENT
@@ -158,15 +161,22 @@ def _scoped_wire_setup(shape: HistoryShape) -> Callable[[BenchContext], Prepared
             inputs.request_messages, model_id=MODEL_ID, tools=inputs.tools
         )
         standalone_payload = inputs.build_payload()
+        # Production shares these renderings across requests of one Run. Keep
+        # that context across samples without changing any standalone benchmark.
+        run_scope = copy_context()
+        caches = ExitStack()
+        context.add_cleanup(lambda: run_scope.run(caches.close))
+        run_scope.run(caches.enter_context, cache_tool_result_text())
+        run_scope.run(caches.enter_context, cache_tool_argument_encodings())
 
         def build_with_budget() -> dict[str, Any]:
             with request_input_budget(MODEL_ID, RequestInput.estimate(tokens)):
                 return inputs.build_payload()
 
-        if build_with_budget() != standalone_payload:
+        if run_scope.run(build_with_budget) != standalone_payload:
             raise AssertionError("A prepared Context budget must preserve the request payload")
         return Prepared(
-            build_with_budget,
+            lambda: run_scope.run(build_with_budget),
             params={**inputs.params(), "input_budget_tokens": tokens},
         )
 
@@ -323,7 +333,8 @@ BENCHMARKS = (
             name=f"chat.request_wire_scoped[{shape.label}]",
             description=(
                 "OpenAI-compatible stream payload with Chat's already-prepared Context "
-                "budget; the full estimate is prepared outside the timed operation."
+                "budget and Run-scoped Tool encodings. The full estimate is prepared "
+                "outside the timed operation."
             ),
             setup=_scoped_wire_setup(shape),
         )

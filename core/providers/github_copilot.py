@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncGenerator, Mapping, Sequence
 from contextlib import aclosing
+from io import StringIO
 from typing import Any, ClassVar, cast, override
 
 import httpx
@@ -225,7 +226,7 @@ class GitHubCopilotAdapter(OpenAICompatibleAdapter):
                 async for delta in deltas:
                     yield delta
             return
-        emitted_visible_reasoning = ""
+        reasoning = _CopilotChatReasoning()
         async with aclosing(
             cast(
                 AsyncGenerator[dict[str, Any]],
@@ -233,12 +234,10 @@ class GitHubCopilotAdapter(OpenAICompatibleAdapter):
             )
         ) as deltas:
             async for delta in deltas:
-                normalized_deltas, emitted_visible_reasoning = _normalize_copilot_chat_stream_delta(
-                    delta,
-                    emitted_visible_reasoning,
-                )
-                for normalized_delta in normalized_deltas:
-                    yield normalized_delta
+                backfill = reasoning.backfill(delta)
+                if backfill:
+                    yield {"type": "reasoning_delta", "text": backfill}
+                yield delta
 
     @override
     def normalize_response(
@@ -838,32 +837,71 @@ def _normalize_copilot_chat_response(response: dict[str, Any]) -> dict[str, Any]
     return normalized_response
 
 
-def _normalize_copilot_chat_stream_delta(
-    delta: Mapping[str, Any],
-    emitted_visible_reasoning: str,
-) -> tuple[list[dict[str, Any]], str]:
-    delta_type = delta.get("type")
-    if delta_type == "reasoning_delta":
-        text = delta.get("text")
-        if isinstance(text, str) and text:
-            emitted_visible_reasoning += text
-        return [dict(delta)], emitted_visible_reasoning
-    if delta_type != "reasoning_meta":
-        return [dict(delta)], emitted_visible_reasoning
+class _CopilotChatReasoning:
+    """Backfill readable detail text without duplicating a simultaneous native stream."""
 
-    visible_reasoning = _copilot_visible_reasoning_from_meta(delta.get("reasoning_meta"))
-    if visible_reasoning is None:
-        return [dict(delta)], emitted_visible_reasoning
+    def __init__(self) -> None:
+        self.emitted = StringIO()
+        self.details = StringIO()
+        # Next position in emitted text for the detail stream to confirm.
+        self.cursor: int | None = 0
+        self.readable_tail = False
 
-    reasoning_backfill, updated_visible_reasoning = _copilot_reasoning_backfill_delta(
-        visible_reasoning,
-        emitted_visible_reasoning,
-    )
-    normalized_deltas: list[dict[str, Any]] = []
-    if reasoning_backfill is not None:
-        normalized_deltas.append({"type": "reasoning_delta", "text": reasoning_backfill})
-    normalized_deltas.append(dict(delta))
-    return normalized_deltas, updated_visible_reasoning
+    def backfill(self, delta: dict[str, Any]) -> str | None:
+        if delta.get("type") == "reasoning_delta":
+            if isinstance(text := delta.get("text"), str):
+                self.emitted.write(text)
+            return None
+        if delta.get("type") != "reasoning_meta":
+            return None
+        if delta.get("append_text_to") == "reasoning_details":
+            text = delta.get("text")
+            if not self.readable_tail or not isinstance(text, str):
+                return None
+        else:
+            meta = delta.get("reasoning_meta") or {}
+            details = meta.get("reasoning_details")
+            if not isinstance(details, list):
+                return None
+            last = details[-1] if details else None
+            self.readable_tail = (
+                isinstance(last, Mapping)
+                and isinstance(last.get("type"), str)
+                and last["type"].startswith("reasoning")
+            )
+            text = _copilot_visible_reasoning_from_meta(meta) or ""
+            self.details = StringIO()
+            self.cursor = 0
+
+        self.details.write(text)
+        if self.cursor is not None:
+            end = self.emitted.tell()
+            # Native text may lead by many chunks. Examine only the part of
+            # that lead the current fragment confirms, even across repeats.
+            overlap = min(end - self.cursor, len(text))
+            native = ""
+            if overlap:
+                self.emitted.seek(self.cursor)
+                native = self.emitted.read(overlap)
+                self.emitted.seek(end)
+            if text.startswith(native):
+                self.cursor += len(text)
+                unseen = text[overlap:]
+                if unseen:
+                    self.emitted.write(unseen)
+                return unseen or None
+
+        # A divergent or replaced detail stream can still extend a native
+        # suffix. Resume incremental matching from that overlap when found.
+        visible = self.details.getvalue()
+        overlap = _copilot_suffix_prefix_overlap(self.emitted.getvalue(), visible)
+        if not overlap:
+            self.cursor = None
+            return None
+        unseen = visible[overlap:]
+        self.emitted.write(unseen)
+        self.cursor = self.emitted.tell()
+        return unseen or None
 
 
 def _copilot_visible_reasoning_from_meta(reasoning_meta: Any) -> str | None:
@@ -884,24 +922,6 @@ def _copilot_visible_reasoning_from_meta(reasoning_meta: Any) -> str | None:
         if isinstance(detail_type, str) and detail_type.startswith("reasoning"):
             parts.append(text)
     return "".join(parts) or None
-
-
-def _copilot_reasoning_backfill_delta(
-    reasoning: str,
-    emitted_visible_reasoning: str,
-) -> tuple[str | None, str]:
-    if not emitted_visible_reasoning:
-        return reasoning, reasoning
-    if reasoning == emitted_visible_reasoning or emitted_visible_reasoning.endswith(reasoning):
-        return None, emitted_visible_reasoning
-    if reasoning.startswith(emitted_visible_reasoning):
-        return reasoning[len(emitted_visible_reasoning) :] or None, reasoning
-
-    overlap = _copilot_suffix_prefix_overlap(emitted_visible_reasoning, reasoning)
-    if overlap > 0:
-        backfill = reasoning[overlap:]
-        return backfill or None, f"{emitted_visible_reasoning}{backfill}"
-    return None, emitted_visible_reasoning
 
 
 def _copilot_suffix_prefix_overlap(left: str, right: str) -> int:

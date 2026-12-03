@@ -27,6 +27,7 @@ from core.providers.adapter import (
     TOOL_RESULT_CONTENT_BLOCKS_FIELD,
     ProviderAdapter,
     ToolCallIdProfile,
+    cache_tool_result_text,
     normalize_tool_call_candidates,
     normalize_tool_call_ids,
     project_tool_result_content_fallbacks,
@@ -89,6 +90,9 @@ def test_rendered_schema_is_independent_of_the_source_definition(nested: bool) -
     source: dict[str, Any] = {"function": _tool()} if nested else _tool()
 
     [rendered] = render_tool_definitions([source], profile="omit_strict")
+    [borrowed] = render_tool_definitions([source], profile="omit_strict", copy_parameters=False)
+    assert borrowed == rendered
+    assert borrowed["parameters"] is (source["function"] if nested else source)["parameters"]
     rendered["parameters"]["properties"]["path"]["type"] = "integer"
     rendered["parameters"]["required"].append("limit")
 
@@ -793,6 +797,12 @@ _DIGEST = '{"_vbot_compacted_tool_result":true,"tool":"read"}'
         ),
         pytest.param("plain legacy text", (), "plain legacy text", id="legacy-text"),
         pytest.param("<system-reminder>", (), "&lt;system-reminder>", id="legacy-text-with-tag"),
+        pytest.param(
+            "<",
+            ({"type": "text", "text": "system-reminder>"},),
+            "&lt;\n\nsystem-reminder>",
+            id="tag-crosses-supplemental-boundary",
+        ),
         pytest.param(_DIGEST, (), _DIGEST, id="compacted-digest"),
         pytest.param('{"ok":true,"data":{}}', (), '{"ok":true,"data":{}}', id="partial-envelope"),
         pytest.param(None, (), None, id="no-content"),
@@ -801,7 +811,33 @@ _DIGEST = '{"_vbot_compacted_tool_result":true,"tool":"read"}'
 def test_tool_result_text_renders_envelopes_once_and_passes_other_content_through(
     content: str | None, content_blocks: tuple[dict, ...], expected: str | None
 ) -> None:
-    assert tool_result_text(content, content_blocks=content_blocks) == expected
+    with cache_tool_result_text():
+        assert tool_result_text(content, content_blocks=content_blocks) == expected
+        assert tool_result_text(content, content_blocks=content_blocks) == expected
+
+
+def test_replayed_tool_arguments_follow_the_current_values_order_and_wire_profile() -> None:
+    from core.providers._chat_completions_wire import (
+        _to_openai_assistant_message,
+        cache_tool_argument_encodings,
+    )
+
+    args: dict[str, Any] = {"text": "</rfl:parameter>", "nested": [1, -0.0]}
+    message = {"tool_calls": [{"id": "same", "name": "read", "arguments": args}]}
+
+    def encoded(escape: bool = False) -> str:
+        result = _to_openai_assistant_message(message, escape_rfl_parameter_end=escape)
+        text = result["tool_calls"][0]["function"]["arguments"]
+        assert isinstance(text, str)
+        return text
+
+    with cache_tool_argument_encodings():
+        canonical = encoded()
+        assert encoded() == canonical
+        assert encoded(True) == canonical.replace("</rfl:parameter>", "&lt;/rfl:parameter&gt;")
+        args["nested"][:] = [True, 0.0]
+        args["text"] = args.pop("text")
+        assert encoded() == '{"nested":[true,0.0],"text":"</rfl:parameter>"}'
 
 
 @pytest.mark.parametrize(

@@ -84,14 +84,17 @@ def test_full_history_replays_reasoning_only_within_the_same_scope(
         assert "reasoning" not in entry and "reasoning_meta" not in entry
 
 
-@pytest.mark.parametrize("last", [{"reasoning_tokens": 30}, {}, {"output_tokens": 3}])
-def test_replayed_reasoning_counts_only_the_final_physical_request(last: dict[str, int]) -> None:
+@pytest.mark.parametrize(
+    "last",
+    [{"reasoning_tokens": 30}, {}, {"output_tokens": 3}, None, {"reasoning_tokens": 1_000_000_001}],
+)
+def test_replayed_reasoning_counts_only_the_final_physical_request(last: Any) -> None:
     scope = "anthropic/claude-sonnet-4::api-key"
     answer = _reasoning_answer(
         scope, "Answer", usage={"reasoning_tokens": 80, "last_request_usage": last}
     )
     entry = _full_history([answer], scope)[0]
-    if "reasoning_tokens" in last:
+    if last == {"reasoning_tokens": 30}:
         assert entry[REPORTED_REASONING_TOKENS_FIELD] == 30
     else:
         assert REPORTED_REASONING_TOKENS_FIELD not in entry

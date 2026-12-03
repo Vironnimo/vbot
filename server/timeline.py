@@ -25,6 +25,7 @@ from server.rpc.payloads import (
     RUN_PROJECTION_WORKERS,
     file_url_candidates,
     history_message,
+    project_window_files,
     remove_opaque_provider_metadata,
     remove_opaque_provider_metadata_async,
     verified_file_urls,
@@ -33,7 +34,6 @@ from server.rpc.payloads import (
 JsonObject = dict[str, Any]
 TIMELINE_VERSION = 1
 TIMELINE_BATCH_INTERVAL_SECONDS = 0.05
-_sleep = asyncio.sleep
 _LOGGER = logging.getLogger("vbot.server.timeline")
 
 
@@ -142,16 +142,21 @@ def capture_run_timeline(run: Run, projection: RunTimeline | None = None) -> Jso
         "run_id": run.id,
         "sequence": run.last_sequence if terminal else projection.sequence,
         "items": _with_tool_call_counts(projection.snapshot(), {run.id: run.tool_call_count}),
-        "state": {
-            **copy.deepcopy(projection.state),
-            **({"model_reference": run.model_reference} if run.model_reference else {}),
-            "status": projection.run["status"],
-            "controls": copy.deepcopy(run.controls()),
-            "controls_sequence": run.last_sequence,
-            "iteration_count": projection.run["iterationCount"],
-            "started_at": projection.run["startTimestamp"],
-        },
+        "state": _run_state(run, projection),
         "terminal": terminal,
+    }
+
+
+def _run_state(run: Run, projection: RunTimeline) -> JsonObject:
+    # The reducer replaces state fields on change and owns the nested values.
+    return {
+        **projection.state,
+        **({"model_reference": run.model_reference} if run.model_reference else {}),
+        "status": projection.run["status"],
+        "controls": run.controls(),
+        "controls_sequence": run.last_sequence,
+        "iteration_count": projection.run["iterationCount"],
+        "started_at": projection.run["startTimestamp"],
     }
 
 
@@ -161,6 +166,7 @@ def project_timeline_history(
     child_limit: int = 0,
     *,
     context_messages: Sequence[ChatMessage] = (),
+    deferred_files: Any | None = None,
 ) -> JsonObject:
     """Add complete semantic elements to an already public History response."""
     response = {**history_response, "timeline_version": TIMELINE_VERSION}
@@ -227,8 +233,9 @@ def project_timeline_history(
     if child_limit:
         # Only the delivered steps need their public text.
         items = window_timeline_items(items, child_limit)
-    _synchronize_public_text(items)
-    response["items"] = items
+        if deferred_files is not None:
+            items = project_window_files(items, deferred_files)
+    response["items"] = _synchronize_public_text(items)
     response["replace_run_ids"] = list(
         dict.fromkeys(
             [row["run_id"] for row in history_response.get("runs", [])]
@@ -521,9 +528,10 @@ async def _public_frame(
             data, run_id=data["run_id"], file_delivery=state.file_delivery
         ),
     )
+    result = result.copy()
     for field in ("items", "children", "child_updates"):
         if field in result:
-            _synchronize_public_text(result[field])
+            result[field] = _synchronize_public_text(result[field])
     if include_file_urls:
         candidates = file_url_candidates(result)
         result["file_urls"] = (
@@ -543,24 +551,112 @@ async def _public_frame(
     )
 
 
-def _synchronize_public_text(items: list[JsonObject]) -> None:
-    """Copy signed text only into Timeline nodes and their patches."""
-    for item in items:
+def _synchronize_public_text(items: list[JsonObject]) -> list[JsonObject]:
+    """Synchronize signed text without mutating shared snapshot rows."""
+    result = items
+    for index, item in enumerate(items):
+        updated = item
         if item.get("type") == "assistant_run":
-            _synchronize_public_text(item["items"])
-        if item.get("type") != "assistant_output":
-            continue
-        target = item.get("set", item)
-        messages = target.get("messages") or []
-        if messages and isinstance(messages[-1].get("content"), str):
-            target["content"] = messages[-1]["content"]
-            if isinstance(item.get("append"), dict):
-                item["append"].pop("content", None)
+            children = _synchronize_public_text(item["items"])
+            if children is not item["items"]:
+                updated = {**item, "items": children}
+        elif item.get("type") == "assistant_output":
+            target = item.get("set", item)
+            messages = target.get("messages") or []
+            text = messages[-1].get("content") if messages else None
+            if isinstance(text, str):
+                if target.get("content") != text:
+                    target = {**target, "content": text}
+                    updated = {**item, "set": target} if "set" in item else target
+                if "content" in item.get("append", {}):
+                    updated = {
+                        **updated,
+                        "append": {k: v for k, v in item["append"].items() if k != "content"},
+                    }
+        if updated is not item:
+            if result is items:
+                result = items.copy()
+            result[index] = updated
+    return result
 
 
 def _frame(kind: str, data: JsonObject) -> str:
     encoded = json.dumps(data, separators=(",", ":"))
     return f"id: {data['sequence']}\nevent: {kind}\ndata: {encoded}\n\n"
+
+
+async def _wait_for_batch(run: Run, remaining: float) -> None:
+    try:
+        async with asyncio.timeout(remaining):
+            await run.wait_settled()
+    except TimeoutError:
+        pass
+
+
+class _StreamSnapshot:
+    """The reader's last full diff base plus text already sent since that base."""
+
+    def __init__(self, snapshot: JsonObject, known: set[str] | None) -> None:
+        self.snapshot = snapshot
+        self.sequence = snapshot["sequence"]
+        self.run = next(row for row in snapshot["items"] if row["type"] == "assistant_run")
+        self.known = known
+        self.text_child: JsonObject | None = None
+        self.sent: list[str] = []
+
+    def append(self, run: Run, projection: RunTimeline) -> JsonObject | None:
+        delta = projection.appended_text_since(self.sequence)
+        if delta is None or run.status != RunStatus.RUNNING:
+            return None
+        child_id, kind, suffix = delta
+        if self.text_child is None:
+            if self.known is not None and child_id not in self.known:
+                return None
+            child = next((item for item in self.run["items"] if item["id"] == child_id), None)
+            # A visible whitespace-only answer can still become a hidden [SILENT].
+            if child is None or not child.get("streaming") or not child["content"].strip():
+                return None
+            self.text_child = child
+        if self.text_child["id"] != child_id:
+            return None
+        base = self.sequence
+        self.sequence = projection.sequence
+        self.sent.append(suffix)
+        run_fields = {"id": self.run["id"]}
+        if self.run.get("toolCallCount") != run.tool_call_count:
+            run_fields["toolCallCount"] = run.tool_call_count
+        return {
+            "run_id": run.id,
+            "sequence": self.sequence,
+            "base_sequence": base,
+            "run": run_fields,
+            "upsert": [],
+            "remove": [],
+            "children": [],
+            "remove_children": [],
+            "terminal": False,
+            "child_updates": [
+                {"id": child_id, "type": kind, "append": {"content": suffix}, "set": {}}
+            ],
+            "state": _run_state(run, projection),
+            **({"positions": {}, "windowed": True} if self.known is not None else {}),
+        }
+
+    def diff_base(self) -> JsonObject:
+        child = self.text_child
+        if child is None:
+            return self.snapshot
+        # Only a structural change needs the complete text the client holds.
+        updated = {**child, "content": child["content"] + "".join(self.sent)}
+        row = {
+            **self.run,
+            "items": [updated if item is child else item for item in self.run["items"]],
+        }
+        return {
+            **self.snapshot,
+            "sequence": self.sequence,
+            "items": [row if item is self.run else item for item in self.snapshot["items"]],
+        }
 
 
 async def sse_timeline(
@@ -618,6 +714,8 @@ async def sse_timeline(
         for child in item["items"]
         if child["type"] != "history_gap"
     }
+    cursor = _StreamSnapshot(previous, known_children if child_limit else None)
+    del previous, initial
     changed_task: asyncio.Task[None] | None = None
     shutdown_task = (
         asyncio.create_task(shutdown_event.wait(), name=f"timeline-shutdown:{run.id}")
@@ -627,7 +725,7 @@ async def sse_timeline(
     try:
         while True:
             changed_task = asyncio.create_task(
-                run.wait_timeline_change(previous["sequence"]), name=f"timeline-next:{run.id}"
+                run.wait_timeline_change(cursor.sequence), name=f"timeline-next:{run.id}"
             )
             waiting: set[asyncio.Task[Any]] = {changed_task}
             if shutdown_task is not None:
@@ -644,16 +742,19 @@ async def sse_timeline(
                     break
                 yield "event: heartbeat\ndata: {}\n\n"
             remaining = next_frame_at - monotonic()
-            if remaining > 0:
-                await _sleep(remaining)
-            current = capture_run_timeline(run, projection)
-            assert current is not None
-            patch = (
-                window_timeline_update(previous, current, known_children)
-                if child_limit
-                else timeline_update(previous, current)
-            )
-            previous = current
+            if remaining > 0 and run.status == RunStatus.RUNNING:
+                await _wait_for_batch(run, remaining)
+            patch = cursor.append(run, projection)
+            if patch is None:
+                current = capture_run_timeline(run, projection)
+                assert current is not None
+                base = cursor.diff_base()
+                patch = (
+                    window_timeline_update(base, current, known_children)
+                    if child_limit
+                    else timeline_update(base, current)
+                )
+                cursor = _StreamSnapshot(current, known_children if child_limit else None)
             public = await _public_frame(
                 state,
                 patch,
@@ -667,7 +768,7 @@ async def sse_timeline(
             next_frame_at = monotonic() + batch_interval_seconds
             yield frame
             del frame
-            if current["terminal"]:
+            if patch["terminal"]:
                 return
     finally:
         tasks = [task for task in (changed_task, shutdown_task) if task is not None]

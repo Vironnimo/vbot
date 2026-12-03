@@ -142,13 +142,13 @@ async def stream_responses_sse(
             if line:
                 event_lines.append(line)
                 continue
-            for delta in iter_responses_sse_deltas_with_state(event_lines, state):
+            for delta in _responses_line_deltas(event_lines, state):
                 yield delta
                 if delta.get("type") == "finish":
                     return
             event_lines = []
         if event_lines:
-            for delta in iter_responses_sse_deltas_with_state(event_lines, state):
+            for delta in _responses_line_deltas(event_lines, state):
                 yield delta
                 if delta.get("type") == "finish":
                     return
@@ -167,6 +167,14 @@ def iter_responses_sse_deltas_with_state(
 ) -> Iterator[dict[str, Any]]:
     """Parse Responses SSE lines using caller-owned stream state."""
 
+    return _responses_line_deltas(
+        (line for chunk in lines for line in split_stream_lines(chunk)), state
+    )
+
+
+def _responses_line_deltas(
+    lines: Iterable[str], state: ResponsesStreamState
+) -> Iterator[dict[str, Any]]:
     for event_name, event_data in _iter_sse_events(lines):
         usage = responses_error_usage_delta(event_name, event_data, state)
         if usage is not None:
@@ -247,20 +255,19 @@ def normalize_responses_stream_event(
 def _iter_sse_events(lines: Iterable[str]) -> Iterator[tuple[str, Mapping[str, Any]]]:
     event_name = ""
     data_parts: list[str] = []
-    for raw_chunk in lines:
-        for line in split_stream_lines(raw_chunk):
-            if not line:
-                yield from _flush_sse_event(event_name, data_parts)
-                event_name = ""
-                data_parts = []
-                continue
-            if line.startswith(":"):
-                continue
-            if line.startswith("event:"):
-                event_name = line[len("event:") :].strip()
-                continue
-            if line.startswith("data:"):
-                data_parts.append(line[len("data:") :].strip())
+    for line in lines:
+        if not line:
+            yield from _flush_sse_event(event_name, data_parts)
+            event_name = ""
+            data_parts = []
+            continue
+        if line.startswith(":"):
+            continue
+        if line.startswith("event:"):
+            event_name = line[len("event:") :].strip()
+            continue
+        if line.startswith("data:"):
+            data_parts.append(line[len("data:") :].strip())
     yield from _flush_sse_event(event_name, data_parts)
 
 

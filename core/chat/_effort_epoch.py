@@ -23,15 +23,11 @@ import json
 import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, cast
+from typing import cast
 
 from core.chat.messages import ChatMessage, JsonObject
-from core.prompts.pinned_context import PINNED_THINKING_EFFORT_SLOT
 from core.providers.reasoning import normalize_thinking_effort
 from core.sessions import EFFORT_CHANGE_NOTE_PREFIX, is_effort_change_note
-
-if TYPE_CHECKING:
-    from core.sessions import ChatSessionManager, SessionAddress
 
 EFFORT_PIN_VERSION = 1
 EFFORT_CHANGE_NOTE_VERSION = 1
@@ -171,25 +167,3 @@ class EffortState:
         """Return this state after *change*."""
 
         return replace(self, current=change.effort)
-
-
-def ensure_effort_pin(
-    sessions: ChatSessionManager, address: SessionAddress, effort: str
-) -> EffortPin:
-    """Return the Session's effort pin, pinning *effort* for an epoch that has none.
-
-    A concurrent request may have pinned a readable value meanwhile; every
-    request then uses it.
-    """
-
-    stored = EffortPin.from_payload(sessions.prompt_pin(address, PINNED_THINKING_EFFORT_SLOT))
-    if stored is not None:
-        return stored
-    pin = EffortPin.start(effort)
-    pinned = sessions.ensure_prompt_pin(
-        address,
-        PINNED_THINKING_EFFORT_SLOT,
-        pin.to_payload(),
-        lambda current: EffortPin.from_payload(current) is not None,
-    )
-    return EffortPin.from_payload(pinned) or pin

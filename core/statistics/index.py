@@ -75,6 +75,7 @@ from core.utils.errors import VBotError
 from core.utils.logging import get_logger
 
 if TYPE_CHECKING:
+    from core.statistics._extensions import ExtensionSliceKey
     from core.usage import UsageRecorder
 
 JsonObject = dict[str, Any]
@@ -327,6 +328,7 @@ class StatisticsScope:
     display_key: str
     summaries: tuple[JsonObject, ...]
     owner_name: str | None = None
+    extension: ExtensionSliceKey | None = None
 
 
 @dataclass(frozen=True)
@@ -349,6 +351,7 @@ class IndexView:
 
     connection: sqlite3.Connection
     sessions: Mapping[tuple[str, str, str], IndexedSession]
+    scopes: Sequence[StatisticsScope]
 
     def session(
         self, project_id: str | None, agent_id: str, session_id: str
@@ -402,7 +405,7 @@ class StatisticsIndex:
     def read[Result](
         self,
         sessions: StatisticsSessionSource,
-        scopes: Sequence[StatisticsScope],
+        scopes: Sequence[StatisticsScope] | Callable[[], Sequence[StatisticsScope]],
         consume: Callable[[IndexView], Result],
         *,
         prune: bool = True,
@@ -421,7 +424,6 @@ class StatisticsIndex:
         minutes) raises :class:`StatisticsUnavailableError`. After
         :meth:`close` it raises :class:`~core.database.DatabaseUnavailableError`.
         """
-        sources = _Sources(sessions, scopes, prune, usage_recorder, pricing_lookup)
         if not self._lock.acquire(timeout=_WRITE_PATIENCE_S):
             if self._database.is_closed():
                 raise DatabaseUnavailableError(f"{self._database.spec.name} is closed")
@@ -429,6 +431,10 @@ class StatisticsIndex:
         try:
             if self._database.is_closed():
                 raise DatabaseUnavailableError(f"{self._database.spec.name} is closed")
+            # Take a full discovery snapshot after any previous reader has
+            # finished, so waiting for a rebuild cannot age its versions.
+            selected = scopes() if callable(scopes) else scopes
+            sources = _Sources(sessions, selected, prune, usage_recorder, pricing_lookup)
             return self._recovering_read(sources, consume)
         except (_SourceFailureError, UsageSourceError) as failure:
             raise failure.error from failure.error.__cause__
@@ -546,7 +552,7 @@ def _reconcile_and_consume[Result](
     connection.execute("SAVEPOINT statistics_consume")
     try:
         _drop_temporary_tables(connection)
-        value = consume(IndexView(connection, indexed))
+        value = consume(IndexView(connection, indexed, sources.scopes))
         _drop_temporary_tables(connection)
     except Exception as error:
         if not connection.in_transaction:
@@ -637,7 +643,15 @@ def _reconcile(
                 summary,
                 (owner_name, int(summary.get("is_subagent_session") is True)),
             )
-    versions = _source(sessions.list_history_versions, [entry.address for entry in listed.values()])
+    versions = {
+        entry.address: (str(entry.summary["generation_id"]), int(entry.summary["history_revision"]))
+        for entry in listed.values()
+        if "history_revision" in entry.summary and "generation_id" in entry.summary
+    }
+    # Exact-address readers can supply just an id, independent of full discovery.
+    missing = [entry.address for entry in listed.values() if entry.address not in versions]
+    if missing:
+        versions.update(_source(sessions.list_history_versions, missing))
     versions = {
         entry.address: version
         for entry in listed.values()

@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 from core.database.errors import DatabaseUnavailableError
 from core.runs import RunStatus
+from core.sessions._execution_store import TRANSCRIPT_WRITE_PATIENCE_S
 from core.sessions._types import (
     JsonObject,
     SessionAddress,
@@ -74,7 +75,7 @@ class SessionRunPersistence:
         address = SessionAddress(
             project_id=run.project_id, agent_id=run.agent_id, session_id=run.session_id
         )
-        await self._store.run_async(
+        await self._store.write_async(
             self._store.execution.record_approval_wait, address, run.id, request_id, wait
         )
 
@@ -105,13 +106,13 @@ class SessionRunPersistence:
             history_edit=run.history_edit,
         )
         try:
-            await self._store.run_async(self._admit, address, admission)
+            await self._store.write_async(self._admit, address, admission)
         except DatabaseUnavailableError:
             # Re-admitting this exact Run and receipt is idempotent, even after
             # a lost acknowledgement. No executor has run yet.
             _LOGGER.warning("Retrying Session admission after storage failure (run=%s)", run.id)
             await sleep_for_retry(0)
-            await self._store.run_async(self._admit, address, admission)
+            await self._store.write_async(self._admit, address, admission)
 
     def _admit(self, address: SessionAddress, admission: SessionRunAdmission) -> None:
         for run_id in self._store.execution.admit_run(address, admission):
@@ -145,4 +146,9 @@ class SessionRunPersistence:
                 )
             ),
         )
-        return await self._store.run_async(self._store.execution.finish_run, address, completion)
+        return await self._store.write_async(
+            self._store.execution.finish_run,
+            address,
+            completion,
+            patience_s=TRANSCRIPT_WRITE_PATIENCE_S,
+        )

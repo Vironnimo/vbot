@@ -818,7 +818,7 @@ class _ProjectedMessage:
 
 class _HistoryDelivery:
     def project_message(self, message: JsonObject) -> JsonObject:
-        if message.get("role") != "assistant":
+        if message.get("role") != "assistant" or not message.get("output_files"):
             return dict(message)
         return {**message, "content": "[report](/api/files/capability.signature)"}
 
@@ -1172,7 +1172,12 @@ async def test_extension_page_history_windows_runs_and_pages_their_earlier_steps
     run = next(item for item in history["items"] if item["type"] == "assistant_run")
     gap, *latest = run["items"]
     assert gap["type"] == "history_gap"
-    assert [child["position"] for child in latest] == [4, 5]
+    # Four answer rows and one Tool row; its Assistant declaration has no text.
+    assert [(child["type"], child["position"]) for child in latest] == [
+        ("assistant_output", 3),
+        ("tool_call", 4),
+    ]
+    assert latest[0]["content"] == steps[3].content
     assert [message["role"] for message in history["messages"]] == ["user"]
     assert history["file_urls"] == ["/api/files/capability.signature"]
 
@@ -1189,7 +1194,7 @@ async def test_extension_page_history_windows_runs_and_pages_their_earlier_steps
         **children,
         **params,
     )
-    assert [child["position"] for child in page["items"][1:]] == [2, 3]
+    assert [child["position"] for child in page["items"][1:]] == [1, 2]
     assert page["has_more"] is True
     assert page["file_urls"] == ["/api/files/capability.signature"]
 

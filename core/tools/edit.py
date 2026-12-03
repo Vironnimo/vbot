@@ -44,6 +44,7 @@ from core.tools._patch_syntax import _Operation, _PatchError
 from core.tools._permission_preflight import authorize_paths
 from core.tools._replacement_requests import content_operation, replacement_operation
 from core.tools._ssh_files import FileTarget, SshFiles, file_access
+from core.tools._tool_display import _builtin_display
 from core.tools.availability import TOOL_ACTIVATION_FOLLOWS
 from core.tools.file_state import FileReadState
 from core.tools.model_names import model_tool_name
@@ -642,7 +643,10 @@ def register_edit_tools(registry: ToolRegistry, *, file_state: FileReadState) ->
             unadvertised_parameters={_PAGE_ID: {}},
             secret_sinks=sinks,
             result_schema=_RESULT_SCHEMA,
-            display=ToolDisplay(parts_builder=parts, hidden_argument_keys=hidden, details=True),
+            display=_builtin_display(
+                ToolDisplay(parts_builder=parts, hidden_argument_keys=hidden, details=True),
+                "argument_paths",
+            ),
         )
 
 

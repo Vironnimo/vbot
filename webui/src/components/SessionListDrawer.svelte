@@ -241,13 +241,7 @@
         liveActivity,
         null,
         sessionActivity,
-      ).map((session) => ({
-        ...session,
-        // Named in the row's details card, not on the row.
-        owner_name:
-          agentNames[session.agent_address] ||
-          parseAgentAddress(session.agent_address).agentId,
-      }));
+      );
       return {
         ...group,
         key: projectGroupKey(group.projectId),
@@ -935,7 +929,7 @@
         {#if group.sessions.length > 0}
           <ul class="session-drawer__list session-group__list">
             {#each group.sessions as session (sessionRowKey(session))}
-              {@render sessionRow(session, group.sessions)}
+              {@render sessionRow(session, group.sessions, true)}
             {/each}
           </ul>
         {:else}
@@ -972,7 +966,11 @@
   </section>
 {/snippet}
 
-{#snippet sessionRow(session, rowSessions = list.sessionsWithLiveActivity)}
+{#snippet sessionRow(
+  session,
+  rowSessions = list.sessionsWithLiveActivity,
+  byProject = false,
+)}
   {@const marker = sessionMarker(session)}
   <!-- Right click anywhere on the row opens its menu; the context menu key
          on the row's button is the keyboard path. -->
@@ -1018,6 +1016,10 @@
           }}
           use:tooltip={() =>
             sessionHoverDetails(session, {
+              ownerName: byProject
+                ? agentNames[session.agent_address] ||
+                  parseAgentAddress(session.agent_address).agentId
+                : undefined,
               sessions: rowSessions,
               agents: rosterAgents,
             })}

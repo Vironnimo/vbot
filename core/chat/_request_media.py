@@ -24,7 +24,7 @@ from core.providers.adapter import TOOL_RESULT_CONTENT_BLOCKS_FIELD
 
 if TYPE_CHECKING:
     from core.chat._run_state import RequestBuildInputs
-    from core.sessions import ChatSession, ChatSessionManager
+    from core.sessions import ChatSession, ChatSessionManager, PromptStateSnapshot
 
 
 class RequestMedia:
@@ -44,6 +44,7 @@ class RequestMedia:
         session: ChatSession,
         inputs: RequestBuildInputs,
         input_modalities: frozenset[str],
+        prompt_state: PromptStateSnapshot | None,
     ) -> list[JsonObject]:
         """Resolve the active user/Tool media and apply the Session's image-retirement pin."""
         if self._attachment_resolver is None:
@@ -82,17 +83,15 @@ class RequestMedia:
             )
         image_budget = inputs.image_budget or RequestImageBudget()
         if not image_budget.restored:
-            retirement_pin = await _CHAT_TRANSFORM_WORKERS.run(
-                self._sessions.prompt_pin,
-                session.address,
-                PINNED_IMAGE_RETIREMENT_SLOT,
+            if prompt_state is None:
+                prompt_state = await self._sessions.run_async(
+                    self._sessions.prompt_state_snapshot, session.address
+                )
+            await _CHAT_TRANSFORM_WORKERS.run(
+                image_budget.restore,
+                prompt_state.pins.get(PINNED_IMAGE_RETIREMENT_SLOT),
+                prompt_state.pins.get(PINNED_IMAGE_DELIVERY_SLOT),
             )
-            delivery_pin = await _CHAT_TRANSFORM_WORKERS.run(
-                self._sessions.prompt_pin,
-                session.address,
-                PINNED_IMAGE_DELIVERY_SLOT,
-            )
-            await _CHAT_TRANSFORM_WORKERS.run(image_budget.restore, retirement_pin, delivery_pin)
         return await _CHAT_TRANSFORM_WORKERS.run(
             limit_request_images,
             request_messages,

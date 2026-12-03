@@ -6,16 +6,20 @@ import hashlib
 import json
 import platform
 import stat
+import sys
 import time
 from functools import lru_cache
 from os import stat_result
 from pathlib import Path
 
+from core.utils.host_platform import host_machine
+
 RESOURCE_ROOT = Path(__file__).resolve().parents[2] / "resources"
 
 
 def target_platform() -> str:
-    machine = platform.machine().lower()
+    machine = host_machine()
+    system = "Windows" if sys.platform == "win32" else platform.system()
     architecture = {
         "amd64": "x86_64",
         "x86_64": "x86_64",
@@ -30,9 +34,9 @@ def target_platform() -> str:
         ("Linux", "aarch64"): "aarch64-unknown-linux-gnu",
         ("Linux", "armv7"): "armv7-unknown-linux-gnueabihf",
     }
-    target = targets.get((platform.system(), architecture or ""))
+    target = targets.get((system, architecture or ""))
     if target is None:
-        raise ValueError(f"No bundled search engine for {platform.system()} {machine}.")
+        raise ValueError(f"No bundled search engine for {system} {machine}.")
     return target
 
 

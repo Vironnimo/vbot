@@ -11,6 +11,7 @@ import threading
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
@@ -29,12 +30,14 @@ from core.tools.apply_patch import APPLY_PATCH_TOOL_PARAMETERS
 from core.tools.calendar import CALENDAR_TOOL_PARAMETERS
 from core.tools.channel import CHANNEL_SEND_TOOL_PARAMETERS
 from core.tools.cron import CRON_TOOL_PARAMETERS
+from core.tools.edit import register_edit_tools
+from core.tools.file_state import FileReadState
 from core.tools.image import ANALYZE_IMAGE_TOOL_PARAMETERS, GENERATE_IMAGE_TOOL_PARAMETERS
 from core.tools.memory import MEMORY_TOOL_PARAMETERS
 from core.tools.project import PROJECT_TOOL_PARAMETERS
 from core.tools.read import READ_TOOL_PARAMETERS
 from core.tools.session_search import SESSION_SEARCH_TOOL_PARAMETERS
-from core.tools.shell import SHELL_TOOL_PARAMETERS
+from core.tools.shell import SHELL_TOOL_PARAMETERS, register_shell_tool
 from core.tools.skill import SKILL_TOOL_PARAMETERS
 from core.tools.skill_manage import SKILL_MANAGE_TOOL_PARAMETERS
 from core.tools.speech import GENERATE_SPEECH_TOOL_PARAMETERS
@@ -43,6 +46,7 @@ from core.tools.subagent import SUBAGENT_TOOL_PARAMETERS
 from core.tools.tools import display_results, display_text, run_tool_worker
 from core.tools.web_fetch import WEB_FETCH_TOOL_PARAMETERS
 from core.tools.web_search import WEB_SEARCH_TOOL_PARAMETERS
+from tests.core.tools.read_test_support import read_registry
 from tests.core.tools.tools_test_support import JsonObject, make_context, read_file_handler
 
 # --- Result envelopes ---------------------------------------------------------
@@ -218,6 +222,122 @@ async def test_display_accepts_only_the_current_publication_and_builder(
     assert payload["details"] == ([marker] if change == "reword" else [])
     if change in {"unregister_queued", "replace_running"}:
         assert payload["hidden_argument_keys"] == ["input"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("profile", ["shell", "large_shell", "read", "extension", "replaced"])
+async def test_only_small_audited_memory_displays_render_inline(
+    monkeypatch: pytest.MonkeyPatch, profile: str, tmp_path: Path
+) -> None:
+    registry = read_registry()
+    register_shell_tool(registry, Mock())
+    name = "read" if profile == "read" else "bash"
+    arguments = {"path": "file.txt"} if name == "read" else {"command": "echo test"}
+    result = tool_success({"output": "x" * (8192 if profile == "large_shell" else 1)})
+    context = make_context(name, cwd=tmp_path)
+    if profile in {"extension", "replaced"}:
+        shell = registry.get(name)
+        registry.unregister(name)
+        display = (
+            replace(shell.display, summary_builder=lambda _: "custom")
+            if profile == "replaced"
+            else shell.display
+        )
+        registry.register(
+            name,
+            shell.description,
+            shell.parameters,
+            shell.handler,
+            open_input_schema=True,
+            extension="display_owner" if profile == "extension" else None,
+            display=display,
+        )
+    threads: list[int] = []
+    render = ToolDisplay.to_payload
+
+    def observe(self: ToolDisplay, received: Any, **kwargs: Any) -> JsonObject:
+        threads.append(threading.get_ident())
+        if profile in {"extension", "replaced"}:
+            received["changed"] = True
+            kwargs["result"]["data"]["changed"] = True
+        return render(self, received, **kwargs)
+
+    monkeypatch.setattr(ToolDisplay, "to_payload", observe)
+    payload = await registry.display_for_chat(name, arguments, context=context, result=result)
+
+    assert len(threads) == 1
+    assert (threads[0] == threading.get_ident()) is (profile == "shell")
+    assert "changed" not in arguments and "changed" not in result["data"]
+    assert payload["summary"] == ("file.txt" if name == "read" else "echo test")
+    if name == "read":
+        assert payload["primary"][0]["full_value"] == (tmp_path / "file.txt").as_posix()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("expired", "failed"), [(True, False), (False, False), (False, True)])
+async def test_file_display_fallback_only_masks_the_failure_notice(
+    monkeypatch: pytest.MonkeyPatch, expired: bool, failed: bool, tmp_path: Path
+) -> None:
+    from core.tools import _tool_display_workers as workers
+
+    registry = ToolRegistry()
+    register_edit_tools(registry, file_state=FileReadState())
+    original = registry.get("write")
+    context = make_context("write", cwd=tmp_path)
+    result = (
+        tool_failure("denied", "Access denied")
+        if failed
+        else tool_success({"content": "large file body" * 4096})
+    )
+    entered = asyncio.Event()
+    release = threading.Event()
+    loop = asyncio.get_running_loop()
+    now = 1.0
+    monkeypatch.setattr(workers, "monotonic", lambda: now)
+    monkeypatch.setattr(workers, "_DISPLAY_SECONDS", 5.0)
+    masked: list[Any] = []
+    mask = type(context).mask_prepared_secrets
+
+    def record_mask(call_context: Any, value: Any, **kwargs: Any) -> Any:
+        masked.append(value)
+        return mask(call_context, value, **kwargs)
+
+    def resolve(_context: Any, path: str, **_kwargs: Any) -> Path:
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(5)
+        return tmp_path / path
+
+    monkeypatch.setattr(type(context), "mask_prepared_secrets", record_mask)
+    monkeypatch.setattr(type(context), "resolve_path", resolve)
+    call = asyncio.create_task(
+        registry.display_for_chat(
+            "write", {"path": "file.txt", "content": "private"}, context=context, result=result
+        )
+    )
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        if expired:
+            now += 6
+        else:
+            registry.unregister(original.name)
+            registry.register(
+                original.name,
+                "New owner.",
+                {"type": "object"},
+                read_file_handler,
+                extension="new_owner",
+                display=ToolDisplay(summary_fields=("content",)),
+            )
+    finally:
+        release.set()
+    payload = await call
+    assert payload["summary"] == ""
+    assert "content" in payload["hidden_argument_keys"]
+    assert payload["details"] == (
+        [{"type": "notice", "level": "error", "text": "Access denied"}] if failed else []
+    )
+    assert all(value is not result for value in masked)
+    assert not any(isinstance(value, dict) and "data" in value for value in masked)
 
 
 def _text_part(value: str) -> JsonObject:

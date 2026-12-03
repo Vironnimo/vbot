@@ -425,7 +425,7 @@ class Run:
         # Attached readers may retain this object through settlement; late
         # readers reconstruct the finished Run from canonical Session history.
         self.timeline: RunTimeline | None = RunTimeline(run_id, timestamp=self.created_at)
-        self._timeline_changed = asyncio.Event()
+        self._timeline_changed: asyncio.Event | None = None
         self.updated_at = self.created_at
         self.result: Any | None = None
         self.error: BaseException | None = None
@@ -859,15 +859,20 @@ class Run:
         self._next_sequence += 1
         if self.timeline is not None:
             try:
-                self.timeline.apply(event.to_dict())
+                if event_type not in {
+                    ASSISTANT_OUTPUT_DELTA_EVENT,
+                    REASONING_DELTA_EVENT,
+                } or not self.timeline.append_text_delta(event_type, event.payload, event.sequence):
+                    self.timeline.apply(event.to_dict())
             except Exception:
                 if event_type not in TERMINAL_EVENT_TYPES:
                     raise
                 # The outcome is already committed. A broken live projection
                 # must still wake subscribers and release the Session Queue.
                 _LOGGER.exception("Terminal timeline update failed for Run %s", self.id)
-        changed, self._timeline_changed = self._timeline_changed, asyncio.Event()
-        changed.set()
+        if self._timeline_changed is not None:
+            self._timeline_changed.set()
+            self._timeline_changed = None
         self._event_stream.publish(event)
         self.updated_at = event.timestamp
         if self.compaction_state != "unavailable":
@@ -881,10 +886,13 @@ class Run:
     async def wait_timeline_change(self, after_sequence: int) -> None:
         """Wait for newer semantic output without retaining a queue of deltas."""
         while self.last_sequence <= after_sequence:
-            changed = self._timeline_changed
-            await changed.wait()
+            if self._timeline_changed is None:
+                self._timeline_changed = asyncio.Event()
+            await self._timeline_changed.wait()
 
-    async def subscribe(self, *, after_sequence: int = 0) -> AsyncGenerator[RunEvent]:
+    async def subscribe(
+        self, *, after_sequence: int = 0, exclude_types: frozenset[str] = frozenset()
+    ) -> AsyncGenerator[RunEvent]:
         """Replay retained events, then stream live events until a terminal event.
 
         A subscription opened after the Run finished replays only the settled
@@ -894,6 +902,7 @@ class Run:
             self._event_stream.subscribe(
                 after_sequence=after_sequence,
                 live=self.status == RunStatus.RUNNING,
+                include=(lambda event: event.type not in exclude_types) if exclude_types else None,
             )
         ) as events:
             async for event in events:
@@ -923,9 +932,13 @@ class Run:
     def _mark_admitted(self) -> None:
         self._admitted.set()
 
+    async def wait_settled(self) -> None:
+        """Wait for any terminal outcome without reading its result or error."""
+        await self._done.wait()
+
     async def wait(self) -> Any:
         """Wait for terminal state and return the run result."""
-        await self._done.wait()
+        await self.wait_settled()
         if self.status == RunStatus.CANCELLED:
             raise RunCancelledError(f"run cancelled: {self.id}")
         if self.status == RunStatus.INTERRUPTED and self.error is not None:

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping, Sequence
 from contextlib import aclosing
+from contextvars import ContextVar
 from functools import partial
 from typing import TYPE_CHECKING, Any, Self, override
 
@@ -50,6 +51,7 @@ from core.providers._chat_completions_constants import (
 )
 from core.providers._chat_completions_stream import (
     _normalize_openai_stream_chunk,
+    flush_reasoning_details,
 )
 from core.providers._chat_completions_wire import (
     _apply_openai_tools,
@@ -150,6 +152,13 @@ __all__ = [
 ]
 
 _LOGGER = get_logger("providers.openai_compatible")
+
+
+# A multi-wire Adapter may route estimation through its own override. Lend the
+# Chat wire only when that override delegates this same request back here.
+_BUDGET_CHAT_WIRE: ContextVar[
+    tuple[OpenAICompatibleAdapter, object, str, list[dict[str, Any]]] | None
+] = ContextVar("budget_chat_wire", default=None)
 
 
 class OpenAICompatibleAdapter(ProviderAdapter):
@@ -451,6 +460,19 @@ class OpenAICompatibleAdapter(ProviderAdapter):
         return _to_openai_user_content_part(part)
 
     @override
+    def request_estimate_step_overlap(self) -> int | None:
+        # The Chat Completions renderer keeps each complete Tool batch together.
+        # Joining two nonempty wire arrays replaces two brackets with one comma.
+        estimate = getattr(self.estimate_request_input_tokens, "__func__", None)
+        render = getattr(self._format_messages, "__func__", None)
+        if (
+            estimate is OpenAICompatibleAdapter.estimate_request_input_tokens
+            and render is OpenAICompatibleAdapter._format_messages
+        ):
+            return 1
+        return None
+
+    @override
     def estimate_request_input_tokens(
         self,
         messages: Sequence[Mapping[str, Any]],
@@ -460,11 +482,22 @@ class OpenAICompatibleAdapter(ProviderAdapter):
     ) -> int:
         """Count the rendered Chat request, including only its selected reasoning class."""
         profile = self.wire_profile(model_id)
-        wire = self._format_messages(messages, model_id, profile)
+        budget_wire = _BUDGET_CHAT_WIRE.get()
+        if (
+            budget_wire is not None
+            and budget_wire[0] is self
+            and budget_wire[1] is messages
+            and budget_wire[2] == model_id
+        ):
+            wire = budget_wire[3]
+        else:
+            wire = self._format_messages(messages, model_id, profile)
         tokens, _ = estimate_structured_tokens(wire, model_id=model_id)
         if tools and profile.request.forwards_tools:
             tool_tokens, _ = estimate_structured_tokens(
-                render_tool_definitions(list(tools), profile=profile.request.tool_schema),
+                render_tool_definitions(
+                    tools, profile=profile.request.tool_schema, copy_parameters=False
+                ),
                 model_id=model_id,
             )
             tokens += tool_tokens
@@ -490,11 +523,13 @@ class OpenAICompatibleAdapter(ProviderAdapter):
         if id_profile is not None:
             messages = normalize_tool_call_ids(messages, id_profile)
         selected_effort = _selected_thinking_effort(request_kwargs)
-        self._apply_model_output_limit(request_kwargs, model_id, messages)
-        payload: dict[str, Any] = {
-            "model": model_id,
-            "messages": self._format_messages(messages, model_id, profile),
-        }
+        formatted = self._format_messages(messages, model_id, profile)
+        token = _BUDGET_CHAT_WIRE.set((self, messages, model_id, formatted))
+        try:
+            self._apply_model_output_limit(request_kwargs, model_id, messages)
+        finally:
+            _BUDGET_CHAT_WIRE.reset(token)
+        payload: dict[str, Any] = {"model": model_id, "messages": formatted}
         _apply_openai_tools(payload, request_kwargs, profile=rules.tool_schema)
         unrendered = set(payload)
         self._apply_reasoning(payload, request_kwargs, model_id)
@@ -969,6 +1004,8 @@ class OpenAICompatibleAdapter(ProviderAdapter):
                     if isinstance(field, str):
                         self.wire.observe_reasoning_field(model_id, field)
                         observed_reasoning_field = True
+            for delta in flush_reasoning_details(normalization_state):
+                yield delta
             if not seen_done_marker:
                 raise NetworkError("Stream ended without [DONE] marker")
         except httpx.TimeoutException as exc:

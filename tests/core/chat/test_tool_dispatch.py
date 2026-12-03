@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import threading
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -13,6 +14,7 @@ from typing import Any
 import pytest
 
 from core.agents._types import ScopedDelegationBinding
+from core.chat import _tool_registry
 from core.chat._skill_activation import _activate_triggered_skills
 from core.chat.messages import ChatMessage, JsonObject
 from core.runs import TOOL_CALL_RESULT_EVENT, TOOL_CALL_STARTED_EVENT, RunKind
@@ -518,7 +520,8 @@ async def test_discovered_keys_in_failures_and_display_are_captured_or_withheld(
 
     def handler(context: ToolContext, _arguments: JsonObject) -> JsonObject:
         if surface == "error":
-            return tool_failure("fixture_error", f"Rejected {value}")
+            # A large payload is scanned on a worker before Chat can publish it.
+            return tool_failure("fixture_error", ("diagnostic line\n" * 512) + f"Rejected {value}")
         if surface == "field_name":
             return tool_success(
                 {
@@ -529,6 +532,16 @@ async def test_discovered_keys_in_failures_and_display_are_captured_or_withheld(
             )
         context.add_display_notice("info", value)
         return tool_success({"done": True})
+
+    projection_threads = []
+    leaving = _tool_registry._leaving_call
+
+    def observe_mask(masker: Any, item: Any) -> Any:
+        if isinstance(item, dict) and (item.get("error") or {}).get("code") == "fixture_error":
+            projection_threads.append(threading.get_ident())
+        return leaving(masker, item)
+
+    monkeypatch.setattr(_tool_registry, "_leaving_call", observe_mask)
 
     def fail(_change: Any) -> None:
         raise OSError(f"Cannot store {value}")
@@ -547,6 +560,8 @@ async def test_discovered_keys_in_failures_and_display_are_captured_or_withheld(
         [secret] = secrets.all()
         assert secret.lifetime == "session"
         assert "{{secret:GITHUB_TOKEN}}" in json.dumps(completed.payload)
+        if surface == "error":
+            assert projection_threads and threading.get_ident() not in projection_threads
         if surface == "field_name":
             assert completed.payload["result"]["data"] == {
                 "{{secret:GITHUB_TOKEN}} [3]": "quota",

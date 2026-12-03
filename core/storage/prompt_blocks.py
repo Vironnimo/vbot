@@ -30,8 +30,10 @@ an edit; only an explicit layout reset replaces it.
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Callable, Sequence
+from functools import lru_cache
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
@@ -41,7 +43,6 @@ from core.config_validation import (
     JsonValidationReport,
     add_error,
     child_path,
-    load_validated_json_file,
     validate_json_file,
     validate_non_empty_string,
 )
@@ -59,7 +60,8 @@ from core.json_documents import (
 from core.prompts import LayoutEntry
 from core.settings import is_valid_agent_id
 from core.storage.errors import StorageError
-from core.utils.atomic import atomic_write_text
+from core.storage.prompt_reads import missing_prompt_file, read_prompt_text
+from core.utils.atomic import atomic_write_text, read_replaced_text
 from core.utils.file_status import exists_strict
 from core.utils.ids import has_id_entry
 
@@ -130,6 +132,22 @@ LAYOUT_FORMAT = JsonDocumentFormat(
     validate=validate_prompt_layout_data,
     sort_keys=True,
 )
+
+
+@lru_cache(maxsize=128)
+def _parse_layout(text: str) -> tuple[LayoutEntry, ...]:
+    data = json.loads(text)
+    errors = [issue for issue in validate_prompt_layout_data(data) if issue.severity == "error"]
+    if errors:
+        raise JsonConfigValidationError(
+            "; ".join(f"{issue.path}: {issue.message}" for issue in errors),
+            diagnostics=tuple(errors),
+        )
+    modeled = strip_unknown_fields(data, LAYOUT_SHAPE)
+    return tuple(
+        LayoutEntry(id=entry["id"], enabled=entry.get("enabled", True), source=entry.get("source"))
+        for entry in modeled["entries"]
+    )
 
 
 class PromptBlockStore:
@@ -205,23 +223,14 @@ class PromptBlockStore:
 
         layout_path = self.layout_path(scope)
         try:
-            data = load_validated_json_file(
-                layout_path, validate_prompt_layout_data, missing_ok=True
-            )
-        except (JsonConfigValidationError, OSError) as exc:
-            _LOGGER.warning("Ignoring prompt layout that failed to load: %s", exc)
+            if missing_prompt_file(layout_path):
+                return []
+            return list(_parse_layout(read_replaced_text(layout_path)))
+        except FileNotFoundError, NotADirectoryError:
             return []
-        if data is None:
+        except (ValueError, RecursionError, OSError) as exc:
+            _LOGGER.warning("Ignoring prompt layout that failed to load (%s): %s", layout_path, exc)
             return []
-        modeled = strip_unknown_fields(data, LAYOUT_SHAPE)
-        return [
-            LayoutEntry(
-                id=entry["id"],
-                enabled=entry.get("enabled", True),
-                source=entry.get("source"),
-            )
-            for entry in modeled["entries"]
-        ]
 
     def write_layout(
         self,
@@ -303,11 +312,13 @@ class PromptBlockStore:
         """
 
         override_path = self.block_override_path(scope, block_id)
+        if missing_prompt_file(override_path.parent.parent) or missing_prompt_file(override_path):
+            return None
         if not self._is_stored_exactly(override_path):
             return None
 
         try:
-            return override_path.read_text(encoding="utf-8")
+            return read_prompt_text(override_path)
         except (OSError, UnicodeError) as exc:
             raise StorageError(f"Cannot read block override {override_path}: {exc}") from exc
 

@@ -430,6 +430,14 @@ summary:not([class])::-webkit-details-marker {
   border-top: 1px solid var(--border);
 }
 
+.searchable-dropdown__group--separated::before {
+  content: '';
+  box-sizing: content-box;
+  display: block;
+  height: 4px;
+  border-bottom: 1px solid var(--border);
+}
+
 .dropdown-primitive__group-label,
 .searchable-dropdown__group-label {
   padding: 8px 12px 4px;

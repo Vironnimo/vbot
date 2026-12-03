@@ -684,7 +684,7 @@ class _StreamLineDecoder:
         if not text:
             return []
         self._pending_crlf = text.endswith("\r")
-        parts = _STREAM_LINE_BREAK.split(text)
+        parts = _STREAM_LINE_BREAK.split(text) if "\r" in text else text.split("\n")
         if len(parts) == 1:
             self._partial.append(parts[0])
             return []

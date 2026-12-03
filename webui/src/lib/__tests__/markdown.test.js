@@ -178,6 +178,36 @@ describe('renderMarkdown()', () => {
     }
   });
 
+  it.each([
+    'Intro\n\n1. First\n\n2. Second\n   continued\n\n   - [x] nested\n\nOutside',
+    '> Quote\n>\n> **bold**\n\nHeading\n-------\n\n| A | B |\n|---|---|\n| c | d |',
+    'Before\n\n```js\nA\n\nB\n```\n\nAfter\n\n~~~\nx\n~~~',
+    '[ref] earlier\n\nAnother block\n\n[ref]: https://example.com\n  "title"',
+    '> quoted\n> ```js\n> partial\n> ```\n\n- [x] nested\n\n  ```js\n  code\n  ```',
+    'Test\r\n\r\nAnother line',
+    'Intro\n````js\nα\u2028```\u2029日本\n\n  ```\n~~~\n    ````\n````suffix\n````\t\nDone',
+    '  ~~~~py\n code\n  line\n\n    ~~~\n  ~~~~\u00a0\n  ~~~~',
+    '  ```\n\tcode\r\n  x\0z\n  ```',
+  ])(
+    'keeps streamed block boundaries and code indexes correct as text arrives',
+    (source) => {
+      const render = createMarkdownStreamRenderer();
+      for (let end = 1; end <= source.length; end++) {
+        const chunk = source.slice(0, end);
+        const { html, codeBlocks } = render(chunk);
+        expect({ html, codeBlocks }).toEqual(
+          renderMarkdownStreamingDocument(chunk),
+        );
+      }
+      expect(render(source).html).toBe(renderMarkdownDocument(source).html);
+      const replacement = '```\nreplacement\n```';
+      expect(render(replacement, { plainLanguageLabel: 'Plain' }).html).toBe(
+        renderMarkdownDocument(replacement, { plainLanguageLabel: 'Plain' })
+          .html,
+      );
+    },
+  );
+
   it('parses identical source once and stays correct past the cache limit', () => {
     const renderSpy = vi.spyOn(MarkdownIt.prototype, 'render');
     const source = `cache-hit-${Math.random()}\n\n**bold**`;
@@ -195,7 +225,9 @@ describe('renderMarkdown()', () => {
     const render = createMarkdownStreamRenderer();
     render('First prefix\n\n```js\nconst');
     const inFence = render('First prefix\n\n```js\nconst x = 1');
-    expect(renderSpy).toHaveBeenCalledTimes(2);
+    expect(
+      renderSpy.mock.calls.filter(([src]) => src === 'First prefix\n\n'),
+    ).toHaveLength(1);
     expect(inFence.codeBlocks.at(-1).text).toBe('const x = 1');
     for (let index = 0; index < 350; index += 1) {
       renderMarkdownStreamingDocument(

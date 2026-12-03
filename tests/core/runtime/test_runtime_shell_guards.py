@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterable
 from dataclasses import replace
 from pathlib import Path
@@ -50,6 +51,26 @@ async def test_shell_and_watch_checks_receive_current_protected_roots(
                 f"protected-{index}", workspace=tmp_path / f"workspace-{index}"
             )
             expected.update((Path(project.cwd), Path(agent.workspace)))
+            for owner, filename, folder in (
+                ("projects", "project.json", "repo"),
+                ("agents", "agent.json", "workspace"),
+            ):
+                config = data_link / owner / f"protected-{index}" / filename
+                # Warm the cache with a settled file, then replace it with an
+                # equally old, same-sized document at a new filesystem identity.
+                os.utime(config, (100, 100))
+                if index:
+                    previous = config.parent.parent / "protected-0" / filename
+                    old = tmp_path / f"{folder}-0"
+                    new = tmp_path / f"{folder}-X"
+                    replacement = previous.with_suffix(".tmp")
+                    replacement.write_bytes(
+                        previous.read_bytes().replace(old.name.encode(), new.name.encode())
+                    )
+                    os.utime(replacement, (100, 100))
+                    replacement.replace(previous)
+                    expected.remove(old)
+                    expected.add(new)
 
             result = await runtime.tools.dispatch(context, {"command": "echo sentinel"})
             assert result["error"]["code"] == "command_not_started", result
@@ -62,5 +83,8 @@ async def test_shell_and_watch_checks_receive_current_protected_roots(
             assert len(received) == (index + 1) * 2
             for roots in received[-2:]:
                 assert expected <= roots, expected - roots
+                if index:
+                    assert not {tmp_path / "repo-0", tmp_path / "workspace-0"} & roots
+            assert not (tmp_path / "workspace-X").exists()
     finally:
         await runtime.aclose()

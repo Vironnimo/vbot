@@ -103,7 +103,8 @@ def test_corrupt_documents_degrade_to_empty_collections(
         '{"format_version": 1}',
     ],
 )
-def test_documents_that_failed_to_load_are_never_overwritten(
+@pytest.mark.asyncio
+async def test_documents_that_failed_to_load_are_never_overwritten(
     tmp_path: Path, caplog: pytest.LogCaptureFixture, stored: str
 ) -> None:
     history_path = tmp_path / "launch-history.json"
@@ -119,7 +120,7 @@ def test_documents_that_failed_to_load_are_never_overwritten(
         store.groups["u-1"] = TerminalGroup(
             group_id="u-1", name="Builds", order=[], created_at=_SEED_TIMESTAMP
         )
-        store.persist_groups()
+        await store.persist_groups()
 
     assert history_path.read_text(encoding="utf-8") == stored.replace("groups", "entries")
     assert groups_path.read_text(encoding="utf-8") == stored
@@ -128,7 +129,8 @@ def test_documents_that_failed_to_load_are_never_overwritten(
     assert [entry.command for entry in store.launch_history] == ["pwsh"]
 
 
-def test_invalid_entries_are_skipped_kept_verbatim_and_reported(tmp_path: Path) -> None:
+@pytest.mark.asyncio
+async def test_invalid_entries_are_skipped_kept_verbatim_and_reported(tmp_path: Path) -> None:
     history_path = tmp_path / "launch-history.json"
     groups_path = tmp_path / "groups.json"
     store = TerminalOperatorStore(
@@ -138,7 +140,7 @@ def test_invalid_entries_are_skipped_kept_verbatim_and_reported(tmp_path: Path) 
     store.groups["u-1"] = TerminalGroup(
         group_id="u-1", name="Builds", order=[], created_at=_SEED_TIMESTAMP
     )
-    store.persist_groups()
+    await store.persist_groups()
     history = json.loads(history_path.read_text(encoding="utf-8"))
     groups = json.loads(groups_path.read_text(encoding="utf-8"))
     # A newer vBot may add a launch field that takes part in the id.
@@ -157,7 +159,7 @@ def test_invalid_entries_are_skipped_kept_verbatim_and_reported(tmp_path: Path) 
     assert not reloaded.group_id_available("u-2")
     reloaded.remember_launch(command="nvim", arguments=[], workdir=None)
     reloaded.groups["u-1"].name = "Renamed"
-    reloaded.persist_groups()
+    await reloaded.persist_groups()
 
     stored_history = json.loads(history_path.read_text(encoding="utf-8"))["entries"]
     assert [entry["command"] for entry in stored_history] == ["nvim", "pwsh", "pwsh"]
@@ -175,7 +177,8 @@ def test_invalid_entries_are_skipped_kept_verbatim_and_reported(tmp_path: Path) 
     ] == [("error", "$.groups[1]"), ("error", "$.groups[2].id")]
 
 
-def test_persist_keeps_unknown_fields_of_the_documents(tmp_path: Path) -> None:
+@pytest.mark.asyncio
+async def test_persist_keeps_unknown_fields_of_the_documents(tmp_path: Path) -> None:
     groups_path = tmp_path / "groups.json"
     _write_groups(
         groups_path,
@@ -198,7 +201,7 @@ def test_persist_keeps_unknown_fields_of_the_documents(tmp_path: Path) -> None:
     )
 
     store.groups["u-1"].name = "Renamed"
-    store.persist_groups()
+    await store.persist_groups()
 
     document = json.loads(groups_path.read_text(encoding="utf-8"))
     assert document["format_version"] == 1
@@ -214,7 +217,8 @@ def test_persist_keeps_unknown_fields_of_the_documents(tmp_path: Path) -> None:
     ]
 
 
-def test_persist_groups_survives_reload(tmp_path: Path) -> None:
+@pytest.mark.asyncio
+async def test_persist_groups_survives_reload(tmp_path: Path) -> None:
     groups_path = tmp_path / "groups.json"
     store = TerminalOperatorStore(
         launch_history_path=None, groups_path=groups_path, data_dir=tmp_path
@@ -227,7 +231,7 @@ def test_persist_groups_survives_reload(tmp_path: Path) -> None:
         created_at=_SEED_TIMESTAMP,
     )
     store.groups[user_group.group_id] = user_group
-    store.persist_groups()
+    await store.persist_groups()
 
     reloaded = TerminalOperatorStore(
         launch_history_path=None, groups_path=groups_path, data_dir=tmp_path

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from typing import Any
 
@@ -255,22 +256,48 @@ def test_chat_normalize_response_surfaces_visible_reasoning_details() -> None:
     }
 
 
+@pytest.mark.parametrize(
+    ("fragments", "expected_deltas", "expected_details"),
+    [
+        (
+            [("", "Need docs lookup."), (" More", " More"), ("", " thoughts.")],
+            ["Need docs lookup.", " More", " thoughts."],
+            "Need docs lookup. More thoughts.",
+        ),
+        ([("aba", ""), ("", "a"), ("", "b"), ("", "a")], ["aba"], "aba"),
+        ([("aba", "ab"), ("", "ac")], ["aba", "c"], "abac"),
+        ([("aba", "a"), ("", "bc")], ["aba", "bc"], "abc"),
+        ([("abc", "x"), ("", "y")], ["abc"], "xy"),
+    ],
+)
 @pytest.mark.asyncio
-async def test_chat_stream_backfills_visible_reasoning_from_reasoning_details() -> None:
-    body = (
-        'data: {"choices":[{"delta":{"reasoning_details":[{"type":"reasoning.text",'
-        '"text":"Need docs lookup."}]}}]}\n\n'
-        'data: {"choices":[{"finish_reason":"stop"}]}\n\n'
-        "data: [DONE]\n\n"
-    )
-
+async def test_chat_stream_backfills_visible_reasoning_from_reasoning_details(
+    fragments: list[tuple[str, str]], expected_deltas: list[str], expected_details: str
+) -> None:
+    events = []
+    for native, detail in fragments:
+        delta: dict[str, Any] = {}
+        if native:
+            delta["reasoning"] = native
+        if detail:
+            delta["reasoning_details"] = [{"type": "reasoning.text", "text": detail}]
+        events.append("data: " + json.dumps({"choices": [{"delta": delta}]}))
+    events.extend(['data: {"choices":[{"finish_reason":"stop"}]}', "data: [DONE]"])
     deltas = await stream_deltas(
-        make_adapter(), body, model_id="gemini-3.1-pro-preview", thinking_effort="high"
+        make_adapter(),
+        "\n\n".join(events) + "\n\n",
+        model_id="gemini-3.1-pro-preview",
+        thinking_effort="high",
     )
 
-    assert deltas == [
-        {"type": "reasoning_delta", "text": "Need docs lookup."},
-        {"type": "reasoning_meta", "reasoning_meta": {"reasoning_details": _REASONING_DETAILS}},
+    assert [d["text"] for d in deltas if d["type"] == "reasoning_delta"] == expected_deltas
+    assert deltas[-2:] == [
+        {
+            "type": "reasoning_meta",
+            "reasoning_meta": {
+                "reasoning_details": [{"type": "reasoning.text", "text": expected_details}]
+            },
+        },
         {"type": "finish", "reason": TERMINAL_OUTCOME_STOP},
     ]
 

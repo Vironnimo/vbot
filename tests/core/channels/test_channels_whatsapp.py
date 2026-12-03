@@ -33,7 +33,7 @@ async def whatsapp_service(
         ChannelConfig(id="wa", platform="whatsapp", agent_id="assistant", enabled=False)
     )
     start_adapter = Mock()
-    monkeypatch.setattr(service, "start_channel", start_adapter)
+    monkeypatch.setattr(service._connections, "start_validated_channel", start_adapter)
     return service, start_adapter
 
 

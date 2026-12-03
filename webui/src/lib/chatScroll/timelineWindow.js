@@ -170,7 +170,7 @@ export function createTimelineWindow(model) {
       if (previous < 0) {
         addSpacer(TOP_SPACER_KEY, 0, index);
       }
-      entries.push({ key: items[index].id, item: items[index] });
+      entries.push({ key: items[index].id, item: items[index], index });
       layoutParts.push(items[index].id);
       previous = index;
     }

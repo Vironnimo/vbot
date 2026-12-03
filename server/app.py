@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import gzip
 import logging
 import os
 import re
@@ -27,7 +28,7 @@ from core.utils.server_control import (
     normalize_stop_initiator,
 )
 from core.utils.surrogates import without_lone_surrogates
-from core.utils.workers import settle_before_cancelling
+from core.utils.workers import BoundedWorkerPool, settle_before_cancelling
 from server._app_lifecycle import (
     _app_chat_runs,
     _fire_extension_startup,
@@ -455,17 +456,22 @@ def create_app(
     @app.post("/api/rpc")
     async def rpc(request: Request) -> Response:
         _require_json_media_type(request)
+        compression = _gzip_policy(",".join(request.headers.getlist("accept-encoding")))
+        if compression is None:
+            return Response(status_code=406, headers={"Vary": "Accept-Encoding"})
         try:
             payload = await _read_json_payload_with_limit(request)
         except ValueError:
-            return _rpc_response(
+            return await _rpc_response(
+                request,
                 {
                     "ok": False,
                     "error": {
                         "code": RPC_ERROR_INVALID_REQUEST,
                         "message": "RPC request body must be valid JSON",
                     },
-                }
+                },
+                compression=compression,
             )
         try:
             # Only handlers of this request act for its principal, never tasks it starts.
@@ -473,21 +479,20 @@ def create_app(
                 scope_principal(request.scope), agent_cli=AGENT_CLI_HEADER in request.headers
             ):
                 result = await dispatch_rpc(request.app.state, payload)
-                principal = scope_principal(request.scope)
-                answer = cast(
-                    JsonObject,
-                    file_delivery.bind_payload(result, principal.actor if principal else None),
+                return await _rpc_response(
+                    request, result, delivery=file_delivery, compression=compression
                 )
         except Exception:
             # The dispatcher logged the original failure; never expose its details.
-            return _rpc_response(
+            return await _rpc_response(
+                request,
                 {
                     "ok": False,
                     "error": {"code": RPC_ERROR_INTERNAL, "message": "Internal server error"},
                 },
                 status_code=500,
+                compression=compression,
             )
-        return _rpc_response(answer)
 
     register_transfer_routes(app)
     register_upload_routes(app)
@@ -770,9 +775,10 @@ def create_app(
 
 
 _RPC_ANSWER: Any = TypeAdapter(JsonObject) if TypeAdapter is not None else None
+_RPC_COMPRESSION_WORKERS = BoundedWorkerPool(name="rpc-compression", max_workers=2)
 
 
-def _rpc_response(answer: JsonObject, *, status_code: int = 200) -> Response:
+def _rpc_json(answer: JsonObject) -> bytes:
     """Encode one RPC answer the way FastAPI encodes a returned object.
 
     Text a Model, a file name or a Provider produced can hold lone surrogates,
@@ -781,10 +787,34 @@ def _rpc_response(answer: JsonObject, *, status_code: int = 200) -> Response:
     FastAPI's own single encoding pass.
     """
     try:
-        body = _RPC_ANSWER.dump_json(answer)
+        return cast(bytes, _RPC_ANSWER.dump_json(answer))
     except PydanticSerializationError:
-        body = _RPC_ANSWER.dump_json(without_lone_surrogates(answer))
-    return Response(content=body, media_type="application/json", status_code=status_code)
+        return cast(bytes, _RPC_ANSWER.dump_json(without_lone_surrogates(answer)))
+
+
+async def _rpc_response(
+    request: Request,
+    answer: JsonObject,
+    *,
+    compression: Literal["required", "preferred", "identity"],
+    status_code: int = 200,
+    delivery: FileDelivery | None = None,
+) -> Response:
+    body = _rpc_json(answer)
+    if delivery is not None:
+        projected = delivery.bind_payload(answer, _file_actor(request.scope), encoded=body)
+        if projected is not answer:
+            body = _rpc_json(projected)
+    headers = {"Vary": "Accept-Encoding"}
+    if compression == "required" or (compression == "preferred" and len(body) >= 2048):
+        if len(body) >= 65_536:
+            body = await _RPC_COMPRESSION_WORKERS.run(gzip.compress, body, compresslevel=1)
+        else:
+            body = gzip.compress(body, compresslevel=1)
+        headers["Content-Encoding"] = "gzip"
+    return Response(
+        content=body, media_type="application/json", status_code=status_code, headers=headers
+    )
 
 
 def _file_actor(scope: Mapping[str, Any]) -> str | None:
@@ -904,7 +934,7 @@ class _WebUIAssetFiles(StaticFiles):
         if (
             media_type
             and "range" not in headers
-            and _accepts_gzip(headers.get("accept-encoding", ""))
+            and _gzip_policy(headers.get("accept-encoding", "")) in {"required", "preferred"}
         ):
             try:
                 response = await super().get_response(path + ".gz", scope)
@@ -933,24 +963,29 @@ class _WebUIAssetFiles(StaticFiles):
         return super().lookup_path(path)
 
 
-def _accepts_gzip(header: str) -> bool:
-    wildcard = False
+def _gzip_policy(header: str) -> Literal["required", "preferred", "identity"] | None:
+    weights: dict[str, float] = {}
     for entry in header.lower().split(","):
         encoding, separator, parameter = entry.strip().partition(";")
         encoding = encoding.strip()
-        if encoding not in {"gzip", "*"}:
+        if encoding not in {"gzip", "*", "identity"}:
             continue
-        accepted = not separator
+        quality = 1.0
         if separator:
             name, _, weight = parameter.partition("=")
             if name.strip() == "q" and re.fullmatch(
                 r"(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)", weight.strip()
             ):
-                accepted = float(weight) > 0
-        if encoding == "gzip":
-            return accepted
-        wildcard = accepted
-    return wildcard
+                quality = float(weight)
+            else:
+                quality = 0.0
+        weights[encoding] = quality
+    quality = weights.get("gzip", weights.get("*", 0.0))
+    if weights.get("identity", weights.get("*", 1.0)) == 0:
+        return "required" if quality > 0 else None
+    if quality > 0 and quality >= weights.get("identity", 0.0):
+        return "preferred"
+    return "identity"
 
 
 def _webui_relative_parts(requested_path: str) -> tuple[str, ...] | None:

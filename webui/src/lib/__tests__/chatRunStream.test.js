@@ -189,6 +189,7 @@ describe('server conversation projection transport', () => {
         content: 'Final',
       }),
     );
+    expect(h.refreshSessionQueue).toHaveBeenCalledOnce();
     loadHistory(h.displayedSession(), [], {
       items: timelineSnapshot('run-one', 10).items,
       timelineSequence: 10,
@@ -227,6 +228,7 @@ describe('server conversation projection transport', () => {
       status: 'completed',
       contributes_to_agent_activity: false,
     });
+    expect(h.refreshSessionQueue).toHaveBeenCalledOnce();
     expect(h.displayedSession().notificationCount).toBe(0);
   });
 

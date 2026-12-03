@@ -41,7 +41,10 @@ pytestmark = pytest.mark.asyncio
 async def test_manager_aclose_cancels_active_and_queued_work_and_rejects_new_runs(
     cancel_caller: bool,
 ) -> None:
-    manager = ChatRunManager()
+    async def withdraw(_address: SessionAddress, _input_id: str) -> bool:
+        pytest.fail("Shutdown withdrew a durable receipt")
+
+    manager = ChatRunManager(input_withdrawer=withdraw)
     started = asyncio.Event()
     cleanup_started = asyncio.Event()
     release_cleanup = asyncio.Event()
@@ -66,10 +69,19 @@ async def test_manager_aclose_cancels_active_and_queued_work_and_rejects_new_run
         SESSION,
         blocking_executor,
         display_content="queued",
+        admission=RunAdmission(accessor_input_id="accepted"),
     )
 
-    closing = asyncio.create_task(manager.aclose())
+    other = SessionAddress(None, "coder", "other")
+    async with manager.queued_input_mutation(other):
+        closing = asyncio.create_task(manager.aclose())
+        while not manager._closed:
+            await asyncio.sleep(0)
+        removing = asyncio.create_task(manager.clear_queued_many([SESSION]))
+        await asyncio.sleep(0)
+        assert not removing.done()
     await cleanup_started.wait()
+    assert await removing == 0
     if cancel_caller:
         closing.cancel()
     release_cleanup.set()

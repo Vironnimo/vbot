@@ -60,6 +60,8 @@ if TYPE_CHECKING:
     from core.computers.ssh import SshDirectory
     from core.sessions._types import (
         PromptEpoch,
+        PromptPinCandidate,
+        PromptStateSnapshot,
         SeenSkillsUpdate,
         SessionIdentityReferenceUpdate,
         SessionListCursor,
@@ -150,6 +152,18 @@ class SessionStore:
     ) -> Decoded:
         """Run blocking Session work on the database's bounded worker pool."""
         return await self._database.run_async(function, *arguments, **keyword_arguments)
+
+    async def write_async[Decoded](
+        self,
+        function: Callable[..., Decoded],
+        *arguments: Any,
+        patience_s: float = WRITE_PATIENCE_S,
+        **keyword_arguments: Any,
+    ) -> Decoded:
+        """Run the existing Session mutation, including commit hooks, on the writer."""
+        return await self._database.run_writer_async(
+            function, *arguments, patience_s=patience_s, **keyword_arguments
+        )
 
     def _read[Decoded](self, select: Callable[[sqlite3.Connection], Decoded]) -> Decoded:
         with self._database.read() as connection:
@@ -575,14 +589,19 @@ class SessionStore:
     def metadata(
         self, address: SessionAddress, *, expected_generation_id: str | None = None
     ) -> JsonObject:
-        def read(connection: sqlite3.Connection) -> JsonObject:
+        return self.metadata_with_generation(
+            address, expected_generation_id=expected_generation_id
+        )[1]
+
+    def metadata_with_generation(
+        self, address: SessionAddress, *, expected_generation_id: str | None = None
+    ) -> tuple[str, JsonObject]:
+        def read(connection: sqlite3.Connection) -> tuple[str, JsonObject]:
             state = _store_values._live_metadata_row(connection, address)
-            if (
-                expected_generation_id is not None
-                and state["generation_id"] != expected_generation_id
-            ):
+            generation = str(state["generation_id"])
+            if expected_generation_id is not None and generation != expected_generation_id:
                 raise SessionNotFoundError(f"session generation changed: {address.session_id}")
-            return _store_values._session_metadata_from_state(state)
+            return generation, _store_values._session_metadata_from_state(state)
 
         return self._read(read)
 
@@ -672,6 +691,22 @@ class SessionStore:
 
     # -- Prompt state ------------------------------------------------------------
 
+    def prompt_state_snapshot(self, address: SessionAddress) -> PromptStateSnapshot:
+        return self._read(lambda conn: _store_prompts.prompt_state_snapshot(conn, address))
+
+    def ensure_prompt_pins(
+        self,
+        address: SessionAddress,
+        candidates: Mapping[str, PromptPinCandidate],
+        *,
+        generation_id: str,
+    ) -> dict[str, JsonObject]:
+        return self._execute_write(
+            lambda conn: _store_prompts.ensure_prompt_pins(
+                conn, address, candidates, generation_id=generation_id
+            )
+        )
+
     def prompt_pin(self, address: SessionAddress, slot: str) -> JsonObject | None:
         return self._read(lambda connection: _store_prompts.prompt_pin(connection, address, slot))
 
@@ -704,6 +739,17 @@ class SessionStore:
             _store_prompts.record_seen_skills(connection, int(state["session_key"]), update)
 
         self._execute_write(_fn)
+
+    def rebind_prompt_state(
+        self, address: SessionAddress, directory: JsonObject | None, *, generation_id: str
+    ) -> PromptStateSnapshot:
+        def rebind(connection: sqlite3.Connection) -> PromptStateSnapshot:
+            if _store_values._require_live(connection, address)["generation_id"] != generation_id:
+                raise SessionNotFoundError(f"Session generation changed: {address.session_id}")
+            _store_prompts.prompt_directory_affinity(connection, address, directory, update=True)
+            return _store_prompts.prompt_state_snapshot(connection, address)
+
+        return self._execute_write(rebind)
 
     def bind_prompt_directory(self, address: SessionAddress, directory: JsonObject | None) -> str:
         """Resolve affinity for this target; replace stale prompt state atomically on a change."""
@@ -991,6 +1037,7 @@ class SessionStore:
         after: tuple[str, int] | None = None,
         skip_unchanged: bool = False,
         include_inherited: bool = True,
+        include_summary_state: bool = True,
         lookup_historical_output: HistoricalOutputLookup | None = None,
     ) -> SessionChatHistorySnapshot:
         return self._read_decoded(
@@ -1009,6 +1056,7 @@ class SessionStore:
                 after=after,
                 skip_unchanged=skip_unchanged,
                 include_inherited=include_inherited,
+                include_summary_state=include_summary_state,
                 lookup_historical_output=lookup_historical_output,
             )
         )

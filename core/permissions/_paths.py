@@ -213,6 +213,7 @@ def resolve_path(text: str, *, windows: bool) -> LexicalPath:
     return split_lexical(resolved, windows=windows)
 
 
+@functools.lru_cache(maxsize=4096)
 def compile_pattern(pattern_key: str) -> re.Pattern[str]:
     """Compile one absolute, normalized pattern key into a regular expression.
 

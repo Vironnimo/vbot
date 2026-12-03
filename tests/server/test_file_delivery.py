@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 import threading
@@ -35,6 +36,7 @@ from server.file_delivery import (
     FileDelivery,
 )
 from server.rpc.payloads import _visible_message
+from tests.directory_links import link_directory
 from tests.server.rpc_test_support import StubAdapter, StubRuntime, rpc_result
 
 _FILE_URL_PATTERN = re.compile(r"\(/api/files/([^\s)]+)(?=[\s)])")
@@ -62,6 +64,8 @@ def test_capability_binding_is_recipient_specific_and_cannot_transfer_or_extend(
         "preview": preview,
         "page": page,
         "run": run,
+        "widget": delivery.widget_url("widget-id"),
+        "portal": delivery.portal_token("portal-id"),
         "unrelated": "https://example.org/not.a-capability",
         "external": [
             f"https://example.org{file_url}",
@@ -75,8 +79,12 @@ def test_capability_binding_is_recipient_specific_and_cannot_transfer_or_extend(
             f"Other relative path: /prefix{file_url}",
         ],
     }
-    first = delivery.bind_payload(payload, "device-one", expires_at=1100)
+    first = delivery.bind_payload(
+        payload, "device-one", expires_at=1100, encoded=json.dumps(payload).encode()
+    )
     second = delivery.bind_payload(payload, "device-two", expires_at=1100)
+    escaped = json.dumps(payload).encode().replace(b".", b"\\u002e")
+    assert delivery.bind_payload(payload, "device-one", expires_at=1100, encoded=escaped) == first
     ordinary = delivery.bind_payload(payload, "device-one")
     ordinary_claims = delivery.access_claims(ordinary["file"])
     run_claims = delivery.access_claims(ordinary["run"]["url"])
@@ -89,7 +97,14 @@ def test_capability_binding_is_recipient_specific_and_cannot_transfer_or_extend(
     assert first["html"] == payload["html"].replace(file_url, first["file"])
     assert first["unrelated"] == payload["unrelated"]
     assert first["external"] == payload["external"]
-    for url in (first["file"], first["preview"]["url"], first["page"]["url"], first["run"]["url"]):
+    assert first["portal"] != payload["portal"]
+    for url in (
+        first["file"],
+        first["preview"]["url"],
+        first["page"]["url"],
+        first["run"]["url"],
+        first["widget"],
+    ):
         claims = delivery.access_claims(url)
         assert claims is not None and claims["actor"] == "device-one"
         assert claims["expires_at"] == 1100
@@ -487,7 +502,8 @@ def test_preview_rejects_symlink_escape_and_oversized_tree(
     outside = tmp_path / "private.html"
     outside.write_text("private sentinel")
     delivery = FileDelivery()
-    token = delivery.open_preview(str(entry))["token"]
+    preview = delivery.open_preview(str(entry))
+    token = preview["token"]
     link = site / "escape.html"
     try:
         link.symlink_to(outside)
@@ -497,6 +513,11 @@ def test_preview_rejects_symlink_escape_and_oversized_tree(
     else:
         with pytest.raises(ValueError):
             delivery.preview_file(token, "escape.html")
+    external_assets = tmp_path / "external"
+    external_assets.mkdir()
+    (external_assets / "style.css").write_text("external")
+    link_directory(site / "linked", external_assets)
+    assert delivery.preview_revision(token) == preview["revision"]
     monkeypatch.setattr("server.file_delivery.PREVIEW_MAX_ENTRIES", 0)
     with pytest.raises(ValueError):
         delivery.preview_revision(token)

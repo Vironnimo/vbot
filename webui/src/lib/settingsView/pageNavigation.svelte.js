@@ -33,7 +33,8 @@ export function createSettingsPageNavigation(context) {
   let searchActive = $derived(searchQuery.trim().length > 0);
   // The search index of the mounted editors; null after they changed.
   let searchIndex = null;
-  let indexedPages = null;
+  let rowsBySection = Object.create(null);
+  let editorObserver;
   let searchFrame = null;
   // A row result waiting for its place to be shown: {key, result}.
   let pendingReveal = null;
@@ -94,25 +95,22 @@ export function createSettingsPageNavigation(context) {
   $effect(() => {
     void context.pages;
     void context.loading;
-    void documentRoot;
+    void editorsElement;
     untrack(() => {
       searchIndex = null;
+      rowsBySection = Object.create(null);
       updateSearchResults();
     });
   });
 
   $effect(() => {
-    if (!documentRoot) return;
-    const observer = new MutationObserver((records) => {
-      // Editor changes re-index the search, at most once per frame; the
-      // rendered result list does not.
-      if (records.some(changesEditors)) {
-        searchIndex = null;
-        if (searchQuery.trim()) scheduleSearch();
-      }
+    if (!editorsElement) return;
+    editorObserver = new MutationObserver((records) => {
+      invalidateSections(records);
+      if (!searchIndex && searchQuery.trim()) scheduleSearch();
       queueRestore();
     });
-    observer.observe(documentRoot, {
+    editorObserver.observe(editorsElement, {
       childList: true,
       subtree: true,
       characterData: true,
@@ -129,17 +127,24 @@ export function createSettingsPageNavigation(context) {
     resizeObserver?.observe(documentRoot);
     queueRestore();
     return () => {
-      observer.disconnect();
+      editorObserver.disconnect();
+      editorObserver = null;
       resizeObserver?.disconnect();
     };
   });
 
-  function changesEditors(record) {
-    const node =
-      record.target.nodeType === Node.ELEMENT_NODE
-        ? record.target
-        : record.target.parentElement;
-    return node === documentRoot || Boolean(editorsElement?.contains(node));
+  function invalidateSections(records) {
+    for (const { target } of records) {
+      const node =
+        target.nodeType === Node.ELEMENT_NODE ? target : target.parentElement;
+      const section = node?.closest('[data-settings-section]');
+      // Page composition and a replaced editors root reset the cache in the
+      // effect above. Background activity and banners have no searchable rows.
+      if (section) {
+        searchIndex = null;
+        delete rowsBySection[section.dataset.settingsSection];
+      }
+    }
   }
 
   // The translated page and section labels the search index names.
@@ -169,6 +174,7 @@ export function createSettingsPageNavigation(context) {
       left.every(
         (result, index) =>
           result.key === right[index].key &&
+          result.label === right[index].label &&
           result.element === right[index].element &&
           result.openDetails === right[index].openDetails,
       )
@@ -182,11 +188,13 @@ export function createSettingsPageNavigation(context) {
     }
     const terms = searchTerms(searchQuery);
     let results = [];
-    if (terms.length && documentRoot) {
-      if (!searchIndex || indexedPages !== context.pages) {
-        indexedPages = context.pages;
-        searchIndex = indexSettings(documentRoot, searchPages());
-      }
+    if (terms.length && editorsElement) {
+      invalidateSections(editorObserver?.takeRecords() ?? []);
+      searchIndex ??= indexSettings(
+        editorsElement,
+        searchPages(),
+        rowsBySection,
+      );
       results = matchSettings(searchIndex, searchQuery);
     }
     if (
@@ -565,7 +573,6 @@ export function createSettingsPageNavigation(context) {
     resultLocation,
     navigateToDefaults,
     refreshSearchResults() {
-      searchIndex = null;
       updateSearchResults();
     },
     handleSearchInput,

@@ -58,7 +58,12 @@ export function defaultChatOperations({ includeInherited = true } = {}) {
     searchChat: (params, ...options) =>
       requestSearchChat(historyScope(params), ...options),
     loadChatHistory: (params, ...options) =>
-      requestLoadChatHistory(historyScope(params), ...options),
+      requestLoadChatHistory(
+        historyScope(
+          params.before ? { include_summary_state: false, ...params } : params,
+        ),
+        ...options,
+      ),
     loadTimelineChildren: (...args) => requestLoadTimelineChildren(...args),
     loadToolCall: (...args) => requestLoadToolCall(...args),
     loadCommandOutput: (...args) => requestLoadCommandOutput(...args),

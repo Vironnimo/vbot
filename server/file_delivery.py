@@ -11,6 +11,7 @@ import os
 import re
 import secrets
 import stat
+import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -50,6 +51,8 @@ _CAPABILITY_URL = re.compile(
     r"([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)"
 )
 _SIGNED_TOKEN = re.compile(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}")
+# A literal base64url HMAC, or a Unicode escape that could encode part of it.
+_SIGNATURE_IN_JSON = re.compile(rb"\.[A-Za-z0-9_-]{43}")
 _ABSOLUTE_URL = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.-]*://|//)")
 _FORMATTED_REFERENCE = re.compile(
     # Match complete destinations/attributes, so an absolute URL's path or
@@ -176,14 +179,29 @@ class FileDelivery:
         if not self._secret:
             raise ValueError("file delivery secret must not be empty")
 
-    def bind_payload(self, value: Any, actor: str | None, *, expires_at: int | None = None) -> Any:
+    def bind_payload(
+        self,
+        value: Any,
+        actor: str | None,
+        *,
+        expires_at: int | None = None,
+        encoded: bytes | None = None,
+    ) -> Any:
         """Bind internal references to one recipient without changing shared data.
 
         Internal references stay in History projections and replay buffers. Only
         the transport gives them authority, separately for each recipient.
         Existing access envelopes are never renewed or transferred here.
+        An available JSON encoding of this value can rule out all signed tokens
+        before visiting individual fields, including arbitrary metadata.
         """
         if actor is None or actor == "open":
+            return value
+        if (
+            encoded is not None
+            and b"\\u" not in encoded
+            and _SIGNATURE_IN_JSON.search(encoded) is None
+        ):
             return value
 
         def bind(token: str, domain: bytes | None = None) -> str:
@@ -229,7 +247,10 @@ class FileDelivery:
                     return bind(item)
                 if "/api/" not in item or _ABSOLUTE_URL.match(item):
                     return item
-                if _CAPABILITY_URL.match(item):
+                reference = _CAPABILITY_URL.search(item)
+                if reference is None:
+                    return item
+                if reference.start() == 0:
                     return bind_url(item)
                 return bind_formatted(item)
             return item
@@ -760,25 +781,52 @@ class FileDelivery:
         entries: list[tuple[str, tuple[int, int, int, int, int]]] = []
         count = 0
         try:
-            # Path.walk lists links, Windows junctions included, among the files.
-            for base, dirs, files in root.walk():
-                count += len(dirs) + len(files)
-                if count > PREVIEW_MAX_ENTRIES:
-                    raise ValueError("Preview folder is too large; use a dedicated website folder")
-                dirs[:] = sorted(
-                    name
-                    for name in dirs
-                    if not name.startswith(".")
-                    and name.casefold() not in PREVIEW_EXCLUDED
-                    and (base / name).resolve() == base / name
+            directories = [(root, "")]
+            while directories:
+                base, prefix = directories.pop()
+                # A queued directory or one of its parents may have become a link.
+                if base != root and base.resolve() != base:
+                    continue
+                children = []
+                files = []
+                try:
+                    listing = os.scandir(base)
+                except OSError:
+                    # Path.walk skipped subtrees that were unreadable or disappeared.
+                    continue
+                with listing:
+                    for entry in listing:
+                        count += 1
+                        if count > PREVIEW_MAX_ENTRIES:
+                            raise ValueError(
+                                "Preview folder is too large; use a dedicated website folder"
+                            )
+                        name = entry.name
+                        if name.startswith("."):
+                            continue
+                        if entry.is_dir(follow_symlinks=False):
+                            if name.casefold() not in PREVIEW_EXCLUDED and not is_link_status(
+                                entry.stat(follow_symlinks=False)
+                            ):
+                                children.append(name)
+                        elif os.path.splitext(name)[1].lower() in PREVIEW_TYPES:
+                            # Win32 directory listings omit device/inode. The real
+                            # identity distinguishes same-size/mtime replacements.
+                            status = (
+                                os.stat(entry.path, follow_symlinks=False)
+                                if sys.platform == "win32"
+                                else entry.stat(follow_symlinks=False)
+                            )
+                            if not is_link_status(status):
+                                files.append((prefix + name, _file_revision(status)))
+                if base.resolve() != base:
+                    if base == root:
+                        raise ValueError("Preview folder changed during scan")
+                    continue
+                entries.extend(sorted(files))
+                directories.extend(
+                    (base / name, prefix + name + "/") for name in sorted(children, reverse=True)
                 )
-                for name in sorted(files):
-                    if name.startswith(".") or Path(name).suffix.lower() not in PREVIEW_TYPES:
-                        continue
-                    path = base / name
-                    if path.resolve() != path:
-                        continue
-                    entries.append((path.relative_to(root).as_posix(), _file_revision(path.stat())))
         except OSError as exc:
             raise ValueError("Preview folder could not be read") from exc
         return hashlib.sha256(json.dumps(entries, separators=(",", ":")).encode()).hexdigest()

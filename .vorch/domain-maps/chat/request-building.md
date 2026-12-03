@@ -22,6 +22,8 @@ Notes added by Extension `context` hooks are persisted and inserted into both th
 
 ## Canonical message fields
 
+Within a Run, the final Model-facing projection reuses the leading message objects of the preceding request while the shell name stays fixed. Producers replace a previously sent message when its contents change. A request with an active Secret masker projects the entire history so Tool-call ID pairing and current visibility apply across the request.
+
 - Every role carries `id`, UTC-offset `timestamp` (readers accept `+00:00` and `Z`) and `role`. Explicit and persisted Message ids remain exact, and duplicate checkpoint ids remain valid: Messages are constructed before storage, so id allocation adds no global registry or database uniqueness constraint (`messages.py`, `tests/core/utils/test_ids.py`).
 - A Tool message may persist `tool_display`, the final presentation-only snapshot used to reconstruct the same collapsed row from History. Dispatch resolves a start presentation from effective arguments, recomputes the terminal presentation with result/context facts and includes those snapshots beside `tool_call_started`/`tool_call_result`; only the final snapshot persists, as Tool-message UI metadata.
 - An Assistant message may persist internal `output_files` references (Content Blocks, mentions, and media below) that identify resolved `file:` marker spans without copying file bytes; every reference carries its `line_index`, `start_index` and `end_index`, and validation rejects one without a span.
@@ -115,6 +117,8 @@ A Provider wire raises `ProviderRequestTooLargeError` before I/O when the serial
 A remote `ProviderImageLimitError` updates the active Model target's image count and applies that same count projection, then recounts and retries the smaller request without rerunning Tools or hooks or consuming another Iteration. An unchanged projection rethrows; fresh images exceeding the learned limit take the explicit admission failure below. The Provider layer persists the learned count for later Runs (providers/request-policy.md -> Request limits and context).
 
 If fresh images alone exceed the route's image limit, `ImageBudgetExceededError` ends the Run with the count and limit before a Model request, rather than discarding unseen pixels. The same projection runs during initial and rebuilt resolution, after context hooks before sending, on live Tool continuations before Compaction, and after rich-content restoration. Session history retains the fresh inputs and correlated Tool Results even when this check fails. Regressions: `tests/core/chat/test_wire_shaping_image_budget.py` and the fresh-user/fresh-Tool overflow scenarios in `tests/core/chat/test_chat_integration_images.py`.
+
+The image budget reuses payload digests for identical media types and base64 strings in the latest scanned request. A Tool continuation with hook-modified history applies retirement to both the live view and the actual wire view before the latter is counted.
 
 ## Tool-cycle invariant and repair
 

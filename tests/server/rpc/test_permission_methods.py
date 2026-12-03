@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Literal, override
@@ -315,8 +316,20 @@ async def test_explicit_full_access_overrides_a_restrictive_default(tmp_path: Pa
 
 
 @pytest.mark.asyncio
-async def test_validate_for_a_new_agent_inherits_the_shared_default(tmp_path: Path) -> None:
+async def test_validate_for_a_new_agent_inherits_the_shared_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     state = _state(tmp_path, {"permission_rules": {"read": "work_area", "write": "work_area"}})
+    loop_thread = threading.get_ident()
+    inherited = state.runtime.agent_resolver.inherited_permission_rules
+
+    def inherited_off_loop():
+        assert threading.get_ident() != loop_thread
+        return inherited()
+
+    monkeypatch.setattr(
+        state.runtime.agent_resolver, "inherited_permission_rules", inherited_off_loop
+    )
 
     result = await rpc_result(
         state, "permissions.validate", new_agent=True, permission_rules={"write": "scratch"}

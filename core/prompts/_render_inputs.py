@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import platform
 import socket
 from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import UTC, datetime
@@ -48,6 +47,7 @@ from core.tools.availability import (
 from core.tools.on_demand import (
     ON_DEMAND_TOOL_LIST_PRODUCER,
 )
+from core.utils.host_platform import operating_system
 from core.utils.paths import model_path
 from core.utils.timestamps import named_timezone
 
@@ -89,7 +89,7 @@ class PromptRenderInputs:
         """Host and installation facts for this Runtime, resolved on the prompt worker."""
         return {
             "{server_hostname}": self._server_hostname or socket.gethostname(),
-            "{operating_system}": self._operating_system or platform.platform(),
+            "{operating_system}": self._operating_system or operating_system(),
             "{vbot_version}": self._vbot_version,
             "{vbot_root}": model_path(self._vbot_root.resolve()),
             "{data_root}": model_path(self._data_root.resolve()),

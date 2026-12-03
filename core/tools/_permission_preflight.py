@@ -8,6 +8,7 @@ from typing import Any
 
 from core.permissions import (
     ApprovalRequirement,
+    CommandAnalysisCache,
     CommandChecker,
     PathAccess,
     PermissionApprovalRejected,
@@ -156,6 +157,8 @@ async def authorize_command(
         return None
     computer = context.permission_access.computer_id
 
+    analysis = CommandAnalysisCache()
+
     async def assess() -> tuple[
         CommandPlan | None,
         tuple[PermissionRefusal, ...],
@@ -172,14 +175,24 @@ async def authorize_command(
                 cwd=cwd,
                 env=env,
                 home=Path.home(),
+                analysis=analysis,
                 workdir_parameter=workdir_parameter,
                 computer_id=computer,
                 allows_instance_cli=allows_instance_cli,
             )
         else:
             plan, decision = await checker.prepare_argv(
-                boundary, argv or (), cwd=cwd, env=env, home=Path.home(), computer_id=computer
+                boundary,
+                argv or (),
+                cwd=cwd,
+                env=env,
+                home=Path.home(),
+                computer_id=computer,
+                analysis=analysis,
             )
+
+        if not decision.refused and refuse_command is None:
+            return plan, (), [], decision.path_identities
 
         def collect() -> tuple[
             CommandPlan | None,

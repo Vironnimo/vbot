@@ -332,6 +332,17 @@ _OVERSIZED_TEXT = "x" * (REASONING_TEXT_DELTA_MERGE_MAX_CHARS + 1)
         ),
         pytest.param(
             [
+                {**_TEXT_BLOCK, "text": "first", "signature": "a"},
+                {**_TEXT_BLOCK, "text": "second", "signature": "b"},
+            ],
+            [
+                {**_TEXT_BLOCK, "text": "first", "signature": "a"},
+                {**_TEXT_BLOCK, "text": "second", "signature": "b"},
+            ],
+            id="signature-change-preserves-both-blocks",
+        ),
+        pytest.param(
+            [
                 {"type": "reasoning.encrypted", "id": "rs_1", "data": "partial"},
                 {"type": "reasoning.summary", "summary": "Plan."},
                 {"type": "reasoning.encrypted", "id": "rs_1", "data": "final"},
@@ -350,9 +361,16 @@ async def test_stream_accumulates_reasoning_details_across_deltas(
 ) -> None:
     body = sse(*(_delta_chunk(reasoning_details=[detail]) for detail in streamed_details))
 
-    fields = await _accumulate(body)
-
-    assert fields.reasoning_meta == {"reasoning_details": expected}
+    acc = StreamingAccumulator()
+    deltas = await stream_chunks(body)
+    for delta in deltas[:-1]:
+        acc.add_delta(delta)
+    # Closing after the last accepted text fragment can precede the boundary
+    # snapshot. At that point partial recovery already holds the complete prefix.
+    if deltas[-2].get("append_text_to"):
+        assert acc.finalize_partial_fields().reasoning_meta == {"reasoning_details": expected}
+    acc.add_delta(deltas[-1])
+    assert acc.finalize_assistant_fields().reasoning_meta == {"reasoning_details": expected}
 
 
 @pytest.mark.asyncio

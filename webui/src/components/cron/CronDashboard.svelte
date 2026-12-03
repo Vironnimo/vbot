@@ -16,6 +16,7 @@
     runStatusLabel,
     runStatusVariant,
   } from '$lib/statisticsView.js';
+  import { createViewVisibility } from '$lib/viewVisibility.svelte.js';
   import { tooltip } from '$lib/tooltip.js';
   import Banner from '../ui/Banner.svelte';
   import Button from '../ui/Button.svelte';
@@ -156,12 +157,14 @@
     }
   }
 
-  const refresh = createCoalescedRefresh(() =>
-    Promise.all([loadOverview(), loadRuns()]),
-  );
+  const visibility = createViewVisibility();
+  const refresh = createCoalescedRefresh(() => {
+    if (visibility.visible) return Promise.all([loadOverview(), loadRuns()]);
+  });
   const runsRefresh = createCoalescedRefresh(loadRuns);
 
   $effect(() => {
+    if (!visibility.visible) return;
     void jobs;
     void scheduleActivity;
     untrack(() => {
@@ -169,24 +172,30 @@
       else {
         initialized = true;
         void refresh.run();
-        void loadCost();
       }
     });
   });
 
-  const clockTimer = setInterval(() => {
-    clock = Date.now();
-  }, CLOCK_MS);
-  // Statistics answers slowly on a busy index, so the cost follows only
-  // this timer, not every Run that finishes.
-  const refetchTimer = setInterval(() => {
-    refresh.schedule();
-    void loadCost();
-  }, REFETCH_MS);
+  $effect(() => {
+    if (!visibility.visible) return;
+    untrack(() => {
+      clock = Date.now();
+      void loadCost();
+    });
+    const clockTimer = setInterval(() => {
+      clock = Date.now();
+    }, CLOCK_MS);
+    const refetchTimer = setInterval(() => {
+      refresh.schedule();
+      void loadCost();
+    }, REFETCH_MS);
+    return () => {
+      clearInterval(clockTimer);
+      clearInterval(refetchTimer);
+    };
+  });
   onDestroy(() => {
     disposed = true;
-    clearInterval(clockTimer);
-    clearInterval(refetchTimer);
     refresh.destroy();
     runsRefresh.destroy();
   });

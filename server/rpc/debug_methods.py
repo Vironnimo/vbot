@@ -30,6 +30,7 @@ from core.debug import (
 from core.debug.redaction import redact_headers, redact_url
 from core.models.discovery import build_discovery_request
 from core.utils.tls import shared_ssl_context
+from core.utils.workers import BoundedWorkerPool
 from server.events import RESOURCE_KIND_DEBUG_TRACES
 from server.rpc.dispatcher import RpcMethodHandler
 from server.rpc.error_mapping import _map_expected_error
@@ -43,6 +44,7 @@ from server.rpc.validation import _reject_unsupported, _required_string, rpc_req
 
 JsonObject = dict[str, Any]
 _logger = logging.getLogger("vbot.server.rpc.debug_methods")
+_DEBUG_WORKERS = BoundedWorkerPool(name="debug-rpc", max_workers=2)
 
 
 # ---------------------------------------------------------------------------
@@ -50,9 +52,9 @@ _logger = logging.getLogger("vbot.server.rpc.debug_methods")
 # ---------------------------------------------------------------------------
 
 
-def _ensure_debug_enabled(runtime: Any) -> None:
+async def _ensure_debug_enabled(runtime: Any) -> None:
     """Raise :exc:`RpcError` when ``debug.enabled`` is ``false``."""
-    debug_settings = runtime.storage.load_debug_settings()
+    debug_settings = await _DEBUG_WORKERS.run(runtime.storage.load_debug_settings)
     if not debug_settings.get("enabled", False):
         raise RpcError(RPC_ERROR_DOMAIN, "debug mode is not enabled")
 
@@ -209,11 +211,11 @@ async def _debug_status(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(params, rpc_request_fields("debug.status"), "debug.status")
     try:
         runtime = state.runtime
-        debug_settings = runtime.storage.load_debug_settings()
+        debug_settings = await _DEBUG_WORKERS.run(runtime.storage.load_debug_settings)
         enabled = debug_settings.get("enabled", False)
         trace_limit = debug_settings.get("trace_limit", 50)
         store = _make_debug_store(runtime)
-        trace_count = len(await store.get_traces_async())
+        trace_count = await store.count_traces_async()
         return {
             "enabled": enabled,
             "trace_limit": trace_limit,
@@ -232,7 +234,7 @@ async def _debug_trace_list(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(params, rpc_request_fields("debug.trace_list"), "debug.trace_list")
     try:
         runtime = state.runtime
-        _ensure_debug_enabled(runtime)
+        await _ensure_debug_enabled(runtime)
         store = _make_debug_store(runtime)
         traces = await store.get_traces_async()
         return {"traces": traces}
@@ -249,7 +251,7 @@ async def _debug_trace_get(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(params, rpc_request_fields("debug.trace_get"), "debug.trace_get")
     try:
         runtime = state.runtime
-        _ensure_debug_enabled(runtime)
+        await _ensure_debug_enabled(runtime)
         store = _make_debug_store(runtime)
         trace = await store.get_trace_async(trace_id)
         return {"trace": trace}
@@ -292,7 +294,7 @@ async def _debug_model_probe(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(params, rpc_request_fields("debug.model_probe"), "debug.model_probe")
 
     runtime = state.runtime
-    _ensure_debug_enabled(runtime)
+    await _ensure_debug_enabled(runtime)
 
     try:
         provider = runtime.providers.get(provider_id)
@@ -332,15 +334,15 @@ async def _debug_model_probe(state: Any, params: JsonObject) -> JsonObject:
     try:
         async with httpx.AsyncClient(timeout=60.0, verify=shared_ssl_context()) as client:
             response = await client.get(url, headers=headers)
+            duration_ms = int((time.monotonic() - start_time) * 1000)
             status_code = response.status_code
-            raw_body = response.text
+            raw_body = await _DEBUG_WORKERS.run(lambda: response.text)
     except httpx.HTTPError as exc:
         raise RpcError(
             RPC_ERROR_DOMAIN,
             f"failed to fetch models endpoint for provider '{provider_id}': {exc}",
         ) from exc
 
-    duration_ms = int((time.monotonic() - start_time) * 1000)
     await _save_model_probe_trace(
         runtime,
         trace_id,
@@ -355,7 +357,7 @@ async def _debug_model_probe(state: Any, params: JsonObject) -> JsonObject:
     )
     publish_resource_changed(state, RESOURCE_KIND_DEBUG_TRACES)
 
-    model_preview = _build_model_preview(raw_body, status_code)
+    model_preview = await _DEBUG_WORKERS.run(_build_model_preview, raw_body, status_code)
 
     return {
         "trace_id": trace_id,

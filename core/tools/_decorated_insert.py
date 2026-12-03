@@ -23,7 +23,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import PurePath
 
-from core.tools.arguments import TEXT_LINE_BREAK
+from core.tools._edit_locations import EditSpan, PlacedEdit
+from core.tools.arguments import TEXT_LINE_BREAK, count_line_breaks, text_line_start
 
 type Spans = Sequence[tuple[tuple[int, int], tuple[int, int]]]
 
@@ -80,30 +81,31 @@ _OWNER = (
 )
 
 
-def place_before_decorators(
-    before: str, after: str, spans: Spans, path: object
-) -> tuple[str, list[str]]:
+def place_before_decorators(before: str, after: str, spans: Spans, path: object) -> PlacedEdit:
     """Move lines an edit added between a definition and its decorators above them.
 
     ``spans`` pairs each replaced region of ``before`` with the text that
     replaced it in ``after``, in file order. Returns the text and a note per move.
     """
     syntax = _SYNTAX.get(PurePath(str(path)).suffix.lower())
+    start = spans[0][0][0]
+    span = EditSpan(start, spans[-1][0][1], spans[-1][1][1])
     if syntax is None:
-        return after, []
+        return PlacedEdit(after, [], span)
     notes: list[str] = []
     for position in reversed(range(len(spans))):
         old, new = spans[position]
         floor = 0
         if position:
             end = spans[position - 1][1][1]
-            floor = len(TEXT_LINE_BREAK.findall(after, 0, end))
+            floor = count_line_breaks(after, 0, end)
             floor += bool(end and after[end - 1] not in "\r\n")
         moved = _place(syntax, before, after, old, new, floor)
         if moved is not None:
-            after, note = moved
+            after, note, move_start = moved
+            start = min(start, move_start)
             notes.insert(0, note)
-    return after, notes
+    return PlacedEdit(after, notes, EditSpan(start, span.old_end, span.new_end))
 
 
 def _place(
@@ -113,28 +115,32 @@ def _place(
     old: tuple[int, int],
     new: tuple[int, int],
     floor: int,
-) -> tuple[str, str] | None:
+) -> tuple[str, str, int] | None:
     """Move the lines one replacement added above the decorators of its definition.
 
     ``floor`` is the first line of ``after`` past the replacement before this one.
     """
     if old[1] <= old[0] or new[1] <= new[0]:
         return None
-    old_texts = [text for text, _ in _lines(before)]
-    old_first = len(TEXT_LINE_BREAK.findall(before, 0, old[0]))
-    # The region starts a line, or follows only its indentation.
-    if _line_head(before, old[0]).strip():
+    # Without another line in the replacement, no inserted lines can separate
+    # the original decorators from their definition.
+    if not TEXT_LINE_BREAK.search(after, new[0], new[1] - 1):
         return None
+    # The region starts a line, or follows only its indentation.
+    if before[text_line_start(before, old[0]) : old[0]].strip():
+        return None
+    old_texts = [text for text, _ in _lines(before)]
+    old_first = count_line_breaks(before, 0, old[0])
     indent = _indent(old_texts[old_first])
-    old_last = len(TEXT_LINE_BREAK.findall(before, 0, old[1] - 1))
+    old_last = count_line_breaks(before, 0, old[1] - 1)
     definition = _skip_decorators(syntax, old_texts, old_first, old_last, indent)
     name = None if definition is None else _name(old_texts[definition])
     if name is None:
         return None
     lines = _lines(after)
     texts = [text for text, _ in lines]
-    first = len(TEXT_LINE_BREAK.findall(after, 0, new[0]))
-    last = len(TEXT_LINE_BREAK.findall(after, 0, new[1] - 1))
+    first = count_line_breaks(after, 0, new[0])
+    last = count_line_breaks(after, 0, new[1] - 1)
     top = _decorators_above(syntax, texts, first, floor, indent)
     if top == first:
         return None
@@ -163,17 +169,12 @@ def _place(
         them="them" if several else "it",
         owner=_OWNER[several].format(line=target + 1),
     )
-    return "".join(text + ending for text, ending in moved), note
+    move_start = sum(len(text) + len(ending) for text, ending in lines[:top])
+    return "".join(text + ending for text, ending in moved), note, move_start
 
 
 def _span(noun: str, first: int, last: int) -> str:
     return f"{noun} {first}" if first == last else f"{noun}s {first}-{last}"
-
-
-def _line_head(text: str, position: int) -> str:
-    """Return the part of the line holding ``position`` that comes before it."""
-    start = max(text.rfind("\n", 0, position), text.rfind("\r", 0, position)) + 1
-    return text[start:position]
 
 
 def _decoration_only(syntax: _Syntax, texts: Sequence[str], indent: str) -> bool:

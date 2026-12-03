@@ -34,7 +34,7 @@ export function createChatQueue({
       isDisplayedSession(sessionState?.agentId, sessionState?.sessionId) ||
       sessionState?.queue?.length > 0
     ) {
-      await syncSessionQueue(sessionState);
+      return syncSessionQueue(sessionState);
     }
   }
 
@@ -59,6 +59,7 @@ export function createChatQueue({
         return;
       }
       sessionState.actionError = `${t('queue.syncError')} ${errorMessage(error)}`;
+      return false;
     }
   }
 

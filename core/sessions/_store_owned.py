@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
@@ -272,6 +273,63 @@ def temporary_group_titles(
     return {str(row["group_id"]): str(row["title"]) for row in rows}
 
 
+_OWNER_LABELS = """
+    b.owner_name, b.group_id, b.participant_id, g.title AS group_title,
+    json_extract(b.config_json, '$.name') AS participant_name,
+    json_extract(b.config_json, '$.model') AS participant_model
+"""
+_GROUP_TITLE_JOIN = """
+    LEFT JOIN temporary_group_titles AS g ON g.owner_name = b.owner_name AND g.group_id = b.group_id
+"""
+
+
+def statistics_sessions(
+    connection: sqlite3.Connection, *, include_skills: bool
+) -> Callable[[], tuple[list[JsonObject], list[OwnedSessionSummary]]]:
+    """All live Session labels, ownership and history versions from one read."""
+    skill_columns = ""
+    if include_skills:
+        skill_columns = (
+            f", {_store_values._SUMMARY_METADATA_COLUMNS['seen_skills']} AS seen_skills, "
+            "(SELECT json_group_array(k.run_kind) FROM session_run_kinds AS k "
+            "WHERE k.session_key = s.session_key) AS run_kinds"
+        )
+    rows = connection.execute(
+        "SELECT s.project_id, s.agent_id, s.session_id, s.generation_id, s.history_revision, "
+        f"s.title, s.created_at, s.is_subagent, {_OWNER_LABELS}{skill_columns} "
+        "FROM sessions AS s LEFT JOIN temporary_session_bindings AS b ON b.session_key = s.session_key "
+        f"{_GROUP_TITLE_JOIN} WHERE s.state = 'live' "
+        "ORDER BY b.owner_name, b.group_id, CASE WHEN b.owner_name IS NULL THEN s.last_activity_at END DESC, "
+        "CASE WHEN b.owner_name IS NOT NULL THEN s.session_key END, s.session_id"
+    ).fetchall()
+
+    def decode() -> tuple[list[JsonObject], list[OwnedSessionSummary]]:
+        ordinary: list[JsonObject] = []
+        owned: list[OwnedSessionSummary] = []
+        for row in rows:
+            summary: JsonObject = {
+                "id": row["session_id"],
+                "project_id": row["project_id"] or None,
+                "agent_id": row["agent_id"],
+                "generation_id": row["generation_id"],
+                "history_revision": row["history_revision"],
+                "created_at": row["created_at"],
+                "title": row["title"],
+                "is_subagent_session": bool(row["is_subagent"]),
+            }
+            if include_skills:
+                if row["seen_skills"] is not None:
+                    summary["seen_skills"] = json.loads(row["seen_skills"])
+                summary[_store_values._RUN_KINDS_KEY] = json.loads(row["run_kinds"])
+            if row["owner_name"] is not None:
+                owned.append(_owned_session_summary(row, summary))
+            else:
+                ordinary.append(summary)
+        return ordinary, owned
+
+    return decode
+
+
 def owned_session_summaries(
     connection: sqlite3.Connection,
     *,
@@ -290,24 +348,22 @@ def owned_session_summaries(
     selected_keys, metadata_columns = _store_queries._summary_metadata_columns(metadata_keys)
     rows = connection.execute(
         f"SELECT {_store_values._SESSION_LIST_COLUMNS}{metadata_columns}, "
-        "b.owner_name, b.group_id, b.participant_id, "
-        "json_extract(b.config_json, '$.name') AS participant_name, "
-        "json_extract(b.config_json, '$.model') AS participant_model, "
-        "g.title AS group_title "
+        f"{_OWNER_LABELS} "
         "FROM temporary_session_bindings AS b "
         "JOIN sessions AS s ON s.session_key = b.session_key "
-        f"{_store_values._DERIVED_METADATA_JOIN} "
-        "LEFT JOIN temporary_group_titles AS g "
-        "ON g.owner_name = b.owner_name AND g.group_id = b.group_id "
+        f"{_store_values._SESSION_LIST_JOINS} "
+        f"{_GROUP_TITLE_JOIN} "
         "WHERE s.state = 'live' "
         "AND (? IS NULL OR b.owner_name = ?) AND (? IS NULL OR b.group_id = ?) "
         "ORDER BY b.owner_name, b.group_id, s.session_key",
         (owner_name, owner_name, group_id, group_id),
     ).fetchall()
-    return lambda: [_owned_session_summary(row, selected_keys) for row in rows]
+    return lambda: [
+        _owned_session_summary(row, _store_queries._summary(row, selected_keys)) for row in rows
+    ]
 
 
-def _owned_session_summary(row: sqlite3.Row, metadata_keys: Sequence[str]) -> OwnedSessionSummary:
+def _owned_session_summary(row: sqlite3.Row, summary: JsonObject) -> OwnedSessionSummary:
     participant_name, model = row["participant_name"], row["participant_model"]
     group_title = row["group_title"]
     return OwnedSessionSummary(
@@ -318,7 +374,7 @@ def _owned_session_summary(row: sqlite3.Row, metadata_keys: Sequence[str]) -> Ow
         participant_id=str(row["participant_id"]),
         participant_name=participant_name if isinstance(participant_name, str) else None,
         model=model if isinstance(model, str) else None,
-        summary=_store_queries._summary(row, metadata_keys),
+        summary=summary,
     )
 
 

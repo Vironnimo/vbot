@@ -32,6 +32,7 @@ describe('rpc()', () => {
     const params = { agent_id: 'coder', session_id: 'side-chat' };
     const ownHistory = defaultChatOperations({ includeInherited: false });
     await ownHistory.loadChatHistory(params, { fetch });
+    await ownHistory.loadChatHistory({ ...params, before: 'older' }, { fetch });
     await ownHistory.searchChat({ ...params, query: 'needle' }, { fetch });
     await defaultChatOperations().searchChat(
       { ...params, query: 'needle' },
@@ -41,6 +42,15 @@ describe('rpc()', () => {
       {
         method: 'chat.timeline',
         params: { ...params, include_inherited: false },
+      },
+      {
+        method: 'chat.timeline',
+        params: {
+          ...params,
+          before: 'older',
+          include_inherited: false,
+          include_summary_state: false,
+        },
       },
       {
         method: 'chat.search',

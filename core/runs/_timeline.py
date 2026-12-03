@@ -100,6 +100,9 @@ class RunTimeline:
         # outside them matches no row, so the scan is skipped; one inside
         # still scans.
         self._streaming_text = False
+        self._active_text: dict[str, JsonObject] = {}
+        self._append_child: JsonObject | None = None
+        self._append_start = 0
         self._message_deliveries: set[tuple[str, int | str | bytes]] = set()
         self._tool_keys: set[str] = set()
         self._note_row_ids: set[str] = set()
@@ -192,11 +195,48 @@ class RunTimeline:
             "result": copy.deepcopy(raw.get("result")),
         }
 
+    def append_text_delta(self, kind: str, payload: JsonObject, sequence: int) -> bool:
+        """Fold a plain append to an established text row without rebuilding an event."""
+        child = self._active_text.get(kind)
+        if (
+            child is None
+            or len(payload) != 1
+            or (kind == "assistant_output_delta" and self._unfrozen_reasoning)
+        ):
+            return False
+        text = payload.get(
+            "content_delta" if kind == "assistant_output_delta" else "reasoning_delta"
+        )
+        if not isinstance(text, str) or not text:
+            return False
+        if self._append_child is not child:
+            self._append_start = self.sequence
+            self._append_child = child
+        self.sequence = sequence
+        self._snapshot = None
+        self._dirty_children.add(child["id"])
+        self._text_parts.setdefault(child["id"], []).append(text)
+        return True
+
+    def appended_text_since(self, sequence: int) -> tuple[str, str, str] | None:
+        """Return a pure text suffix while its chunks still cover this reader."""
+        child = self._append_child
+        count = self.sequence - sequence
+        if child is None or sequence < self._append_start or count <= 0:
+            return None
+        parts = self._text_parts.get(child["id"])
+        if parts is None or len(parts) < count:
+            return None
+        return child["id"], child["type"], "".join(parts[-count:])
+
     def apply(self, event: JsonObject) -> None:
         """Apply one event. The Run supplies it once, in sequence order."""
         self.sequence = max(self.sequence, int(event.get("sequence") or 0))
         self._snapshot = None
         kind = event.get("type", "")
+        self._append_child = None
+        if kind not in {"assistant_output_delta", "reasoning_delta"}:
+            self._active_text.clear()
         payload = event.get("payload") or {}
         timestamp = event.get("timestamp")
         message = payload.get("message") or {}
@@ -424,18 +464,17 @@ class RunTimeline:
         message = (event.get("payload") or {}).get("message") or {}
         message_id = message.get("id")
         items = self.run["items"]
-        matching = [item for item in items if item["type"] == kind] if self._streaming_text else []
-        child = None
-        if matching:
-            latest = matching[-1]
-            later = items[items.index(latest) + 1 :]
-            same_phase = all(
-                item["type"] == "tool_call"
-                or (item["type"] in _TEXT_KINDS and item.get("streaming"))
-                for item in later
-            )
-            if latest.get("streaming") and same_phase:
-                child = latest
+        child = self._active_text.get(event["type"]) if streaming else None
+        if child is None and self._streaming_text:
+            for item in reversed(items):
+                if item["type"] == kind:
+                    if item.get("streaming"):
+                        child = item
+                    break
+                if item["type"] != "tool_call" and not (
+                    item["type"] in _TEXT_KINDS and item.get("streaming")
+                ):
+                    break
         if child is None:
             child = {
                 "id": self._new_id(kind),
@@ -462,6 +501,10 @@ class RunTimeline:
             items.insert(position, child)
         self._dirty_children.add(child["id"])
         if streaming:
+            if message:
+                self._active_text.pop(event["type"], None)
+            else:
+                self._active_text[event["type"]] = child
             self._text_parts.setdefault(child["id"], []).append(content)
         else:
             self._text_parts.pop(child["id"], None)

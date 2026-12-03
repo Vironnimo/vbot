@@ -8,10 +8,15 @@ ones or changing the durable tree.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
+import secrets
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from weakref import WeakValueDictionary
 
 from core.database import DatabaseUnavailableError
 from core.runs import (
@@ -46,6 +51,7 @@ from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
 from core.utils.paths import model_path
 from core.utils.retry import sleep_for_retry
+from core.utils.workers import BoundedWorkerPool
 
 if TYPE_CHECKING:
     from core.chat import ChatMessage
@@ -55,6 +61,7 @@ if TYPE_CHECKING:
 
 _LOGGER = get_logger("subagents")
 _ACTIVITY_CREATE_TIMEOUT_SECONDS = 1.0
+_ACTIVITY_LOOKUPS = BoundedWorkerPool(name="subagent-activity-lookup", max_workers=2, daemon=True)
 
 
 @dataclass(frozen=True)
@@ -80,9 +87,25 @@ class SubAgentActivities:
 
     def __init__(self, runtime: RuntimeServices) -> None:
         self._runtime = runtime
-        self._files: dict[tuple[SessionAddress, str | None], SubAgentActivity] = {}
+        self._namespace = secrets.token_bytes(16)
+        self._files: WeakValueDictionary[tuple[SessionAddress, str | None], SubAgentActivity] = (
+            WeakValueDictionary()
+        )
+        self._watchers: set[asyncio.Task[None]] = set()
+        self._allocated = False
+        self._pending_gaps: OrderedDict[Path, None] = OrderedDict()
         self._creating: dict[tuple[SessionAddress, str | None], _ActivityCreation] = {}
         self._slow_writer: asyncio.Task[SubAgentActivity | None] | None = None
+
+    def _file_path(
+        self, address: SessionAddress, generation_id: str | None, parent: SessionAddress
+    ) -> Path:
+        # A restarted server and a replacement generation must each get a new transcript.
+        child = artifact_owner(address.project_id, address.agent_id, address.session_id)
+        identity = f"{child}/{generation_id or ''}".encode()
+        name = hashlib.blake2b(identity, key=self._namespace, digest_size=16).hexdigest()
+        owner = artifact_owner(parent.project_id, parent.agent_id, parent.session_id)
+        return self._runtime.storage.temporary_files.root / "subagents" / owner / f"{name}.md"
 
     async def ensure(
         self, address: SessionAddress, generation_id: str | None, *, parent: SessionAddress
@@ -92,8 +115,8 @@ class SubAgentActivities:
         The file lies in the temporary-file folder of *parent*, which reads it.
         """
         key = (address, generation_id)
-        if key in self._files:
-            return self._files[key]
+        if (activity := self._files.get(key)) is not None:
+            return activity
         if self._slow_writer is not None and not self._slow_writer.done():
             return None
         creation = self._creating.get(key)
@@ -103,7 +126,8 @@ class SubAgentActivities:
                     self._runtime.storage.temporary_files,
                     agent_id=address.agent_id,
                     session_id=address.session_id,
-                    owner=artifact_owner(parent.project_id, parent.agent_id, parent.session_id),
+                    path=self._file_path(address, generation_id, parent),
+                    pending_gaps=self._pending_gaps,
                 )
             )
             creation = self._creating[key] = _ActivityCreation(task)
@@ -112,8 +136,12 @@ class SubAgentActivities:
         try:
             async with asyncio.timeout(_ACTIVITY_CREATE_TIMEOUT_SECONDS):
                 activity = await asyncio.shield(creation.task)
-            if activity is not None:
+            if activity is not None and key not in self._files:
                 self._files[key] = activity
+                self._allocated = True
+                # An allocation alone can outlive the Run that requested it. Runs and
+                # deliveries acquire their own leases on the same ordered writer.
+                activity.release()
             return activity
         except TimeoutError:
             if self._slow_writer is None or self._slow_writer.done():
@@ -149,14 +177,35 @@ class SubAgentActivities:
             if activity is not None:
                 activity.release()
 
-    def path(self, address: SessionAddress, generation_id: str | None) -> str | None:
-        """Return this Session generation's activity file path, if one exists."""
-        activity = self._files.get((address, generation_id))
-        return model_path(activity.path) if activity is not None else None
+    async def paths(self, links: list[SubAgentLink]) -> dict[SessionAddress, str]:
+        """Return only transcripts still on disk after temporary-file cleanup."""
+
+        def retained() -> dict[SessionAddress, str]:
+            found = {}
+            for link in links:
+                path = self._file_path(link.session, link.generation_id, link.parent)
+                if path.is_file(follow_symlinks=False):
+                    found[link.session] = model_path(path.parent.resolve() / path.name)
+            return found
+
+        if not self._allocated or not links:
+            return {}
+        try:
+            async with asyncio.timeout(_ACTIVITY_CREATE_TIMEOUT_SECONDS):
+                lookup = await _ACTIVITY_LOOKUPS.submit_guarded(None, retained)
+                return await asyncio.shield(lookup)
+        except TimeoutError:
+            return {}
+
+    def follow(self, activity: SubAgentActivity, run: Run) -> None:
+        task = activity.follow(run)
+        self._watchers.add(task)
+        task.add_done_callback(self._watchers.discard)
 
     async def drain(self) -> None:
         """Wait until every activity file's text so far is on disk."""
-        await asyncio.gather(*(activity.drain() for activity in self._files.values()))
+        await asyncio.gather(*(activity.drain() for activity in list(self._files.values())))
+        await SubAgentActivity.drain_writer()
 
 
 class SubAgentForwarding:
@@ -353,7 +402,7 @@ class SubAgentForwarding:
             else None
         )
         if activity is not None:
-            activity.follow(run)
+            self._activities.follow(activity, run)
         try:
             result = await _read_for_forwarding(
                 address,

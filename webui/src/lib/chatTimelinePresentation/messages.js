@@ -3,7 +3,15 @@ import { activeLocaleTag, formatFileSize, t } from '$lib/i18n.js';
 import { formatMoment } from '$lib/timeText.js';
 import { isPlainObject } from '$lib/values.js';
 import { toolNameForRunTool } from './toolFacts.js';
-import { timestampToMs, formatDurationMs } from './time.js';
+import {
+  dateKeyInApplicationZone,
+  dateTimePrefs,
+} from '$lib/dateTimePrefs.svelte.js';
+import {
+  dateKeyForTimestamp,
+  timestampToMs,
+  formatDurationMs,
+} from './time.js';
 import { attachmentUrl, isSpeechPlaybackUrl } from '$lib/mediaUrls.js';
 import { toolDisplayRecordsError } from '$lib/chatToolDetails.js';
 import { isPermissionDeniedResult } from '$lib/permissionRules.js';
@@ -417,6 +425,36 @@ export function timestampForItem(item) {
   return item.event?.timestamp;
 }
 
+// Streaming replaces Run objects while their timestamp normally stays put.
+// Reuse the date projection while timestamps, timezone and today's fallback
+// day match. No date conversions or per-row allocations on a normal delta.
+export function createTimelineDates() {
+  let timestamps = [];
+  let zone;
+  let day = null;
+  let dates = { keys: [], multiple: false };
+  return (items) => {
+    const today = day === null ? null : dateKeyForTimestamp(null);
+    if (
+      zone === dateTimePrefs.timeZone &&
+      day === today &&
+      items.length === timestamps.length &&
+      items.every((item, index) => timestampForItem(item) === timestamps[index])
+    )
+      return dates;
+    timestamps = items.map(timestampForItem);
+    day = null;
+    const keys = timestamps.map((stamp) => {
+      const key = stamp && dateKeyInApplicationZone(stamp);
+      if (key) return key;
+      return (day ??= dateKeyForTimestamp(null));
+    });
+    dates = { keys, multiple: keys.some((key) => key !== keys[0]) };
+    zone = dateTimePrefs.timeZone;
+    return dates;
+  };
+}
+
 // Transient command-output cards (/status, /help) interleaved with the
 // timeline. A card renders after the timeline item it was anchored to at
 // creation. When that anchor item is gone — a history reload replaces live
@@ -425,6 +463,13 @@ export function timestampForItem(item) {
 // command. Cards created on an empty timeline stay at the top; cards with a
 // lost anchor and no usable creation time fall back to the timeline end.
 export function groupTransientCards(items, cards) {
+  const groups = {
+    leading: [],
+    byItemId: new Map(),
+    byItemIndex: new Map(),
+    trailing: [],
+  };
+  if (!cards?.length) return groups;
   // Each semantic Run may occupy several viewport rows; an anchor belongs
   // after its last part, including after more history has been loaded.
   const anchorIds = new Map();
@@ -432,12 +477,6 @@ export function groupTransientCards(items, cards) {
     anchorIds.set(item.id, item.id);
     if (item.sourceItemId) anchorIds.set(item.sourceItemId, item.id);
   }
-  const groups = {
-    leading: [],
-    byItemId: new Map(),
-    byItemIndex: new Map(),
-    trailing: [],
-  };
   for (const card of cards ?? []) {
     if (card?.anchorId && anchorIds.has(card.anchorId)) {
       const anchorId = anchorIds.get(card.anchorId);

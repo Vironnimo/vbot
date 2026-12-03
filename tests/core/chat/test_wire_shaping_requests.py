@@ -28,6 +28,7 @@ from core.chat.output_files import AssistantFileReference
 from core.chat.wire_shaping import (
     INTERRUPTED_TOOL_RESULT_CODE,
     INTERRUPTED_TOOL_RESULT_MESSAGE,
+    ModelFacingHistory,
     _assistant_continuation_dict,
     _embed_notes_into_request,
     _message_to_request_dict,
@@ -39,7 +40,7 @@ from core.providers.adapter import (
     is_request_context_message,
     tool_result_text,
 )
-from core.secrets.agent_secrets import SecretMasker
+from core.secrets.agent_secrets import EMPTY_MASKER, SecretMasker
 from core.sessions import TOOL_CHANGE_NOTE_PREFIX
 from core.skills.policy import SkillPackageRef
 from core.tools import read_media_artifact, tool_success
@@ -535,7 +536,14 @@ def test_known_secret_values_reach_the_model_only_as_references() -> None:
     before = json.dumps(messages)
 
     schema = {"name": "probe", "description": value, "parameters": {"properties": {value: {}}}}
-    projected, tools = model_facing_request(messages, [schema], masker)
+    # The Run previously sent part of this history with a different grant.
+    # Its cached projections cannot expose the old text after masking changes.
+    history = ModelFacingHistory()
+    unmasked, _ = history.project(messages[:-1], [schema], EMPTY_MASKER, shell_name=None)
+    assert value in json.dumps(unmasked)
+    grown, _ = history.project(messages, [schema], EMPTY_MASKER, shell_name=None)
+    assert grown == model_facing_request(messages, [schema])[0]
+    projected, tools = history.project(messages, [schema], masker, shell_name=None)
 
     assert json.dumps(messages) == before
     assert value not in json.dumps(projected)

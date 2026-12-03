@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict, deque
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -121,7 +121,7 @@ from core.sessions import (
     skill_context_note_payload,
 )
 from core.tools import model_tool_name, tool_failure
-from core.usage import last_request_usage, request_token_count
+from core.usage import request_token_count
 from core.utils.tokens import REPORTED_REASONING_TOKENS_FIELD
 
 INTERRUPTED_TOOL_RESULT_CODE = "result_unavailable"
@@ -256,6 +256,42 @@ def route_effort(
     if effort is not None and adapter.effort_updates(model_id):
         return messages, {"thinking_effort": current, EFFORT_BASE_KWARG: effort.pin.effort}
     return without_effort_updates(messages), {"thinking_effort": current}
+
+
+class ModelFacingHistory:
+    """Reuse one Run's unchanged, read-only message prefix at the wire boundary."""
+
+    def __init__(self) -> None:
+        self._source: list[JsonObject] = []
+        self._projected: list[JsonObject] = []
+        self._shell_name: str | None = None
+
+    def project(
+        self,
+        messages: list[JsonObject],
+        tools: list[JsonObject],
+        masker: SecretMasker,
+        *,
+        shell_name: str | None,
+    ) -> tuple[list[JsonObject], list[JsonObject]]:
+        if masker:
+            # Masking pairs Tool-call ids across the whole request.
+            self._source = []
+            self._projected = []
+            return model_facing_request(messages, tools, masker, shell_name=shell_name)
+        visible = [message for message in messages if not message.get("programmatic")]
+        shared = 0
+        if shell_name == self._shell_name:
+            for current, previous in zip(visible, self._source, strict=False):
+                if current is not previous:
+                    break
+                shared += 1
+        tail, tools = model_facing_request(visible[shared:], tools, masker, shell_name=shell_name)
+        projected = self._projected[:shared] + tail
+        self._source = visible
+        self._projected = projected
+        self._shell_name = shell_name
+        return projected, tools
 
 
 def model_facing_request(
@@ -591,7 +627,15 @@ def _carry_reported_reasoning_tokens(message: ChatMessage, data: JsonObject) -> 
     Replayed reasoning costs what the Provider reported for it, which no local
     count of its text or opaque blobs predicts (``core.utils.tokens``).
     """
-    count = request_token_count(last_request_usage(message.usage).get("reasoning_tokens"))
+    usage = message.usage
+    if not usage:
+        return
+    # Missing means an ordinary or legacy request; an explicit malformed or
+    # empty final attempt has no measurement, even when the turn has totals.
+    source = usage.get("last_request_usage", usage)
+    if not isinstance(source, Mapping):
+        return
+    count = request_token_count(source.get("reasoning_tokens"))
     if count is not None:
         data[REPORTED_REASONING_TOKENS_FIELD] = count
 
@@ -603,11 +647,10 @@ def _strip_assistant_reasoning_fields(messages: list[JsonObject]) -> None:
     the old provider is stale by definition and must never be replayed to the
     new provider.
     """
-    for message in messages:
-        if message.get("role") == "assistant":
-            message.pop("reasoning", None)
-            message.pop("reasoning_meta", None)
-            message.pop("reasoning_scope", None)
+    keys = ("reasoning", "reasoning_meta", "reasoning_scope")
+    for index, message in enumerate(messages):
+        if message.get("role") == "assistant" and any(key in message for key in keys):
+            messages[index] = {key: value for key, value in message.items() if key not in keys}
 
 
 def matching_live_messages(

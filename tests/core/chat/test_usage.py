@@ -483,7 +483,7 @@ def test_a_request_is_counted_once_and_its_continuation_by_what_it_adds() -> Non
         {"role": "system", "content": "rules"},
         {"role": "user", "content": "task"},
     ]
-    prepared = accounting.prepare(request, **args)
+    prepared = accounting.prepare(request, **args, pinned_tools=True)
     accounting.observe_prepared({"input_tokens": 5_000}, prepared)
 
     for step in range(100):
@@ -494,7 +494,7 @@ def test_a_request_is_counted_once_and_its_continuation_by_what_it_adds() -> Non
             {"role": "tool", "tool_call_id": call["id"], "content": f"line {step}\n" * 20},
         ]
         reads.clear()
-        continued = accounting.prepare(request, **args)
+        continued = accounting.prepare(request, **args, pinned_tools=True)
         assert max(reads) <= 5
     assert continued.tokens == adapter.estimate_request_input_tokens(
         request, model_id="model", tools=_TOOLS

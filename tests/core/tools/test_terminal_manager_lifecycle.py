@@ -205,10 +205,35 @@ async def test_live_terminal_capacity_is_owner_scoped_and_globally_bounded(
     monkeypatch.setattr(terminal_scopes, "TERMINAL_MAX_LIVE_PER_SESSION", 2)
     monkeypatch.setattr(terminal_scopes, "TERMINAL_MAX_LIVE_GLOBAL", 3)
 
-    await spawn(manager, tmp_path, command="owner-a-1")
-    await spawn(manager, tmp_path, command="owner-a-2")
-    with pytest.raises(TerminalCapacityError):
-        await spawn(manager, tmp_path, command="owner-a-3")
+    group = await manager.create_group_for_operator("Work")
+    writing = asyncio.Event()
+    release = asyncio.Event()
+
+    async def paused_group_save() -> None:
+        writing.set()
+        await release.wait()
+
+    monkeypatch.setattr(manager._operator_store, "persist_groups", paused_group_save)
+    # The first terminal is already live while its pin is being saved.
+    # It owns exactly one slot even though the launch has not returned.
+    first = asyncio.create_task(
+        manager.spawn(
+            owner(),
+            ["owner-a-1"],
+            cwd=tmp_path,
+            env=None,
+            origin_run_id="run-a",
+            group_id=group["group_id"],
+        )
+    )
+    try:
+        await asyncio.wait_for(writing.wait(), 2)
+        await spawn(manager, tmp_path, command="owner-a-2")
+        with pytest.raises(TerminalCapacityError):
+            await spawn(manager, tmp_path, command="owner-a-3")
+    finally:
+        release.set()
+        await first
 
     other_owner = TerminalOwner("project-a", "agent-a", "session-b")
     await manager.spawn(other_owner, ["owner-b-1"], cwd=tmp_path, env=None, origin_run_id="run-b")

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -206,7 +207,7 @@ async def test_a_crashing_adapter_restarts_with_capped_backoff_until_it_recovers
     engines: list[object] = []
     hook_calls = 0
 
-    def hook() -> None:
+    def hook(_enabled: bool) -> None:
         nonlocal hook_calls
         hook_calls += 1
 
@@ -357,16 +358,11 @@ async def test_a_failed_adapter_start_rolls_back_the_enabling_change(
         storage.save(original)
     service = make_service(tmp_path)
 
-    def fail_start_channel(
-        _channel_id: str,
-        *,
-        reset_backoff: bool = True,
-        config_override: ChannelConfig | None = None,
-    ) -> None:
+    def fail_start_channel(config: ChannelConfig) -> None:
         raise ChannelConfigError("start failed")
 
     monkeypatch.setattr(service, "_preflight_adapter_start", lambda _config: None)
-    monkeypatch.setattr(service, "start_channel", fail_start_channel)
+    monkeypatch.setattr(service._connections, "start_validated_channel", fail_start_channel)
     try:
         with pytest.raises(ChannelConfigError, match="start failed"):
             if change == "create":
@@ -408,21 +404,16 @@ async def test_a_failed_adapter_rebuild_restores_the_previous_config_and_adapter
         adapters.append(BlockingAdapter())
         return adapters[-1]
 
-    real_start_channel = service.start_channel
+    real_start_channel = service._connections.start_validated_channel
 
-    def start_channel(
-        channel_id: str,
-        *,
-        reset_backoff: bool = True,
-        config_override: ChannelConfig | None = None,
-    ) -> None:
+    def start_channel(config: ChannelConfig) -> None:
         nonlocal rollback_start_fails
-        if config_override is not None and config_override.token_env_var != original.token_env_var:
+        if config.token_env_var != original.token_env_var:
             raise ChannelConfigError("start failed")
         if rollback_start_fails:
             rollback_start_fails = False
             raise ChannelConfigError("rollback start temporarily unavailable")
-        real_start_channel(channel_id, reset_backoff=reset_backoff, config_override=config_override)
+        real_start_channel(config)
 
     monkeypatch.setattr(service, "_create_adapter", create_adapter)
     monkeypatch.setattr(service, "_preflight_adapter_start", lambda _config: None)
@@ -430,7 +421,7 @@ async def test_a_failed_adapter_rebuild_restores_the_previous_config_and_adapter
     service.start()
     try:
         await asyncio.wait_for(adapters[0].started.wait(), timeout=1)
-        monkeypatch.setattr(service, "start_channel", start_channel)
+        monkeypatch.setattr(service._connections, "start_validated_channel", start_channel)
 
         with pytest.raises(ChannelConfigError, match="start failed"):
             await service.update_channel(original.id, token_env_var="TELEGRAM_BOT_TOKEN_OTHER")
@@ -491,10 +482,10 @@ async def test_a_rebuilt_adapter_starts_only_after_the_old_one_stopped(
     created: list[DelayedStopAdapter] = []
     refreshing = asyncio.Event()
     refreshed = asyncio.Event()
-    get_channel = service._connections._get_channel
+    get_start_config = service._connections._get_start_config
 
-    async def refresh_config(channel_id: str) -> ChannelConfig:
-        current = await get_channel(channel_id)
+    async def refresh_config(channel_id: str, override: ChannelConfig | None) -> ChannelConfig:
+        current = await get_start_config(channel_id, override)
         refreshing.set()
         await refreshed.wait()
         return current
@@ -507,10 +498,19 @@ async def test_a_rebuilt_adapter_starts_only_after_the_old_one_stopped(
 
     monkeypatch.setattr(service, "_preflight_adapter_start", lambda _config: None)
     monkeypatch.setattr(service, "_create_adapter", create_adapter)
-    monkeypatch.setattr(service._connections, "_get_channel", refresh_config)
+    monkeypatch.setattr(service._connections, "_get_start_config", refresh_config)
     service.start()
     try:
         await asyncio.wait_for(created[0].started.wait(), timeout=1)
+        get_agent = service._agent_store.get
+        loop_thread = threading.get_ident()
+        lookup_threads = []
+
+        def check_agent(agent_id: str):
+            lookup_threads.append(threading.get_ident())
+            return get_agent(agent_id)
+
+        monkeypatch.setattr(service._agent_store, "get", check_agent)
 
         if change == "update":
             await service.update_channel(config.id, token_env_var="TELEGRAM_BOT_TOKEN_OTHER")
@@ -529,6 +529,7 @@ async def test_a_rebuilt_adapter_starts_only_after_the_old_one_stopped(
             service.stop()
         refreshed.set()
         await asyncio.wait_for(asyncio.shield(stopping), timeout=1)
+        assert lookup_threads and loop_thread not in lookup_threads
         if ending == "resume":
             await asyncio.wait_for(created[1].started.wait(), timeout=1)
             assert lifecycle_events.index("stop:old:end") < lifecycle_events.index("start:new")
@@ -555,7 +556,7 @@ async def test_service_close_waits_for_a_cancelled_restarts_config_read(
     def fail_start(_config: ChannelConfig) -> ChannelAdapter:
         raise ChannelConfigError("cannot connect")
 
-    async def read_config(_channel_id: str) -> ChannelConfig:
+    async def read_config(_channel_id: str, _override: ChannelConfig | None) -> ChannelConfig:
         reading.set()
         try:
             await finish_read.wait()
@@ -568,7 +569,7 @@ async def test_service_close_waits_for_a_cancelled_restarts_config_read(
 
     monkeypatch.setattr(service, "_create_adapter", fail_start)
     monkeypatch.setattr(service._connections, "_restart_delay_seconds", lambda _: 0)
-    monkeypatch.setattr(service._connections, "_get_channel", read_config)
+    monkeypatch.setattr(service._connections, "_get_start_config", read_config)
     service.start()
     closing = None
     try:

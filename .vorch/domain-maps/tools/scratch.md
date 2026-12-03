@@ -48,7 +48,7 @@ filesystem paths, not display aliases or truncated Session ids.
 The globally unique Session generation, not its scope-local public Session id,
 keys the external assignment records. They are written atomically and survive
 restarts. The direct assignment file must match the area's own `.owner` before
-reuse. A live owner repairs missing records from its confirmed in-memory mapping.
+reuse. On a warm short-name lookup the live owner checks both records once and repairs missing or changed contents from its confirmed in-memory mapping.
 Existing generation-named directories still resolve directly. Unindexed short
 names share a read-only discovery pass with up to four workers and a
 half-second budget. Later unindexed lookups retry an unreadable inventory. Confirmed matches retain their exact

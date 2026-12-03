@@ -77,6 +77,7 @@ from core.utils.errors import ConfigError
 from core.utils.logging import LogManager
 
 if TYPE_CHECKING:
+    from core.channels import ChannelService
     from core.permissions import PermissionBoundary, PermissionCeiling
     from core.projects import Project, RuntimeAgent
     from core.providers.http import ProviderHTTPTransportScope
@@ -238,10 +239,13 @@ class Runtime(RuntimeServiceGraph):
         shell: str,
         cwd: Path | PurePosixPath,
         environment: Mapping[str, str],
-    ) -> bool:
+    ) -> bool | Literal["no_reviewers"]:
         registry = self._extensions
-        if registry is None:
-            return True
+        if registry is None or not any(
+            record.status == "loaded" and record.declarations.shell_reviewer is not None
+            for record in registry.records()
+        ):
+            return "no_reviewers"
         return await registry.review_shell(
             context, arguments, command=command, shell=shell, cwd=cwd, environment=environment
         )
@@ -790,12 +794,11 @@ class Runtime(RuntimeServiceGraph):
     ) -> SkillWriteResult:
         return self._skill_operations().publish_agent_skill(agent_id, name, writer=writer)
 
-    def _reload_channel_tool_if_started(self) -> None:
-        if not self._started:
-            return
-        self.reload_channel_tool()
+    def _reload_channel_tool_if_started(self, service: ChannelService, enabled: bool) -> None:
+        if self._started and service is self._channel_service:
+            self._sync_channel_tool_registration(enabled)
 
-    def _sync_channel_tool_registration(self) -> None:
+    def _sync_channel_tool_registration(self, enabled: bool | None = None) -> None:
         if self._tools is None:
             raise RuntimeError("Tool service not available")
         if self._chat_sessions is None:
@@ -803,8 +806,21 @@ class Runtime(RuntimeServiceGraph):
         if self._attachment_store is None:
             raise RuntimeError("Attachment store not available")
 
-        self._tools.unregister("channel_send")
-        if self._channel_service is None or not self._channel_service.has_enabled_channels():
+        if enabled is None:
+            enabled = (
+                self._channel_service is not None and self._channel_service.has_enabled_channels()
+            )
+        if self._channel_service is None or not enabled:
+            self._tools.unregister("channel_send")
+            return
+
+        from core.tools import ToolNotFoundError
+
+        try:
+            self._tools.get("channel_send")
+        except ToolNotFoundError:
+            pass
+        else:
             return
 
         try:

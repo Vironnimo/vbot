@@ -47,6 +47,7 @@ export function createChatRunStream({
   });
   const connections = new Map();
   const reconciliations = new Map();
+  const terminalQueues = new WeakMap();
   let destroyed = false;
 
   function closeSubscriptionFor(key) {
@@ -66,6 +67,19 @@ export function createChatRunStream({
       .finally(() => reconciliations.delete(key));
     reconciliations.set(key, pending);
     return pending;
+  }
+
+  async function refreshTerminalQueue(session, runId) {
+    const last = terminalQueues.get(session);
+    if (last?.runId === runId) {
+      if (
+        (await last.read) !== false ||
+        terminalQueues.get(session) !== last ||
+        destroyed
+      )
+        return;
+    }
+    terminalQueues.set(session, { runId, read: refreshSessionQueue(session) });
   }
 
   function subscribeToRun(session, url) {
@@ -155,7 +169,7 @@ export function createChatRunStream({
               applyState(session, data);
               if (data.terminal) {
                 closeSubscriptionFor(session.key);
-                void refreshSessionQueue(session);
+                void refreshTerminalQueue(session, runId);
                 void reconcile(session, runId);
               }
             },
@@ -267,7 +281,7 @@ export function createChatRunStream({
       attachRunStream(session, { run_id: event.run_id, status: 'running' });
     }
     if (!isTerminalRunEvent(event.type)) return;
-    void refreshSessionQueue(session);
+    void refreshTerminalQueue(session, event.run_id);
     // A WebSocket terminal may overtake the final projection batch. Never
     // close that transport until its own terminal snapshot/update arrives.
     if (displayed || session.historyLoaded) {

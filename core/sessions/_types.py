@@ -80,6 +80,21 @@ class SessionToolInvocationBatch:
 
 
 @dataclass(frozen=True)
+class PromptStateSnapshot:
+    """One transaction's view of the live Session's prompt inputs."""
+
+    pins: dict[str, JsonObject]
+    seen_skills: frozenset[str] | None
+    affinity_id: str
+    generation_id: str
+
+
+class PromptPinCandidate(NamedTuple):
+    value: JsonObject
+    accept: Callable[[JsonObject], bool]
+
+
+@dataclass(frozen=True)
 class SeenSkillsUpdate:
     """One change to the Skills a Session has seen.
 
@@ -290,6 +305,7 @@ class AccessorInputRecord:
     attachment_ids: tuple[str, ...] = ()
     fallback_notes: tuple[ChatMessage, ...] = ()
     task_input: bool = False
+    ephemeral: bool = False
 
 
 @dataclass(frozen=True)
@@ -313,8 +329,9 @@ class TemporarySessionBinding:
 class OwnedSessionSummary:
     """One live owner-managed Session projected for derived consumers.
 
-    ``summary`` has the same normalized shape as ``list_summaries``. The group
-    title and participant labels are display values; they never grant access.
+    ``summary`` carries the fields of the requesting projection (Session list
+    or Statistics). The group title and participant labels are display values.
+    They never grant access.
     """
 
     address: SessionAddress

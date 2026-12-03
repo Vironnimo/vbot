@@ -43,6 +43,7 @@ from core.sessions._search_request import SessionSearchRequest
 from core.sessions._types import (
     SessionAddress,
     SessionListFilters,
+    SessionProjectGrouping,
     SessionReadCursor,
     SessionRunAdmission,
 )
@@ -543,6 +544,8 @@ def test_session_list_reads_follow_the_declared_order_indexes(history) -> None:
     assert "sessions_live_global_order" in global_page
     assert "sessions_live_scope_visibility" in scoped_count
     assert "sessions_live_scope_visibility" in global_count
+    for index in ("run_notifications_session_schedule", "run_notifications_session_chat_eligible"):
+        assert index in scoped_count and index in scoped_page
     assert not [plan for plan in (scoped, scoped_page, global_page) if "USE TEMP B-TREE" in plan]
     # The page's change totals read only the listed Sessions' Runs and their paths.
     assert scoped_changes and all(
@@ -563,6 +566,20 @@ def test_session_list_reads_follow_the_declared_order_indexes(history) -> None:
         )()
     )
     assert "sessions_live_pinned" in split[2]
+
+    project_count, project_rows, *_ = plans(
+        lambda recorder: _store_queries.list_project_page(
+            recorder,
+            SessionProjectGrouping(("project",), ()),
+            "project",
+            limit=20,
+            cursor=None,
+            filters=SessionListFilters(),
+        )()
+    )
+    for plan in (project_count, project_rows):
+        assert "sessions_by_working_project" in plan
+        assert "SEARCH s USING INTEGER PRIMARY KEY" in plan
 
 
 def test_payload_reads_start_from_the_payload_id(history) -> None:

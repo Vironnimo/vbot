@@ -947,7 +947,7 @@ async def test_the_run_adapter_is_closed_whatever_the_outcome(
         def fail_catalog(*_args: Any, **_kwargs: Any) -> None:
             raise ConfigError("catalog preparation failed")
 
-        monkeypatch.setattr("core.chat._run_state.pinned_skill_catalog", fail_catalog)
+        monkeypatch.setattr(runtime.system_prompts, "render_skill_catalog", fail_catalog)
     if outcome == "cancel":
 
         async def block_request(*_args: Any, **_kwargs: Any) -> Any:
@@ -975,8 +975,11 @@ async def test_the_run_adapter_is_closed_whatever_the_outcome(
             await runtime.chat_run_manager.cancel(active.id, reason="user")
         with pytest.raises(RunCancelledError):
             await send
+    elif outcome == "context-preparation-failure":
+        with pytest.raises(ConfigError, match="catalog preparation failed"):
+            await send
     else:
-        with pytest.raises((ProviderError, ConfigError)):
+        with pytest.raises(ProviderError):
             await send
 
     assert adapter.closed is True

@@ -280,6 +280,47 @@ def test_rpc_answers_replace_lone_surrogates_instead_of_failing(
     }
 
 
+def test_rpc_negotiates_gzip_and_respects_refusal_before_dispatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = 0
+
+    async def dispatch(_state: Any, request: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        return {"ok": True, "result": {"message": "大小" * request["params"]["size"]}}
+
+    monkeypatch.setattr(server_app, "dispatch_rpc", dispatch)
+    app = create_app(runtime=ServerStubRuntime(tmp_path))
+    with TestClient(app) as client:
+        for size in (1, 500, 20_000):
+            request = {"method": "test.answer", "params": {"size": size}}
+            for header, accepts in (
+                ("gzip", True),
+                ("*;q=0.5", True),
+                ("gzip;q=0, *", False),
+                ("identity, gzip;q=0.5", False),
+                ("deflate", False),
+                ("identity;q=0, gzip", True),
+            ):
+                response = client.post(
+                    "/api/rpc", json=request, headers={"Accept-Encoding": header}
+                )
+                assert response.json() == {"ok": True, "result": {"message": "大小" * size}}
+                assert response.headers["content-type"] == "application/json"
+                assert response.headers["vary"] == "Accept-Encoding"
+                if accepts and (size > 1 or header == "identity;q=0, gzip"):
+                    assert response.headers["content-encoding"] == "gzip"
+                    if size > 1:
+                        assert int(response.headers["content-length"]) < len(response.content)
+                else:
+                    assert "content-encoding" not in response.headers
+                    assert int(response.headers["content-length"]) == len(response.content)
+        before = calls
+        refused = client.post("/api/rpc", json=request, headers={"Accept-Encoding": "*;q=0"})
+        assert (refused.status_code, refused.content, calls) == (406, b"", before)
+
+
 def test_webui_build_serves_the_app_shell_without_shadowing_server_routes(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

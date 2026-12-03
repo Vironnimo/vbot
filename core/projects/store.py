@@ -42,6 +42,7 @@ from core.config_validation import (
     JsonConfigValidationError,
     JsonObject,
     JsonValidationReport,
+    ValidatedConfigFiles,
     format_report_diagnostics,
 )
 from core.database import SnapshotBarrier
@@ -226,6 +227,7 @@ class ProjectStore:
         # snapshot admission before taking it (``_change``).
         self._write_lock = RLock()
         self._catalog_revision = 0
+        self._documents = ValidatedConfigFiles()
         self._owners: WeakValueDictionary[str, ProjectMemoryAccess] = WeakValueDictionary()
         self._owners_guard = Lock()
         # Deletion archives the anchor and its Sessions together; a data snapshot
@@ -438,6 +440,11 @@ class ProjectStore:
         """Return all persisted projects in the user's order (:meth:`list_with_order`)."""
         return builtins.list(self.list_with_order(allow_partial=allow_partial).projects)
 
+    def local_project_cwds(self) -> builtins.list[str]:
+        """Local repository roots from the Anchors alone, including legacy Projects."""
+        snapshot = self._catalog_snapshot(allow_partial=True, include_order=False)
+        return [data["cwd"] for _, data in snapshot.documents if "ssh_directory" not in data]
+
     def list_with_order(self, *, allow_partial: bool = False) -> ProjectListResult:
         """Return all persisted projects in the user's order, with that order's revision.
 
@@ -561,11 +568,13 @@ class ProjectStore:
                 order_changed=True,
             )
 
-    def _catalog_snapshot(self, *, allow_partial: bool = False) -> _CatalogSnapshot:
+    def _catalog_snapshot(
+        self, *, allow_partial: bool = False, include_order: bool = True
+    ) -> _CatalogSnapshot:
         """Read a consistent catalog without holding the writer lock during file I/O."""
 
         def read() -> _CatalogSnapshot:
-            result = _CatalogSnapshot(self._load_order(), [])
+            result = _CatalogSnapshot(self._load_order() if include_order else None, [])
             projects_dir = self._data_dir / _PROJECTS_DIRNAME
             if not is_dir_strict(projects_dir):
                 return result
@@ -1063,8 +1072,8 @@ class ProjectStore:
         """Return the agent ids that own at least one session under this anchor.
 
         Queries canonical live Session addresses and keeps each distinct Agent.
-        This is the single enumeration point for project-scoped Session
-        discovery (Statistics, Team orphan findings). Extension-owned participant Sessions
+        Team orphan findings use these
+        canonical owners. Extension-owned participant Sessions
         carry synthetic Agent ids outside the Team and are excluded; their owners
         report them separately. Returns ids sorted for determinism; an unknown
         Project yields an empty list rather than raising.
@@ -1207,8 +1216,12 @@ class ProjectStore:
         document, _ = _read_current(owner.anchor_revision, read)
         return document
 
+    def _read_document(self, config_path: Path) -> JsonObject:
+        """Read-only snapshot. Project materialization owns the copies it exposes."""
+        return self._documents.read(config_path, self._load_document)
+
     @staticmethod
-    def _read_document(config_path: Path) -> JsonObject:
+    def _load_document(config_path: Path) -> JsonObject:
         data = load_raw_project_json(config_path)
         if data["project_id"] != config_path.parent.name:
             raise ProjectError(

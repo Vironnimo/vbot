@@ -194,7 +194,12 @@ def test_layers_merge_field_by_field(
 ) -> None:
     untouched = copy.deepcopy(layers)
 
-    assert merge_layers(layers) == expected
+    merged = merge_layers(layers)
+    assert merged == expected
+    # Callers own the entire returned record, including winning nested leaves.
+    for value in merged.values():
+        if isinstance(value, dict | list):
+            value.clear()
     assert layers == untouched
 
 

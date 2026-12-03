@@ -35,6 +35,12 @@ GUTTER_NOTE = "Note: Removed read-output line-number prefixes"
         ("keep\nremove\ntail\n", "@@\n-remove", "keep\ntail\n"),
         ("keep\nremove", "@@\n-remove", "keep\n"),
         ("keep\r\nremove\n", "@@\n keep\n-remove", "keep\r\n"),
+        # The last line a hunk writes is eligible for the next hunk at CRLF EOF.
+        (
+            "foo\r\n@dec\r\n",
+            "@@\n @dec\n+def f():\n+foo\n@@\n-foo\n+seen",
+            "foo\r\n@dec\r\ndef f():\r\nseen\r\n",
+        ),
         ("keep", "@@\n keep\n+added", "keep\nadded"),
         ("keep\n", "@@\n+added", "keep\nadded\n"),
         ("same\n", "@@\n+same", "same\nsame\n"),
@@ -555,6 +561,7 @@ DECORATORS = "    @staticmethod\n    @lru_cache(\n        maxsize=2,\n    )\n"
 AFFINITY = SIGNATURE + "\n        return None\n"
 DERIVED = "    def derived(expr):\n        return 1\n\n"
 ADDED = "+    def derived(expr):\n+        return 1\n+\n"
+BINDER = "class Binder:\n" + DECORATORS + AFFINITY
 
 
 def _edit(old: str, new: str) -> dict:
@@ -563,16 +570,18 @@ def _edit(old: str, new: str) -> dict:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("name", "arguments", "expected", "note"),
+    ("before", "name", "arguments", "expected", "note"),
     [
         # Code added before a decorated definition goes above its decorators.
         (
+            BINDER,
             "edit",
             _edit(SIGNATURE, DERIVED + SIGNATURE),
             "class Binder:\n" + DERIVED + DECORATORS + AFFINITY,
             ["5", "8", "9"],
         ),
         (
+            BINDER,
             "apply_patch",
             {"patch": update("@@\n" + ADDED + " " + SIGNATURE, "a.py")},
             "class Binder:\n" + DERIVED + DECORATORS + AFFINITY,
@@ -580,6 +589,7 @@ def _edit(old: str, new: str) -> dict:
         ),
         # Also from a copy of the definition's line that differs from it.
         (
+            BINDER,
             "edit",
             _edit(COPY, DERIVED + COPY),
             "class Binder:\n" + DERIVED + DECORATORS + AFFINITY,
@@ -587,6 +597,7 @@ def _edit(old: str, new: str) -> dict:
         ),
         # Decorators the added lines end with stay directly on the definition.
         (
+            BINDER,
             "edit",
             _edit(SIGNATURE, DERIVED + "    @traced\n" + SIGNATURE),
             "class Binder:\n" + DERIVED + DECORATORS + "    @traced\n" + AFFINITY,
@@ -594,21 +605,39 @@ def _edit(old: str, new: str) -> dict:
         ),
         # Lines that only add a decorator stay where they were written.
         (
+            BINDER,
             "edit",
             _edit(SIGNATURE, "    @traced\n" + SIGNATURE),
             "class Binder:\n" + DECORATORS + "    @traced\n" + AFFINITY,
             None,
         ),
+        # A trailing CRLF ends the decorator's line; there is no next line yet.
+        (
+            "@dec\r\n",
+            "apply_patch",
+            {"patch": update("@@\n @dec\n+def f():\n+    pass", "a.py")},
+            "@dec\r\ndef f():\r\n    pass\r\n",
+            None,
+        ),
+        (
+            "@dec\r\ndef f(): pass\r\n",
+            "apply_patch",
+            {"patch": update("@@\n+def g(): pass\n def f(): pass", "a.py")},
+            "def g(): pass\r\n@dec\r\ndef f(): pass\r\n",
+            ["2", "3"],
+        ),
     ],
 )
 async def test_lines_added_before_a_decorated_definition_keep_its_decorators(
-    tmp_path, name, arguments, expected, note
+    tmp_path, before, name, arguments, expected, note
 ):
-    (tmp_path / "a.py").write_text("class Binder:\n" + DECORATORS + AFFINITY, encoding="utf-8")
+    path = tmp_path / "a.py"
+    path.write_bytes(before.encode())
 
     result = await call(tmp_path, arguments, name=name)
 
-    assert (tmp_path / "a.py").read_text(encoding="utf-8") == expected
+    assert result["ok"], result
+    assert path.read_bytes() == expected.encode()
     notes = [line for line in text(result).split("\n") if line.startswith("Note:")]
     # The last note names where the decorators and their definition are now.
     assert (re.findall(r"\d+", notes[-1]) if note else notes) == (note or [])
@@ -973,6 +1002,16 @@ def test_at_at_lines_that_do_not_place_the_lines_refuse_the_hunk(tmp_path, body,
             "Updated file.py (lines 9-12):\n8| \n9| def third():\n",
             "The lines to replace occur 2 times after 'def second():'; the first, at line 6, "
             "was changed.",
+        ),
+        # Adding a duplicate just before its twin leaves the original visible prefix
+        # intact; the cursor belongs to the second copy a later hunk can change.
+        (
+            "@@\n def first():\n+    return value\n@@\n-    return value\n+    return 2",
+            b"def first():\n    return value\n    return 2\n\n\n"
+            b"def second():\n    return value\n\n\ndef last():\n    return value\n",
+            "Updated file.py (line 3):\n2|     return value\n",
+            "The lines to replace occur 4 times; the first after the previous change in this "
+            "file, at line 3, was changed.",
         ),
         # Session shape: identical hunks change successive occurrences in file order.
         (

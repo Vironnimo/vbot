@@ -40,7 +40,12 @@ export function projectGroupHoverDetails(group) {
 
 export function sessionHoverDetails(
   session,
-  { sessions = [], agents = [], nowMs = Date.now() } = {},
+  {
+    ownerName = session.owner_name,
+    sessions = [],
+    agents = [],
+    nowMs = Date.now(),
+  } = {},
 ) {
   const lastActive = formatMoment(
     session.last_active_at ?? session.created_at,
@@ -50,8 +55,8 @@ export function sessionHoverDetails(
     ? formatMoment(session.created_at, { nowMs })
     : '';
   const rows = [
-    ...(session.owner_name
-      ? [{ label: t('sessions.details.agent'), value: session.owner_name }]
+    ...(ownerName
+      ? [{ label: t('sessions.details.agent'), value: ownerName }]
       : []),
     {
       label: t('sessions.last_active'),

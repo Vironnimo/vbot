@@ -32,13 +32,8 @@ Without a proven generation the saved attribution stands; address or Run-id reus
 
 - `last_request_usage(usage)` selects the final physical request measurement when the optional snapshot is present, including an empty or partial snapshot; otherwise it returns the ordinary Usage. Chat Context, Reasoning replay, output speed, Compaction and Decision calibration use this shared Usage boundary.
 
-- `start(model, kind, ...scope)` durably allocates a `use_` id immediately before
-  request dispatch. Model identity is `provider/model`; Connection is separate
-  (`connection_id`, `provider:connection`). Chat passes the Connection serving each
-  attempt since 2026-10-30; its earlier requests have none, and `model list`
-  ranks routes by it (`models/model-list.md`). Each new Chat attempt records
-  `chat_origin` from its admitted Run kind, Sub-Agent Session and execution
-  owner. This origin serves Model ranking without changing Usage reporting.
+- `start(model, kind, ...scope)` durably allocates a `use_` id before dispatch. Chat overlaps it with message and Tool projection. Both must finish before Adapter dispatch. A failed or cancelled projection settles the intent.
+  Model identity is `provider/model`. Chat records the serving Connection (`connection_id`, `provider:connection`) since 2026-10-30. Earlier attempts lack it. `model list` ranks routes by Connection and `chat_origin`, derived from the Run kind, Sub-Agent Session and execution owner (`models/model-list.md`). Usage reporting is independent of this ranking.
 - `finish(id, usage, status=..., failure=..., input_estimate=None)` stores known canonical counters,
   their per-field estimate provenance and a cost snapshot, returning Usage with
   `usage_call_id`. Missing counters remain absent. Provider-reported cost takes
@@ -113,7 +108,7 @@ Without a proven generation the saved attribution stands; address or Run-id reus
   V5 revisits v4 calls missing group attribution. A retained Run owner establishes the group, even across Sessions, when call id, Run, kind and any recorded generation match. The same entry can supply the missing generation. Group recovery retains the Session binding separately for historical Agent attribution. Legacy ids include the source database, generation, entry key and Message id to distinguish key and id reuse.
   Runtime imports during synchronous bootstrap before lifecycle actions or accessors can delete history. Statistics catches up before reads.
 
-  `retained-request-attribution` pages by ledger revision independently of the history cursor. Even without an Assistant receipt it fills missing Chat provenance and the actual Session binding for grouped requests from their exact retained generation, live or archived. Archive purge imports first. Missing generations keep their original snapshots.
+  `retained-request-attribution` pages by ledger revision independently of the history cursor. Even without an Assistant receipt it fills missing Chat provenance and the actual Session binding for grouped requests from their exact retained generation, live or archived. Archive purge imports first. Missing generations keep their original snapshots. An empty indexed attribution page for a known source needs no cursor write.
 
 `execution_totals(owner_name, group_id, run_ids=None)` reads settled requests for one owner/group, optionally exact Run ids, through an owner/group/Run index. It returns `calls`, `input_tokens`, `output_tokens`, `cost_usd`, `unreported_calls` and `unpriced_calls`; partial known costs remain visible, all-unpriced nonempty selections return null cost. It excludes in-flight requests, keeps failed/cancelled consumption, and sums stored USD snapshots in integer nano-USD without repricing. Whole-group reads use `usage_execution_totals`, maintained in the source mutation's transaction by additive triggers; exact Run selections retain the indexed call query. The named `owned_execution_totals` migration seeds existing groups once. Enrichment can decrease a sum; the projection subtracts the old settled contribution before adding the new one and preserves integer nano-USD. Triggers also cover history imports, restart interruption and older application writers. The canonical call ledger remains authoritative.
 

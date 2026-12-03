@@ -39,8 +39,6 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import PurePath
 
-import yaml
-
 from core.tools._change_preview import preview_window, render_preview_line
 from core.tools.arguments import split_text_lines
 
@@ -137,10 +135,12 @@ def _check_json(content: str) -> _Problem | None:
 
 
 def _check_yaml(content: str) -> _Problem | None:
+    from core.utils.yaml_loader import YAML_PARSE_ERRORS, load_yaml
+
     # PyYAML's message already quotes the line and marks the column.
     try:
-        yaml.safe_load(content)
-    except yaml.YAMLError as error:
+        load_yaml(content)
+    except YAML_PARSE_ERRORS as error:
         return _Problem(f"YAMLError: {error}")
     return None
 

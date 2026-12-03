@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import platform as _platform
 import re
 import sys
 import time
@@ -27,6 +26,7 @@ from core.access.config import (
 from core.utils.atomic import atomic_write_text, read_replaced_text
 from core.utils.file_lock import acquire_file_lock, release_file_lock
 from core.utils.file_status import exists_strict
+from core.utils.host_platform import host_machine
 from core.utils.ids import is_safe_id, new_id
 
 SHAPES = frozenset({"server", "server-desktop", "desktop-client"})
@@ -95,7 +95,7 @@ def normalize_release_version(value: str) -> str:
 
 def current_platform() -> str:
     """Name the package platform of this host, as release manifests record it."""
-    machine = _platform.machine().lower()
+    machine = host_machine()
     if sys.platform == "win32" and machine in {"amd64", "x86_64"}:
         return "windows-x86_64"
     if sys.platform.startswith("linux"):

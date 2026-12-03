@@ -203,6 +203,9 @@ async def test_schedule_history_and_read_state_follow_each_runs_source(manager):
     busy = manager.notifications.schedule_activity([session.address])["schedule_a"]
     assert busy["unread_count"] == 6
     assert busy["visible_unread_count"] == 0
+    assert busy["unread_sessions"] == [
+        {"project_id": None, "agent_id": "coder", "session_id": session.id}
+    ]
     through = manager.notifications.schedule_activity()["schedule_a"]["read_through"]
     second_session = manager.create("coder")
     other = Run(

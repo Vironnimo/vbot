@@ -93,6 +93,12 @@ describe('StatisticsView', () => {
       ),
     ).toHaveLength(2);
     expect(hero.querySelectorAll('button[tabindex="0"]')).toHaveLength(1);
+    cells[cells.length - 1].focus();
+    cells[cells.length - 1].dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Home', bubbles: true }),
+    );
+    await waitForCondition(() => document.activeElement === cells[0]);
+    expect(cells[0].tabIndex).toBe(0);
     expect(hero.textContent).toContain(
       t('statistics.activity.days.many', { count: '2' }),
     );

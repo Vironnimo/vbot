@@ -326,7 +326,10 @@ class AnthropicCompatibleAdapter(ProviderAdapter):
             payload["system"] = system
         if tools and profile.request.forwards_tools:
             _apply_anthropic_tools(
-                payload, {"tools": list(tools)}, profile=profile.request.tool_schema
+                payload,
+                {"tools": tools},
+                profile=profile.request.tool_schema,
+                copy_parameters=False,
             )
         # Separate the growing history from stable System Prompt/Tools so the
         # shared per-item count cache also benefits the Messages wire.

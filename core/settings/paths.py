@@ -344,11 +344,13 @@ def setting_details(
     raw_path: str | SettingsPath,
     *,
     allow_missing: bool = False,
+    effective: JsonObject | None = None,
 ) -> JsonObject:
     """Return catalog metadata plus effective/configured state for one path."""
 
     resolved = resolve_setting(raw_path)
-    effective = build_effective_settings(raw_settings)
+    if effective is None:
+        effective = build_effective_settings(raw_settings)
     public_values = resolved.path.values
     raw_values = _raw_path(public_values)
     value = _lookup(effective, public_values, _MISSING)

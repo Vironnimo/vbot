@@ -361,7 +361,9 @@ class StubAgentResolver:
             stored = None
         return AgentOverrides.from_stored(stored)
 
-    async def session_overrides_async(self, address: SessionAddress) -> AgentOverrides:
+    async def session_overrides_async(
+        self, address: SessionAddress, *, metadata: dict[str, Any] | None = None
+    ) -> AgentOverrides:
         return self.session_overrides(address)
 
     def capture_session_settings(self, address: SessionAddress, agent: Any) -> AgentOverrides:

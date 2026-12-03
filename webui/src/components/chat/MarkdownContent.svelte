@@ -22,6 +22,7 @@
   const message = $derived(
     !reasoning && className.split(/\s+/).includes('msg-markdown'),
   );
+  const externalLabel = (filename) => t('preview.openExternal', { filename });
   let streamRenderer;
   let renderedDocument = $derived.by(() => {
     const options = { plainLanguageLabel: t('chat.codeLanguagePlain') };
@@ -50,7 +51,7 @@
     copiedLabel: t('chat.codeCopied'),
     previewHint: t('chat.fileLink.previewHint'),
     actionsHint: t('chat.fileLink.actionsHint'),
-    externalLabel: (filename) => t('preview.openExternal', { filename }),
+    externalLabel,
     caret,
   }}
 ></div>

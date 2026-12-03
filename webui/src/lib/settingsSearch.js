@@ -1,7 +1,7 @@
 /**
  * Settings search over the mounted Settings DOM.
  *
- * SettingsView keeps every page and section mounted, hidden ones included, so
+ * SettingsView admits unopened panels for the duration of a search, so
  * the rendered configuration page grammar (`styles/settings/sections.css`)
  * is the index and cannot drift from what the pages show. An index holds:
  *
@@ -178,7 +178,11 @@ function sectionRows(container, page, section, context) {
  * translated page and section labels in display order:
  * `[{id, label, description, sections: [{id, label}]}]`.
  */
-export function indexSettings(root, pages) {
+export function indexSettings(
+  root,
+  pages,
+  rowsBySection = Object.create(null),
+) {
   const index = [];
   for (const page of pages) {
     const pageContext = normalizeSearchText(page.label);
@@ -210,16 +214,20 @@ export function indexSettings(root, pages) {
           own: ownFields(section.label),
           context: [pageContext],
         });
-      const container = root?.querySelector(
-        `[data-settings-section="${section.id}"]`,
-      );
-      if (container)
-        index.push(
-          ...sectionRows(container, page, section, [
-            pageContext,
-            normalizeSearchText(section.label),
-          ]),
+      let rows = rowsBySection[section.id];
+      if (!rows) {
+        const container = root.querySelector(
+          `[data-settings-section="${section.id}"]`,
         );
+        rows = container
+          ? sectionRows(container, page, section, [
+              pageContext,
+              normalizeSearchText(section.label),
+            ])
+          : [];
+        rowsBySection[section.id] = rows;
+      }
+      index.push(...rows);
     }
   }
   index.forEach((entry, order) => {

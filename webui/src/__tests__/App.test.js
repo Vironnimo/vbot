@@ -507,7 +507,7 @@ describe('App', () => {
     },
   );
 
-  it('refreshes schedule activity for Session changes only while jobs exist', async () => {
+  it('refreshes schedule activity for scheduled Runs and affected unread Sessions', async () => {
     vi.useFakeTimers();
     let jobs = {};
     rpcMock.mockImplementation(
@@ -526,19 +526,50 @@ describe('App', () => {
       await vi.advanceTimersByTimeAsync(101);
       flushSync();
     };
-    const change = (kind) =>
-      handlers.onEvent({ type: 'resource_changed', payload: { kind } });
+    const change = (kind, scope) =>
+      handlers.onEvent({ type: 'resource_changed', payload: { kind, scope } });
+    const scheduled = {
+      project_id: null,
+      agent_id: 'alpha',
+      session_id: 'one',
+    };
+    const unrelated = { ...scheduled, session_id: 'two' };
+    const work = (scope) =>
+      handlers.onEvent({
+        type: 'session_activity_changed',
+        payload: { ...scope, state: 'working' },
+      });
     await advance();
     expect(count()).toBe(1);
     await change('sessions');
     await advance();
     expect(count()).toBe(1);
-    jobs = { scheduled: { notification_count: 0 } };
+    jobs = {
+      scheduled: { notification_count: 1, unread_sessions: [scheduled] },
+    };
     await change('cron');
     await advance();
+    await work(unrelated);
+    await change('sessions', { ...unrelated, run_id: 'ordinary' });
+    await change('sessions', { ...unrelated, read_run_id: 'ordinary' });
+    await advance();
+    expect(count()).toBe(2);
+    await work(scheduled);
+    await advance();
+    await change('sessions', { ...scheduled, read_run_id: 'acknowledged' });
+    await advance();
+    await handlers.onEvent({
+      type: 'run_started',
+      payload: { ...unrelated, run_id: 'new', schedule_id: 'job-two' },
+    });
+    await advance();
+    await change('sessions', { deleted_session_id: 'two', agent_id: 'alpha' });
+    await advance();
     await change('sessions');
     await advance();
-    expect(count()).toBe(3);
+    await change('archive');
+    await advance();
+    expect(count()).toBe(8);
   });
 
   it('re-reads Extension input requests and Computer Use status only on their changes', async () => {

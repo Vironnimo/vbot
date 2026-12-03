@@ -398,6 +398,7 @@ def chat_history_snapshot(
     after: tuple[str, int] | None = None,
     skip_unchanged: bool = False,
     include_inherited: bool = True,
+    include_summary_state: bool = True,
     lookup_historical_output: HistoricalOutputLookup | None = None,
 ) -> Callable[[], SessionChatHistorySnapshot]:
     """Read one WebUI history projection of the current view from a single snapshot.
@@ -512,30 +513,37 @@ def chat_history_snapshot(
                 background_note_marker=background_note_marker,
                 complete_runs=complete_runs,
                 include_inherited=include_inherited,
+                include_summary_state=include_summary_state,
                 lookup_historical_output=lookup_historical_output,
             )
     editable = _editable_sequences(connection, full_view, batch)
-    usage = _store_history.session_usage(connection, state)
-    context = _store_history.context_batch(connection, full_view)
-    run_usage = _store_history.latest_run_usage(connection, full_view, context)
-    output_rows = _output_measurement_rows(connection, full_view)
-    historical_speed = (
-        lookup_historical_output(
-            _historical_output_candidates(connection, full_view, output_rows.get("output_speed"))
+    if include_summary_state:
+        usage = _store_history.session_usage(connection, state)
+        context = _store_history.context_batch(connection, full_view)
+        run_usage = _store_history.latest_run_usage(connection, full_view, context)
+        output_rows = _output_measurement_rows(connection, full_view)
+        historical_speed = (
+            lookup_historical_output(
+                _historical_output_candidates(
+                    connection, full_view, output_rows.get("output_speed")
+                )
+            )
+            if lookup_historical_output is not None
+            and before_message_id is None
+            and before_sequence is None
+            else None
         )
-        if lookup_historical_output is not None
-        and before_message_id is None
-        and before_sequence is None
-        else None
-    )
-    background = _background_records(
-        connection,
-        ranges,
-        tool_names=background_tool_names,
-        note_marker=background_note_marker,
-        lower=after[1] if incremental and after is not None else 0,
-        upper=through,
-    )
+        background = _background_records(
+            connection,
+            ranges,
+            tool_names=background_tool_names,
+            note_marker=background_note_marker,
+            lower=after[1] if incremental and after is not None else 0,
+            upper=through,
+        )
+    else:
+        usage, run_usage, historical_speed = {}, None, None
+        context, output_rows, background = _store_codec.EntryBatch([]), {}, []
     has_newer = through < int(state["next_seq"])
     runs = _page_runs(connection, ranges, batch, through=through, incremental=incremental)
 

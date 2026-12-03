@@ -944,6 +944,20 @@ async def test_history_pages_newest_first_without_loading_the_whole_session(
     ]
     assert by_message_id["has_more"] is True
 
+    # Scrolling only consumes the page. Other callers keep whole-Session facts by default.
+    summaries = {"session_usage", "run_usage", "context_usage"}
+    assert summaries <= older.keys()
+    from core.sessions import _store_history
+
+    monkeypatch.setattr(
+        _store_history, "session_usage", lambda *_: pytest.fail("read Session facts")
+    )
+    page_only = await history.read(
+        limit=2, before=newest["next_before"], include_summary_state=False
+    )
+    assert not (summaries & page_only.keys())
+    assert page_only == {key: value for key, value in older.items() if key not in summaries}
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("method", ["chat.history", "chat.timeline"])
@@ -1035,6 +1049,7 @@ async def test_history_cursor_is_positional_when_message_ids_repeat(
 @pytest.mark.asyncio
 async def test_timeline_bounds_run_delivery_and_pages_the_same_durable_children(
     history: _History,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # Each step has Reasoning, an answer and a Tool call; the window of four
     # starts at the third step's Tool call, which is answered after the boundary.
@@ -1049,7 +1064,14 @@ async def test_timeline_bounds_run_delivery_and_pages_the_same_durable_children(
                 tool_calls=[ToolCall(id=call_id, name="read", arguments={"path": f"{index}.txt"})],
             ),
             ChatMessage.tool(
-                tool_call_id=call_id, name="read", content=json.dumps(tool_success({"n": index}))
+                tool_call_id=call_id,
+                name="read",
+                content=json.dumps(
+                    tool_success(
+                        {"n": index, "widget_reference": {"id": "data", "title": "Result JSON"}}
+                    )
+                ),
+                tool_display={"widget_reference": {"id": f"widget-{index}", "title": "Preview"}},
             ),
         ]
     seed_history(
@@ -1057,7 +1079,18 @@ async def test_timeline_bounds_run_delivery_and_pages_the_same_durable_children(
         [ChatMessage.user("Question"), *steps, _summary("run-one", "summary")],
     )
     full = await history.read(method="chat.timeline")
+    delivery = history.state.file_delivery
+    project_message = delivery.project_message
+    projected_widgets = []
+
+    def track_projection(record: dict[str, Any]) -> dict[str, Any]:
+        if widget := record.get("widget_reference"):
+            projected_widgets.append(widget["id"])
+        return cast(dict[str, Any], project_message(record))
+
+    monkeypatch.setattr(delivery, "project_message", track_projection)
     bounded = await history.read(method="chat.timeline", child_limit=4)
+    assert projected_widgets == ["widget-2", "widget-3"]
     full_run = next(item for item in full["items"] if item["type"] == "assistant_run")
     run = next(item for item in bounded["items"] if item["type"] == "assistant_run")
     gap, *window = run["items"]
@@ -1376,6 +1409,8 @@ async def test_unchanged_after_read_returns_the_cursor_and_live_commands_in_one_
         {"limit": chat_reads.MAX_CHAT_HISTORY_LIMIT + 1},
         {"include_inherited": "false"},
         {"include_inherited": None},
+        {"include_summary_state": False},
+        {"before": "message-001", "include_summary_state": "false"},
     ],
 )
 async def test_history_rejects_invalid_page_parameters(

@@ -39,8 +39,11 @@ class _RequestImage:
     size: int
 
 
-def _request_images(messages: list[JsonObject]) -> list[_RequestImage]:
+def _request_images(
+    messages: list[JsonObject], digests: dict[tuple[str, str], str]
+) -> list[_RequestImage]:
     images: list[_RequestImage] = []
+    active: dict[tuple[str, str], str] = {}
     for message_index, message in enumerate(messages):
         role = message.get("role")
         if role not in {"user", "tool"}:
@@ -59,14 +62,21 @@ def _request_images(messages: list[JsonObject]) -> list[_RequestImage]:
                 identity = message.get("id") or message.get("tool_call_id")
                 key: _ImageKey | None = None
                 if isinstance(identity, str) and identity:
-                    # Hashes retain no pixels. Changed hook content or format conversion
-                    # at the same address must be delivered before it becomes eligible.
-                    digest = hashlib.sha256(block["media_type"].encode())
-                    digest.update(block["base64"].encode())
-                    key = (str(role), identity, block_index, digest.hexdigest())
+                    # Both inputs are immutable strings. Keep their references only
+                    # for this request, including when a hook replaces the pixels.
+                    payload = (block["media_type"], block["base64"])
+                    digest = digests.get(payload)
+                    if digest is None:
+                        hasher = hashlib.sha256(payload[0].encode())
+                        hasher.update(payload[1].encode())
+                        digest = digests[payload] = hasher.hexdigest()
+                    active[payload] = digest
+                    key = (str(role), identity, block_index, digest)
                 images.append(
                     _RequestImage(message_index, field, block_index, key, len(block["base64"]))
                 )
+    digests.clear()
+    digests.update(active)
     return images
 
 
@@ -138,6 +148,7 @@ class RequestImageBudget:
     _restored: bool = False
     _unsaved: bool = False
     _unsaved_delivery: bool = False
+    _digests: dict[tuple[str, str], str] = field(default_factory=dict, repr=False, compare=False)
 
     @property
     def restored(self) -> bool:
@@ -186,13 +197,15 @@ class RequestImageBudget:
         return {"images": [list(key) for key in sorted(self._delivered)]}
 
     def can_retire(self, messages: list[JsonObject]) -> bool:
-        return any(
+        return bool(self._delivered) and any(
             image.key in self._delivered and image.key not in self._retired
-            for image in _request_images(messages)
+            for image in _request_images(messages, self._digests)
         )
 
     def record_delivered(self, messages: list[JsonObject]) -> None:
-        delivered = {image.key for image in _request_images(messages) if image.key}
+        delivered = {image.key for image in _request_images(messages, self._digests) if image.key}
+        if not delivered and not self._delivered:
+            return
         retained = retain_delivery_pin({"images": [list(key) for key in self._delivered]}, messages)
         # A hook or conversion can change pixels at one address. Only its latest
         # delivered payload needs evidence, so repeated changes cannot grow the pin.
@@ -239,7 +252,9 @@ class RequestImageBudget:
         shrink: bool = False,
         max_bytes: int | None = None,
     ) -> list[JsonObject]:
-        images = _request_images(messages)
+        if image_limit is None and not self._retired and not shrink:
+            return list(messages)
+        images = _request_images(messages, self._digests)
         active = [image for image in images if image.key not in self._retired]
         # Oldest first: retiring the oldest keeps the longest cached prefix intact.
         delivered = [image for image in active if image.key in self._delivered]

@@ -170,6 +170,38 @@ def history_message(message: ChatMessage, *, file_delivery: Any | None = None) -
     return _visible_message(message, file_delivery=file_delivery)
 
 
+@dataclass(frozen=True)
+class _WindowFiles:
+    fields: JsonObject
+
+
+def windowed_history_message(
+    message: ChatMessage, *, file_delivery: Any | None
+) -> JsonObject | None:
+    """A private fold input; project the window's items before delivering them."""
+    if file_delivery is not None:
+        # These fields stay attached to their Message or Tool display through
+        # the semantic fold. Sign only the rows the window will deliver.
+        if message.role == "assistant" and message.output_files:
+            record = message.to_dict()
+            references = record.pop("output_files")
+            return {
+                **remove_opaque_provider_metadata(record, file_delivery=file_delivery),
+                "widget_reference": _WindowFiles({"output_files": references}),
+            }
+        if message.role == "tool" and isinstance(message.tool_display, dict):
+            fields = _FILE_PROJECTION_FIELDS.intersection(message.tool_display)
+            if fields:
+                record = message.to_dict()
+                display = dict(record["tool_display"])
+                references = {key: display.pop(key) for key in fields}
+                record["tool_display"] = display
+                projected = remove_opaque_provider_metadata(record, file_delivery=file_delivery)
+                projected["tool_display"]["widget_reference"] = _WindowFiles(references)
+                return cast(JsonObject, projected)
+    return history_message(message, file_delivery=file_delivery)
+
+
 def _agent_context_window(state: Any, agent: Any) -> int | None:
     """Return the effective Context window of the route the Agent's Model resolves to.
 
@@ -600,6 +632,19 @@ def _contains_file_references(value: Any) -> bool:
     return isinstance(value, list) and any(_contains_file_references(item) for item in value)
 
 
+_FILE_PROJECTION_FIELDS = frozenset(
+    {"output_files", "image_files", "media_files", "widget_reference"}
+)
+
+
+_PRIVATE_FIELDS = _FILE_PROJECTION_FIELDS | {
+    "reasoning_meta",
+    "reasoning_scope",
+    "subagent_reply_target",
+    "skill_package",
+}
+
+
 def remove_opaque_provider_metadata(value: Any, *, file_delivery: Any | None = None) -> Any:
     """Project one internal value into the shared client-visible payload form.
 
@@ -610,34 +655,58 @@ def remove_opaque_provider_metadata(value: Any, *, file_delivery: Any | None = N
     corresponding content lines to signed URLs; without it, they are simply
     removed. Shared by RPC, SSE, and the event bridge so transports cannot drift.
     """
+    return _project_tree(value, lambda record: _public_fields(record, file_delivery))
+
+
+def project_window_files(items: list[JsonObject], file_delivery: Any) -> list[JsonObject]:
+    """Sign only trusted references carried through the fold from canonical records."""
+
+    def expand(record: JsonObject) -> JsonObject:
+        pending = record.get("widget_reference")
+        if not isinstance(pending, _WindowFiles):
+            return record
+        source = record.copy()
+        del source["widget_reference"]
+        source.update(pending.fields)
+        return _public_fields(source, file_delivery)
+
+    return cast(list[JsonObject], _project_tree(items, expand))
+
+
+def _public_fields(record: JsonObject, file_delivery: Any | None) -> JsonObject:
+    source = record
+    if file_delivery is not None and not _FILE_PROJECTION_FIELDS.isdisjoint(record):
+        try:
+            source = file_delivery.project_message(record)
+        except (OSError, RuntimeError, TypeError, ValueError) as error:
+            # A failed preview cannot expose its private metadata or end a bridge.
+            _LOGGER.warning("Skipped unavailable file or widget preview (%s)", type(error).__name__)
+    if not _PRIVATE_FIELDS.isdisjoint(source):
+        return {key: item for key, item in source.items() if key not in _PRIVATE_FIELDS}
+    return source
+
+
+def _project_tree(value: Any, project: Callable[[JsonObject], JsonObject]) -> Any:
+    """Share unmodified containers with the source. Treat projections as read-only."""
     if isinstance(value, dict):
-        source = value
-        if file_delivery is not None:
-            try:
-                source = file_delivery.project_message(value)
-            except (OSError, RuntimeError, TypeError, ValueError) as error:
-                # Keep filtering the original object below. A failed preview
-                # cannot expose its private metadata or end the Run's bridge.
-                _LOGGER.warning(
-                    "Skipped unavailable file or widget preview (%s)", type(error).__name__
-                )
-        return {
-            key: remove_opaque_provider_metadata(item, file_delivery=file_delivery)
-            for key, item in source.items()
-            if key
-            not in {
-                "output_files",
-                "image_files",
-                "media_files",
-                "widget_reference",
-                "reasoning_meta",
-                "reasoning_scope",
-                "subagent_reply_target",
-                "skill_package",
-            }
-        }
+        source = project(value)
+        mapping = source
+        for key, item in source.items():
+            if isinstance(item, (list, dict)):
+                child = _project_tree(item, project)
+                if child is not item:
+                    if mapping is source:
+                        mapping = source.copy()
+                    mapping[key] = child
+        return mapping
     if isinstance(value, list):
-        return [
-            remove_opaque_provider_metadata(item, file_delivery=file_delivery) for item in value
-        ]
+        sequence = value
+        for index, item in enumerate(value):
+            if isinstance(item, (list, dict)):
+                child = _project_tree(item, project)
+                if child is not item:
+                    if sequence is value:
+                        sequence = value.copy()
+                    sequence[index] = child
+        return sequence
     return value

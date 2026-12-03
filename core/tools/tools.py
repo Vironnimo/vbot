@@ -89,11 +89,13 @@ from core.tools._tool_display import (
     ToolDisplayPart,
     ToolDisplayPartBuilder,
     ToolSummaryBuilder,
+    builtin_display_mode,
     display_notice,
     display_plan,
     display_results,
     display_text,
     result_count_fact_builder,
+    small_projection_inputs,
 )
 from core.tools._tool_display_workers import observe_display
 from core.tools._tool_execution import (
@@ -381,11 +383,15 @@ class ToolRegistry:
 
     async def capture_output_secrets(self, context: ToolContext, value: Any) -> SecretMasker:
         """Capture new API keys before Chat publishes a Tool result or its display."""
-        candidates = [
-            (key.name, key.value)
-            for text in iter_strings(value, include_keys=True)
-            for key in detect_api_keys(text)
-        ]
+
+        def scan() -> list[tuple[str, str]]:
+            return [
+                (key.name, key.value)
+                for text in iter_strings(value, include_keys=True)
+                for key in detect_api_keys(text)
+            ]
+
+        candidates = scan() if small_projection_inputs(value) else await run_tool_worker(scan)
         if not candidates:
             return EMPTY_MASKER
         if self._secrets is None:
@@ -601,14 +607,35 @@ class ToolRegistry:
                 and published.display is display
             )
 
+        mode = builtin_display_mode(display) if tool.extension is None else None
+        if mode == "argument_paths":
+            # The captured file profile and both host fallbacks need only the
+            # failure message. Never walk a successful file body to mask the row.
+            error = (
+                dict.get(result, "error")
+                if isinstance(result, dict) and dict.get(result, "ok") is False
+                else None
+            )
+            message = dict.get(error, "message") if isinstance(error, dict) else None
+            result = (
+                {"ok": False, "error": {"message": message}} if isinstance(message, str) else None
+            )
+
         def build(check: Callable[[], None]) -> JsonObject:
-            # Only an admitted builder needs copies. It may outlive the call and
-            # must never modify handler arguments or the result entering history.
-            detached_arguments, detached_result = copy.deepcopy((arguments, result))
             profile = display.guarded(check) if dynamic else display
+            if mode is not None:
+                return self._display_payload(profile, arguments, context, result)
+            # Arbitrary builders may outlive the call and mutate their inputs.
+            detached_arguments, detached_result = copy.deepcopy((arguments, result))
             return self._display_payload(profile, detached_arguments, context, detached_result)
 
-        payload = await observe_display(owner, tool.extension, current, build)
+        if mode == "memory" and small_projection_inputs(arguments, result, context):
+            try:
+                payload = self._display_payload(display, arguments, context, result)
+            except Exception:
+                payload = None
+        else:
+            payload = await observe_display(owner, tool.extension, current, build)
         if not current():
             # This call has no current display declaration. Keep host-recorded
             # details without exposing raw arguments or consulting its successor.

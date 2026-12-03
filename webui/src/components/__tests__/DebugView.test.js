@@ -91,6 +91,7 @@ describe('DebugView', () => {
     localStorage.clear();
     vi.clearAllTimers();
     vi.useRealTimers();
+    vi.restoreAllMocks();
   });
 
   it('renders the shared empty state when no traces exist', async () => {
@@ -332,6 +333,10 @@ describe('DebugView', () => {
   });
 
   it('opens the Request in readable JSON and preserves exact raw and formatted alternatives', async () => {
+    const parse = vi.spyOn(JSON, 'parse');
+    const stringify = vi.spyOn(JSON, 'stringify');
+    const requestBody = '{"prompt":"hi","options":{"temperature":0.7}}';
+    const responseBody = '{"ok":true,"answer":"42"}';
     const trace = traceListEntry({
       trace_id: 'trace-body',
       provider_id: 'openai',
@@ -344,11 +349,11 @@ describe('DebugView', () => {
           method: 'POST',
           url: 'https://api.openai.com/v1/responses',
           headers: { 'content-type': 'application/json' },
-          body: '{"prompt":"hi","options":{"temperature":0.7}}',
+          body: requestBody,
         },
         response: {
           status_code: 200,
-          body: '{"ok":true,"answer":"42"}',
+          body: responseBody,
         },
       }),
     });
@@ -402,6 +407,20 @@ describe('DebugView', () => {
     expect(formattedBlock?.textContent).toBe(
       '{\n  "prompt": "hi",\n  "options": {\n    "temperature": 0.7\n  }\n}',
     );
+    const responseParses = () =>
+      parse.mock.calls.filter(([body]) => body === responseBody).length;
+    expect(responseParses()).toBe(0);
+    await switchToDetailTabWhenReady('response');
+    await switchToDetailTabWhenReady('request');
+    expect(responseParses()).toBe(1);
+    expect(
+      parse.mock.calls.filter(([body]) => body === requestBody),
+    ).toHaveLength(1);
+    expect(
+      stringify.mock.calls.some(
+        ([value]) => value?.request?.body === requestBody,
+      ),
+    ).toBe(false);
   });
 
   it('shows the aggregate streaming response body under the Response tab and exposes no Stream Events tab', async () => {

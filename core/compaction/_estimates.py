@@ -8,6 +8,7 @@ reported tokens, times the Model's input estimate factor.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any, NamedTuple
 
 from core.chat.messages import ChatMessage, JsonObject
@@ -18,22 +19,38 @@ from core.providers.providers import RequestInput
 from core.utils.tokens import estimate_request_input_tokens
 
 
+@dataclass(frozen=True)
+class _RequestEstimate:
+    raw: RequestTokenEstimator
+    factor: float
+    step_overlap: int | None
+
+    def __call__(self, messages: Sequence[Mapping[str, Any]]) -> int:
+        return round(self.raw(messages) * self.factor)
+
+
 def _request_estimator(
     adapter: Any | None, model_id: str | None, factor: float
-) -> RequestTokenEstimator:
+) -> _RequestEstimate:
     """Count request messages as *adapter* sends them to *model_id*, corrected by *factor*.
 
     Without a route, the shared Chat Completions estimate stands in for the wire.
     """
 
-    def estimate(request: Sequence[Mapping[str, Any]]) -> int:
-        if adapter is None or model_id is None:
-            return round(estimate_request_input_tokens(request)[0] * factor)
-        return round(
-            estimate_wire_request_input_tokens(adapter, request, model_id=model_id) * factor
+    if adapter is None or model_id is None:
+        return _RequestEstimate(
+            lambda request: estimate_request_input_tokens(request)[0], factor, 0
         )
 
-    return estimate
+    def estimate(request: Sequence[Mapping[str, Any]]) -> int:
+        return estimate_wire_request_input_tokens(adapter, request, model_id=model_id)
+
+    if not callable(getattr(adapter, "estimate_request_input_tokens", None)):
+        # The duck-typed Adapter uses the wire seam's per-message default.
+        return _RequestEstimate(estimate, factor, 0)
+    overlap = getattr(adapter, "request_estimate_step_overlap", None)
+    framing = overlap() if callable(overlap) else None
+    return _RequestEstimate(estimate, factor, framing if type(framing) is int else None)
 
 
 def _history_tokens(

@@ -423,6 +423,7 @@ class CompactionRunCoordinator:
         allow_continuation: bool = False,
         continue_same_run: bool = True,
         provider_overflow: bool = False,
+        context_window: int | None = None,
     ) -> RequestState:
         """Auto-compact when configured token thresholds are exceeded."""
         if context.request_state is None:
@@ -448,9 +449,10 @@ class CompactionRunCoordinator:
                     run.emit(COMPACTION_ABORTED_EVENT, {"reason": "run_finished"})
                 return current_state
 
-            context_window = await self._host.run_transform(
-                self._host.resolve_context_window, agent, target
-            )
+            if context_window is None:
+                context_window = await self._host.run_transform(
+                    self._host.resolve_context_window, agent, target
+                )
             if context_window is None and not provider_overflow:
                 if forced:
                     run.emit(COMPACTION_ABORTED_EVENT, {"reason": "context_window_unavailable"})

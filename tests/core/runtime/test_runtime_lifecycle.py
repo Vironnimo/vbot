@@ -912,7 +912,10 @@ async def test_runtime_shutdown_stops_subagent_forwarding_before_cancelling_runs
         assert coordinator is not None
         activity_path: str | None = None
         for _ in range(100):
-            activity_path = coordinator._activities.path(child_address, child.generation_id)  # noqa: SLF001
+            children = await coordinator.subagents(parent_address)
+            activity_path = next(
+                (state.activity_file for state in children if state.session == child_address), None
+            )
             if activity_path is not None:
                 break
             await asyncio.sleep(0.01)

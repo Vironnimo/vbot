@@ -456,9 +456,8 @@ async def test_sse_projects_assistant_file_references_to_signed_urls(
     await stream.aclose()
 
     assert _parse_sse(delta)[0]["event"] == ASSISTANT_OUTPUT_DELTA_EVENT
-    assert projection_threads[0] == event_loop_thread
-    assert len(projection_threads) == 3
-    assert all(thread != event_loop_thread for thread in projection_threads[1:])
+    assert len(projection_threads) == 2
+    assert all(thread != event_loop_thread for thread in projection_threads)
 
     assert "output_files" not in event
     assert str(image) not in event

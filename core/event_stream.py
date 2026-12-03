@@ -24,6 +24,7 @@ def retained_event_size(value: object) -> int:
 @dataclass
 class _Subscriber[EventT]:
     queue: asyncio.Queue[tuple[EventT, int]]
+    include: Callable[[EventT], bool] | None = None
     closed: bool = False
     queued_bytes: int = 0
     # While True, publish drops on a full queue instead of evicting. Catch-up
@@ -135,6 +136,7 @@ class ReplayEventStream[EventT]:
         *,
         after_sequence: int = 0,
         live: bool = True,
+        include: Callable[[EventT], bool] | None = None,
     ) -> AsyncGenerator[EventT]:
         """Replay newer retained events, then optionally stream live events."""
 
@@ -154,7 +156,8 @@ class ReplayEventStream[EventT]:
                 if skips_events(sequence):
                     self._report_lagged()
                     return
-                yield event
+                if include is None or include(event) or self._is_terminal(event):
+                    yield event
                 head_yielded = True
                 after_sequence = sequence
                 if self._is_terminal(event):
@@ -163,7 +166,9 @@ class ReplayEventStream[EventT]:
             if not live:
                 return
 
-            subscriber = _Subscriber(queue=asyncio.Queue(maxsize=self._subscriber_queue_limit))
+            subscriber = _Subscriber(
+                queue=asyncio.Queue(maxsize=self._subscriber_queue_limit), include=include
+            )
             self._subscribers.append(subscriber)
 
             # Catch up anything published during historical replay or between
@@ -180,7 +185,8 @@ class ReplayEventStream[EventT]:
                     if skips_events(sequence):
                         self._evict_lagging_subscriber(subscriber)
                         return
-                    yield event
+                    if include is None or include(event) or self._is_terminal(event):
+                        yield event
                     head_yielded = True
                     after_sequence = sequence
                     progressed = True
@@ -195,7 +201,8 @@ class ReplayEventStream[EventT]:
                     if skips_events(sequence):
                         self._evict_lagging_subscriber(subscriber)
                         return
-                    yield event
+                    if include is None or include(event) or self._is_terminal(event):
+                        yield event
                     head_yielded = True
                     after_sequence = sequence
                     progressed = True
@@ -220,7 +227,8 @@ class ReplayEventStream[EventT]:
                     if self._is_terminal(event):
                         return
                     continue
-                if skips_events(sequence):
+                # Filtered live queues receive every matching publish or are evicted.
+                if include is None and skips_events(sequence):
                     self._evict_lagging_subscriber(subscriber)
                     return
                 yield event
@@ -273,6 +281,13 @@ class ReplayEventStream[EventT]:
         self, subscriber: _Subscriber[EventT], event: EventT, size: int
     ) -> None:
         if subscriber.closed:
+            return
+        if (
+            not subscriber.catching_up
+            and subscriber.include is not None
+            and not subscriber.include(event)
+            and not self._is_terminal(event)
+        ):
             return
         if self._byte_limit is not None and subscriber.queued_bytes + size > self._byte_limit:
             self._evict_lagging_subscriber(subscriber)

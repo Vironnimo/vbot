@@ -6,6 +6,7 @@ import asyncio
 import logging
 import sys
 import threading
+import weakref
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -39,8 +40,10 @@ MISSING_NOTE = activity_module._MISSING_ACTIVITY_NOTE.strip()
 
 
 async def _create(tmp_path: Path) -> SubAgentActivity:
+    files = TemporaryFileManager(tmp_path)
     activity = await SubAgentActivity.create(
-        TemporaryFileManager(tmp_path),
+        files,
+        path=files.root / "subagents/child.md",
         agent_id="worker",
         session_id="child-session",
     )
@@ -298,26 +301,57 @@ async def test_activity_records_the_outcome_after_the_run_evicted_its_watcher(
 
 
 @pytest.mark.asyncio
-async def test_activity_write_failure_does_not_change_run_result(
+@pytest.mark.parametrize("expired", [False, True])
+async def test_activity_write_failure_keeps_the_run_result_and_marks_the_retained_transcript(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    expired: bool,
 ) -> None:
-    activity = await _create(tmp_path)
+    files = TemporaryFileManager(tmp_path)
+    runtime: Any = SimpleNamespace(storage=SimpleNamespace(temporary_files=files))
+    activities = SubAgentActivities(runtime)
+    child = SessionAddress(None, "worker", "child-session")
+    parent = SessionAddress(None, "parent", "parent-session")
+    activity = await activities.ensure(child, "generation", parent=parent)
+    assert activity is not None
+    transcript = activity.path
     original_open = Path.open
 
     def fail_activity_append(path: Path, *args: Any, **kwargs: Any) -> Any:
-        if path == activity.path and args and args[0] == "a":
+        if path == transcript and args and args[0] == "a":
             raise OSError("disk unavailable")
         return original_open(path, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "open", fail_activity_append)
-    run = _child_run()
-    activity.follow(run)
-    expected = ChatMessage.assistant(model="test", content="canonical result")
-    run.mark_completed(expected)
+    # A captured LogRecord would retain the injected OSError's traceback and watcher.
+    with (
+        monkeypatch.context() as patch,
+        caplog.at_level(logging.ERROR, logger="vbot.subagents.activity"),
+    ):
+        patch.setattr(Path, "open", fail_activity_append)
+        run = _child_run()
+        activities.follow(activity, run)
+        expected = ChatMessage.assistant(model="test", content="canonical result")
+        run.mark_completed(expected)
+        assert await run.wait() is expected
+        await activities.drain()
 
-    assert await run.wait() is expected
-    await activity.drain()
+    old = weakref.ref(activity)
+    del activity
+    await _turns()
+    assert old() is None
+    if expired:
+        transcript.unlink()
+    resumed = await activities.ensure(child, "generation", parent=parent)
+    assert resumed is not None
+    for run_id in ("second", "third"):
+        run = Run(run_id=run_id, agent_id="worker", session_id="child-session")
+        activities.follow(resumed, run)
+        run.mark_completed(expected)
+        await activities.drain()
+    text = transcript.read_text(encoding="utf-8")
+    assert text.count(MISSING_NOTE) == (0 if expired else 1)
+    assert text.index("completed (`second`)") < text.index("completed (`third`)")
 
 
 @pytest.mark.asyncio
@@ -334,7 +368,7 @@ async def test_activity_allocation_retries_after_a_temporary_failure(
         raise PermissionError("temporary sharing conflict")
 
     with monkeypatch.context() as patch:
-        patch.setattr(files, "create", unavailable)
+        patch.setattr(files, "reopen", unavailable)
         assert await activities.ensure(child, "generation", parent=parent) is None
 
     activity = await activities.ensure(child, "generation", parent=parent)
@@ -345,6 +379,14 @@ async def test_activity_allocation_retries_after_a_temporary_failure(
     finally:
         activity.release()
         await activities.drain()
+    path = activity.path
+    old_activity = weakref.ref(activity)
+    del activity
+    await _turns()
+    assert old_activity() is None
+    resumed = await activities.ensure(child, "generation", parent=parent)
+    assert resumed is not None and resumed.path == path
+    await activities.drain()
 
 
 @pytest.mark.asyncio
@@ -375,7 +417,10 @@ async def test_delayed_activity_allocation_leaves_other_starts_and_answers_avail
 async def test_one_file_records_each_followed_run_in_start_order(tmp_path: Path) -> None:
     temporary_files = TemporaryFileManager(tmp_path)
     activity = await SubAgentActivity.create(
-        temporary_files, agent_id="worker", session_id="child-session"
+        temporary_files,
+        path=temporary_files.root / "subagents/child.md",
+        agent_id="worker",
+        session_id="child-session",
     )
     assert activity is not None
     first = Run(run_id="first-run", agent_id="worker", session_id="child-session")
@@ -407,7 +452,9 @@ async def test_delivery_receipts_outlive_the_run_and_protect_the_activity_file(
     tmp_path: Path, outcome: str
 ) -> None:
     files = TemporaryFileManager(tmp_path)
-    activity = await SubAgentActivity.create(files, agent_id="worker", session_id="child")
+    activity = await SubAgentActivity.create(
+        files, path=files.root / "subagents/child.md", agent_id="worker", session_id="child"
+    )
     assert activity is not None
     run = _child_run()
     activity.follow(run)

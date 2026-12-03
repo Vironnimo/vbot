@@ -147,7 +147,13 @@ describe('MarkdownContent', () => {
       class: 'msg-markdown',
       caret: true,
     });
-    mountedComponent = mount(MarkdownContent, { target: document.body, props });
+    const decorated = [];
+    const references = { decorate: (root) => decorated.push(root.textContent) };
+    mountedComponent = mount(MarkdownContent, {
+      target: document.body,
+      props,
+      context: new Map([['sessionMarkdownReferences', () => references]]),
+    });
     flushSync();
     const paragraph = document.querySelector('p');
     const copy = document.querySelector('.msg-code__copy');
@@ -158,12 +164,16 @@ describe('MarkdownContent', () => {
         .previousElementSibling;
     const text = tail.firstChild;
     link.focus();
+    decorated.length = 0;
     props.source += ' answer';
     flushSync();
     expect(document.querySelector('p')).toBe(paragraph);
     expect(document.querySelector('.msg-code__copy')).toBe(copy);
     expect(document.querySelector('[data-file-external]')).toBe(external);
     expect(document.activeElement).toBe(link);
+    expect(decorated.join('')).toContain('Growing answer');
+    expect(decorated.join('')).not.toContain('Stable paragraph');
+    expect(decorated.join('')).not.toContain('const answer = 42');
     expect(tail.firstChild).toBe(text);
     expect(text.data).toBe('Growing answer');
     copy.click();
@@ -178,6 +188,19 @@ describe('MarkdownContent', () => {
     flushSync();
     expect(link.dataset.filePath).toBe('');
     expect(link.hasAttribute('title')).toBe(false);
+
+    // A reconnect can replace just the text that confirmed the preceding
+    // list was over. The replacement's second item belongs to that list.
+    props.source = '- alpha\n\ntext';
+    flushSync();
+    props.source = '- alpha\n\n- beta';
+    flushSync();
+    expect(document.querySelectorAll('.msg-markdown ul')).toHaveLength(1);
+    expect(
+      [...document.querySelectorAll('.msg-markdown li')].map((item) =>
+        item.textContent.trim(),
+      ),
+    ).toEqual(['alpha', 'beta']);
 
     // A later reference can revise earlier Markdown. Reconcile that structure,
     // and clean removed controls without weakening the renderer's escaping.

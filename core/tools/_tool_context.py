@@ -280,6 +280,7 @@ class ToolContext:
         default=None, init=False, repr=False, compare=False
     )
     approval_rejected: bool = field(default=False, init=False, repr=False, compare=False)
+    approval_requested: bool = field(default=False, init=False, repr=False, compare=False)
     _approval_waited: bool = field(default=False, init=False, repr=False, compare=False)
     _approved_invocations: set[str] = field(
         default_factory=set, init=False, repr=False, compare=False
@@ -493,6 +494,7 @@ class ToolContext:
         if self.approval_hook is None or self.is_cancelled():
             return False
         invocation, display_cwd = self._approval_invocation(arguments, cwd)
+        object.__setattr__(self, "approval_requested", True)
         object.__setattr__(self, "_approval_waited", True)
         waiting = asyncio.ensure_future(
             self.approval_hook(self, reason, requirements, arguments, display_cwd)

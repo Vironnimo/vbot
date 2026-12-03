@@ -9,10 +9,13 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import os
 import stat
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from threading import Lock
 from typing import Any, Literal
 
 from core.utils.atomic import read_replaced_text
@@ -21,6 +24,59 @@ from core.utils.file_status import exists_strict, is_link_status, stat_or_none
 DiagnosticSeverity = Literal["error", "warning"]
 JsonObject = dict[str, Any]
 JsonValidator = Callable[[Any], list["JsonDiagnostic"]]
+
+
+class ValidatedConfigFiles:
+    """Store-local, read-only snapshots of successfully validated file contents.
+
+    Callers copy mutable fields before passing them on. Each read checks the
+    file's identity, and files less than two seconds old bypass the cache since
+    a coarse timestamp may cover multiple same-size writes.
+    """
+
+    def __init__(self) -> None:
+        self._entries: dict[str, tuple[tuple[int, ...], JsonObject]] = {}
+        self._lock = Lock()
+
+    def read(self, path: Path, load: Callable[[Path], JsonObject]) -> JsonObject:
+        stamp = self._stamp(path)
+        if stamp is None:
+            return load(path)
+        # Path equality folds case on Windows; directory ids are exact.
+        key = str(path)
+        with self._lock:
+            cached = self._entries.get(key)
+        if cached is not None and cached[0] == stamp:
+            return cached[1]
+
+        document = load(path)
+        if self._stamp(path) == stamp:
+            with self._lock:
+                self._entries[key] = stamp, document
+                if len(self._entries) > 1024:
+                    del self._entries[next(iter(self._entries))]
+        return document
+
+    @staticmethod
+    def _stamp(path: Path) -> tuple[int, ...] | None:
+        try:
+            # Metadata can be visible while reading the file is forbidden (a
+            # Windows sharing lock or ACL). Reuse only a readable file version.
+            with path.open("rb") as source:
+                status = os.fstat(source.fileno())
+        except OSError:
+            # The domain loader owns missing-file and unavailable-file diagnostics.
+            return None
+        if time.time_ns() - status.st_mtime_ns < 2_000_000_000:
+            return None
+        return (
+            status.st_dev,
+            status.st_ino,
+            status.st_size,
+            status.st_mtime_ns,
+            status.st_ctime_ns,
+            status.st_mode,
+        )
 
 
 class JsonConfigValidationError(ValueError):

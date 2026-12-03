@@ -10,7 +10,8 @@ the narrow dependency slice declared by :class:`PinnedContextDependencies`.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
 from core.memory import DEFAULT_MEMORY_PROMPT_MODE
@@ -128,21 +129,28 @@ def pinned_skill_catalog(
     A successful Compaction rescans every Skill source and replaces the snapshot;
     a new Session starts with a fresh snapshot too.
     """
-    text = _pinned_epoch_text(
-        dependencies,
+    spec = skill_catalog_pin(dependencies, agent, skill_registry, skill_project_id)
+    return PinnedSkillCatalog(
+        catalog_text=spec.resolve(dependencies, agent_id, session_id, project_id)
+    )
+
+
+def skill_catalog_pin(
+    dependencies: PinnedContextDependencies,
+    agent: Any,
+    skill_registry: SkillRegistry,
+    skill_project_id: str | None,
+) -> TextPin:
+    return TextPin(
         PINNED_SKILL_CATALOG_SLOT,
-        agent_id,
-        session_id,
-        project_id,
         lambda: (
             dependencies.get_system_prompts()
             .render_skill_catalog(agent, skill_registry)
             .catalog_text
         ),
-        attributes={PINNED_PROJECT_ATTRIBUTE: skill_project_id},
+        {PINNED_PROJECT_ATTRIBUTE: skill_project_id},
         text_key="catalog_text",
     )
-    return PinnedSkillCatalog(catalog_text=text)
 
 
 def prompt_epoch_pins(
@@ -188,67 +196,44 @@ def prompt_epoch_pins(
     return pins
 
 
-def _pinned_epoch_text(
-    dependencies: PinnedContextDependencies,
-    slot: str,
-    agent_id: str,
-    session_id: str,
-    project_id: str | None,
-    render: Callable[[], str],
-    *,
-    attributes: Mapping[str, str | None] | None = None,
-    text_key: str = "text",
-    read_paths: list[FileRead] | None = None,
-) -> str:
-    """Return the prompt epoch's pinned text in *slot*, snapshotting on first build.
+@dataclass(frozen=True)
+class TextPin:
+    """A qualified prompt-epoch input. Only a missing or outdated pin needs rendering."""
 
-    The rendered text is stable between successful Compactions (pinned on the
-    Session at its own ``project_id`` anchor), so an ordinary mid-epoch file
-    change leaves the System Prompt prefix unchanged. A successful Compaction
-    replaces the snapshot; a new Session starts with a fresh snapshot too.
-    Attributes qualify the snapshot; a pin lacking an attribute or carrying a
-    different value is replaced, re-rendering only this text (the Memory
-    rendering mode, the Project of Project-dependent pins).
-    """
-    # Local import: core.sessions transitively imports core.chat at module load,
-    # and core.chat imports this package back (runtime cycle).
-    from core.sessions import SessionAddress
+    slot: str
+    render: Callable[[], str]
+    attributes: dict[str, str | None] = field(default_factory=dict)
+    read_paths: list[FileRead] = field(default_factory=list)
+    text_key: str = "text"
 
-    address = SessionAddress(project_id=project_id, agent_id=agent_id, session_id=session_id)
-    qualifiers = dict(attributes or {})
+    def accepts(self, payload: dict[str, Any]) -> bool:
+        return isinstance(payload.get(self.text_key), str) and all(
+            key in payload and payload[key] == value for key, value in self.attributes.items()
+        )
 
-    def matching_text(pinned: object) -> str | None:
-        if not isinstance(pinned, dict):
-            return None
-        pinned_text = pinned.get(text_key)
-        if not isinstance(pinned_text, str):
-            return None
-        if any(key not in pinned or pinned[key] != value for key, value in qualifiers.items()):
-            return None
-        return pinned_text
+    def capture(self) -> dict[str, Any]:
+        return {self.text_key: self.render(), **self.attributes}
 
-    reused = matching_text(dependencies.sessions.prompt_pin(address, slot))
-    if reused is not None:
-        return reused
-    generation_id = (
-        dependencies.sessions.get(address).generation_id if read_paths is not None else None
-    )
-    text = render()
-    # A concurrent first build may have pinned an acceptable value meanwhile;
-    # every request of the epoch then uses that one.
-    pinned = dependencies.sessions.ensure_prompt_pin(
-        address,
-        slot,
-        {text_key: text, **qualifiers},
-        lambda current: matching_text(current) is not None,
-    )
-    winner = matching_text(pinned)
-    if winner is not None and winner != text and read_paths is not None:
-        # These reads belong to the discarded render, not the text this request shows.
-        read_paths.clear()
-    if read_paths is not None:
-        stamp_prompt_files_read(dependencies.file_read_state, generation_id, read_paths)
-    return text if winner is None else winner
+    def resolve(
+        self,
+        dependencies: PinnedContextDependencies,
+        agent_id: str,
+        session_id: str,
+        project_id: str | None,
+    ) -> str:
+        """Resolve one input for a caller preparing it on its own."""
+        from core.sessions import SessionAddress
+
+        address = SessionAddress(project_id=project_id, agent_id=agent_id, session_id=session_id)
+        stored = dependencies.sessions.prompt_pin(address, self.slot)
+        if stored is not None and self.accepts(stored):
+            return str(stored[self.text_key])
+        generation_id = dependencies.sessions.get(address).generation_id
+        captured = self.capture()
+        winner = dependencies.sessions.ensure_prompt_pin(address, self.slot, captured, self.accepts)
+        if winner[self.text_key] == captured[self.text_key]:
+            stamp_prompt_files_read(dependencies.file_read_state, generation_id, self.read_paths)
+        return str(winner[self.text_key])
 
 
 def pinned_working_project_context(
@@ -272,25 +257,30 @@ def pinned_working_project_context(
     stale pin from another Project is ignored (never shown) and replaced by the
     next Project's.
     """
-    if prompt_project is None or project_context is None:
-        return None
-
-    read_paths: list[FileRead] = []
-    text = _pinned_epoch_text(
-        dependencies,
-        PINNED_WORKING_PROJECT_CONTEXT_SLOT,
-        agent_id,
-        session_id,
-        project_id,
-        lambda: dependencies.get_system_prompts().render_working_project_context(
-            agent,
-            project_context,
-            on_read=read_paths.append,
-        ),
-        attributes={PINNED_PROJECT_ATTRIBUTE: project_context.project_id},
-        read_paths=read_paths,
+    spec = (
+        working_project_pin(dependencies, agent, project_context)
+        if prompt_project is not None
+        else None
     )
-    return text
+    return spec.resolve(dependencies, agent_id, session_id, project_id) if spec else None
+
+
+def working_project_pin(
+    dependencies: PinnedContextDependencies,
+    agent: Any,
+    project_context: ProjectPromptContext | None,
+) -> TextPin | None:
+    if project_context is None:
+        return None
+    reads: list[FileRead] = []
+    return TextPin(
+        PINNED_WORKING_PROJECT_CONTEXT_SLOT,
+        lambda: dependencies.get_system_prompts().render_working_project_context(
+            agent, project_context, on_read=reads.append
+        ),
+        {PINNED_PROJECT_ATTRIBUTE: project_context.project_id},
+        reads,
+    )
 
 
 def pinned_soul_context(
@@ -305,26 +295,19 @@ def pinned_soul_context(
     ``None`` when the Agent has no Identity/Memory Workspace (a config agent):
     its SOUL block gates out regardless, so no pin is stored or needed.
     """
+    spec = soul_pin(dependencies, agent)
+    return spec.resolve(dependencies, agent_id, session_id, project_id) if spec else None
+
+
+def soul_pin(dependencies: PinnedContextDependencies, agent: Any) -> TextPin | None:
     if not getattr(agent, "workspace", None):
         return None
-    read_paths: list[FileRead] = []
-
-    def render() -> str:
-        return dependencies.get_system_prompts().render_soul(
-            agent,
-            on_read=read_paths.append,
-        )
-
-    text = _pinned_epoch_text(
-        dependencies,
+    reads: list[FileRead] = []
+    return TextPin(
         PINNED_SOUL_CONTEXT_SLOT,
-        agent_id,
-        session_id,
-        project_id,
-        render,
-        read_paths=read_paths,
+        lambda: dependencies.get_system_prompts().render_soul(agent, on_read=reads.append),
+        read_paths=reads,
     )
-    return text
 
 
 def pins_agent_body(agent: Any) -> bool:
@@ -353,13 +336,8 @@ def pinned_agent_body(
     """
     if not pins_agent_body(agent):
         return body
-    return _pinned_epoch_text(
-        dependencies,
-        PINNED_AGENT_BODY_SLOT,
-        agent_id,
-        session_id,
-        project_id,
-        lambda: body,
+    return TextPin(PINNED_AGENT_BODY_SLOT, lambda: body).resolve(
+        dependencies, agent_id, session_id, project_id
     )
 
 
@@ -372,6 +350,15 @@ def pinned_memory_files(
     project_context: ProjectPromptContext | None = None,
 ) -> str | None:
     """Pin personal and shared Project Memory together for the current prompt epoch."""
+    spec = memory_files_pin(dependencies, agent, project_context)
+    return spec.resolve(dependencies, agent_id, session_id, project_id) if spec else None
+
+
+def memory_files_pin(
+    dependencies: PinnedContextDependencies,
+    agent: Any,
+    project_context: ProjectPromptContext | None,
+) -> TextPin | None:
     project_visible = project_memory_visible(agent, project_context)
     if not getattr(agent, "workspace", None) and project_context is None:
         return None
@@ -384,14 +371,10 @@ def pinned_memory_files(
             on_read=read_paths.append,
         )
 
-    text = _pinned_epoch_text(
-        dependencies,
+    return TextPin(
         PINNED_MEMORY_FILES_SLOT,
-        agent_id,
-        session_id,
-        project_id,
         render,
-        attributes={
+        {
             "mode": getattr(agent, "memory_prompt_mode", DEFAULT_MEMORY_PROMPT_MODE),
             "memory_project_id": (
                 project_context.project_id
@@ -399,6 +382,5 @@ def pinned_memory_files(
                 else None
             ),
         },
-        read_paths=read_paths,
+        read_paths,
     )
-    return text

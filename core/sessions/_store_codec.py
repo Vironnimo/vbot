@@ -13,7 +13,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from core.chat.errors import ChatSessionError
+from core.chat.errors import ChatMessageValidationError, ChatSessionError
 from core.sessions import _store_attachments, _store_fts, _store_tool_invocations, _store_values
 from core.sessions._types import JsonObject, ToolResultFacts, ToolResultPayload
 from core.sessions.errors import SessionStoreCorruptError
@@ -127,8 +127,8 @@ def validate_appendable(message: ChatMessage) -> None:
         raise ChatSessionError(f"{message.role} entries are written by their Session operation")
 
 
-def storable(message: ChatMessage) -> ChatMessage:
-    """Replace lone surrogates in Message text before binding it to SQLite.
+def storable(message: ChatMessage) -> tuple[ChatMessage, JsonObject]:
+    """Prepare a Message and its serialized fields for SQLite and attachment indexing.
 
     UTF-8 cannot encode a lone surrogate, so one anywhere in a Message would
     fail its whole write, and the Run that writes it. Chat replaces them where
@@ -140,13 +140,14 @@ def storable(message: ChatMessage) -> ChatMessage:
     if source is not None and "raw" in source:
         data["external_history"] = {key: value for key, value in source.items() if key != "raw"}
     replaced = without_lone_surrogates(data)
-    if replaced is data:
-        return message
     if source is not None and "raw" in source:
         replaced["external_history"]["raw"] = source["raw"]
+    if replaced is data:
+        return message, data
     from core.chat.messages import ChatMessage
 
-    return ChatMessage.from_dict(replaced)
+    normalized = ChatMessage.from_dict(replaced)
+    return normalized, normalized.to_dict()
 
 
 def validate_tool_results(
@@ -200,6 +201,7 @@ def insert_entry(
     session_key: int,
     seq: int,
     message: ChatMessage,
+    serialized: JsonObject,
     *,
     run_key: int | None,
     superseded_at_seq: int | None = None,
@@ -316,7 +318,7 @@ def insert_entry(
                 for ordinal, item in enumerate(message.widget_states)
             ],
         )
-    _store_attachments.record(connection, entry_key, message.to_dict())
+    _store_attachments.record(connection, entry_key, serialized)
     return entry_key
 
 
@@ -699,8 +701,8 @@ class EntryBatch:
                     }
                     for row in widget_states
                 ]
-            return ChatMessage.from_dict(data)
-        except (json.JSONDecodeError, IndexError, KeyError, TypeError, ValueError) as exc:
+            return ChatMessage.from_dict(data, take_ownership=True)
+        except (ChatMessageValidationError, IndexError, KeyError, TypeError, ValueError) as exc:
             raise SessionStoreCorruptError(f"invalid stored Session entry: {key}") from exc
 
     def _decode_assistant(self, key: int, data: JsonObject) -> None:
@@ -958,7 +960,7 @@ def select_batch(connection: sqlite3.Connection, rows: Sequence[sqlite3.Row]) ->
         "c.argument_sequence_index, c.argument_sequence_length, p.arguments_json, "
         "p.rejection_message FROM tool_calls AS c JOIN tool_call_payloads AS p "
         f"ON p.call_key = c.call_key WHERE c.entry_key {_KEYS} ORDER BY c.entry_key, c.ordinal",
-        assistants,
+        [key for key, assistant in batch.assistants.items() if assistant["has_tool_calls"]],
     )
     batch.tool_results = _rows_by_key(
         connection,

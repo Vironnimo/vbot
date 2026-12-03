@@ -9,6 +9,8 @@ Bundled fragments live in `resources/prompts/`. `PROMPT_FRAGMENT_NAMES` lists ev
 - Default fragments read bundled resources unless a hand-created data-dir copy exists - such stale copies shadow bundled updates and should be deleted. Only a copy that does not exist falls back to the bundled resource; one that exists but cannot be read raises `StorageError`. Invalid UTF-8 in any fragment (user copy, bundled resource or Agent scope) likewise raises `StorageError` naming the fragment, never an empty value or a fallback.
 - Agent-scope prompt seeding copies the current effective content of `AGENT_PROMPT_FRAGMENT_NAMES` once when custom prompts activate; missing agent-scope fragments read as `""` and assemble only under the enabled flag. A fragment that cannot be checked or read raises `StorageError`: seeding never writes over it and a read never takes it for empty.
 
+A prompt render inventories each queried directory once. The next render observes additions and removals. Bundled text is immutable for the process. Data-directory fragments and overrides still require a readable file handle on every use, and their text can be reused by file identity, size and timestamps. Recent files bypass this cache to handle coarse timestamp precision. Parsed layouts are cached by their exact contents.
+
 ## Block persistence
 
 Each scope persists ordered `layout.json` plus thin text overrides under `blocks/<namespace>/<slug>.md` (default scope under `<data_dir>/prompts/`, agent scope under the agent's prompts dir). Block ids map to paths with **the colon never reaching disk** (Windows-safe); namespaces are a closed set; slugs validate with the agent-id rule before any path construction (the single-writer rule: `../storage.md` -> Prompt files).

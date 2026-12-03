@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 from core.runs import RunKind
 from core.sessions._archive_types import ArchiveEntryRef
+from core.sessions._execution_store import TRANSCRIPT_WRITE_PATIENCE_S
 from core.sessions._io import _SessionWriteLock, _SessionWriteLocks
 from core.sessions._lifecycle import SessionLifecycle
 from core.sessions._metadata import (
@@ -28,6 +29,8 @@ from core.sessions._types import (
     JsonObject,
     OwnedRunRecord,
     OwnedSessionSummary,
+    PromptPinCandidate,
+    PromptStateSnapshot,
     SeenSkillsUpdate,
     SessionAddress,
     SessionConversationPage,
@@ -51,7 +54,7 @@ from core.sessions._types import (
 )
 from core.sessions.archive_ledger import SessionArchiveLedger
 from core.sessions.errors import FtsHealth, SessionNotFoundError
-from core.sessions.notifications import SessionNotifications
+from core.sessions.notifications import ACTIVITY_WRITE_PATIENCE_S, SessionNotifications
 from core.sessions.session import ChatSession
 from core.sessions.store import SessionStore
 from core.sessions.video_jobs import SessionVideoJobs
@@ -246,7 +249,7 @@ class ChatSessionManager:
         return await self._store.run_async(self._store.read_takeover_task, pending)
 
     async def complete_takeover(self, operation_id: str) -> None:
-        await self._store.run_async(self._store.complete_takeover, operation_id)
+        await self._store.write_async(self._store.complete_takeover, operation_id)
 
     async def latest_side_chat(self, source: SessionAddress) -> tuple[str, SessionAddress | None]:
         """Read the latest child and its generation, or the source generation for a draft."""
@@ -376,6 +379,17 @@ class ChatSessionManager:
     async def get_async(self, address: SessionAddress) -> ChatSession:
         return await self._store.run_async(self.get, address)
 
+    async def get_with_metadata_async(
+        self, address: SessionAddress, *, expected_generation_id: str | None = None
+    ) -> tuple[ChatSession, JsonObject]:
+        _validate_session_id(address.session_id)
+        generation, metadata = await self._store.run_async(
+            self._store.metadata_with_generation,
+            address,
+            expected_generation_id=expected_generation_id,
+        )
+        return ChatSession(self._store, address, generation_id=generation), metadata
+
     def get_or_create(self, address: SessionAddress) -> ChatSession:
         """Return the live Session, creating it when missing (existing ones cost a read).
 
@@ -466,6 +480,45 @@ class ChatSessionManager:
         """Return the Session's prompt-cache affinity id (forks in one scope share it)."""
         return self._store.prompt_cache_affinity_id(address)
 
+    def prompt_state_snapshot(self, address: SessionAddress) -> PromptStateSnapshot:
+        return self._store.prompt_state_snapshot(address)
+
+    def ensure_prompt_pins(
+        self,
+        address: SessionAddress,
+        candidates: Mapping[str, PromptPinCandidate],
+        *,
+        generation_id: str,
+    ) -> dict[str, JsonObject]:
+        return self._store.ensure_prompt_pins(address, candidates, generation_id=generation_id)
+
+    async def prompt_state_for_directory(
+        self,
+        address: SessionAddress,
+        directory: JsonObject | None,
+        *,
+        generation_id: str,
+    ) -> PromptStateSnapshot:
+        state = await self._store.run_async(self._store.prompt_state_snapshot, address)
+        if state.generation_id != generation_id:
+            raise SessionNotFoundError(f"Session generation changed: {address.session_id}")
+        if state.pins.get("pinned_ssh_directory") == directory:
+            return state
+        return await self._store.write_async(
+            self._store.rebind_prompt_state, address, directory, generation_id=generation_id
+        )
+
+    async def ensure_prompt_pins_async(
+        self,
+        address: SessionAddress,
+        candidates: Mapping[str, PromptPinCandidate],
+        *,
+        generation_id: str,
+    ) -> dict[str, JsonObject]:
+        return await self._store.write_async(
+            self.ensure_prompt_pins, address, candidates, generation_id=generation_id
+        )
+
     def prompt_pin(self, address: SessionAddress, slot: str) -> JsonObject | None:
         """Return the value pinned in one prompt pin *slot*, or ``None``.
 
@@ -520,7 +573,7 @@ class ChatSessionManager:
         expected_working_project_id: str | None = None,
     ) -> tuple[AccessorInputRecord, bool]:
         """Commit ordinary input acceptance; exact retries return its original receipt."""
-        return await self._store.run_async(
+        return await self._store.write_async(
             self._store.execution.accept_accessor_input,
             address,
             input_id,
@@ -576,7 +629,7 @@ class ChatSessionManager:
         fallback_notes: Sequence[ChatMessage] | None = None,
     ) -> AccessorInputRecord:
         """Edit queued execution context, preserving unknown payload and the request hash."""
-        return await self._store.run_async(
+        return await self._store.write_async(
             self._store.execution.update_accessor_input,
             address,
             input_id,
@@ -588,7 +641,7 @@ class ChatSessionManager:
 
     async def remove_accessor_input_async(self, address: SessionAddress, input_id: str) -> bool:
         """Retire queued work while retaining its idempotency receipt."""
-        return await self._store.run_async(
+        return await self._store.write_async(
             self._store.execution.remove_accessor_input, address, input_id
         )
 
@@ -596,7 +649,7 @@ class ChatSessionManager:
         self, address: SessionAddress, input_id: str
     ) -> bool:
         """Withdraw failed admission while preserving a pending Takeover's retry."""
-        return await self._store.run_async(
+        return await self._store.write_async(
             self._store.execution.remove_accessor_input, address, input_id, admission_failed=True
         )
 
@@ -623,17 +676,19 @@ class ChatSessionManager:
     async def mark_terminal_run_read_async(
         self, address: SessionAddress, run_id: str
     ) -> JsonObject:
-        return await self._store.run_async(self.mark_terminal_run_read, address, run_id)
+        return await self._store.write_async(
+            self.mark_terminal_run_read, address, run_id, patience_s=ACTIVITY_WRITE_PATIENCE_S
+        )
 
     async def set_title_async(self, address: SessionAddress, title: str) -> str | None:
-        return await self._store.run_async(self.set_title, address, title)
+        return await self._store.write_async(self.set_title, address, title)
 
     def set_pinned(self, address: SessionAddress, pinned: bool) -> str | None:
         """Pin or unpin a live Session; return its pin time, ``None`` when unpinned."""
         return self._store.set_pinned(address, pinned)
 
     async def set_pinned_async(self, address: SessionAddress, pinned: bool) -> str | None:
-        return await self._store.run_async(self.set_pinned, address, pinned)
+        return await self._store.write_async(self.set_pinned, address, pinned)
 
     def list(self, agent_id: str, project_id: str | None = None) -> list[ChatSession]:
         return [
@@ -717,7 +772,7 @@ class ChatSessionManager:
         deferred: bool = False,
     ) -> str | None:
         """Bind deferred Extension work to its original admitted invocation."""
-        return await self.run_async(
+        return await self._store.write_async(
             self._store.execution.capture_tool_receipt,
             address,
             owner_name=owner_name,
@@ -749,12 +804,13 @@ class ChatSessionManager:
         protected_content: str,
     ) -> bool:
         """Persist a late Extension outcome once, without rerunning the invocation."""
-        return await self.run_async(
+        return await self._store.write_async(
             self._store.execution.deliver_tool_outcome,
             receipt_id,
             content,
             owner_name=owner_name,
             protected_content=protected_content,
+            patience_s=TRANSCRIPT_WRITE_PATIENCE_S,
         )
 
     async def prepare_tool_outcome_async(
@@ -1054,7 +1110,7 @@ class ChatSessionManager:
     async def set_temporary_group_title_async(
         self, *, owner_name: str, group_id: str, title: str
     ) -> None:
-        await self._store.run_async(
+        await self._store.write_async(
             lambda: self.set_temporary_group_title(
                 owner_name=owner_name, group_id=group_id, title=title
             )
@@ -1074,6 +1130,12 @@ class ChatSessionManager:
         return await self._store.run_async(
             lambda: self.temporary_group_titles(owner_name=owner_name, group_ids=group_ids)
         )
+
+    def list_statistics_sessions(
+        self, *, include_skills: bool = False
+    ) -> tuple[builtins.list[JsonObject], builtins.list[OwnedSessionSummary]]:
+        """Return ordinary and owner-labelled live Sessions with their exact history versions."""
+        return self._store.execution.statistics_sessions(include_skills=include_skills)
 
     def list_owned_session_summaries(
         self,
@@ -1120,7 +1182,7 @@ class ChatSessionManager:
         tool_results: Mapping[str, ToolResultFacts] | None = None,
         since: SessionReadCursor | None = None,
     ) -> SessionReadBatch | None:
-        return await self._store.run_async(
+        return await self._store.write_async(
             lambda: self.append_messages_with_receipts(
                 address,
                 generation_id=generation_id,
@@ -1132,7 +1194,8 @@ class ChatSessionManager:
                 assistant_message_id=assistant_message_id,
                 tool_results=tool_results,
                 since=since,
-            )
+            ),
+            patience_s=TRANSCRIPT_WRITE_PATIENCE_S,
         )
 
     def append_messages_with_receipts(

@@ -15,7 +15,7 @@ import sys
 import threading
 import time
 import weakref
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol, cast, override
 
@@ -443,6 +443,7 @@ async def create_subprocess_exec(
     stderr: int | None = None,
     limit: int = 2**16,
     on_created: Callable[[int], None] | None = None,
+    before_launch: Callable[[], Awaitable[None]] | None = None,
     **popen_arguments: Any,
 ) -> asyncio.subprocess.Process:
     """``asyncio.create_subprocess_exec`` without OS process creation on the Event Loop.
@@ -455,6 +456,8 @@ async def create_subprocess_exec(
     asyncio's own transport. On every platform the returned process also
     signals its OS exit to :func:`wait_for_exit`.
 
+    *before_launch* runs on the Event Loop after worker admission, immediately
+    before OS process creation is submitted.
     *on_created* receives the new process id off the Event Loop, right after the
     process was created and before the call returns; on Windows before the
     process is attached to the loop, so a process created suspended
@@ -464,6 +467,8 @@ async def create_subprocess_exec(
     loop = asyncio.get_running_loop()
     if os.name != "nt" or not isinstance(loop, getattr(asyncio, "ProactorEventLoop", ())):
         # asyncio.create_subprocess_exec, with the exit-signalling protocol.
+        if before_launch is not None:
+            await before_launch()
         transport, protocol = await loop.subprocess_exec(
             lambda: _ExitSignallingProtocol(limit, loop),
             program,
@@ -509,7 +514,15 @@ async def create_subprocess_exec(
                 raise
         return _ExitSignallingProcess(transport, protocol, loop)
     return await _create_windows_subprocess_exec(
-        loop, [program, *args], stdin, stdout, stderr, limit, popen_arguments, on_created
+        loop,
+        [program, *args],
+        stdin,
+        stdout,
+        stderr,
+        limit,
+        popen_arguments,
+        on_created,
+        before_launch,
     )
 
 
@@ -541,6 +554,7 @@ async def _create_windows_subprocess_exec(
     limit: int,
     popen_arguments: dict[str, Any],
     on_created: Callable[[int], None] | None = None,
+    before_launch: Callable[[], Awaitable[None]] | None = None,
 ) -> asyncio.subprocess.Process:
     if sys.platform != "win32":
         raise RuntimeError("asyncio's Windows process pipes exist only on Windows")
@@ -561,7 +575,12 @@ async def _create_windows_subprocess_exec(
             os.path.normcase(argv[0]),
             os.path.normcase(os.fsdecode(popen_arguments.get("cwd") or "")),
         )
-        popen = await _launch_workers().for_owner(target).run(launch)
+        workers = _launch_workers().for_owner(target)
+        popen = (
+            await workers.run_guarded(before_launch, launch)
+            if before_launch is not None
+            else await workers.run(launch)
+        )
         if on_created is not None:
             await _process_controls().for_owner(popen.pid).run(on_created, popen.pid)
     except BaseException:

@@ -149,7 +149,11 @@ def _prepare_assistant_context(
     accounting.observe_prepared(assistant.usage, request_estimate, calibrated=calibrated)
     continuation_estimate = (
         accounting.prepare(
-            [*request_messages, *request_delta], target=target, tools=tools, scope=scope
+            [*request_messages, *request_delta],
+            target=target,
+            tools=tools,
+            scope=scope,
+            pinned_tools=True,
         )
         if request_delta
         else request_estimate

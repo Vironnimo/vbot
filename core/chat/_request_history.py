@@ -54,7 +54,9 @@ def _prepare_request_context(
 ) -> tuple[list[JsonObject], RequestContextEstimate]:
     """Limit images and count the exact request in one worker boundary."""
     messages = limit_request_images(messages, budget=budget, image_limit=image_limit, remember=True)
-    return messages, accounting.prepare(messages, target=target, tools=tools, scope=scope)
+    return messages, accounting.prepare(
+        messages, target=target, tools=tools, scope=scope, pinned_tools=True
+    )
 
 
 def _prepare_tool_context(
@@ -67,19 +69,22 @@ def _prepare_tool_context(
     target: ContextTarget,
     tools: list[JsonObject],
     scope: str,
-) -> tuple[list[JsonObject], list[JsonObject], RequestContextEstimate]:
+) -> tuple[list[JsonObject], RequestContextEstimate]:
     """Retire live images before counting the completed Tool continuation."""
-    messages = limit_request_images(messages, budget=budget, image_limit=image_limit, remember=True)
-    continuation, estimate = _prepare_request_context(
-        continuation,
-        budget=budget,
-        image_limit=image_limit,
-        accounting=accounting,
-        target=target,
-        tools=tools,
-        scope=scope,
+    same_view = len(messages) == len(continuation) and all(
+        live is sent for live, sent in zip(messages, continuation, strict=True)
     )
-    return messages, continuation, estimate
+    messages = limit_request_images(messages, budget=budget, image_limit=image_limit, remember=True)
+    continuation = (
+        messages
+        if same_view
+        else limit_request_images(
+            continuation, budget=budget, image_limit=image_limit, remember=True
+        )
+    )
+    return messages, accounting.prepare(
+        continuation, target=target, tools=tools, scope=scope, pinned_tools=True
+    )
 
 
 def _prepare_request_messages(

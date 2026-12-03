@@ -23,10 +23,14 @@ from typing import TYPE_CHECKING, Any, cast
 from core.chat.messages import ChatMessage, JsonObject
 from core.prompts import BlockCatalog, RenderedBlock
 from core.prompts.pinned_context import PINNED_DYNAMIC_BLOCKS_SLOT
-from core.sessions import PROMPT_BLOCK_CHANGE_NOTE_PREFIX, is_prompt_block_change_note
+from core.sessions import (
+    PROMPT_BLOCK_CHANGE_NOTE_PREFIX,
+    PromptPinCandidate,
+    is_prompt_block_change_note,
+)
 
 if TYPE_CHECKING:
-    from core.sessions import ChatSessionManager, SessionAddress
+    from core.sessions import ChatSessionManager, PromptStateSnapshot, SessionAddress
 
 PROMPT_BLOCK_PIN_VERSION = 1
 PROMPT_BLOCK_CHANGE_NOTE_VERSION = 1
@@ -241,11 +245,19 @@ def plan_prompt_block_change(
 
 
 def ensure_prompt_block_pin(
-    sessions: ChatSessionManager, address: SessionAddress, render: LiveBlockRenderer
+    sessions: ChatSessionManager,
+    address: SessionAddress,
+    render: LiveBlockRenderer,
+    *,
+    snapshot: PromptStateSnapshot | None = None,
 ) -> PromptBlockPin:
     """Return the epoch's immutable snapshot, capturing only when it has none."""
 
-    original = sessions.prompt_pin(address, PINNED_DYNAMIC_BLOCKS_SLOT)
+    original = (
+        snapshot.pins.get(PINNED_DYNAMIC_BLOCKS_SLOT)
+        if snapshot
+        else sessions.prompt_pin(address, PINNED_DYNAMIC_BLOCKS_SLOT)
+    )
     stored = PromptBlockPin.from_payload(original)
     if stored is not None and stored.order and stored.workspace_includes is not None:
         return stored
@@ -276,7 +288,15 @@ def ensure_prompt_block_pin(
                 other.epoch != epoch or (bool(other.order) and other.workspace_includes is not None)
             )
 
-    pinned = sessions.ensure_prompt_pin(address, PINNED_DYNAMIC_BLOCKS_SLOT, payload, accept)
+    if snapshot is None:
+        pinned = sessions.ensure_prompt_pin(address, PINNED_DYNAMIC_BLOCKS_SLOT, payload, accept)
+    else:
+        winners = sessions.ensure_prompt_pins(
+            address,
+            {PINNED_DYNAMIC_BLOCKS_SLOT: PromptPinCandidate(payload, accept)},
+            generation_id=snapshot.generation_id,
+        )
+        pinned = winners[PINNED_DYNAMIC_BLOCKS_SLOT]
     result = PromptBlockPin.from_payload(pinned)
     assert result is not None
     return result

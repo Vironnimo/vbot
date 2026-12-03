@@ -547,6 +547,22 @@ async def test_context_capacity_is_the_one_a_run_of_the_agent_budgets_against(
 
 
 @pytest.mark.asyncio
+async def test_first_response_persists_the_window_reported_while_loading(tmp_path: Path) -> None:
+    class LoadingAdapter(StubAdapter):
+        @override
+        def reported_context_window(self, model_id: str) -> int | None:
+            return 16_384 if self.requests else None
+
+    runtime = _runtime(
+        tmp_path,
+        LoadingAdapter([{"content": "Loaded"}]),
+        models=StubModels({("openai", "gpt-4.1"): 32_768}),
+    )
+    await build_chat_loop(runtime).send("coder", "Work", session_id="session-one")
+    assert _saved_answer(runtime).usage["context_usage"]["context_window"] == 16_384
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("restarted", [False, True], ids=["empty", "restarted"])
 async def test_empty_or_restarted_attempt_keeps_reported_usage_and_links_saved_step(
     tmp_path: Path, recovery_waits: list[float], restarted: bool
@@ -635,9 +651,18 @@ async def test_cancel_before_visible_output_keeps_reported_counters(tmp_path: Pa
 
 
 @pytest.mark.asyncio
-async def test_fatal_request_without_counters_records_unknown_usage(tmp_path: Path) -> None:
-    runtime = _runtime(tmp_path, StubAdapter([ProviderError("not available", retryable=False)]))
+@pytest.mark.parametrize("fail_projection", [False, True])
+async def test_fatal_request_without_counters_records_unknown_usage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail_projection: bool
+) -> None:
+    error = ProviderError("not available", retryable=False)
+    adapter = StubAdapter([error])
+    runtime = _runtime(tmp_path, adapter)
     recorder = runtime.usage_recorder = RecordingUsageRecorder()
+    if fail_projection:
+        monkeypatch.setattr(
+            "core.chat.wire_shaping.ModelFacingHistory.project", Mock(side_effect=error)
+        )
 
     with pytest.raises(ProviderError):
         await build_chat_loop(runtime).send("coder", "Work", session_id="session-one")
@@ -646,6 +671,7 @@ async def test_fatal_request_without_counters_records_unknown_usage(tmp_path: Pa
     assert call["status"] == "failed"
     assert call["failure_class"] == "provider"
     assert call["usage"] == {"usage_call_id": call["id"]}
+    assert bool(adapter.stream_requests or adapter.requests) is not fail_projection
 
 
 @pytest.mark.asyncio

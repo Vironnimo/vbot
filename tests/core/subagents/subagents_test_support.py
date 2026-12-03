@@ -221,8 +221,10 @@ class FakeAgentResolver:
     async def require_model_configured_async(self, model: str) -> None:
         self.require_configured(model)
 
-    async def session_overrides_async(self, target: SessionAddress) -> AgentOverrides:
-        return await self._overrides.session_overrides_async(target)
+    async def session_overrides_async(
+        self, target: SessionAddress, *, metadata: dict[str, Any] | None = None
+    ) -> AgentOverrides:
+        return await self._overrides.session_overrides_async(target, metadata=metadata)
 
     def update_session_overrides(
         self, target: SessionAddress, changes: dict[str, Any]

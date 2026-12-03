@@ -169,22 +169,32 @@ async def _set_connection_enabled(state: Any, params: JsonObject) -> JsonObject:
 
 async def _list_connections(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(params, rpc_request_fields("connection.list"), "connection.list")
-    try:
-        runtime = state.runtime
-        connections = [
-            await _CONNECTION_WORKERS.run(_connection_response, runtime, provider_id, connection)
+    runtime = state.runtime
+
+    def project() -> list[JsonObject]:
+        credentials = runtime.provider_credentials.snapshot_connection_settings()
+        return [
+            _connection_response(runtime, credentials, provider_id, connection)
             for provider_id in runtime.providers.list_ids()
             for connection in runtime.providers.get(provider_id).connections
         ]
+
+    try:
+        connections = await _CONNECTION_WORKERS.run(project)
     except Exception as exc:
         raise _map_expected_error(exc) from exc
     return {"connections": connections}
 
 
-def custom_provider_items(runtime: Any) -> list[JsonObject]:
+def custom_provider_items(
+    runtime: Any, *, providers: JsonObject | None = None, credentials: Any = None
+) -> list[JsonObject]:
     """Return secret-free Custom Provider records with live runtime state."""
 
-    providers = runtime.storage.load_custom_providers_settings()
+    if providers is None:
+        providers = runtime.storage.load_custom_providers_settings()
+    if credentials is None:
+        credentials = runtime.provider_credentials
     items: list[JsonObject] = []
     for provider_id, provider in sorted(providers.items()):
         connection_id = f"{provider_id}:default"
@@ -194,11 +204,11 @@ def custom_provider_items(runtime: Any) -> list[JsonObject]:
                 **provider,
                 "revision": custom_provider_revision(provider),
                 "connection_id": connection_id,
-                "credentials_configured": runtime.provider_credentials.has_credentials(
+                "credentials_configured": credentials.has_credentials(
                     provider_id,
                     connection_id,
                 ),
-                "usable": runtime.provider_credentials.is_usable(
+                "usable": credentials.is_usable(
                     provider_id,
                     connection_id,
                 ),

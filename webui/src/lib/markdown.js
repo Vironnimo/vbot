@@ -1,8 +1,5 @@
 import markdownit from 'markdown-it';
 
-const FENCE_PATTERN = /^[ \t]{0,3}(`{3,}|~{3,})([^\n]*)$/gm;
-const SINGLE_FENCE_PATTERN = /^[ \t]{0,3}(`{3,}|~{3,})([^\n]*)$/;
-
 const md = markdownit({
   html: false,
   // Chat output is conversational: a single newline is an intentional line
@@ -25,20 +22,25 @@ md.linkify
 md.renderer.rules.fence = (tokens, idx, _options, env) => {
   const token = tokens[idx];
   const codeBlocks = Array.isArray(env?.codeBlocks) ? env.codeBlocks : null;
-  const codeBlockIndex = codeBlocks?.length ?? -1;
+  const codeBlockIndex = (env?.codeOffset ?? 0) + (codeBlocks?.length ?? -1);
   const language =
     fenceLanguage(token.info) || env?.plainLanguageLabel || 'text';
 
-  codeBlocks?.push({
-    text: token.content,
-    copyable: true,
-  });
-
+  // A fence's source map covers the opening marker, body lines and any
+  // closing marker. Only a fence still open at the stream's end withholds
+  // copying. The block parser accounts for lists and blockquotes here too.
+  const unfinished =
+    env?.streamEnd &&
+    token.map[1] === env.streamEnd.lines &&
+    (token.map[1] - token.map[0] !== lineCount(token.content) + 2 ||
+      !env.streamEnd.lastLine.trimEnd().endsWith(token.markup));
+  const copyable = Boolean(codeBlocks) && !unfinished;
+  codeBlocks?.push({ text: token.content, copyable });
   return codeBlockHtml({
     content: token.content,
     language,
     codeBlockIndex,
-    copyable: Boolean(codeBlocks),
+    copyable,
   });
 };
 
@@ -142,10 +144,20 @@ function cachedRenderDocument(src, plainLanguageLabel) {
   return document;
 }
 
-function renderDocument(src, plainLanguageLabel) {
+function renderDocument(
+  src,
+  plainLanguageLabel,
+  codeOffset = 0,
+  streamEnd = null,
+) {
   const codeBlocks = [];
   return {
-    html: md.render(src, { codeBlocks, plainLanguageLabel }),
+    html: md.render(src, {
+      codeBlocks,
+      plainLanguageLabel,
+      codeOffset,
+      streamEnd,
+    }),
     codeBlocks,
   };
 }
@@ -179,29 +191,11 @@ function codeBlockHtml({ content, language, codeBlockIndex, copyable }) {
   );
 }
 
-function lastUnclosedFenceIndex(src) {
-  let openFence = null;
-  for (const match of src.matchAll(FENCE_PATTERN)) {
-    const marker = match[1];
-    const suffix = match[2] ?? '';
-    if (!openFence) {
-      openFence = {
-        markerCharacter: marker[0],
-        markerLength: marker.length,
-        index: match.index,
-      };
-      continue;
-    }
-
-    if (
-      marker[0] === openFence.markerCharacter &&
-      marker.length >= openFence.markerLength &&
-      suffix.trim() === ''
-    ) {
-      openFence = null;
-    }
-  }
-  return openFence?.index ?? -1;
+function lineCount(text) {
+  let count = text && !text.endsWith('\n') ? 1 : 0;
+  for (let i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n', i + 1))
+    count++;
+  return count;
 }
 
 export function renderMarkdownDocument(
@@ -314,60 +308,153 @@ export function renderReasoningMarkdownStreamingDocument(src, options) {
   return renderMarkdownStreamingDocument(reasoningMarkdownSource(src), options);
 }
 
-// While a fence grows, only its body changes. Keep one rendered prefix with
-// its mounted stream; finished documents have an independent cache.
-export function createMarkdownStreamRenderer() {
-  let prefix, label, document;
-  function renderPrefix(source, plainLanguageLabel) {
-    if (source !== prefix || label !== plainLanguageLabel) {
-      prefix = source;
-      label = plainLanguageLabel;
-      document = renderDocument(source, label);
-    }
-    return document;
+// At the start of a top-level block the opening marker and its info line
+// are enough to render an unfinished fence. Its body is literal text until
+// a matching close, even across blank lines and shorter or different fences.
+const OPEN_FENCE = /^( {0,3})(`{3,}|~{3,})([^\n]*)(?:\n|$)/;
+const CLOSE_FENCE = /(?:^|\n) {0,3}(`{3,}|~{3,})[ \t]*(?=\n|$)/g;
+const CODE_INDENT = [null, /(^|\n) /g, /(^|\n) {1,2}/g, /(^|\n) {1,3}/g];
+
+function openFenceDocument(source, plainLanguageLabel) {
+  const open = OPEN_FENCE.exec(source);
+  if (!open || source.includes('\r') || source.includes('\0')) return null;
+  const [, indent, marker, info] = open;
+  if (marker[0] === '`' && info.includes('`')) return null;
+  let content = source.slice(open[0].length);
+  // The block parser leaves an unterminated line of only spaces or tabs
+  // out of the code body until it receives more text or a newline.
+  if (content.endsWith(' ') || content.endsWith('\t')) {
+    const lastLine = content.lastIndexOf('\n') + 1;
+    if (/^[ \t]+$/.test(content.slice(lastLine)))
+      content = content.slice(0, lastLine);
   }
-  return (source, options) =>
-    renderMarkdownStreamingDocument(source, options, renderPrefix);
+  if (content.includes(marker)) {
+    for (const close of content.matchAll(CLOSE_FENCE)) {
+      if (close[1][0] === marker[0] && close[1].length >= marker.length)
+        return null;
+    }
+  }
+  if (indent.length) {
+    // A leading tab can straddle the dedent column. Let the parser expand it.
+    if (content.includes('\t')) return null;
+    content = content.replace(CODE_INDENT[indent.length], '$1');
+  }
+  return {
+    html: codeBlockHtml({
+      content,
+      language: fenceLanguage(info) || plainLanguageLabel,
+      copyable: false,
+    }),
+    codeBlocks: [{ text: content, copyable: false }],
+  };
+}
+
+// Blank lines inside lists, blockquotes and fences belong to their container.
+// Ask the block parser which boundaries really are top-level. Only freeze
+// through a boundary once the next block's first line cannot change its kind.
+function stableBlockEnd(source) {
+  if (!source.includes('\n\n') && !/\n {0,3}(?:`{3}|~{3})/.test(source))
+    return 0;
+  const starts = [0];
+  for (let i = source.indexOf('\n'); i >= 0; i = source.indexOf('\n', i + 1))
+    starts.push(i + 1);
+  const tokens = [];
+  md.block.parse(source, md, {}, tokens);
+  for (let i = tokens.length - 1; i >= 0; i--) {
+    const token = tokens[i];
+    if (token.level !== 0 || !token.map) continue;
+    const line = token.map[0];
+    const offset = starts[line];
+    if (token.type === 'fence' && offset > 0 && line < starts.length - 1)
+      return offset;
+    if (
+      offset >= 2 &&
+      source.startsWith('\n\n', offset - 2) &&
+      (line < starts.length - 1 || /\p{L}/u.test(source[offset]))
+    )
+      return offset;
+  }
+  return 0;
+}
+
+export function createMarkdownStreamRenderer() {
+  let prefix = null;
+  let prefixLength = 0;
+  let confirmedSource = '';
+  let label;
+  return (source, { plainLanguageLabel = 'text' } = {}) => {
+    const extending =
+      label === plainLanguageLabel && source.startsWith(confirmedSource);
+    let tail = extending ? source.slice(prefixLength) : source;
+    const fence = openFenceDocument(tail, plainLanguageLabel);
+    // Reference definitions outside literal code can change earlier links.
+    // markdown-it normalizes CR/CRLF before assigning source line numbers.
+    const whole = !fence && (source.includes(']:') || source.includes('\r'));
+    if (!extending || whole) {
+      prefix = null;
+      prefixLength = 0;
+      confirmedSource = '';
+      tail = source;
+    }
+    label = plainLanguageLabel;
+    const base = prefix;
+    const boundary = whole || fence ? 0 : stableBlockEnd(tail);
+    let addedHtml = '';
+    if (boundary) {
+      const stable = tail.slice(0, boundary);
+      const added = renderDocument(stable, label, base?.codeBlocks.length ?? 0);
+      addedHtml = added.html;
+      prefixLength += boundary;
+      // The next block confirms this boundary. A replacement snapshot can
+      // keep the entire prefix yet join its last list or quote to a new tail.
+      confirmedSource = source;
+      prefix = {
+        html: (base?.html ?? '') + addedHtml,
+        codeBlocks: [...(base?.codeBlocks ?? []), ...added.codeBlocks],
+      };
+      tail = tail.slice(boundary);
+    }
+    const active =
+      fence ??
+      renderMarkdownStreamingDocument(tail, {
+        plainLanguageLabel,
+        codeOffset: prefix?.codeBlocks.length ?? 0,
+      });
+    if (!prefix) return active;
+    return {
+      html: prefix.html + active.html,
+      codeBlocks: [...prefix.codeBlocks, ...active.codeBlocks],
+      prefix,
+      base,
+      addedHtml,
+      tailHtml: active.html,
+    };
+  };
 }
 
 export function renderMarkdownStreamingDocument(
   src,
-  { plainLanguageLabel = 'text' } = {},
-  renderPrefix = renderDocument,
+  { plainLanguageLabel = 'text', codeOffset = 0 } = {},
 ) {
   if (!src) return { html: '', codeBlocks: [] };
-
-  const openFenceIndex = lastUnclosedFenceIndex(src);
-  if (openFenceIndex === -1) {
-    return renderDocument(src, plainLanguageLabel);
+  const normalized = src.includes('\r') ? src.replace(/\r\n?/g, '\n') : src;
+  let end = normalized.endsWith('\n')
+    ? normalized.length - 1
+    : normalized.length;
+  let lines = lineCount(normalized);
+  let lastLine = normalized.slice(
+    normalized.lastIndexOf('\n', end - 1) + 1,
+    end,
+  );
+  if (end === normalized.length && /^[ \t]+$/.test(lastLine)) {
+    // The block parser ignores this unfinished blank line. Test for a
+    // closing marker on the final line it actually consumed.
+    end -= lastLine.length + 1;
+    lines--;
+    lastLine = normalized.slice(normalized.lastIndexOf('\n', end - 1) + 1, end);
   }
-
-  const prefix = src.slice(0, openFenceIndex);
-  const fenceBlock = src.slice(openFenceIndex);
-  const firstNewlineIndex = fenceBlock.indexOf('\n');
-  const openingFenceLine =
-    firstNewlineIndex === -1
-      ? fenceBlock
-      : fenceBlock.slice(0, firstNewlineIndex);
-  const openingFenceMatch = SINGLE_FENCE_PATTERN.exec(openingFenceLine);
-  const fenceInfo = openingFenceMatch?.[2] ?? '';
-  const codeContent =
-    firstNewlineIndex === -1 ? '' : fenceBlock.slice(firstNewlineIndex + 1);
-  const prefixDocument = prefix
-    ? renderPrefix(prefix, plainLanguageLabel)
-    : { html: '', codeBlocks: [] };
-  const codeBlocks = [
-    ...prefixDocument.codeBlocks,
-    { text: codeContent, copyable: false },
-  ];
-  const html =
-    prefixDocument.html +
-    codeBlockHtml({
-      content: codeContent,
-      language: fenceLanguage(fenceInfo) || plainLanguageLabel,
-      codeBlockIndex: codeBlocks.length - 1,
-      copyable: false,
-    });
-
-  return { html, codeBlocks };
+  return renderDocument(normalized, plainLanguageLabel, codeOffset, {
+    lines,
+    lastLine,
+  });
 }

@@ -32,8 +32,9 @@ from core.tools import (
     tool_failure,
     tool_failure_for_exception,
 )
+from core.tools._tool_display import small_projection_inputs
 from core.tools.on_demand import CALL_TOOL_NAME
-from core.tools.tools import project_secret_use_labels
+from core.tools.tools import project_secret_use_labels, run_tool_worker
 from core.utils.logging import get_logger
 from core.utils.surrogates import without_lone_surrogates
 from core.utils.timestamps import format_canonical_timestamp
@@ -118,17 +119,37 @@ class _EmittingToolRegistry(ToolRegistry):
         self, context: ToolContext, result: JsonObject, display: JsonObject
     ) -> tuple[JsonObject, JsonObject]:
         """Keep newly read keys usable without publishing or persisting their values."""
-        result = {
-            key: context.mask_prepared_secrets(item, include_keys=key == "data")
-            for key, item in result.items()
-        }
-        display = context.mask_prepared_secrets(display)
+
+        async def project(
+            operation: Callable[[], tuple[JsonObject, JsonObject]],
+        ) -> tuple[JsonObject, JsonObject]:
+            if small_projection_inputs((result, display, context.prepared_secret_literals)):
+                return operation()
+            return await run_tool_worker(operation)
+
+        if context.prepared_secret_literals:
+
+            def prepared() -> tuple[JsonObject, JsonObject]:
+                return (
+                    {
+                        key: context.mask_prepared_secrets(item, include_keys=key == "data")
+                        for key, item in result.items()
+                    },
+                    context.mask_prepared_secrets(display),
+                )
+
+            result, display = await project(prepared)
         try:
             capture = getattr(self._registry, "capture_output_secrets", None)
             if capture is not None:
                 local_masker = await capture(context, (result, display))
-                result = local_masker.mask_value(result, include_keys=True)
-                display = local_masker.mask_value(display, include_keys=True)
+                if local_masker:
+                    result, display = await project(
+                        lambda: (
+                            local_masker.mask_value(result, include_keys=True),
+                            local_masker.mask_value(display, include_keys=True),
+                        )
+                    )
         except Exception as error:
             _LOGGER.warning(
                 "Tool output withheld after Secret capture failed (tool=%s error=%s)",
@@ -145,10 +166,16 @@ class _EmittingToolRegistry(ToolRegistry):
                 ),
                 _empty_tool_display_payload(),
             )
-        masker = self.secret_masker_for(context)
-        if labels := display.get("secrets_used"):
-            display = {**display, "secrets_used": project_secret_use_labels(labels, masker)}
-        return _leaving_call(masker, result), _leaving_call(masker, display)
+
+        def for_session() -> tuple[JsonObject, JsonObject]:
+            # Resolve the recipient's current grants after worker admission.
+            masker = self.secret_masker_for(context)
+            visible = display
+            if labels := display.get("secrets_used"):
+                visible = {**display, "secrets_used": project_secret_use_labels(labels, masker)}
+            return _leaving_call(masker, result), _leaving_call(masker, visible)
+
+        return await project(for_session)
 
     def _hook_context(self) -> HookContext:
         return HookContext(

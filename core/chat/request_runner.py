@@ -42,6 +42,7 @@ from core.chat.streaming import (
     finalize_model_response,
 )
 from core.chat.wire_shaping import (
+    ModelFacingHistory,
     _assistant_message_from_response,
     model_facing_request,
     route_effort,
@@ -65,6 +66,7 @@ from core.runs import (
 from core.sessions import SessionAddress
 from core.utils.logging import get_logger
 from core.utils.retry import RetryNotice, caller_owns_retries
+from core.utils.workers import settle_before_cancelling
 
 if TYPE_CHECKING:
     from core.chat._effort_epoch import EffortState
@@ -74,6 +76,9 @@ if TYPE_CHECKING:
 
 
 _LOGGER = get_logger("chat")
+
+_PrepareAttempt = Callable[[], Awaitable[tuple[list[JsonObject], list[JsonObject], str | None]]]
+
 
 _FinishResponse = Callable[
     [ChatMessage, str | None, str, Exception | Literal["incomplete"]], Awaitable[ChatMessage]
@@ -160,7 +165,9 @@ class WireRequestRunner:
         stream_draft: StreamDraft | None = None,
         *,
         finish_response: _FinishResponse,
+        history: ModelFacingHistory | None = None,
         passed_only: bool,
+        fast_mode: bool,
         public_model: str,
         request_context_usage: JsonObject,
         provider_id: str = "",
@@ -200,7 +207,6 @@ class WireRequestRunner:
         address = SessionAddress(run.project_id, run.agent_id, run.session_id)
         source_messages, source_tools = messages, tools
         projected_masker = None
-        fast_mode = await self._dependencies.sessions.metadata_value_async(address, "fast_mode")
         request_context = {
             **session_request_context(
                 adapter,
@@ -211,12 +217,61 @@ class WireRequestRunner:
                 kind="chat",
             ),
             **effort_kwargs,
-            **adapter.fast_mode_kwargs(model_id, enabled=fast_mode is True),
+            **adapter.fast_mode_kwargs(model_id, enabled=fast_mode),
         }
         # Sampling reaches the wire only when configured; otherwise the
         # Provider's own default applies.
         temperature = agent.temperature
         top_p = agent.top_p
+
+        async def prepare_attempt() -> tuple[list[JsonObject], list[JsonObject], str | None]:
+            nonlocal messages, tools, projected_masker
+            # Recheck grants after every admission. Projecting retained history
+            # and recording dispatch intent are independent, local operations.
+            masker = self._dependencies.secret_masker_for(address, passed_only=passed_only)
+            projection = None
+            if masker is not projected_masker:
+                projection = asyncio.create_task(
+                    _CHAT_TRANSFORM_WORKERS.run(
+                        history.project if history is not None else model_facing_request,
+                        source_messages,
+                        source_tools,
+                        masker,
+                        shell_name=shell_name,
+                    )
+                )
+            try:
+                call_id = await self._start_usage_call(
+                    public_model,
+                    run,
+                    session_generation_id,
+                    connection_id,
+                    chat_origin,
+                    session_owner_name,
+                )
+            except BaseException:
+                if projection is not None:
+                    projection.cancel()
+                    await settle_before_cancelling(
+                        asyncio.gather(projection, return_exceptions=True)
+                    )
+                raise
+            if projection is not None:
+                try:
+                    messages, tools = await projection
+                except BaseException as exc:
+                    recorder = self._dependencies.usage_recorder
+                    if recorder is not None and call_id is not None:
+                        await recorder.finish(
+                            call_id,
+                            status="cancelled"
+                            if isinstance(exc, asyncio.CancelledError)
+                            else "failed",
+                            failure=exc,
+                        )
+                    raise
+                projected_masker = masker
+            return messages, tools, call_id
 
         def retry_notice(notice: RetryNotice) -> None:
             run.emit(
@@ -261,19 +316,7 @@ class WireRequestRunner:
                 await budget.begin(response_model, retry_notice)
                 if before_request is not None:
                     await before_request()
-                masker = self._dependencies.secret_masker_for(address, passed_only=passed_only)
-                if masker is not projected_masker:
-                    # Recheck grants after retry waits, keeping the unchanged projection cheap.
-                    messages, tools = await _CHAT_TRANSFORM_WORKERS.run(
-                        model_facing_request,
-                        source_messages,
-                        source_tools,
-                        masker,
-                        shell_name=shell_name,
-                    )
-                    projected_masker = masker
-                reasoning = await _CHAT_TRANSFORM_WORKERS.run(
-                    adapter.describe_reasoning_render,
+                reasoning = adapter.describe_reasoning_render(
                     model_id,
                     effort_kwargs["thinking_effort"],
                 )
@@ -297,8 +340,7 @@ class WireRequestRunner:
                                 adapter,
                                 model_id,
                                 response_model,
-                                messages,
-                                tools,
+                                prepare_attempt,
                                 run,
                                 public_model=public_model,
                                 timer=timer,
@@ -313,10 +355,6 @@ class WireRequestRunner:
                                 recovery_deadline=budget.deadline(response_model),
                                 message_id=message_id,
                                 on_tool_calls=on_tool_calls,
-                                session_generation_id=session_generation_id,
-                                connection_id=connection_id,
-                                chat_origin=chat_origin,
-                                session_owner_name=session_owner_name,
                             )
                         else:
                             deadline = budget.deadline(response_model)
@@ -335,8 +373,7 @@ class WireRequestRunner:
                                         adapter,
                                         model_id,
                                         response_model,
-                                        messages,
-                                        tools,
+                                        prepare_attempt,
                                         run,
                                         public_model=public_model,
                                         request_context=request_context,
@@ -344,10 +381,6 @@ class WireRequestRunner:
                                         top_p=top_p,
                                         timer=timer,
                                         message_id=message_id,
-                                        session_generation_id=session_generation_id,
-                                        connection_id=connection_id,
-                                        chat_origin=chat_origin,
-                                        session_owner_name=session_owner_name,
                                     )
                             except TimeoutError as exc:
                                 raise ProviderTimeoutError(
@@ -426,8 +459,7 @@ class WireRequestRunner:
         adapter: Any,
         model_id: str,
         response_model: str,
-        messages: list[JsonObject],
-        tools: list[JsonObject],
+        prepare_attempt: _PrepareAttempt,
         run: Run,
         *,
         public_model: str,
@@ -436,17 +468,11 @@ class WireRequestRunner:
         top_p: float | None,
         message_id: str | None,
         timer: OutputTimer,
-        session_generation_id: str | None = None,
-        connection_id: str = "",
-        chat_origin: ChatOrigin | None = None,
-        session_owner_name: str | None = None,
     ) -> tuple[_AssistantStep, str | None]:
         """Ask for a completed response: only after the Provider refused to stream."""
         send_started = time.perf_counter()
         recorder = self._dependencies.usage_recorder
-        call_id = await self._start_usage_call(
-            public_model, run, session_generation_id, connection_id, chat_origin, session_owner_name
-        )
+        messages, tools, call_id = await prepare_attempt()
         normalized: JsonObject | None = None
         try:
             if isinstance(adapter, ProviderAdapter):
@@ -531,8 +557,7 @@ class WireRequestRunner:
         adapter: Any,
         model_id: str,
         response_model: str,
-        messages: list[JsonObject],
-        tools: list[JsonObject],
+        prepare_attempt: _PrepareAttempt,
         run: Run,
         *,
         public_model: str,
@@ -548,16 +573,10 @@ class WireRequestRunner:
         message_id: str | None = None,
         on_tool_calls: ToolCallSink | None = None,
         timer: OutputTimer,
-        session_generation_id: str | None = None,
-        connection_id: str = "",
-        chat_origin: ChatOrigin | None = None,
-        session_owner_name: str | None = None,
     ) -> tuple[_AssistantStep, str | None, bool]:
         accumulator = StreamingAccumulator(timer)
         recorder = self._dependencies.usage_recorder
-        call_id = await self._start_usage_call(
-            public_model, run, session_generation_id, connection_id, chat_origin, session_owner_name
-        )
+        messages, tools, call_id = await prepare_attempt()
         try:
             step = await consume_stream_response(
                 agent,

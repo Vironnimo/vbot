@@ -19,6 +19,7 @@ from bisect import bisect_right
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
+from itertools import accumulate
 from typing import IO, Any, Protocol, override
 
 from core.tools._command_decoding import CommandOutputDecoder, add_line_range
@@ -255,27 +256,6 @@ def _truncate_utf8(text: str, max_bytes: int) -> str:
     if max_bytes <= 0:
         return ""
     return text.encode("utf-8")[:max_bytes].decode("utf-8", errors="ignore")
-
-
-def _fit_lines_within_byte_limit(lines: list[str], max_bytes: int) -> tuple[str, int]:
-    if not lines or max_bytes <= 0:
-        return "", 0
-
-    kept_lines: list[str] = []
-    used_bytes = 0
-
-    for line in lines:
-        encoded_line = line.encode("utf-8")
-        if kept_lines and used_bytes + len(encoded_line) > max_bytes:
-            break
-        if not kept_lines and len(encoded_line) > max_bytes:
-            return _truncate_utf8(line, max_bytes), 1
-        if used_bytes + len(encoded_line) > max_bytes:
-            break
-        kept_lines.append(line)
-        used_bytes += len(encoded_line)
-
-    return "".join(kept_lines), len(kept_lines)
 
 
 def _build_read_hint(
@@ -529,10 +509,14 @@ def finalize_limited_text(
     number: bool,
     continuation: Callable[[int | str], str] = read_continuation,
     max_bytes: int = MAX_FILE_BYTES,
+    byte_ends: list[int] | None = None,
 ) -> tuple[ReadPage, int]:
     """Fit rendered lines, append a continuation hint, and return the last line shown."""
-    output = "".join(rendered_lines)
-
+    if not rendered_lines:
+        return ReadPage(""), start_line - 1
+    if byte_ends is None:
+        byte_ends = list(accumulate(len(line.encode("utf-8")) for line in rendered_lines))
+    output = ""
     shown_line_count = len(rendered_lines)
     continuation_offset: str | None = None
     if not byte_limited:
@@ -543,10 +527,11 @@ def finalize_limited_text(
             byte_limited=False,
             continuation=continuation,
         )
-        byte_limited = len((output + "\n\n" + hint).encode("utf-8")) > max_bytes
+        byte_limited = byte_ends[-1] + 2 + len(hint.encode("utf-8")) > max_bytes
+        if not byte_limited:
+            output = "".join(rendered_lines)
     if byte_limited:
-        first_size = len(rendered_lines[0].encode("utf-8"))
-        provisional_count = max(1, min(len(rendered_lines), shown_line_count))
+        provisional_count = shown_line_count
         while True:
             provisional_end = start_line + provisional_count - 1
             if total_lines is not None:
@@ -566,18 +551,19 @@ def finalize_limited_text(
             available_bytes = max(max_bytes - reserved_bytes, 0)
             # Only shrink: a shorter hint must not re-admit a line and oscillate
             # forever when the last line crosses a decimal boundary (999/1000).
-            output, fitted_count = _fit_lines_within_byte_limit(
-                rendered_lines[:provisional_count], available_bytes
-            )
+            fitted_count = max(1, bisect_right(byte_ends, available_bytes, hi=provisional_count))
             if fitted_count == provisional_count:
                 shown_line_count = fitted_count
-                first_line_was_cut = fitted_count == 1 and first_size > available_bytes
+                first_line_was_cut = fitted_count == 1 and byte_ends[0] > available_bytes
                 if first_line_was_cut:
+                    output = _truncate_utf8(rendered_lines[0], available_bytes)
                     gutter = _line_gutter(start_line, start_character) if number else ""
                     shown_source = output[len(gutter) :]
                     continuation_offset = f"{start_line}:{start_character + len(shown_source)}"
+                else:
+                    output = "".join(rendered_lines[:fitted_count])
                 break
-            provisional_count = max(1, fitted_count)
+            provisional_count = fitted_count
 
     if shown_line_count == 0 and output:
         shown_line_count = 1
@@ -648,6 +634,7 @@ def _render_path(
             return ReadPage("")
         position = ReadPosition(_start_line(position.line, known_total), position.character)
     rendered_lines: list[str] = []
+    byte_ends: list[int] = []
     notes = _Utf8Notes()
     rendered_bytes = 0
     source_line = 1
@@ -673,12 +660,22 @@ def _render_path(
         if remaining_bytes <= 0:
             return False
         invalid_at = text.find(_INVALID_UTF8)
-        text = text.replace(_INVALID_UTF8, "\ufffd")
-        kept = _truncate_utf8(text, remaining_bytes)
+        if invalid_at >= 0:
+            text = text.replace(_INVALID_UTF8, "\ufffd")
+        if text.isascii():
+            kept = text[:remaining_bytes]
+            size = len(kept)
+        else:
+            encoded = text.encode("utf-8")
+            size = len(encoded)
+            kept = text
+            if size > remaining_bytes:
+                kept, size = codecs.utf_8_decode(encoded[:remaining_bytes], "strict", False)
         if 0 <= invalid_at < len(kept):
             notes.record(source_line, character + invalid_at)
         rendered_lines[-1] += kept
-        rendered_bytes += len(kept.encode("utf-8"))
+        rendered_bytes += size
+        byte_ends[-1] = rendered_bytes
         return kept == text
 
     def process_fragment(fragment: str, *, ends_line: bool) -> bool:
@@ -720,7 +717,8 @@ def _render_path(
                     current_selected_line_started = True
                     gutter = _line_gutter(source_line, required_character)
                     rendered_lines.append(gutter)
-                    rendered_bytes += len(gutter.encode("utf-8"))
+                    rendered_bytes += len(gutter)  # The line-number gutter is ASCII.
+                    byte_ends.append(rendered_bytes)
                 if (
                     not append_bounded(selected_fragment, source_character + skip_characters)
                     or rendered_bytes > max_bytes
@@ -797,9 +795,8 @@ def _render_path(
             "Nothing to show.]"
         )
 
-    output = "".join(rendered_lines)
     if not (line_limited or byte_limited):
-        page = ReadPage(output)
+        page = ReadPage("".join(rendered_lines))
         shown_end = position.line + len(rendered_lines) - 1
         known_total = total_lines
     else:
@@ -815,6 +812,7 @@ def _render_path(
             byte_limited=byte_limited,
             number=True,
             max_bytes=max_bytes,
+            byte_ends=byte_ends,
         )
     budget = max_bytes
     while True:
@@ -837,6 +835,7 @@ def _render_path(
             byte_limited=True,
             number=True,
             max_bytes=budget,
+            byte_ends=byte_ends,
         )
     return page
 

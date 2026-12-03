@@ -7,8 +7,6 @@ import stat
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-import yaml
-
 from core.skills._authoring_types import (
     MAX_CHANGE_TEXT_BYTES,
     PROVENANCE_SOURCE_KEY,
@@ -231,6 +229,8 @@ def _with_provenance(
 
 def _assemble_document(fields: dict[str, Any], body: str) -> str:
     # One line per scalar keeps the author's lines, so a patch copied from them matches.
+    import yaml
+
     front = yaml.safe_dump(fields, sort_keys=False, allow_unicode=True, width=float("inf")).strip()
     document = f"{FRONT_MATTER_DELIMITER}\n{front}\n{FRONT_MATTER_DELIMITER}"
     stripped_body = body.strip("\n")

@@ -14,10 +14,11 @@ import {
   buildProviderConnectPayload,
   buildProviderDisconnectPayload,
 } from '../settingsView/providers.js';
+import { trackSettingsResponse } from '../settingsResponseOrder.js';
 import { WEBUI_BUILD_FILE, servedWebuiBuild } from '../webuiBuild.js';
 
 export function getSettings(options = {}) {
-  return rpc('settings.get', {}, options);
+  return trackSettingsResponse(rpc('settings.get', {}, options));
 }
 
 export function listExtensionPages(options = {}) {
@@ -310,7 +311,7 @@ export function updateSettings(settings, options = {}) {
     'Settings update must be an object',
     'settings.update',
   );
-  return rpc('settings.update', settings, options);
+  return trackSettingsResponse(rpc('settings.update', settings, options));
 }
 
 export function setServiceKey(params = {}, options = {}) {
@@ -319,7 +320,9 @@ export function setServiceKey(params = {}, options = {}) {
     'Service key payload must be an object',
     'settings.set_service_key',
   );
-  return rpc('settings.set_service_key', params, options);
+  return trackSettingsResponse(
+    rpc('settings.set_service_key', params, options),
+  );
 }
 
 // Named credentials of the server's Secret Store: `secrets.list` reports

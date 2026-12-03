@@ -192,10 +192,11 @@ class PassageIndexError(RuntimeError):
 class _UnrankableVectorsError(PassageIndexError):
     """A legacy stored vector has no cosine distance to a valid query."""
 
-    def __init__(self, generation: str, refs: list[int]) -> None:
+    def __init__(self, generation: str, refs: list[int], query: bytes) -> None:
         super().__init__("stored embeddings returned an undefined cosine distance")
         self.generation = generation
         self.refs = refs
+        self.query = query
 
 
 def _cosine_blob(vector: Sequence[float]) -> bytes:
@@ -617,14 +618,19 @@ class PassageIndex(PassageCatalog):
         pinned space is no longer *header*'s: the vectors belong to a space the
         index has left.
         """
-        serialized: dict[str, bytes] = {}
-        for text_hash, vector in vectors.items():
-            if len(vector) != header.dimension:
-                raise PassageIndexError(
-                    f"vector length {len(vector)} does not match pinned dimension "
-                    f"{header.dimension} for model {header.provider_id}/{header.model_id}"
-                )
-            serialized[text_hash] = _cosine_blob(vector)
+
+        def serialize() -> dict[str, bytes]:
+            blobs: dict[str, bytes] = {}
+            for text_hash, vector in vectors.items():
+                if len(vector) != header.dimension:
+                    raise PassageIndexError(
+                        f"vector length {len(vector)} does not match pinned dimension "
+                        f"{header.dimension} for model {header.provider_id}/{header.model_id}"
+                    )
+                blobs[text_hash] = _cosine_blob(vector)
+            return blobs
+
+        serialized = await self._database.run_async(serialize)
 
         def store(connection: sqlite3.Connection) -> bool:
             if _read_header(connection) != header:
@@ -746,9 +752,9 @@ class PassageIndex(PassageCatalog):
                 f"query vector length {len(query_vector)} does not match pinned dimension "
                 f"{header.dimension} for model {header.provider_id}/{header.model_id}"
             )
-        embedding = _cosine_blob(query_vector)
 
         def search(connection: sqlite3.Connection) -> KnnMatches:
+            embedding = _cosine_blob(query_vector)
             pinned = _read_header(connection)
             if pinned is None or pinned != header:
                 raise PassageIndexError(
@@ -792,7 +798,7 @@ class PassageIndex(PassageCatalog):
                         if row["distance"] is None or not math.isfinite(row["distance"])
                     ]
                     if invalid:
-                        raise _UnrankableVectorsError(pinned.generation, invalid)
+                        raise _UnrankableVectorsError(pinned.generation, invalid, embedding)
                     # vec0 can cut an equal-distance group before our tie-break.
                     # Expand only if this page ends inside such a group.
                     if (
@@ -825,7 +831,7 @@ class PassageIndex(PassageCatalog):
         except _UnrankableVectorsError as error:
             # Older versions admitted zero vectors. Requeue only affected rows
             # still invalid under the same pin; another search may have fixed them.
-            generation, refs = error.generation, error.refs
+            generation, refs, embedding = error.generation, error.refs, error.query
 
             def requeue(connection: sqlite3.Connection) -> None:
                 current = _read_header(connection)

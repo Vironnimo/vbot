@@ -85,11 +85,12 @@ class StreamDraft:
         if self._stopped or not tool_calls:
             return
         self._model = model
+        expedite = not self._tool_calls and not self._failed_writes
         self._tool_calls.extend(call.to_dict() for call in tool_calls)
-        timer, self._timer = self._timer, None
-        if timer is not None:
-            # A write waiting for the flush interval goes now instead.
-            timer.cancel()
+        if expedite and self._timer is not None:
+            # Wake a text timer once. Sibling calls join the pending immediate write.
+            self._timer.cancel()
+            self._timer = None
         self._schedule()
 
     async def settle(self) -> None:

@@ -14,6 +14,7 @@ from core.chat.messages import (
 )
 from core.chat.wire_shaping import history_request_messages, history_request_positions
 from core.compaction._cycles import ToolCycleSuffix
+from core.compaction._estimates import _request_estimator, _RequestEstimate
 from core.compaction._tail_types import (
     TAIL_FLOOR_PERCENT,
     TAIL_SOFT_LIMIT_PERCENT,
@@ -22,7 +23,7 @@ from core.compaction._tail_types import (
 from core.compaction.errors import (
     CompactionError,
 )
-from core.utils.tokens import estimate_request_input_tokens
+from core.utils.tokens import estimation_encoding_ready
 
 
 @dataclass(frozen=True)
@@ -84,6 +85,17 @@ def _plan_working_tail(
         else {}
     )
     candidates: list[_TailCandidate] = []
+    estimate = (
+        estimate_tail_tokens
+        if estimate_tail_tokens is not None
+        else _request_estimator(None, None, 1.0)
+    )
+    stepwise = (
+        estimate if isinstance(estimate, _RequestEstimate) and estimation_encoding_ready() else None
+    )
+    overlap = stepwise.step_overlap if stepwise is not None else None
+    previous_start: int | None = None
+    raw_tail_tokens = 0
     for boundary_index in reversed(safe_boundaries):
         start_index, request_start = _tail_step_start(
             messages,
@@ -92,20 +104,29 @@ def _plan_working_tail(
             request_indices.get(boundary_index),
             server_files=server_files,
         )
-        if request_messages is None or request_start is None:
-            candidate = [message.to_dict() for message in messages[start_index:]]
-        else:
-            candidate = list(request_messages[request_start:])
-        tokens = (
-            estimate_tail_tokens(candidate)
-            if estimate_tail_tokens is not None
-            else estimate_request_input_tokens(candidate)[0]
+        start = request_start if request_start is not None else start_index
+        # Only stitch complete steps when the wire prices them independently
+        # and the new request slice actually extends the preceding one.
+        end = (
+            previous_start
+            if overlap is not None and previous_start is not None and start < previous_start
+            else None
         )
+        if request_messages is not None and request_start is not None:
+            candidate = list(request_messages[start:end])
+        else:
+            candidate = [message.to_dict() for message in messages[start:end]]
+        if stepwise is not None and overlap is not None:
+            raw = stepwise.raw(candidate)
+            raw_tail_tokens = raw if end is None else raw + raw_tail_tokens - overlap
+            tokens = round(raw_tail_tokens * stepwise.factor)
+        else:
+            tokens = estimate(candidate)
+        previous_start = start
         candidates.append(
             _TailCandidate(start_index=start_index, request_start=request_start, tokens=tokens)
         )
-        # Older starts only grow the Tail: the first one reaching the target
-        # is either the choice or, past the soft limit, the upward fallback.
+        # The contract uses the first crossing even on context-dependent wires.
         if tokens >= tail_tokens:
             break
 
@@ -155,9 +176,8 @@ def _stopped_run_tail(
 def _select_tail_candidate(candidates: list[_TailCandidate], tail_tokens: int) -> _TailCandidate:
     """Pick from newest-first candidates ending at the first one reaching the target.
 
-    That last candidate is also the largest. It wins within the soft limit (or
-    when the whole history stays below the target); past the soft limit, the
-    largest earlier candidate down to the floor; without one, the last after all.
+    Return the oldest examined cut if it fits the soft limit. For an overshoot,
+    prefer the largest earlier candidate that reaches the floor, if any.
     """
 
     last = candidates[-1]
