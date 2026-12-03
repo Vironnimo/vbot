@@ -48,20 +48,22 @@ def _fake_clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     ids=["guarded", "guards-disabled"],
 )
 async def test_iter_with_chunk_timeout_passes_every_chunk_through(
-    timeout_seconds: float | None, progress_timeout_seconds: float | None
+    timeout_seconds: float | None,
+    progress_timeout_seconds: float | None,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    clock = _fake_clock(monkeypatch)
+
     async def source() -> AsyncIterator[JsonObject]:
         for chunk in _CHUNKS:
             yield chunk
 
-    chunks = [
-        chunk
-        async for chunk in iter_with_chunk_timeout(
-            source(),
-            timeout_seconds=timeout_seconds,
-            progress_timeout_seconds=progress_timeout_seconds,
-        )
-    ]
+    chunks = []
+    async for chunk in iter_with_chunk_timeout(
+        source(), timeout_seconds=timeout_seconds, progress_timeout_seconds=progress_timeout_seconds
+    ):
+        chunks.append(chunk)
+        clock[0] += 10.0  # Slow consumer processing between reads is outside the stall windows.
 
     assert chunks == _CHUNKS
 
@@ -101,8 +103,11 @@ async def test_iter_with_chunk_timeout_fails_on_stalled_delta_and_closes_the_sou
     iterator = iter_with_chunk_timeout(ClosingSource(), timeout_seconds=0.01)
 
     assert await anext(iterator) == {"type": "content_delta", "text": "first"}
+    # An idle reader can outlive its transport timer. The next read may even
+    # belong to a different task; only that read can be interrupted.
+    await asyncio.sleep(0.02)
     with pytest.raises(StreamingChunkTimeoutError):
-        await anext(iterator)
+        await asyncio.ensure_future(anext(iterator))
     assert closed is True
 
 
