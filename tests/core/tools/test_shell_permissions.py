@@ -254,7 +254,7 @@ async def test_restricted_calls_the_rules_refuse_launch_nothing(
 
 @pytest.mark.asyncio
 async def test_restricted_shell_keeps_cli_grant_through_review_and_releases_it_after_exit(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     analyzer = FakeAnalyzer(plan("vbot server status"))
     assert not isinstance(analyzer.result, Exception)
@@ -269,9 +269,12 @@ async def test_restricted_shell_keeps_cli_grant_through_review_and_releases_it_a
     grant.reviewing = True
     release_review = asyncio.Event()
     grant.wait_for_reviews = AsyncMock(side_effect=release_review.wait)
-    monkeypatch.setattr(shell_environment, "_reviewed_cli_directory", tmp_path / "reviewed")
     async with started_shell(
-        tmp_path, shell_cli=cli, analyzer=analyzer, permissions=restricted(tmp_path)
+        tmp_path,
+        cli_launchers=shell_environment.CliLaunchers(reviewed=tmp_path / "reviewed"),
+        shell_cli=cli,
+        analyzer=analyzer,
+        permissions=restricted(tmp_path),
     ) as shell:
         call = shell.call({"command": "vbot server status", "timeout": 1})
         process = await shell.started()

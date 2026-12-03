@@ -33,8 +33,6 @@ def login_base(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
         "VBOT_SHELL_CLI": "expired",
     }
     monkeypatch.setattr(shell_environment, "_login_environment", lambda: dict(base))
-    monkeypatch.setattr(shell_environment, "_instance_command_directory", None)
-    monkeypatch.setattr(shell_environment, "_reviewed_cli_directory", None)
     for name in ("VBOT_DATA_DIR", "VBOT_SERVER_PORT", "VBOT_INSTALL_ROOT"):
         monkeypatch.delenv(name, raising=False)
     return base
@@ -175,12 +173,10 @@ def test_checkout_server_leads_shell_path_with_a_vbot_for_itself(
     )
     data_dir = tmp_path / "data dir's"
     monkeypatch.setenv("VBOT_INSTALL_ROOT", str(tmp_path / "installed"))
-    assert (
-        shell_environment.provide_instance_command(
-            tmp_path / "unused", data_dir, 22333, checkout=checkout
-        )
-        is None
+    packaged = shell_environment.provide_instance_command(
+        tmp_path / "packaged-bin", data_dir, 22333, checkout=checkout
     )
+    assert packaged.instance is None
     # A packaged server keeps the user's normal launcher for unrestricted shells.
     # The restricted shell enters this version's CLI directly, preserving argv and stdin.
     packaged_cli = checkout / "cli" / "main.py"
@@ -191,7 +187,9 @@ def test_checkout_server_leads_shell_path_with_a_vbot_for_itself(
         "os.environ['VBOT_SHELL_CLI'], os.getenv('VBOT_DATA_DIR')]))\n",
         encoding="utf-8",
     )
-    reviewed = command_environment(None, confined=True, shell_cli="test-grant").complete()
+    reviewed = command_environment(
+        None, cli_launchers=packaged, confined=True, shell_cli="test-grant"
+    ).complete()
     env = {**os.environ, **reviewed}
     arguments = ["-m", "sample with spaces"]
     if sys.platform == "win32":
@@ -213,12 +211,24 @@ def test_checkout_server_leads_shell_path_with_a_vbot_for_itself(
     packaged_cli.write_text(original, encoding="utf-8")
     monkeypatch.delenv("VBOT_INSTALL_ROOT")
 
-    directory = shell_environment.provide_instance_command(
+    launchers = shell_environment.provide_instance_command(
         data_dir / "bin", data_dir, 22333, checkout=checkout
     )
 
+    directory = launchers.instance
     assert directory == data_dir / "bin"
-    environment = terminal_environment()
+    # Preparing both instances in one process leaves each shell bound to its own CLI.
+    for instance in (launchers, packaged):
+        path = unattended_command_environment(cli_launchers=instance).complete()["PATH"]
+        assert (str(directory) in path.split(os.pathsep)) == (instance is launchers)
+        reviewed = command_environment(
+            None, cli_launchers=instance, confined=True, shell_cli="test-grant"
+        ).complete()
+        entries = reviewed["PATH"].split(os.pathsep)
+        assert entries[0] == str(instance.reviewed)
+        assert str(directory) not in entries
+    assert str(directory) not in terminal_environment()["PATH"].split(os.pathsep)
+    environment = terminal_environment(cli_launchers=launchers)
     assert environment["PATH"].split(os.pathsep)[-2:] == [str(directory), "/usr/bin"]
     arguments = ["agent", "update", "a", "--name", "Mi ra", '{"mode":"selected"}']
     shell_path = os.pathsep.join([str(directory), os.environ.get("PATH", "")])

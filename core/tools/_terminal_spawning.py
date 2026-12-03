@@ -18,7 +18,7 @@ from core.computers import ComputerError
 from core.runs import RunExecutionOwner
 from core.storage.temp_files import TemporaryFileLease, TemporaryFileManager, artifact_owner
 from core.tools import terminal_backend
-from core.tools.shell_environment import terminal_environment
+from core.tools.shell_environment import CliLaunchers, terminal_environment
 from core.tools.terminal_backend import (
     TerminalAdapter,
     TerminalAdapterFactory,
@@ -63,6 +63,7 @@ class TerminalSessionFactory:
         scrollback_lines: int,
         process_observer: ProcessTreeTracker | None,
         validate_pin: Callable[[str | None], None],
+        cli_launchers: CliLaunchers,
         credential_names: Callable[[], Container[str]] = frozenset,
         computers: ComputerRegistry | None = None,
     ) -> None:
@@ -73,6 +74,7 @@ class TerminalSessionFactory:
         self._scrollback_lines = scrollback_lines
         self._process_observer = process_observer
         self._validate_pin = validate_pin
+        self._cli_launchers = cli_launchers
         self._credential_names = credential_names
         self._computers = computers
 
@@ -146,6 +148,7 @@ class TerminalSessionFactory:
                     partial(
                         terminal_environment,
                         env,
+                        cli_launchers=self._cli_launchers,
                         confined=confined,
                         credential_names=self._credential_names() if confined else frozenset(),
                     )

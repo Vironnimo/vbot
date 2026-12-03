@@ -22,6 +22,7 @@ from core.tools.shell import (
     register_shell_tool,
 )
 from core.tools.shell_cli import ShellCliAccess
+from core.tools.shell_environment import NO_CLI_LAUNCHERS, CliLaunchers
 from core.tools.tools import JsonObject, ToolContext, ToolRegistry
 from core.tools.update_handoff import (
     UpdateHandoffs,
@@ -72,6 +73,7 @@ class Shell:
         scratch_areas: ScratchAreas | None = None,
         secrets: AgentSecrets | None = None,
         analyzer: FakeAnalyzer | None = None,
+        cli_launchers: CliLaunchers = NO_CLI_LAUNCHERS,
         shell_cli: ShellCliAccess | None = None,
         permissions: PermissionBoundary = PermissionBoundary.UNRESTRICTED,
         credential_names: Container[str] = frozenset(),
@@ -92,6 +94,7 @@ class Shell:
             scratch_areas=scratch_areas,
             secrets=secrets,
             command_checker=self.checker,
+            cli_launchers=cli_launchers,
             shell_cli=shell_cli,
             subagents=subagents,
             review_shell=review_shell,

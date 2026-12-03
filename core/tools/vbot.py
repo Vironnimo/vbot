@@ -13,7 +13,7 @@ from core.permissions import ApprovalRequirement
 from core.tools._permission_preflight import authorize_paths
 from core.tools._tool_workers import run_tool_worker
 from core.tools.availability import TOOL_ACTIVATION_SESSION_GRANT, resolve_tool_access
-from core.tools.shell_environment import RunIdentity
+from core.tools.shell_environment import NO_CLI_LAUNCHERS, CliLaunchers, RunIdentity
 from core.tools.tools import (
     JsonObject,
     ToolContext,
@@ -44,6 +44,7 @@ def register_vbot_tool(
     resolve_agent: Callable[[ToolContext], Awaitable[RuntimeAgent]],
     data_dir: Path,
     server_bind: Callable[[], tuple[str, int | None]],
+    cli_launchers: CliLaunchers = NO_CLI_LAUNCHERS,
     update_handoffs: UpdateHandoffs,
 ) -> None:
     async def check_authority(context: ToolContext) -> None:
@@ -82,6 +83,7 @@ def register_vbot_tool(
                 argv,
                 stdin=arguments.get("stdin"),
                 data_dir=data_dir,
+                cli_launchers=cli_launchers,
                 port=port,
                 host=host,
                 check_agent_access=check_agent_access,

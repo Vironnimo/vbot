@@ -28,7 +28,7 @@ from core.secrets.agent_secrets import SecretMasker
 from core.sessions import SessionAddress
 from core.sessions.errors import SessionNotFoundError
 from core.storage.temp_files import TemporaryFileManager
-from core.tools.shell_environment import terminal_environment
+from core.tools.shell_environment import NO_CLI_LAUNCHERS, CliLaunchers, terminal_environment
 from core.tools.terminal_backend import (
     TerminalAdapter,
     TerminalAdapterFactory,
@@ -150,6 +150,7 @@ class TerminalManager:
         process_observer: ProcessTreeTracker | None = None,
         session_view: SessionViewResolver | None = None,
         reserved_call_names: Callable[[], Iterable[str]] | None = None,
+        cli_launchers: CliLaunchers = NO_CLI_LAUNCHERS,
         credential_names: Callable[[], Container[str]] = frozenset,
         computers: ComputerRegistry | None = None,
         session_execution: Callable[[SessionAddress], Any] | None = None,
@@ -214,9 +215,11 @@ class TerminalManager:
             process_observer=process_observer,
             validate_pin=self._catalog.validate_pin,
             credential_names=credential_names,
+            cli_launchers=cli_launchers,
             computers=computers,
         )
         self._credential_names = credential_names
+        self._cli_launchers = cli_launchers
         self._services = TerminalSessionServices(
             trigger_service=trigger_service,
             activity_quiet_seconds=activity_quiet_seconds,
@@ -401,12 +404,22 @@ class TerminalManager:
 
     # Starting terminals
 
+    def local_environment(self) -> dict[str, str]:
+        """Build the local environment used to select a Terminal program (blocking)."""
+        return terminal_environment(cli_launchers=self._cli_launchers)
+
     async def confined_environment(self, overlay: Mapping[str, str] | None) -> dict[str, str]:
         """The environment a Terminal under Permission Rules starts with, before its
         shell integration: what a permission check expands variables in."""
         credential_names = self._credential_names()
         return await launch_workers.for_owner(object()).run(
-            partial(terminal_environment, overlay, confined=True, credential_names=credential_names)
+            partial(
+                terminal_environment,
+                overlay,
+                cli_launchers=self._cli_launchers,
+                confined=True,
+                credential_names=credential_names,
+            )
         )
 
     async def spawn(
@@ -532,7 +545,7 @@ class TerminalManager:
                 computer_id=computer.id,
             )
             return self._catalog.summary(session.info())
-        environment = await launch_workers.for_owner(object()).run(terminal_environment)
+        environment = await launch_workers.for_owner(object()).run(self.local_environment)
         shell_argv = default_terminal_argv(environment)
         workdir = cwd or Path.home()
         if command is None:

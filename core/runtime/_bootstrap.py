@@ -488,6 +488,7 @@ def bootstrap(runtime: Runtime) -> None:
         register_live_tools(runtime._tools, runtime._live_tool_hosts)
         register_vbot_tool(
             runtime._tools,
+            cli_launchers=runtime._cli_launchers,
             resolve_agent=lambda context: runtime.agent_resolver.resolve_agent_async(
                 context.project_id,
                 context.agent_id,
@@ -986,6 +987,7 @@ def bootstrap(runtime: Runtime) -> None:
             runtime._channel_service, reference_lock=runtime._automation_references.lock
         )
         runtime._watch_checks = WatchCheckRunner(
+            cli_launchers=runtime._cli_launchers,
             launcher=pipe_launcher,
             agent_resolver=runtime._agent_resolver,
             sessions=runtime._chat_sessions,
@@ -1049,6 +1051,7 @@ def bootstrap(runtime: Runtime) -> None:
         register_shell_tool(
             runtime._tools,
             runtime._command_manager,
+            cli_launchers=runtime._cli_launchers,
             credential_resolver=runtime.resolve_environment_credential,
             credential_names=runtime.environment_credential_names,
             prompt_blocks=runtime._tool_prompt_blocks,
@@ -1069,6 +1072,7 @@ def bootstrap(runtime: Runtime) -> None:
         )
         register_execute_code_tool(
             runtime._tools,
+            cli_launchers=runtime._cli_launchers,
             command_checker=runtime._command_checker,
             credential_names=runtime.environment_credential_names,
             scratch_areas=runtime._scratch_areas,

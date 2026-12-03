@@ -23,7 +23,12 @@ from core.tools.availability import TOOL_ACTIVATION_FOLLOWS
 from core.tools.call_syntax import SpellingAliases, normalize_call_arguments
 from core.tools.contracts import JsonObject, ToolContract, ToolContractError, compile_tool_contract
 from core.tools.scratch_areas import ScratchAreas, ScratchFolder, ScratchUnavailableError
-from core.tools.shell_environment import RunIdentity, command_environment
+from core.tools.shell_environment import (
+    NO_CLI_LAUNCHERS,
+    CliLaunchers,
+    RunIdentity,
+    command_environment,
+)
 from core.tools.tools import (
     ToolContext,
     ToolDisplay,
@@ -106,9 +111,11 @@ class _ExecuteCode:
         self,
         checker: CommandChecker,
         *,
+        cli_launchers: CliLaunchers,
         credential_names: Callable[[], Container[str]],
         scratch_areas: ScratchAreas | None,
     ) -> None:
+        self._cli_launchers = cli_launchers
         self._checker = checker
         self._credential_names = credential_names
         self._scratch_areas = scratch_areas
@@ -299,6 +306,7 @@ class _ExecuteCode:
         )
         environment = command_environment(
             run,
+            cli_launchers=self._cli_launchers,
             scratch=scratch,
             confined=restricted,
             credential_names=self._credential_names() if restricted else (),
@@ -329,6 +337,7 @@ def register_execute_code_tool(
     registry: ToolRegistry,
     *,
     command_checker: CommandChecker,
+    cli_launchers: CliLaunchers = NO_CLI_LAUNCHERS,
     credential_names: Callable[[], Container[str]],
     scratch_areas: ScratchAreas | None = None,
 ) -> None:
@@ -337,7 +346,10 @@ def register_execute_code_tool(
         EXECUTE_CODE_DESCRIPTION,
         EXECUTE_CODE_PARAMETERS,
         _ExecuteCode(
-            command_checker, credential_names=credential_names, scratch_areas=scratch_areas
+            command_checker,
+            cli_launchers=cli_launchers,
+            credential_names=credential_names,
+            scratch_areas=scratch_areas,
         ),
         summary="Combine Tool calls with Python.",
         constraints=("local_working_directory",),

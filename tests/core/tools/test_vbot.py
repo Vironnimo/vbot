@@ -14,7 +14,7 @@ import pytest
 from core.agents.app_chats import APP_CHAT_PROFILES
 from core.tools import ToolContext, ToolRegistry
 from core.tools.availability import ToolAccess
-from core.tools.shell_environment import RunIdentity
+from core.tools.shell_environment import CliLaunchers, RunIdentity
 from core.tools.update_handoff import UpdateHandoffs, UpdateHandoffUnavailableError
 from core.tools.vbot import register_vbot_tool
 from core.tools.vbot_cli_runner import (
@@ -50,8 +50,10 @@ async def test_vbot_requires_the_app_profile_and_session_grant_and_rechecks_revi
             workspace="",
         )
 
+    cli_launchers = CliLaunchers(instance=tmp_path / "cli")
     register_vbot_tool(
         registry,
+        cli_launchers=cli_launchers,
         resolve_agent=agent,
         data_dir=tmp_path,
         server_bind=lambda: ("::1", 12345),
@@ -93,6 +95,7 @@ async def test_vbot_requires_the_app_profile_and_session_grant_and_rechecks_revi
         argv,
         stdin=stdin,
         data_dir=tmp_path,
+        cli_launchers=cli_launchers,
         host="::1",
         port=12345,
         check_agent_access=False,

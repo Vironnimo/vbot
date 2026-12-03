@@ -86,6 +86,8 @@ from core.tools.contracts import ToolContractError
 from core.tools.model_names import SHELL_MODEL_NAME
 from core.tools.scratch_areas import ScratchAreas, ScratchFolder, ScratchUnavailableError
 from core.tools.shell_environment import (
+    NO_CLI_LAUNCHERS,
+    CliLaunchers,
     CommandEnvironment,
     RunIdentity,
     command_environment,
@@ -323,6 +325,7 @@ class ShellTool:
         self,
         command_manager: CommandManager,
         *,
+        cli_launchers: CliLaunchers = NO_CLI_LAUNCHERS,
         credential_resolver: CredentialResolver | None = None,
         credential_names: CredentialNames | None = None,
         update_handoffs: UpdateHandoffs | None = None,
@@ -335,6 +338,7 @@ class ShellTool:
         review_shell: ShellReviewer | None = None,
         protected_folders: ProtectedFolders | None = None,
     ) -> None:
+        self._cli_launchers = cli_launchers
         self._commands = command_manager
         self._protected_folders: ProtectedFolders = protected_folders or tuple
         self._subagents = subagents
@@ -544,6 +548,7 @@ class ShellTool:
             partial(
                 command_environment,
                 None,
+                cli_launchers=self._cli_launchers,
                 variables=call.variables,
                 scratch=scratch,
                 confined=True,
@@ -689,6 +694,7 @@ class ShellTool:
                     context.project_id,
                     handoff.token if handoff is not None else None,
                 ),
+                cli_launchers=self._cli_launchers,
                 shell_cli=cli_grant.environment_value if cli_grant else None,
                 variables=call.variables,
                 credentials=credentials,
@@ -1085,6 +1091,7 @@ def register_shell_tool(
     registry: ToolRegistry,
     command_manager: CommandManager,
     *,
+    cli_launchers: CliLaunchers = NO_CLI_LAUNCHERS,
     credential_resolver: CredentialResolver | None = None,
     credential_names: CredentialNames | None = None,
     prompt_blocks: ToolPromptBlockRegistry | None = None,
@@ -1110,6 +1117,7 @@ def register_shell_tool(
     """
     tool = ShellTool(
         command_manager,
+        cli_launchers=cli_launchers,
         credential_resolver=credential_resolver,
         credential_names=credential_names,
         update_handoffs=update_handoffs,

@@ -71,6 +71,7 @@ from core.skills.authoring import (
 )
 from core.skills.runtime import SkillRuntime
 from core.skills.skills import SkillMetadata, SkillRegistry
+from core.tools.shell_environment import NO_CLI_LAUNCHERS, CliLaunchers
 from core.utils.config import DEFAULT_HOST
 from core.utils.errors import ConfigError
 from core.utils.logging import LogManager
@@ -109,6 +110,7 @@ class Runtime(RuntimeServiceGraph):
         self,
         config: ConfigProtocol,
         *,
+        cli_launchers: CliLaunchers = NO_CLI_LAUNCHERS,
         safe_startup_mode: Literal["verification", "test"] | None = None,
         operational_producers: Literal["enabled", "disabled"] = "enabled",
     ) -> None:
@@ -119,6 +121,7 @@ class Runtime(RuntimeServiceGraph):
             raise ValueError("operational_producers must be enabled or disabled")
         self._operational_producers = operational_producers
         self._config = config
+        self._cli_launchers = cli_launchers
         self.safe_startup_mode = safe_startup_mode
         self._data_dir = _resolve_data_dir(config)
         # Opened by startup and closed by shutdown; constructing a Runtime
