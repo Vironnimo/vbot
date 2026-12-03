@@ -169,7 +169,13 @@ def apply_edit(
     marker = ChatMessage.history_edit(target_message_id)
     marker.validate()
     _store_codec.insert_entry(
-        connection, session_key, marker_seq, marker, run_key=run_key, superseded_at_seq=marker_seq
+        connection,
+        session_key,
+        marker_seq,
+        marker,
+        marker.to_dict(),
+        run_key=run_key,
+        superseded_at_seq=marker_seq,
     )
     connection.execute(
         "UPDATE sessions SET next_seq = ?, cursor_floor_seq = ? WHERE session_key = ?",

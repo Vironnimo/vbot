@@ -405,9 +405,11 @@ def append_messages(
                     "(SELECT run_key FROM runs WHERE session_key = ?) AND delivered = 0",
                     (receipt.removeprefix("video:"), session_key),
                 )
-        message = _store_codec.storable(replace(message, subagent_reply_target=reply_target))
+        message, serialized = _store_codec.storable(
+            replace(message, subagent_reply_target=reply_target)
+        )
         entry_key = _store_codec.insert_entry(
-            connection, session_key, seq, message, run_key=run_key
+            connection, session_key, seq, message, serialized, run_key=run_key
         )
         if message.role == "tool":
             _store_codec.link_tool_result(

@@ -419,7 +419,8 @@ def _replace_carrier(
         fallback_input.validate()
         if fallback_input.role != "user":
             raise ChatSessionError("An Accessor fallback carrier must be a User message")
-        message_json = _payload_json(_store_codec.storable(fallback_input).to_dict())
+        _, serialized = _store_codec.storable(fallback_input)
+        message_json = _payload_json(serialized)
     if fallback_notes is None:
         notes_json = str(previous["notes_json"]) if previous is not None else "[]"
     else:
@@ -428,7 +429,7 @@ def _replace_carrier(
             if note.role != "note":
                 raise ChatSessionError("Accessor fallback Notes must have the Note role")
         notes_json = json.dumps(
-            [_store_codec.storable(note).to_dict() for note in fallback_notes],
+            [_store_codec.storable(note)[1] for note in fallback_notes],
             ensure_ascii=False,
             allow_nan=False,
             sort_keys=True,

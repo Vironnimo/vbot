@@ -127,8 +127,8 @@ def validate_appendable(message: ChatMessage) -> None:
         raise ChatSessionError(f"{message.role} entries are written by their Session operation")
 
 
-def storable(message: ChatMessage) -> ChatMessage:
-    """Replace lone surrogates in Message text before binding it to SQLite.
+def storable(message: ChatMessage) -> tuple[ChatMessage, JsonObject]:
+    """Prepare a Message and its serialized fields for SQLite and attachment indexing.
 
     UTF-8 cannot encode a lone surrogate, so one anywhere in a Message would
     fail its whole write, and the Run that writes it. Chat replaces them where
@@ -140,13 +140,14 @@ def storable(message: ChatMessage) -> ChatMessage:
     if source is not None and "raw" in source:
         data["external_history"] = {key: value for key, value in source.items() if key != "raw"}
     replaced = without_lone_surrogates(data)
-    if replaced is data:
-        return message
     if source is not None and "raw" in source:
         replaced["external_history"]["raw"] = source["raw"]
+    if replaced is data:
+        return message, data
     from core.chat.messages import ChatMessage
 
-    return ChatMessage.from_dict(replaced)
+    normalized = ChatMessage.from_dict(replaced)
+    return normalized, normalized.to_dict()
 
 
 def validate_tool_results(
@@ -200,6 +201,7 @@ def insert_entry(
     session_key: int,
     seq: int,
     message: ChatMessage,
+    serialized: JsonObject,
     *,
     run_key: int | None,
     superseded_at_seq: int | None = None,
@@ -316,7 +318,7 @@ def insert_entry(
                 for ordinal, item in enumerate(message.widget_states)
             ],
         )
-    _store_attachments.record(connection, entry_key, message.to_dict())
+    _store_attachments.record(connection, entry_key, serialized)
     return entry_key
 
 

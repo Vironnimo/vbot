@@ -260,7 +260,7 @@ def finish_run(
     summary = replace(summary, subagent_reply_target=_store_values.subagent_reply_target(state))
     summary.validate()
     # Changed paths are file names, which can hold lone surrogates.
-    summary = _store_codec.storable(summary)
+    summary, serialized = _store_codec.storable(summary)
     timing, timing_extra, _present = _store_codec._timing_fields(summary.timing)
     completed_at = _store_values._timestamp(str(timing["completed_at"]), "Run completion")
     if _is_bootstrap_work(run["run_kind"], run["work_id"]):
@@ -276,7 +276,9 @@ def finish_run(
             ),
         )
     seq = int(state["next_seq"])
-    entry_key = _store_codec.insert_entry(connection, session_key, seq, summary, run_key=run_key)
+    entry_key = _store_codec.insert_entry(
+        connection, session_key, seq, summary, serialized, run_key=run_key
+    )
     connection.execute(
         "UPDATE runs SET work_id = COALESCE(?, work_id), status = ?, completed_at = ?, "
         "duration_ms = ?, timing_started_at = ?, timing_extra_json = ?, iteration_count = ?, "
