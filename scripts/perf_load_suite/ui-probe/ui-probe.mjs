@@ -91,7 +91,7 @@ function serveCommands(maxSeconds, handlers) {
 
 // Runs inside every frame before any application script.
 function installObservers(frameGapMs) {
-  const markerPattern = /⟦t=(\d+(?:\.\d+)?)⟧/g;
+  const markerPattern = /âŸ¦t=(\d+(?:\.\d+)?)âŸ§/g;
   const state = {
     measuring: false,
     startedAt: 0,
@@ -267,9 +267,9 @@ function createRpcCounter() {
   };
 }
 
-// Records every finished `chat.history` read: its paging parameters, whether
+// Records the watched Agent's `chat.timeline` pages, their cursors, whether
 // older History remains, and its time as the browser saw it.
-function createHistoryWatcher() {
+function createHistoryWatcher(agentId) {
   const reads = [];
   const waiters = new Set();
   const record = async (request) => {
@@ -281,7 +281,7 @@ function createHistoryWatcher() {
     } catch {
       return;
     }
-    if (body?.method !== "chat.history") return;
+    if (body?.method !== "chat.timeline" || body.params?.agent_id !== agentId) return;
     let result = null;
     try {
       result = (await (await request.response())?.json())?.result ?? null;
@@ -291,7 +291,7 @@ function createHistoryWatcher() {
     reads.push({
       before: body.params?.before ?? null,
       after: body.params?.after ?? null,
-      ok: Array.isArray(result?.messages),
+      ok: Array.isArray(result?.items) && Array.isArray(result?.messages),
       has_more: result?.has_more === true,
       messages: Array.isArray(result?.messages) ? result.messages.length : 0,
       user_messages: Array.isArray(result?.messages)
@@ -403,7 +403,7 @@ function nextFrames() {
 
 // Runs in the page: scrolls the timeline to its top the way a mouse wheel
 // does (the wheel event releases the follow pin, the scroll requests older
-// History). Completion comes from chat.history, not DOM growth: a virtualized
+// History). The chat.timeline response confirms the page arrived. A virtualized
 // timeline keeps a bounded number of mounted rows as older pages arrive.
 function scrollToOlderPage(selector) {
   const container = document.querySelector(selector);
@@ -614,8 +614,8 @@ async function main() {
     await context.addInitScript(installObservers, FRAME_GAP_MS);
     const rpcCounter = createRpcCounter();
     rpcCounter.attach(context);
-    const history = createHistoryWatcher();
-    history.attach(context);
+    const history = createHistoryWatcher(values.agent);
+    if (values["scroll-history"]) history.attach(context);
     const page = await context.newPage();
     const cdp = await context.newCDPSession(page);
     await cdp.send("Performance.enable");
