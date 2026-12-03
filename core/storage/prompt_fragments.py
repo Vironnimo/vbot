@@ -12,10 +12,12 @@ are seeded once when an Agent's custom prompt scope is enabled.
 from __future__ import annotations
 
 from collections.abc import Callable
+from functools import lru_cache
 from pathlib import Path
 
 from core.settings import is_valid_agent_id
 from core.storage.errors import StorageError
+from core.storage.prompt_reads import missing_prompt_file, read_prompt_text
 from core.utils.atomic import atomic_write_text
 from core.utils.file_status import exists_strict
 
@@ -70,6 +72,11 @@ AGENT_PROMPT_FRAGMENT_NAMES = frozenset(
         "skill_maintenance.md",
     }
 )
+
+
+@lru_cache(maxsize=128)
+def _bundled_fragment(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
 
 
 class PromptFragmentStore:
@@ -145,7 +152,9 @@ class PromptFragmentStore:
         safe_name = self._validate_agent_prompt_fragment_name(fragment_name)
         prompt_path = self.agent_prompts_dir(agent_id) / safe_name
         try:
-            return prompt_path.read_text(encoding="utf-8")
+            if missing_prompt_file(prompt_path):
+                return ""
+            return read_prompt_text(prompt_path)
         except FileNotFoundError, NotADirectoryError:
             return ""
         except (OSError, UnicodeError) as exc:
@@ -163,9 +172,11 @@ class PromptFragmentStore:
         resource_path = self.resource_prompts_dir / safe_name
         try:
             try:
-                return data_path.read_text(encoding="utf-8")
+                if missing_prompt_file(data_path):
+                    return _bundled_fragment(resource_path)
+                return read_prompt_text(data_path)
             except FileNotFoundError, NotADirectoryError:
-                return resource_path.read_text(encoding="utf-8")
+                return _bundled_fragment(resource_path)
         except (OSError, UnicodeError) as exc:
             raise StorageError(f"Cannot read prompt fragment {safe_name}: {exc}") from exc
 

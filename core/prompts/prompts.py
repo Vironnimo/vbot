@@ -97,6 +97,7 @@ from core.prompts.blocks import (
     resolve_block_text,
     resolve_layout,
 )
+from core.storage.prompt_reads import prompt_file_reads
 from core.tools.file_state import FileRead
 from core.utils.logging import get_logger
 from core.utils.workers import BoundedWorkerPool
@@ -237,6 +238,7 @@ class SystemPromptManager:
         self._catalog.definitions = tuple(block_definitions)
         self._inputs._loaded_extensions = frozenset(loaded_extensions)
 
+    @prompt_file_reads()
     def build_system_prompt(
         self,
         agent: PromptAgent,
@@ -400,6 +402,7 @@ class SystemPromptManager:
             block_details=block_details,
         )
 
+    @prompt_file_reads()
     def render_dynamic_blocks(
         self,
         agent: PromptAgent,
