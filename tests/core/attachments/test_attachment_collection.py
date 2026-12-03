@@ -91,7 +91,7 @@ def test_unused_uploads_expire_only_with_a_valid_ten_day_old_timestamp(
 
 @pytest.mark.parametrize("reference", ["file", "tool", "path"])
 def test_previously_admitted_blobs_are_reclaimed_without_expiring_fresh_uploads(
-    tmp_path: Path, sessions: ChatSessionManager, reference: str
+    tmp_path: Path, sessions: ChatSessionManager, reference: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = AttachmentStore(tmp_path)
     admitted = store.store("admitted.txt", b"admitted")
@@ -129,7 +129,15 @@ def test_previously_admitted_blobs_are_reclaimed_without_expiring_fresh_uploads(
         )
     else:
         session.append(ChatMessage.user(f"Please read {admitted.file_path}"))
-    assert store.collect_session_orphans(sessions) == 0
+    get_record = store._get_record
+
+    def read_unused(attachment_id: str, *, require_blob: bool) -> AttachmentRecord:
+        assert attachment_id != admitted.id
+        return get_record(attachment_id, require_blob=require_blob)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_get_record", read_unused)
+        assert store.collect_session_orphans(sessions) == 0
     sessions.delete(session.address)
     assert store.collect_session_orphans(sessions) == 1
     assert not Path(admitted.file_path).exists()
