@@ -141,7 +141,7 @@ class ChannelService:
         self._rollback_chat_migrations: dict[str, list[tuple[str, str, str | None]]] = {}
         self._connections = ChannelConnections(
             self._storage,
-            get_channel=self.get_channel,
+            get_start_config=self._get_start_config,
             validate_agent=self._validate_agent_exists,
             validate_config=self._platforms.validate,
             defer_start=self._platforms.pending,
@@ -462,6 +462,21 @@ class ChannelService:
         load, which a listing skips instead.
         """
         return await self._state.database.run_async(self._storage.get, channel_id)
+
+    async def _get_start_config(
+        self, channel_id: str, override: ChannelConfig | None
+    ) -> ChannelConfig:
+        def prepare() -> ChannelConfig:
+            if override is None:
+                config = self._storage.get(channel_id)
+            else:
+                config = replace(override)
+                config.validate()
+            if config.enabled:
+                self._validate_agent_exists(config.agent_id)
+            return config
+
+        return await self._state.database.run_async(prepare)
 
     async def channel_access(self, channel_id: str) -> JsonObject:
         """Return one Channel's durable identity and per-group access state."""

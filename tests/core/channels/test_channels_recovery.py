@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -481,10 +482,10 @@ async def test_a_rebuilt_adapter_starts_only_after_the_old_one_stopped(
     created: list[DelayedStopAdapter] = []
     refreshing = asyncio.Event()
     refreshed = asyncio.Event()
-    get_channel = service._connections._get_channel
+    get_start_config = service._connections._get_start_config
 
-    async def refresh_config(channel_id: str) -> ChannelConfig:
-        current = await get_channel(channel_id)
+    async def refresh_config(channel_id: str, override: ChannelConfig | None) -> ChannelConfig:
+        current = await get_start_config(channel_id, override)
         refreshing.set()
         await refreshed.wait()
         return current
@@ -497,10 +498,19 @@ async def test_a_rebuilt_adapter_starts_only_after_the_old_one_stopped(
 
     monkeypatch.setattr(service, "_preflight_adapter_start", lambda _config: None)
     monkeypatch.setattr(service, "_create_adapter", create_adapter)
-    monkeypatch.setattr(service._connections, "_get_channel", refresh_config)
+    monkeypatch.setattr(service._connections, "_get_start_config", refresh_config)
     service.start()
     try:
         await asyncio.wait_for(created[0].started.wait(), timeout=1)
+        get_agent = service._agent_store.get
+        loop_thread = threading.get_ident()
+        lookup_threads = []
+
+        def check_agent(agent_id: str):
+            lookup_threads.append(threading.get_ident())
+            return get_agent(agent_id)
+
+        monkeypatch.setattr(service._agent_store, "get", check_agent)
 
         if change == "update":
             await service.update_channel(config.id, token_env_var="TELEGRAM_BOT_TOKEN_OTHER")
@@ -519,6 +529,7 @@ async def test_a_rebuilt_adapter_starts_only_after_the_old_one_stopped(
             service.stop()
         refreshed.set()
         await asyncio.wait_for(asyncio.shield(stopping), timeout=1)
+        assert lookup_threads and loop_thread not in lookup_threads
         if ending == "resume":
             await asyncio.wait_for(created[1].started.wait(), timeout=1)
             assert lifecycle_events.index("stop:old:end") < lifecycle_events.index("start:new")
@@ -545,7 +556,7 @@ async def test_service_close_waits_for_a_cancelled_restarts_config_read(
     def fail_start(_config: ChannelConfig) -> ChannelAdapter:
         raise ChannelConfigError("cannot connect")
 
-    async def read_config(_channel_id: str) -> ChannelConfig:
+    async def read_config(_channel_id: str, _override: ChannelConfig | None) -> ChannelConfig:
         reading.set()
         try:
             await finish_read.wait()
@@ -558,7 +569,7 @@ async def test_service_close_waits_for_a_cancelled_restarts_config_read(
 
     monkeypatch.setattr(service, "_create_adapter", fail_start)
     monkeypatch.setattr(service._connections, "_restart_delay_seconds", lambda _: 0)
-    monkeypatch.setattr(service._connections, "_get_channel", read_config)
+    monkeypatch.setattr(service._connections, "_get_start_config", read_config)
     service.start()
     closing = None
     try:

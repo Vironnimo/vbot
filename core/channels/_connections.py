@@ -59,7 +59,7 @@ class ChannelConnections:
         self,
         storage: ChannelStorage,
         *,
-        get_channel: Callable[[str], Awaitable[ChannelConfig]],
+        get_start_config: Callable[[str, ChannelConfig | None], Awaitable[ChannelConfig]],
         validate_agent: Callable[[str], None],
         validate_config: Callable[[ChannelConfig], None],
         defer_start: Callable[[ChannelConfig], bool],
@@ -68,7 +68,7 @@ class ChannelConnections:
         recover_observations: Callable[..., None],
     ) -> None:
         self._storage = storage
-        self._get_channel = get_channel
+        self._get_start_config = get_start_config
         self._validate_agent_exists = validate_agent
         self._validate_config = validate_config
         self._defer_start = defer_start
@@ -528,31 +528,29 @@ class ChannelConnections:
                     exc_info=True,
                 )
 
-        pending = self._pending_start_requests.get(channel_id)
-        if pending is None or not self._started:
-            return
-
-        reset_backoff, config_override = pending
         admitted = False
         try:
-            if config_override is None:
-                config_override = await self._get_channel(channel_id)
-            # Keep shutdown and its requested restart tracked while configuration
-            # is refreshed. A stop during that await revokes the request; repeated
-            # starts coalesce into the latest request rather than reviving an old one.
-            pending = self._pending_start_requests.pop(channel_id, None)
-            if pending is None or not self._started:
+            while self._started and (pending := self._pending_start_requests.get(channel_id)):
+                reset_backoff, override = pending
+                try:
+                    config = await self._get_start_config(channel_id, override)
+                except Exception:
+                    if pending is self._pending_start_requests.get(channel_id):
+                        raise
+                    continue
+                # A stop revokes even an admitted read. If a later start replaced
+                # it, read and validate that request before admitting its adapter.
+                if pending is not self._pending_start_requests.get(channel_id):
+                    continue
+                self._pending_start_requests.pop(channel_id)
+                self._adapter_stop_tasks.pop(channel_id, None)
+                if not self._started or (
+                    override is None and not self._can_restart_channel(channel_id)
+                ):
+                    return
+                admitted = True
+                self._start_config(config, reset_backoff, config)
                 return
-            self._adapter_stop_tasks.pop(channel_id, None)
-            reset_backoff, latest_override = pending
-            if latest_override is None and not self._can_restart_channel(channel_id):
-                return
-            admitted = True
-            self.start_channel(
-                channel_id,
-                reset_backoff=reset_backoff,
-                config_override=latest_override or config_override,
-            )
         except Exception as error:
             if not self._started or (
                 not admitted and self._pending_start_requests.pop(channel_id, None) is None
@@ -764,9 +762,9 @@ class ChannelConnections:
         outage = self._adapter_outages.get(channel_id)
         if outage is not None:
             outage.restarts += 1
-        config = await self._get_channel(channel_id)
-        if config.enabled:
-            self.start_channel(channel_id, reset_backoff=False, config_override=config)
+        config = await self._get_start_config(channel_id, None)
+        if config.enabled and self._can_restart_channel(channel_id):
+            self._start_config(config, False, config)
 
     def _restart_delay_seconds(self, attempt: int) -> float:
         # Cap the exponent before converting to float, even after years offline.
