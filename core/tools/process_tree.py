@@ -44,6 +44,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import PureWindowsPath
 from typing import Any, Protocol, cast
 
@@ -377,6 +378,18 @@ class _Kernel:
         return cast(OSError, windows_ctypes.WinError(windows_ctypes.get_last_error()))
 
 
+@lru_cache(maxsize=16)
+def _job_pid_list_type(capacity: int) -> type[ctypes.Structure]:
+    class ProcessIdList(ctypes.Structure):
+        _fields_ = [
+            ("NumberOfAssignedProcesses", ctypes.c_uint32),
+            ("NumberOfProcessIdsInList", ctypes.c_uint32),
+            ("ProcessIdList", ctypes.c_size_t * capacity),
+        ]
+
+    return ProcessIdList
+
+
 class _BasicAccounting(ctypes.Structure):
     _fields_ = [
         ("TotalUserTime", ctypes.c_longlong),
@@ -641,15 +654,7 @@ class _WindowsJobTree:
     def _running(self) -> tuple[RunningProcess, ...]:
         capacity = _MAX_LISTED_PROCESSES
         while True:
-
-            class ProcessIdList(ctypes.Structure):
-                _fields_ = [
-                    ("NumberOfAssignedProcesses", ctypes.c_uint32),
-                    ("NumberOfProcessIdsInList", ctypes.c_uint32),
-                    ("ProcessIdList", ctypes.c_size_t * capacity),
-                ]
-
-            listing = ProcessIdList()
+            listing = _job_pid_list_type(capacity)()
             if self._k.QueryInformationJobObject(
                 self._job,
                 _JOB_BASIC_PROCESS_ID_LIST,

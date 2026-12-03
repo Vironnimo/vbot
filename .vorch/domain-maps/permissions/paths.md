@@ -14,6 +14,7 @@ A restricted check touches the filesystem (`realpath`, 8.3 expansion), and `buil
 
 ## Patterns and subtrees
 
+- The compiled regular expressions for normalized pattern strings use a 4,096-entry LRU. Filesystem resolution and short-name expansion still run at each restricted check.
 - Segment-pattern intersections are memoized in two process-wide LRU caches, each capped at 32,768 entries; distinct paths cannot grow either cache without bound. The per-segment recursion cache exists only for one comparison.
 - A path pattern covers what it names and everything below it, with or without wildcards (`{workdir}/secret*` covers `{workdir}/secrets/key.pem`). Windows matching uses one-to-one Windows case mappings, preserving names such as `straße` and `strasse` as distinct. It assumes normal case-insensitive directories. POSIX matching is case-sensitive.
 - Tool paths do not expand placeholders: `{workdir}` in a Tool argument is a file name, as in `ToolContext.resolve_path` (`../tools/file_state.md` -> Path resolution); only `~` expands.
