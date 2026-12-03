@@ -2,6 +2,8 @@
 
 Task-gated reference for canonical per-step and whole-Session token Usage. Read this when changing Provider Usage normalization, estimation, persistence, Run events, Session aggregation, output speed, or the WebUI token projection.
 
+History replay reads only the bounded reasoning counter of the last physical request. A missing attempt snapshot uses the legacy top-level counter; an explicitly empty or malformed snapshot has no measured counter. The count stays available when Compaction restores a live turn's native Reasoning.
+
 ## Canonical shape
 
 Assistant `usage` uses canonical `input_tokens` and `output_tokens`, with optional `cache_read_tokens`, `cache_write_tokens`, `reasoning_tokens`, field provenance `input_tokens_estimated` / `output_tokens_estimated`, and the whole-turn summary `estimated`. Primary token Usage lives on Assistant messages; checkpoints carry their separate context fields and optional nested Compaction Model Usage. `input_tokens` means the total prompt including cached tokens. Wires that report cache tokens separately must add them into the canonical input total; OpenAI-style cached-token detail is already a subset of its input count. `reasoning_tokens` is a provider-reported subset of `output_tokens`, never an additional token total.

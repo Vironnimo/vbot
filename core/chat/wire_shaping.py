@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict, deque
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -121,7 +121,7 @@ from core.sessions import (
     skill_context_note_payload,
 )
 from core.tools import model_tool_name, tool_failure
-from core.usage import last_request_usage, request_token_count
+from core.usage import request_token_count
 from core.utils.tokens import REPORTED_REASONING_TOKENS_FIELD
 
 INTERRUPTED_TOOL_RESULT_CODE = "result_unavailable"
@@ -627,7 +627,15 @@ def _carry_reported_reasoning_tokens(message: ChatMessage, data: JsonObject) -> 
     Replayed reasoning costs what the Provider reported for it, which no local
     count of its text or opaque blobs predicts (``core.utils.tokens``).
     """
-    count = request_token_count(last_request_usage(message.usage).get("reasoning_tokens"))
+    usage = message.usage
+    if not usage:
+        return
+    # Missing means an ordinary or legacy request; an explicit malformed or
+    # empty final attempt has no measurement, even when the turn has totals.
+    source = usage.get("last_request_usage", usage)
+    if not isinstance(source, Mapping):
+        return
+    count = request_token_count(source.get("reasoning_tokens"))
     if count is not None:
         data[REPORTED_REASONING_TOKENS_FIELD] = count
 
