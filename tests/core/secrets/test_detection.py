@@ -73,3 +73,9 @@ def test_draft_prefix_protection_precedes_complete_detection() -> None:
 def test_multiple_services_are_reported_in_message_order() -> None:
     values = [_key(_CASES[14]), _key(_CASES[6]), _key(_CASES[0])]
     assert [item.value for item in detect_api_keys("\n".join(values))] == values
+
+
+def test_all_stripe_prefix_alternatives_share_the_full_detection_rule() -> None:
+    body = "aB3dE6gH9jK2mN5pQ8sT1vW4"
+    values = [prefix + mode + body for prefix in ("sk_", "rk_") for mode in ("test_", "live_")]
+    assert [item.value for item in detect_api_keys(" ".join(values))] == values

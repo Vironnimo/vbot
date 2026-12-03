@@ -26,21 +26,33 @@ class DetectedApiKey:
 
 _SPEC = json.loads(Path(__file__).with_name("api_key_rules.json").read_text(encoding="utf-8"))
 _TOKEN = _SPEC["token_characters"]
+
+
+def _prefix_expression(prefixes: list[str]) -> str:
+    if not prefixes or any(not prefix for prefix in prefixes):
+        raise ValueError("API key rules require nonempty literal prefixes")
+    return "(?:" + "|".join(re.escape(prefix) for prefix in prefixes) + ")"
+
+
 _RULES = tuple(
     (
-        re.compile(rf"(?<![{_TOKEN}])(?:{rule['pattern']})(?![{_TOKEN}])"),
+        re.compile(
+            rf"(?<![{_TOKEN}]){_prefix_expression(rule['prefixes'])}(?:{rule['body']})(?![{_TOKEN}])"
+        ),
+        frozenset(rule["prefixes"]),
         rule["name"],
         rule["provider"],
     )
     for rule in _SPEC["rules"]
 )
-_PREFIXES = re.compile(
-    rf"(?<![{_TOKEN}])(?:{'|'.join(re.escape(prefix) for prefix in _SPEC['draft_prefixes'])})"
-)
-_GROWING_KEY = re.compile(
-    rf"(?<![{_TOKEN}])(?:{'|'.join(re.escape(prefix) for prefix in _SPEC['draft_prefixes'])})"
-    rf"[{_TOKEN}]*\Z"
-)
+_LITERALS = list(dict.fromkeys(prefix for rule in _SPEC["rules"] for prefix in rule["prefixes"]))
+_PREFIXES = re.compile(rf"(?<![{_TOKEN}]){_prefix_expression(_LITERALS)}")
+_GROWING_KEY = re.compile(rf"{_PREFIXES.pattern}[{_TOKEN}]*\Z")
+
+
+def _has_prefix(text: str) -> bool:
+    # Every complete rule is constructed with one of these literal prefixes.
+    return any(prefix in text for prefix in _LITERALS)
 
 
 def complete_output_prefix(text: str) -> str:
@@ -49,14 +61,19 @@ def complete_output_prefix(text: str) -> str:
     A final Tool Result still goes through complete detection unchanged. Live
     output must wait for a delimiter before capturing a variable-length key.
     """
-    match = _GROWING_KEY.search(text)
+    match = _GROWING_KEY.search(text) if _has_prefix(text) else None
     return text if match is None else text[: match.start()]
 
 
 def detect_api_keys(text: str) -> list[DetectedApiKey]:
     """Return complete recognized values in text order, with exact source spans."""
+    present = {prefix for prefix in _LITERALS if prefix in text}
+    if not present:
+        return []
     found = []
-    for pattern, name, provider in _RULES:
+    for pattern, prefixes, name, provider in _RULES:
+        if present.isdisjoint(prefixes):
+            continue
         for match in pattern.finditer(text):
             body = match.group(1)
             # Obvious repeated placeholder bodies are not credentials to capture.
@@ -71,7 +88,7 @@ def contains_potential_api_key(text: str) -> bool:
 
     Never use this more cautious predicate to change submitted message content.
     """
-    return _PREFIXES.search(text) is not None
+    return _has_prefix(text) and _PREFIXES.search(text) is not None
 
 
 def _entropy(value: str) -> float:
