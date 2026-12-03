@@ -13,6 +13,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import pytest_asyncio
+
 from core.permissions import PermissionBoundary
 from core.runs import RunExecutionOwner
 from core.secrets.agent_secrets import AgentSecrets
@@ -35,6 +37,10 @@ from core.tools.process_tree import (
 from tests.core.tools.terminal_manager_helpers import FakeClock
 
 OWNER = SessionAddress("project-a", "agent-a", "session-a")
+CHILD = SessionAddress("project-a", "sub-agent", "session-child")
+OTHER = SessionAddress("project-a", "agent-b", "session-b")
+GROUP = RunExecutionOwner("ext", "group-1", "participant", "generation", "epoch-1")
+SERVER = RunningProcess(5001, "server.exe")
 
 
 def format_report(report: CommandReport) -> str:
@@ -346,7 +352,17 @@ async def command_harness(
         await manager.aclose()
 
 
+@pytest_asyncio.fixture(name="harness")
+async def command_manager_fixture(tmp_path: Path) -> AsyncIterator[Harness]:
+    async with command_harness(tmp_path) as harness:
+        yield harness
+
+
 __all__ = [
+    "CHILD",
+    "GROUP",
+    "OTHER",
+    "SERVER",
     "OWNER",
     "FakeClock",
     "FakeLauncher",
@@ -355,6 +371,7 @@ __all__ = [
     "FakeTree",
     "Harness",
     "command_harness",
+    "command_manager_fixture",
     "format_report",
     "run_inline",
     "turns",

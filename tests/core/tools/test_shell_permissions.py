@@ -254,7 +254,7 @@ async def test_restricted_calls_the_rules_refuse_launch_nothing(
 
 @pytest.mark.asyncio
 async def test_restricted_shell_keeps_cli_grant_through_review_and_releases_it_after_exit(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     analyzer = FakeAnalyzer(plan("vbot server status"))
     assert not isinstance(analyzer.result, Exception)
@@ -269,9 +269,12 @@ async def test_restricted_shell_keeps_cli_grant_through_review_and_releases_it_a
     grant.reviewing = True
     release_review = asyncio.Event()
     grant.wait_for_reviews = AsyncMock(side_effect=release_review.wait)
-    monkeypatch.setattr(shell_environment, "_reviewed_cli_directory", tmp_path / "reviewed")
     async with started_shell(
-        tmp_path, shell_cli=cli, analyzer=analyzer, permissions=restricted(tmp_path)
+        tmp_path,
+        cli_launchers=shell_environment.CliLaunchers(reviewed=tmp_path / "reviewed"),
+        shell_cli=cli,
+        analyzer=analyzer,
+        permissions=restricted(tmp_path),
     ) as shell:
         call = shell.call({"command": "vbot server status", "timeout": 1})
         process = await shell.started()
@@ -367,6 +370,28 @@ async def test_a_restricted_shell_starts_only_in_its_area_without_vbot_control_o
     # The analysis expanded the call's own variables, in the same confined environment.
     assert analyzer.lines[-1][3]["MODE"] == "ci"
     assert not {"VBOT_DATA_DIR", "OPENAI_API_KEY"} & set(analyzer.lines[-1][3])
+
+
+@pytest.mark.asyncio
+async def test_granted_credentials_are_resolved_once_per_environment_slot(tmp_path: Path) -> None:
+    resolver = Mock(side_effect=lambda name: f"value-of-{name}")
+    async with started_shell(tmp_path, credential_resolver=resolver) as shell:
+        context = replace(shell.context(), skill_env_keys=("Api_Token",))
+        result = await dispatch_as_executor(
+            shell.registry,
+            context,
+            {
+                "command": "build",
+                "run_in_background": True,
+                "env_keys": ["API_TOKEN"],
+                "env": {"Api_Token": "$Api_Token"},
+            },
+        )
+        assert data(result)["status"] == "running"
+        _, environment = launched(shell.launcher)
+        expected = ["API_TOKEN"] if os.name == "nt" else ["API_TOKEN", "Api_Token"]
+        assert [call.args[0] for call in resolver.call_args_list] == expected
+        assert all(environment[name] == f"value-of-{name}" for name in expected)
 
 
 @pytest.mark.asyncio

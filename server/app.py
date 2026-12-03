@@ -16,6 +16,7 @@ from core.access.config import AccessConfig, access_config, inferred_access_mode
 from core.extensions.extensions import ExtensionUnavailableError
 from core.extensions.oauth_redirects import CALLBACK_PATH as OAUTH_CALLBACK_PATH
 from core.runs import RunNotFoundError
+from core.tools.shell_environment import NO_CLI_LAUNCHERS, CliLaunchers
 from core.tools.terminal_manager import TerminalNotFoundError
 from core.utils.config import Config
 from core.utils.server_control import (
@@ -187,6 +188,7 @@ def create_app(
     request_shutdown: Callable[[str], None] | None = None,
     shutdown_event: asyncio.Event | None = None,
     request_restart: Callable[[], None] | None = None,
+    cli_launchers: CliLaunchers = NO_CLI_LAUNCHERS,
     safe_startup_mode: Literal["verification", "test"] | None = None,
     on_ready: Callable[[Any], None] | None = None,
     on_stopped: Callable[[bool], None] | None = None,
@@ -219,7 +221,9 @@ def create_app(
     app_runtime = (
         runtime
         if runtime is not None
-        else _build_default_runtime(config, safe_startup_mode=safe_startup_mode)
+        else _build_default_runtime(
+            config, cli_launchers=cli_launchers, safe_startup_mode=safe_startup_mode
+        )
     )
     effective_safe_mode = getattr(app_runtime, "safe_startup_mode", safe_startup_mode)
     resolved_server_bind = _resolve_server_bind(
@@ -791,11 +795,14 @@ def _file_actor(scope: Mapping[str, Any]) -> str | None:
 def _build_default_runtime(
     config: Config | None,
     *,
+    cli_launchers: CliLaunchers = NO_CLI_LAUNCHERS,
     safe_startup_mode: Literal["verification", "test"] | None = None,
 ) -> Any:
     from core.runtime import Runtime
 
-    return Runtime(config or Config(), safe_startup_mode=safe_startup_mode)
+    return Runtime(
+        config or Config(), cli_launchers=cli_launchers, safe_startup_mode=safe_startup_mode
+    )
 
 
 def _mount_webui(app: FastAPIType) -> None:

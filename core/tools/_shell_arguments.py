@@ -33,7 +33,7 @@ from core.secrets.agent_secrets import (
     has_reference,
     unescape_references,
 )
-from core.tools._argument_repair import load_json_value
+from core.tools._argument_repair import coerce_boolean, load_json_value
 from core.tools._path_suggestions import similar_entries
 from core.tools._powershell import (
     powershell_literal,
@@ -66,6 +66,7 @@ from core.utils.surrogates import without_lone_surrogates
 from ._shell_definition import (
     SHELL_DEFAULT_WAIT_SECONDS,
     SHELL_MAX_WAIT_SECONDS,
+    SHELL_TOOL_PARAMETERS,
 )
 
 TIMEOUT_MS_PARAMETER: JsonObject = {"type": "number", "minimum": 0}
@@ -143,9 +144,6 @@ _CREDENTIAL_NAME_PARTS = frozenset(
 
 @cache
 def _repair_contract() -> ToolContract:
-    # Imported lazily: shell.py imports this module for its registration.
-    from core.tools.shell import SHELL_TOOL_PARAMETERS
-
     schema = {
         **SHELL_TOOL_PARAMETERS,
         "properties": {**SHELL_TOOL_PARAMETERS["properties"], **SHELL_UNADVERTISED_PARAMETERS},
@@ -292,13 +290,10 @@ def _mode_value(value: Any) -> Any:
 
 
 def _flag(key: str, value: Any) -> bool:
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, str) and value.strip().casefold() in {"true", "false"}:
-        return value.strip().casefold() == "true"
-    if value in (0, 1) and not isinstance(value, float):
-        return bool(value)
-    raise ValueError(_not_run(f"{key} must be true or false."))
+    flag = coerce_boolean(value)
+    if flag is None:
+        raise ValueError(_not_run(f"{key} must be true or false."))
+    return flag
 
 
 def _translate_foreign_fields(arguments: dict[str, Any]) -> None:
@@ -499,6 +494,9 @@ def split_env_object(
     variables: dict[str, str] = {}
     requested_names: list[str] = []
     secret_references: dict[str, str] = {}
+    granted_slots: dict[str, str] = {}
+    for key in sorted(granted):
+        granted_slots.setdefault(environment_name(key), key)
     for name, raw in (env or {}).items():
         if not isinstance(name, str) or not name or "=" in name or "\x00" in name:
             raise ValueError(_not_run(f"env has an invalid variable name: {name!r}."))
@@ -524,11 +522,12 @@ def split_env_object(
             continue
         if has_reference(value):
             raise ValueError(_secret_in_text_message(f"env value for {name}"))
-        if _references(value, name) or (value == "" and name in granted):
-            requested_names.append(name)
+        granted_name = name if name in granted else granted_slots.get(environment_name(name))
+        if _references(value, name) or (value == "" and granted_name is not None):
+            requested_names.append(granted_name or name)
             continue
-        if name in granted or _credential_name(name):
-            raise ValueError(_literal_credential_message(name, granted))
+        if granted_name is not None or _credential_name(name):
+            raise ValueError(_literal_credential_message(granted_name or name, granted))
         if environment_name(name) == "PATH" and _PATH_REFERENCE.search(environment_name(value)):
             raise ValueError(
                 _not_run(
@@ -860,9 +859,18 @@ def _parse_call(
         name for name in requested if name not in granted and name.upper() in secret_targets
     ]
     credential_names = [name for name in requested if name not in secret_keys]
+    # Multiple spellings of a granted Windows variable resolve the same credential.
+    # Keep the first requested spelling and resolve it only once, even during a reload.
+    granted_requests: dict[str, str] = {}
+    inherited_requests: list[str] = []
+    for name in (*credential_names, *env_names):
+        if name in granted:
+            granted_requests.setdefault(environment_name(name), name)
+        else:
+            inherited_requests.append(name)
     _check_env_sources(
         variables,
-        [*credential_names, *env_names],
+        [*granted_requests.values(), *inherited_requests],
         secret_references,
         secret_keys,
         secret_targets,
@@ -884,9 +892,7 @@ def _parse_call(
         timeout_given=timeout_given,
         background=background,
         variables=variables,
-        credential_names=tuple(
-            dict.fromkeys(name for name in [*credential_names, *env_names] if name in granted)
-        ),
+        credential_names=tuple(granted_requests.values()),
         notes=tuple(notes),
         secret_keys=tuple(secret_keys),
         secret_variables=tuple(secret_references.items()),
@@ -911,13 +917,7 @@ def _workdir(context: ToolContext, arguments: JsonObject, projects: ProjectStore
     return workdir
 
 
-def validate_workdir(
-    context: ToolContext, arguments: JsonObject, workdir: Path | PurePosixPath
-) -> None:
-    if context.ssh_directory is not None:
-        # The remote launch enters this directory before running the command.
-        return
-    assert isinstance(workdir, Path)
+def validate_workdir(context: ToolContext, arguments: JsonObject, workdir: Path) -> None:
     raw = optional_string(arguments.get("workdir"), field_name="workdir")
     if raw and is_project_workdir(raw):
         try:

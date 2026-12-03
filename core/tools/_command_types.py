@@ -205,6 +205,13 @@ class CommandReport:
     powershell_error: bool | None = None
 
     @property
+    def local_workdir(self) -> Path | None:
+        """The command's directory when it can be inspected on this server."""
+        if not self.ssh_host and isinstance(self.workdir, Path):
+            return self.workdir
+        return None
+
+    @property
     def status(self) -> CommandStatus:
         """A completed command ran and exited with zero. A refused request is failed."""
         return command_status(

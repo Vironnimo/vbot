@@ -1,89 +1,41 @@
-"""The shell's commands: one-shot processes that can outlive the call that started them.
+"""Manage one-shot shell commands from admission through completion and retention.
 
-``CommandManager`` owns every command the shell Tool runs: its launch on pipes
-(no input, no terminal; ``_command_launch``, whose launcher keeps a warm shell
-ready on Windows), its output - every byte appended to a live log file, and
-a clean transcript (``_command_output``, cleaned on subinterpreter workers off
-the Event Loop) - the decision when it ended, its stop, the background
-registry with status events, the delivery of a background result, and the
-lifecycle scopes it belongs to (``_command_record``). Agent-facing wording
-belongs to the Tool, which formats ``CommandReport``.
+The caller decides how long to wait and when to move a command to the background.
+CommandManager owns the records and coordinates Run, Session and execution-group
+lifecycle changes with launches in progress, live processes and persisted results.
+A foreground command belongs to its waiting caller. Moving it to the background
+makes it visible to its Session and can arm one durable completion notice for that
+Session. A stop by the owning Agent reports the outcome in its call; a stop by a
+parent or the user still delivers to the command's Session. Closing a scope
+withdraws unclaimed notices. Processes left running stay tracked and stoppable
+after the command's outcome is known, until the last one exits.
 
-A command has no time limit: it runs until it ends or something stops it. How
-long a call waits for it is the caller's choice (``wait``).
-
-A command starts in the foreground: unlisted, without status events, its
-output published through ``on_output`` while the call waits (``wait``). The
-call either sees it end, or moves it to the background (``to_background``),
-after which it is listed (``commands``, ``status``), raises change callbacks,
-and - with ``deliver`` - submits its result through ``TriggerService`` when it
-ends: once, also to a Sub-Agent Session, starting a Run when the Session is
-idle (notice id ``command:<command_id>``).
-
-With a checkpoint store, a background command keeps a durable checkpoint.
-After an unexpected stop of vBot, the next start (``start``) reads each
-checkpoint and, for a command that was still running, its raw log file, and
-delivers its result as usual.
-
-Stops (``stop``) name a reason; the first reason wins:
-
-- ``agent``: the Agent of the command's Session stopped it with the
-  ``background_tasks`` Tool; nothing more is delivered, since the stop's
-  result shows the outcome.
-- ``parent``: the Agent of an ancestor Session (a Parent Agent of the Sub-Agent
-  that started it) stopped it; the result is delivered to the command's own
-  Session, whose Agent did not see the stop.
-- ``user``: the user stopped this command; a background result is delivered.
-- ``run_cancelled``: the Run whose call waited for the command was cancelled
-  (``cancel_run`` stops only foreground commands).
-- ``shutdown``: vBot stops (``shutdown``); a background result is delivered.
-- ``scope``: Stop all, a ``background_tasks`` stop of a Sub-Agent, removal of
-  the Session, Agent or Project, or the close of an Extension execution group;
-  nothing is delivered.
-
-A stop of a command that already ended stops the processes it left running;
-its outcome stays as it ended. When something outside vBot kills the command,
-for example the Agent with an ordinary shell command against
-``CommandReport.pid`` (``taskkill /PID <pid> /T /F``, ``kill -- -<pid>``) or
-against the processes in ``still_running``, it ends like any other command, with
-the exit code it got, and delivers its result.
-
-A background command stays listed while it runs, while a process it left
-running still runs, and for ``COMMAND_RETENTION_SECONDS`` after its last
-process ended; then it is forgotten.
-
-Calls that name a command find it by its id alone; every report names the
-Session it belongs to (``CommandReport.owner``), and the caller decides which
-Sessions it may act for.
+Reports identify the owning Session. The caller authorizes access and formats results.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
-import os
 import time
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from functools import partial
 from pathlib import Path, PurePath
-from typing import Any
 
 from core.permissions import PermissionBoundary
 from core.runs import RunExecutionOwner
 from core.secrets.agent_secrets import AgentSecrets
 from core.sessions import SessionAddress
-from core.storage.temp_files import TemporaryFileLease, TemporaryFileManager
-from core.utils.file_status import is_dir_strict
+from core.storage.temp_files import TemporaryFileManager
 from core.utils.ids import new_id
 from core.utils.logging import get_logger
-from core.utils.paths import model_path
-from core.utils.workers import OwnerWorkerPools
 
 from ._command_checkpoint import CommandCheckpoints, CommandCheckpointStore
 from ._command_launch import PipeLauncher
-from ._command_output import CommandOutput, command_output_host, open_log, read_log
+from ._command_output import command_output_host, read_log
 from ._command_record import BlockingRunner, CommandRecord, CommandServices
+from ._command_start import CommandStart, await_started, command_io_worker, command_stop_worker
 from ._command_types import (
     COMMAND_DRAIN_SECONDS,
     COMMAND_HEAD_CHARS,
@@ -130,24 +82,6 @@ from .process_tree import ProcessTreeTracker, listening_pids, track_process_tree
 _LOGGER = get_logger("tools.command_manager")
 
 
-_COMMAND_IO = OwnerWorkerPools[object](name="command_io", max_workers=1)
-_COMMAND_STOP = OwnerWorkerPools[object](name="command_stop", max_workers=1)
-
-
-def _command_worker(pools: OwnerWorkerPools[object], owner: object) -> BlockingRunner:
-    async def run(function: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
-        return await pools.for_owner(owner).run(function, *args, **kwargs)
-
-    return run
-
-
-@dataclass(frozen=True, slots=True)
-class _PendingLaunch:
-    owner: CommandOwner
-    origin_run_id: str
-    execution_owner: RunExecutionOwner | None
-
-
 class CommandManager:
     """Own the shell's command processes from launch until they are forgotten.
 
@@ -192,7 +126,7 @@ class CommandManager:
         self._monotonic = monotonic
         self._sleep = sleep
         self._injected_worker = run_blocking
-        self._run_blocking = run_blocking or _command_worker(_COMMAND_IO, self)
+        self._run_blocking = run_blocking or command_io_worker(self)
         self._max_live = max_live
         self._retention_seconds = retention_seconds
         self._sweep_interval_seconds = sweep_interval_seconds
@@ -217,7 +151,7 @@ class CommandManager:
             monotonic=monotonic,
             sleep=sleep,
             run_blocking=self._run_blocking,
-            stop_blocking=run_blocking or _command_worker(_COMMAND_STOP, self),
+            stop_blocking=run_blocking or command_stop_worker(self),
             changed=self._notify,
             announce=self._announce,
             checkpoint=self._checkpoint,
@@ -225,7 +159,7 @@ class CommandManager:
             already_delivered=self._checkpoints.already_delivered if self._checkpoints else None,
         )
         self._records: dict[str, CommandRecord] = {}
-        self._pending: dict[asyncio.Task[CommandRecord], _PendingLaunch] = {}
+        self._pending: dict[asyncio.Task[CommandRecord], CommandStart] = {}
         self._callbacks: list[CommandChangedCallback] = []
         # Runs being cancelled: their foreground commands stop and no new one starts.
         self._cancelled_runs: set[str] = set()
@@ -235,7 +169,7 @@ class CommandManager:
         self._service_detection = ServiceDetection(
             self._records.values,
             read_listening=read_listening,
-            run_blocking=run_blocking or _command_worker(_COMMAND_IO, object()),
+            run_blocking=run_blocking or command_io_worker(object()),
             sleep=sleep,
         )
 
@@ -455,43 +389,32 @@ class CommandManager:
         if not argv or any(not isinstance(token, str) for token in argv) or not argv[0]:
             raise ValueError("A command needs a program and string arguments")
         self._admit(origin_run_id, execution_owner)
-        task = asyncio.create_task(
-            self._launch_admitted(
-                owner,
-                list(argv),
-                command=command,
-                description=description,
-                cwd=cwd,
-                env=dict(env),
-                origin_run_id=origin_run_id,
-                formatter=formatter,
-                permissions=permissions,
-                execution_owner=execution_owner,
-                on_output=on_output,
-                request=request,
-                warm=warm,
-                not_run_codes=dict(
-                    request.not_run_codes
-                    if isinstance(request, PowerShellRequest)
-                    else not_run_codes or {}
-                ),
-                consumed_once_secrets=consumed_once_secrets,
-                ssh_client_cwd=ssh_client_cwd,
-                ssh_host=ssh_host,
-            )
+        call = CommandStart(
+            owner,
+            list(argv),
+            command=command,
+            description=description,
+            cwd=cwd,
+            env=dict(env),
+            origin_run_id=origin_run_id,
+            formatter=formatter,
+            execution_owner=execution_owner,
+            on_output=on_output,
+            request=request,
+            warm=warm,
+            not_run_codes=dict(
+                request.not_run_codes
+                if isinstance(request, PowerShellRequest)
+                else not_run_codes or {}
+            ),
+            consumed_once_secrets=consumed_once_secrets,
+            ssh_client_cwd=ssh_client_cwd,
+            ssh_host=ssh_host,
         )
-        self._pending[task] = _PendingLaunch(owner, origin_run_id, execution_owner)
+        task = asyncio.create_task(self._launch_admitted(call, permissions))
+        self._pending[task] = call
         try:
-            record = await asyncio.shield(task)
-        except asyncio.CancelledError:
-            # Process creation cannot be cancelled once it started; keep its
-            # result owned until it failed or was stopped.
-            cleanup = asyncio.create_task(self._discard_cancelled_launch(task))
-            while not cleanup.done():
-                with contextlib.suppress(asyncio.CancelledError):
-                    await asyncio.shield(cleanup)
-            cleanup.result()
-            raise
+            record = await await_started(task)
         finally:
             self._pending.pop(task, None)
         return CommandHandle(record.command_id, record.pid)
@@ -842,124 +765,37 @@ class CommandManager:
             )
 
     async def _launch_admitted(
-        self,
-        owner: CommandOwner,
-        argv: list[str],
-        *,
-        command: str,
-        description: str | None,
-        cwd: PurePath,
-        env: dict[str, str],
-        origin_run_id: str,
-        formatter: CommandReportFormatter,
-        permissions: PermissionBoundary,
-        execution_owner: RunExecutionOwner | None,
-        on_output: OutputCallback | None,
-        request: bytes | PowerShellRequest | None,
-        warm: bool,
-        not_run_codes: dict[int, NotRunReason],
-        consumed_once_secrets: bool,
-        ssh_client_cwd: Path | None,
-        ssh_host: str | None,
+        self, call: CommandStart, permissions: PermissionBoundary
     ) -> CommandRecord:
-        lease: TemporaryFileLease | None = None
-        # Each admitted command keeps its pipe/log work and its kill independent.
-        # In particular a full log filesystem cannot reserve the worker for stop.
-        worker_key = object()
-        run_blocking = self._injected_worker or _command_worker(_COMMAND_IO, worker_key)
-        stop_blocking = self._injected_worker or _command_worker(_COMMAND_STOP, worker_key)
-        log_fd: int | None = None
-        output: CommandOutput | None = None
-        process: CommandProcess | None = None
-        try:
-            generation_id = None
-            if self._checkpoints is not None:
-                generation_id = await self._checkpoints.capture_generation(owner)
-                if generation_id is None:
-                    raise CommandNotStartedError("The Session that owned this command closed")
-            try:
-                process_cwd = ssh_client_cwd if ssh_client_cwd is not None else cwd
-                if not isinstance(process_cwd, Path):
-                    raise CommandLaunchError("The SSH client needs a directory on the server.")
-                directory = await run_blocking(is_dir_strict, process_cwd)
-            except OSError as error:
-                raise CommandLaunchError("The workdir could not be checked") from error
-            if not directory:
-                raise CommandLaunchError(f"The workdir is not a directory: {model_path(cwd)}")
-            if self._temporary_files is not None:
-                lease, log_fd = await run_blocking(open_log, self._temporary_files, owner)
-            # Starts an output worker for this command when one more may run.
-            await run_blocking(self._output_host.prepare)
-            try:
-                # Keep the command's I/O worker between chunks until the log closes.
-                log_worker = self._injected_worker or _COMMAND_IO.for_owner(worker_key).run
-                output = CommandOutput.open(self._output_host, log_fd, log_worker)
-            except RuntimeError as error:
-                raise CommandNotStartedError("vBot is shutting down") from error
-            log_fd = None
-            try:
-                process = await self._launcher.launch(
-                    argv, process_cwd, env, self._process_tracker, request, warm=warm
-                )
-            except Exception as error:
-                raise CommandLaunchError(f"The command could not be started: {error}") from error
-        except BaseException:
-            if output is not None:
-                output.close()
-            if log_fd is not None:
-                with contextlib.suppress(OSError):
-                    os.close(log_fd)
-            if lease is not None:
-                lease.finish()
-            raise
-        command_id = new_id(
+        generation_id = None
+        if self._checkpoints is not None:
+            generation_id = await self._checkpoints.capture_generation(call.owner)
+            if generation_id is None:
+                raise CommandNotStartedError("The Session that owned this command closed")
+        record = await call.start_record(
+            generation_id=generation_id,
+            allocate_id=self._new_command_id,
+            launcher=self._launcher,
+            tracker=self._process_tracker,
+            temporary_files=self._temporary_files,
+            output_host=self._output_host,
+            blocking_override=self._injected_worker,
+            services=self._services,
+        )
+        if self._checkpoints is not None and generation_id is not None:
+            self._checkpoints.bind(record.command_id, generation_id, permissions=permissions)
+        self._records[record.command_id] = record
+        record.start()
+        return record
+
+    def _new_command_id(self) -> str:
+        return new_id(
             "cmd",
             claim=lambda candidate: (
                 candidate not in self._records
                 and (self._checkpoints is None or not self._checkpoints.reserves(candidate))
             ),
         )
-        if self._checkpoints is not None and generation_id is not None:
-            self._checkpoints.bind(command_id, generation_id, permissions=permissions)
-        record = CommandRecord(
-            command_id,
-            owner=owner,
-            generation_id=generation_id,
-            process=process,
-            command=command,
-            description=description,
-            workdir=cwd,
-            ssh_host=ssh_host,
-            origin_run_id=origin_run_id,
-            execution_owner=execution_owner,
-            formatter=formatter,
-            on_output=on_output,
-            output=output,
-            log_path=lease.path if lease is not None else None,
-            log_lease=lease,
-            services=replace(
-                self._services, run_blocking=run_blocking, stop_blocking=stop_blocking
-            ),
-            not_run_codes=not_run_codes,
-            consumed_once_secrets=consumed_once_secrets,
-        )
-        self._records[command_id] = record
-        record.start()
-        return record
-
-    async def _discard_cancelled_launch(self, task: asyncio.Task[CommandRecord]) -> None:
-        try:
-            record = await task
-        except Exception:
-            return
-        try:
-            await record.stop("run_cancelled")
-        except CommandStopError:
-            _LOGGER.warning(
-                "Could not stop command %s whose caller was cancelled",
-                record.command_id,
-                exc_info=True,
-            )
 
     async def _close_matching(self, matches: Callable[[CommandOwner], bool]) -> int:
         recovered = self._checkpoints.withdraw(matches) if self._checkpoints is not None else set()

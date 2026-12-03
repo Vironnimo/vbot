@@ -5,23 +5,30 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import json
+import re
+import sys
 from collections.abc import AsyncIterator, Callable, Container
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+
+import pytest
+import pytest_asyncio
 
 from core.permissions import PermissionBoundary
 from core.projects import ProjectNotFoundError
 from core.secrets.agent_secrets import AgentSecrets
 from core.subagents import SubAgentTree
 from core.tools.background_tasks import BACKGROUND_TASKS_TOOL_NAME
-from core.tools.command_manager import CommandManager
+from core.tools.command_manager import CommandManager, NotRunReason
 from core.tools.scratch_areas import ScratchAreas
 from core.tools.shell import (
     SHELL_TOOL_NAME,
     register_shell_tool,
 )
 from core.tools.shell_cli import ShellCliAccess
+from core.tools.shell_environment import NO_CLI_LAUNCHERS, CliLaunchers
 from core.tools.tools import JsonObject, ToolContext, ToolRegistry
 from core.tools.update_handoff import (
     UpdateHandoffs,
@@ -72,9 +79,11 @@ class Shell:
         scratch_areas: ScratchAreas | None = None,
         secrets: AgentSecrets | None = None,
         analyzer: FakeAnalyzer | None = None,
+        cli_launchers: CliLaunchers = NO_CLI_LAUNCHERS,
         shell_cli: ShellCliAccess | None = None,
         permissions: PermissionBoundary = PermissionBoundary.UNRESTRICTED,
         credential_names: Container[str] = frozenset(),
+        credential_resolver: Callable[[str], str] = lambda name: f"value-of-{name}",
         subagents: SubAgentTree | None = None,
         review_shell: Any = None,
     ) -> None:
@@ -85,13 +94,14 @@ class Shell:
         register_shell_tool(
             self.registry,
             commands.manager,
-            credential_resolver=lambda name: f"value-of-{name}",
+            credential_resolver=credential_resolver,
             credential_names=lambda: credential_names,
             update_handoffs=update_handoffs,
             projects=projects,  # type: ignore[arg-type]
             scratch_areas=scratch_areas,
             secrets=secrets,
             command_checker=self.checker,
+            cli_launchers=cli_launchers,
             shell_cli=shell_cli,
             subagents=subagents,
             review_shell=review_shell,
@@ -207,3 +217,36 @@ def launched(launcher: FakeLauncher, index: int = 0) -> tuple[str, dict[str, str
         else:
             environment.pop(text(name), None)
     return text(lines[2]), environment
+
+
+@pytest_asyncio.fixture(name="shell")
+async def shell_fixture(tmp_path: Path) -> AsyncIterator[Shell]:
+    async with started_shell(tmp_path) as harness:
+        yield harness
+
+
+_STOP_CALL = re.compile(r"background_tasks (\{.*?\})")
+
+
+def stop_calls(text: str) -> list[JsonObject]:
+    """The complete ``background_tasks`` calls a text names, as the Agent would send them."""
+    return [json.loads(call) for call in _STOP_CALL.findall(text)]
+
+
+def not_run_code(launcher: FakeLauncher, reason: NotRunReason, index: int = 0) -> int:
+    """The exit code by which PowerShell says it ran nothing of a launch's request:
+    the request's first line plus the reason's offset in the request protocol."""
+    request = launcher.requests[index]
+    assert request is not None
+    code = int(request.split(b"\n", 1)[0])
+    offsets = {"request_unreadable": 0, "workdir_unavailable": 1, "language_mode_unavailable": 2}
+    return code + offsets[reason]
+
+
+# The bootstrap that reports a command it ran nothing of is PowerShell's.
+windows_only = pytest.mark.skipif(sys.platform != "win32", reason="PowerShell's bootstrap")
+
+
+def note(content: str) -> Any:
+    """A stored delivery, as the status fold reads it."""
+    return SimpleNamespace(role="note", content=content, name=None)

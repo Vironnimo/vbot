@@ -34,7 +34,7 @@ from core.tools.arguments import (
 from core.tools.contracts import ToolContractError
 from core.tools.model_names import BASH_TOOL_NAME
 from core.tools.scratch_areas import ScratchAreas, ScratchUnavailableError
-from core.tools.shell_environment import scratch_environment, terminal_environment
+from core.tools.shell_environment import scratch_environment
 from core.tools.terminal_backend import (
     UnpassableArgumentError,
     default_terminal_argv,
@@ -489,7 +489,9 @@ async def _handle_start(
         workdir_value = None
     workdir = _resolve_workdir(projects, context, workdir_value)
     context.record_worked_paths(workdir)
-    argv, split_note = await _PREPARE_WORKER.run(_start_argv, command, args, workdir)
+    argv, split_note = await _PREPARE_WORKER.run(
+        _start_argv, terminal_manager, command, args, workdir
+    )
     if split_note is not None:
         notes.append(split_note)
     owner = _owner(context)
@@ -581,10 +583,10 @@ def _dimensions(arguments: JsonObject, *, starting: bool) -> tuple[int | None, i
 
 
 def _start_argv(
-    command: str | None, args: list[str], workdir: Path
+    manager: TerminalManager, command: str | None, args: list[str], workdir: Path
 ) -> tuple[list[str], str | None]:
     """Resolve the local environment and executable off the Event Loop."""
-    environment = terminal_environment()
+    environment = manager.local_environment()
     if command is None:
         return default_terminal_argv(environment), None
     words = split_terminal_command(command, environment, cwd=workdir)

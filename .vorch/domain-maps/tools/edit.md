@@ -404,7 +404,7 @@ where every form a Model sends is accepted (relative and absolute paths).
   unknown parameters, a race during the call.
 - `tests/core/chat/test_chat_loop_tool_definitions.py` (offered dialect per family,
   epoch pin across a Model change), `test_tool_dispatch.py` (one permission),
-  `test_model_names.py` (harness names), `test_read_fields.py` and `test_shell.py` (texts naming the offered
+  `test_model_names.py` (harness names), `test_read_fields.py` and `test_shell_hints.py` (texts naming the offered
   edit Tool).
 - `scripts/tool_lab/cases/files.json` holds edit and write cases for
   `python -m scripts.tool_lab probe`.

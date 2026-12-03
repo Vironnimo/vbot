@@ -71,6 +71,7 @@ from core.skills.authoring import (
 )
 from core.skills.runtime import SkillRuntime
 from core.skills.skills import SkillMetadata, SkillRegistry
+from core.tools.shell_environment import NO_CLI_LAUNCHERS, CliLaunchers
 from core.utils.config import DEFAULT_HOST
 from core.utils.errors import ConfigError
 from core.utils.logging import LogManager
@@ -109,6 +110,7 @@ class Runtime(RuntimeServiceGraph):
         self,
         config: ConfigProtocol,
         *,
+        cli_launchers: CliLaunchers = NO_CLI_LAUNCHERS,
         safe_startup_mode: Literal["verification", "test"] | None = None,
         operational_producers: Literal["enabled", "disabled"] = "enabled",
     ) -> None:
@@ -119,6 +121,7 @@ class Runtime(RuntimeServiceGraph):
             raise ValueError("operational_producers must be enabled or disabled")
         self._operational_producers = operational_producers
         self._config = config
+        self._cli_launchers = cli_launchers
         self.safe_startup_mode = safe_startup_mode
         self._data_dir = _resolve_data_dir(config)
         # Opened by startup and closed by shutdown; constructing a Runtime
@@ -589,13 +592,15 @@ class Runtime(RuntimeServiceGraph):
         first in sorted order (``core.secrets.fold_credential_names``, which
         already folds the snapshot Storage loads).
         """
+        # A credential reload can publish a new snapshot while a worker resolves the name.
+        snapshot = self._fallback_environment
         if not _ENVIRONMENT_NAMES_IGNORE_CASE:
-            return self._fallback_environment.get(key)
+            return snapshot.get(key)
         folded = key.upper()
-        matches = sorted(name for name in self._fallback_environment if name.upper() == folded)
+        matches = sorted(name for name in snapshot if name.upper() == folded)
         if not matches:
             return None
-        return self._fallback_environment[folded if folded in matches else matches[0]]
+        return snapshot[folded if folded in matches else matches[0]]
 
     def _skill_operations(self) -> SkillRuntime:
         self._ensure_started()

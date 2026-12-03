@@ -71,7 +71,11 @@ from core.tools.shell import (
     HostShellStart,
     host_shell_start,
 )
-from core.tools.shell_environment import unattended_command_environment
+from core.tools.shell_environment import (
+    NO_CLI_LAUNCHERS,
+    CliLaunchers,
+    unattended_command_environment,
+)
 from core.tools.web_fetch import is_html_page, is_textual_content_type, looks_binary
 from core.utils.http_status import is_retryable_status, parse_retry_after
 from core.utils.logging import get_logger
@@ -128,8 +132,10 @@ class WatchCheckRunner:
         command_checker: CommandChecker | None = None,
         ceiling_boundary: CeilingBoundary | None = None,
         credential_names: Callable[[], Container[str]] = frozenset,
+        cli_launchers: CliLaunchers = NO_CLI_LAUNCHERS,
         protected_folders: Callable[[], Iterable[str]] = tuple,
     ) -> None:
+        self._cli_launchers = cli_launchers
         self._protected_folders = protected_folders
         self._agent_resolver = agent_resolver
         self._sessions = sessions
@@ -248,7 +254,12 @@ class WatchCheckRunner:
                 client_cwd = ssh_client_cwd()
             else:
                 start = await _WORKERS.run(
-                    _shell_start, command, workdir, withheld, self._protected_folders
+                    _shell_start,
+                    command,
+                    workdir,
+                    withheld,
+                    self._protected_folders,
+                    self._cli_launchers,
                 )
                 client_cwd = workdir
         except UnicodeEncodeError:
@@ -403,7 +414,10 @@ class WatchCheckRunner:
             )
         environment = await _WORKERS.run(
             partial(
-                unattended_command_environment, confined=True, credential_names=credential_names
+                unattended_command_environment,
+                cli_launchers=self._cli_launchers,
+                confined=True,
+                credential_names=credential_names,
             )
         )
         return await self._checker.check_line(
@@ -474,11 +488,14 @@ def _shell_start(
     workdir: Path,
     withheld: Container[str] | None,
     protected_folders: Callable[[], Iterable[str]],
+    cli_launchers: CliLaunchers,
 ) -> HostShellStart:
     """The host shell for a check, confined when *withheld* (the credentials vBot
     knows) is given; blocking: the environment reads the registry on Windows."""
     environment = unattended_command_environment(
-        confined=withheld is not None, credential_names=withheld or frozenset()
+        cli_launchers=cli_launchers,
+        confined=withheld is not None,
+        credential_names=withheld or frozenset(),
     )
     return host_shell_start(command, workdir, environment, protected_folders())
 

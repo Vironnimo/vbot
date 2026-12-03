@@ -12,7 +12,12 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
-from core.tools.shell_environment import RunIdentity, command_environment
+from core.tools.shell_environment import (
+    NO_CLI_LAUNCHERS,
+    CliLaunchers,
+    RunIdentity,
+    command_environment,
+)
 from core.utils.config import DEFAULT_HOST, VBOT_ROOT
 from core.utils.processes import (
     create_subprocess_exec,
@@ -76,13 +81,14 @@ async def run_vbot_cli(
     data_dir: Path,
     port: int | None,
     run: RunIdentity,
+    cli_launchers: CliLaunchers = NO_CLI_LAUNCHERS,
     host: str = DEFAULT_HOST,
     check_agent_access: bool = False,
     reviewed_inputs: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     if port is None:
         raise ValueError("The vBot CLI Tool needs a running server.")
-    env = command_environment(run).complete()
+    env = command_environment(run, cli_launchers=cli_launchers).complete()
     env.update(
         VBOT_DATA_DIR=str(data_dir.resolve()),
         VBOT_SERVER_PORT=str(port),

@@ -437,6 +437,7 @@ def _build_terminal_manager(runtime: Runtime) -> TerminalManager:
     assert agents is not None and storage is not None and sessions is not None
     terminal_manager = TerminalManager(
         runtime._trigger_service,
+        cli_launchers=runtime._cli_launchers,
         temporary_files=storage.temporary_files,
         launch_history_path=storage.layout.terminals / "launch-history.json",
         groups_path=storage.layout.terminals / "groups.json",

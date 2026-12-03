@@ -80,10 +80,6 @@ SCRATCH_DIR_ENV = "VBOT_SCRATCH_DIR"
 _INSTANCE_VARIABLES = ("VBOT_DATA_DIR", "VBOT_SERVER_PORT", "VBOT_INSTALL_ROOT")
 # The checkout this code runs from; an installed payload has no ``.git``.
 _CHECKOUT = Path(__file__).resolve().parents[2]
-# The directory of this server's own ``vbot`` command, set once at server start.
-_instance_command_directory: Path | None = None
-# Checked shell calls bypass the installation bootstrap and enter the running CLI directly.
-_reviewed_cli_directory: Path | None = None
 SHELL_CLI_ENV = "VBOT_SHELL_CLI"
 # Variables vBot's own Python process carries and a user's shell must not.
 _PROCESS_VARIABLES = frozenset({"PYTHONHOME", "PYTHONPATH", "VIRTUAL_ENV", "__PYVENV_LAUNCHER__"})
@@ -141,6 +137,17 @@ _COMMAND_TERM = "dumb"
 
 
 @dataclass(frozen=True)
+class CliLaunchers:
+    """PATH entries prepared for ordinary and reviewed vbot commands on one server."""
+
+    instance: Path | None = None
+    reviewed: Path | None = None
+
+
+NO_CLI_LAUNCHERS = CliLaunchers()
+
+
+@dataclass(frozen=True)
 class RunIdentity:
     """Who runs a command: exposed to it as ``VBOT_RUN_*`` variables."""
 
@@ -153,6 +160,7 @@ class RunIdentity:
 def terminal_environment(
     overlay: Mapping[str, str] | None = None,
     *,
+    cli_launchers: CliLaunchers = NO_CLI_LAUNCHERS,
     confined: bool = False,
     credential_names: Container[str] = frozenset(),
 ) -> dict[str, str]:
@@ -161,13 +169,13 @@ def terminal_environment(
     *confined* and *credential_names* (a Session with Permission Rules) as for
     ``command_environment``.
     """
-    environment = _instance_environment()
+    environment = _instance_environment(cli_launchers)
     _apply(environment, {"TERM": _TERMINAL_TERM})
     if confined:
         _withhold(environment, credential_names)
     _apply(environment, overlay or {})
     if confined:
-        _confine(environment)
+        _confine(environment, cli_launchers)
     return environment
 
 
@@ -206,6 +214,7 @@ class CommandEnvironment:
 def command_environment(
     run: RunIdentity | None,
     *,
+    cli_launchers: CliLaunchers = NO_CLI_LAUNCHERS,
     shell_cli: str | None = None,
     variables: Mapping[str, str] | None = None,
     credentials: Mapping[str, str] | None = None,
@@ -220,7 +229,7 @@ def command_environment(
     PATH entry. Both confined forms keep the Scratch folder and strip the login
     credentials named in *credential_names* before applying granted credentials.
     """
-    base = _command_base()
+    base = _command_base(cli_launchers)
     environment = dict(base)
     if confined:
         _withhold(environment, credential_names)
@@ -230,12 +239,12 @@ def command_environment(
         _apply(environment, scratch_environment(scratch))
     _remove(environment, (RUN_PROJECT_ID_ENV, UPDATE_HANDOFF_ENV, SHELL_CLI_ENV))
     if confined:
-        _confine(environment)
+        _confine(environment, cli_launchers)
         if shell_cli is not None:
-            if _reviewed_cli_directory is None:
+            if cli_launchers.reviewed is None:
                 raise ValueError("The server could not prepare its vbot CLI command.")
             path = _get(environment, "PATH")
-            directory = str(_reviewed_cli_directory)
+            directory = str(cli_launchers.reviewed)
             _apply(
                 environment,
                 {
@@ -258,7 +267,10 @@ def command_environment(
 
 
 def unattended_command_environment(
-    *, confined: bool = False, credential_names: Container[str] = frozenset()
+    *,
+    cli_launchers: CliLaunchers = NO_CLI_LAUNCHERS,
+    confined: bool = False,
+    credential_names: Container[str] = frozenset(),
 ) -> CommandEnvironment:
     """Environment of a command vBot runs outside a Run, such as a Cron watch check.
 
@@ -266,12 +278,12 @@ def unattended_command_environment(
     *confined* and *credential_names* (a job with a permission ceiling) as for
     ``command_environment``.
     """
-    base = _command_base()
+    base = _command_base(cli_launchers)
     if not confined:
         return CommandEnvironment(base, {})
     environment = dict(base)
     _withhold(environment, credential_names)
-    _confine(environment)
+    _confine(environment, cli_launchers)
     changes: dict[str, str | None] = {
         name: value for name, value in environment.items() if base.get(name) != value
     }
@@ -284,7 +296,7 @@ def _withhold(environment: dict[str, str], credential_names: Container[str]) -> 
     _remove(environment, tuple(name for name in environment if name in credential_names))
 
 
-def _confine(environment: dict[str, str]) -> None:
+def _confine(environment: dict[str, str], cli_launchers: CliLaunchers) -> None:
     """Remove what only reaches or controls the vBot server (Permission Rules)."""
     _remove(
         environment,
@@ -297,7 +309,7 @@ def _confine(environment: dict[str, str]) -> None:
             UPDATE_HANDOFF_ENV,
         ),
     )
-    directory = _instance_command_directory
+    directory = cli_launchers.instance
     path = _get(environment, "PATH")
     if directory is not None and path:
         _apply(
@@ -312,9 +324,9 @@ def _confine(environment: dict[str, str]) -> None:
         )
 
 
-def _command_base() -> dict[str, str]:
+def _command_base(cli_launchers: CliLaunchers) -> dict[str, str]:
     """A command shell's start environment (layers 1 to 4)."""
-    base = _instance_environment()
+    base = _instance_environment(cli_launchers)
     _apply(base, {"TERM": _COMMAND_TERM})
     _apply(base, _UNATTENDED_DEFAULTS)
     _apply(
@@ -325,7 +337,7 @@ def _command_base() -> dict[str, str]:
     return base
 
 
-def _instance_environment() -> dict[str, str]:
+def _instance_environment(cli_launchers: CliLaunchers) -> dict[str, str]:
     """The login base with this vBot instance's variables (layers 1 and 2)."""
     environment = _login_environment()
     _remove(environment, (SHELL_CLI_ENV,))
@@ -334,8 +346,8 @@ def _instance_environment() -> dict[str, str]:
     leading = []
     with contextlib.suppress(ValueError):
         leading.append(str(require_binary().parent))
-    if _instance_command_directory is not None:
-        leading.append(str(_instance_command_directory))
+    if cli_launchers.instance is not None:
+        leading.append(str(cli_launchers.instance))
     if leading:
         if path := _get(environment, "PATH"):
             leading.append(path)
@@ -350,30 +362,38 @@ def provide_instance_command(
     *,
     checkout: Path = _CHECKOUT,
     interpreter: str | None = None,
-) -> Path | None:
+) -> CliLaunchers:
     """Prepare the running server's CLI launchers.
 
     Reviewed shell calls get a CLI-only launcher on every installation. A
     checkout also gets a launcher that binds ordinary Agent commands to its
-    instance. Return the latter's directory, or None on packaged installations.
+    instance. Return the directories that this server can use.
     """
     from core.utils.python_process import python_executable
 
-    global _instance_command_directory, _reviewed_cli_directory
     cli = checkout / "cli" / "main.py"
     installed = bool(os.environ.get("VBOT_INSTALL_ROOT")) or not (checkout / ".git").exists()
-    _reviewed_cli_directory = None
     if not cli.is_file():
-        return None
+        return NO_CLI_LAUNCHERS
     interpreter = interpreter or python_executable()
     # An installation's public vbot can also launch the tray or interpreter before
     # cli.main. Only the current CLI, in its issuing server's version, handles a
     # reviewed command. A stale shell cannot fall back to standalone operator mode.
     reviewed = directory / "reviewed"
     _write_reviewed_cli(reviewed, interpreter, cli, installed=installed)
-    _reviewed_cli_directory = reviewed
     if installed:
-        return None
+        return CliLaunchers(reviewed=reviewed)
+    try:
+        _write_instance_cli(directory, data_dir, port, interpreter, cli)
+    except OSError:
+        _LOGGER.warning("Could not write the checkout's vbot command", exc_info=True)
+        return CliLaunchers(reviewed=reviewed)
+    return CliLaunchers(instance=directory, reviewed=reviewed)
+
+
+def _write_instance_cli(
+    directory: Path, data_dir: Path, port: int, interpreter: str, cli: Path
+) -> None:
     directory.mkdir(parents=True, exist_ok=True)
     data, python, script = str(data_dir), str(interpreter), str(cli)
     if os.name == "nt":
@@ -397,8 +417,6 @@ def provide_instance_command(
         newline="\n",
     )
     sh.chmod(0o755)
-    _instance_command_directory = directory
-    return directory
 
 
 def _ps_quote(value: str) -> str:
@@ -664,6 +682,8 @@ __all__ = [
     "RUN_SESSION_ID_ENV",
     "SCRATCH_DIR_ENV",
     "UPDATE_HANDOFF_ENV",
+    "NO_CLI_LAUNCHERS",
+    "CliLaunchers",
     "CommandEnvironment",
     "RunIdentity",
     "command_environment",
@@ -671,4 +691,5 @@ __all__ = [
     "provide_instance_command",
     "scratch_environment",
     "terminal_environment",
+    "unattended_command_environment",
 ]
