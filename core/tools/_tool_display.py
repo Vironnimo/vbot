@@ -458,11 +458,11 @@ def builtin_display_mode(profile: ToolDisplay) -> _BuiltinDisplayMode | None:
     return None
 
 
-def small_display_inputs(
-    arguments: object, result: JsonObject | None, context: ToolContext | None
+def small_projection_inputs(
+    value: object, result: JsonObject | None = None, context: ToolContext | None = None
 ) -> bool:
-    """Bound synchronous formatting by the size of the plain JSON it can visit."""
-    pending: list[object] = [arguments, result]
+    """Bound inline Tool output scanning and formatting by the plain JSON they can visit."""
+    pending: list[object] = [value, result]
     if context is not None:
         pending.extend(
             (

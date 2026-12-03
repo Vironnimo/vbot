@@ -229,6 +229,15 @@ class AgentSecrets:
         self._store_workers = BoundedWorkerPool(
             name="agent-secret-store", max_workers=1, daemon=True
         )
+        self._output_workers = BoundedWorkerPool(
+            name="agent-secret-output", max_workers=4, daemon=True
+        )
+        # A scope lookup can wait for the grant writer and the Session store.
+        # Isolate it from plain shell output, but keep it in the same admitted
+        # operation as masking so a queued publication cannot carry stale grants.
+        self._scoped_output_workers = BoundedWorkerPool(
+            name="agent-secret-scoped-output", max_workers=2, daemon=True
+        )
         self._source_workers = OwnerWorkerPools[tuple[str, int]](
             name="agent-secret-source", max_workers=2
         )
@@ -781,8 +790,22 @@ class AgentSecrets:
         growing: bool = False,
         resolve_scope: Callable[[], tuple[SessionAddress, bool] | None] | None = None,
     ) -> str:
-        return await self.run_async(
-            self.protect_output,
+        if len(text) <= 4096:
+            text, candidates = self._scan_output(text, growing)
+        else:
+            text, candidates = await self._output_workers.run(self._scan_output, text, growing)
+        if candidates:
+            await self.run_async(
+                self.capture_api_keys,
+                address,
+                candidates,
+                source="tool",
+                passed_only=passed_only,
+                resolve_scope=resolve_scope,
+            )
+        workers = self._output_workers if resolve_scope is None else self._scoped_output_workers
+        return await workers.run(
+            self._project_output,
             address,
             text,
             passed_only=passed_only,
@@ -800,11 +823,7 @@ class AgentSecrets:
         resolve_scope: Callable[[], tuple[SessionAddress, bool] | None] | None = None,
     ) -> str:
         """Capture output keys before publication, preserving this Session's references."""
-        from core.secrets.detection import complete_output_prefix, detect_api_keys
-
-        if growing:
-            text = complete_output_prefix(text)
-        candidates = [(item.name, item.value) for item in detect_api_keys(text)]
+        text, candidates = self._scan_output(text, growing)
         if candidates:
             self.capture_api_keys(
                 address,
@@ -813,6 +832,31 @@ class AgentSecrets:
                 passed_only=passed_only,
                 resolve_scope=resolve_scope,
             )
+        return self._project_output(
+            address,
+            text,
+            passed_only=passed_only,
+            growing=growing,
+            resolve_scope=resolve_scope,
+        )
+
+    @staticmethod
+    def _scan_output(text: str, growing: bool) -> tuple[str, list[tuple[str, str]]]:
+        from core.secrets.detection import complete_output_prefix, detect_api_keys
+
+        if growing:
+            text = complete_output_prefix(text)
+        return text, [(item.name, item.value) for item in detect_api_keys(text)]
+
+    def _project_output(
+        self,
+        address: SessionAddress,
+        text: str,
+        *,
+        passed_only: bool,
+        growing: bool,
+        resolve_scope: Callable[[], tuple[SessionAddress, bool] | None] | None,
+    ) -> str:
         if resolve_scope is None:
             masker = self.masker_for(address, passed_only=passed_only)
         else:

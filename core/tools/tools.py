@@ -94,7 +94,7 @@ from core.tools._tool_display import (
     display_results,
     display_text,
     result_count_fact_builder,
-    small_display_inputs,
+    small_projection_inputs,
 )
 from core.tools._tool_display_workers import observe_display
 from core.tools._tool_execution import (
@@ -382,11 +382,15 @@ class ToolRegistry:
 
     async def capture_output_secrets(self, context: ToolContext, value: Any) -> SecretMasker:
         """Capture new API keys before Chat publishes a Tool result or its display."""
-        candidates = [
-            (key.name, key.value)
-            for text in iter_strings(value, include_keys=True)
-            for key in detect_api_keys(text)
-        ]
+
+        def scan() -> list[tuple[str, str]]:
+            return [
+                (key.name, key.value)
+                for text in iter_strings(value, include_keys=True)
+                for key in detect_api_keys(text)
+            ]
+
+        candidates = scan() if small_projection_inputs(value) else await run_tool_worker(scan)
         if not candidates:
             return EMPTY_MASKER
         if self._secrets is None:
@@ -624,7 +628,7 @@ class ToolRegistry:
             detached_arguments, detached_result = copy.deepcopy((arguments, result))
             return self._display_payload(profile, detached_arguments, context, detached_result)
 
-        if mode == "memory" and small_display_inputs(arguments, result, context):
+        if mode == "memory" and small_projection_inputs(arguments, result, context):
             try:
                 payload = self._display_payload(display, arguments, context, result)
             except Exception:
