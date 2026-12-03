@@ -91,7 +91,7 @@ function serveCommands(maxSeconds, handlers) {
 
 // Runs inside every frame before any application script.
 function installObservers(frameGapMs) {
-  const markerPattern = /âŸ¦t=(\d+(?:\.\d+)?)âŸ§/g;
+  const markerPattern = /⟦t=(\d+(?:\.\d+)?)⟧/g;
   const state = {
     measuring: false,
     startedAt: 0,
