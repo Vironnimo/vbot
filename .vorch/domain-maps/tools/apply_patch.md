@@ -311,7 +311,10 @@ Every parsed source and destination is preflighted together before the first ope
      45; bare first hunks meant the file's first occurrence only 11 of 15
      times, too few to choose silently.
   `_splice` then writes the placed hunk (byte, indentation and typography rules
-  below).
+  below). Both edit dialects carry the splice bounds, including any decorator
+  relocation, into the next cursor and written-line reports. Matching context
+  stays outside the changed region. When identical lines are inserted or
+  removed, the longest unchanged prefix determines which copy a later hunk sees.
 - The rebuild (2026-10) dropped every recovery that re-read a hunk as something
   it did not say: unprefixed lines re-read as `+` lines, retries without the
   `@@` lines or without `*** End of File`, replacement of part of a line, escape

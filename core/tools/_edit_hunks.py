@@ -13,6 +13,8 @@ from core.tools._edit_locations import (
     _BREAK,
     _GUTTER_WARNING,
     DeviationNote,
+    EditSpan,
+    PlacedEdit,
     _beside_additions,
     _between_additions,
     _deviations,
@@ -34,6 +36,7 @@ from core.tools._fuzzy_differences import first_difference
 from core.tools._fuzzy_text import _indent_unit, _meaningful_indents, _reindent_replacement
 from core.tools._patch_syntax import _amid_additions, _Hunk, _PatchError, quoted
 from core.tools.arguments import (
+    count_line_breaks,
     split_text_lines,
 )
 from core.tools.copy_match import copy_warnings, match_copied_edit
@@ -91,12 +94,10 @@ class _Section:
     repeated: _PatchError | None = None
 
 
-def _apply_line_hunk(
-    content: str, hunk: _Hunk, path: object, previous: int | None
-) -> tuple[str, list[str]]:
+def _apply_line_hunk(content: str, hunk: _Hunk, path: object, previous: int | None) -> PlacedEdit:
     """Apply one V4A hunk; ``previous`` is where the line of the file's last change starts."""
     if not hunk.changes_text():
-        return content, []
+        return PlacedEdit(content, [])
     if hunk.closing_eof:
         # Its *** End of File places the hunk where it can; else it only closed the patch.
         try:
@@ -110,14 +111,17 @@ def _apply_line_hunk(
             raise section.repeated
         position = section.end if hunk.hints else len(content)
         if hunk.closing_eof and content[position:].strip():
-            line = len(_BREAK.findall(content, 0, position)) + 1
+            line = count_line_breaks(content, 0, position) + 1
             notes.append(DeviationNote(_CLOSING_EOF_NOTE.format(line=line)))
-        return _insert(content, hunk, position, path), notes
+        edited = _insert(content, hunk, position, path)
+        return PlacedEdit(
+            edited, notes, EditSpan(position, position, position + len(edited) - len(content))
+        )
     start = section.start
     hunk, found = _match_old_lines(content, start, hunk, path, notes)
     window = content[start:]
     if found is None and _already_applied(window, hunk, section):
-        return content, notes
+        return PlacedEdit(content, notes)
     copied = False
     if found is None and _may_copy(window, hunk):
         found, copied = match_copied_edit(window, hunk.lines, at_eof=hunk.eof), True
@@ -135,7 +139,7 @@ def _apply_line_hunk(
         start, found = _first_occurrence(content, hunk, found, section, previous, copied, path)
         notes.append(DeviationNote(_ordering_note(content, hunk, occurrences, found, start)))
     if hunk.closing_eof and content[start + found.before_spans[0][1] :].strip():
-        line = found.first_changed_line + len(_BREAK.findall(content, 0, start))
+        line = found.first_changed_line + count_line_breaks(content, 0, start)
         notes.append(DeviationNote(_CLOSING_EOF_NOTE.format(line=line)))
     return _splice(content, start, hunk, found, path, notes)
 
@@ -400,7 +404,7 @@ def _ordering_note(
     content: str, hunk: _Hunk, occurrences: int, found: FuzzyReplacement, start: int
 ) -> str:
     """Name the occurrence step 9 changed; ``found`` matched in ``content[start:]``."""
-    line = found.first_changed_line + len(_BREAK.findall(content, 0, start))
+    line = found.first_changed_line + count_line_breaks(content, 0, start)
     if hunk.hints:
         hint = _hint_text(hunk.hints[-1]).strip()
         return _FIRST_AFTER_HINT_NOTE.format(occurrences=occurrences, hint=quoted(hint), line=line)
@@ -457,9 +461,7 @@ def _hunk_not_found(content: str, hunk: _Hunk, section: _Section, path: object) 
     if new.strip() and any(prefix == "-" for prefix, _ in hunk.lines):
         present_line = _new_text_line(content[section.start :], new)
         if present_line is not None:
-            details["already_present"] = present_line + len(
-                _BREAK.findall(content, 0, section.start)
-            )
+            details["already_present"] = present_line + count_line_breaks(content, 0, section.start)
     difference = details.get("difference")
     if difference:
         # Number the hunk's unchanged and removed lines as the report counts them.
@@ -553,14 +555,14 @@ def _splice(
     found: FuzzyReplacement,
     path: object,
     notes: list[str],
-) -> tuple[str, list[str]]:
+) -> PlacedEdit:
     """Write a placed hunk into ``content``; the match is in ``content[offset:]``.
 
     Unchanged lines keep their actual bytes; added lines take the file's line
     ending, and the indentation and typography the match carried over.
     """
     if [t for p, t in hunk.lines if p in " -"] == [t for p, t in hunk.lines if p in " +"]:
-        return content, notes
+        return PlacedEdit(content, notes)
     window = content[offset:]
     old, new = _hunk_text(hunk, " -"), _hunk_text(hunk, " +")
     start, end = found.before_spans[0]
@@ -642,11 +644,11 @@ def _splice(
         if last_output_prefix == "+" or hunk.no_newline:
             output[-1] = (output[-1][0], "" if hunk.no_newline else added_ending)
     replacement_text = "".join(text + line_end for text, line_end in output)
-    line_shift = len(_BREAK.findall(content, 0, offset))
+    line_shift = count_line_breaks(content, 0, offset)
     notes.extend(_deviations(copy_warnings(found, line_shift=line_shift)))
     edited = content[: offset + start] + replacement_text + window[end:]
     written = (offset + start, offset + start + len(replacement_text))
-    edited, placed = place_before_decorators(
+    placed = place_before_decorators(
         content, edited, [((offset + start, offset + end), written)], path
     )
-    return edited, notes + _deviations(placed)
+    return PlacedEdit(placed.text, notes + _deviations(placed.notes), placed.span)

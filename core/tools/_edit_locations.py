@@ -5,10 +5,12 @@ from __future__ import annotations
 import re
 from dataclasses import replace
 from os.path import commonprefix
+from typing import NamedTuple
 
 from core.tools._patch_syntax import _Hunk
 from core.tools.arguments import (
     TEXT_LINE_BREAK,
+    count_line_breaks,
     split_text_lines,
     strip_line_number_gutters,
 )
@@ -125,7 +127,7 @@ def _new_text_line(content: str, new: str) -> int | None:
         return None
     for start, end in found.before_spans:
         if _covers_lines(content, new, start, end):
-            return len(_BREAK.findall(content, 0, start)) + 1
+            return count_line_breaks(content, 0, start) + 1
     return None
 
 
@@ -243,13 +245,38 @@ def _between_additions(lines: list[tuple[str, str]], index: int) -> bool:
     return before >= 0 and after < len(lines) and lines[before][0] == lines[after][0] == "+"
 
 
-def _change_end_line(before: str, after: str) -> int:
-    """Return where the line holding the end of the change from ``before`` starts."""
-    prefix = len(commonprefix((before, after)))
-    limit = min(len(before), len(after)) - prefix
-    suffix = len(commonprefix((before[::-1][:limit], after[::-1][:limit])))
-    end = max(prefix, len(after) - suffix - 1)
-    return max(after.rfind("\n", 0, end), after.rfind("\r", 0, end)) + 1
+class EditSpan(NamedTuple):
+    """The outer bounds of a splice, with character offsets in each file version."""
+
+    start: int
+    old_end: int
+    new_end: int
+
+    def changed_region(self, before: str, after: str) -> EditSpan | None:
+        """Exclude unchanged context and preserve the cursor for repeated text.
+
+        For an insertion or deletion of repeated bytes, the common prefix can
+        extend past the matched region. Start comparing at the splice and keep
+        as much prefix as possible before trimming the known equal suffix.
+        """
+        start, old_end, new_end = self
+        limit = old_end if old_end == new_end else min(len(before), len(after))
+        while start < limit and before[start] == after[start]:
+            start += 1
+        if start == old_end == new_end:
+            return None
+        suffix = min(len(before) - old_end, min(len(before), len(after)) - start)
+        old_end, new_end = len(before) - suffix, len(after) - suffix
+        while old_end > start and new_end > start and before[old_end - 1] == after[new_end - 1]:
+            old_end -= 1
+            new_end -= 1
+        return EditSpan(start, old_end, new_end)
+
+
+class PlacedEdit(NamedTuple):
+    text: str
+    notes: list[str]
+    span: EditSpan | None = None
 
 
 def _line_parts(content: str) -> list[tuple[str, str]]:

@@ -13,6 +13,7 @@ from core.tools._edit_locations import (
     _GUTTER_WARNING,
     AlreadyApplied,
     DeviationNote,
+    PlacedEdit,
     _covers_lines,
     _deviations,
     _Found,
@@ -23,6 +24,7 @@ from core.tools._fuzzy_text import TypographyMatchError, _inside_crlf
 from core.tools._patch_syntax import _Hunk, _PatchError, _Replacement, quoted
 from core.tools.arguments import (
     TEXT_LINE_BREAK,
+    count_line_breaks,
     split_text_lines,
     strip_line_number_gutters,
 )
@@ -39,14 +41,14 @@ from core.tools.tools import JsonObject
 # --- Text replacements -----------------------------------------------------------------
 
 
-def _apply_replacement(content: str, hunk: _Hunk, path: object) -> tuple[str, list[str]]:
+def _apply_replacement(content: str, hunk: _Hunk, path: object) -> PlacedEdit:
     try:
         return _replace_text(content, hunk, path)
     except TypographyMatchError:
         raise _PatchError("typography_mismatch", path=path, label=hunk.label) from None
 
 
-def _replace_text(content: str, hunk: _Hunk, path: object) -> tuple[str, list[str]]:
+def _replace_text(content: str, hunk: _Hunk, path: object) -> PlacedEdit:
     """Replace ``old_string`` text, located precisely, else as a copy with errors."""
     replacement = hunk.replacement
     assert replacement is not None
@@ -96,12 +98,14 @@ def _replace_text(content: str, hunk: _Hunk, path: object) -> tuple[str, list[st
     if found is not None:
         _refuse_join(content, found, hunk, path)
         found, kept = _keep_final_break(content, found, hunk)
-        edited, placed = _keep_decorated(content, found, path)
-        return edited, notes + kept + _joined_lines(content, found) + placed
+        placed = _keep_decorated(content, found, path)
+        return PlacedEdit(
+            placed.text, notes + kept + _joined_lines(content, found) + placed.notes, placed.span
+        )
     if not replace_all:
         applied = _new_text_in_place(content, old, new)
         if applied is not None:
-            return content, [applied]
+            return PlacedEdit(content, [applied])
     details = _not_found(content, old, source="old_string")
     present = None
     if new.strip() and new != old:
@@ -125,13 +129,17 @@ def _replace_text(content: str, hunk: _Hunk, path: object) -> tuple[str, list[st
         if copied is not None:
             _refuse_join(content, copied, hunk, path)
             copied, kept = _keep_final_break(content, copied, hunk)
-            edited, placed = _keep_decorated(content, copied, path)
-            return edited, [
-                *_deviations(copy_warnings(copied)),
-                *kept,
-                *_joined_lines(content, copied),
-                *placed,
-            ]
+            placed = _keep_decorated(content, copied, path)
+            return PlacedEdit(
+                placed.text,
+                [
+                    *_deviations(copy_warnings(copied)),
+                    *kept,
+                    *_joined_lines(content, copied),
+                    *placed.notes,
+                ],
+                placed.span,
+            )
     raise _PatchError(
         "text_not_found",
         template="old_text_not_found",
@@ -238,7 +246,7 @@ def _replace_unicode_escapes(
         return (
             AmbiguousFuzzyMatch(
                 len(spans),
-                [len(TEXT_LINE_BREAK.findall(content[:start])) + 1 for start, _ in spans],
+                [count_line_breaks(content, 0, start) + 1 for start, _ in spans],
                 tuple(spans),
             ),
             replacement,
@@ -351,16 +359,14 @@ def _share_an_edge_line(old: str, new: str) -> bool:
 _WORD = re.compile(r"\w")
 
 
-def _keep_decorated(content: str, found: FuzzyReplacement, path: object) -> tuple[str, list[str]]:
+def _keep_decorated(content: str, found: FuzzyReplacement, path: object) -> PlacedEdit:
     """Return the replaced text with added lines kept off a definition's decorators."""
     spans = list(zip(found.before_spans, found.after_spans, strict=True))
-    edited, notes = place_before_decorators(content, found.new_content, spans, path)
-    return edited, _deviations(notes)
+    placed = place_before_decorators(content, found.new_content, spans, path)
+    return PlacedEdit(placed.text, _deviations(placed.notes), placed.span)
 
 
-def _rewrapped(
-    content: str, found: FuzzyReplacement, hunk: _Hunk, path: object
-) -> tuple[str, list[str]]:
+def _rewrapped(content: str, found: FuzzyReplacement, hunk: _Hunk, path: object) -> PlacedEdit:
     """Write a replacement whose old text breaks its lines in other places than the file.
 
     The note names the lines that held the old text: the written text follows
@@ -369,15 +375,17 @@ def _rewrapped(
     places = []
     for start, end in found.before_spans:
         text = content[start:end]
-        first = len(_BREAK.findall(content, 0, start + len(text) - len(text.lstrip()))) + 1
-        last = len(_BREAK.findall(content, 0, start + len(text.rstrip()) - 1)) + 1
+        first = count_line_breaks(content, 0, start + len(text) - len(text.lstrip())) + 1
+        last = count_line_breaks(content, 0, max(0, start + len(text.rstrip()) - 1)) + 1
         places.append(str(first) if first == last else f"{first}-{last}")
     single = len(places) == 1 and "-" not in places[0]
     lines = ("line " if single else "lines ") + ", ".join(places)
     found, kept = _keep_final_break(content, found, hunk)
-    edited, placed = _keep_decorated(content, found, path)
+    placed = _keep_decorated(content, found, path)
     note = DeviationNote(_REWRAPPED_NOTE.format(lines=lines))
-    return edited, [note, *kept, *_joined_lines(content, found), *placed]
+    return PlacedEdit(
+        placed.text, [note, *kept, *_joined_lines(content, found), *placed.notes], placed.span
+    )
 
 
 _REWRAPPED_NOTE = (

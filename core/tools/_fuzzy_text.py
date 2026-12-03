@@ -12,7 +12,7 @@ from difflib import Match, SequenceMatcher
 from functools import cache
 from typing import Literal
 
-from core.tools.arguments import TEXT_LINE_BREAK
+from core.tools.arguments import TEXT_LINE_BREAK, count_line_breaks
 from core.utils.line_endings import dominant_line_ending as dominant_line_ending
 
 # Visually-equivalent characters models emit in place of their ASCII forms, keyed
@@ -102,7 +102,7 @@ def _on_line_boundaries(content: str, start: int, end: int) -> bool:
 
 def _line_number_at(content: str, offset: int) -> int:
     """1-based line number at ``offset``, counting every read-rendered break."""
-    return len(_LINE_BREAK_RE.findall(content[:offset])) + 1
+    return count_line_breaks(content, 0, offset) + 1
 
 
 def _line_starts(content: str) -> list[int]:
