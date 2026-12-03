@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from typing import Any, override
 
 import pytest
-from claude_agent_sdk import AssistantMessage, TextBlock, ToolUseBlock
+from claude_agent_sdk import AssistantMessage, TextBlock, ThinkingBlock, ToolUseBlock
 
 from core.providers import _claude_agent_sessions as sessions_module
 from core.providers._claude_agent_sdk import PendingTools, login_info
@@ -179,7 +179,14 @@ async def test_history_edits_generations_and_utility_calls_have_isolated_native_
         await collect(client, changed, **context)
         assert FakeNative.instances[0].closed
         assert len(FakeNative.instances) == 2
-        assert any("role" in block.get("text", "") for block in FakeNative.instances[-1].sent[0][0])
+        # The new process resumes earlier turns natively; only new input is a prompt.
+        restored = FakeNative.instances[-1].restore
+        assert restored is not None
+        assert restored.transcript == [
+            {"role": "user", "content": [{"type": "text", "text": "Changed"}]},
+            {"role": "assistant", "content": [{"type": "text", "text": "Done"}]},
+        ]
+        assert FakeNative.instances[-1].sent == [([{"type": "text", "text": "Next"}], False)]
         generation = client.request_context_kwargs(
             agent_id="a", session_id="s", session_generation_id="two"
         )
@@ -195,6 +202,222 @@ async def test_history_edits_generations_and_utility_calls_have_isolated_native_
         assert all(native.closed for native in FakeNative.instances)
     finally:
         await native_registry.aclose()
+
+
+@pytest.mark.asyncio
+async def test_new_process_resumes_canonical_history_as_native_turns(
+    native_registry: ClaudeAgentSessions,
+) -> None:
+    client = adapter(native_registry)
+    png = {"type": "media", "media_type": "image/png", "base64": "iVBORw0KGgo="}
+    native_png = {
+        "type": "image",
+        "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo="},
+    }
+    signed = {"type": "thinking", "thinking": "Plan", "signature": "c2ln"}
+    redacted = {"type": "redacted_thinking", "data": "b3BhcXVl"}
+    history = [
+        MESSAGES[0],
+        {"role": "user", "content": "Work"},
+        {"role": "user", "content": [{"type": "text", "text": "More"}, png]},
+        {
+            "role": "assistant",
+            "content": "Checking",
+            # An interrupted block has no signature and cannot return.
+            "reasoning_meta": {
+                "content_blocks": [signed, {"type": "thinking", "thinking": "Cut"}, redacted]
+            },
+            "tool_calls": [
+                {"id": "call|bad", "name": "echo", "arguments": {"count": "2"}},
+                {"id": "dup", "name": "retired_tool", "arguments": "raw"},
+            ],
+        },
+        {"role": "tool", "tool_call_id": "dup", "content": "second"},
+        {
+            "role": "tool",
+            "tool_call_id": "call|bad",
+            "content": "first",
+            "tool_result_content": [png],
+        },
+        {"role": "tool", "tool_call_id": "orphan", "content": "unanswerable"},
+        {
+            "role": "assistant",
+            "content": "Done",
+            "tool_calls": [{"id": "dup", "name": "echo", "arguments": {}}],
+        },
+        {"role": "tool", "tool_call_id": "dup", "content": "again"},
+        {"role": "user", "content": "Steer"},
+    ]
+    try:
+        parts = await collect(
+            client,
+            history,
+            tools=TOOLS,
+            **client.request_context_kwargs(agent_id="a", session_id="restored"),
+        )
+        assert parts[-1] == {"type": "finish", "reason": "stop"}
+        [native] = FakeNative.instances
+        assert native.restore is not None
+        assert native.sent == [] and native.restore.prompt is None
+        assert native.restore.transcript == [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "Work"},
+                    {"type": "text", "text": "More"},
+                    native_png,
+                ],
+            },
+            {
+                "role": "assistant",
+                "content": [
+                    signed,
+                    redacted,
+                    {"type": "text", "text": "Checking"},
+                    {
+                        "type": "tool_use",
+                        "id": "toolu_vbot_0",
+                        "name": "mcp__vbot__echo",
+                        "input": {"count": "2"},
+                    },
+                    {
+                        "type": "tool_use",
+                        "id": "dup",
+                        "name": "mcp__vbot__retired_tool",
+                        "input": {"input": "raw"},
+                    },
+                ],
+            },
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": "dup",
+                        "is_error": False,
+                        "content": [{"type": "text", "text": "second"}],
+                    },
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": "toolu_vbot_0",
+                        "is_error": False,
+                        "content": [{"type": "text", "text": "first"}, native_png],
+                    },
+                ],
+            },
+            {
+                "role": "assistant",
+                "content": [
+                    {"type": "text", "text": "Done"},
+                    {
+                        "type": "tool_use",
+                        "id": "toolu_vbot_2",
+                        "name": "mcp__vbot__echo",
+                        "input": {},
+                    },
+                ],
+            },
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": "toolu_vbot_2",
+                        "is_error": False,
+                        "content": [{"type": "text", "text": "again"}],
+                    },
+                    {"type": "text", "text": "Steer"},
+                ],
+            },
+        ]
+        unanswered = [*history[:4], history[5], {"role": "user", "content": "Next"}]
+        with pytest.raises(ProviderError, match="without Tool Results"):
+            await collect(
+                client,
+                unanswered,
+                tools=TOOLS,
+                **client.request_context_kwargs(agent_id="a", session_id="defective"),
+            )
+        assert len(FakeNative.instances) == 1
+    finally:
+        await native_registry.aclose()
+
+
+def test_signed_reasoning_streams_as_replayable_reasoning_meta() -> None:
+    state = StreamState({}, subscription=True)
+
+    def event(value: dict[str, Any]) -> dict[str, Any]:
+        return {"type": "stream_event", "event": value}
+
+    def metas(parts: list[dict[str, Any]]) -> list[Any]:
+        return [
+            part["reasoning_meta"]["content_blocks"]
+            for part in parts
+            if part["type"] == "reasoning_meta"
+        ]
+
+    streamed: list[dict[str, Any]] = []
+    values: list[dict[str, Any]] = [
+        {"type": "message_start", "message": {"id": "m1"}},
+        {
+            "type": "content_block_start",
+            "index": 0,
+            "content_block": {"type": "thinking", "thinking": ""},
+        },
+        {
+            "type": "content_block_delta",
+            "index": 0,
+            "delta": {"type": "thinking_delta", "thinking": "Pl"},
+        },
+        {
+            "type": "content_block_delta",
+            "index": 0,
+            "delta": {"type": "thinking_delta", "thinking": "an"},
+        },
+        {
+            "type": "content_block_delta",
+            "index": 0,
+            "delta": {"type": "signature_delta", "signature": "c2ln"},
+        },
+        {"type": "content_block_stop", "index": 0},
+        # The SDK drops redacted blocks from AssistantMessages.
+        {
+            "type": "content_block_start",
+            "index": 1,
+            "content_block": {"type": "redacted_thinking", "data": "b3A="},
+        },
+        {"type": "content_block_stop", "index": 1},
+        {
+            "type": "content_block_start",
+            "index": 2,
+            "content_block": {"type": "thinking", "thinking": "Cut"},
+        },
+        {"type": "content_block_stop", "index": 2},
+    ]
+    for value in values:
+        streamed.extend(state.consume(event(value)))
+    signed = {"type": "thinking", "thinking": "Plan", "signature": "c2ln"}
+    redacted = {"type": "redacted_thinking", "data": "b3A="}
+    assert metas(streamed) == [[signed], [signed, redacted]]
+    assert [part["text"] for part in streamed if part["type"] == "reasoning_delta"] == [
+        "Pl",
+        "an",
+        "Cut",
+    ]
+    # Streamed messages repeat as AssistantMessages without adding Reasoning twice.
+    assert (
+        metas(
+            state.consume(
+                record(AssistantMessage([ThinkingBlock("Plan", "c2ln")], "opus", message_id="m1"))
+            )
+        )
+        == []
+    )
+    # Signed Reasoning belongs to the internal API message that produced it.
+    later = state.consume(
+        record(AssistantMessage([ThinkingBlock("Next", "bmV4dA==")], "opus", message_id="m2"))
+    )
+    assert metas(later) == [[], [{"type": "thinking", "thinking": "Next", "signature": "bmV4dA=="}]]
 
 
 @pytest.mark.asyncio

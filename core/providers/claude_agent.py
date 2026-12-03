@@ -139,7 +139,7 @@ class ClaudeAgentAdapter(NativeAgentAdapter):
         model_id: str,
         tools: Sequence[Mapping[str, Any]] | None = None,
     ) -> int:
-        # Rebuilds frame previous roles and calls as text, so budget that footprint.
+        # A restored process receives the same turns, Calls and Results natively.
         from core.utils.tokens import estimate_structured_tokens
 
         payload = [system_prompt(messages), history(messages), tools or []]

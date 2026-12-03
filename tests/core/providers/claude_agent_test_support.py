@@ -11,14 +11,14 @@ from types import SimpleNamespace
 from typing import Any, override
 
 import pytest
-from claude_agent_sdk import AssistantMessage, TextBlock, ToolUseBlock
+from claude_agent_sdk import AssistantMessage, TextBlock, ThinkingBlock, ToolUseBlock
 from claude_agent_sdk._internal.transport import Transport
 from claude_agent_sdk.types import StreamEvent
 
 from core.providers import _claude_agent_sessions as sessions_module
 from core.providers._claude_agent_sdk import PendingTools
 from core.providers._claude_agent_sessions import ClaudeAgentSessions
-from core.providers._claude_agent_wire import record
+from core.providers._claude_agent_wire import Restore, record
 from core.providers.claude_agent import ClaudeAgentAdapter
 from core.providers.providers import AuthConfig, ConnectionConfig, ProviderConfig
 
@@ -26,10 +26,15 @@ from core.providers.providers import AuthConfig, ConnectionConfig, ProviderConfi
 class FakeNative:
     instances: list[FakeNative] = []
     tool_count = 1
+    #: Signed Reasoning that precedes the Tool Calls of the first native response.
+    thinking: ThinkingBlock | None = None
 
-    def __init__(self, options: Any, pending: PendingTools, _sdk: Any) -> None:
+    def __init__(
+        self, options: Any, pending: PendingTools, _sdk: Any, *, restore: Restore | None = None
+    ) -> None:
         self.options = options
         self.pending = pending
+        self.restore = restore
         self.events: asyncio.Queue[Any] = asyncio.Queue()
         self.ready = asyncio.get_running_loop().create_future()
         self.info = {
@@ -50,6 +55,9 @@ class FakeNative:
         self.instances.append(self)
 
     async def start(self) -> dict:
+        if self.restore is not None and self.restore.prompt is None:
+            # Claude Code continues a restored Run that ends in Tool Results by itself.
+            await self.answer()
         return self.info
 
     def begin_step(self) -> None:
@@ -73,7 +81,7 @@ class FakeNative:
             ]
             await self.response(
                 "m1",
-                calls,
+                [self.thinking, *calls] if self.thinking else calls,
                 {"input_tokens": 10, "cache_read_input_tokens": 20, "output_tokens": 3},
                 "tool_use",
             )
@@ -121,22 +129,23 @@ class FakeNative:
             {"type": "message_start", "message": {"id": message_id, "usage": initial_usage}}
         )
         for index, block in enumerate(blocks):
-            wire_block = (
-                {"type": "text", "text": ""}
-                if isinstance(block, TextBlock)
-                else {"type": "tool_use", "id": block.id, "name": block.name, "input": {}}
-            )
+            if isinstance(block, ThinkingBlock):
+                wire_block: dict[str, Any] = {"type": "thinking", "thinking": ""}
+                deltas = [
+                    {"type": "thinking_delta", "thinking": block.thinking},
+                    {"type": "signature_delta", "signature": block.signature},
+                ]
+            elif isinstance(block, TextBlock):
+                wire_block = {"type": "text", "text": ""}
+                deltas = [{"type": "text_delta", "text": block.text}]
+            else:
+                wire_block = {"type": "tool_use", "id": block.id, "name": block.name, "input": {}}
+                deltas = []
             await event(
                 {"type": "content_block_start", "index": index, "content_block": wire_block}
             )
-            if isinstance(block, TextBlock):
-                await event(
-                    {
-                        "type": "content_block_delta",
-                        "index": index,
-                        "delta": {"type": "text_delta", "text": block.text},
-                    }
-                )
+            for delta in deltas:
+                await event({"type": "content_block_delta", "index": index, "delta": delta})
             await self.events.put(
                 record(
                     AssistantMessage(
