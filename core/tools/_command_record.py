@@ -31,13 +31,12 @@ from dataclasses import dataclass, replace
 from pathlib import Path, PurePath
 from typing import Any
 
-from core.runs import RunAdmissionBlockedError, RunExecutionOwner
-from core.sessions import SessionNotFoundError
+from core.runs import RunExecutionOwner
 from core.storage.temp_files import TemporaryFileLease
 from core.utils.logging import get_logger
 from core.utils.workers import cancel_and_wait
 
-from ._command_checkpoint import wait_for_delivery_retry
+from ._command_delivery import CommandDelivery
 from ._command_output import CommandOutput
 from ._command_types import (
     COMMAND_DRAIN_SECONDS,
@@ -59,7 +58,6 @@ from ._command_types import (
     SshOutputAllowed,
     StopReason,
     command_status,
-    ssh_output_filter,
 )
 from .process_tree import (
     IDLE_CPU_SECONDS,
@@ -134,7 +132,6 @@ class CommandRecord:
     ) -> None:
         self.command_id = command_id
         self.owner = owner
-        self._generation_id = generation_id
         self.origin_run_id = origin_run_id
         self.execution_owner = execution_owner
         self._process = process
@@ -144,7 +141,6 @@ class CommandRecord:
         self._description = description
         self._workdir = workdir
         self._ssh_host = ssh_host
-        self._formatter = formatter
         self._on_output = on_output
         self._output = output
         self._log_path = log_path
@@ -157,13 +153,9 @@ class CommandRecord:
         # When the last output arrived; None before the first.
         self._output_at: float | None = None
         self._background = False
-        self._deliver = False
         # A process of the command listens on a TCP port: it serves and wakes
         # nobody by itself. Sticky once found.
         self._service = False
-        # Set while a submitted result is on its way to the sink: from the
-        # submission until the sink holds it, or the submission ends without.
-        self._handoff: object | None = None
         self._exit_code: int | None = None
         self._stop_reason: StopReason | None = None
         # An ``agent`` stop failed once its kill was sent: its call showed no
@@ -192,11 +184,14 @@ class CommandRecord:
         self._reader_task: asyncio.Task[None] | None = None
         self._supervisor_task: asyncio.Task[None] | None = None
         self._progress_task: asyncio.Task[None] | None = None
-        self._delivery_task: asyncio.Task[None] | None = None
-        # The Session the result was submitted to, and its body: a transfer
-        # submits a result not yet delivered again, to the new Session.
-        self._delivered_to = owner
-        self._delivered_body: str | None = None
+        self._delivery = CommandDelivery(
+            command_id,
+            owner,
+            generation_id=generation_id,
+            ssh_host=ssh_host,
+            formatter=formatter,
+            services=services,
+        )
 
     # Facts
 
@@ -231,19 +226,11 @@ class CommandRecord:
         )
 
     @property
-    def _delivering(self) -> bool:
+    def delivery_pending(self) -> bool:
         """Whether the end delivers the result: armed, and the Agent did not
         stop the command, since its stop call shows the outcome - unless that
         call failed or was cancelled once its kill was sent."""
-        return self._deliver and (self._stop_reason != "agent" or self._stop_unreported)
-
-    @property
-    def notice_id(self) -> str:
-        return f"command:{self.command_id}"
-
-    @property
-    def delivery_pending(self) -> bool:
-        return self._delivering
+        return self._delivery.armed and (self._stop_reason != "agent" or self._stop_unreported)
 
     @property
     def awaits_wake(self) -> bool:
@@ -251,9 +238,9 @@ class CommandRecord:
         hold that result yet: a background command with an armed delivery that
         still runs, or whose result is on its way to the sink. A service never
         counts."""
-        if not self._background or not self._delivering or self._service:
+        if not self._background or not self.delivery_pending or self._service:
             return False
-        return not self.ended or self._handoff is not None
+        return not self.ended or self._delivery.handing_over
 
     @property
     def service(self) -> bool:
@@ -276,7 +263,7 @@ class CommandRecord:
 
     @property
     def delivery_body(self) -> str | None:
-        return self._delivered_body
+        return self._delivery.body
 
     def report(self) -> CommandReport:
         now = self._services.monotonic()
@@ -325,10 +312,10 @@ class CommandRecord:
     # Lifecycle
 
     def start(self) -> None:
-        self._reader_task = self._task(self._read(), "reader")
-        self._supervisor_task = self._task(self._supervise(), "supervisor")
+        self._reader_task = self.start_task(self._read(), "reader")
+        self._supervisor_task = self.start_task(self._supervise(), "supervisor")
         if self._on_output is not None:
-            self._progress_task = self._task(self._publish_progress(), "progress")
+            self._progress_task = self.start_task(self._publish_progress(), "progress")
 
     async def wait(self, seconds: float | None, *, check_idle: bool = False) -> CommandWaitOutcome:
         if seconds is None:
@@ -380,7 +367,7 @@ class CommandRecord:
             self._background = True
             self._cancel(self._progress_task)
         if deliver and not self.ended:
-            self._deliver = True
+            self._delivery.armed = True
         self._changed()
 
     def transfer(self, source: CommandOwner, target: CommandOwner) -> bool:
@@ -388,16 +375,7 @@ class CommandRecord:
             return False
         self.owner = target
         self._changed()
-        sink = self._services.trigger_service
-        body = self._delivered_body
-        if (
-            sink is not None
-            and body is not None
-            and self._handoff is None
-            and self._delivered_to != target
-            and self._withdraw_submitted()
-        ):
-            self._submit(sink, body)
+        self._delivery.transfer(self)
         return True
 
     async def stop(self, reason: StopReason) -> bool:
@@ -455,10 +433,9 @@ class CommandRecord:
                     self._exits_before_stop = None
             elif kill_sent and self._stop_reason == "agent" and not self._stop_unreported:
                 self._stop_unreported = True
-                sink = self._services.trigger_service
                 # An end recorded meanwhile delivered nothing yet.
-                if self.ended and self._background and self._delivering and sink is not None:
-                    self._submit_result(sink)
+                if self.ended and self._background and self.delivery_pending:
+                    self._delivery.submit_result(self)
             if not self.finished:
                 # A failed stop can outlive the foreground caller, especially
                 # when a cancelled launch never returned its command id.
@@ -482,8 +459,7 @@ class CommandRecord:
         A submitted result whose delivery already claimed it stays: it is
         delivered once, as submitted.
         """
-        self._deliver = False
-        self._withdraw_submitted()
+        self._delivery.withdraw()
         self._services.checkpoint(self.command_id)
         self._announce()
 
@@ -544,7 +520,7 @@ class CommandRecord:
             self._reader_task,
             self._supervisor_task,
             self._progress_task,
-            self._delivery_task,
+            self._delivery.task,
         ):
             if task is not None and not task.done():
                 # Without a running Event Loop, nothing is left to cancel.
@@ -569,7 +545,7 @@ class CommandRecord:
                 self._reader_task,
                 self._supervisor_task,
                 self._progress_task,
-                self._delivery_task,
+                self._delivery.task,
             )
             if task is not None and not task.done()
         ]
@@ -813,8 +789,8 @@ class CommandRecord:
         self._ended_at = self._services.monotonic()
         self._ended.set()
         self._cancel(self._progress_task)
-        if self._background and self._delivering and self._services.trigger_service is not None:
-            self._submit_result(self._services.trigger_service)
+        if self._background and self.delivery_pending:
+            self._delivery.submit_result(self)
         self._changed()
 
     def _finish(self, facts: ProcessTreeFacts | None) -> None:
@@ -958,120 +934,6 @@ class CommandRecord:
                 exc_info=error,
             )
 
-    # Delivery
-
-    def _submit_result(self, sink: CompletionSink) -> None:
-        try:
-            body = self._formatter(self.report())
-        except Exception:
-            _LOGGER.error(
-                "Could not deliver the result of command %s", self.command_id, exc_info=True
-            )
-            return
-        self._submit(sink, body)
-
-    def _submit(self, sink: CompletionSink, body: str) -> None:
-        """Submit the result *body* to the command's Session."""
-        self._delivered_body = body
-        self._services.checkpoint(self.command_id)
-        handoff = self._handoff = object()
-
-        self._delivery_task = self._task(self._deliver_result(sink, body, handoff), "delivery")
-        # A submission cancelled before it began ends its handoff as well.
-        self._delivery_task.add_done_callback(lambda _task: self._end_handoff(handoff))
-
-    async def _deliver_result(self, sink: CompletionSink, body: str, handoff: object) -> None:
-        delay = 1.0
-        retry = False
-        while self._delivering:
-            try:
-                if retry:
-                    # A failed write needs a fresh full checkpoint before resubmission.
-                    self._services.checkpoint(self.command_id)
-                await self._services.flush(self.command_id)
-                if (
-                    retry
-                    and self._services.already_delivered is not None
-                    and await self._services.already_delivered(self.command_id, self.owner, body)
-                ):
-                    break
-                if not self._delivering:
-                    return
-                # A Session move can finish while the checkpoint is being saved.
-                # Withdrawal must name the exact address that receives the notice.
-                target = self.owner
-                self._delivered_to = target
-                delivery = sink.submit_completion(
-                    target,
-                    notice_id=self.notice_id,
-                    origin_run_id=self.origin_run_id,
-                    body=body,
-                    execution_owner=self.execution_owner,
-                    wake=True,
-                    expected_session_generation_id=self._generation_id,
-                    filter_body=ssh_output_filter(
-                        self._ssh_host, self.command_id, self._services.ssh_output_allowed
-                    ),
-                )
-                self._end_handoff(handoff)
-                # Only the sink withdraws a claimed result.
-                await asyncio.shield(delivery)
-            except RunAdmissionBlockedError, SessionNotFoundError:
-                _LOGGER.debug(
-                    "Command result dropped for a closed target (command=%s)", self.command_id
-                )
-                break
-            except Exception:
-                if not self._delivering:
-                    return
-                if self._handoff is None:
-                    self._handoff = handoff
-                    self._announce()
-                delay = await wait_for_delivery_retry(self.command_id, delay, self._services.sleep)
-                retry = True
-            else:
-                break
-        self._deliver = False
-        self._services.checkpoint(self.command_id)
-
-    def _end_handoff(self, handoff: object) -> None:
-        if self._handoff is handoff:
-            self._handoff = None
-            self._announce()
-
-    def _withdraw_submitted(self) -> bool:
-        """Withdraw a submitted result not yet delivered; whether one was withdrawn.
-
-        A result whose delivery the sink already claimed stays: it is delivered
-        once, as submitted.
-        """
-        task = self._delivery_task
-        if task is None or task.done():
-            return False
-        if self._handoff is None and not self._withdraw_submission():
-            return False
-        # Without a running Event Loop (Runtime stop), nothing is left to cancel.
-        with contextlib.suppress(RuntimeError):
-            task.cancel()
-        return True
-
-    def _withdraw_submission(self) -> bool:
-        """Withdraw the submitted result from the sink; whether it was withdrawn."""
-        sink = self._services.trigger_service
-        if sink is None:
-            return True
-        target = self._delivered_to
-        try:
-            return sink.cancel_completion(
-                target,
-                notice_id=self.notice_id,
-            )
-        except Exception:
-            _LOGGER.warning(
-                "Could not withdraw the result of command %s", self.command_id, exc_info=True
-            )
-            return False
-
     # Helpers
 
     def _changed(self) -> None:
@@ -1095,7 +957,7 @@ class CommandRecord:
                 waiter.cancel()
             await asyncio.gather(happened, pause, return_exceptions=True)
 
-    def _task(self, coroutine: Coroutine[Any, Any, None], label: str) -> asyncio.Task[None]:
+    def start_task(self, coroutine: Coroutine[Any, Any, None], label: str) -> asyncio.Task[None]:
         task = asyncio.create_task(coroutine, name=f"command-{label}:{self.command_id}")
         task.add_done_callback(self._task_done)
         return task
