@@ -365,7 +365,12 @@ describe('completion activity', () => {
     expect(chatState.sessions['builder::project-session']).toBeUndefined();
   });
 
-  it('uses the displayed completion as the read boundary', async () => {
+  it('uses the displayed completion as the read boundary', async ({
+    onTestFinished,
+  }) => {
+    vi.useFakeTimers();
+    onTestFinished(() => vi.useRealTimers());
+    const listSessionActivity = vi.fn().mockResolvedValue({ agents: [] });
     const markSessionRead = vi.fn().mockResolvedValue({
       marked_read: true,
       latest_completion_run_id: 'run-one',
@@ -376,7 +381,7 @@ describe('completion activity', () => {
       unread_run_at: null,
     });
     const { chatState, controller } = setupController({
-      operationOverrides: { markSessionRead },
+      operationOverrides: { markSessionRead, listSessionActivity },
     });
     const sessionState = ensureSessionState(
       chatState,
@@ -385,9 +390,28 @@ describe('completion activity', () => {
     );
     sessionState.notificationCount = 1;
 
-    expect(
-      await controller.markSessionCompletionRead(sessionState, 'run-one'),
-    ).toBe(true);
+    controller.syncAgentActivity(['builder@project-one'], 'full');
+    controller.applySessionInvalidations([]);
+    await vi.runAllTimersAsync();
+    listSessionActivity.mockClear();
+    const scope = {
+      agent_id: 'builder',
+      project_id: 'project-one',
+      session_id: 'session-one',
+      read_run_id: 'run-one',
+    };
+    const receipt = controller.markSessionCompletionRead(
+      sessionState,
+      'run-one',
+    );
+    controller.applySessionInvalidations([{ id: 1, scope }]);
+    expect(await receipt).toBe(true);
+    controller.applySessionInvalidations([
+      { id: 1, scope },
+      { id: 2, scope },
+    ]);
+    await vi.runAllTimersAsync();
+    expect(listSessionActivity).not.toHaveBeenCalled();
 
     expect(markSessionRead).toHaveBeenCalledWith(
       'builder@project-one',

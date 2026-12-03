@@ -34,6 +34,7 @@ export function createChatActivity({
   let lastInvalidationId = null;
   let disposed = false;
   const retryAddresses = new Set();
+  const pendingReadSignals = new WeakMap();
   let retryTimer = null;
   let retryDelay = 1000;
   const refresher = createCoalescedRefresh((keys) => readActivity(keys));
@@ -215,8 +216,18 @@ export function createChatActivity({
           resetSessionCompletionActivity(sessionState);
         }
         stale.add(target.agentAddress);
+      } else if (target.readRunId) {
+        const state =
+          chatState.sessions[sessionKey(target.agentAddress, target.sessionId)];
+        if (state?.markReadPendingRunId === target.readRunId) {
+          pendingReadSignals.set(state, target.readRunId);
+        } else if (
+          state?.readThroughRunId !== target.readRunId ||
+          state.notificationRevision < 0
+        ) {
+          stale.add(target.agentAddress);
+        }
       } else if (
-        target.readRunId ||
         !target.runId ||
         !retainsTerminalRunEvent(
           target.runId,
@@ -251,8 +262,13 @@ export function createChatActivity({
         runId,
       );
       if (sessionState.notificationEpoch !== epoch) return false;
-      sessionState.readThroughRunId = runId;
       applySessionCompletionActivity(sessionState, result);
+      if (
+        !result?.notification_generation_id ||
+        result.notification_generation_id ===
+          sessionState.notificationGeneration
+      )
+        sessionState.readThroughRunId = runId;
       sessionState.markReadFailedRunId = '';
       return result?.marked_read === true;
     } catch {
@@ -264,6 +280,17 @@ export function createChatActivity({
       }
       return false;
     } finally {
+      // The server may publish the acknowledgement before the RPC resolves.
+      // If that exact receipt was lost, recover the counters from the list.
+      if (pendingReadSignals.get(sessionState) === runId) {
+        pendingReadSignals.delete(sessionState);
+        if (
+          (sessionState.readThroughRunId !== runId ||
+            sessionState.notificationRevision < 0) &&
+          addresses.includes(sessionState.agentId)
+        )
+          refresher.schedule([sessionState.agentId]);
+      }
       if (
         sessionState.notificationEpoch === epoch &&
         sessionState.markReadPendingRunId === runId
