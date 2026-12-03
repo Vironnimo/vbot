@@ -77,6 +77,7 @@ CANONICAL_BUILTIN_TOOLS = [
     "status",
     "subagent",
     "terminal",
+    "update_plan",
     "web_fetch",
     "web_search",
     "write",

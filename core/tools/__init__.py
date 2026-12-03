@@ -472,6 +472,7 @@ _SUBMODULES = frozenset(
         "terminal_store",
         "tools",
         "update_goal",
+        "update_plan",
         "create_goal",
         "update_handoff",
         "web_fetch",

@@ -426,6 +426,7 @@ class ChatCompactionHost:
         checkpoint: ChatMessage,
         session_messages: list[ChatMessage],
         session: ChatSession,
+        run_id: str,
     ) -> ChatMessage:
         announced = await self.sessions.metadata_value_async(
             session.address, SCRATCH_ANNOUNCED_META_KEY
@@ -440,6 +441,7 @@ class ChatCompactionHost:
                 session_messages,
                 scratch_note_id,
                 goal_open,
+                run_id,
             ),
         )
 

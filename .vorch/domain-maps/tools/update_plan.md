@@ -1,0 +1,87 @@
+# update_plan
+
+`update_plan` lets an Agent keep a step list for its current task, shown to the
+user in the Tool call display. Chat reads the plan back when the Agent ends a
+Run with open steps and asks once for them to be finished or explained, and
+keeps an open plan visible after a Compaction inside the Run
+(`chat/run-execution.md` -> Open plan steps). The shape follows Codex's
+`update_plan`; Claude Code's `TodoWrite` dialect is accepted silently.
+
+## Access and contract
+
+- Registered at Runtime bootstrap (`register_update_plan_tool`) with its
+  `tool:update_plan` System Prompt block (`## Plans`). It is configurable and
+  catalog-visible: Agents with Tool access `all` get it, Agents with a selected
+  list need it added.
+- It is in the built-in always-loaded set (`tools/load_tools.md`), because it is
+  called before a task's first step, where a `load_tools` round trip would come
+  too late. Agents with their own `always_loaded` list keep that list.
+- `plan` is required: the whole plan, every step with `status` `pending`,
+  `in_progress` or `completed`. Every call replaces the plan; there is no
+  per-step update.
+- No storage of its own. The plan is the arguments of the last successful
+  `update_plan` call of the current Run in Session history; `plan_steps(arguments)`
+  re-normalizes persisted arguments for Chat. A plan does not carry over to the
+  next Run, and calls through the `call_tool` proxy are not read back. There is
+  no read action: after a Compaction Chat shows the open plan itself (user
+  decision 2026-12-04).
+- The handler has no side effects, so the Tool is parallel-safe and needs no
+  grant.
+
+## Results, failures and tolerance
+
+Results: `Plan updated: <done> of <n> steps completed.`, `Plan updated: all <n>
+steps completed.`, or `Plan cleared.` for an empty plan. An unadvertised
+`explanation` (Codex) is accepted and the result adds `explanation has no
+effect; tell the user in your reply.`
+
+Tolerance (`argument_normalizer`, `call_syntax.normalize_call_arguments`):
+- `todos`, `steps`, `tasks`, `items` mean `plan`; a step's text can come as
+  `step`, `content`, `title`, `task`, `text`, `description` or `name`, matched
+  across spellings. `activeForm` and other extra fields are ignored.
+- A plan sent as a JSON string is parsed; plain text becomes one pending step
+  per non-empty line. A plain string item is a pending step. A missing, null or
+  empty status is `pending`.
+- Status aliases (case, spaces, dashes and underscores ignored): todo, open,
+  not started, planned -> pending; in progress, active, doing, current,
+  started, working -> in_progress; complete, done, finished -> completed.
+- Items with empty text are dropped.
+
+Refusals, all before any effect and starting `Nothing was changed.`: a `plan`
+that is not a list, an item that is neither text nor an object, and a status
+outside the aliases (`Step <n> has status '<value>'. Use one of: pending,
+in_progress, completed.`). An unknown status is refused rather than guessed,
+because a wrong guess decides whether Chat asks the Agent to continue.
+
+Display: summary `<done>/<n> done`; details are one `task` text block with a
+line per step, `[x]` completed, `[>]` in progress, `[ ]` pending. A pinned plan
+panel in the WebUI does not exist yet.
+
+## Agent-facing text
+
+Approved by the user on 2026-12-04. The prompt block keeps when to plan; the
+definition keeps what a call does.
+
+| Text | Reason |
+|---|---|
+| `Keep a step-by-step plan for the current task, shown to the user.` | Names the Tool's purpose and that the user sees it, so Agents write steps a user can follow (F1). |
+| `Each call replaces the whole plan.` | Agents trained on per-item updates otherwise send only the changed step and lose the rest (F3). |
+| Summary `Track a step-by-step plan for the current task.` | Required for loadable Tools when an Agent's `always_loaded` list leaves it out (`tools/load_tools.md`). |
+| `plan`: `Every step of the task in order, with its current status.` | Elicits the full ordered list on every call, matching the replace semantics (F3). |
+| Block `When a task takes several steps, call update_plan with all of them before you start the first.` | Users observed vBot Agents stopping after the first part of multi-step tasks (2026-12-03); a plan written up front makes the remaining work explicit for the Agent and for the end-of-Run check. |
+| Block `Keep the step you work on in_progress and mark each step completed as soon as it is done.` | Keeps the shown plan current; without it Agents mark everything completed at the end or never (Claude Code's TodoWrite guidance makes the same point). |
+| Block `Skip the plan for questions and one-step tasks.` | Without a scope the first sentence triggers plans for trivial turns, costing a round trip and display noise (F6). |
+| Results `Plan updated: ...` / `Plan cleared.` | Confirm the effect with the progress count, so the Agent need not reread or repeat the call (F4). |
+| `explanation has no effect; tell the user in your reply.` | Codex-trained Models send `explanation`; the note keeps them from assuming the user saw it. |
+| Refusals start `Nothing was changed.` and name the step and the valid statuses | Gives the repair in one round trip (F5). |
+| Open-steps note and post-Compaction plan note (`chat/agent-facing-text.md`) | Owned by Chat; their reasons are there. |
+
+## Source and tests
+
+`core/tools/update_plan.py`; Chat's read-back in
+`core/chat/_plan_followup.py` (end-of-Run check, called from
+`_agentic_progression.py`; Compaction retention, called from `_request_epoch.py`).
+`tests/core/tools/test_update_plan.py` covers results, dialects, refusal and
+display; `tests/core/chat/test_chat_loop_tools.py::test_answer_with_open_plan_steps_gets_one_reminder_per_run`
+covers the once-per-Run reminder and `::test_compaction_inside_a_run_keeps_its_open_plan_visible` the Compaction note; `tests/core/runtime/test_runtime_wiring.py`
+owns registration.

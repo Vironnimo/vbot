@@ -27,6 +27,7 @@ from core.tools import (
     tool_failure,
     tool_success,
 )
+from core.tools.update_plan import register_update_plan_tool
 from tests.core.chat.chat_loop_support import (
     StubModels,
     StubStorage,
@@ -783,3 +784,94 @@ async def test_tool_requested_completion_waits_for_the_full_batch(
     results = [message for message in history(runtime) if message.role == "tool"]
     assert [message.tool_call_id for message in results] == ["end", "other"]
     assert json.loads(cast(str, results[1].content))["ok"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("open_steps", [True, False])
+async def test_answer_with_open_plan_steps_gets_one_reminder_per_run(
+    tmp_path: Path, open_steps: bool
+) -> None:
+    tools = ToolRegistry()
+    register_update_plan_tool(tools)
+    plan = [
+        {"step": "Fix the bug", "status": "completed"},
+        {"step": "Run the tests", "status": "pending" if open_steps else "completed"},
+    ]
+    responses = [
+        tool_turn(("call_plan", "update_plan", {"plan": plan})),
+        final("Fixed the bug."),
+        final("The tests need the user's database."),
+    ]
+    runtime = tool_runtime(tmp_path, tools, responses if open_steps else responses[:2])
+
+    assistant = await build_chat_loop(runtime).send("coder", "Fix it", session_id="session-one")
+
+    requests = runtime.adapter.requests
+    if open_steps:
+        # The second answer leaves the step open too; the Run still ends.
+        assert assistant.content == "The tests need the user's database."
+        assert len(requests) == 3
+        reminder = json.dumps(requests[2]["messages"][-1])
+        assert "open steps" in reminder and "2. Run the tests" in reminder
+        assert "Fix the bug" not in reminder
+    else:
+        assert assistant.content == "Fixed the bug."
+        assert len(requests) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("last_status", "in_tail", "retained"),
+    [("pending", False, True), ("completed", False, False), ("pending", True, False)],
+    ids=["open-plan-summarized", "completed-plan", "plan-call-in-tail"],
+)
+async def test_compaction_inside_a_run_keeps_its_open_plan_visible(
+    tmp_path: Path, last_status: str, in_tail: bool, retained: bool
+) -> None:
+    class CompactAfterPlan:
+        checks = 0
+
+        def has_new_compactable_context(self, *_args: Any, **_kwargs: Any) -> bool:
+            return True
+
+        def should_auto_compact(self, *_args: Any, **_kwargs: Any) -> bool:
+            self.checks += 1
+            return self.checks == 2
+
+        async def compact(self, messages: list[ChatMessage], **_kwargs: Any) -> ChatMessage:
+            call = next(message for message in messages if message.tool_calls)
+            return ChatMessage.compaction_checkpoint(
+                summary="Compacted prior context.",
+                projection=messages[messages.index(call) :] if in_tail else [],
+                compacted_token_count=42,
+            )
+
+    tools = ToolRegistry()
+    register_update_plan_tool(tools)
+    plan = [
+        {"step": "Fix the bug", "status": "completed"},
+        {"step": "Run the tests", "status": last_status},
+    ]
+    responses = [tool_turn(("call_plan", "update_plan", {"plan": plan})), final("Done.")]
+    if last_status != "completed":
+        responses.append(final("Waiting for the user."))
+    runtime = tool_runtime(
+        tmp_path,
+        tools,
+        responses,
+        storage=StubStorage(
+            {"auto": True, "threshold": 0.8, "tail_tokens": 15_000, "summary_model": None}
+        ),
+        models=StubModels({("openai", "gpt-5.2"): 100}),
+    )
+
+    await build_chat_loop(runtime, compaction_service=cast(Any, CompactAfterPlan())).send(
+        "coder", "Fix it", session_id="session-one"
+    )
+
+    texts = [str(message.get("content")) for message in runtime.adapter.requests[1]["messages"]]
+    assert any("Compacted prior context." in text for text in texts)
+    notes = [text for text in texts if "Your plan from update_plan" in text]
+    assert len(notes) == (1 if retained else 0)
+    if retained:
+        assert "1. Fix the bug (completed)\n2. Run the tests (pending)" in notes[0]
