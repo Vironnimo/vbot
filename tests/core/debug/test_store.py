@@ -493,11 +493,14 @@ class TestTraceThread:
         assert store.save_trace_in_background(TRACE_ID_1, lambda: trace) is True
         await blocked_trace_writes.wait_until_blocked()
         listing = asyncio.create_task(store.get_traces_async())
+        counting = asyncio.create_task(store.count_traces_async())
         await asyncio.sleep(0.05)
         assert not listing.done()
+        assert not counting.done()
 
         blocked_trace_writes.release.set()
         assert [entry["trace_id"] for entry in await listing] == [TRACE_ID_1]
+        assert await counting == 1
 
     @pytest.mark.asyncio
     async def test_clear_runs_after_earlier_hand_offs(

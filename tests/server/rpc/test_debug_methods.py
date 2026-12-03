@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -21,6 +22,7 @@ from core.providers.providers import (
     ProviderRegistry,
 )
 from core.storage.layout import DataDirectoryLayout
+from server.rpc import debug_methods
 from server.rpc.errors import RPC_ERROR_DOMAIN, RPC_ERROR_INVALID_REQUEST
 from tests.server.rpc_test_support import (
     StubAdapter,
@@ -151,11 +153,19 @@ def _saved_trace(tmp_path: Path, trace_id: str) -> JsonObject:
     [pytest.param(False, 30, False, id="disabled"), pytest.param(True, 100, True, id="enabled")],
 )
 async def test_status_and_settings_report_the_debug_state(
-    tmp_path: Path, enabled: bool, trace_limit: int, seeded: bool
+    tmp_path: Path, enabled: bool, trace_limit: int, seeded: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     if seeded:
         _seed_traces(tmp_path)
     state = _make_debug_state(tmp_path, debug_enabled=enabled, trace_limit=trace_limit)
+    loop_thread = threading.get_ident()
+    load = state.runtime.storage.load_debug_settings
+
+    def load_off_loop():
+        assert threading.get_ident() != loop_thread
+        return load()
+
+    monkeypatch.setattr(state.runtime.storage, "load_debug_settings", load_off_loop)
 
     status = await rpc_result(state, "debug.status")
     settings = await rpc_result(state, "settings.get")
@@ -378,6 +388,19 @@ async def test_model_probe_returns_raw_response_preview_and_a_redacted_trace(
         _make_probe_provider(),
         process_env={"OPENROUTER_API_KEY": "sk-test-key"},
     )
+    decoded = False
+    original_text = httpx.Response.text
+
+    def response_text(response: httpx.Response) -> str:
+        nonlocal decoded
+        decoded = True
+        return str(original_text.__get__(response))
+
+    # Local processing after the buffered response arrives is outside Provider latency.
+    monkeypatch.setattr(
+        debug_methods, "time", SimpleNamespace(monotonic=lambda: 10 if decoded else 1)
+    )
+    monkeypatch.setattr(httpx.Response, "text", property(response_text))
     respx.get("https://openrouter.ai/api/v1/models").mock(
         return_value=httpx.Response(
             200,
@@ -396,13 +419,13 @@ async def test_model_probe_returns_raw_response_preview_and_a_redacted_trace(
 
     assert result["raw_response"] == raw_body
     assert result["status_code"] == 200
-    assert isinstance(result["duration_ms"], int)
-    assert result["duration_ms"] >= 0
+    assert decoded and result["duration_ms"] == 0
     assert result["model_preview"] == preview
     # The probe is kept as a ``model_probe`` trace with credentials and session
     # headers redacted.
     assert len(DebugTraceStore(tmp_path, trace_limit=50).get_traces()) == 1
     saved = _saved_trace(tmp_path, result["trace_id"])
+    assert saved["duration_ms"] == result["duration_ms"]
     assert saved["type"] == "model_probe"
     assert saved["provider_id"] == "openrouter"
     assert saved["request"]["headers"]["Authorization"] == "[REDACTED]"

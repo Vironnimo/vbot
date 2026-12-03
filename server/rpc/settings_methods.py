@@ -888,7 +888,7 @@ async def _trace_count(runtime: Any, trace_limit: int) -> int:
             data_dir=runtime.storage.data_dir,
             trace_limit=trace_limit,
         )
-        return len(await store.get_traces_async())
+        return await store.count_traces_async()
     except FileNotFoundError, OSError:
         # Expected when the trace store has never been written; not an error.
         return 0
