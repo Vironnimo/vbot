@@ -308,12 +308,53 @@ export function renderReasoningMarkdownStreamingDocument(src, options) {
   return renderMarkdownStreamingDocument(reasoningMarkdownSource(src), options);
 }
 
+// At the start of a top-level block the opening marker and its info line
+// are enough to render an unfinished fence. Its body is literal text until
+// a matching close, even across blank lines and shorter or different fences.
+const OPEN_FENCE = /^( {0,3})(`{3,}|~{3,})([^\n]*)(?:\n|$)/;
+const CLOSE_FENCE = /(?:^|\n) {0,3}(`{3,}|~{3,})[ \t]*(?=\n|$)/g;
+const CODE_INDENT = [null, /(^|\n) /g, /(^|\n) {1,2}/g, /(^|\n) {1,3}/g];
+
+function openFenceDocument(source, plainLanguageLabel) {
+  const open = OPEN_FENCE.exec(source);
+  if (!open || source.includes('\r') || source.includes('\0')) return null;
+  const [, indent, marker, info] = open;
+  if (marker[0] === '`' && info.includes('`')) return null;
+  let content = source.slice(open[0].length);
+  // The block parser leaves an unterminated line of only spaces or tabs
+  // out of the code body until it receives more text or a newline.
+  if (content.endsWith(' ') || content.endsWith('\t')) {
+    const lastLine = content.lastIndexOf('\n') + 1;
+    if (/^[ \t]+$/.test(content.slice(lastLine)))
+      content = content.slice(0, lastLine);
+  }
+  if (content.includes(marker)) {
+    for (const close of content.matchAll(CLOSE_FENCE)) {
+      if (close[1][0] === marker[0] && close[1].length >= marker.length)
+        return null;
+    }
+  }
+  if (indent.length) {
+    // A leading tab can straddle the dedent column. Let the parser expand it.
+    if (content.includes('\t')) return null;
+    content = content.replace(CODE_INDENT[indent.length], '$1');
+  }
+  return {
+    html: codeBlockHtml({
+      content,
+      language: fenceLanguage(info) || plainLanguageLabel,
+      copyable: false,
+    }),
+    codeBlocks: [{ text: content, copyable: false }],
+  };
+}
+
 // Blank lines inside lists, blockquotes and fences belong to their container.
 // Ask the block parser which boundaries really are top-level. Only freeze
 // through a boundary once the next block's first line cannot change its kind.
 function stableBlockEnd(source) {
-  const boundary = source.lastIndexOf('\n\n');
-  if (boundary < 0) return 0;
+  if (!source.includes('\n\n') && !/\n {0,3}(?:`{3}|~{3})/.test(source))
+    return 0;
   const starts = [0];
   for (let i = source.indexOf('\n'); i >= 0; i = source.indexOf('\n', i + 1))
     starts.push(i + 1);
@@ -324,6 +365,8 @@ function stableBlockEnd(source) {
     if (token.level !== 0 || !token.map) continue;
     const line = token.map[0];
     const offset = starts[line];
+    if (token.type === 'fence' && offset > 0 && line < starts.length - 1)
+      return offset;
     if (
       offset >= 2 &&
       source.startsWith('\n\n', offset - 2) &&
@@ -336,40 +379,47 @@ function stableBlockEnd(source) {
 
 export function createMarkdownStreamRenderer() {
   let prefix = null;
-  let prefixSource = '';
+  let prefixLength = 0;
+  let confirmedSource = '';
   let label;
   return (source, { plainLanguageLabel = 'text' } = {}) => {
-    // Reference definitions can change links anywhere in the document.
+    const extending =
+      label === plainLanguageLabel && source.startsWith(confirmedSource);
+    let tail = extending ? source.slice(prefixLength) : source;
+    const fence = openFenceDocument(tail, plainLanguageLabel);
+    // Reference definitions outside literal code can change earlier links.
     // markdown-it normalizes CR/CRLF before assigning source line numbers.
-    const whole = source.includes(']:') || source.includes('\r');
-    if (
-      whole ||
-      label !== plainLanguageLabel ||
-      !source.startsWith(prefixSource)
-    ) {
+    const whole = !fence && (source.includes(']:') || source.includes('\r'));
+    if (!extending || whole) {
       prefix = null;
-      prefixSource = '';
+      prefixLength = 0;
+      confirmedSource = '';
+      tail = source;
     }
     label = plainLanguageLabel;
     const base = prefix;
-    let tail = source.slice(prefixSource.length);
-    const boundary = whole ? 0 : stableBlockEnd(tail);
+    const boundary = whole || fence ? 0 : stableBlockEnd(tail);
     let addedHtml = '';
     if (boundary) {
       const stable = tail.slice(0, boundary);
       const added = renderDocument(stable, label, base?.codeBlocks.length ?? 0);
       addedHtml = added.html;
-      prefixSource = source.slice(0, prefixSource.length + boundary);
+      prefixLength += boundary;
+      // The next block confirms this boundary. A replacement snapshot can
+      // keep the entire prefix yet join its last list or quote to a new tail.
+      confirmedSource = source;
       prefix = {
         html: (base?.html ?? '') + addedHtml,
         codeBlocks: [...(base?.codeBlocks ?? []), ...added.codeBlocks],
       };
       tail = tail.slice(boundary);
     }
-    const active = renderMarkdownStreamingDocument(tail, {
-      plainLanguageLabel,
-      codeOffset: prefix?.codeBlocks.length ?? 0,
-    });
+    const active =
+      fence ??
+      renderMarkdownStreamingDocument(tail, {
+        plainLanguageLabel,
+        codeOffset: prefix?.codeBlocks.length ?? 0,
+      });
     if (!prefix) return active;
     return {
       html: prefix.html + active.html,
@@ -388,11 +438,23 @@ export function renderMarkdownStreamingDocument(
 ) {
   if (!src) return { html: '', codeBlocks: [] };
   const normalized = src.includes('\r') ? src.replace(/\r\n?/g, '\n') : src;
-  const end = normalized.endsWith('\n')
+  let end = normalized.endsWith('\n')
     ? normalized.length - 1
     : normalized.length;
+  let lines = lineCount(normalized);
+  let lastLine = normalized.slice(
+    normalized.lastIndexOf('\n', end - 1) + 1,
+    end,
+  );
+  if (end === normalized.length && /^[ \t]+$/.test(lastLine)) {
+    // The block parser ignores this unfinished blank line. Test for a
+    // closing marker on the final line it actually consumed.
+    end -= lastLine.length + 1;
+    lines--;
+    lastLine = normalized.slice(normalized.lastIndexOf('\n', end - 1) + 1, end);
+  }
   return renderDocument(normalized, plainLanguageLabel, codeOffset, {
-    lines: lineCount(normalized),
-    lastLine: normalized.slice(normalized.lastIndexOf('\n', end - 1) + 1, end),
+    lines,
+    lastLine,
   });
 }

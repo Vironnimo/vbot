@@ -1,6 +1,6 @@
 // Markdown rendering cost of a streamed assistant message.
 //
-// A stream operation appends 100 characters at a time through one mounted
+// A mixed Markdown stream appends 100 characters at a time through one mounted
 // renderer, which retains completed blocks for that message. A final-render
 // operation parses the complete source once. Both exercise the production
 // renderer without retaining drafts in the shared finished-document cache.
@@ -61,3 +61,26 @@ for (const [label, size] of SIZES) {
     benchOptions(),
   );
 }
+// A long unfinished fence has blank lines inside one block. Measure it
+// separately from the mixed prose workload with its short closed fences.
+const openFence = '```js\n' + 'const thing = 12;\n\n'.repeat(1300);
+const fenceChunk = 400;
+bench(
+  benchName('markdown.stream_open_fence[25k]', {
+    items: Math.ceil(openFence.length / fenceChunk),
+    unit: 'chunk',
+    chars: openFence.length,
+    chunk_chars: fenceChunk,
+  }),
+  () => {
+    const render = createMarkdownStreamRenderer();
+    for (
+      let end = fenceChunk;
+      end < openFence.length + fenceChunk;
+      end += fenceChunk
+    ) {
+      render(openFence.slice(0, end));
+    }
+  },
+  benchOptions(),
+);

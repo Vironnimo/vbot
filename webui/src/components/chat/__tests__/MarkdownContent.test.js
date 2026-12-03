@@ -189,6 +189,19 @@ describe('MarkdownContent', () => {
     expect(link.dataset.filePath).toBe('');
     expect(link.hasAttribute('title')).toBe(false);
 
+    // A reconnect can replace just the text that confirmed the preceding
+    // list was over. The replacement's second item belongs to that list.
+    props.source = '- alpha\n\ntext';
+    flushSync();
+    props.source = '- alpha\n\n- beta';
+    flushSync();
+    expect(document.querySelectorAll('.msg-markdown ul')).toHaveLength(1);
+    expect(
+      [...document.querySelectorAll('.msg-markdown li')].map((item) =>
+        item.textContent.trim(),
+      ),
+    ).toEqual(['alpha', 'beta']);
+
     // A later reference can revise earlier Markdown. Reconcile that structure,
     // and clean removed controls without weakening the renderer's escaping.
     props.source =

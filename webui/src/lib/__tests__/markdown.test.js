@@ -185,6 +185,9 @@ describe('renderMarkdown()', () => {
     '[ref] earlier\n\nAnother block\n\n[ref]: https://example.com\n  "title"',
     '> quoted\n> ```js\n> partial\n> ```\n\n- [x] nested\n\n  ```js\n  code\n  ```',
     'Test\r\n\r\nAnother line',
+    'Intro\n````js\nα\u2028```\u2029日本\n\n  ```\n~~~\n    ````\n````suffix\n````\t\nDone',
+    '  ~~~~py\n code\n  line\n\n    ~~~\n  ~~~~\u00a0\n  ~~~~',
+    '  ```\n\tcode\r\n  x\0z\n  ```',
   ])(
     'keeps streamed block boundaries and code indexes correct as text arrives',
     (source) => {
