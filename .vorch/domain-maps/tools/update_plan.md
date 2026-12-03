@@ -30,8 +30,9 @@ keeps an open plan visible after a Compaction inside the Run
 
 ## Results, failures and tolerance
 
-Results: `Plan updated: <done> of <n> steps completed.`, `Plan updated: all <n>
-steps completed.`, or `Plan cleared.` for an empty plan. An unadvertised
+Results: `Plan updated: <done> of <n> steps completed.`, `Plan updated: all
+steps completed.`, or `Plan cleared.` for an empty plan. Steps left out as
+cancelled are named: `Left out as cancelled: "<step>".` An unadvertised
 `explanation` (Codex) is accepted and the result adds `explanation has no
 effect; tell the user in your reply.`
 
@@ -45,11 +46,18 @@ Tolerance (`argument_normalizer`, `call_syntax.normalize_call_arguments`):
 - Status aliases (case, spaces, dashes and underscores ignored): todo, open,
   not started, planned -> pending; in progress, active, doing, current,
   started, working -> in_progress; complete, done, finished -> completed.
-- Items with empty text are dropped.
+- cancelled, canceled, skipped (Gemini CLI's `write_todos`) leave the step out
+  of the plan, so it is neither open nor shown as done; the result names it.
+  The normalizer passes those steps to the handler in the unadvertised
+  `cancelled` field.
+- `merge: false` (Cursor's `todo_write`) is ignored, because replacing is what
+  the call does anyway.
 
 Refusals, all before any effect and starting `Nothing was changed.`: a `plan`
-that is not a list, an item that is neither text nor an object, and a status
-outside the aliases (`Step <n> has status '<value>'. Use one of: pending,
+that is not a list, an item that is neither text nor an object, an item without
+text (`Step <n> has no text; put it in step.`; dropping it would change the plan
+silently), a true `merge` (a merge of a partial list would drop the steps it
+left out; the refusal asks for every step), and a status outside the aliases (`Step <n> has status '<value>'. Use one of: pending,
 in_progress, completed.`). An unknown status is refused rather than guessed,
 because a wrong guess decides whether Chat asks the Agent to continue.
 
@@ -67,13 +75,15 @@ definition keeps what a call does.
 | `Keep a step-by-step plan for the current task, shown to the user.` | Names the Tool's purpose and that the user sees it, so Agents write steps a user can follow (F1). |
 | `Each call replaces the whole plan.` | Agents trained on per-item updates otherwise send only the changed step and lose the rest (F3). |
 | Summary `Track a step-by-step plan for the current task.` | Required for loadable Tools when an Agent's `always_loaded` list leaves it out (`tools/load_tools.md`). |
-| `plan`: `Every step of the task in order, with its current status.` | Elicits the full ordered list on every call, matching the replace semantics (F3). |
+| `plan` has no text | Its earlier text `Every step of the task in order, with its current status.` repeated the replace sentence above; the name, type and `required` list carry the rest (review 2026-12-04). |
 | Block `When a task takes several steps, call update_plan with all of them before you start the first.` | Users observed vBot Agents stopping after the first part of multi-step tasks (2026-12-03); a plan written up front makes the remaining work explicit for the Agent and for the end-of-Run check. |
 | Block `Keep the step you work on in_progress and mark each step completed as soon as it is done.` | Keeps the shown plan current; without it Agents mark everything completed at the end or never (Claude Code's TodoWrite guidance makes the same point). |
 | Block `Skip the plan for questions and one-step tasks.` | Without a scope the first sentence triggers plans for trivial turns, costing a round trip and display noise (F6). |
 | Results `Plan updated: ...` / `Plan cleared.` | Confirm the effect with the progress count, so the Agent need not reread or repeat the call (F4). |
+| `Left out as cancelled: "<step>".` | Reports the interpretation of a cancelled status, so the Agent knows the step is gone rather than open. |
 | `explanation has no effect; tell the user in your reply.` | Codex-trained Models send `explanation`; the note keeps them from assuming the user saw it. |
 | Refusals start `Nothing was changed.` and name the step and the valid statuses | Gives the repair in one round trip (F5). |
+| `update_plan has no merge: send every step of the plan with its status, also the steps that did not change.` | Cursor-trained Models send only changed items with `merge: true`; the refusal names the whole-plan call instead (F3, F5). |
 | Open-steps note and post-Compaction plan note (`chat/agent-facing-text.md`) | Owned by Chat; their reasons are there. |
 
 ## Source and tests

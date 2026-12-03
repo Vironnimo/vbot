@@ -44,7 +44,19 @@ async def _call(arguments: Any) -> tuple[bool, str, ToolRegistry]:
             },
             "Plan updated: 1 of 3 steps completed.",
         ),
-        ({"plan": [{"step": "Ship", "status": "completed"}]}, "Plan updated: all 1 steps"),
+        ({"plan": [{"step": "Ship", "status": "completed"}]}, "Plan updated: all steps completed."),
+        # Gemini CLI's cancelled status leaves the step out instead of keeping it open.
+        (
+            {
+                "plan": [
+                    {"step": "Ship", "status": "pending"},
+                    {"step": "Demo", "status": "cancelled"},
+                ]
+            },
+            'Plan updated: 0 of 1 steps completed. Left out as cancelled: "Demo".',
+        ),
+        # A merge that changes nothing about replacing the plan is accepted.
+        ({"plan": [{"step": "Ship", "status": "pending"}], "merge": False}, "0 of 1 steps"),
         ({"plan": []}, "Plan cleared."),
         (
             {"plan": [{"step": "Ship", "status": "pending"}], "explanation": "Starting"},
@@ -79,16 +91,28 @@ async def test_dialects_set_the_same_plan() -> None:
     assert plan_steps(as_text) == expected
 
 
-async def test_unknown_status_is_refused_with_the_choices() -> None:
-    ok, text, _ = await _call(
-        {"plan": [{"step": "Read", "status": "pending"}, {"step": "Fix", "status": "blocked"}]}
-    )
+@pytest.mark.parametrize(
+    ("arguments", "expected"),
+    [
+        (
+            {"plan": [{"step": "Read", "status": "pending"}, {"step": "Fix", "status": "blocked"}]},
+            ["Step 2", "'blocked'", "pending, in_progress, completed"],
+        ),
+        ({"plan": [{"step": "Read", "status": "pending"}, {"status": "pending"}]}, ["Step 2"]),
+        # Cursor's merge would replace the plan with a partial list.
+        ({"todos": [{"content": "Fix", "status": "completed"}], "merge": True}, ["merge"]),
+    ],
+    ids=["unknown-status", "step-without-text", "merge"],
+)
+async def test_unclear_plans_are_refused_before_any_change(
+    arguments: Any, expected: list[str]
+) -> None:
+    ok, text, _ = await _call(arguments)
 
     assert not ok
-    assert "Nothing was changed" in text
-    assert "Step 2" in text and "'blocked'" in text
-    assert "pending, in_progress, completed" in text
-    assert plan_steps({"plan": [{"step": "Fix", "status": "blocked"}]}) is None
+    assert text.count("Nothing was changed") == 1
+    assert all(part in text for part in expected)
+    assert plan_steps(arguments) is None
 
 
 async def test_display_shows_each_step_with_its_status() -> None:

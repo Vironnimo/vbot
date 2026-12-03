@@ -37,7 +37,6 @@ UPDATE_PLAN_TOOL_PARAMETERS: Final[JsonObject] = {
     "properties": {
         "plan": {
             "type": "array",
-            "description": "Every step of the task in order, with its current status.",
             "items": {
                 "type": "object",
                 "properties": {
@@ -64,6 +63,7 @@ _CONTRACT = compile_tool_contract(
 )
 _PLAN_ALIASES: Final = {"todos": "plan", "steps": "plan", "tasks": "plan", "items": "plan"}
 _STEP_KEYS: Final = ("step", "content", "title", "task", "text", "description", "name")
+_CANCELLED: Final = "cancelled"
 _STATUS_ALIASES: Final = {
     "pending": "pending",
     "todo": "pending",
@@ -80,6 +80,11 @@ _STATUS_ALIASES: Final = {
     "complete": "completed",
     "done": "completed",
     "finished": "completed",
+    # Gemini CLI's write_todos marks a step that is no longer needed this way;
+    # such a step is left out of the plan.
+    "cancelled": _CANCELLED,
+    "canceled": _CANCELLED,
+    "skipped": _CANCELLED,
 }
 _MARKERS: Final = {"completed": "[x]", "in_progress": "[>]", "pending": "[ ]"}
 
@@ -111,7 +116,11 @@ def register_update_plan_tool(
         summary=UPDATE_PLAN_TOOL_SUMMARY,
         open_input_schema=True,
         argument_normalizer=_normalize,
-        unadvertised_parameters={"explanation": {"type": "string"}},
+        unadvertised_parameters={
+            "explanation": {"type": "string"},
+            # Filled by the normalizer with the steps a cancelled status left out.
+            _CANCELLED: {"type": "array", "items": {"type": "string"}},
+        },
         announce_changes=("description", "parameters"),
         result_schema={"type": "object"},
         display=ToolDisplay(summary_builder=_summary, detail_builder=_details),
@@ -131,7 +140,16 @@ def plan_steps(arguments: Any) -> list[PlanStep] | None:
 
 def _normalize(arguments: Any) -> Any:
     fields = normalize_call_arguments(_CONTRACT, arguments, field_aliases=_PLAN_ALIASES)
-    if not isinstance(fields, dict) or "plan" not in fields:
+    if not isinstance(fields, dict):
+        return fields
+    # Cursor's todo_write merges a partial list into the plan; replacing the
+    # plan with that partial list would drop the steps it left out.
+    if fields.pop("merge", None) not in (False, "false", None):
+        raise ToolContractError(
+            "Nothing was changed. update_plan has no merge: send every step of the "
+            "plan with its status, also the steps that did not change."
+        )
+    if "plan" not in fields:
         return fields
     plan = fields["plan"]
     if isinstance(plan, str):
@@ -141,9 +159,11 @@ def _normalize(arguments: Any) -> Any:
             "Nothing was changed. plan must be a list of steps, such as "
             '[{"step": "Run the tests", "status": "pending"}].'
         )
-    fields["plan"] = [
-        item for item in (_item(entry, index) for index, entry in enumerate(plan)) if item
-    ]
+    items = [_item(entry, index) for index, entry in enumerate(plan)]
+    fields["plan"] = [item for item in items if item["status"] != _CANCELLED]
+    cancelled = [str(item["step"]) for item in items if item["status"] == _CANCELLED]
+    if cancelled:
+        fields[_CANCELLED] = cancelled
     return fields
 
 
@@ -155,7 +175,7 @@ def _json_list(text: str) -> Any:
         return [line.strip() for line in text.splitlines() if line.strip()]
 
 
-def _item(entry: Any, index: int) -> JsonObject | None:
+def _item(entry: Any, index: int) -> JsonObject:
     if isinstance(entry, str):
         text, status = entry.strip(), "pending"
     elif isinstance(entry, dict):
@@ -181,8 +201,11 @@ def _item(entry: Any, index: int) -> JsonObject | None:
         raise ToolContractError(
             f"Nothing was changed. Step {index + 1} must be an object with step and status."
         )
-    # An empty step names no work; it is left out of the plan.
-    return {"step": text, "status": status} if text else None
+    if not text:
+        raise ToolContractError(
+            f"Nothing was changed. Step {index + 1} has no text; put it in step."
+        )
+    return {"step": text, "status": status}
 
 
 def _steps(plan: Any) -> list[PlanStep] | None:
@@ -201,9 +224,13 @@ def _update_plan(arguments: JsonObject) -> JsonObject:
     if not steps:
         text = "Plan cleared."
     elif done == len(steps):
-        text = f"Plan updated: all {len(steps)} steps completed."
+        text = "Plan updated: all steps completed."
     else:
         text = f"Plan updated: {done} of {len(steps)} steps completed."
+    cancelled = arguments.get(_CANCELLED)
+    if isinstance(cancelled, list) and cancelled:
+        names = ", ".join(f'"{name}"' for name in cancelled)
+        text += f" Left out as cancelled: {names}."
     if "explanation" in arguments:
         text += " explanation has no effect; tell the user in your reply."
     return tool_success({"content": text})
