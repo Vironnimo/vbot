@@ -56,6 +56,7 @@ CREATE TABLE usage_calls (
 
 -- Statistics reconciles changed calls, including updates to cumulative Usage.
 CREATE UNIQUE INDEX usage_calls_by_revision ON usage_calls (revision);
+CREATE INDEX usage_calls_started ON usage_calls (id) WHERE status = 'started';
 CREATE INDEX usage_calls_by_owner_group ON usage_calls (owner_name, group_id, run_id);
 CREATE INDEX usage_calls_without_chat_origin ON usage_calls (revision)
     WHERE kind = 'chat' AND chat_origin IS NULL AND session_generation_id IS NOT NULL;

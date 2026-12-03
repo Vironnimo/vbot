@@ -439,7 +439,12 @@ class UsageRecorder:
         try:
             database = open_database(usage_database_spec(path))
             try:
-                database.write(self._interrupt_unfinished)
+                with database.read() as connection:
+                    unfinished = connection.execute(
+                        "SELECT 1 FROM usage_calls WHERE status='started' LIMIT 1"
+                    ).fetchone()
+                if unfinished is not None:
+                    database.write(self._interrupt_unfinished)
                 self._ledger = _OpenLedger(database, InputEstimateCalibration(database))
             except BaseException:
                 database.close()
@@ -1196,6 +1201,10 @@ class UsageRecorder:
                     "ORDER BY revision LIMIT ?",
                     (cursor, high, READ_PAGE_SIZE),
                 ).fetchall()
+            if not rows and (cursor_row is not None or cursor > 0):
+                # The partial index skips fully attributed calls even if the
+                # watermark trails them. Only a new source needs an empty save.
+                return
             requests = tuple(
                 dict.fromkeys((row["session_generation_id"], row["run_id"]) for row in rows)
             )
