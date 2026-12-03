@@ -138,6 +138,24 @@ async def _user_cancelled_origin(manager: ChatRunManager) -> Run:
 
 
 _ADDRESS = SessionAddress(project_id=None, agent_id="coder", session_id="session-one")
+_DISCOVERED_KEY = "ghp_" + "aB3dE5fG7hJ9kL2mN4pQ6rS8tU0vW1xY3zA5"
+
+
+def _hold_secret_capture(
+    secrets: AgentSecrets,
+    entered: asyncio.Event,
+    release: threading.Event,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    loop = asyncio.get_running_loop()
+    capture = secrets.capture_api_keys
+
+    def held_capture(*args: Any, **kwargs: Any) -> dict[str, str]:
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(2)
+        return capture(*args, **kwargs)
+
+    monkeypatch.setattr(secrets, "capture_api_keys", held_capture)
 
 
 async def _active_origin(manager: ChatRunManager) -> tuple[Run, asyncio.Event]:
@@ -688,7 +706,7 @@ async def test_completion_start_failure_persists_system_reminder_without_run(
     completion_loop = SimpleNamespace(start_run=AsyncMock(side_effect=fail_before_input))
     secrets = AgentSecrets(SecretStore(tmp_path), clock=lambda: datetime.now(UTC))
     secrets.set_system_values({"GITHUB": "hunter2-very-secret"})
-    discovered = "ghp_" + "aB3dE5fG7hJ9kL2mN4pQ6rS8tU0vW1xY3zA5"
+    discovered = _DISCOVERED_KEY
     trigger_service = TriggerService(
         cast(Any, completion_loop),
         run_manager,
@@ -768,24 +786,25 @@ async def test_completion_capture_failure_keeps_output_pending_until_it_can_be_p
     sessions = ChatSessionManager(tmp_path)
     sessions.create("coder", "session-one")
     runs = ChatRunManager()
-    secrets = AgentSecrets(SecretStore(tmp_path), clock=lambda: datetime.now(UTC))
-    protect = secrets.protect_output
+    store = SecretStore(tmp_path)
+    secrets = AgentSecrets(store, clock=lambda: datetime.now(UTC))
+    update = store.update
     retrying, release = asyncio.Event(), asyncio.Event()
 
-    def unavailable_once(address, body, **kwargs):
-        monkeypatch.setattr(secrets, "protect_output", protect)
+    def unavailable_once(change):
+        monkeypatch.setattr(store, "update", update)
         raise SecretStoreUnavailableError("temporarily unavailable")
 
     async def wait_for_retry(_delay):
         retrying.set()
         await release.wait()
 
-    monkeypatch.setattr(secrets, "protect_output", unavailable_once)
+    monkeypatch.setattr(store, "update", unavailable_once)
     monkeypatch.setattr(automation_module, "_sleep", wait_for_retry)
     service = TriggerService(
         cast(Any, Mock()), runs, cast(Any, Mock()), sessions=sessions, secrets=secrets
     )
-    key = "ghp_" + "aB3dE5fG7hJ9kL2mN4pQ6rS8tU0vW1xY3zA5"
+    key = _DISCOVERED_KEY
     delivery = service.submit_completion(
         _ADDRESS, notice_id="command:secret", origin_run_id="origin", body=key, wake=False
     )
@@ -858,16 +877,8 @@ async def test_completion_keeps_its_session_across_a_concurrent_lifecycle_transi
 
         monkeypatch.setattr(ChatSession, "append_many_async", held_append)
     else:
-        protect = secrets.protect_output
-        event_loop = asyncio.get_running_loop()
-
-        def held_protect(*args: Any, **options: Any) -> str:
-            event_loop.call_soon_threadsafe(entered.set)
-            assert capture_release.wait(2)
-            return protect(*args, **options)
-
-        monkeypatch.setattr(secrets, "protect_output", held_protect)
-    key = "ghp_" + "aB3dE5fG7hJ9kL2mN4pQ6rS8tU0vW1xY3zA5"
+        _hold_secret_capture(secrets, entered, capture_release, monkeypatch)
+    key = _DISCOVERED_KEY
     delivery = service.submit_completion(
         session.address,
         notice_id="lifecycle-result",
@@ -904,7 +915,10 @@ async def test_completion_keeps_its_session_across_a_concurrent_lifecycle_transi
         else:
             await asyncio.wait_for(delivery, timeout=1)
             notes = _notes(runtime.chat_sessions.get(target))
-            assert sum("Result belongs to the original conversation" in note for note in notes) == 1
+            [result_note] = [
+                note for note in notes if "Result belongs to the original conversation" in note
+            ]
+            assert "{{secret:GITHUB_TOKEN}}" in result_note
             assert runtime.chat_sessions.get(target).generation_id == session.generation_id
             assert runtime.chat_sessions.get(session.address).load() == []
             assert len(secrets.usable(target)) == 1
@@ -1443,6 +1457,7 @@ async def test_stopped_pending_wakes_keep_results_without_starting_a_run(
         raise AssertionError("admission was not cancelled")
 
     owner = None
+    body = "RESULT_BEFORE_STOP"
     if boundary == "owned_preflight":
         owner = RunExecutionOwner("fixture", "group", "participant", "generation", "epoch")
         service.set_owned_completion_validator(_OwnerAdmission(owner))
@@ -1456,27 +1471,20 @@ async def test_stopped_pending_wakes_keep_results_without_starting_a_run(
         monkeypatch.setattr(service._completion_delivery, "_latest_reply_surface", held_surface)  # noqa: SLF001
     elif boundary in {"capture", "closing_capture"}:
         secrets = AgentSecrets(SecretStore(tmp_path), clock=lambda: datetime.now(UTC))
-        protect = secrets.protect_output
-        event_loop = asyncio.get_running_loop()
-
-        def held_protect(*args: Any, **options: Any) -> str:
-            event_loop.call_soon_threadsafe(entered.set)
-            assert capture_release.wait(2)
-            return protect(*args, **options)
-
-        monkeypatch.setattr(secrets, "protect_output", held_protect)
+        _hold_secret_capture(secrets, entered, capture_release, monkeypatch)
         service._completion_delivery._secrets = secrets  # noqa: SLF001
+        body += f" {_DISCOVERED_KEY}"
 
     result = service.submit_completion(
         _ADDRESS,
         notice_id="stopped-result",
         origin_run_id="stopped-origin",
-        body="RESULT_BEFORE_STOP",
+        body=body,
         execution_owner=owner,
     )
     try:
         if boundary != "pending":
-            await entered.wait()
+            await asyncio.wait_for(entered.wait(), 1)
         closing = None
         if boundary == "closing_capture":
             closing = asyncio.create_task(service.aclose())
@@ -1490,8 +1498,10 @@ async def test_stopped_pending_wakes_keep_results_without_starting_a_run(
             await closing
         await result
         assert loop.messages == []
-        assert len(_notes(session)) == 1
-        assert "RESULT_BEFORE_STOP" in _notes(session)[0]
+        [note] = _notes(session)
+        assert "RESULT_BEFORE_STOP" in note
+        if boundary in {"capture", "closing_capture"}:
+            assert _DISCOVERED_KEY not in note and "{{secret:GITHUB_TOKEN}}" in note
         if closing is not None:
             return
         if boundary == "settling_admission":
