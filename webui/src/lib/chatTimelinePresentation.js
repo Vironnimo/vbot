@@ -151,3 +151,4 @@ export {
 export { toolDetailPresentation } from '$lib/chatToolDetails.js';
 
 export { reasoningSummaryTitle } from './chatTimelinePresentation/reasoning.js';
+export { currentRunPlan } from './chatTimelinePresentation/plan.js';

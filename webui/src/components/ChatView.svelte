@@ -24,6 +24,7 @@
   import QueuedMessages from './QueuedMessages.svelte';
   import ChatComposer from './ChatComposer.svelte';
   import ComposerGoal from './chat/ComposerGoal.svelte';
+  import ComposerPlan from './chat/ComposerPlan.svelte';
   import ComposerSessionSettings from './chat/ComposerSessionSettings.svelte';
   import SecretGiveForm from './chat/SecretGiveForm.svelte';
   import SecretRequests from './chat/SecretRequests.svelte';
@@ -1269,6 +1270,9 @@
                   canSteer={target.activeSessionState?.status === 'running'}
                   onEditQueuedMessage={actions.handleEditQueuedMessage}
                 />
+                {#if composerAvailable && !liveCallSession}
+                  <ComposerPlan plan={activity.runPlan} />
+                {/if}
                 {#if composerAvailable && !liveCallSession && sessionSettings.view?.goal}
                   <ComposerGoal
                     goal={sessionSettings.view.goal}

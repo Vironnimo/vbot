@@ -694,6 +694,47 @@ describe('ChatTimeline Tools', () => {
       },
     );
 
+    it('shows a plan as a checklist of its well-formed steps', () => {
+      const display = structuredDisplay({
+        details: [
+          {
+            type: 'plan',
+            steps: [
+              { step: 'Read the code', status: 'completed' },
+              { step: 'Fix the bug', status: 'in_progress' },
+              { step: 'No status' },
+              { step: 'Run the tests', status: 'pending' },
+            ],
+          },
+        ],
+      });
+      timeline.render(
+        sessionWithTool([
+          toolItem({
+            id: 'call',
+            name: 'update_plan',
+            arguments: { plan: [] },
+            result: '{"ok": true}',
+            ...{ display },
+          }),
+        ]),
+      );
+
+      openDisclosures('.tool-event');
+      const plans = document.querySelectorAll('.tool-plan');
+      expect(plans).toHaveLength(1);
+      expect(
+        Array.from(plans[0].querySelectorAll('.plan-steps__step'), (row) => [
+          row.querySelector('.plan-steps__marker').getAttribute('aria-label'),
+          row.querySelector('.plan-steps__text').textContent,
+        ]),
+      ).toEqual([
+        [t('chat.plan.status.completed'), 'Read the code'],
+        [t('chat.plan.status.in_progress'), 'Fix the bug'],
+        [t('chat.plan.status.pending'), 'Run the tests'],
+      ]);
+    });
+
     it('starts a long command at two lines and opens it on request', () => {
       // jsdom has no layout: with the 20 px fallback line, 60 px of command
       // exceed two lines and 20 px of output do not matter.

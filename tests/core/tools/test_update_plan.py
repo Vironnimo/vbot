@@ -130,6 +130,4 @@ async def test_display_shows_each_step_with_its_status() -> None:
     payload = display.to_payload(arguments)
 
     assert payload["summary"] == "1/3 done"
-    assert payload["details"][0]["text"] == (
-        "[x] Read the code\n[>] Fix the bug\n[ ] Run the tests"
-    )
+    assert payload["details"] == [{"type": "plan", "steps": arguments["plan"]}]

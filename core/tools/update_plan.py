@@ -19,7 +19,7 @@ from core.tools.tools import (
     ToolDisplay,
     ToolPromptBlockRegistry,
     ToolRegistry,
-    display_text,
+    display_plan,
     tool_success,
 )
 
@@ -86,7 +86,6 @@ _STATUS_ALIASES: Final = {
     "canceled": _CANCELLED,
     "skipped": _CANCELLED,
 }
-_MARKERS: Final = {"completed": "[x]", "in_progress": "[>]", "pending": "[ ]"}
 
 
 @dataclass(frozen=True)
@@ -249,8 +248,7 @@ def _details(arguments: JsonObject, result: JsonObject | None) -> Sequence[JsonO
     steps = plan_steps(arguments)
     if not steps:
         return []
-    lines = [f"{_MARKERS[step.status]} {step.step}" for step in steps]
-    return [display_text("task", text="\n".join(lines))]
+    return [display_plan([{"step": step.step, "status": step.status} for step in steps])]
 
 
 __all__ = [

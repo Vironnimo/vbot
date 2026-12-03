@@ -20,6 +20,7 @@
   import ToolDetailSection from './ToolDetailSection.svelte';
   import ToolDiff from './ToolDiff.svelte';
   import ToolMemoryChanges from './ToolMemoryChanges.svelte';
+  import PlanSteps from './PlanSteps.svelte';
   import ToolNotice from './ToolNotice.svelte';
   import ToolResults from './ToolResults.svelte';
   import { timelineViewState } from './timelineViewState.svelte.js';
@@ -225,6 +226,13 @@
         <ToolResults items={block.items} />
       {:else if block.type === 'memory_changes'}
         <ToolMemoryChanges {block} />
+      {:else if block.type === 'plan'}
+        <div class="teb-row teb-section tool-plan">
+          <div class="teb-section-header">
+            <span class="teb-label">{t('chat.plan.label')}</span>
+          </div>
+          <PlanSteps steps={block.steps} />
+        </div>
       {:else}
         <ToolNotice notice={block} />
       {/if}

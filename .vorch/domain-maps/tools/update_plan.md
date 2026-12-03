@@ -61,9 +61,10 @@ left out; the refusal asks for every step), and a status outside the aliases (`S
 in_progress, completed.`). An unknown status is refused rather than guessed,
 because a wrong guess decides whether Chat asks the Agent to continue.
 
-Display: summary `<done>/<n> done`; details are one `task` text block with a
-line per step, `[x]` completed, `[>]` in progress, `[ ]` pending. A pinned plan
-panel in the WebUI does not exist yet.
+Display: summary `<done>/<n> done`; details are one `plan` block with the
+normalized steps (`tools/display.md`), which the WebUI shows as a checklist in
+the call and pins above the composer for the current Run (`webui/chat.md` ->
+Composer and inputs -> Plan).
 
 ## Agent-facing text
 

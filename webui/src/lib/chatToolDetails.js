@@ -484,7 +484,8 @@ const TEXT_LABELS = new Set([
 // the block's source path; `results` blocks the items a call found, each with
 // a title and optional http(s) link, meta, ISO time and text; `memory_changes` blocks the
 // entries a call added, removed or replaced (with its previous text) in one
-// Memory scope and the history revision that recorded them. Malformed blocks
+// Memory scope and the history revision that recorded them; `plan` blocks an
+// Agent's steps, each `pending`, `in_progress` or `completed`. Malformed blocks
 // and entries, texts without a value and empty lists are dropped.
 export function toolDetailBlocks(tool, { args, result } = {}) {
   const blocks = toolDisplay(tool)?.details;
@@ -559,6 +560,10 @@ export function toolDetailBlocks(tool, { args, result } = {}) {
           ]
         : [];
     }
+    if (block?.type === 'plan') {
+      const steps = planSteps(block);
+      return steps.length > 0 ? [{ type: 'plan', steps }] : [];
+    }
     if (block?.type === 'file_changes' && Array.isArray(block.files)) {
       const files = fileChanges(block.files);
       return files.length > 0 ? [{ type: 'file_changes', files }] : [];
@@ -580,6 +585,28 @@ export function toolDetailBlocks(tool, { args, result } = {}) {
     }
     return [];
   });
+}
+
+const PLAN_STATUSES = new Set(['pending', 'in_progress', 'completed']);
+
+function planSteps(block) {
+  if (!Array.isArray(block?.steps)) return [];
+  return block.steps.flatMap((item) =>
+    isPlainObject(item) &&
+    typeof item.step === 'string' &&
+    item.step &&
+    PLAN_STATUSES.has(item.status)
+      ? [{ step: item.step, status: item.status }]
+      : [],
+  );
+}
+
+// The steps of the plan a Tool call's display carries (`update_plan`), or an
+// empty list when it carries none, such as a call that cleared the plan.
+export function toolPlanSteps(tool) {
+  const blocks = toolDisplay(tool)?.details;
+  if (!Array.isArray(blocks)) return [];
+  return planSteps(blocks.find((block) => block?.type === 'plan'));
 }
 
 function sourceText(source, { args, result }) {

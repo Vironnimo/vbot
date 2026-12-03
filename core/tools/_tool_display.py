@@ -53,6 +53,7 @@ TOOL_DISPLAY_RESULT_FIELDS = ("meta", "time", "text")
 MAX_TOOL_DISPLAY_RESULT_URL_LENGTH = 2048
 TOOL_DISPLAY_MEMORY_SCOPES = frozenset({"agent", "user", "project"})
 TOOL_DISPLAY_MEMORY_CHANGE_OPS = frozenset({"added", "removed", "replaced"})
+TOOL_DISPLAY_PLAN_STATUSES = frozenset({"pending", "in_progress", "completed"})
 
 
 @dataclass(frozen=True)
@@ -269,11 +270,12 @@ class ToolDisplay:
         for block in blocks:
             if not isinstance(block, dict) or block.get("type") not in {
                 "notice",
+                "plan",
                 "results",
                 "text",
             }:
                 raise ValueError(
-                    "Tool display detail_builder must return notice, results or text blocks"
+                    "Tool display detail_builder must return notice, plan, results or text blocks"
                 )
         return blocks
 
@@ -562,6 +564,23 @@ def display_results(items: Sequence[Mapping[str, str | None]]) -> JsonObject:
         if len(shown) == MAX_TOOL_DISPLAY_RESULTS:
             break
     return {"type": "results", "items": shown}
+
+
+def display_plan(steps: Sequence[Mapping[str, str]]) -> JsonObject:
+    """Return one plan detail block: an Agent's step list, each step with its status.
+
+    Each step has its ``step`` text and a ``status`` of ``pending``,
+    ``in_progress`` or ``completed``. The WebUI shows the block as a checklist
+    and pins the current Run's latest plan above the composer.
+    """
+    shown: list[JsonObject] = []
+    for item in steps:
+        text = _normalize_display_value(item.get("step"))
+        status = item.get("status")
+        if not text or status not in TOOL_DISPLAY_PLAN_STATUSES:
+            raise ValueError("Tool display plan step needs text and a known status")
+        shown.append({"step": text, "status": status})
+    return {"type": "plan", "steps": shown}
 
 
 def display_memory_changes(

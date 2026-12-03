@@ -7,6 +7,7 @@ import { timelineToolRuns } from '$lib/chatTimeline.js';
 import { SESSION_WAITING, agentSessionActivity } from '$lib/sessionActivity.js';
 import {
   backgroundTasks,
+  currentRunPlan,
   runningSubAgentCommands,
 } from '$lib/chatTimelinePresentation.js';
 import { formatAgentAddress, qualifyAgentAddress } from '$lib/agentAddress.js';
@@ -22,6 +23,10 @@ export function createChatViewActivity(context) {
   // shared by the timeline, the Activity panel and Sub-Agent reconciliation.
   let activeTimelineItems = $derived(
     visibleTimelineItemsForRender(target.activeSessionState),
+  );
+  // The plan pinned above the composer, from the unflattened Runs.
+  const runPlan = $derived(
+    currentRunPlan(target.activeSessionState?.timelineItems),
   );
   let previousToolRuns = [];
   const toolRuns = $derived.by(() => {
@@ -179,6 +184,9 @@ export function createChatViewActivity(context) {
     },
     get toolRuns() {
       return toolRuns;
+    },
+    get runPlan() {
+      return runPlan;
     },
     get commandStatuses() {
       return displayedCommandStatuses;
