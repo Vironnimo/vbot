@@ -426,34 +426,61 @@ describe('SettingsView editor saving', () => {
     });
   });
 
-  it('keeps a later remote change when an earlier local save response arrives last', async () => {
-    const backend = createSettingsRpcMock();
-    let release;
-    let publish;
-    const transport = async (method, params) => {
-      const result = await backend(method, params);
-      if (method === 'settings.update')
-        await new Promise((resolve) => {
-          release = resolve;
-        });
-      return result;
-    };
-    await mountSubAgents(transport, {
-      subscribeExtensionInvalidations: (listener) => {
-        publish = listener;
-        return () => {};
-      },
-    });
-    setInputValue(DEPTH, '6');
-    getButton('Save').click();
-    await waitForCondition(() => Boolean(release));
-    await backend('settings.update', subagents(7));
-    publish({ owner: null, change: { resource: 'settings' } });
-    await flushAsyncUpdates();
-    release();
-    await waitForCondition(() => document.querySelector(DEPTH).value === '7');
-    expect(getSettingsUpdateCalls()).toHaveLength(1);
-  });
+  it.each(['no event', 'own event', 'pending read', 'remote writer'])(
+    'reconciles a save with its Settings invalidation (%s)',
+    async (order) => {
+      const backend = createSettingsRpcMock();
+      let release;
+      let reads = 0;
+      let publish;
+      const readGate = Promise.withResolvers();
+      const transport = async (method, params) => {
+        if (method === 'settings.get') reads++;
+        const result = await backend(method, params);
+        if (
+          method === 'settings.get' &&
+          reads === 2 &&
+          order === 'pending read'
+        )
+          await readGate.promise;
+        if (method === 'settings.update')
+          await new Promise((resolve) => {
+            release = resolve;
+          });
+        return result;
+      };
+      await mountSubAgents(transport, {
+        subscribeExtensionInvalidations: (listener) => {
+          publish = listener;
+          return () => {};
+        },
+      });
+      setInputValue(DEPTH, '6');
+      getButton('Save').click();
+      await waitForCondition(() => Boolean(release));
+      if (order !== 'no event') {
+        publish({ owner: null, change: { resource: 'settings' } });
+        await flushAsyncUpdates();
+      }
+      if (order === 'remote writer') {
+        await backend('settings.update', subagents(7));
+        publish({ owner: null, change: { resource: 'settings' } });
+        await flushAsyncUpdates();
+      }
+      release();
+      await flushAsyncUpdates();
+      readGate.resolve();
+      await waitForCondition(
+        () =>
+          document.querySelector(DEPTH).value ===
+          (order === 'remote writer' ? '7' : '6'),
+      );
+      await flushAsyncUpdates();
+      if (order !== 'remote writer')
+        expect(reads).toBe(order === 'no event' ? 1 : 2);
+      expect(getSettingsUpdateCalls()).toHaveLength(1);
+    },
+  );
 
   it.each(['appearance', 'timezone'])(
     'keeps independent Settings saves when the %s response arrives last',

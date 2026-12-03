@@ -1,3 +1,4 @@
+import { trackSettingsResponse } from '$lib/settingsResponseOrder.js';
 import { getSettings as reloadDraftSettings } from '$lib/api.js';
 // The editing owner behind every Task Model binding control in Settings: the
 // scoped binding draft and its autosave, the target lists, the selected
@@ -97,12 +98,15 @@ export function createTaskModelEditor({
     read: () => bindings,
     write: replaceBindings,
     toPayload: bindingsPayload,
-    submit: async ({ model_tasks: modelTasks, base }) => {
-      const result = await updateTaskModelSettings(modelTasks, {
-        base: base.model_tasks,
-      });
-      return { ...getSettings(), model_tasks: result.model_tasks ?? {} };
-    },
+    submit: ({ model_tasks: modelTasks, base }) =>
+      trackSettingsResponse(
+        updateTaskModelSettings(modelTasks, { base: base.model_tasks }).then(
+          (result) => ({
+            ...getSettings(),
+            model_tasks: result.model_tasks ?? {},
+          }),
+        ),
+      ),
     // A binding is one choice: its options belong to its target, so a
     // binding saved elsewhere replaces the draft's binding as a whole.
     leafDepth: 1,

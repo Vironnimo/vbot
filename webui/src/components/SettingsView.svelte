@@ -19,6 +19,11 @@
   import Dropdown from './Dropdown.svelte';
   import EmptyState from './ui/EmptyState.svelte';
   import { getSettings } from '$lib/api.js';
+  import {
+    settingsInvalidationOrder,
+    predatesSettingsInvalidation,
+  } from '$lib/settingsResponseOrder.js';
+  import { sameSettingsSections } from '$lib/settingsSave.js';
   import { setApplicationTimeZone } from '$lib/dateTimePrefs.svelte.js';
   import { applyAppearanceSettings } from '$lib/appearancePrefs.svelte.js';
   import { applyArchiveSettings } from '$lib/archiveRetention.svelte.js';
@@ -115,9 +120,11 @@
   let settings = $state(null);
   let loading = $state(true);
   let loadError = $state('');
-  let settingsRevision = 0;
+  let latestInvalidationRead = null;
+  let savedDuringRead = null;
   let refreshingSettings = false;
   let settingsRefreshPending = false;
+  let latestSettingsInvalidation = 0;
   let disposed = false;
   let providerRefreshGeneration = 0;
   let providerRefreshPending = false;
@@ -263,8 +270,10 @@
     loadSettings();
     const unsubscribe = subscribeExtensionInvalidations?.(
       ({ owner, change }) => {
-        if (owner == null && (!change || change.resource === 'settings'))
+        if (owner == null && (!change || change.resource === 'settings')) {
+          latestSettingsInvalidation = settingsInvalidationOrder();
           requestSettingsRefresh();
+        }
       },
     );
     return () => {
@@ -300,8 +309,7 @@
     applyArchiveSettings(nextSettings?.archive);
   }
 
-  function commitSettings(nextSettings, sections) {
-    settingsRevision += 1;
+  function commitSettings(nextSettings, sections, response = nextSettings) {
     // A save owns only these sections or bindings; unrelated response values
     // may predate another editor's completed save.
     const merged = { ...settings };
@@ -315,22 +323,14 @@
     }
     applySettings(merged);
     onSettingsCommit(settings);
-    // The mutation reply may have arrived after a later writer's change
-    // was already published and read. Reconcile after this reply as well.
-    if (subscribeExtensionInvalidations) requestSettingsRefresh();
+    reconcileCommittedSections(response, sections);
   }
 
   function commitGeneralSettings(nextSettings, field) {
-    commitSettings(
-      {
-        general: { ...settings.general, [field]: nextSettings.general[field] },
-      },
-      ['general'],
-    );
+    commitSettings(nextSettings, [`general.${field}`]);
   }
 
-  function commitProviderSettings(nextSettings) {
-    settingsRevision += 1;
+  function commitProviderSettings(nextSettings, response = nextSettings) {
     const refreshAfterCommit = providerRefreshPending;
     providerRefreshGeneration += 1;
     settings = {
@@ -339,12 +339,34 @@
       local_models: nextSettings.local_models,
     };
     onSettingsCommit(settings);
-    if (subscribeExtensionInvalidations) requestSettingsRefresh();
+    reconcileCommittedSections(response, ['providers', 'local_models']);
     if (refreshAfterCommit) {
       // A Model-refresh result may predate another Provider change. Re-read
       // after its commit rather than losing the pending invalidation.
       void refreshProviderSettings().catch(reportSettingsLoadError);
     }
+  }
+
+  function reconcileCommittedSections(response, sections) {
+    if (savedDuringRead) {
+      savedDuringRead.push(...sections);
+      return;
+    }
+    // The server also publishes an invalidation for our own write. The
+    // resulting read already reconciled it if the saved bindings agree.
+    if (
+      predatesSettingsInvalidation(response, latestSettingsInvalidation) &&
+      !settingsRefreshPending &&
+      !(
+        latestInvalidationRead?.invalidation === latestSettingsInvalidation &&
+        sameSettingsSections(
+          latestInvalidationRead.settings,
+          settings,
+          sections,
+        )
+      )
+    )
+      requestSettingsRefresh();
   }
 
   function reportSettingsLoadError(error) {
@@ -411,21 +433,23 @@
     try {
       while (settingsRefreshPending && !disposed) {
         settingsRefreshPending = false;
-        const revision = settingsRevision;
+        const invalidation = latestSettingsInvalidation;
         const providerGeneration = providerRefreshGeneration;
+        savedDuringRead = [];
         let next;
         try {
           next = await getSettings();
         } catch (error) {
+          if (savedDuringRead.length) settingsRefreshPending = true;
           if (!disposed && !settingsRefreshPending)
             reportSettingsLoadError(error);
           continue;
         }
         if (disposed) return;
-        // A local save completed after this read began. Read its result and
-        // any other writer's changes together before updating the editors.
-        if (revision !== settingsRevision) settingsRefreshPending = true;
+        if (!sameSettingsSections(next, settings, savedDuringRead))
+          settingsRefreshPending = true;
         if (settingsRefreshPending) continue;
+        latestInvalidationRead = { invalidation, settings: next };
         if (providerGeneration === providerRefreshGeneration) {
           // This snapshot supersedes any earlier provider-only read.
           providerRefreshGeneration++;
@@ -442,6 +466,7 @@
         onSettingsCommit(settings);
       }
     } finally {
+      savedDuringRead = null;
       refreshingSettings = false;
     }
   }

@@ -2,6 +2,9 @@
 
 Read before adding or changing editable configuration, an existing-record editor, save controls, or navigation that can replace an editor, including Extension-owned pages. This is the shared UI persistence contract; backend validation and storage remain with the owning domain. Source and test paths below are repository-relative; map pointers resolve under `.vorch/domain-maps/`.
 
+
+SettingsView merges each confirmed save into only its submitted sections. A Settings invalidation during a save triggers one read. A late mutation reply and that read cross-check the saved sections in either arrival order. If their values differ, a fresh read resolves the ordering. A save without an intervening invalidation uses the mutation reply.
+
 ## Scope and ownership
 
 - Use the shared autosave mechanism for editable settings and existing configuration records. Extend the existing editor/controller for payload validation and reconciliation; timing, serialization, pending-state tracking, and transition flushing belong to `webui/src/lib/autosave.js`.
@@ -28,7 +31,7 @@ Read before adding or changing editable configuration, an existing-record editor
 
 ## Concurrent writers
 
-- While Settings is open, public Settings invalidations and reconnects refresh the mounted editors. A read overtaken by a local save is fetched again. `createSettingsEditorDraft` adopts a new projection before the autosave effect reads its fields, using the same leaf merge as a conflict. A running save settles its submitted values first. Clean fields follow the server, unrelated unsaved edits stay in place, and conflicting saved edits produce the ordinary conflict notice.
+- While Settings is open, public Settings invalidations and reconnects refresh the mounted editors. A read overtaken by a local save is fetched again if the saved fields differ. `createSettingsEditorDraft` adopts a new projection before the autosave effect reads its fields, using the same leaf merge as a conflict. A running save settles its submitted values first. Clean fields follow the server, unrelated unsaved edits stay in place, and conflicting saved edits produce the ordinary conflict notice.
 
 - Settings editors write through transport-independent `createSettingsDraft` (`webui/src/lib/settingsSave.js`), supplying required `submit` and `reload` callbacks from the App API or page bridge: `fromSettings` projects Settings to draft values, `toPayload` builds the update sections, `read`/`write` access the editor's reactive draft, and `save({ onCommit, onError, setSaving })` runs the save lifecycle. It keeps the origin (the saved values the draft derives from) and sends `toPayload(origin)` as `base` (`settings.md` -> Public surface), so a write that would replace a value changed meanwhile - by another window, an Agent, or a released save that finished after the user left - is refused with `settings_conflict` instead of reverting it. A later editor seeded before a released save landed is the common case. The write is `toPayload(draft, origin)`, so a payload may name only what changed; `submit` replaces `settings.update` for another based writer and resolves to the saved Settings.
 - On a conflict the helper re-reads Settings through `reload`, commits them, and rebases the draft per leaf (`rebaseDraft`): values the draft left alone take the saved ones, values only the draft changed stay, and a value changed on both sides takes the saved one (first committed wins) and shows the `settings.saveConflict` notice. It then retries the remaining edits, at most three writes in all. After a successful write, values edited during the request stay and the others take the returned values. `leafDepth` makes every value that many keys deep one leaf, for values whose parts are only valid together.

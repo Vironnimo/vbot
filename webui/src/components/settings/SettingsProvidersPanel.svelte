@@ -1,4 +1,5 @@
 <script>
+  import { trackSettingsResponse } from '$lib/settingsResponseOrder.js';
   import ProviderConnections from './providers/ProviderConnections.svelte';
   import { t } from '$lib/i18n.js';
   import Button from '../ui/Button.svelte';
@@ -472,7 +473,7 @@
     onError('');
 
     try {
-      const result = await refreshModels();
+      const result = await trackSettingsResponse(refreshModels());
       applyProviderRefreshResult(result);
       await listModels();
       // The operation result remains visible through the app-level toast while
@@ -515,17 +516,20 @@
         .map((provider) => [provider.provider_id, provider.model_count]),
     );
 
-    onCommitProviderSettings({
-      ...settings,
-      providers: {
-        ...settings.providers,
-        items: settings.providers.items.map((provider) =>
-          modelCounts.has(provider.id)
-            ? { ...provider, model_count: modelCounts.get(provider.id) }
-            : provider,
-        ),
+    onCommitProviderSettings(
+      {
+        ...settings,
+        providers: {
+          ...settings.providers,
+          items: settings.providers.items.map((provider) =>
+            modelCounts.has(provider.id)
+              ? { ...provider, model_count: modelCounts.get(provider.id) }
+              : provider,
+          ),
+        },
       },
-    });
+      result,
+    );
   }
 
   function getRefreshedProviders(result) {

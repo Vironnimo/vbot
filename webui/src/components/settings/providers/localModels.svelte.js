@@ -153,13 +153,16 @@ export function createLocalProviderModels(context) {
         if (limit === null) delete windows[id];
         else windows[id] = limit;
       }
-      context.onCommitProviderSettings({
-        ...context.settings,
-        local_models: {
-          ...context.settings.local_models,
-          context_windows: windows,
+      context.onCommitProviderSettings(
+        {
+          ...context.settings,
+          local_models: {
+            ...context.settings.local_models,
+            context_windows: windows,
+          },
         },
-      });
+        saved,
+      );
       context.onError('');
       for (const [id, raw] of Object.entries(submitted)) {
         if (localContextDrafts[id] === raw) delete localContextDrafts[id];

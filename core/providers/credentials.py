@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable, Mapping
+from copy import copy
 
 from core.providers.account_catalogs import (
     OAUTH_CATALOG_GRANT,
@@ -70,6 +71,15 @@ class ProviderCredentialResolver:
         # applies to the next listing/request without a restart. ``None``
         # means "no overrides" — type defaults apply.
         self._enabled_overrides_loader = enabled_overrides_loader
+
+    def snapshot_connection_settings(
+        self, overrides: Mapping[str, bool] | None = None
+    ) -> ProviderCredentialResolver:
+        """Read Connection status against one already-loaded Settings document."""
+        enabled = dict(self._enabled_overrides() if overrides is None else overrides)
+        view = copy(self)
+        view._enabled_overrides_loader = lambda: enabled
+        return view
 
     def reload_fallback_credentials(self, fallback_credentials: Mapping[str, str]) -> None:
         """Replace the data-dir credential snapshot without replacing this resolver.

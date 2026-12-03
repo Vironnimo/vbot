@@ -17,28 +17,10 @@ from server.rpc.errors import (
 JsonObject = dict[str, Any]
 
 
-def _provider_has_credentials(runtime: Any, provider_id: str) -> bool:
-    return bool(runtime.has_provider_credentials(provider_id))
-
-
-def _connection_has_credentials(runtime: Any, provider_id: str, connection_id: str) -> bool:
-    return bool(runtime.provider_credentials.has_credentials(provider_id, connection_id))
-
-
-def _connection_is_enabled(runtime: Any, provider_id: str, connection_id: str) -> bool:
-    return bool(runtime.provider_credentials.is_connection_enabled(provider_id, connection_id))
-
-
-def _connection_is_added(runtime: Any, provider_id: str, connection_id: str) -> bool:
-    resolver = runtime.provider_credentials
-    is_connection_added = getattr(resolver, "is_connection_added", None)
-    if callable(is_connection_added):
-        return bool(is_connection_added(provider_id, connection_id))
-    return bool(resolver.has_credentials(provider_id, connection_id))
-
-
-def _connection_is_usable(runtime: Any, provider_id: str, connection_id: str) -> bool:
-    return bool(runtime.provider_credentials.is_usable(provider_id, connection_id))
+def _connection_is_added(credentials: Any, provider_id: str, connection_id: str) -> bool:
+    if callable(is_added := getattr(credentials, "is_connection_added", None)):
+        return bool(is_added(provider_id, connection_id))
+    return bool(credentials.has_credentials(provider_id, connection_id))
 
 
 def _connection_reachability(runtime: Any, connection_id: str) -> bool | None:
@@ -150,13 +132,13 @@ def _device_flow_active(engine: Any, account: Account) -> bool:
 
 
 def _connection_accounts_response(
-    runtime: Any,
+    credentials: Any,
     provider_id: str,
     connection: Any,
 ) -> list[JsonObject]:
     """Return the connection's account list as public payload entries."""
 
-    accounts = runtime.provider_credentials.list_accounts(provider_id, connection.id)
+    accounts = credentials.list_accounts(provider_id, connection.id)
     return [
         {
             "id": account.id,
@@ -168,43 +150,47 @@ def _connection_accounts_response(
     ]
 
 
-def _connection_response(runtime: Any, provider_id: str, connection: Any) -> JsonObject:
+def _connection_response(
+    runtime: Any, credentials: Any, provider_id: str, connection: Any
+) -> JsonObject:
     connection_id = f"{provider_id}:{connection.id}"
     response = {
         "id": connection_id,
         "provider_id": provider_id,
         "type": connection.type,
         "label": connection.label,
-        "enabled": _connection_is_enabled(runtime, provider_id, connection_id),
-        "usable": _connection_is_usable(runtime, provider_id, connection_id),
-        "accounts": _connection_accounts_response(runtime, provider_id, connection),
+        "enabled": credentials.is_connection_enabled(provider_id, connection_id),
+        "usable": credentials.is_usable(provider_id, connection_id),
+        "accounts": _connection_accounts_response(credentials, provider_id, connection),
     }
     if getattr(connection, "auto_refresh", False):
         response["reachable"] = _connection_reachability(runtime, connection_id)
     if getattr(connection, "type", "") in {"none", "external"}:
-        response["added"] = _connection_is_added(runtime, provider_id, connection_id)
+        response["added"] = _connection_is_added(credentials, provider_id, connection_id)
     if getattr(connection, "type", "") == "external":
         response.update(_external_connection_fields(runtime, provider_id, connection))
     return response
 
 
-def _provider_settings_connection(runtime: Any, provider: Any, connection: Any) -> JsonObject:
+def _provider_settings_connection(
+    runtime: Any, credentials: Any, provider: Any, connection: Any
+) -> JsonObject:
     provider_id = provider.id
     connection_id = f"{provider_id}:{connection.id}"
     response = {
         "id": connection_id,
         "type": connection.type,
         "label": connection.label,
-        "configured": _connection_has_credentials(runtime, provider_id, connection_id),
-        "enabled": _connection_is_enabled(runtime, provider_id, connection_id),
-        "usable": _connection_is_usable(runtime, provider_id, connection_id),
+        "configured": credentials.has_credentials(provider_id, connection_id),
+        "enabled": credentials.is_connection_enabled(provider_id, connection_id),
+        "usable": credentials.is_usable(provider_id, connection_id),
         "model_probe_available": bool(_connection_models_endpoint(connection, provider)),
-        "accounts": _connection_accounts_response(runtime, provider_id, connection),
+        "accounts": _connection_accounts_response(credentials, provider_id, connection),
     }
     if getattr(connection, "auto_refresh", False):
         response["reachable"] = _connection_reachability(runtime, connection_id)
     if getattr(connection, "type", "") in {"none", "external"}:
-        response["added"] = _connection_is_added(runtime, provider_id, connection_id)
+        response["added"] = _connection_is_added(credentials, provider_id, connection_id)
     if getattr(connection, "type", "") == "external":
         response.update(_external_connection_fields(runtime, provider_id, connection))
     if getattr(connection, "type", "") == "api_key":

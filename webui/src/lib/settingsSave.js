@@ -45,6 +45,21 @@ function sameValue(left, right) {
   return [...keys].every((key) => sameValue(left[key], right[key]));
 }
 
+// A mutation response owns only the sections or individual bindings it saved.
+export function sameSettingsSections(left, right, sections) {
+  for (const section of sections) {
+    const [key, child] = section.split('.');
+    if (
+      !sameValue(
+        child ? left[key]?.[child] : left[key],
+        child ? right[key]?.[child] : right[key],
+      )
+    )
+      return false;
+  }
+  return true;
+}
+
 function mergeLeaves(draft, origin, saved, path, options) {
   // If a lost response belonged to a committed write, later local edits
   // derive from that submitted value, including an edit back to the old value.
