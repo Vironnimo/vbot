@@ -922,7 +922,8 @@ describe('TerminalsView rendering and input', () => {
       { focused: false, maximized: false, hidden: true },
     ]);
     // Maximize is a deterministic user action: its fit resizes the PTY
-    // without the debounce.
+    // on the layout frame without the socket debounce.
+    await flushAnimationFrames();
     await waitFor(() => terminalResizeMock.mock.calls.length > 0);
     expect(terminalResizeMock).toHaveBeenCalledWith('term-1', 100, 32);
 
@@ -952,8 +953,15 @@ describe('TerminalsView rendering and input', () => {
     terminalResizeMock.mockClear();
 
     // 300 columns at the base font exceed the PTY limit: the font grows.
-    fixtureState.mockHostWidth = 2400;
-    fireResize();
+    const fit = fitAddons[0].fit;
+    fit.mockClear();
+    for (let width = 1700; width <= 2400; width += 100) {
+      fixtureState.mockHostWidth = width;
+      fireResize();
+    }
+    await flushAnimationFrames();
+    // One pass at the base font and one pass at the enlarged font.
+    expect(fit).toHaveBeenCalledTimes(2);
     await wait(120);
     expect(xterm.options.fontSize).toBeGreaterThan(12);
     expect(terminalResizeMock).toHaveBeenLastCalledWith('term-1', 240, 25);
@@ -961,8 +969,7 @@ describe('TerminalsView rendering and input', () => {
     // Shrinking again returns to the base font instead of keeping it large.
     fixtureState.mockHostWidth = 400;
     fireResize();
-    await Promise.resolve();
-    flushSync();
+    await flushAnimationFrames();
     expect(xterm.options.fontSize).toBe(12);
     expect(terminalResizeMock).toHaveBeenCalledTimes(1);
     await wait(120);
@@ -1017,7 +1024,32 @@ describe('TerminalsView rendering and input', () => {
     expect(terminalResizeMock).not.toHaveBeenCalled();
 
     // Typing makes this tile the one the PTY follows again.
+    // A fresh snapshot is still rendering when the operator claims the
+    // tile. Remote title updates repeat its grid before and after a frame.
+    let finishSnapshot;
+    xterm.write.mockImplementationOnce((_data, done) => {
+      finishSnapshot = done;
+    });
+    streams[0].handlers.onEvent({
+      type: 'terminal_ready',
+      sequence: 4,
+      ansi: 'snapshot',
+      terminal: terminal({ columns: 100, rows: 32 }),
+    });
+    function remoteState(sequence, title) {
+      streams[0].handlers.onEvent({
+        type: 'terminal_state',
+        sequence,
+        terminal: terminal({ columns: 90, rows: 30, title }),
+      });
+    }
+    remoteState(5, 'new size');
     xterm.onDataCallback('x');
+    remoteState(6, 'working');
+    await flushAnimationFrames();
+    remoteState(7, 'finished');
+    finishSnapshot();
+    await flushAnimationFrames();
     await wait(120);
     expect([xterm.cols, xterm.rows]).toEqual([100, 32]);
     expect(xterm.options.fontSize).toBe(12);

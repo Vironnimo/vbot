@@ -175,14 +175,28 @@ vi.mock('@xterm/addon-fit', () => ({
 class MockResizeObserver {
   constructor(callback) {
     this.callback = callback;
+    this.hosts = new Set();
     resizeObservers.push(this);
   }
-  observe() {
-    this.callback();
+  observe(host) {
+    this.hosts.add(host);
+    this.fire();
   }
-  disconnect() {}
+  unobserve(host) {
+    this.hosts.delete(host);
+  }
+  disconnect() {
+    this.hosts.clear();
+  }
   fire() {
-    this.callback();
+    if (this.hosts.size) {
+      this.callback(
+        [...this.hosts].map((target) => ({
+          target,
+          contentRect: { width: mockHostWidth, height: mockHostHeight },
+        })),
+      );
+    }
   }
 }
 
