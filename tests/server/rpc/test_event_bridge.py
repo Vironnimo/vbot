@@ -570,9 +570,12 @@ async def test_run_bridge_recovers_lag_during_projection(
             assert run.subscriber_count == 1
             run.emit(RUN_STARTED_EVENT, {"status": "running"})
         await asyncio.wait_for(projecting.wait(), timeout=1)
-        # Overflow both the live queue and retained replay while projection waits.
+        # Discard deltas at live fan-out, even while the bridge is busy; a
+        # historical reader instead resumes after those events leave retention.
         for index in range(4):
             run.emit(TOOL_CALL_OUTPUT_EVENT, {"text": str(index)})
+        if phase == "live":
+            assert run.subscriber_count == 1
         run.emit(ASSISTANT_OUTPUT_EVENT, {"message": {"content": "Finished output"}})
         if complete_during_projection:
             # Completion also compacts retained events before replay can catch up.

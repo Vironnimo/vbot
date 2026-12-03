@@ -280,13 +280,25 @@ async def test_snapshot_survives_replay_eviction_and_patches_only_new_text(
             }
         ]
         assert len(frame) < 1800
+
+        # A reconnect can materialize pending chunks between frames. Both
+        # readers must still see a later canonical replacement, even when
+        # it diverges after the last full snapshot the first reader used.
+        async with aclosing(sse_timeline(state, active, batch_interval_seconds=0)) as other:
+            reconnected = data(await anext(other))
+            assert reconnected["items"][0]["items"][0]["content"] == child["content"] + "tail"
+        active.emit("assistant_output", {"message": {"content": child["content"] + "final"}})
+        settled = data(await anext(stream))
+        update = settled["child_updates"][0]
+        assert settled["base_sequence"] == patch["sequence"]
+        assert update["set"]["content"] == child["content"] + "final"
         active.mark_completed(None)
         assert active.timeline is None
         terminal = data(await anext(stream))
         assert terminal["terminal"] is True
         assert terminal["run"]["status"] == "completed"
         assert projection is not None
-        assert projection.snapshot()[0]["items"][0]["content"].endswith("tail")
+        assert projection.snapshot()[0]["items"][0]["content"].endswith("final")
         with pytest.raises(StopAsyncIteration):
             await anext(stream)
 
@@ -359,14 +371,14 @@ async def test_timeline_delivers_after_idle_and_batches_a_burst(monkeypatch) -> 
     now = 0.0
     waits = []
 
-    async def sleep(delay: float) -> None:
+    async def batch(_run: Run, delay: float) -> None:
         nonlocal now
         waits.append(delay)
         active.emit("assistant_output_delta", {"content_delta": "c"})
         now += delay
 
     monkeypatch.setattr(timeline, "monotonic", lambda: now)
-    monkeypatch.setattr(timeline, "_sleep", sleep)
+    monkeypatch.setattr(timeline, "_wait_for_batch", batch)
     async with aclosing(sse_timeline(SimpleNamespace(file_delivery=None), active)) as stream:
         initial = data(await anext(stream))
         now = 0.120

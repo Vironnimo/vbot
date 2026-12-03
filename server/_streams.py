@@ -392,10 +392,23 @@ def _replay_after_sequence(request: Request) -> int:
 
 async def _public_run_event(event: RunEvent, file_delivery: FileDelivery | None) -> JsonObject:
     data = event.to_dict()
-    # Only the exact one-string delta shape skips metadata projection. An
-    # extended event takes the full path even when its type names a text delta.
+    # Only known, string-only shapes skip recursive private metadata filtering.
     field = _TEXT_DELTA_FIELDS.get(event.type)
     if field is not None and len(event.payload) == 1 and isinstance(event.payload.get(field), str):
+        return data
+    if (
+        event.type == "tool_call_delta"
+        and "tool_call_id" in event.payload
+        and event.payload.keys()
+        <= {"tool_call_id", "previous_tool_call_id", "name_delta", "arguments_delta"}
+        and all(isinstance(value, str) for value in event.payload.values())
+    ):
+        return data
+    if (
+        event.type == "tool_call_output"
+        and event.payload.keys() == {"tool_call_id", "command_id", "output"}
+        and all(isinstance(value, str) for value in event.payload.values())
+    ):
         return data
     return cast(
         JsonObject,

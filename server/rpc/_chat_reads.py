@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
@@ -132,6 +133,7 @@ class _ChatHistoryProjection:
     messages: list[JsonObject]
     background_command_statuses: JsonObject
     context_usage: JsonObject | None
+    timeline: JsonObject | None = None
 
 
 @dataclass(frozen=True)
@@ -155,6 +157,7 @@ class _ChatHistoryRead:
     subagent_sessions: dict[SessionAddress, str] | None = None
     agent_name: str | None = None
     session_model: str | None = None
+    stored_policy: JsonObject | None = None
 
 
 async def _chat_run_result(state: Any, params: JsonObject) -> JsonObject:
@@ -281,7 +284,7 @@ async def _chat_history(state: Any, params: JsonObject, *, timeline: bool = Fals
                 before is None
                 and state.runtime.command_manager.has_unfinished_background(besides=address)
             )
-            read = await state.runtime.chat_sessions.run_async(
+            read: _ChatHistoryRead = await state.runtime.chat_sessions.run_async(
                 _read_chat_history,
                 state,
                 address,
@@ -293,8 +296,6 @@ async def _chat_history(state: Any, params: JsonObject, *, timeline: bool = Fals
                 complete_runs=timeline,
                 include_inherited=include_inherited,
             )
-            if before is None and not read.history.unchanged:
-                read = await _with_session_agent(state, address, read)
             latest_run = chat_runs.active_run(
                 agent_id=agent_id, session_id=session_id, project_id=project_id
             )
@@ -318,21 +319,33 @@ async def _chat_history(state: Any, params: JsonObject, *, timeline: bool = Fals
             else None
         )
         history = read.history
-        projection = (
-            None
-            if history.unchanged
-            else await _CHAT_RPC_WORKERS.for_owner(address).run(
+        _name_automations(state, history.runs)
+
+        async def project() -> _ChatHistoryProjection | None:
+            if history.unchanged and not timeline:
+                return None
+            return await _CHAT_RPC_WORKERS.for_owner(address).run(
                 _project_chat_history,
                 history,
                 file_delivery=state.file_delivery,
+                timeline=timeline,
+                active_snapshot=live_timeline,
+                child_limit=child_limit,
+                newest=before is None,
             )
-        )
-        if projection is not None:
-            _name_automations(state, projection.messages)
-        reflection_runs = (
-            None
-            if read.reflection_runs is None
-            else await _with_learning_outcomes(state, address, read.reflection_runs)
+
+        async def agent_facts() -> _ChatHistoryRead:
+            if before is None and not history.unchanged:
+                return await _with_session_agent(state, address, read)
+            return read
+
+        async def learning_outcomes() -> list[JsonObject] | None:
+            if read.reflection_runs is None:
+                return None
+            return await _with_learning_outcomes(state, address, read.reflection_runs)
+
+        projection, read, reflection_runs = await asyncio.gather(
+            project(), agent_facts(), learning_outcomes()
         )
     except Exception as exc:
         raise _map_expected_error(exc) from exc
@@ -350,7 +363,7 @@ async def _chat_history(state: Any, params: JsonObject, *, timeline: bool = Fals
     }
     if history.page.before_cursor is not None:
         response["next_before"] = history.page.before_cursor
-    if projection is not None:
+    if projection is not None and not history.unchanged:
         # Whole-session provider-reported token fields: the page above may be
         # a slice, but these always cover the full transcript.
         response["session_usage"] = history.session_usage
@@ -391,22 +404,10 @@ async def _chat_history(state: Any, params: JsonObject, *, timeline: bool = Fals
     if active_run is not None:
         response["active_run"] = active_run
     if timeline:
-        from server.rpc.payloads import remove_opaque_provider_metadata_async
-        from server.timeline import project_timeline_history
-
-        if live_timeline is not None:
-            live_timeline = await remove_opaque_provider_metadata_async(
-                live_timeline, run_id=live_timeline["run_id"], file_delivery=state.file_delivery
-            )
+        assert projection is not None and projection.timeline is not None
         if active_run is not None and child_limit:
             active_run["timeline_url"] += f"?child_limit={child_limit}"
-        return await _CHAT_RPC_WORKERS.for_owner(address).run(
-            project_timeline_history,
-            response,
-            live_timeline,
-            child_limit,
-            context_messages=history.context_messages if before is None else (),
-        )
+        response.update(projection.timeline)
     return response
 
 
@@ -524,6 +525,11 @@ def _read_chat_history(
         None,
         None if active_reviews is None else _read_reflection_runs(state, session, active_reviews),
         subagent_sessions=subagent_sessions,
+        stored_policy=state.runtime.chat_sessions.metadata_value(
+            address, COMPACTION_POLICY_META_KEY
+        )
+        if before is None
+        else None,
     )
 
 
@@ -547,12 +553,11 @@ async def _with_session_agent(
             if binding is not None
             else read
         )
-    stored_policy = await sessions.metadata_value_async(address, COMPACTION_POLICY_META_KEY)
 
     def project() -> _ChatHistoryRead:
         return replace(
             read,
-            compaction_policy=_session_compaction_policy(state, stored_policy, agent),
+            compaction_policy=_session_compaction_policy(state, read.stored_policy, agent),
             context_window=_agent_context_window(state, agent),
             agent_name=getattr(agent, "name", None),
             session_model=getattr(agent, "model", None),
@@ -758,9 +763,19 @@ def _subagent_background_commands(
 
 
 def _project_chat_history(
-    history: SessionChatHistorySnapshot, *, file_delivery: Any
+    history: SessionChatHistorySnapshot,
+    *,
+    file_delivery: Any,
+    timeline: bool,
+    active_snapshot: JsonObject | None,
+    child_limit: int,
+    newest: bool,
 ) -> _ChatHistoryProjection:
+    from server.rpc.payloads import remove_opaque_provider_metadata, windowed_history_message
+    from server.timeline import project_timeline_history
+
     page = history.page
+    project_record = windowed_history_message if child_limit else history_message
     messages = [
         {
             **record,
@@ -773,24 +788,36 @@ def _project_chat_history(
             **({"history_run_id": page.record_run_ids[index]} if page.record_run_ids else {}),
         }
         for index, message in enumerate(page.messages)
-        if (record := history_message(message, file_delivery=file_delivery)) is not None
+        if (record := project_record(message, file_delivery=file_delivery)) is not None
     ]
     # The first User message of a Run an Automation started is its prompt.
     automations = {run["run_id"]: run["automation"] for run in history.runs if "automation" in run}
     for message in messages:
         if message.get("role") == "user" and message.get("history_run_id") in automations:
             message["automation"] = automations.pop(message["history_run_id"])
+    semantic = None
+    if timeline:
+        semantic = project_timeline_history(
+            {"messages": messages, "runs": list(history.runs), "incremental": history.incremental},
+            remove_opaque_provider_metadata(active_snapshot, file_delivery=file_delivery),
+            child_limit,
+            context_messages=history.context_messages if newest else (),
+            deferred_files=file_delivery if child_limit else None,
+        )
     return _ChatHistoryProjection(
-        messages=messages,
+        timeline=semantic,
+        messages=semantic["messages"] if semantic is not None else messages,
         background_command_statuses=background_command_statuses(history.background_records),
-        context_usage=latest_session_context_usage(list(history.context_messages)),
+        context_usage=None
+        if history.unchanged
+        else latest_session_context_usage(list(history.context_messages)),
     )
 
 
-def _name_automations(state: Any, messages: list[JsonObject]) -> None:
-    """Add its current name to each Automation prompt whose Automation still exists."""
-    for message in messages:
-        automation = message.get("automation")
+def _name_automations(state: Any, runs: Iterable[JsonObject]) -> None:
+    """Resolve Automation names on the loop before the worker folds their prompts."""
+    for run in runs:
+        automation = run.get("automation")
         if automation is None:
             continue
         try:
