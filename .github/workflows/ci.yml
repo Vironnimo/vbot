@@ -109,13 +109,17 @@ jobs:
           import shutil
           from pathlib import Path
 
-          from core.permissions.commands.commands import CommandAnalyzer
+          from core.permissions.commands.commands import CommandAnalyzer, PowerShellHelperLimits
 
           async def warm_parser():
               executable = shutil.which("pwsh")
               if executable is None:
                   return
-              analyzer = CommandAnalyzer(powershell_executable=Path(executable))
+              # A fresh runner may still be building PowerShell's module discovery cache.
+              analyzer = CommandAnalyzer(
+                  powershell_executable=Path(executable),
+                  limits=PowerShellHelperLimits(start_seconds=60, request_seconds=60),
+              )
               try:
                   await analyzer.analyze(
                       "Get-Location; Start-BitsTransfer -Source sample.txt -Destination copy.txt",
