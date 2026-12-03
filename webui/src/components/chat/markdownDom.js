@@ -7,17 +7,29 @@ import CopyButton from '../ui/CopyButton.svelte';
 // latter, and must survive an unchanged block or growing text node.
 // HTML comes exclusively from the Markdown renderer, which disables raw HTML.
 function createMarkdownDom(target) {
-  let records = [];
-  let previousHtml = null;
+  let stable = [];
+  let active = [];
+  let prefix = null;
+  let previousDocument;
   let previousReferences;
   const sourceByNode = new WeakMap();
 
+  function parse(html, references) {
+    if (!html) return [];
+    const template = document.createElement('template');
+    template.innerHTML = html;
+    references?.decorate(template.content);
+    const sources = [...template.content.childNodes];
+    return sources;
+  }
+
+  // Equal children can still belong to a changed block. Let every retained
+  // record release its previous source tree, including its parent links.
   function adoptSource(record, source) {
     record.source = source;
     sourceByNode.set(record.node, source);
-    for (let index = 0; index < record.children.length; index += 1) {
-      adoptSource(record.children[index], source.childNodes[index]);
-    }
+    for (let i = 0; i < record.children.length; i++)
+      adoptSource(record.children[i], source.childNodes[i]);
   }
 
   function reconcile(parent, previous, sources) {
@@ -59,13 +71,10 @@ function createMarkdownDom(target) {
             record.node.nodeValue = source.nodeValue;
           }
           record.source = source;
+          sourceByNode.set(record.node, source);
         } else {
-          // Retain only the latest parsed source tree. Keeping an unchanged
-          // node from an earlier parse also retains that entire old document
-          // through its parent links, multiplying memory across stream chunks.
           adoptSource(record, source);
         }
-        sourceByNode.set(record.node, source);
         next.push(record);
       } else {
         const node = source.cloneNode(false);
@@ -82,14 +91,33 @@ function createMarkdownDom(target) {
 
   return {
     sourceAttribute: (node, name) => sourceByNode.get(node)?.getAttribute(name),
-    update(html, references) {
-      if (html === previousHtml && references === previousReferences) return;
+    update(rendered, references) {
+      if (rendered === previousDocument && references === previousReferences)
+        return [];
+      const nextPrefix = rendered.prefix ?? null;
+      const reuse =
+        references === previousReferences &&
+        active.every((record) => record.node.parentNode === target) &&
+        (prefix === nextPrefix || (nextPrefix && rendered.base === prefix));
+      const previous = reuse ? active : [...stable, ...active];
+      if (!reuse) stable = [];
+      const added = parse(
+        reuse && prefix === nextPrefix
+          ? ''
+          : reuse
+            ? rendered.addedHtml
+            : nextPrefix?.html,
+        references,
+      );
+      const tail = parse(rendered.tailHtml ?? rendered.html, references);
+      const next = reconcile(target, previous, [...added, ...tail]);
+      for (let index = 0; index < added.length; index++)
+        stable.push(next[index]);
+      active = next.slice(added.length);
+      prefix = nextPrefix;
+      previousDocument = rendered;
       previousReferences = references;
-      previousHtml = html;
-      const template = document.createElement('template');
-      template.innerHTML = html;
-      references?.decorate(template.content);
-      records = reconcile(target, records, [...template.content.childNodes]);
+      return [...new Set([...previous, ...next].map((record) => record.node))];
     },
   };
 }
@@ -134,7 +162,8 @@ function addressHint(link, dom) {
 // update only mounts/destroys controls whose own content actually changed.
 export function renderMarkdownDom(target, options) {
   const dom = createMarkdownDom(target);
-  const decorations = new Map();
+  const decorationsByRoot = new Map();
+  let previousOptions;
   let caret;
 
   let currentReferences;
@@ -151,14 +180,54 @@ export function renderMarkdownDom(target, options) {
     if (currentReferences && !options.references)
       target.removeEventListener('click', activateReference);
     currentReferences = options.references;
+    const changed = dom.update(options.document, currentReferences);
+    // A locale or file-link mode change also refreshes the stable controls.
+    const roots =
+      previousOptions &&
+      [
+        'copyLabel',
+        'copiedLabel',
+        'fileLinks',
+        'previewHint',
+        'actionsHint',
+        'externalLabel',
+      ].every((key) => previousOptions[key] === options[key])
+        ? changed
+        : new Set([...changed, ...target.children]);
+    previousOptions = options;
+    for (const root of roots) {
+      if (root.nodeType !== Node.ELEMENT_NODE || root === caret) continue;
+      const decorations = decorationsByRoot.get(root) ?? new Map();
+      if (root.parentNode === target) decorateRoot(root, decorations, options);
+      else {
+        for (const decoration of decorations.values()) decoration.destroy();
+        decorations.clear();
+      }
+      if (decorations.size) decorationsByRoot.set(root, decorations);
+      else decorationsByRoot.delete(root);
+    }
+    if (options.caret) {
+      if (!caret) {
+        caret = document.createElement('span');
+        caret.className = 'streaming-caret';
+        caret.setAttribute('aria-hidden', 'true');
+      }
+      if (target.lastChild !== caret) target.append(caret);
+    } else {
+      caret?.remove();
+    }
+  }
+
+  function decorateRoot(root, decorations, options) {
     const { document: rendered, fileLinks, copyLabel, copiedLabel } = options;
-    dom.update(rendered.html, currentReferences);
     const wanted = new Map();
-    for (const slot of target.querySelectorAll('[data-markdown-code-index]')) {
+    for (const slot of root.querySelectorAll('[data-markdown-code-index]')) {
       const block = rendered.codeBlocks[Number(slot.dataset.markdownCodeIndex)];
       if (!block?.copyable || !block.text) continue;
       wanted.set(slot, {
-        signature: JSON.stringify(['code', block.text, copyLabel, copiedLabel]),
+        signature: block.text,
+        copyLabel,
+        copiedLabel,
         mount() {
           const button = mount(CopyButton, {
             target: slot,
@@ -173,7 +242,7 @@ export function renderMarkdownDom(target, options) {
         },
       });
     }
-    for (const link of target.querySelectorAll('a:not([data-file-external])')) {
+    for (const link of root.querySelectorAll('a:not([data-file-external])')) {
       const href = link.getAttribute('href') || '';
       // A link within the page leads nowhere to show; its host owns its hint
       // (Swarm's post, Wiki page and participant references).
@@ -257,7 +326,14 @@ export function renderMarkdownDom(target, options) {
       });
     }
     for (const [node, decoration] of decorations) {
-      if (wanted.get(node)?.signature === decoration.signature) continue;
+      const next = wanted.get(node);
+      if (
+        next &&
+        next.signature === decoration.signature &&
+        next.copyLabel === decoration.copyLabel &&
+        next.copiedLabel === decoration.copiedLabel
+      )
+        continue;
       decoration.destroy();
       decorations.delete(node);
     }
@@ -265,18 +341,10 @@ export function renderMarkdownDom(target, options) {
       if (decorations.has(node)) continue;
       decorations.set(node, {
         signature: decoration.signature,
+        copyLabel: decoration.copyLabel,
+        copiedLabel: decoration.copiedLabel,
         destroy: decoration.mount(),
       });
-    }
-    if (options.caret) {
-      if (!caret) {
-        caret = document.createElement('span');
-        caret.className = 'streaming-caret';
-        caret.setAttribute('aria-hidden', 'true');
-      }
-      if (target.lastChild !== caret) target.append(caret);
-    } else {
-      caret?.remove();
     }
   }
 
@@ -285,8 +353,10 @@ export function renderMarkdownDom(target, options) {
     update,
     destroy() {
       target.removeEventListener('click', activateReference);
-      for (const decoration of decorations.values()) decoration.destroy();
-      decorations.clear();
+      for (const decorations of decorationsByRoot.values()) {
+        for (const decoration of decorations.values()) decoration.destroy();
+      }
+      decorationsByRoot.clear();
     },
   };
 }

@@ -147,7 +147,13 @@ describe('MarkdownContent', () => {
       class: 'msg-markdown',
       caret: true,
     });
-    mountedComponent = mount(MarkdownContent, { target: document.body, props });
+    const decorated = [];
+    const references = { decorate: (root) => decorated.push(root.textContent) };
+    mountedComponent = mount(MarkdownContent, {
+      target: document.body,
+      props,
+      context: new Map([['sessionMarkdownReferences', () => references]]),
+    });
     flushSync();
     const paragraph = document.querySelector('p');
     const copy = document.querySelector('.msg-code__copy');
@@ -158,12 +164,16 @@ describe('MarkdownContent', () => {
         .previousElementSibling;
     const text = tail.firstChild;
     link.focus();
+    decorated.length = 0;
     props.source += ' answer';
     flushSync();
     expect(document.querySelector('p')).toBe(paragraph);
     expect(document.querySelector('.msg-code__copy')).toBe(copy);
     expect(document.querySelector('[data-file-external]')).toBe(external);
     expect(document.activeElement).toBe(link);
+    expect(decorated.join('')).toContain('Growing answer');
+    expect(decorated.join('')).not.toContain('Stable paragraph');
+    expect(decorated.join('')).not.toContain('const answer = 42');
     expect(tail.firstChild).toBe(text);
     expect(text.data).toBe('Growing answer');
     copy.click();

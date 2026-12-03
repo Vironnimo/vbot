@@ -122,6 +122,7 @@ export const runFooterGroups = (
   let group = [];
   let spanStartMs = null;
   const flush = () => {
+    group.reverse();
     group.forEach((run, index) =>
       groups.set(run.id, index === group.length - 1 ? group : []),
     );
@@ -142,11 +143,43 @@ export const runFooterGroups = (
           (index === runs.length - 1 ? workStartedAt : null),
       );
     }
-    group.unshift(run);
+    group.push(run);
   }
   flush();
   return groups;
 };
+
+// Streaming normally replaces just the final Run. Its content and counts
+// change the footer details; only its span start can change which Runs share
+// that footer. Keep all preceding group arrays in that case.
+export function createRunFooterLookup() {
+  let previousItems = [];
+  let previousStart;
+  let groups = new Map();
+  return (items, workStartedAt) => {
+    const tail = items.at(-1);
+    const previous = previousItems.at(-1);
+    if (
+      tail?.type === 'assistant_run' &&
+      previous?.type === 'assistant_run' &&
+      tail.id === previous.id &&
+      tail.timing?.work_started_at === previous.timing?.work_started_at &&
+      workStartedAt === previousStart &&
+      items.length === previousItems.length &&
+      items.every(
+        (item, index) =>
+          index === items.length - 1 || item === previousItems[index],
+      )
+    ) {
+      const lastGroup = groups.get(tail.id).with(-1, tail);
+      return (id) => (id === tail.id ? lastGroup : groups.get(id));
+    }
+    groups = runFooterGroups(items, { workStartedAt });
+    previousItems = items;
+    previousStart = workStartedAt;
+    return (id) => groups.get(id);
+  };
+}
 
 // Footer line for an assistant run: status · duration · end
 // time. The duration ticks live while the work is going on (driven by the

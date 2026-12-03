@@ -706,7 +706,9 @@ export function createChatScrollController(
     }
     if (!virtualActive) {
       plannedLayoutKey = null;
-      return stableEntries(items.map((item) => ({ key: item.id, item })));
+      return stableEntries(
+        items.map((item, index) => ({ key: item.id, item, index })),
+      );
     }
     const { entries, layoutKey } = rowWindow.plan(items);
     plannedLayoutKey = `${sessionId}\n${layoutKey}`;
@@ -719,7 +721,7 @@ export function createChatScrollController(
       const previous = planEntries.get(entry.key);
       const unchanged = entry.spacer
         ? previous?.spacer && previous.height === entry.height
-        : previous?.item === entry.item;
+        : previous?.item === entry.item && previous.index === entry.index;
       const result = unchanged ? previous : entry;
       nextEntries.set(entry.key, result);
       return result;
