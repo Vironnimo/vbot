@@ -1043,7 +1043,11 @@ async def refresh_run_permissions(
     rebuilt = None
     with ssh_work_scope(remote if remote is not None else False):
         changed = force or await current.changed(dependencies, metadata=metadata)
-        if not changed and metadata is not None and context.metadata_revision != dependencies.sessions.metadata_revision:
+        if (
+            not changed
+            and metadata is not None
+            and context.metadata_revision != dependencies.sessions.metadata_revision
+        ):
             # A Session edit raced the file checks. Validate its current overrides
             # before projecting attachments under this boundary.
             changed = await current.changed(dependencies)
@@ -1061,7 +1065,11 @@ async def refresh_run_permissions(
             )
     if check_target or (rebuilt is not None and context.run.working_project_id is not None):
         await check_directory()
-    if metadata is None or check_target or dependencies.sessions.metadata_revision != context.metadata_revision:
+    if (
+        metadata is None
+        or check_target
+        or dependencies.sessions.metadata_revision != context.metadata_revision
+    ):
         latest = await dependencies.sessions.metadata_value_async(
             context.session.address, "execution"
         )

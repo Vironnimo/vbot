@@ -157,7 +157,9 @@ class RunExecution:
             admitted_ssh_scope(authority),
             cache_tool_result_text(),
         ):
-            return await self._execute_admitted_run(run, request, session.for_run(run.id), metadata, metadata_revision)
+            return await self._execute_admitted_run(
+                run, request, session.for_run(run.id), metadata, metadata_revision
+            )
 
     async def _execute_admitted_run(
         self,

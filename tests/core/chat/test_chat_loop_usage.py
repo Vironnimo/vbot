@@ -547,6 +547,22 @@ async def test_context_capacity_is_the_one_a_run_of_the_agent_budgets_against(
 
 
 @pytest.mark.asyncio
+async def test_first_response_persists_the_window_reported_while_loading(tmp_path: Path) -> None:
+    class LoadingAdapter(StubAdapter):
+        @override
+        def reported_context_window(self, model_id: str) -> int | None:
+            return 16_384 if self.requests else None
+
+    runtime = _runtime(
+        tmp_path,
+        LoadingAdapter([{"content": "Loaded"}]),
+        models=StubModels({("openai", "gpt-4.1"): 32_768}),
+    )
+    await build_chat_loop(runtime).send("coder", "Work", session_id="session-one")
+    assert _saved_answer(runtime).usage["context_usage"]["context_window"] == 16_384
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("restarted", [False, True], ids=["empty", "restarted"])
 async def test_empty_or_restarted_attempt_keeps_reported_usage_and_links_saved_step(
     tmp_path: Path, recovery_waits: list[float], restarted: bool

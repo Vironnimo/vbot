@@ -66,7 +66,6 @@ from core.chat.wire_shaping import (
 from core.debug import DebugContext
 from core.extensions import SessionRequestContext
 from core.performance import measure, record_span, session_track
-from core.providers.providers import context_capacity as effective_context_capacity
 from core.providers.adapter import (
     TERMINAL_OUTCOME_OUTPUT_TRUNCATED,
     TERMINAL_OUTCOME_TOOL_CALLS,
@@ -79,6 +78,7 @@ from core.providers.errors import (
     ProviderImageLimitError,
     ProviderRequestTooLargeError,
 )
+from core.providers.providers import context_capacity as effective_context_capacity
 from core.runs import (
     MODEL_STEP_USAGE_EVENT,
     QueuedRunItem,
@@ -209,7 +209,9 @@ class AgenticProgression:
                 if not matches_working_directory(authority, context.ssh_directory):
                     # The Project may have been repointed since this item was selected.
                     # It can still start its own Run under its original admission.
-                    async with self._dependencies.run_manager.queued_input_mutation(session_address):
+                    async with self._dependencies.run_manager.queued_input_mutation(
+                        session_address
+                    ):
                         if not (item.withdrawn or item.abandoned):
                             if item.admission.accessor_input_id is not None:
                                 await self._dependencies.sessions.update_accessor_input_async(
@@ -302,7 +304,9 @@ class AgenticProgression:
                     state.tool_loads is None and tool_epoch.loadable_names
                 ):
                     evaluated_tool_key = tool_key
-                    _, _, tool_catalog = await self._requests.tool_catalog.startup_catalog(context, state)
+                    _, _, tool_catalog = await self._requests.tool_catalog.startup_catalog(
+                        context, state
+                    )
                     if state.startup_catalog is not None:
                         context.request_state = state = replace(state, startup_catalog=None)
             # Saved changes apply to the next Run. This Run keeps its admitted
@@ -441,8 +445,11 @@ class AgenticProgression:
                 self._requests.targets.resolve_context_window, agent, target
             )
             context_capacity = (
-                effective_context_capacity(context_window, target.adapter.input_token_limit(target.model_id))
-                if context_window is not None else None
+                effective_context_capacity(
+                    context_window, target.adapter.input_token_limit(target.model_id)
+                )
+                if context_window is not None
+                else None
             )
             if (
                 self._compaction_service is not None
@@ -480,6 +487,9 @@ class AgenticProgression:
                         messages_for_request,
                         request_estimate,
                     ) = await self._model_step._prepare_model_request(context, target, state)
+                    context_capacity = await self._requests.targets.resolve_context_capacity_async(
+                        agent, target
+                    )
 
             # The next ordinal is derived from the canonical completed count.
             # Failed requests therefore do not consume an Iteration number.
@@ -791,7 +801,6 @@ class AgenticProgression:
                     messages_for_request=messages_for_request,
                     request_estimate=request_estimate,
                     request_tools=tools,
-                    context_window=context_capacity,
                 ),
                 run,
                 preserve_after_cancel,
@@ -1173,7 +1182,7 @@ class AgenticProgression:
             messages[:] = limited_messages
             tool_context_usage = context.context_usage.project_prepared(
                 tool_context_estimate,
-                context_window=context_capacity,
+                context_window=assistant_context_usage.get("context_window"),
             )
             run.terminal_payload_extras["context_usage"] = tool_context_usage
 
