@@ -259,41 +259,43 @@ class TerminalManager:
         """Return newest-first manual launch configurations for operator reuse."""
         return self._catalog.list_operator_launch_history()
 
-    def create_group_for_operator(self, name: str) -> dict[str, Any]:
+    async def create_group_for_operator(self, name: str) -> dict[str, Any]:
         """Create one durable user view with a unique name."""
-        return self._catalog.create_group_for_operator(name)
+        return await self._catalog.create_group_for_operator(name)
 
-    def rename_group_for_operator(self, group_id: str, name: str) -> dict[str, Any]:
+    async def rename_group_for_operator(self, group_id: str, name: str) -> dict[str, Any]:
         """Rename one user view; the other views take their names from elsewhere."""
-        return self._catalog.rename_group_for_operator(group_id, name)
+        return await self._catalog.rename_group_for_operator(group_id, name)
 
-    def set_group_order_for_operator(self, group_id: str, order: Sequence[str]) -> dict[str, Any]:
+    async def set_group_order_for_operator(
+        self, group_id: str, order: Sequence[str]
+    ) -> dict[str, Any]:
         """Persist one user-set Terminal order; missing ids are appended."""
-        return self._catalog.set_group_order_for_operator(group_id, order)
+        return await self._catalog.set_group_order_for_operator(group_id, order)
 
-    def delete_group_for_operator(self, group_id: str) -> dict[str, Any]:
+    async def delete_group_for_operator(self, group_id: str) -> dict[str, Any]:
         """Remove one user view; its Terminals keep running in their own views."""
-        return self._catalog.delete_group_for_operator(group_id)
+        return await self._catalog.delete_group_for_operator(group_id)
 
-    def move_for_operator(self, terminal_id: str, group_id: str | None) -> dict[str, Any]:
+    async def move_for_operator(self, terminal_id: str, group_id: str | None) -> dict[str, Any]:
         """Pin one Terminal to a user view or a conversation's view, or unpin it
         (*group_id* ``None``) so it shows where it belongs."""
         session = self._get(terminal_id)
         self._catalog.validate_pin(group_id)
+        if session.group_id == group_id:
+            return self._catalog.summary(session.info())
         self._pin(terminal_id, group_id)
-        return self._catalog.summary(session.info())
+        durable = self._catalog.pinned(group_id, terminal_id)
+        result = self._catalog.summary(session.info())
+        await self._catalog.publish_change(terminal_id, persist=durable)
+        return result
 
     def forget_session_views(self) -> None:
         """Re-read conversation titles: a Session title changed. Safe from any thread."""
         self._catalog.forget_session_views()
 
     def _pin(self, terminal_id: str, group_id: str | None) -> None:
-        session = self._get(terminal_id)
-        if session.group_id == group_id:
-            return
-        session.group_id = group_id
-        self._catalog.pinned(group_id, terminal_id)
-        self._catalog.notify_changed(terminal_id)
+        self._get(terminal_id).group_id = group_id
 
     async def running_programs_for_operator(self) -> dict[str, bool]:
         """Whether each live manual Terminal's launch program still runs in it.
@@ -373,6 +375,7 @@ class TerminalManager:
         try:
             await self._shutdown_sessions()
         finally:
+            await self._operator_store.drain_group_writes()
             if self._owns_render_host:
                 await renderer_workers.for_owner(self._render_host).run(self._render_host.close)
 
@@ -750,9 +753,17 @@ class TerminalManager:
                 raise
             session.release()
             raise TerminalClosedError("Terminal Session is no longer running")
-        self._catalog.pinned(group_id, session.terminal_id)
+        durable_order = self._catalog.pinned(group_id, session.terminal_id)
         self._sessions[session.terminal_id] = session
+        # The published Session now owns its capacity and lifecycle scope.
+        # Its group write can still be pending when another start or stop arrives.
+        launch = asyncio.current_task()
+        assert launch is not None
+        self._pending_spawns.pop(launch, None)
+        self._pending_execution_spawns.pop(launch, None)
         session.start()
+        if durable_order:
+            await self._operator_store.persist_groups()
         return session
 
     # Finding and attaching terminals

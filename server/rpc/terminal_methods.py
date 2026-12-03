@@ -59,26 +59,26 @@ async def _terminal_read(state: Any, params: JsonObject) -> JsonObject:
         raise RpcError(RPC_ERROR_INVALID_REQUEST, str(exc)) from exc
 
 
-def _terminal_group_create(state: Any, params: JsonObject) -> JsonObject:
+async def _terminal_group_create(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(
         params, rpc_request_fields("terminal.group.create"), "terminal.group.create"
     )
     name = _group_name_param(params)
     try:
-        group = _terminal_manager(state).create_group_for_operator(name)
+        group = await _terminal_manager(state).create_group_for_operator(name)
     except (ValueError, TerminalManagerError) as exc:
         raise RpcError(RPC_ERROR_INVALID_REQUEST, str(exc)) from exc
     return {"group": group}
 
 
-def _terminal_group_rename(state: Any, params: JsonObject) -> JsonObject:
+async def _terminal_group_rename(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(
         params, rpc_request_fields("terminal.group.rename"), "terminal.group.rename"
     )
     group_id = _required_string(params, "group_id")
     name = _group_name_param(params)
     try:
-        group = _terminal_manager(state).rename_group_for_operator(group_id, name)
+        group = await _terminal_manager(state).rename_group_for_operator(group_id, name)
     except ValueError as exc:
         raise RpcError(RPC_ERROR_INVALID_REQUEST, str(exc)) from exc
     except TerminalManagerError as exc:
@@ -86,13 +86,13 @@ def _terminal_group_rename(state: Any, params: JsonObject) -> JsonObject:
     return {"group": group}
 
 
-def _terminal_group_delete(state: Any, params: JsonObject) -> JsonObject:
+async def _terminal_group_delete(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(
         params, rpc_request_fields("terminal.group.delete"), "terminal.group.delete"
     )
     group_id = _required_string(params, "group_id")
     try:
-        result = _terminal_manager(state).delete_group_for_operator(group_id)
+        result = await _terminal_manager(state).delete_group_for_operator(group_id)
     except ValueError as exc:
         raise RpcError(RPC_ERROR_INVALID_REQUEST, str(exc)) from exc
     except TerminalManagerError as exc:
@@ -103,7 +103,7 @@ def _terminal_group_delete(state: Any, params: JsonObject) -> JsonObject:
     }
 
 
-def _terminal_move(state: Any, params: JsonObject) -> JsonObject:
+async def _terminal_move(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(params, rpc_request_fields("terminal.move"), "terminal.move")
     terminal_id = _required_string(params, "terminal_id")
     if "group_id" not in params:
@@ -114,18 +114,18 @@ def _terminal_move(state: Any, params: JsonObject) -> JsonObject:
     if group_id is not None and (not isinstance(group_id, str) or not group_id):
         raise RpcError(RPC_ERROR_INVALID_REQUEST, "params.group_id must be a string or null")
     try:
-        terminal = _terminal_manager(state).move_for_operator(terminal_id, group_id)
+        terminal = await _terminal_manager(state).move_for_operator(terminal_id, group_id)
     except (ValueError, TerminalManagerError) as exc:
         raise RpcError(RPC_ERROR_INVALID_REQUEST, str(exc)) from exc
     return {"terminal": terminal}
 
 
-def _terminal_group_order(state: Any, params: JsonObject) -> JsonObject:
+async def _terminal_group_order(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(params, rpc_request_fields("terminal.group.order"), "terminal.group.order")
     group_id = _required_string(params, "group_id")
     order = _required_string_list(params, "order")
     try:
-        result = _terminal_manager(state).set_group_order_for_operator(group_id, order)
+        result = await _terminal_manager(state).set_group_order_for_operator(group_id, order)
     except ValueError as exc:
         raise RpcError(RPC_ERROR_INVALID_REQUEST, str(exc)) from exc
     except TerminalManagerError as exc:

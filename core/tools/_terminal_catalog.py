@@ -152,7 +152,7 @@ class TerminalCatalog:
         """Return newest-first manual launch configurations for operator reuse."""
         return launch_history_document(self._operator_store.launch_history)
 
-    def create_group_for_operator(self, name: str) -> dict[str, Any]:
+    async def create_group_for_operator(self, name: str) -> dict[str, Any]:
         """Create one durable user view with a unique name."""
         name = validate_group_name(name)
         if self._operator_store.group_name_taken(name):
@@ -164,37 +164,38 @@ class TerminalCatalog:
             created_at=_utc_now(),
         )
         self._operator_store.groups[group.group_id] = group
-        self._operator_store.persist_groups()
-        self.notify_changed("")
+        result = self._group_summary(group.group_id, list(self._terminals()))
         # Group names are operator text: lines name the group by its id only.
         _LOGGER.info("Created Terminal group (group=%s)", group.group_id)
-        return self._group_summary(group.group_id, list(self._terminals()))
+        await self.publish_change("")
+        return result
 
-    def rename_group_for_operator(self, group_id: str, name: str) -> dict[str, Any]:
+    async def rename_group_for_operator(self, group_id: str, name: str) -> dict[str, Any]:
         """Rename one user view; the other views take their names from elsewhere."""
         group = self.require_group(group_id)
         name = validate_group_name(name)
         if self._operator_store.group_name_taken(name, exclude=group_id):
             raise TerminalManagerError(f"A Terminal group named '{name}' already exists")
         group.name = name
-        self._operator_store.persist_groups()
-        self.notify_changed("")
+        result = self._group_summary(group_id, list(self._terminals()))
         _LOGGER.info("Renamed Terminal group (group=%s)", group_id)
-        return self._group_summary(group_id, list(self._terminals()))
+        await self.publish_change("")
+        return result
 
-    def delete_group_for_operator(self, group_id: str) -> dict[str, Any]:
+    async def delete_group_for_operator(self, group_id: str) -> dict[str, Any]:
         """Remove one user view; its Terminals keep running in their own views."""
         self.require_group(group_id)
         pinned = [info for info in self._terminals() if info.group_id == group_id]
         for info in pinned:
             self._pin(info.terminal_id, None)
         group = self._operator_store.groups.pop(group_id)
-        self._operator_store.persist_groups()
-        self.notify_changed("")
         _LOGGER.info("Deleted Terminal group (group=%s terminals=%d)", group_id, len(pinned))
+        await self.publish_change(*(info.terminal_id for info in pinned), "")
         return {"group_id": group_id, "name": group.name, "terminals_moved": len(pinned)}
 
-    def set_group_order_for_operator(self, group_id: str, order: Sequence[str]) -> dict[str, Any]:
+    async def set_group_order_for_operator(
+        self, group_id: str, order: Sequence[str]
+    ) -> dict[str, Any]:
         """Set one view's Terminal order; missing members are appended.
 
         The order of a user view persists; other views keep theirs in memory.
@@ -218,10 +219,9 @@ class TerminalCatalog:
         group = self._operator_store.groups.get(group_id)
         if group is not None:
             group.order = ordered
-            self._operator_store.persist_groups()
         else:
             self._orders[group_id] = ordered
-        self.notify_changed("")
+        await self.publish_change("", persist=group is not None)
         return {"group_id": group_id, "order": list(ordered)}
 
     def validate_pin(self, group_id: str | None) -> None:
@@ -234,17 +234,15 @@ class TerminalCatalog:
             return
         raise TerminalNotFoundError(f"Terminal group not found: {group_id}")
 
-    def pinned(self, group_id: str | None, terminal_id: str) -> None:
-        """Place a Terminal just pinned to *group_id* at the end of that view's order."""
+    def pinned(self, group_id: str | None, terminal_id: str) -> bool:
+        """Append a pin to the view order and report whether the order is durable."""
         if group_id is None:
-            return
+            return False
         order = self._order(group_id)
         if terminal_id in order:
             order.remove(terminal_id)
         order.append(terminal_id)
-        group = self._operator_store.groups.get(group_id)
-        if group is not None:
-            self._operator_store.persist_groups()
+        return group_id in self._operator_store.groups
 
     def require_group(self, group_id: str) -> TerminalGroup:
         if not isinstance(group_id, str) or not group_id:
@@ -326,6 +324,15 @@ class TerminalCatalog:
                 else None
             ),
         }
+
+    async def publish_change(self, *terminal_ids: str, persist: bool = True) -> None:
+        """Notify on the owner loop after the ordered snapshot write, even on cancellation."""
+        try:
+            if persist:
+                await self._operator_store.persist_groups()
+        finally:
+            for terminal_id in terminal_ids:
+                self.notify_changed(terminal_id)
 
     def notify_changed(self, terminal_id: str) -> None:
         """Tell transport edges that operator-visible Terminal state changed."""

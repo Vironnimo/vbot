@@ -7,12 +7,13 @@ import logging
 import re
 from datetime import timedelta
 from pathlib import Path
-from threading import Event
+from threading import Event, get_ident
 from typing import Any, override
 
 import pytest
 
 import core.tools._terminal_state as terminal_state
+import core.tools.terminal_store as terminal_store
 from core.event_stream import retained_event_size
 from core.secrets.agent_secrets import SecretMasker
 from core.tools._terminal_catalog import resolve_root_view
@@ -550,7 +551,7 @@ async def _spawn_manual(
 
 @pytest.mark.asyncio
 async def test_user_groups_are_unique_persistent_and_renamable(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     caplog.set_level(logging.DEBUG, logger="vbot")
     groups_path = tmp_path / "terminals" / "groups.json"
@@ -558,12 +559,46 @@ async def test_user_groups_are_unique_persistent_and_renamable(
         groups_path=groups_path, data_dir=tmp_path, sweep_interval_seconds=3600
     )
     try:
-        created = manager.create_group_for_operator("Work")
-        assert (created["kind"], created["terminal_count"]) == ("user", 0)
-        with pytest.raises(TerminalManagerError, match="already exists"):
-            manager.create_group_for_operator("work")
+        # Hold the physical save while the loop lists and renames its snapshot.
+        loop = asyncio.get_running_loop()
+        owner_thread = get_ident()
+        writing = asyncio.Event()
+        release = Event()
+        writes: list[str] = []
+        notifications: list[int] = []
+        write = terminal_store.write_json_document
 
-        renamed = manager.rename_group_for_operator(created["group_id"], "Dev")
+        def paused_write(path: Path, body: dict[str, Any], *args: Any, **kwargs: Any) -> str:
+            assert get_ident() != owner_thread
+            loop.call_soon_threadsafe(writing.set)
+            assert release.wait(3)
+            writes.append(body["groups"][0]["name"])
+            return write(path, body, *args, **kwargs)
+
+        monkeypatch.setattr(terminal_store, "write_json_document", paused_write)
+        manager.add_changed_callback(lambda _id: notifications.append(get_ident()))
+        creating = asyncio.create_task(manager.create_group_for_operator("Work"))
+        try:
+            await asyncio.wait_for(writing.wait(), 2)
+            created = manager.list_groups_for_operator()[0]
+            assert (created["kind"], created["terminal_count"]) == ("user", 0)
+            assert not notifications
+            creating.cancel()
+            renaming = asyncio.create_task(
+                manager.rename_group_for_operator(created["group_id"], "Dev")
+            )
+            await asyncio.sleep(0)
+            assert manager.list_groups_for_operator()[0]["name"] == "Dev"
+            assert not creating.done() and not renaming.done()
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await creating
+        renamed = await renaming
+        assert writes == ["Work", "Dev"]
+        assert notifications == [owner_thread, owner_thread]
+        with pytest.raises(TerminalManagerError, match="already exists"):
+            await manager.create_group_for_operator("dev")
         assert renamed["name"] == "Dev"
         assert groups_path.is_file()
     finally:
@@ -621,7 +656,7 @@ async def test_terminals_show_under_their_conversation_or_the_operators_own(
     manager = _manager(session_view=_conversations(titles, {"child": "root"}))
     manager.start()
     try:
-        group = manager.create_group_for_operator("Work")
+        group = await manager.create_group_for_operator("Work")
         in_root = await _spawn_agent(manager, tmp_path, "root")
         in_child = await _spawn_agent(manager, tmp_path, "child")
         manual = await _spawn_manual(manager, tmp_path)
@@ -684,11 +719,11 @@ async def test_a_pin_moves_a_terminal_to_another_view_until_it_is_lifted(
     manager = _manager(session_view=_conversations({}, {}))
     manager.start()
     try:
-        group_id = manager.create_group_for_operator("Work")["group_id"]
+        group_id = (await manager.create_group_for_operator("Work"))["group_id"]
         terminal_id = await _spawn_agent(manager, tmp_path, "root")
         home = "session:project-a/agent-a/root"
 
-        moved = manager.move_for_operator(terminal_id, group_id)
+        moved = await manager.move_for_operator(terminal_id, group_id)
         assert (moved["group_id"], moved["home_group_id"], moved["pinned"]) == (
             group_id,
             home,
@@ -696,14 +731,14 @@ async def test_a_pin_moves_a_terminal_to_another_view_until_it_is_lifted(
         )
         assert manager.list_groups_for_operator()[0]["order"] == [terminal_id]
         other = "session:project-a/agent-b/other"
-        assert manager.move_for_operator(terminal_id, other)["group_id"] == other
+        assert (await manager.move_for_operator(terminal_id, other))["group_id"] == other
 
-        lifted = manager.move_for_operator(terminal_id, None)
+        lifted = await manager.move_for_operator(terminal_id, None)
         assert (lifted["group_id"], lifted["pinned"]) == (home, False)
         with pytest.raises(TerminalNotFoundError):
-            manager.move_for_operator(terminal_id, "grp_missing")
+            await manager.move_for_operator(terminal_id, "grp_missing")
         with pytest.raises(TerminalNotFoundError):
-            manager.move_for_operator(terminal_id, "auto:manual")
+            await manager.move_for_operator(terminal_id, "auto:manual")
     finally:
         await manager.aclose()
 
@@ -714,11 +749,11 @@ async def test_group_order_is_persisted_and_new_terminals_append(tmp_path: Path)
     manager = _manager(groups_path=groups_path, data_dir=tmp_path)
     manager.start()
     try:
-        group_id = manager.create_group_for_operator("Work")["group_id"]
+        group_id = (await manager.create_group_for_operator("Work"))["group_id"]
         first = await _spawn_manual(manager, tmp_path, group_id=group_id)
         second = await _spawn_manual(manager, tmp_path, group_id=group_id)
 
-        manager.set_group_order_for_operator(group_id, [second, first])
+        await manager.set_group_order_for_operator(group_id, [second, first])
         assert [item["terminal_id"] for item in manager.list_for_operator()] == [second, first]
 
         third = await _spawn_manual(manager, tmp_path, group_id=group_id)
@@ -726,7 +761,7 @@ async def test_group_order_is_persisted_and_new_terminals_append(tmp_path: Path)
         assert listed == [second, first, third]
 
         with pytest.raises(TerminalManagerError, match="do not belong"):
-            manager.set_group_order_for_operator(group_id, ["other-terminal"])
+            await manager.set_group_order_for_operator(group_id, ["other-terminal"])
     finally:
         await manager.aclose()
 
@@ -741,12 +776,12 @@ async def test_deleting_a_group_returns_its_terminals_to_their_views_and_stops_n
     terminal_manager: tuple[TerminalManager, AdapterFactory], tmp_path: Path
 ) -> None:
     manager, _factory = terminal_manager
-    group_id = manager.create_group_for_operator("Work")["group_id"]
+    group_id = (await manager.create_group_for_operator("Work"))["group_id"]
     first = await _spawn_manual(manager, tmp_path, group_id=group_id)
     second = await _spawn_manual(manager, tmp_path, group_id=group_id)
     outsider = await _spawn_manual(manager, tmp_path)
 
-    result = manager.delete_group_for_operator(group_id)
+    result = await manager.delete_group_for_operator(group_id)
     assert result["terminals_moved"] == 2
     assert group_id not in {item["group_id"] for item in manager.list_groups_for_operator()}
 
@@ -757,4 +792,4 @@ async def test_deleting_a_group_returns_its_terminals_to_their_views_and_stops_n
     ]
     assert by_id[outsider]["group_id"] == "auto:manual"
     with pytest.raises(TerminalNotFoundError):
-        manager.delete_group_for_operator(group_id)
+        await manager.delete_group_for_operator(group_id)

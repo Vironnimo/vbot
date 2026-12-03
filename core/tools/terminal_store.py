@@ -17,6 +17,7 @@ import json
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -39,8 +40,10 @@ from core.json_documents import (
     write_json_document,
 )
 from core.utils.logging import get_logger
+from core.utils.workers import OrderedWorker
 
 _LOGGER = get_logger("tools.terminal_store")
+_GROUP_WRITER = OrderedWorker(name="terminal_groups")
 
 TERMINAL_LAUNCH_HISTORY_FORMAT_VERSION = 1
 TERMINAL_LAUNCH_HISTORY_MAX_ENTRIES = 50
@@ -407,6 +410,7 @@ class TerminalOperatorStore:
     ) -> None:
         self._launch_history_path = launch_history_path
         self._groups_path = groups_path
+        self._group_writes_pending = 0
         self._data_dir = data_dir
         self.launch_history: list[TerminalLaunchHistoryEntry] = []
         self.groups: dict[str, TerminalGroup] = {}
@@ -453,7 +457,8 @@ class TerminalOperatorStore:
         except (JsonDocumentWriteError, OSError) as error:
             _LOGGER.warning("Could not persist Terminal launch history to '%s': %s", path, error)
 
-    def persist_groups(self) -> None:
+    async def persist_groups(self) -> None:
+        """Snapshot on the Event Loop and settle the write in mutation order."""
         path = self._groups_path
         if path is None:
             return
@@ -469,6 +474,18 @@ class TerminalOperatorStore:
             ]
             + self._invalid_groups,
         }
+        self._group_writes_pending += 1
+        try:
+            await _GROUP_WRITER.call_async(partial(self._write_groups, path, document))
+        finally:
+            self._group_writes_pending -= 1
+
+    async def drain_group_writes(self) -> None:
+        """Finish admitted group saves before the manager shuts down."""
+        if self._group_writes_pending:
+            await _GROUP_WRITER.drain()
+
+    def _write_groups(self, path: Path, document: dict[str, Any]) -> None:
         try:
             write_json_document(path, document, GROUPS_FORMAT, data_dir=self._data_dir)
         except (JsonDocumentWriteError, OSError) as error:
