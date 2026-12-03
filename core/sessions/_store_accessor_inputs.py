@@ -33,6 +33,7 @@ _COLUMNS = (
     "i.input_key, i.input_id, i.request_hash, i.queue_id, i.state AS input_state, "
     "i.created_at, i.run_key, p.payload_json, s.session_key, s.project_id, "
     "s.agent_id, s.session_id, s.generation_id, s.state AS session_state, "
+    "json_type(s.metadata_json, '$.ephemeral') = 'true' AS ephemeral, "
     "r.run_id, r.status AS run_status, c.notes_json AS fallback_notes_json, "
     "json_extract(s.metadata_json, '$.input_source_id') AS input_source_id, "
     "(SELECT json_group_array(a.attachment_id) FROM session_accessor_input_attachments AS a "
@@ -97,6 +98,7 @@ def decode(row: sqlite3.Row) -> AccessorInputRecord:
         run_id=None if row["run_id"] is None else str(row["run_id"]),
         created_at=str(row["created_at"]),
         live=row["session_state"] == "live",
+        ephemeral=bool(row["ephemeral"]),
         run_status=None if row["run_status"] is None else str(row["run_status"]),
         attachment_ids=tuple(sorted(json.loads(str(row["attachment_ids_json"])))),
         fallback_notes=notes,

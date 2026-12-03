@@ -290,6 +290,7 @@ class AccessorInputRecord:
     attachment_ids: tuple[str, ...] = ()
     fallback_notes: tuple[ChatMessage, ...] = ()
     task_input: bool = False
+    ephemeral: bool = False
 
 
 @dataclass(frozen=True)

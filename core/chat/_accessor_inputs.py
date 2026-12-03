@@ -36,7 +36,7 @@ from core.sessions import (
     SessionAddress,
     WorkingProjectChoice,
 )
-from core.sessions.errors import SessionNotFoundError
+from core.sessions.errors import AccessorInputConflictError, SessionNotFoundError
 from core.utils.ids import new_id
 from core.utils.workers import settle_before_cancelling
 
@@ -98,6 +98,7 @@ class AccessorInputs:
         *,
         input_id: str,
         request_hash: str,
+        fresh_input_id: bool = False,
         session_id: str | None = None,
         new_session: bool = False,
         agent_overrides: AgentOverrides | None = None,
@@ -140,6 +141,7 @@ class AccessorInputs:
                     content,
                     input_id=input_id,
                     request_hash=request_hash,
+                    fresh_input_id=fresh_input_id,
                     session_id=session_id,
                     new_session=new_session,
                     agent_overrides=agent_overrides,
@@ -172,6 +174,7 @@ class AccessorInputs:
         *,
         input_id: str,
         request_hash: str,
+        fresh_input_id: bool,
         session_id: str | None,
         new_session: bool,
         agent_overrides: AgentOverrides | None,
@@ -199,9 +202,10 @@ class AccessorInputs:
 
         if reply_surface is not None and reply_surface.kind not in {"webui", "tui"}:
             raise ChatError("ordinary Accessor input requires a WebUI or TUI reply surface")
-        prior = await self.lookup(input_id, request_hash)
-        if prior is not None:
-            return prior
+        if not fresh_input_id:
+            prior = await self.lookup(input_id, request_hash)
+            if prior is not None:
+                return prior
         async with self.loop._dependencies.run_manager.prepare_admission(
             agent_id, project_id=project_id, session_id=session_id
         ) as preparation:
@@ -236,7 +240,7 @@ class AccessorInputs:
                     expected_generation_id is not None
                     and session.generation_id != expected_generation_id
                 ):
-                    raise SessionNotFoundError("Session generation changed before input acceptance")
+                    raise SessionNotFoundError("The original Session is no longer at this address.")
                 app_chat_binding = await self.loop._input_binding(
                     session.address,
                     allow_app_chat=sender is None
@@ -355,8 +359,11 @@ class AccessorInputs:
             payload = _payload(request, working)
             queue_id = new_id("que")
 
+            record: AccessorInputRecord | None = None
+
             async def accept() -> None:
-                await sessions.accept_accessor_input_async(
+                nonlocal record
+                record, created = await sessions.accept_accessor_input_async(
                     session.address,
                     input_id,
                     request_hash=request_hash,
@@ -370,6 +377,8 @@ class AccessorInputs:
                     expected_source_generation_id=expected_source_generation_id,
                     expected_working_project_id=expected_working_project_id,
                 )
+                if not created:
+                    raise AccessorInputConflictError("Accessor input id was already accepted")
                 record_mention_reads(deps.file_read_state, session.generation_id, file_reads)
 
             try:
@@ -393,10 +402,13 @@ class AccessorInputs:
                 )
             except BaseException:
                 # No accepted receipt: roll back only our still-unused new Session.
-                if new is not None and await sessions.lookup_accessor_input_async(input_id) is None:
-                    preparation.release()
-                    await self.loop._discard_new_session(session)
+                if new is not None:
+                    receipt = record or await sessions.lookup_accessor_input_async(input_id)
+                    if receipt is None or receipt.generation_id != session.generation_id:
+                        preparation.release()
+                        await self.loop._discard_new_session(session)
                 raise
+            assert record is not None
             if item.future.done() and not item.future.cancelled():
                 run = item.future.result()
                 try:
@@ -404,9 +416,11 @@ class AccessorInputs:
                 except BaseException:
                     await sessions.withdraw_unadmitted_accessor_input(session.address, input_id)
                     raise
-            record = await sessions.lookup_accessor_input_async(input_id)
-            assert record is not None
-            return self.project(record)
+                return AccessorChatSubmission(
+                    replace(record, state="started", run_id=run.id, run_status=run.status.value),
+                    run=run,
+                )
+            return AccessorChatSubmission(record, queued_item=item)
 
     async def restore(self) -> None:
         async with self._restore_lock:
@@ -463,7 +477,7 @@ class AccessorInputs:
 
     async def remove(self, address: SessionAddress, item_id: str) -> bool:
         manager = self.loop._dependencies.run_manager
-        async with manager.queued_input_mutation():
+        async with manager.queued_input_mutation(address):
 
             async def change() -> bool:
                 item = self._item(address, item_id)
@@ -486,7 +500,7 @@ class AccessorInputs:
 
     async def steer(self, address: SessionAddress, item_id: str) -> QueuedRunItem:
         manager = self.loop._dependencies.run_manager
-        async with manager.queued_input_mutation():
+        async with manager.queued_input_mutation(address):
 
             async def change() -> QueuedRunItem:
                 item = self._item(address, item_id)
@@ -543,7 +557,7 @@ class AccessorInputs:
         assert isinstance(executor, QueuedChatInput)
 
         manager = self.loop._dependencies.run_manager
-        async with manager.queued_input_mutation():
+        async with manager.queued_input_mutation(address):
 
             async def change() -> bool:
                 current = self._item(address, item_id)

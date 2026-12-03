@@ -205,7 +205,9 @@ async def _submit_chat(
     request_hash = _accessor_request_hash(params)
     # An Extension may register a command after this text was accepted as chat.
     # A durable plain-input receipt wins even if the current catalog matches it.
-    if prepared_command is None or prepared_command.registration_id is not None:
+    if "input_id" in params and (
+        prepared_command is None or prepared_command.registration_id is not None
+    ):
         try:
             previous = await chat_loop.lookup_accessor_input(input_id, request_hash=request_hash)
             if (
@@ -252,6 +254,7 @@ async def _submit_chat(
             project_id,
             content,
             target,
+            fresh_input_id="input_id" not in params,
             input_origin=input_origin,
             file_mentions=file_mentions,
             reply_surface=reply_surface,
@@ -288,9 +291,12 @@ async def _submit_chat(
         async with preparation:
             run_options: JsonObject = {}
             if expected_generation is not None:
-                session = await state.runtime.chat_sessions.get_async(address)
-                if session.generation_id != expected_generation:
-                    raise SessionNotFoundError("The original Session is no longer at this address.")
+                if file_mentions or widget_states:
+                    session = await state.runtime.chat_sessions.get_async(address)
+                    if session.generation_id != expected_generation:
+                        raise SessionNotFoundError(
+                            "The original Session is no longer at this address."
+                        )
                 run_options["expected_generation_id"] = expected_generation
             if ui_context is not None:
                 run_options["ui_context"] = ui_context
@@ -308,6 +314,7 @@ async def _submit_chat(
                 input_id=input_id,
                 request_hash=request_hash,
                 file_reads=file_reads,
+                fresh_input_id="input_id" not in params,
                 session_id=address.session_id,
                 reply_surface=reply_surface,
                 project_id=project_id,
@@ -368,6 +375,7 @@ async def _start_chat_in_new_session(
     content: str | list[ContentBlock],
     target: _NewSessionTarget,
     *,
+    fresh_input_id: bool,
     input_origin: ChatInputOrigin | None,
     file_mentions: list[str],
     reply_surface: ReplySurface,
@@ -403,6 +411,7 @@ async def _start_chat_in_new_session(
             input_id=input_id,
             request_hash=request_hash,
             new_session=True,
+            fresh_input_id=fresh_input_id,
             file_reads=file_reads,
             session_id=session_id,
             agent_overrides=target.agent_overrides,
@@ -450,6 +459,8 @@ async def _send_chat(state: Any, params: JsonObject) -> JsonObject:
     )
     if not isinstance(submission, Run):
         response["input_id"] = submission.record.input_id
+        response["ephemeral"] = submission.record.ephemeral
+        return response
     return await _with_session_kind(state, run, response)
 
 
@@ -475,6 +486,8 @@ async def _stream_chat(state: Any, params: JsonObject) -> JsonObject:
     )
     if not isinstance(submission, Run):
         response["input_id"] = submission.record.input_id
+        response["ephemeral"] = submission.record.ephemeral
+        return response
     return await _with_session_kind(state, run, response)
 
 

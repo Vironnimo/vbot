@@ -229,6 +229,12 @@ async def test_idle_enqueue_releases_its_reservation_on_failure(fault: str) -> N
     try:
         if fault == "cancellation":
             await persisting.wait()
+            other = SessionAddress(SESSION.project_id, SESSION.agent_id, "independent")
+            # This Session can start before the first Session's receipt commits.
+            await asyncio.wait_for(manager.start(other, execute), timeout=1)
+            with pytest.raises(RunAdmissionBlockedError):
+                async with manager.session_admission_guard(SESSION):
+                    pytest.fail("Session transitioned during durable acceptance")
             pending.cancel()
         expected = {
             "preparer": ValueError,
@@ -435,7 +441,7 @@ async def test_multiple_enqueued_items_drain_in_fifo_order() -> None:
     active_release = asyncio.Event()
     active_run = await manager.start(SESSION, active_execute)
     old = await manager.enqueue(SESSION, make_executor("first"))
-    async with manager.queued_input_mutation():
+    async with manager.queued_input_mutation(SESSION):
         new_task = asyncio.create_task(manager.enqueue(SESSION, make_executor("second")))
         await asyncio.sleep(0)
         active_release.set()

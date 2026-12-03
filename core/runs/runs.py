@@ -8,10 +8,11 @@ import time
 import uuid
 from collections import Counter, deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Literal, Protocol, cast
+from weakref import WeakValueDictionary
 
 from core.runs._errors import error_message
 from core.runs._timeline import is_silent_answer
@@ -254,6 +255,7 @@ class ChatRunManager:
             persistence.record_approval_wait if persistence is not None else None
         )
         self._lock = asyncio.Lock()
+        self._queue_locks: WeakValueDictionary[SessionAddress, asyncio.Lock] = WeakValueDictionary()
         self._active_by_session: dict[SessionAddress, Run] = {}
         self._queues: dict[SessionAddress, deque[QueuedRunItem]] = {}
         self._paused_queues: Counter[SessionAddress] = Counter()
@@ -275,6 +277,7 @@ class ChatRunManager:
         self._run_event_retention_limit = run_event_retention_limit
         self._waiting_work_limit = waiting_work_limit
         self._closed = False
+        self._queues_cleared = asyncio.Event()
         self._persistence = persistence
         self._input_withdrawer = input_withdrawer
         self._unadmitted_input_withdrawer = unadmitted_input_withdrawer or input_withdrawer
@@ -554,6 +557,9 @@ class ChatRunManager:
         finally:
             await settle_before_cancelling(self._release_project_admission_guard(project_id))
 
+    def _queue_lock(self, address: SessionAddress) -> asyncio.Lock:
+        return self._queue_locks.setdefault(address, asyncio.Lock())
+
     async def start(
         self,
         address: SessionAddress,
@@ -567,7 +573,7 @@ class ChatRunManager:
         the created ``Run`` reads its project anchor, agent, and session from
         it. ``admission`` carries the immutable origin/activity decisions.
         """
-        async with self._lock:
+        async with self._queue_lock(address):
             if self._closed:
                 raise RunAdmissionBlockedError("run manager is shutting down")
             self._ensure_run_admission_allowed_locked(address, admission)
@@ -630,7 +636,7 @@ class ChatRunManager:
 
         item.future.add_done_callback(remove_abandoned_item)
 
-        async with self._lock:
+        async with self._queue_lock(address):
             if self._closed:
                 item.future.cancel()
                 raise RunAdmissionBlockedError("run manager is shutting down")
@@ -652,7 +658,7 @@ class ChatRunManager:
                     if admission.prepare_executor is not None:
                         executor = admission.prepare_executor(executor)
                         admission = replace(admission, prepare_executor=None)
-                    await persist_input()
+                    await self._persist_admission(address, admission, persist_input)
                 run = self._start_run_locked(
                     address=address,
                     executor=executor,
@@ -679,11 +685,11 @@ class ChatRunManager:
             self._pending_waiting_scopes.append(waiting_scope)
             try:
                 if persist_input is not None:
-                    await persist_input()
+                    await self._persist_admission(address, admission, persist_input)
                 queue = self._queues.setdefault(address, deque())
                 queue.append(item)
             finally:
-                self._pending_waiting_scopes.pop()
+                self._pending_waiting_scopes.remove(waiting_scope)
             _notify(self._input_queued_callbacks, address, "Queued input callback failed")
             self._notify_queue_changed(address)
             _LOGGER.debug(
@@ -693,6 +699,27 @@ class ChatRunManager:
                 len(queue),
             )
             return item
+
+    async def _persist_admission(
+        self,
+        address: SessionAddress,
+        admission: RunAdmission,
+        persist: Callable[[], Awaitable[None]],
+    ) -> None:
+        # Lifecycle guards see the incoming work until the Session lock installs
+        # its Run or Queue item. Unrelated Sessions can admit work in parallel.
+        reservation = _AdmissionPreparation(
+            self,
+            address.agent_id,
+            address.project_id,
+            address.session_id,
+            admission.working_project_id,
+        )
+        self._preparing.add(reservation)
+        try:
+            await persist()
+        finally:
+            reservation.release()
 
     def _consume_waiting_work_admission(self, admission: WaitingWorkAdmission | None) -> str | None:
         """Remove one held reservation and return its scope for a queued Run."""
@@ -758,7 +785,7 @@ class ChatRunManager:
     @asynccontextmanager
     async def pause_queue(self, address: SessionAddress) -> AsyncIterator[None]:
         """Accept queued work while preventing Run starts and steering delivery."""
-        async with self._lock:
+        async with self._queue_lock(address):
             self._paused_queues[address] += 1
         try:
             yield
@@ -766,20 +793,22 @@ class ChatRunManager:
             await settle_before_cancelling(self._resume_queue(address))
 
     async def _resume_queue(self, address: SessionAddress) -> None:
-        async with self._lock:
+        async with self._queue_lock(address):
             self._paused_queues[address] -= 1
             if not self._paused_queues[address]:
                 del self._paused_queues[address]
                 await self._drain_next_locked(address)
 
     @asynccontextmanager
-    async def queued_input_mutation(self) -> AsyncIterator[None]:
+    async def queued_input_mutation(self, address: SessionAddress) -> AsyncIterator[None]:
         """Serialize durable Queue changes with admission and drain.
 
         Chat persists its captured payload while holding this short boundary;
         no Model or Tool work may run inside it.
         """
-        async with self._lock:
+        if self._closed:
+            await self._queues_cleared.wait()
+        async with self._queue_lock(address):
             yield
 
     async def clear_queued_async(
@@ -791,7 +820,14 @@ class ChatRunManager:
 
     async def clear_queued_many(self, addresses: Sequence[SessionAddress]) -> int:
         """Withdraw several Queues before a tree's cancellation cleanup can run."""
-        async with self._lock:
+        if self._closed:
+            await self._queues_cleared.wait()
+            return 0
+        async with AsyncExitStack() as locks:
+            for address in sorted(
+                set(addresses), key=lambda a: (a.project_id or "", a.agent_id, a.session_id)
+            ):
+                await locks.enter_async_context(self._queue_lock(address))
 
             async def clear() -> int:
                 withdrawn = 0
@@ -950,8 +986,8 @@ class ChatRunManager:
         for item in self.pending_steering(run):
             # Claim selection together with Queue mutations, so a durable removal
             # already in progress can finish before this item starts preparing.
-            async with self._lock:
-                if address in self._paused_queues:
+            async with self._queue_lock(address):
+                if self._closed or address in self._paused_queues:
                     break
                 if item not in self._queues.get(address, ()):
                     continue
@@ -1056,21 +1092,23 @@ class ChatRunManager:
         await settle_before_cancelling(self._close_and_drain())
 
     async def _close_and_drain(self) -> None:
-        async with self._lock:
-            if self._closed:
-                active_runs = list(self._active_by_session.values())
-            else:
-                self._closed = True
-                for queue in self._queues.values():
-                    for item in queue:
-                        if not item.future.done():
-                            item.future.cancel()
-                queued_addresses = tuple(self._queues)
-                self._queues.clear()
-                for address in queued_addresses:
-                    self._notify_queue_changed(address)
-                self._waiting_work_admissions.clear()
-                active_runs = list(self._active_by_session.values())
+        self._closed = True
+        # New edits and withdrawals wait outside their Session locks until the
+        # projections are gone. Only mutations already in flight can still write.
+        for lock in list(self._queue_locks.values()):
+            async with lock:
+                pass
+        for queue in self._queues.values():
+            for item in queue:
+                if not item.future.done():
+                    item.future.cancel()
+        queued_addresses = tuple(self._queues)
+        self._queues.clear()
+        for address in queued_addresses:
+            self._notify_queue_changed(address)
+        self._queues_cleared.set()
+        self._waiting_work_admissions.clear()
+        active_runs = list(self._active_by_session.values())
         for run in active_runs:
             run.request_cancel(reason="shutdown", initiator="shutdown")
         active_tasks = [
@@ -1327,7 +1365,7 @@ class ChatRunManager:
             else:
                 run.mark_completed(result, payload_extras=payload)
             try:
-                async with self._lock:
+                async with self._queue_lock(address):
                     if self._active_by_session.get(address) is run:
                         self._active_by_session.pop(address, None)
                     self._prune_terminal_runs_locked()

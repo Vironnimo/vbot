@@ -78,7 +78,14 @@ class _RecordingLoop:
         return previous
 
     async def submit_accessor_input(
-        self, agent_id: str, content: Any, *, input_id: str, request_hash: str, **kwargs: Any
+        self,
+        agent_id: str,
+        content: Any,
+        *,
+        input_id: str,
+        request_hash: str,
+        fresh_input_id: bool = False,
+        **kwargs: Any,
     ) -> Any:
         self.submission_calls.append(
             {"agent_id": agent_id, "content": content, "input_id": input_id, **kwargs}
@@ -102,6 +109,7 @@ class _RecordingLoop:
             input_id=input_id,
             address=SessionAddress(kwargs.get("project_id"), agent_id, kwargs["session_id"]),
             request_hash=request_hash,
+            ephemeral=kwargs.get("ephemeral", False),
             state="run" if run is not None else "queued",
             run_id=run.id if run is not None else None,
             live=True,

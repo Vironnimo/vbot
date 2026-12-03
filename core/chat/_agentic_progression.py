@@ -202,7 +202,7 @@ class AgenticProgression:
                 if not matches_working_directory(authority, context.ssh_directory):
                     # The Project may have been repointed since this item was selected.
                     # It can still start its own Run under its original admission.
-                    async with self._dependencies.run_manager.queued_input_mutation():
+                    async with self._dependencies.run_manager.queued_input_mutation(session_address):
                         if not (item.withdrawn or item.abandoned):
                             if item.admission.accessor_input_id is not None:
                                 await self._dependencies.sessions.update_accessor_input_async(
