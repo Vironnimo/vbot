@@ -2181,3 +2181,6 @@ async def test_activity_file_follows_every_turn_of_a_subagent(
     assert path in data["activity_note"]
     files = [file for file in harness.storage.temporary_files.root.rglob("*") if file.is_file()]
     assert len(files) == 1
+    files[0].unlink()
+    after_cleanup = await harness.background_tasks({"action": "list"})
+    assert not after_cleanup["data"]["tasks"][0].get("activity_file")

@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import sys
+from collections import OrderedDict
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
@@ -53,6 +54,7 @@ _WRITER = OrderedWorker(name="subagent-activity")
 # Assistant output text is dropped. Chunks with headings, Tool lines or status
 # lines are always handed off.
 _PENDING_WRITE_LIMIT = 256
+_PENDING_GAP_LIMIT = 512
 _NO_LIMIT = sys.maxsize
 # Readers poll the file for progress, not tokens; batching bounds hand-offs.
 _FLUSH_INTERVAL_SECONDS = 0.25
@@ -72,7 +74,12 @@ class SubAgentActivity:
     """
 
     def __init__(
-        self, temporary_files: TemporaryFileManager, lease: TemporaryFileLease, path: Path
+        self,
+        temporary_files: TemporaryFileManager,
+        lease: TemporaryFileLease,
+        path: Path,
+        header: str,
+        pending_gaps: OrderedDict[Path, None],
     ) -> None:
         self._temporary_files = temporary_files
         # Writer thread only: the lease protecting the file, while one is held.
@@ -80,6 +87,7 @@ class SubAgentActivity:
         self._lease_path = lease.path
         self._lease_users: set[str] = set()
         self._path = path
+        self._header = header
         # Followed Runs whose watch has not finished, in start order.
         self._watches: list[tuple[Run, asyncio.Task[None]]] = []
         # Strong reference: the event loop keeps only weak references to tasks,
@@ -96,7 +104,8 @@ class SubAgentActivity:
         self._text_dropped = False
         self._drop_logged = False
         # Writer thread only: a failed append lost text the next one marks.
-        self._write_failed = False
+        self._pending_gaps = pending_gaps
+        self._write_failed = path in pending_gaps
         self._write_failure_logged = False
 
     @property
@@ -111,14 +120,14 @@ class SubAgentActivity:
         *,
         agent_id: str,
         session_id: str,
-        owner: str | None = None,
+        path: Path,
+        pending_gaps: OrderedDict[Path, None] | None = None,
     ) -> SubAgentActivity | None:
         """Allocate the file and write non-sensitive identity metadata.
 
         The file is created on the writer thread and stays protected until its
         first followed Run ends; ``None`` means it is unavailable, which affects
-        observability only. ``owner`` (``core.storage.temp_files.artifact_owner``)
-        names the Session that reads the file: its Parent's.
+        observability only. A supplied path resumes the same generation's transcript.
         """
         header = (
             "# Sub-Agent activity\n\n"
@@ -129,7 +138,14 @@ class SubAgentActivity:
         created: list[SubAgentActivity] = []
 
         def allocate() -> None:
-            activity = cls._allocate(temporary_files, header, agent_id, session_id, owner)
+            activity = cls._allocate(
+                temporary_files,
+                header,
+                agent_id,
+                session_id,
+                path,
+                pending_gaps if pending_gaps is not None else OrderedDict(),
+            )
             if activity is not None:
                 created.append(activity)
 
@@ -149,13 +165,15 @@ class SubAgentActivity:
         header: str,
         agent_id: str,
         session_id: str,
-        owner: str | None,
+        path: Path,
+        pending_gaps: OrderedDict[Path, None],
     ) -> SubAgentActivity | None:
         lease: TemporaryFileLease | None = None
         try:
-            lease = temporary_files.create("subagents", ".md", owner=owner)
+            lease = temporary_files.reopen(path)
             path = lease.path.resolve()
-            path.write_text(header, encoding="utf-8", newline="")
+            activity = cls(temporary_files, lease, path, header, pending_gaps)
+            activity._initialize_if_empty()
         except OSError as error:
             if lease is not None:
                 lease.finish()
@@ -166,9 +184,9 @@ class SubAgentActivity:
                 error,
             )
             return None
-        return cls(temporary_files, lease, path)
+        return activity
 
-    def follow(self, run: Run) -> None:
+    def follow(self, run: Run) -> asyncio.Task[None]:
         """Append one Run's visible activity once the Runs followed before it are written."""
         previous = self._watch_task
         task = asyncio.create_task(self._watch(run, previous), name=f"subagent-activity:{run.id}")
@@ -176,6 +194,7 @@ class SubAgentActivity:
         entry = (run, task)
         self._watches.append(entry)
         task.add_done_callback(lambda _done: self._watches.remove(entry))
+        return task
 
     def release(self) -> None:
         """Start the retention of a file whose first Run never started."""
@@ -243,6 +262,11 @@ class SubAgentActivity:
             await asyncio.wait(ended)
         if self._open:
             self._flush()
+        await _WRITER.drain()
+
+    @staticmethod
+    async def drain_writer() -> None:
+        """Include final chunks handed off by already released watchers."""
         await _WRITER.drain()
 
     async def _watch(self, run: Run, previous: asyncio.Task[None] | None) -> None:
@@ -376,8 +400,15 @@ class SubAgentActivity:
             return
         try:
             self._lease = self._temporary_files.reopen(self._lease_path)
+            self._initialize_if_empty()
         except (OSError, ValueError) as error:
             _LOGGER.warning("Sub-agent activity file unavailable (path=%s): %s", self._path, error)
+
+    def _initialize_if_empty(self) -> None:
+        if not self._path.stat().st_size:
+            self._path.write_text(self._header, encoding="utf-8", newline="")
+            self._write_failed = False
+            self._pending_gaps.pop(self._path, None)
 
     def _finish_lease(self) -> None:
         """Start the file's retention, on the writer thread."""
@@ -394,11 +425,17 @@ class SubAgentActivity:
                 handle.write(text)
         except OSError as error:
             self._write_failed = True
+            self._pending_gaps[self._path] = None
+            self._pending_gaps.move_to_end(self._path)
+            if len(self._pending_gaps) > _PENDING_GAP_LIMIT:
+                self._pending_gaps.popitem(last=False)
             if not self._write_failure_logged:
                 self._write_failure_logged = True
                 _LOGGER.warning("Sub-agent activity write failed (path=%s): %s", self._path, error)
             return
-        self._write_failed = False
+        if self._write_failed:
+            self._write_failed = False
+            self._pending_gaps.pop(self._path, None)
 
 
 async def _run_ended(run: Run) -> None:

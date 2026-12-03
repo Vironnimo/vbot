@@ -790,7 +790,7 @@ class SubAgentCoordinator:
         activity = await self._activities.ensure(
             address, session.generation_id, parent=_caller(context)
         )
-        activity_file = self._activities.path(address, session.generation_id)
+        activity_file = activity.path.as_posix() if activity is not None else None
         _LOGGER.info(
             "Sub-agent started (subagent=%s parent_run=%s parent_session=%s child_session=%s "
             "agent=%s run=%s)",
@@ -1114,7 +1114,7 @@ class SubAgentCoordinator:
         generation_id: str,
         status: str,
     ) -> None:
-        await self._activities.ensure(address, generation_id, parent=_caller(context))
+        activity = await self._activities.ensure(address, generation_id, parent=_caller(context))
         await _emit(
             context,
             SUBAGENT_SESSION_STARTED_EVENT,
@@ -1122,7 +1122,7 @@ class SubAgentCoordinator:
                 subagent_id,
                 address,
                 status="running" if status != "queued" else "queued",
-                activity_file=self._activities.path(address, generation_id),
+                activity_file=activity.path.as_posix() if activity is not None else None,
             ),
         )
 
