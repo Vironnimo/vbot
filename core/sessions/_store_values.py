@@ -75,11 +75,6 @@ _DERIVED_METADATA_COLUMNS = """
     (SELECT json_group_array(k.run_kind) FROM session_run_kinds AS k
      WHERE k.session_key = s.session_key) AS run_kinds_json
 """
-# Latest completion identity is used for Session listing independently of read state.
-_COMPLETION_ACTIVITY_COLUMNS = """
-    (SELECT r.run_id FROM runs AS r WHERE r.run_key = s.latest_completion_run_key)
-      AS latest_completion_run_id
-"""
 # Counters use the source's policy; local read state remains independent.
 _CHAT_NOTIFICATION_WHERE = f"""
     n.session_key = s.session_key AND n.schedule_id IS NULL
@@ -87,12 +82,31 @@ _CHAT_NOTIFICATION_WHERE = f"""
     AND (s.notification_policy = 'all' OR
          (s.notification_policy = 'errors' AND r.status IN ('failed', 'interrupted')))
 """
-_COMPLETION_ACTIVITY_COLUMNS += f""",
+_HAS_CHAT_RESULTS = """EXISTS (
+    SELECT 1 FROM run_notifications AS n INDEXED BY run_notifications_session_chat_eligible
+    WHERE n.session_key = s.session_key AND n.schedule_id IS NULL AND n.eligible = 1)"""
+_HAS_SCHEDULE_RUNS = """EXISTS (
+    SELECT 1 FROM run_notifications AS n INDEXED BY run_notifications_session_schedule
+    WHERE n.session_key = s.session_key AND n.schedule_id IS NOT NULL)"""
+_COMPLETION_ACTIVITY_JOIN = f"""
+    LEFT JOIN runs AS latest ON latest.run_key = s.latest_completion_run_key
+    LEFT JOIN runs AS notification ON notification.run_key = (
+      SELECT n.run_key FROM run_notifications AS n JOIN runs AS r ON r.run_key = n.run_key
+      WHERE {_CHAT_NOTIFICATION_WHERE} ORDER BY n.run_key DESC LIMIT 1)
+    LEFT JOIN runs AS unread ON unread.run_key = (
+      SELECT n.run_key FROM run_notifications AS n
+      WHERE n.session_key = s.session_key AND n.eligible = 1 AND n.is_read = 0
+      ORDER BY n.run_key DESC LIMIT 1)
+"""
+_COMPLETION_ACTIVITY_COLUMNS = f"""
+    latest.run_id AS latest_completion_run_id,
+    notification.run_id AS notification_run_id, notification.status AS notification_run_status,
+    notification.completed_at AS notification_run_at,
+    unread.run_id AS local_unread_run_id, unread.status AS local_unread_run_status,
+    unread.completed_at AS local_unread_run_at,
     s.notification_policy,
-    EXISTS (SELECT 1 FROM run_notifications AS n WHERE n.session_key = s.session_key
-      AND n.schedule_id IS NULL AND n.eligible = 1) AS has_chat_results,
-    EXISTS (SELECT 1 FROM run_notifications AS n WHERE n.session_key = s.session_key
-      AND n.schedule_id IS NOT NULL) AS has_schedule_runs,
+    {_HAS_CHAT_RESULTS} AS has_chat_results,
+    {_HAS_SCHEDULE_RUNS} AS has_schedule_runs,
     s.generation_id AS notification_generation_id,
     s.state_revision AS notification_revision,
     (SELECT COUNT(*) FROM run_notifications AS n JOIN runs AS r ON r.run_key = n.run_key
@@ -100,21 +114,10 @@ _COMPLETION_ACTIVITY_COLUMNS += f""",
     (SELECT COUNT(*) FROM run_notifications AS n
      WHERE n.session_key = s.session_key AND n.eligible = 1 AND n.is_read = 0) AS local_unread_count
 """
-for _field, _column in (("id", "run_id"), ("status", "status"), ("at", "completed_at")):
-    _COMPLETION_ACTIVITY_COLUMNS += f""",
-        (SELECT r.{_column} FROM run_notifications AS n JOIN runs AS r ON r.run_key = n.run_key
-         WHERE {_CHAT_NOTIFICATION_WHERE} ORDER BY n.run_key DESC LIMIT 1)
-        AS notification_run_{_field}
-    """
-for _field, _column in (("id", "run_id"), ("status", "status"), ("at", "completed_at")):
-    _COMPLETION_ACTIVITY_COLUMNS += f""",
-        (SELECT r.{_column} FROM run_notifications AS n JOIN runs AS r ON r.run_key = n.run_key
-         WHERE n.session_key = s.session_key AND n.eligible = 1 AND n.is_read = 0
-         ORDER BY n.run_key DESC LIMIT 1) AS local_unread_run_{_field}
-    """
 _DERIVED_METADATA_JOIN = (
     "LEFT JOIN sessions AS fork_parent ON fork_parent.session_key = s.fork_parent_key"
 )
+_SESSION_LIST_JOINS = f"{_DERIVED_METADATA_JOIN} {_COMPLETION_ACTIVITY_JOIN}"
 _SESSION_LIST_COLUMNS = f"""
     s.session_key,
     s.project_id,
@@ -527,39 +530,36 @@ def _session_list_visibility_sql(
         "((s.list_visibility_mask & "
         f"{_LIST_VISIBILITY_SUBAGENT_SESSION | _LIST_VISIBILITY_SUBAGENT_PARENT}) != 0)"
     )
-    scheduled = "EXISTS (SELECT 1 FROM run_notifications AS n WHERE n.session_key = s.session_key AND n.schedule_id IS NOT NULL)"
+    hidden_background_mask = 0
+    if not include_cron:
+        hidden_background_mask |= _LIST_VISIBILITY_CRON
+    if not include_memory_reflections:
+        hidden_background_mask |= _LIST_VISIBILITY_MEMORY_REFLECTION
+    if not include_skill_reflections:
+        hidden_background_mask |= _LIST_VISIBILITY_SKILL_REFLECTION
+    if not (include_memory_reflections or include_skill_reflections):
+        hidden_background_mask |= _LIST_VISIBILITY_REFLECTION
+
+    # A background-only Session with Schedule provenance also needs the cron
+    # filter. A mixed conversation or an eligible chat result is always visible.
+    background_visible = f"(s.list_visibility_mask & {hidden_background_mask}) = 0"
+    mixed = f"(s.list_visibility_mask & {_LIST_VISIBILITY_BACKGROUND}) = 0"
     allowed = ", ".join(f"'{kind}'" for kind in (*_SESSION_LIST_BACKGROUND_KINDS, "system"))
-    is_background = (
-        f"((s.list_visibility_mask & {_LIST_VISIBILITY_BACKGROUND}) != 0 OR "
-        f"({scheduled} AND NOT EXISTS (SELECT 1 FROM session_run_kinds AS k "
-        f"WHERE k.session_key = s.session_key AND k.run_kind NOT IN ({allowed}))))"
-    )
-    # Scheduled continuations remain background; an eligible non-Schedule
-    # result makes this Session a conversation even when its kinds are internal.
-    reported = "EXISTS (SELECT 1 FROM run_notifications AS n WHERE n.session_key = s.session_key AND n.schedule_id IS NULL AND n.eligible = 1)"
-    background_enabled = (
-        f"(((s.list_visibility_mask & {_LIST_VISIBILITY_CRON}) = 0 AND NOT {scheduled}) OR ? = 1) "
-        f"AND ((s.list_visibility_mask & {_LIST_VISIBILITY_MEMORY_REFLECTION}) = 0 OR ? = 1) "
-        f"AND ((s.list_visibility_mask & {_LIST_VISIBILITY_SKILL_REFLECTION}) = 0 OR ? = 1) "
-        f"AND ((s.list_visibility_mask & {_LIST_VISIBILITY_REFLECTION}) = 0 OR (? = 1 OR ? = 1))"
+    ordinary = (
+        "1"
+        if not hidden_background_mask
+        else f"({_HAS_CHAT_RESULTS} OR CASE WHEN {_HAS_SCHEDULE_RUNS} THEN "
+        f"(({mixed} AND EXISTS (SELECT 1 FROM session_run_kinds AS k "
+        f"WHERE k.session_key = s.session_key AND k.run_kind NOT IN ({allowed}))) "
+        f"OR ({int(include_cron)} AND {background_visible})) ELSE ({mixed} OR {background_visible}) END)"
     )
     visible = (
         f"{_session_list_listable_sql()} AND "
         "(? = 1 OR COALESCE(TRIM(s.platform), '') = '' "
         "OR COALESCE(TRIM(s.platform_conv_id), '') = '') AND "
-        f"(({is_subagent} AND ? = 1) OR (NOT {is_subagent} AND "
-        f"(NOT {is_background} OR ({background_enabled}) OR {reported})))"
+        f"(({is_subagent} AND ? = 1) OR (NOT {is_subagent} AND {ordinary}))"
     )
-    params: list[Any] = [
-        int(include_channels),
-        int(include_subagents),
-        int(include_cron),
-        int(include_memory_reflections),
-        int(include_skill_reflections),
-        int(include_memory_reflections),
-        int(include_skill_reflections),
-    ]
-    return visible, params
+    return visible, [int(include_channels), int(include_subagents)]
 
 
 _RECALL_SUBAGENT_MASK = _LIST_VISIBILITY_SUBAGENT_SESSION | _LIST_VISIBILITY_SUBAGENT_RUN_KIND

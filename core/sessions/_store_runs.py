@@ -717,6 +717,7 @@ def bootstrap_run_receipt(
 def _completion_activity(connection: sqlite3.Connection, session_key: int) -> sqlite3.Row:
     row: sqlite3.Row = connection.execute(
         f"SELECT {_store_values._COMPLETION_ACTIVITY_COLUMNS} FROM sessions AS s "
+        f"{_store_values._COMPLETION_ACTIVITY_JOIN} "
         "WHERE s.session_key = ?",
         (session_key,),
     ).fetchone()

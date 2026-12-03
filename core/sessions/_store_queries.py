@@ -27,7 +27,7 @@ from core.sessions.errors import SessionNotFoundError
 if TYPE_CHECKING:
     from core.sessions._types import SessionAddress, SessionListFilters, SessionRecallVisibility
 
-_LIST_FROM = f"FROM sessions AS s {_store_values._DERIVED_METADATA_JOIN}"
+_LIST_FROM = f"FROM sessions AS s {_store_values._SESSION_LIST_JOINS}"
 # Pinned Sessions one split list reads per group; pins are chosen by hand, so few exist.
 _PINNED_READ_LIMIT = 200
 
@@ -207,7 +207,8 @@ def descriptor_sources(
                     f"SELECT {_store_values._SESSION_STATE_COLUMNS}, "
                     f"{_store_values._DERIVED_METADATA_COLUMNS}, "
                     f"{_store_values._RECALL_VISIBILITY_SQL} AS recall_visibility "
-                    f"{_LIST_FROM} WHERE s.project_id = ? AND s.agent_id = ? "
+                    f"FROM sessions AS s {_store_values._DERIVED_METADATA_JOIN} "
+                    "WHERE s.project_id = ? AND s.agent_id = ? "
                     "AND s.state = 'live' AND s.session_id IN (SELECT value FROM json_each(?))",
                     (project_id, agent_id, _store_values._json_list(chunk)),
                 )
@@ -615,7 +616,7 @@ def _grouped_page_rows(
         "AS list_group_total FROM listed) "
         f"SELECT {_store_values._SESSION_LIST_COLUMNS}, r.list_group, r.list_group_total "
         "FROM ranked AS r JOIN sessions AS s ON s.session_key = r.session_key "
-        f"{_store_values._DERIVED_METADATA_JOIN} "
+        f"{_store_values._SESSION_LIST_JOINS} "
         "WHERE r.list_position <= ? ORDER BY r.list_group, r.list_position",
         (*params, limit),
     ).fetchall()
@@ -701,6 +702,19 @@ def list_project_page(
     """Read one keyset page of one Project group (``None``: no registered Project)."""
     _list_page_check(limit)
     group_sql, listed_sql, group_params = _project_group_sql(grouping)
+    if project_id:
+        if project_id not in grouping.project_ids:
+            return lambda: SessionListPage(sessions=(), next_cursor=None, total_count=0)
+        where = (
+            f"{listed_sql} AND s.session_key IN ("
+            "SELECT session_key FROM sessions WHERE state = 'live' AND project_id = ? "
+            "UNION ALL SELECT session_key FROM sessions INDEXED BY sessions_by_working_project "
+            "WHERE working_project_id = ? AND project_id = '' AND state = 'live')"
+        )
+        params = [group_params[1], project_id, project_id]
+    else:
+        where = f"{listed_sql} AND {group_sql} = ''"
+        params = [group_params[1], group_params[0]]
     visibility_sql, visibility_params = _store_values._session_list_visibility_sql(
         include_subagents=filters.include_subagents,
         include_memory_reflections=filters.include_memory_reflections,
@@ -710,8 +724,8 @@ def list_project_page(
     )
     rows, total, has_more = _ordered_page(
         connection,
-        f"{listed_sql} AND {visibility_sql} AND {group_sql} = ?{_unpinned_sql(filters)}",
-        [group_params[1], *visibility_params, group_params[0], project_id or ""],
+        f"{where} AND {visibility_sql}{_unpinned_sql(filters)}",
+        [*params, *visibility_params],
         limit=limit,
         cursor=cursor,
     )
@@ -719,8 +733,8 @@ def list_project_page(
     if filters.split_pinned:
         pinned_rows, pinned_total = _pinned_rows(
             connection,
-            f"{listed_sql} AND {group_sql} = ?",
-            [group_params[1], group_params[0], project_id or ""],
+            where,
+            params,
             first_page=cursor is None,
         )
         total += pinned_total
@@ -911,6 +925,7 @@ def list_completion_activity(
             f"{_store_values._COMPLETION_ACTIVITY_COLUMNS} "
             "FROM scopes JOIN sessions AS s "
             "ON s.project_id = scopes.project_id AND s.agent_id = scopes.agent_id "
+            f"{_store_values._COMPLETION_ACTIVITY_JOIN} "
             "WHERE s.state = 'live' AND s.latest_completion_run_key IS NOT NULL "
             f"AND {_store_values._NON_EPHEMERAL_SESSION_SQL} "
             "ORDER BY s.project_id, s.agent_id, s.session_id",

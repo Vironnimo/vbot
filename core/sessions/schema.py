@@ -328,6 +328,10 @@ CREATE INDEX run_notifications_by_session ON run_notifications (session_key, is_
 CREATE INDEX run_notifications_unread ON run_notifications (session_key, run_key DESC) WHERE eligible = 1 AND is_read = 0;
 CREATE INDEX run_notifications_by_schedule ON run_notifications (schedule_id, run_key DESC) WHERE schedule_id IS NOT NULL;
 
+-- Session-list visibility: scheduled and eligible chat results for each Session.
+CREATE INDEX run_notifications_session_schedule ON run_notifications (session_key) WHERE schedule_id IS NOT NULL;
+CREATE INDEX run_notifications_session_chat_eligible ON run_notifications (session_key) WHERE schedule_id IS NULL AND eligible = 1;
+
 -- Run lookups by Work id (Run summaries and results of delegated work).
 CREATE INDEX runs_by_work ON runs (session_key, work_id) WHERE work_id IS NOT NULL;
 
