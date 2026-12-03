@@ -31,6 +31,7 @@
   const editor = createTaskModelEditor({
     taskTypes: untrack(() => taskTypes),
     getSettings: () => settings,
+    isActive: () => active,
     getModelsRefreshToken: () => modelsRefreshToken,
     onCommit: (next) => onCommit(next),
     onError: (message) => onError(message),

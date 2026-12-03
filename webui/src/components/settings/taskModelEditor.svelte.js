@@ -6,7 +6,7 @@ import { getSettings as reloadDraftSettings } from '$lib/api.js';
 // during component initialization, because it registers its autosave
 // participant and its lifecycle with the creating component.
 
-import { onDestroy, onMount, untrack } from 'svelte';
+import { onDestroy, untrack } from 'svelte';
 import { SvelteSet } from 'svelte/reactivity';
 
 import {
@@ -46,6 +46,7 @@ const EMPTY_BINDING = Object.freeze({ target: '', options: {} });
  * @param {string[] | null} params.taskTypes - The task types this placement
  *   owns; null owns every Task Model row.
  * @param {() => object} params.getSettings - The current Settings prop.
+ * @param {() => boolean} params.isActive - Whether the editor is visible.
  * @param {() => number} params.getModelsRefreshToken - Bumps when Models or
  *   Providers changed; the targets reload once the editor is idle.
  * @param {(settings: object) => void} params.onCommit - Receives saved Settings.
@@ -54,6 +55,7 @@ const EMPTY_BINDING = Object.freeze({ target: '', options: {} });
 export function createTaskModelEditor({
   taskTypes,
   getSettings,
+  isActive,
   getModelsRefreshToken,
   onCommit,
   onError,
@@ -147,10 +149,6 @@ export function createTaskModelEditor({
   });
   const unregisterAutosave = autosaveContext.register(autosave.participant);
 
-  onMount(() => {
-    void load();
-  });
-
   onDestroy(() => {
     destroyed = true;
     schemaRequestIds = {};
@@ -172,12 +170,15 @@ export function createTaskModelEditor({
     };
   });
 
-  // A `resource_changed(models|providers)` signal queues a target reload
-  // (first run is a no-op: mount already loaded).
+  // The row labels of an unconfigured binding are searchable without fetching
+  // its picker. A configured binding needs the target's name and option rows.
   $effect(() => {
+    if (!isActive() && !rows.some((row) => bindings[row.taskType]?.target))
+      return;
     const token = getModelsRefreshToken();
     if (lastModelsRefreshToken === null) {
       lastModelsRefreshToken = token;
+      untrack(() => void load());
       return;
     }
     if (token !== lastModelsRefreshToken) {

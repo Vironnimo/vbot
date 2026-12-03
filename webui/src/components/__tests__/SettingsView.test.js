@@ -63,6 +63,13 @@ async function search(query) {
   input.value = query;
   input.dispatchEvent(new Event('input', { bubbles: true }));
   flushSync();
+  if (query.trim())
+    await waitForCondition(
+      () =>
+        !document.querySelector('.settings-search-results[aria-busy="true"]'),
+      150,
+      10,
+    );
   await settleSettingsPanels();
   return input;
 }
@@ -640,6 +647,10 @@ describe('SettingsView', () => {
       // One word matches the two-word label; the result names the setting
       // and where it lives.
       await search('timezone');
+      expect(document.querySelector('#settings-recall-backend')).toBeTruthy();
+      expect(rpcMock.mock.calls.map(([method]) => method)).not.toContain(
+        'recall.status',
+      );
       expect(searchResultRows()[0]).toEqual({
         title: t('settings.general.timezone'),
         location: searchLocation(
@@ -651,6 +662,7 @@ describe('SettingsView', () => {
       expect(isSectionHidden('preferences')).toBe(false);
       expect(isSectionHidden('server')).toBe(true);
       expect(document.activeElement.id).toBe('settings-general-timezone');
+      expect(document.querySelector('#settings-recall-backend')).toBeNull();
 
       await clickButton('Tools');
       expect(document.querySelector('#settings-web-search-default-count')).toBe(

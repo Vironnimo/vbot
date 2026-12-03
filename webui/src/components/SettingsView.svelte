@@ -124,6 +124,7 @@
   let providersPanel = $state(null);
   let lastModelsRefreshToken = untrack(() => modelsRefreshToken);
   let visitedPages = $state({});
+  let searchPages = $state({});
   let searchLoading = $state(false);
   let searchLoadError = $state(false);
   const pageNavigation = createSettingsPageNavigation({
@@ -200,43 +201,48 @@
     });
   }
 
-  // Opening a page admits its editors once; hiding it never discards drafts,
-  // authentication state, or a save already in flight. Search explicitly needs
-  // every page's rendered labels and help, so it admits the remaining pages.
+  // Keep editors the user has actually opened, including drafts and sign-ins.
   $effect(() => {
-    const wanted = pageNavigation.searchActive
-      ? pages.map((page) => page.id)
-      : [pageNavigation.activePageId];
-    untrack(() => {
-      for (const pageId of wanted) visitedPages[pageId] = true;
-    });
+    visitedPages[pageNavigation.activePageId] = true;
   });
 
   $effect(() => {
     if (!pageNavigation.searchActive || loading) return;
-    const loaders = new Set(
-      pages.flatMap((page) =>
-        page.sections.map((id) => settingsPanelLoaders[id]),
-      ),
-    );
+    const remaining = [...pages];
+    const pending = [];
     let current = true;
     searchLoading = true;
     searchLoadError = false;
-    void Promise.all([...loaders].map(loadComponent))
-      .then(async () => {
-        // Imports and their mounted labels must settle before reporting the
-        // complete search result count. Later server data re-indexes as usual.
-        await tick();
-        if (current) pageNavigation.refreshSearchResults();
-      })
-      .catch(() => {
-        if (current) searchLoadError = true;
-      })
-      .finally(() => {
-        if (current) searchLoading = false;
-      });
+
+    // Quick searches can use the current page immediately. Let the browser
+    // handle input between other pages, without a slow import holding them up.
+    let timer = setTimeout(nextPage, 100);
+    function nextPage() {
+      const page = remaining.shift();
+      searchPages[page.id] = true;
+      for (const id of page.sections) {
+        pending.push(
+          Promise.resolve(loadComponent(settingsPanelLoaders[id])).catch(() => {
+            if (current) searchLoadError = true;
+          }),
+        );
+      }
+      if (remaining.length) {
+        timer = setTimeout(nextPage, 0);
+      } else {
+        void Promise.all(pending).then(async () => {
+          await tick();
+          if (current) {
+            pageNavigation.refreshSearchResults();
+            searchLoading = false;
+          }
+        });
+      }
+    }
     return () => {
       current = false;
+      clearTimeout(timer);
+      searchPages = {};
     };
   });
 
@@ -485,6 +491,7 @@
     <Panel {agentSecretsRefreshToken} {agents} {onToast} />
   {:else if panelId === 'live_voice_model'}
     <Panel
+      {active}
       {settings}
       onCommit={(next) => commitSettings(next, ['model_tasks.live_voice'])}
       onError={(message) => reportSettingsError(message)}
@@ -515,6 +522,7 @@
     />
   {:else if panelId === 'recall'}
     <Panel
+      {active}
       {settings}
       onCommit={(next) =>
         commitSettings(next, ['recall', 'model_tasks.text_embedding'])}
@@ -599,7 +607,7 @@
   {:else if panelId === 'archive_entries'}
     <Panel
       navigation={pageNavigation.archiveNavigation}
-      active={pageNavigation.activePageId === 'archive'}
+      {active}
       {agents}
       {projects}
       {archiveRefreshToken}
@@ -885,7 +893,7 @@
                     </header>
                   {/if}
                   <div class="settings-editor-body s-section__body">
-                    {#if visitedPages[page.id]}
+                    {#if visitedPages[page.id] || pageNavigation.activePageId === page.id || searchPages[page.id]}
                       {#snippet builtInPanel()}
                         <LazyContent load={settingsPanelLoaders[panelId]}>
                           {#snippet children(Panel)}

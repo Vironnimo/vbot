@@ -12,7 +12,7 @@
   // Two drafts save here: the Recall backend (`settings.update`) and the
   // `text_embedding` binding (the shared Task Model editor); one save state
   // covers both.
-  import { onDestroy, onMount, untrack } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
 
   import LocalModelInstallDialog from './LocalModelInstallDialog.svelte';
   import TaskModelOptions from './TaskModelOptions.svelte';
@@ -56,6 +56,7 @@
 
   let {
     settings = null,
+    active = true,
     onCommit = noop,
     onError = noop,
     modelsRefreshToken = 0,
@@ -79,6 +80,7 @@
   const editor = createTaskModelEditor({
     taskTypes: [TASK_TEXT_EMBEDDING],
     getSettings: () => settings,
+    isActive: () => active,
     getModelsRefreshToken: () => modelsRefreshToken,
     onCommit: (next) => {
       onCommit(next);
@@ -95,7 +97,7 @@
   // newer pushed or rebuilt status.
   let indexStatusVersion = 0;
   let lastPushedStatus = untrack(() => recallIndexStatus);
-  let lastStatusToken = untrack(() => modelsRefreshToken);
+  let lastStatusToken = null;
   let nowMs = $state(Date.now());
   let rebuildConfirmOpen = $state(false);
   let rebuilding = $state(false);
@@ -161,10 +163,6 @@
     recallAutosave.participant,
   );
 
-  onMount(() => {
-    void loadIndexStatus();
-  });
-
   onDestroy(() => {
     destroyed = true;
     unregisterRecallAutosave();
@@ -196,19 +194,21 @@
     }
   });
 
-  // Models, Providers or a reconnect after missed events: read the status
-  // again.
+  // Read the index status when its editor opens. A query only needs that
+  // dynamic row when meaning search has a configured embedding Model.
   $effect(() => {
+    if (!active && !(searchesByMeaning && binding.target)) return;
     const token = modelsRefreshToken;
     if (token !== lastStatusToken) {
       lastStatusToken = token;
-      void loadIndexStatus();
+      untrack(() => void loadIndexStatus());
     }
   });
 
   // A retry or next attempt reads relative to now, so it is re-rendered
   // while one is shown.
   $effect(() => {
+    if (!active) return;
     const state = indexStatus?.state;
     if (state !== 'retrying' && state !== 'error') {
       return;
