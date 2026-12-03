@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
+from weakref import WeakValueDictionary
 
 from core.tools.contracts import JsonObject
 from core.utils.paths import model_path
@@ -433,6 +434,73 @@ class ToolDisplay:
             if isinstance((value := arguments.get(field_name)), str) and value.strip()
         ]
         return _normalize_display_summary(self.summary_separator.join(parts))
+
+
+type _BuiltinDisplayMode = Literal["memory", "argument_paths"]
+# Key by identity: ToolDisplay is a public value type. Replacing a builder on a
+# copied profile (or using its registry name) must never inherit this declaration.
+_builtin_profiles: dict[_BuiltinDisplayMode, WeakValueDictionary[int, ToolDisplay]] = {
+    "memory": WeakValueDictionary(),
+    "argument_paths": WeakValueDictionary(),
+}
+
+
+def _builtin_display(profile: ToolDisplay, mode: _BuiltinDisplayMode) -> ToolDisplay:
+    """Declare an audited, read-only host profile at its built-in registration site."""
+    _builtin_profiles[mode][id(profile)] = profile
+    return profile
+
+
+def builtin_display_mode(profile: ToolDisplay) -> _BuiltinDisplayMode | None:
+    for mode, profiles in _builtin_profiles.items():
+        if profiles.get(id(profile)) is profile:
+            return mode
+    return None
+
+
+def small_display_inputs(
+    arguments: object, result: JsonObject | None, context: ToolContext | None
+) -> bool:
+    """Bound synchronous formatting by the size of the plain JSON it can visit."""
+    pending: list[object] = [arguments, result]
+    if context is not None:
+        pending.extend(
+            (
+                context.presentation_facts,
+                context.presentation_details,
+                context.presentation_media,
+                context.presentation_secret_uses,
+                context.presentation_widget,
+                context.presentation_portal,
+                context.prepared_secret_literals,
+            )
+        )
+    nodes = 64
+    characters = 4096
+    while pending:
+        value = pending.pop()
+        nodes -= 1
+        if nodes < 0:
+            return False
+        if type(value) is str:
+            characters -= len(value)
+            if characters < 0:
+                return False
+        elif type(value) is dict:
+            if len(value) * 2 > nodes - len(pending):
+                return False
+            pending.extend(value.keys())
+            pending.extend(value.values())
+        elif type(value) is list or type(value) is tuple:
+            if len(value) > nodes - len(pending):
+                return False
+            pending.extend(value)
+        elif type(value) is int:
+            if value.bit_length() > 128:
+                return False
+        elif value is not None and type(value) not in (bool, float):
+            return False
+    return True
 
 
 def _validate_display_strings(values: Sequence[str], field_name: str) -> None:

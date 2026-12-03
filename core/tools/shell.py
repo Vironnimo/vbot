@@ -65,6 +65,7 @@ from core.tools._shell_start_errors import (
     _start_failure,
 )
 from core.tools._tool_context import ToolApprovalCancelledError
+from core.tools._tool_display import _builtin_display
 from core.tools._tool_workers import run_tool_worker, run_tool_worker_guarded
 from core.tools.command_manager import (
     CommandManager,
@@ -962,10 +963,13 @@ def register_shell_tool(
             windows=context.ssh_directory.platform == "windows" if context.ssh_directory else None,
         ),
         result_schema={"type": "object", "required": ["status"]},
-        display=ToolDisplay(
-            parts_builder=shell_display_parts,
-            detail_builder=shell_detail_blocks,
-            hidden_argument_keys=("description",),
+        display=_builtin_display(
+            ToolDisplay(
+                parts_builder=shell_display_parts,
+                detail_builder=shell_detail_blocks,
+                hidden_argument_keys=("description",),
+            ),
+            "memory",
         ),
     )
     if prompt_blocks is not None:
