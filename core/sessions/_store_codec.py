@@ -13,7 +13,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from core.chat.errors import ChatSessionError
+from core.chat.errors import ChatMessageValidationError, ChatSessionError
 from core.sessions import _store_attachments, _store_fts, _store_tool_invocations, _store_values
 from core.sessions._types import JsonObject, ToolResultFacts, ToolResultPayload
 from core.sessions.errors import SessionStoreCorruptError
@@ -701,8 +701,8 @@ class EntryBatch:
                     }
                     for row in widget_states
                 ]
-            return ChatMessage.from_dict(data)
-        except (json.JSONDecodeError, IndexError, KeyError, TypeError, ValueError) as exc:
+            return ChatMessage.from_dict(data, take_ownership=True)
+        except (ChatMessageValidationError, IndexError, KeyError, TypeError, ValueError) as exc:
             raise SessionStoreCorruptError(f"invalid stored Session entry: {key}") from exc
 
     def _decode_assistant(self, key: int, data: JsonObject) -> None:
@@ -960,7 +960,7 @@ def select_batch(connection: sqlite3.Connection, rows: Sequence[sqlite3.Row]) ->
         "c.argument_sequence_index, c.argument_sequence_length, p.arguments_json, "
         "p.rejection_message FROM tool_calls AS c JOIN tool_call_payloads AS p "
         f"ON p.call_key = c.call_key WHERE c.entry_key {_KEYS} ORDER BY c.entry_key, c.ordinal",
-        assistants,
+        [key for key, assistant in batch.assistants.items() if assistant["has_tool_calls"]],
     )
     batch.tool_results = _rows_by_key(
         connection,

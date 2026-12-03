@@ -8,12 +8,14 @@ from typing import Any, Literal
 
 JsonObject = dict[str, Any]
 ToolSchemaProfile = Literal["explicit_non_strict", "omit_strict"]
+_JSON_SCALARS = frozenset({str, bool, int, float, type(None)})
 
 
 def render_tool_definitions(
     tools: Sequence[Mapping[str, Any]],
     *,
     profile: ToolSchemaProfile,
+    copy_parameters: bool = True,
 ) -> list[JsonObject]:
     """Render Tool definitions without ever enabling Provider strict mode.
 
@@ -21,20 +23,15 @@ def render_tool_definitions(
     mode. Their profile therefore emits ``strict: false`` explicitly. Provider
     contracts without that field receive the canonical schema without it.
     """
-    normalized = [_normalized_tool(tool) for tool in tools]
     return [
-        {
-            "name": tool["name"],
-            "description": tool["description"],
-            "parameters": tool["parameters"],
-            **({"strict": False} if profile == "explicit_non_strict" else {}),
-        }
-        for tool in normalized
+        _normalized_tool(tool, profile=profile, copy_parameters=copy_parameters) for tool in tools
     ]
 
 
-def _normalized_tool(tool: Mapping[str, Any]) -> JsonObject:
-    """Return the canonical fields with an independent copy of the schema."""
+def _normalized_tool(
+    tool: Mapping[str, Any], *, profile: ToolSchemaProfile, copy_parameters: bool
+) -> JsonObject:
+    """Normalize one Tool. Only read-only consumers can borrow its parameter tree."""
     name = tool.get("name")
     description = tool.get("description")
     parameters = tool.get("parameters")
@@ -52,11 +49,38 @@ def _normalized_tool(tool: Mapping[str, Any]) -> JsonObject:
         raise ValueError(f"Tool definition description is required: {name}")
     if not isinstance(parameters, Mapping) or parameters.get("type") != "object":
         raise ValueError(f"Tool definition parameters must have an object root: {name}")
-    return {
+    schema = parameters if type(parameters) is dict else dict(parameters)
+    rendered = {
         "name": name,
         "description": description,
-        "parameters": copy.deepcopy(dict(parameters)),
+        "parameters": _copy_schema(schema, {}) if copy_parameters else schema,
     }
+    if profile == "explicit_non_strict":
+        rendered["strict"] = False
+    return rendered
+
+
+def _copy_schema(value: Any, memo: dict[int, Any]) -> Any:
+    """Copy JSON containers while retaining shared subtrees and supporting legacy values."""
+    kind = type(value)
+    if kind in _JSON_SCALARS:
+        return value
+    key = id(value)
+    if key in memo:
+        return memo[key]
+    if kind is dict:
+        target: JsonObject = {}
+        memo[key] = target
+        for field, item in value.items():
+            name = field if type(field) is str else copy.deepcopy(field, memo)
+            target[name] = _copy_schema(item, memo)
+        return target
+    if kind is list:
+        items: list[Any] = []
+        memo[key] = items
+        items.extend(_copy_schema(item, memo) for item in value)
+        return items
+    return copy.deepcopy(value, memo)
 
 
 __all__ = [

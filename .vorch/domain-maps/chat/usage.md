@@ -26,6 +26,8 @@ Every Assistant step persists `context_estimation: {factor, anchor?}` beside `co
 
 When Chat supplies the request state's read-only Tool definitions, accounting reuses the Context key while their identities and order, the Model reference, prompt scope and System Prompt text match. Other callers may supply mutable schemas and always derive their key from current content.
 
+Structured token estimation counts unchanged messages and Tools from a bounded cache of content digests. Batched lookups preserve per-item counts, including media and opaque reasoning normalization, and release the cache lock before tokenizing misses.
+
 ## Output speed
 
 A completed Chat step measures **effective throughput** in `core/chat/_output_speed.py`. Divide all output tokens of the physical request that answered by the seconds from its dispatch to its completed response. The window includes Provider waiting, prompt processing, Reasoning, answer text and Tool Call generation. A retry, transparent protocol resend or fallback starts a new attempt. Backoff, earlier attempts and Tool execution between Model requests have no weight. A response delivered in one block and a non-streaming fallback use the same calculation. A cancelled or incomplete response supplies no rate.

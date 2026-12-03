@@ -165,6 +165,7 @@ def estimate_responses_input_tokens(
                 for tool in render_tool_definitions(
                     [tool for tool in tools if isinstance(tool, Mapping)],
                     profile="explicit_non_strict",
+                    copy_parameters=False,
                 )
             ],
             model_id=model_id,

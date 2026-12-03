@@ -90,6 +90,9 @@ def test_rendered_schema_is_independent_of_the_source_definition(nested: bool) -
     source: dict[str, Any] = {"function": _tool()} if nested else _tool()
 
     [rendered] = render_tool_definitions([source], profile="omit_strict")
+    [borrowed] = render_tool_definitions([source], profile="omit_strict", copy_parameters=False)
+    assert borrowed == rendered
+    assert borrowed["parameters"] is (source["function"] if nested else source)["parameters"]
     rendered["parameters"]["properties"]["path"]["type"] = "integer"
     rendered["parameters"]["required"].append("limit")
 

@@ -288,11 +288,12 @@ def _apply_anthropic_tools(
     kwargs: dict[str, Any],
     *,
     profile: ToolSchemaProfile = "omit_strict",
+    copy_parameters: bool = True,
 ) -> None:
     tools = kwargs.pop("tools", None)
     if not tools:
         return
-    rendered = render_tool_definitions(tools, profile=profile)
+    rendered = render_tool_definitions(tools, profile=profile, copy_parameters=copy_parameters)
     payload["tools"] = [
         {
             "name": tool["name"],

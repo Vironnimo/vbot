@@ -279,18 +279,7 @@ def _apply_openai_tools(
         tools,
         profile=profile,
     )
-    payload["tools"] = [
-        {
-            "type": "function",
-            "function": {
-                "name": tool["name"],
-                "description": tool["description"],
-                "parameters": tool["parameters"],
-                **({"strict": tool["strict"]} if isinstance(tool.get("strict"), bool) else {}),
-            },
-        }
-        for tool in rendered
-    ]
+    payload["tools"] = [{"type": "function", "function": tool} for tool in rendered]
 
 
 def _selected_thinking_effort(kwargs: Mapping[str, Any]) -> str:

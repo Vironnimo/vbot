@@ -18,6 +18,7 @@ import re
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from functools import lru_cache
+from json.encoder import encode_basestring
 from threading import Lock, RLock, Thread
 from typing import TYPE_CHECKING, Any
 
@@ -110,6 +111,7 @@ REASONING_META_ENCRYPTED_CONTENT_KEY = "encrypted_content"
 # never escapes these characters, and a quote escaped inside string content is
 # preceded by a backslash rather than by structural ``{[,:``. The pattern starts
 # with the quote so the scan uses the regex engine's literal prefix search.
+_CANONICAL_JSON = json.JSONEncoder(ensure_ascii=False, separators=(",", ":"), sort_keys=True)
 _NORMALIZATION_MARKERS = re.compile(
     r'"(?<=[{\[,:]")(?:data|base64"|image|input_image"|reasoning_details"|'
     + "|".join(f'{key}"' for key in sorted(OPAQUE_REASONING_BLOB_KEYS))
@@ -127,11 +129,15 @@ def estimate_tokens(text: str) -> tuple[int, bool]:
     """
     if not text:
         return 0, True
-    key = _content_digest(text)
+    return _count_text(text, _content_digest(text)), True
+
+
+def _count_text(text: str, key: bytes) -> int:
     with _CACHE_LOCK:
-        if key in _COUNT_CACHE:
+        cached = _COUNT_CACHE.get(key)
+        if cached is not None:
             _COUNT_CACHE.move_to_end(key)
-            return _COUNT_CACHE[key], True
+            return cached
     encoding = _load_estimation_encoding()
     count = (
         len(encoding.encode_ordinary(text))
@@ -141,17 +147,19 @@ def estimate_tokens(text: str) -> tuple[int, bool]:
     # A cold encoding may still be downloading. Do not retain the temporary
     # character estimate after that encoding becomes available.
     if encoding is None:
-        return count, True
+        return count
     with _CACHE_LOCK:
         _COUNT_CACHE[key] = count
         _COUNT_CACHE.move_to_end(key)
         if len(_COUNT_CACHE) > _COUNT_CACHE_SIZE:
             _COUNT_CACHE.popitem(last=False)
-    return count, True
+    return count
 
 
 def _content_digest(text: str) -> bytes:
     """Hash large media/text without another full-size UTF-8 allocation."""
+    if len(text) <= 65536:
+        return hashlib.sha256(text.encode("utf-8", errors="surrogatepass")).digest()
     digest = hashlib.sha256()
     for start in range(0, len(text), 65536):
         digest.update(text[start : start + 65536].encode("utf-8", errors="surrogatepass"))
@@ -299,15 +307,53 @@ def estimate_structured_tokens(value: Any, *, model_id: str | None = None) -> tu
     """
 
     if isinstance(value, (list, tuple)):
-        return (
-            sum(estimate_structured_tokens(item, model_id=model_id)[0] for item in value)
-            + (2 + max(0, len(value) - 1)),
-            True,
-        )
+        return _estimate_array(value, model_id=model_id), True
     rendered = _render_without_normalization(value)
     if rendered is not None:
         return estimate_tokens(rendered)[0], True
     return _estimate_normalized(value, model_id=model_id), True
+
+
+def _estimate_array(values: Sequence[Any], *, model_id: str | None) -> int:
+    total = 2 + max(0, len(values) - 1)
+    pending: list[tuple[bytes, str]] = []
+    pending_chars = 0
+    for value in values:
+        if isinstance(value, (list, tuple)):
+            total += _estimate_array(value, model_id=model_id)
+            continue
+        text = _render_without_normalization(value)
+        if text is None:
+            total += _estimate_normalized(value, model_id=model_id)
+        elif text:
+            pending.append((_content_digest(text), text))
+            pending_chars += len(text)
+            # Limit transient serialized text as well as lock hold time.
+            if len(pending) >= 64 or pending_chars >= 131072:
+                total += _count_batch(pending)
+                pending.clear()
+                pending_chars = 0
+    if pending:
+        total += _count_batch(pending)
+    return total
+
+
+def _count_batch(items: list[tuple[bytes, str]]) -> int:
+    total = 0
+    misses = []
+    with _CACHE_LOCK:
+        for key, text in items:
+            cached = _COUNT_CACHE.get(key)
+            if cached is None:
+                misses.append((key, text))
+            else:
+                _COUNT_CACHE.move_to_end(key)
+                total += cached
+    # Encode misses outside the lock. Counts may already exist by now (including
+    # repeated messages in this batch), so use the normal lookup before encoding.
+    for key, text in misses:
+        total += _count_text(text, key)
+    return total
 
 
 def _estimate_normalized(value: Any, *, model_id: str | None) -> int:
@@ -382,8 +428,26 @@ def _render_without_normalization(value: Any) -> str | None:
     """Render *value* when normalization could not change it, else ``None``."""
     if value is None or isinstance(value, str):
         return _render_token_estimate_value(value)
+    if type(value) is dict and len(value) == 2:
+        content = value.get("content")
+        role = value.get("role")
+        if (
+            type(content) is str
+            and type(role) is str
+            and not content.startswith("data:")
+            and not role.startswith("data:")
+        ):
+            # Identical to sorted compact JSON. Only a data URL can normalize
+            # inside this exact pair of string fields.
+            return (
+                '{"content":'
+                + encode_basestring(content)
+                + ',"role":'
+                + encode_basestring(role)
+                + "}"
+            )
     try:
-        rendered = json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+        rendered = _CANONICAL_JSON.encode(value)
     except TypeError, ValueError:
         return None
     return None if _NORMALIZATION_MARKERS.search(rendered) else rendered
@@ -395,7 +459,7 @@ def _render_token_estimate_value(value: Any) -> str:
     if isinstance(value, str):
         return value
     try:
-        return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+        return _CANONICAL_JSON.encode(value)
     except TypeError, ValueError:
         return str(value)
 

@@ -30,6 +30,8 @@ The public `core.sessions` package routes stable imports to the Session service 
 
 Read helpers that reconstruct Messages or decode JSON columns (summaries, temporary bindings) select rows inside the read transaction and return a decoder; `store.py` (`_read_decoded`) runs it after the transaction ends, because a rollback-journal store serves reads on the serialized writer.
 
+The Session codec transfers its decoded JSON fields directly to the Message decoder. The decoder checks every present field and validates the resulting Message against its role on every read, including older generations.
+
 ## Tables
 
 Programmatic Tool activity uses the existing Assistant declaration and Tool Result tables with additive `entries.programmatic` (default false) and `parent_tool_call_id` columns. These entries remain in public History but never enter Model Context; no parent foreign key is required because eager script calls can persist before their enclosing Assistant. Migration `sessions.0010_programmatic_tool_activity` refuses older readers that would otherwise replay this internal activity as Model turns. Result linkage, payloads and canonical invocation settlement keep their normal transaction (`sessions/runs.md`; `test_tool_invocations.py`).

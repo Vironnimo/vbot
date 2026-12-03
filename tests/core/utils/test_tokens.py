@@ -516,7 +516,7 @@ def _structured_items() -> list[Any]:
     payload = _image_payload(64, 64)
     blob = "X" * 5_000
     return [
-        {"role": "user", "content": "plain prose"},
+        {"role": "user", "content": 'plain prose, "quoted" with a newline\n and \u20ac'},
         {
             "role": "assistant",
             "content": None,
@@ -532,6 +532,7 @@ def _structured_items() -> list[Any]:
             "parameters": {"type": "object", "properties": {"query": {"type": "string"}}},
         },
         {"name": "store", "parameters": {"properties": {"data": {"type": "string"}}}},
+        {"role": "user", "content": f"data:image/png;base64,{payload}"},
         {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{payload}"}},
         {"type": "image_url", "image_url": {"url": "https://example.com/cat.png"}},
         {"type": "input_image", "image_url": "https://example.com/cat.png", "detail": "low"},
@@ -564,10 +565,11 @@ def _structured_items() -> list[Any]:
 @pytest.mark.parametrize("model_id", [None, "gpt-4o", "claude-sonnet-4-6"])
 def test_structured_items_count_like_their_normalized_copy(model_id):
     """Skipping normalization never changes an item's count."""
-    for item in _structured_items():
-        assert estimate_structured_tokens(item, model_id=model_id)[0] == (
-            token_utils._estimate_normalized(item, model_id=model_id)
-        ), item
+    items = _structured_items()
+    expected = [token_utils._estimate_normalized(item, model_id=model_id) for item in items]
+    for item, count in zip(items, expected, strict=True):
+        assert estimate_structured_tokens(item, model_id=model_id)[0] == count, item
+    assert estimate_structured_tokens(items, model_id=model_id)[0] == sum(expected) + len(items) + 1
 
 
 def test_items_without_media_or_opaque_reasoning_are_counted_without_copies(monkeypatch):

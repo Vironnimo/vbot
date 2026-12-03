@@ -38,6 +38,7 @@ def gemini_input_payload(
     *,
     media_types: Collection[str],
     tools: Sequence[Mapping[str, Any]] | None = None,
+    copy_parameters: bool = True,
 ) -> dict[str, Any]:
     """Render the native input shared by request construction and Context estimation."""
     projected = project_tool_result_content_fallbacks(messages)
@@ -77,7 +78,9 @@ def gemini_input_payload(
     if tools:
         if not isinstance(tools, Sequence) or isinstance(tools, str | bytes):
             raise ProviderError("Gemini tools must be a list", retryable=False)
-        declarations = render_tool_definitions(tools, profile="omit_strict")
+        declarations = render_tool_definitions(
+            tools, profile="omit_strict", copy_parameters=copy_parameters
+        )
         for declaration in declarations:
             # Google's typed `parameters` accepts only an OpenAPI subset.
             # The JSON Schema field preserves canonical keywords such as uniqueItems.

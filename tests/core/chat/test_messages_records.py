@@ -348,6 +348,7 @@ def test_factories_persist_only_their_role_fields_and_round_trip(
 )
 def test_persisted_payloads_round_trip_exactly(data: dict[str, Any]) -> None:
     assert ChatMessage.from_dict(data).to_dict() == data
+    assert ChatMessage.from_dict(dict(data), take_ownership=True).to_dict() == data
 
 
 _DISPLAY = {"version": 1, "primary": [{"kind": "path", "value": "src/app.py"}], "facts": []}
@@ -741,8 +742,9 @@ _CHECKPOINT = {
     ],
 )
 def test_invalid_persisted_payloads_are_rejected(data: dict[str, Any], match: str | None) -> None:
-    with pytest.raises(ChatMessageValidationError, match=match):
-        ChatMessage.from_dict(data)
+    for take_ownership in (False, True):
+        with pytest.raises(ChatMessageValidationError, match=match):
+            ChatMessage.from_dict(dict(data), take_ownership=take_ownership)
 
 
 @pytest.mark.parametrize(
