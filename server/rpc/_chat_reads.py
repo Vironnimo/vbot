@@ -244,6 +244,9 @@ async def _chat_history(state: Any, params: JsonObject, *, timeline: bool = Fals
     limit = _optional_positive_integer(params, "limit", max_value=MAX_CHAT_HISTORY_LIMIT)
     include_inherited = _optional_bool(params, "include_inherited", default=True)
     before = _optional_string(params, "before")
+    include_summary_state = _optional_bool(params, "include_summary_state", default=True)
+    if not include_summary_state and before is None:
+        raise RpcError(RPC_ERROR_INVALID_REQUEST, "include_summary_state=false requires before")
     after = _optional_string(params, "after")
     child_limit = (
         _optional_positive_integer(params, "child_limit", max_value=200) or 0 if timeline else 0
@@ -295,6 +298,7 @@ async def _chat_history(state: Any, params: JsonObject, *, timeline: bool = Fals
                 subagent_walk=subagent_walk,
                 complete_runs=timeline,
                 include_inherited=include_inherited,
+                include_summary_state=include_summary_state,
             )
             latest_run = chat_runs.active_run(
                 agent_id=agent_id, session_id=session_id, project_id=project_id
@@ -363,7 +367,7 @@ async def _chat_history(state: Any, params: JsonObject, *, timeline: bool = Fals
     }
     if history.page.before_cursor is not None:
         response["next_before"] = history.page.before_cursor
-    if projection is not None and not history.unchanged:
+    if include_summary_state and projection is not None and not history.unchanged:
         # Whole-session provider-reported token fields: the page above may be
         # a slice, but these always cover the full transcript.
         response["session_usage"] = history.session_usage
@@ -498,6 +502,7 @@ def _read_chat_history(
     subagent_walk: bool,
     complete_runs: bool = False,
     include_inherited: bool = True,
+    include_summary_state: bool = True,
 ) -> _ChatHistoryRead:
     """Read one History page and the Session facts it carries in one Session-pool hop.
 
@@ -512,6 +517,7 @@ def _read_chat_history(
         complete_run_segment=True,
         complete_runs=complete_runs,
         include_inherited=include_inherited,
+        include_summary_state=include_summary_state,
         background_tool_names=COMMAND_STATUS_TOOL_NAMES if before is None else (),
         background_note_marker=COMMAND_STATUS_NOTE_MARKER if before is None else None,
         lookup_historical_output=lambda candidates: _historical_output_speed(state, candidates),

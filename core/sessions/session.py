@@ -488,6 +488,7 @@ class ChatSession:
         background_note_marker: str | None = None,
         skip_unchanged: bool = False,
         include_inherited: bool = True,
+        include_summary_state: bool = True,
         lookup_historical_output: HistoricalOutputLookup | None = None,
     ) -> SessionChatHistorySnapshot:
         """Read one History page with whole-Session facts from one snapshot.
@@ -497,7 +498,8 @@ class ChatSession:
         ``skip_unchanged``, an ``after`` cursor at the Session's end returns an
         empty ``unchanged`` snapshot without reading those facts. Setting
         ``include_inherited=False`` pages only the history since the fork point;
-        usage and Model context still describe the full Session.
+        usage and Model context still describe the full Session. A page with
+        ``include_summary_state=False`` skips usage, context and background reads.
         """
         decoded_cursor = None if before is None else _decode_chat_history_cursor(before)
         if before is not None and after is not None:
@@ -522,6 +524,7 @@ class ChatSession:
             after=after_cursor,
             skip_unchanged=skip_unchanged,
             include_inherited=include_inherited,
+            include_summary_state=include_summary_state,
             lookup_historical_output=lookup_historical_output,
         )
 

@@ -944,6 +944,20 @@ async def test_history_pages_newest_first_without_loading_the_whole_session(
     ]
     assert by_message_id["has_more"] is True
 
+    # Scrolling only consumes the page. Other callers keep whole-Session facts by default.
+    summaries = {"session_usage", "run_usage", "context_usage"}
+    assert summaries <= older.keys()
+    from core.sessions import _store_history
+
+    monkeypatch.setattr(
+        _store_history, "session_usage", lambda *_: pytest.fail("read Session facts")
+    )
+    page_only = await history.read(
+        limit=2, before=newest["next_before"], include_summary_state=False
+    )
+    assert not (summaries & page_only.keys())
+    assert page_only == {key: value for key, value in older.items() if key not in summaries}
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("method", ["chat.history", "chat.timeline"])
@@ -1395,6 +1409,8 @@ async def test_unchanged_after_read_returns_the_cursor_and_live_commands_in_one_
         {"limit": chat_reads.MAX_CHAT_HISTORY_LIMIT + 1},
         {"include_inherited": "false"},
         {"include_inherited": None},
+        {"include_summary_state": False},
+        {"before": "message-001", "include_summary_state": "false"},
     ],
 )
 async def test_history_rejects_invalid_page_parameters(

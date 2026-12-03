@@ -266,6 +266,9 @@ _INSPECTION_CURSOR = obj(
 _HISTORY_FIELDS = {
     "agent_id": _AGENT,
     "session_id": nullable(_ID),
+    "include_summary_state": boolean(
+        "Include whole-Session usage and Context on an older page (default true)."
+    ),
     "include_inherited": boolean(
         "Include the history inherited from a fork's source (default true)."
     ),

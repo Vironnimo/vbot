@@ -1037,6 +1037,7 @@ class SessionStore:
         after: tuple[str, int] | None = None,
         skip_unchanged: bool = False,
         include_inherited: bool = True,
+        include_summary_state: bool = True,
         lookup_historical_output: HistoricalOutputLookup | None = None,
     ) -> SessionChatHistorySnapshot:
         return self._read_decoded(
@@ -1055,6 +1056,7 @@ class SessionStore:
                 after=after,
                 skip_unchanged=skip_unchanged,
                 include_inherited=include_inherited,
+                include_summary_state=include_summary_state,
                 lookup_historical_output=lookup_historical_output,
             )
         )

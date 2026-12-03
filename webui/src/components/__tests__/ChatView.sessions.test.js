@@ -1027,6 +1027,7 @@ describe('ChatView Sessions', () => {
           limit: 50,
           child_limit: 100,
           before: 'message-021',
+          include_summary_state: false,
         },
       ]);
     });
