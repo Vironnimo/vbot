@@ -30,7 +30,7 @@ _RAW_DEFAULTS: dict[str, dict[str, Any]] = {
             "dialect": "claude_agent",
             "floor": ["low", "medium", "high", "xhigh", "max"],
         },
-        "replay": {"scope": "none", "fidelity": "meta_only"},
+        "replay": {"fidelity": "meta_only"},
         "media": {"types": [*_IMAGE_TYPES, "application/pdf"]},
     },
     "chat_completions": {

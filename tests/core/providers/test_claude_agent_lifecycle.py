@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-import copy
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, override
@@ -14,6 +14,7 @@ import pytest
 from core.providers import _claude_agent_sessions as sessions_module
 from core.providers._claude_agent_sdk import PendingTools, options
 from core.providers._claude_agent_sessions import ClaudeAgentSessions, NativeSession
+from core.providers._claude_agent_wire import Restore
 from core.providers._native_agent_wire import Conversation
 from core.providers.errors import ProviderError
 from core.storage import TemporaryFileManager
@@ -97,14 +98,33 @@ async def test_probe_cleanup_failure_releases_its_process_slot(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("startup_failure", [False, True])
-async def test_native_prompt_file_avoids_argv_limits_and_obeys_private_lease_lifetime(
-    tmp_path: Path, startup_failure: bool
+@pytest.mark.parametrize("startup", ["loaded", "crash", "not_loaded"])
+async def test_native_request_files_avoid_argv_limits_and_obey_private_lifetimes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, startup: str
 ) -> None:
     from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
 
     prompt = "Synthetic private prompt. " * 3000
     owner: list[Any] = []
+    loaded: dict[Path, str] = {}
+    config = tmp_path / "claude-config"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
+    restored = Restore(
+        [
+            {"role": "user", "content": [{"type": "text", "text": "Work"}]},
+            {
+                "role": "assistant",
+                "content": [
+                    {"type": "tool_use", "id": "tool-1", "name": "mcp__vbot__echo", "input": {}}
+                ],
+            },
+            {
+                "role": "user",
+                "content": [{"type": "tool_result", "tool_use_id": "tool-1", "is_error": False}],
+            },
+        ],
+        None,
+    )
 
     class Client:
         def __init__(self, options: Any) -> None:
@@ -112,7 +132,12 @@ async def test_native_prompt_file_avoids_argv_limits_and_obeys_private_lease_lif
 
         async def connect(self) -> None:
             owner.append(asyncio.current_task())
-            if startup_failure:
+            # Claude Code reads its transcript at startup.
+            loaded.update(
+                (path, path.read_text(encoding="utf-8"))
+                for path in (config / "projects").glob("*/*.jsonl")
+            )
+            if startup == "crash":
                 raise sdk.ProcessError("Synthetic startup crash", exit_code=1)
 
         async def get_server_info(self) -> dict:
@@ -122,6 +147,10 @@ async def test_native_prompt_file_avoids_argv_limits_and_obeys_private_lease_lif
                 "models": [],
             }
 
+        async def get_context_usage(self) -> dict:
+            tokens = 0 if startup == "not_loaded" else 120
+            return {"categories": [{"id": "messages", "tokens": tokens}]}
+
         async def receive_messages(self) -> Any:
             queue: asyncio.Queue[Any] = asyncio.Queue()
             while True:
@@ -130,20 +159,31 @@ async def test_native_prompt_file_avoids_argv_limits_and_obeys_private_lease_lif
         async def disconnect(self) -> None:
             assert asyncio.current_task() is owner[0]
 
-    manager = TemporaryFileManager(tmp_path)
-    native = NativeSession(
-        options(sdk, "not-launched", system=prompt),
-        PendingTools([]),
-        SimpleNamespace(ClaudeSDKClient=Client, ProcessError=sdk.ProcessError),
-        temporary_files=manager,
+    manager = TemporaryFileManager(tmp_path / "temporary")
+    project = (
+        config / "projects" / sdk.project_key_for_directory(manager.root / "providers" / "claude")
     )
+    project.mkdir(parents=True)
+    (project / "crashed-earlier.jsonl").write_text("{}", encoding="utf-8")
+    native = NativeSession(
+        options(sdk, "not-launched", system=prompt, model="opus"),
+        PendingTools([]),
+        SimpleNamespace(
+            ClaudeSDKClient=Client,
+            ProcessError=sdk.ProcessError,
+            project_key_for_directory=sdk.project_key_for_directory,
+        ),
+        temporary_files=manager,
+        restore=restored,
+    )
+    assert not native.turn_done.is_set()
     try:
-        if startup_failure:
+        if startup == "loaded":
+            await native.start()
+        else:
             with pytest.raises(ProviderError) as error:
                 await native.start()
-            assert error.value.retryable
-        else:
-            await native.start()
+            assert error.value.retryable is (startup == "crash")
         configured = native.client.options
         assert configured.system_prompt["type"] == "file"
         prompt_file = Path(configured.system_prompt["path"])
@@ -152,7 +192,24 @@ async def test_native_prompt_file_avoids_argv_limits_and_obeys_private_lease_lif
         assert not any(prompt in argument for argument in command)
         assert len(" ".join(command)) < 32_767
         assert configured.env["DISABLE_AUTOUPDATER"] == "1"
-        if not startup_failure:
+        assert configured.env[sessions_module.CONTINUE_RUN_ENV] == "1"
+        assert f"--resume={configured.resume}" in command
+        [(transcript, text)] = loaded.items()
+        assert transcript == project / f"{configured.resume}.jsonl"
+        entries = [json.loads(line) for line in text.splitlines()]
+        assert [entry["message"] for entry in entries][0] == restored.transcript[0]
+        assert [entry["message"]["content"] for entry in entries] == [
+            message["content"] for message in restored.transcript
+        ]
+        assert entries[1]["message"]["stop_reason"] == "tool_use"
+        assert entries[1]["message"]["model"] == "opus"
+        assert [entry["parentUuid"] for entry in entries] == [
+            None,
+            entries[0]["uuid"],
+            entries[1]["uuid"],
+        ]
+        assert {entry["sessionId"] for entry in entries} == {configured.resume}
+        if startup == "loaded":
             assert prompt_file.read_text(encoding="utf-8") == prompt
             manager.sweep()
             assert prompt_file.is_file()
@@ -161,6 +218,8 @@ async def test_native_prompt_file_avoids_argv_limits_and_obeys_private_lease_lif
     finally:
         await native.stop()
     assert not prompt_file.exists()
+    # Loaded, failed and leftover transcripts leave no conversation on disk.
+    assert not any(project.iterdir())
 
 
 @pytest.mark.asyncio
@@ -229,17 +288,7 @@ async def test_parked_process_is_evictable_and_reconstructs_from_completed_canon
     native_registry: ClaudeAgentSessions, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(sessions_module, "MAX_SESSIONS", 1)
-
-    class RebuildingNative(FakeNative):
-        @override
-        async def send(self, blocks: list[dict], *, priority: bool = False) -> None:
-            if any('"role": "assistant"' in block.get("text", "") for block in blocks):
-                self.sent.append((copy.deepcopy(blocks), priority))
-                await self.answer()
-            else:
-                await super().send(blocks, priority=priority)
-
-    registry = ClaudeAgentSessions(native_factory=RebuildingNative)  # type: ignore[arg-type]
+    registry = native_registry
     client = adapter(registry)
     first = client.request_context_kwargs(agent_id="a", session_id="first")
     second = client.request_context_kwargs(agent_id="a", session_id="second")
@@ -260,7 +309,33 @@ async def test_parked_process_is_evictable_and_reconstructs_from_completed_canon
         assert parts[-1] == {"type": "finish", "reason": "stop"}
         rebuilt = FakeNative.instances[-1]
         assert rebuilt is not parked
-        assert any("masked result" in block.get("text", "") for block in rebuilt.sent[0][0])
+        # Claude continues its Run from the native Tool Result instead of a new prompt.
+        assert rebuilt.restore is not None
+        assert rebuilt.sent == [] and rebuilt.restore.prompt is None
+        assert rebuilt.restore.transcript[1:] == [
+            {
+                "role": "assistant",
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": "tool-1",
+                        "name": "mcp__vbot__echo",
+                        "input": {"count": "2"},
+                    }
+                ],
+            },
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": "tool-1",
+                        "is_error": False,
+                        "content": [{"type": "text", "text": "masked result"}],
+                    }
+                ],
+            },
+        ]
     finally:
         await registry.aclose()
 

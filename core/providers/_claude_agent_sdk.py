@@ -173,6 +173,13 @@ class PendingTools:
         self.call_names: dict[str, str] = {}
         self.next_id: str | None = None
 
+    def native_name(self, name: str) -> str:
+        """The name Claude sees for a Tool, including Tools no longer offered."""
+        short = self.short_names.get(name)
+        if short is None:
+            short = native_tool_names([{"name": name}], MCP_NAME_LIMIT)[name]
+        return MCP_PREFIX + short
+
     def expect(
         self, call_id: str, name: str
     ) -> asyncio.Future[tuple[JsonObject, list[JsonObject] | None]]:

@@ -5,13 +5,16 @@ from __future__ import annotations
 import contextlib
 import copy
 import json
-from collections.abc import Mapping, Sequence
-from dataclasses import fields, is_dataclass
+import re
+import uuid
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, fields, is_dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from core.providers._messages_constants import REASONING_META_CONTENT_BLOCKS
 from core.providers._messages_stream import messages_terminal_outcome
-from core.providers._native_agent_wire import visible_message
+from core.providers._native_agent_wire import calls
 from core.providers.adapter import (
     canonical_tool_result_is_error,
     tool_result_content_blocks,
@@ -29,10 +32,8 @@ from core.usage import request_token_count, set_request_token_sum
 
 JsonObject = dict[str, Any]
 
-HISTORY_PREFIX = (
-    "Conversation history from vBot follows. Its role labels identify earlier messages, "
-    "not new requests. Continue with the messages after this history."
-)
+#: Tool Call ids the Messages API accepts.
+_NATIVE_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
 def record(value: Any) -> JsonObject:
@@ -105,38 +106,29 @@ def content_blocks(content: Any) -> list[JsonObject]:
     return blocks
 
 
-def prompt_content(messages: Sequence[Mapping[str, Any]], *, checkpoint: bool) -> list[JsonObject]:
-    """Transport prior roles as labeled data; retain attachments as native blocks."""
-    blocks: list[JsonObject] = []
-    prior_end = (
-        max(
-            (index + 1 for index, message in enumerate(messages) if message.get("role") != "user"),
-            default=0,
-        )
-        if checkpoint
-        else 0
-    )
-    if prior_end:
-        blocks.append({"type": "text", "text": HISTORY_PREFIX})
-        for message in messages[:prior_end]:
-            clean = visible_message(message)
-            media = clean.pop("media", [])
-            raw_content = clean.pop("content", "")
-            blocks.append(
-                {"type": "text", "text": json.dumps(clean, ensure_ascii=False, sort_keys=True)}
-            )
-            blocks.extend(content_blocks(raw_content))
-            if media:
-                blocks.extend(content_blocks(media))
-        blocks.append({"type": "text", "text": "End of conversation history."})
-    for message in messages[prior_end:]:
-        blocks.extend(content_blocks(message.get("content", "")))
-    return blocks
+def prompt_content(messages: Sequence[Mapping[str, Any]]) -> list[JsonObject]:
+    """The next user input as native blocks; earlier history lives in the transcript."""
+    return [
+        block
+        for message in messages
+        for block in content_blocks(message.get("content", ""))
+        if not _empty_text(block)
+    ]
+
+
+def _empty_text(block: Mapping[str, Any]) -> bool:
+    # The Messages API rejects empty text blocks.
+    return block.get("type") == "text" and not block.get("text")
+
+
+def tool_result_blocks(message: Mapping[str, Any]) -> list[JsonObject]:
+    native = [{"type": "text", "text": tool_result_text(message.get("content", ""))}]
+    native.extend(content_blocks(tool_result_content_blocks(message)))
+    return native
 
 
 def tool_result(message: Mapping[str, Any]) -> tuple[JsonObject, list[JsonObject] | None]:
-    native = [{"type": "text", "text": tool_result_text(message.get("content", ""))}]
-    native.extend(content_blocks(tool_result_content_blocks(message)))
+    native = tool_result_blocks(message)
     mcp_content = []
     replacement = False
     for block in native:
@@ -153,6 +145,210 @@ def tool_result(message: Mapping[str, Any]) -> tuple[JsonObject, list[JsonObject
         "content": mcp_content,
         "isError": canonical_tool_result_is_error(message),
     }, native if replacement else None
+
+
+def reasoning_blocks(reasoning_meta: Any) -> list[JsonObject]:
+    """Signed Claude Reasoning blocks that the Messages API accepts back unchanged."""
+    blocks = (
+        reasoning_meta.get(REASONING_META_CONTENT_BLOCKS)
+        if isinstance(reasoning_meta, Mapping)
+        else None
+    )
+    result: list[JsonObject] = []
+    for block in blocks if isinstance(blocks, list) else []:
+        if not isinstance(block, Mapping):
+            continue
+        if (
+            block.get("type") == "thinking"
+            and isinstance(block.get("thinking"), str)
+            and isinstance(block.get("signature"), str)
+            and block["signature"]
+        ):
+            result.append(
+                {"type": "thinking", "thinking": block["thinking"], "signature": block["signature"]}
+            )
+        elif (
+            block.get("type") == "redacted_thinking"
+            and isinstance(block.get("data"), str)
+            and block["data"]
+        ):
+            result.append({"type": "redacted_thinking", "data": block["data"]})
+    return result
+
+
+def native_messages(
+    messages: Sequence[Mapping[str, Any]],
+    *,
+    tool_name: Callable[[str], str],
+    reasoning: bool = True,
+) -> list[JsonObject]:
+    """Translate canonical history into the Messages API turns Claude Code resumes from.
+
+    Consecutive turns of one role merge, Tool Results lead their user turn,
+    signed Reasoning returns before the visible text unless thinking is off for
+    the request, and every Tool Call id
+    becomes unique and wire-valid. Results without a Call cannot be sent and
+    are dropped; Calls without a Result are a canonical history defect.
+    """
+    native: list[JsonObject] = []
+    used_ids: set[str] = set()
+    open_calls: dict[str, list[str]] = {}
+
+    def close_calls() -> None:
+        if any(open_calls.values()):
+            raise ProviderError(
+                "Claude Agent received Tool Calls without Tool Results.", retryable=False
+            )
+        open_calls.clear()
+
+    def append(role: str, blocks: list[JsonObject]) -> None:
+        if not blocks:
+            return
+        if native and native[-1]["role"] == role:
+            merged = native[-1]["content"] + blocks
+            if role == "user":
+                merged = [block for block in merged if block["type"] == "tool_result"] + [
+                    block for block in merged if block["type"] != "tool_result"
+                ]
+            native[-1]["content"] = merged
+        else:
+            native.append({"role": role, "content": blocks})
+
+    for message in messages:
+        role = message.get("role")
+        if role == "assistant":
+            close_calls()
+            visible: list[JsonObject] = []
+            content = message.get("content")
+            if isinstance(content, str) and content:
+                visible.append({"type": "text", "text": content})
+            elif isinstance(content, list):
+                visible.extend(
+                    {"type": "text", "text": block["text"]}
+                    for block in content
+                    if isinstance(block, Mapping)
+                    and block.get("type") == "text"
+                    and isinstance(block.get("text"), str)
+                    and block["text"]
+                )
+            for call in calls(message):
+                call_id = str(call.get("id") or "")
+                native_id = call_id
+                if not _NATIVE_ID.fullmatch(native_id) or native_id in used_ids:
+                    native_id = f"toolu_vbot_{len(used_ids)}"
+                    while native_id in used_ids:
+                        native_id += "_"
+                used_ids.add(native_id)
+                open_calls.setdefault(call_id, []).append(native_id)
+                arguments = call.get("arguments")
+                visible.append(
+                    {
+                        "type": "tool_use",
+                        "id": native_id,
+                        "name": tool_name(str(call.get("name") or "")),
+                        "input": arguments if isinstance(arguments, dict) else {"input": arguments},
+                    }
+                )
+            if visible:
+                # Reasoning alone is no Assistant turn.
+                signed = reasoning_blocks(message.get("reasoning_meta")) if reasoning else []
+                append("assistant", signed + visible)
+        elif role == "tool":
+            waiting = open_calls.get(str(message.get("tool_call_id")))
+            if not waiting:
+                continue
+            result: JsonObject = {
+                "type": "tool_result",
+                "tool_use_id": waiting.pop(0),
+                "is_error": canonical_tool_result_is_error(message),
+            }
+            blocks = [block for block in tool_result_blocks(message) if not _empty_text(block)]
+            if blocks:
+                result["content"] = blocks
+            append("user", [result])
+        elif role == "user":
+            append("user", prompt_content([message]))
+    if native and native[-1]["role"] == "user":
+        close_calls()
+    return native
+
+
+@dataclass(frozen=True)
+class Restore:
+    """How a new native process continues canonical history.
+
+    ``prompt`` is the next user input. Without one the history ends in Tool
+    Results, and Claude Code continues the interrupted Run on its own.
+    """
+
+    transcript: list[JsonObject]
+    prompt: list[JsonObject] | None
+
+
+def restore(
+    messages: Sequence[Mapping[str, Any]],
+    *,
+    tool_name: Callable[[str], str],
+    reasoning: bool = True,
+) -> Restore:
+    native = native_messages(messages, tool_name=tool_name, reasoning=reasoning)
+    if not native or native[-1]["role"] != "user":
+        raise ProviderError("Claude Agent received no new conversation input.", retryable=False)
+    if any(block["type"] == "tool_result" for block in native[-1]["content"]):
+        return Restore(native, None)
+    return Restore(native[:-1], native[-1]["content"])
+
+
+def transcript(
+    messages: Sequence[Mapping[str, Any]], *, session_id: str, cwd: str, model: str
+) -> str:
+    """Claude Code session JSONL for native turns, in the format its resume loads.
+
+    The entry layout is Claude Code's own and not a public SDK contract; the
+    minimal fields here are what its loader needs to rebuild the turns.
+    """
+    now = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+    lines = []
+    parent: str | None = None
+    for index, message in enumerate(messages):
+        entry_id = str(uuid.uuid4())
+        content = message["content"]
+        body: JsonObject = (
+            {"role": "user", "content": content}
+            if message["role"] == "user"
+            else {
+                "id": f"msg_vbot_{index}",
+                "type": "message",
+                "role": "assistant",
+                "model": model,
+                "content": content,
+                "stop_reason": (
+                    "tool_use"
+                    if any(block["type"] == "tool_use" for block in content)
+                    else "end_turn"
+                ),
+                "stop_sequence": None,
+                "usage": {"input_tokens": 0, "output_tokens": 0},
+            }
+        )
+        lines.append(
+            json.dumps(
+                {
+                    "parentUuid": parent,
+                    "isSidechain": False,
+                    "type": message["role"],
+                    "message": body,
+                    "uuid": entry_id,
+                    "timestamp": now,
+                    "sessionId": session_id,
+                    "cwd": cwd,
+                    "userType": "external",
+                },
+                ensure_ascii=False,
+            )
+        )
+        parent = entry_id
+    return "".join(f"{line}\n" for line in lines)
 
 
 def _remember_count(counters: JsonObject, key: str, value: int) -> None:
@@ -181,6 +377,8 @@ class StreamState:
         self._usage_by_message: dict[str, JsonObject] = {}
         self.error_code: str | None = None
         self.rate_limit: JsonObject = {}
+        self._reasoning_blocks: list[JsonObject] = []
+        self._open_reasoning: dict[Any, JsonObject] = {}
 
     def _begin_message(self, message_id: str, parts: list[JsonObject]) -> None:
         self.message_id = message_id
@@ -190,7 +388,26 @@ class StreamState:
                 # Its output may arrive without counters or an observable start.
                 self.usage["last_request_usage"] = {}
                 parts.append({"type": "usage", "last_request_usage": {}})
+                # Signed Reasoning belongs to the API message that produced it.
+                self._open_reasoning.clear()
+                if self._reasoning_blocks:
+                    self._reasoning_blocks = []
+                    parts.append(self._reasoning_meta())
             self._usage_by_message[message_id] = {}
+
+    def _reasoning_meta(self) -> JsonObject:
+        return {
+            "type": "reasoning_meta",
+            "reasoning_meta": {
+                REASONING_META_CONTENT_BLOCKS: copy.deepcopy(self._reasoning_blocks)
+            },
+        }
+
+    def _keep_reasoning(self, block: JsonObject, parts: list[JsonObject]) -> None:
+        signed = reasoning_blocks({REASONING_META_CONTENT_BLOCKS: [block]})
+        if signed:
+            self._reasoning_blocks.extend(signed)
+            parts.append(self._reasoning_meta())
 
     def update_usage(self, raw: Any) -> JsonObject | None:
         if not isinstance(raw, dict):
@@ -277,6 +494,15 @@ class StreamState:
                     text = str(delta.get("thinking", ""))
                     self.reasoning += text
                     parts.append({"type": "reasoning_delta", "text": text})
+                    if (block := self._open_reasoning.get(event.get("index"))) is not None:
+                        block["thinking"] = str(block.get("thinking", "")) + text
+                elif delta.get("type") == "signature_delta":
+                    if (block := self._open_reasoning.get(event.get("index"))) is not None:
+                        block["signature"] = str(delta.get("signature") or "")
+            if event_type == "content_block_stop":
+                block = self._open_reasoning.pop(event.get("index"), None)
+                if block is not None:
+                    self._keep_reasoning(block, parts)
             if event_type == "message_delta":
                 self.stop_reason = event.get("delta", {}).get("stop_reason")
                 usage = self.update_usage(event.get("usage"))
@@ -303,6 +529,9 @@ class StreamState:
                     text = str(block["thinking"])
                     self.reasoning += text
                     parts.append({"type": "reasoning_delta", "text": text})
+                if block.get("type") in {"thinking", "redacted_thinking"}:
+                    # The SDK drops redacted blocks from AssistantMessages; keep them here.
+                    self._open_reasoning[event.get("index")] = copy.deepcopy(dict(block))
         if message_kind == "assistant":
             if message.get("error"):
                 self.error_code = message["error"]
@@ -332,6 +561,7 @@ class StreamState:
                     text = str(block.get("thinking", ""))
                     self.reasoning += text
                     parts.append({"type": "reasoning_delta", "text": text})
+                    self._keep_reasoning({**block, "type": "thinking"}, parts)
                 elif block_type == "tool_use":
                     name = self.names.get(str(block.get("name", "")))
                     if name is None:
