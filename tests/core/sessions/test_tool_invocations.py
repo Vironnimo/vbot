@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from dataclasses import replace
 
@@ -95,9 +96,15 @@ async def test_started_calls_count_without_results_and_declarations_do_not(manag
         ]
     )
     before = session.load_since()
-    first = await writer.start_tool_invocation_async(call_id="one", name="probe", started_at=_TIME)
-    second = await writer.start_tool_invocation_async(call_id="two", name="probe", started_at=_TIME)
+    first, invalid, second = await asyncio.gather(
+        writer.start_tool_invocation_async(call_id="one", name="probe", started_at=_TIME),
+        writer.start_tool_invocation_async(call_id="bad", name="probe", started_at="invalid"),
+        writer.start_tool_invocation_async(call_id="two", name="probe", started_at=_TIME),
+        return_exceptions=True,
+    )
+    assert isinstance(invalid, ChatSessionError)
     started = session.tool_invocations_since()
+    assert {item.source_revision for item in started.invocations} == {started.revision}
     assert [item.invocation_key for item in started.invocations] == [first, second]
     assert all(item.status == "running" and item.result_ok is None for item in started.invocations)
     delta = session.load_since(before.cursor)
@@ -178,6 +185,17 @@ async def test_invocations_follow_own_generation_without_fork_inheritance(manage
     assert recreated.tool_invocations_since().invocations == ()
     with pytest.raises(SessionNotFoundError):
         recreated.tool_invocations_since(expected_generation_id=generation)
+
+    stale = session.for_run("run-two")
+    current = recreated.start_run("run-two")
+    old_key, new_key = await asyncio.gather(
+        stale.start_tool_invocation_async(call_id="old", name="stale", started_at=_TIME),
+        current.start_tool_invocation_async(call_id="new", name="current", started_at=_TIME),
+        return_exceptions=True,
+    )
+    assert isinstance(old_key, SessionNotFoundError)
+    assert isinstance(new_key, int)
+    assert [call.name for call in recreated.tool_invocations_since().invocations] == ["current"]
 
 
 @pytest.mark.asyncio

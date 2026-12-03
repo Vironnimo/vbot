@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 from core.utils.logging import get_logger
 
-_ACTIVITY_WRITE_PATIENCE_S = 0.5
+ACTIVITY_WRITE_PATIENCE_S = 0.5
 
 if TYPE_CHECKING:
     from core.sessions._types import JsonObject, SessionAddress
@@ -67,7 +67,7 @@ class SessionNotifications:
             )
             return changed, _completion_activity_from_state(activity)
 
-        changed, activity = self._store._execute_write(write, patience_s=_ACTIVITY_WRITE_PATIENCE_S)
+        changed, activity = self._store._execute_write(write, patience_s=ACTIVITY_WRITE_PATIENCE_S)
         for run_id in changed:
             self._read(address, run_id)
         activity["marked_read"] = bool(changed)

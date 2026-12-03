@@ -163,11 +163,16 @@ async def test_started_tool_calls_are_written_without_waiting_for_the_interval()
         model="openai/test",
         tool_calls=[ToolCall(id="call_berlin", name="get_weather", arguments={"city": "Berlin"})],
     )
+    draft.record_tool_calls(
+        model="openai/test",
+        tool_calls=[ToolCall(id="call_oslo", name="get_weather", arguments={"city": "Oslo"})],
+    )
     await _idle()
 
     # The pending text goes with the calls, in one chunk.
     assert session.chunks == [("", "Checking.")]
     assert session.tool_calls == [
-        {"id": "call_berlin", "name": "get_weather", "arguments": {"city": "Berlin"}}
+        {"id": "call_berlin", "name": "get_weather", "arguments": {"city": "Berlin"}},
+        {"id": "call_oslo", "name": "get_weather", "arguments": {"city": "Oslo"}},
     ]
     await draft.settle()

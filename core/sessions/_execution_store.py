@@ -8,6 +8,7 @@ transaction is introduced here.
 
 from __future__ import annotations
 
+import asyncio
 import sqlite3
 from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING
@@ -31,6 +32,7 @@ from core.sessions._types import (
     SessionToolInvocationBatch,
     SubagentAnswerHandoff,
 )
+from core.utils.workers import settle_before_cancelling
 
 if TYPE_CHECKING:
     from core.chat.messages import ChatMessage
@@ -57,6 +59,10 @@ class SessionExecutionStore:
 
     def __init__(self, store: SessionStore) -> None:
         self._store = store
+        self._tool_starts: dict[
+            tuple[asyncio.AbstractEventLoop, SessionAddress, str, str | None],
+            tuple[list[tuple[str, str, str]], asyncio.Task[list[int | Exception]]],
+        ] = {}
 
     def accept_accessor_input(
         self,
@@ -203,14 +209,43 @@ class SessionExecutionStore:
             )
         )
 
-    def start_tool_invocation(
-        self, address: SessionAddress, run_id: str, *, call_id: str, name: str, started_at: str
+    async def start_tool_invocation(
+        self,
+        address: SessionAddress,
+        run_id: str,
+        expected_generation_id: str | None,
+        *,
+        call_id: str,
+        name: str,
+        started_at: str,
     ) -> int:
-        return self._store._execute_write(
-            lambda connection: _store_tool_invocations.start(
-                connection, address, run_id, call_id=call_id, name=name, started_at=started_at
-            )
-        )
+        # Each loop owns its batch until the next turn. Parallel dispatches await
+        # the same durable commit before they publish or enter their handlers.
+        loop = asyncio.get_running_loop()
+        key = (loop, address, run_id, expected_generation_id)
+        pending = self._tool_starts.get(key)
+        if pending is None:
+            calls: list[tuple[str, str, str]] = []
+
+            async def commit() -> list[int | Exception]:
+                del self._tool_starts[key]
+                return await self._store.write_async(
+                    self._store._execute_write,
+                    lambda connection: _store_tool_invocations.start_many(
+                        connection, address, run_id, calls, expected_generation_id
+                    ),
+                )
+
+            task = loop.create_task(commit(), name="session-tool-starts", eager_start=False)
+            self._tool_starts[key] = calls, task
+        else:
+            calls, task = pending
+        index = len(calls)
+        calls.append((call_id, name, started_at))
+        result = (await settle_before_cancelling(task))[index]
+        if isinstance(result, Exception):
+            raise result
+        return result
 
     def tool_invocations_since(
         self,

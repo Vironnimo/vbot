@@ -25,16 +25,16 @@ def _revision(connection: sqlite3.Connection, session_key: int) -> int:
     )
 
 
-def start(
+def start_many(
     connection: sqlite3.Connection,
     address: SessionAddress,
     run_id: str,
-    *,
-    call_id: str,
-    name: str,
-    started_at: str,
-) -> int:
+    calls: list[tuple[str, str, str]],
+    expected_generation_id: str | None,
+) -> list[int | Exception]:
     state = _store_values._require_live(connection, address)
+    if expected_generation_id is not None and state["generation_id"] != expected_generation_id:
+        raise SessionNotFoundError(f"session generation changed: {address.session_id}")
     session_key = int(state["session_key"])
     run = connection.execute(
         "SELECT run_key FROM runs WHERE session_key = ? AND run_id = ? "
@@ -43,20 +43,30 @@ def start(
     ).fetchone()
     if run is None:
         raise ChatSessionError("A Tool invocation requires an admitted running Run")
-    revision = _revision(connection, session_key)
-    cursor = connection.execute(
-        "INSERT INTO tool_invocations (session_key, run_key, call_id, name, started_at, "
-        "status, source_revision) VALUES (?, ?, ?, ?, ?, 'running', ?)",
-        (
-            session_key,
-            int(run[0]),
-            call_id,
-            name,
-            _store_values._timestamp(started_at, "Tool start"),
-            revision,
-        ),
-    )
-    return int(cursor.lastrowid or 0)
+    revision = int(state["history_revision"]) + 1
+    results: list[int | Exception] = []
+    for call_id, name, started_at in calls:
+        try:
+            cursor = connection.execute(
+                "INSERT INTO tool_invocations (session_key, run_key, call_id, name, started_at, "
+                "status, source_revision) VALUES (?, ?, ?, ?, ?, 'running', ?)",
+                (
+                    session_key,
+                    int(run[0]),
+                    call_id,
+                    name,
+                    _store_values._timestamp(started_at, "Tool start"),
+                    revision,
+                ),
+            )
+        except (ChatSessionError, UnicodeError, sqlite3.IntegrityError) as exc:
+            # One malformed admission does not refuse its independent siblings.
+            results.append(exc)
+        else:
+            results.append(int(cursor.lastrowid or 0))
+    if any(isinstance(key, int) for key in results):
+        _revision(connection, session_key)
+    return results
 
 
 def settle_run(connection: sqlite3.Connection, session_key: int, run_key: int, status: str) -> None:

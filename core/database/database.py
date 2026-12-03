@@ -175,6 +175,7 @@ class Database:
         self._restore_id = restore_id
         self._owns_workers = workers is None
         self._workers = DatabaseWorkers(spec) if workers is None else workers
+        self._writer_job = threading.local()
         self._held = spec.snapshot_capture == HELD_CAPTURE
 
     @property
@@ -234,6 +235,8 @@ class Database:
         ``transaction_finished`` publishes in-process state after each committed
         or rolled back attempt, while the writer is still serialized.
         """
+        if (deadline := getattr(self._writer_job, "deadline", None)) is not None:
+            patience_s = min(patience_s, max(0.0, deadline - time.monotonic()))
         if self._data_dir is None:
             return self._runtime.execute_write(  # type: ignore[no-any-return]
                 operation, patience_s=patience_s, transaction_finished=transaction_finished
@@ -275,13 +278,34 @@ class Database:
         *,
         patience_s: float = WRITE_PATIENCE_S,
     ) -> Result:
+        return await self.run_writer_async(
+            lambda: self.write(operation, patience_s=patience_s), patience_s=patience_s
+        )
+
+    async def run_writer_async[Result](
+        self,
+        function: Callable[..., Result],
+        *arguments: Any,
+        patience_s: float = WRITE_PATIENCE_S,
+        **keyword_arguments: Any,
+    ) -> Result:
+        """Admit an owner's synchronous write procedure to the same FIFO as write_async.
+
+        The procedure opens its own transaction(s) via write(), retaining any
+        domain-specific retry and commit hooks within the remaining budget.
+        """
         if self.is_closed():
             raise DatabaseUnavailableError(f"{self.name} is closed")
+
+        def admitted(remaining: float) -> Result:
+            self._writer_job.deadline = time.monotonic() + remaining
+            try:
+                return function(*arguments, **keyword_arguments)
+            finally:
+                del self._writer_job.deadline
+
         try:
-            return await self._workers.write(
-                lambda remaining: self.write(operation, patience_s=remaining),
-                patience_s=patience_s,
-            )
+            return await self._workers.write(admitted, patience_s=patience_s)
         except RuntimeError as exc:
             if self.is_closed():
                 raise DatabaseUnavailableError(f"{self.name} is closed") from exc

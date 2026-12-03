@@ -151,6 +151,18 @@ class SessionStore:
         """Run blocking Session work on the database's bounded worker pool."""
         return await self._database.run_async(function, *arguments, **keyword_arguments)
 
+    async def write_async[Decoded](
+        self,
+        function: Callable[..., Decoded],
+        *arguments: Any,
+        patience_s: float = WRITE_PATIENCE_S,
+        **keyword_arguments: Any,
+    ) -> Decoded:
+        """Run the existing Session mutation, including commit hooks, on the writer."""
+        return await self._database.run_writer_async(
+            function, *arguments, patience_s=patience_s, **keyword_arguments
+        )
+
     def _read[Decoded](self, select: Callable[[sqlite3.Connection], Decoded]) -> Decoded:
         with self._database.read() as connection:
             return select(connection)

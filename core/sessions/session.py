@@ -9,6 +9,7 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
 from core.chat.errors import ChatSessionError
+from core.sessions._execution_store import TRANSCRIPT_WRITE_PATIENCE_S
 from core.sessions._metadata import _decode_chat_history_cursor
 from core.sessions._types import (
     HistoricalOutputLookup,
@@ -166,8 +167,9 @@ class ChatSession:
         since: SessionReadCursor,
         epoch: PromptEpoch,
     ) -> SessionReadBatch | None:
-        return await self._store.run_async(
-            lambda: self.commit_compaction(checkpoint, since=since, epoch=epoch)
+        return await self._store.write_async(
+            lambda: self.commit_compaction(checkpoint, since=since, epoch=epoch),
+            patience_s=TRANSCRIPT_WRITE_PATIENCE_S,
         )
 
     def apply_edit(
@@ -206,13 +208,14 @@ class ChatSession:
         seen_skills: SeenSkillsUpdate | None = None,
         subagent_reply_target: str | None = None,
     ) -> SessionReadBatch:
-        return await self._store.run_async(
+        return await self._store.write_async(
             lambda: self.apply_edit(
                 target_message_id,
                 list(messages),
                 seen_skills=seen_skills,
                 subagent_reply_target=subagent_reply_target,
-            )
+            ),
+            patience_s=TRANSCRIPT_WRITE_PATIENCE_S,
         )
 
     def _appended(self, messages: list[ChatMessage]) -> None:
@@ -226,7 +229,7 @@ class ChatSession:
                 self._buffers.activated_skill_cache_loaded = True
 
     async def append_async(self, message: ChatMessage) -> None:
-        await self._store.run_async(self.append, message)
+        await self._store.write_async(self.append, message, patience_s=TRANSCRIPT_WRITE_PATIENCE_S)
 
     async def append_many_async(
         self,
@@ -248,7 +251,7 @@ class ChatSession:
             and not metadata_update
         ):
             return None
-        return await self._store.run_async(
+        return await self._store.write_async(
             lambda: self.append_many(
                 list(messages),
                 tool_results=tool_results,
@@ -259,13 +262,14 @@ class ChatSession:
                 metadata_update=metadata_update,
                 assistant_message_id=assistant_message_id,
                 expected_generation_id=expected_generation_id,
-            )
+            ),
+            patience_s=TRANSCRIPT_WRITE_PATIENCE_S,
         )
 
     async def record_change_stats_async(self, change_stats: JsonObject) -> None:
         """Store the bound running Run's change statistics so far."""
         run_id = self._require_run_id("Change statistics")
-        await self._store.run_async(
+        await self._store.write_async(
             lambda: self._store.execution.record_run_changes(self.address, run_id, change_stats)
         )
 
@@ -284,7 +288,7 @@ class ChatSession:
         Assistant entry; appending the Run's next Assistant entry deletes it.
         """
         run_id = self._require_run_id("A stream draft")
-        await self._store.run_async(
+        await self._store.write_async(
             lambda: self._store.execution.append_stream_draft(
                 self.address,
                 run_id,
@@ -298,7 +302,7 @@ class ChatSession:
     async def discard_stream_draft_async(self) -> None:
         """Delete the bound running Run's stream draft, whose Model step starts over."""
         run_id = self._require_run_id("A stream draft")
-        await self._store.run_async(
+        await self._store.write_async(
             lambda: self._store.execution.discard_stream_draft(self.address, run_id)
         )
 
@@ -375,13 +379,14 @@ class ChatSession:
         goal_event: GoalEvent | None = None,
         subagent_messages: Sequence[SubAgentMessage] | None = None,
     ) -> None:
-        await self._store.run_async(
+        await self._store.write_async(
             lambda: self.add_note(
                 content,
                 model_fallback=model_fallback,
                 goal_event=goal_event,
                 subagent_messages=subagent_messages,
-            )
+            ),
+            patience_s=TRANSCRIPT_WRITE_PATIENCE_S,
         )
 
     def drain_pending_notes(self) -> list[ChatMessage]:
@@ -550,10 +555,13 @@ class ChatSession:
 
     async def start_tool_invocation_async(self, *, call_id: str, name: str, started_at: str) -> int:
         run_id = self._require_run_id("A Tool invocation")
-        return await self._store.run_async(
-            lambda: self._store.execution.start_tool_invocation(
-                self.address, run_id, call_id=call_id, name=name, started_at=started_at
-            )
+        return await self._store.execution.start_tool_invocation(
+            self.address,
+            run_id,
+            self.generation_id,
+            call_id=call_id,
+            name=name,
+            started_at=started_at,
         )
 
     def reflection_runs(self) -> list[JsonObject]:
