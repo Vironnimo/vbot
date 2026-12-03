@@ -291,6 +291,13 @@ async def test_without_main_markup_navigation_and_footer_stay_in_the_page_view(
             [],
             "Complex HTML: text retained, layout and link targets unavailable.",
         ),
+        (
+            '<header>Page header <img alt="Graph" src="/chart.png"></header>'
+            '<main>Article body <img alt="Graph" src="/chart.png"></main>',
+            ["Article body", "![Graph](/chart.png)"],
+            ["Page header"],
+            _MAIN_CONTENT_NOTE,
+        ),
         # Flattened, 3.0x10<sup>5</sup> read as 3.0x105 (Swarm run 2026-10-13).
         (
             "<p><sup>289</sup>Fl, 3.0&times;10<sup>5</sup> s, 10<sup>&minus;6</sup>, "
@@ -309,6 +316,7 @@ async def test_without_main_markup_navigation_and_footer_stay_in_the_page_view(
         "javascript-links",
         "code-breaks-and-svg",
         "deep-nesting",
+        "main-view-has-its-own-first-image",
         "superscripts-and-subscripts",
     ],
 )

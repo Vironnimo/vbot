@@ -140,11 +140,32 @@ def _script(node: Tag, text: str, translation: dict[int, str], mark: str) -> str
 class _Converter(MarkdownConverter):
     """Keep code fences safe and spanning table cells unambiguous."""
 
-    def __init__(self, *, include_links: bool = True, **options: Any) -> None:
+    def __init__(
+        self, *, include_links: bool = True, main_node: Tag | None = None, **options: Any
+    ) -> None:
         super().__init__(**options)
         self.include_links = include_links
+        self._main_node = main_node
+        self.main_text: str | None = None
         # The alt texts shown for each image of the view being converted.
         self._images: dict[str, set[str]] = {}
+
+    def process_tag(self, node, parent_tags=None):
+        # In these containers the subtree has the same Markdown as a standalone
+        # view. Earlier images could change how a repeated image is rendered.
+        capture = (
+            node is self._main_node
+            and (
+                not parent_tags
+                or parent_tags
+                <= {"[document]", "html", "body", "main", "div", "section", "article"}
+            )
+            and (not self._images or node.find("img") is None)
+        )
+        text = super().process_tag(node, parent_tags)
+        if capture:
+            self.main_text = text.strip()
+        return text
 
     def convert_view(self, nodes: list[Tag]) -> str:
         """Convert ``nodes`` as one view, which shows each image's address once."""
@@ -415,15 +436,6 @@ def extract_views(
             metadata,
             warnings + [("Complex HTML: text retained, layout and link targets unavailable.")],
         )
-    converter = _Converter(
-        heading_style="ATX",
-        bullets="-",
-        strip=[] if include_links else ["a"],
-        keep_inline_images_in=["td", "th", "h1", "h2", "a"],
-        escape_underscores=False,
-        include_links=include_links,
-    )
-    page = converter.convert_view([body])
     candidates = body.select("main, [role=main]")
     if not candidates:
         candidates = body.select("article")
@@ -434,15 +446,29 @@ def extract_views(
         for node in candidates
         if not any(id(parent) in candidate_ids for parent in node.parents)
     ]
+    converter = _Converter(
+        heading_style="ATX",
+        bullets="-",
+        strip=[] if include_links else ["a"],
+        keep_inline_images_in=["td", "th", "h1", "h2", "a"],
+        escape_underscores=False,
+        include_links=include_links,
+        main_node=selected[0] if len(selected) == 1 else None,
+    )
+    page = converter.convert_view([body])
     # The page view is already rendered, so what the main view drops stays
     # searchable there.
+    cleaned = False
     for node in selected:
-        _drop_navigation(node, _NAVIGATION)
-    main = converter.convert_view(selected) if selected else ""
+        if _drop_navigation(node, _NAVIGATION):
+            cleaned = True
+    main = converter.main_text
+    if selected and (main is None or cleaned):
+        main = converter.convert_view(selected)
     if not main:
         changed = _drop_navigation(body, _PAGE_FURNITURE)
         main = page
-        if selected or changed:
+        if cleaned or changed:
             main = converter.convert_view([body]) or page
     if "[Embedded " in page:
         warnings.append(
