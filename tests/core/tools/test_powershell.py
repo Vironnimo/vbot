@@ -53,7 +53,7 @@ def test_ssh_stock_windows_powershell_runs_pipelines_with_guarded_cmdlets(tmp_pa
     canary = remote / "canary"
     canary.write_text("preserved", encoding="utf-8")
     # Exercise the remote side of an actual OpenSSH command without an SSH service.
-    # The small PATH forces the chooser to use the inbox Windows PowerShell.
+    # Select the inbox shell and its modules even when pytest runs from PowerShell 7.
     target = SshDirectory("devbox", remote.as_posix(), "windows")
     start = ssh_shell_start(
         target,
@@ -76,6 +76,7 @@ def test_ssh_stock_windows_powershell_runs_pipelines_with_guarded_cmdlets(tmp_pa
             "PATH": os.pathsep.join(
                 (str(Path(native).parent), str(Path(os.environ["SYSTEMROOT"]) / "System32"))
             ),
+            "PSModulePath": str(Path(native).parent / "Modules"),
         },
         timeout=30,
     )
