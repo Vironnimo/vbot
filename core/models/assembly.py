@@ -287,11 +287,23 @@ def assemble_provider_model(
         ``canonical`` pointer.
     """
 
+    return _plain_record(
+        _assemble_provider_record(wire_id, provider_model, override_model, canonical_layer)
+    )
+
+
+def _assemble_provider_record(
+    wire_id: str,
+    provider_model: Mapping[str, Any],
+    override_model: Mapping[str, Any] | None,
+    canonical_layer: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Assemble a record with borrowed leaves for immediate typed Model construction."""
     canonical_id = resolve_canonical_id(wire_id, provider_model, override_model, canonical_layer)
     canonical_record = canonical_layer.get(canonical_id) if canonical_id is not None else None
 
     layers = [layer for layer in (canonical_record, provider_model, override_model) if layer]
-    merged = merge_layers(layers)
+    merged = _merge_layers(layers)
     merged.pop(CANONICAL_POINTER_KEY, None)
     return merged
 
@@ -313,6 +325,10 @@ def merge_layers(layers: list[Mapping[str, Any]]) -> dict[str, Any]:
         The merged record (a fresh plain dict; inputs are never mutated).
     """
 
+    return _plain_record(_merge_layers(layers))
+
+
+def _merge_layers(layers: list[Mapping[str, Any]]) -> dict[str, Any]:
     merged: dict[str, Any] = {}
     for layer in layers:
         merged = _merge_two(merged, layer)
@@ -339,8 +355,8 @@ def _merge_fields(
     the higher value wholesale. Neither input is mutated.
     """
 
-    # The lower layer is the owned result of the previous merge (or data
-    # freshly decoded by the canonical loader). Only incoming leaves need copying.
+    # Only the objects being merged change. A public record copies the winning
+    # leaves once; the registry freezes them directly in its typed Model.
     result = dict(low)
     for key, value in high.items():
         current = result.get(key)
@@ -349,10 +365,14 @@ def _merge_fields(
                 result[key] = None
             continue
         merge = nested(key)
-        if merge is not None and isinstance(value, Mapping) and isinstance(current, Mapping):
+        if (
+            merge is not None
+            and isinstance(value, (dict, Mapping))
+            and isinstance(current, (dict, Mapping))
+        ):
             result[key] = merge(current, value)
         else:
-            result[key] = _plain(value)
+            result[key] = value
     return result
 
 
@@ -418,6 +438,10 @@ def _read_models_map(path: Path, report: ModelDataIssueReport) -> dict[str, Any]
     return valid_models
 
 
+def _plain_record(record: Mapping[str, Any]) -> dict[str, Any]:
+    return {key: _plain(item) for key, item in record.items()}
+
+
 def _plain(value: Any) -> Any:
     """Deep-copy a JSON value into plain dict/list/scalar containers.
 
@@ -425,7 +449,9 @@ def _plain(value: Any) -> Any:
     assembled record never aliases a layer's nested structure.
     """
 
-    if isinstance(value, Mapping):
+    if value is None or type(value) in (str, int, float, bool):
+        return value
+    if type(value) is dict or isinstance(value, Mapping):
         return {key: _plain(item) for key, item in value.items()}
     if isinstance(value, list | tuple):
         return [_plain(item) for item in value]

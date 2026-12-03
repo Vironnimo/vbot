@@ -209,7 +209,10 @@ def _settle_task_types(
     tasks = ({task for task in stored if isinstance(task, str)} - INPUT_TASK_TYPES) | (
         set(derive_model_task_types(*final_modalities)) & INPUT_TASK_TYPES
     )
-    capabilities["task_types"] = [task for task in MODEL_TASK_ORDER if task in tasks]
+    record["capabilities"] = {
+        **capabilities,
+        "task_types": [task for task in MODEL_TASK_ORDER if task in tasks],
+    }
 
 
 def _record_modalities(
@@ -471,7 +474,7 @@ def _required_field(record: Mapping[str, Any], *keys: str) -> Any:
 
     value: Any = record
     for depth, key in enumerate(keys):
-        if not isinstance(value, Mapping):
+        if not isinstance(value, (dict, Mapping)):
             raise ValueError(f"field '{'.'.join(keys[:depth])}' must be an object")
         if key not in value:
             raise KeyError(".".join(keys[: depth + 1]))
@@ -584,7 +587,9 @@ def _coerce_recommended_top_p(value: Any, report: ModelDataIssueReport) -> float
 
 
 def _freeze_metadata_value(value: Any) -> Any:
-    if isinstance(value, Mapping):
+    if value is None or type(value) in (str, int, float, bool):
+        return value
+    if type(value) is dict or isinstance(value, Mapping):
         return MappingProxyType(
             {str(key): _freeze_metadata_value(item) for key, item in value.items()}
         )

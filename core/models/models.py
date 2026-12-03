@@ -63,7 +63,7 @@ from core.models._model_record import (
 from core.models.assembly import (
     CANONICAL_OVERRIDES_FILE_NAME,
     ModelDataIssueReport,
-    assemble_provider_model,
+    _assemble_provider_record,
     load_canonical_layer,
     log_model_data_issue,
 )
@@ -84,7 +84,7 @@ _RELOAD_WORKERS = BoundedWorkerPool(name="model-registry", max_workers=1)
 class _AssembledCatalog:
     """One reload's assembled contents, ready to swap into a registry."""
 
-    models: dict[tuple[str, str], Model]
+    models: dict[str, dict[str, Model]]
     cache_key: tuple[Path, Path | None] | None
     cache_entry: _CacheEntry | None
 
@@ -92,6 +92,16 @@ class _AssembledCatalog:
 @dataclass
 class _CacheEntry:
     registry: ModelRegistry | None = None
+
+
+def _index_by_provider(models: dict[tuple[str, str], Model]) -> dict[str, dict[str, Model]]:
+    """Index immutable Models in catalog query order before publishing them."""
+    providers: dict[str, dict[str, Model]] = {}
+    for (provider, model_id), model in sorted(
+        models.items(), key=lambda item: (item[0][0], item[1].model_id)
+    ):
+        providers.setdefault(provider, {})[model_id] = model
+    return providers
 
 
 class ModelRegistry:
@@ -111,7 +121,7 @@ class ModelRegistry:
     _cache_lock: ClassVar = threading.Lock()
 
     def __init__(self, models: dict[tuple[str, str], Model]) -> None:
-        self._models = models
+        self._models = _index_by_provider(models)
         self._cache_key: tuple[Path, Path | None] | None = None
         self._reload_lock = threading.Lock()
         self._reload_generation = 0
@@ -120,7 +130,7 @@ class ModelRegistry:
         """Read exact catalog pricing without Connection/Account identifiers."""
         bare = model_reference.split("::", 1)[0]
         provider, _, model_id = bare.partition("/")
-        model = self._models.get((provider, model_id))
+        model = self._models.get(provider, {}).get(model_id)
         return model.pricing if model is not None else None
 
     @classmethod
@@ -252,7 +262,9 @@ class ModelRegistry:
         with cls._cache_lock:
             entry = cls._cache.setdefault(cache_key, _CacheEntry()) if cache_key else None
         models = cls._assemble_models(resolved, resolved_runtime, custom_providers or {})
-        return _AssembledCatalog(models=models, cache_key=cache_key, cache_entry=entry)
+        return _AssembledCatalog(
+            models=_index_by_provider(models), cache_key=cache_key, cache_entry=entry
+        )
 
     def _adopt(self, assembled: _AssembledCatalog, generation: int) -> bool:
         with self._reload_lock:
@@ -378,7 +390,7 @@ class ModelRegistry:
                     continue
 
                 try:
-                    record = assemble_provider_model(
+                    record = _assemble_provider_record(
                         wire_id,
                         provider_model,
                         override_model,
@@ -518,10 +530,10 @@ class ModelRegistry:
         Raises:
             KeyError: If no model matches the given provider and model ID.
         """
-        key = (provider_id, model_id)
-        if key not in self._models:
+        model = self._models.get(provider_id, {}).get(model_id)
+        if model is None:
             raise KeyError(f"Model not found: {provider_id}/{model_id}")
-        return self._models[key]
+        return model
 
     def list_for_provider(self, provider_id: str) -> list[Model]:
         """Return all models for a given provider, sorted by model_id.
@@ -533,10 +545,7 @@ class ModelRegistry:
             A sorted list of Model entries for the provider.  Returns an
             empty list if no models are found for the provider.
         """
-        return sorted(
-            [model for (pid, _), model in self._models.items() if pid == provider_id],
-            key=lambda model: model.model_id,
-        )
+        return list(self._models.get(provider_id, {}).values())
 
     def query(self, model_query: ModelQuery) -> list[tuple[str, Model]]:
         """Return ``(provider_id, model)`` tuples matching ``model_query``.
@@ -548,10 +557,14 @@ class ModelRegistry:
         """
 
         provider_filter = model_query.provider_id
-        matches: list[tuple[str, Model]] = []
-        for (provider_id, _), model in self._models.items():
-            if provider_filter and provider_id != provider_filter:
-                continue
-            if model_query.matches(model):
-                matches.append((provider_id, model))
-        return sorted(matches, key=lambda item: (item[0], item[1].model_id))
+        if provider_filter:
+            models = self._models.get(provider_filter, {})
+            return [
+                (provider_filter, model) for model in models.values() if model_query.matches(model)
+            ]
+        return [
+            (provider, model)
+            for provider, models in self._models.items()
+            for model in models.values()
+            if model_query.matches(model)
+        ]

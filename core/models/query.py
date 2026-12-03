@@ -107,25 +107,22 @@ class ModelQuery:
         """Return ``True`` if ``model`` satisfies every filter on this query."""
 
         capabilities = model.capabilities
-        task_types = set(capabilities.task_types)
-        input_modalities = set(capabilities.input_modalities)
-        output_modalities = set(capabilities.output_modalities)
-
         for capability in self.capabilities:
             if capability in _BOOLEAN_MODEL_CAPABILITIES:
                 if not _boolean_model_capability(capabilities, capability):
                     return False
-            elif capability not in task_types:
+            elif capability not in capabilities.task_types:
                 return False
 
-        if any(task not in task_types for task in self.tasks):
-            return False
-
-        if any(modality not in input_modalities for modality in self.input_modalities):
-            return False
-
-        if any(modality not in output_modalities for modality in self.output_modalities):
-            return False
+        for task in self.tasks:
+            if task not in capabilities.task_types:
+                return False
+        for modality in self.input_modalities:
+            if modality not in capabilities.input_modalities:
+                return False
+        for modality in self.output_modalities:
+            if modality not in capabilities.output_modalities:
+                return False
 
         if self.search_terms:
             searched = f"{model.model_id}\n{model.name}\n{model.family}".lower()
