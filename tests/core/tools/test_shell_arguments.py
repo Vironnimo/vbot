@@ -36,7 +36,8 @@ NOT_RUN = f"{SHELL_MODEL_NAME} was not run: "
         ({"command": "ls", "mode": ""}, {"command": "ls"}),
         ({"command": "ls", "run_in_background": ""}, {"command": "ls"}),
         ({"command": "ls", "background": "true"}, {"command": "ls", "run_in_background": True}),
-        ({"command": "ls", "is_background": False}, {"command": "ls", "run_in_background": False}),
+        ({"command": "ls", "background": 1.0}, {"command": "ls", "run_in_background": True}),
+        ({"command": "ls", "is_background": "0"}, {"command": "ls", "run_in_background": False}),
         (
             {"command": "ls", "background": True, "mode": "background", "run_in_background": True},
             {"command": "ls", "run_in_background": True},
@@ -259,6 +260,14 @@ def test_disagreeing_timeouts_fail_before_running(timeout: int, timeout_ms: int)
         ({"API_TOKEN": "$API_TOKEN"}, ("API_TOKEN",), {}, ["API_TOKEN"], {}),
         ({"API_TOKEN": "${env:API_TOKEN}"}, ("API_TOKEN",), {}, ["API_TOKEN"], {}),
         ({"API_TOKEN": ""}, ("API_TOKEN",), {}, ["API_TOKEN"], {}),
+        pytest.param(
+            {"login_handle": "$login_handle"},
+            ("LOGIN_HANDLE",),
+            {},
+            ["LOGIN_HANDLE"] if shell_arguments.sys.platform == "win32" else ["login_handle"],
+            {},
+            id="grant-follows-environment-case",
+        ),
         # A reference to an ungranted variable keeps the value the command inherits.
         ({"HOME": "$HOME"}, (), {}, ["HOME"], {}),
         ({"PATH": "/tools/$PATH_SUFFIX"}, (), {"PATH": "/tools/$PATH_SUFFIX"}, [], {}),

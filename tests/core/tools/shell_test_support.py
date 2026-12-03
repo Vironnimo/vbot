@@ -77,6 +77,7 @@ class Shell:
         shell_cli: ShellCliAccess | None = None,
         permissions: PermissionBoundary = PermissionBoundary.UNRESTRICTED,
         credential_names: Container[str] = frozenset(),
+        credential_resolver: Callable[[str], str] = lambda name: f"value-of-{name}",
         subagents: SubAgentTree | None = None,
         review_shell: Any = None,
     ) -> None:
@@ -87,7 +88,7 @@ class Shell:
         register_shell_tool(
             self.registry,
             commands.manager,
-            credential_resolver=lambda name: f"value-of-{name}",
+            credential_resolver=credential_resolver,
             credential_names=lambda: credential_names,
             update_handoffs=update_handoffs,
             projects=projects,  # type: ignore[arg-type]

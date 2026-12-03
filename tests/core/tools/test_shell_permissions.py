@@ -373,6 +373,28 @@ async def test_a_restricted_shell_starts_only_in_its_area_without_vbot_control_o
 
 
 @pytest.mark.asyncio
+async def test_granted_credentials_are_resolved_once_per_environment_slot(tmp_path: Path) -> None:
+    resolver = Mock(side_effect=lambda name: f"value-of-{name}")
+    async with started_shell(tmp_path, credential_resolver=resolver) as shell:
+        context = replace(shell.context(), skill_env_keys=("Api_Token",))
+        result = await dispatch_as_executor(
+            shell.registry,
+            context,
+            {
+                "command": "build",
+                "run_in_background": True,
+                "env_keys": ["API_TOKEN"],
+                "env": {"Api_Token": "$Api_Token"},
+            },
+        )
+        assert data(result)["status"] == "running"
+        _, environment = launched(shell.launcher)
+        expected = ["API_TOKEN"] if os.name == "nt" else ["API_TOKEN", "Api_Token"]
+        assert [call.args[0] for call in resolver.call_args_list] == expected
+        assert all(environment[name] == f"value-of-{name}" for name in expected)
+
+
+@pytest.mark.asyncio
 async def test_shell_approval_names_the_server_with_a_desktop_default(tmp_path: Path) -> None:
     boundary = restricted(tmp_path, commands="listed")
     execution = {"computer_id": "pc_laptop", "allowed_computer_ids": ["pc_laptop"]}
