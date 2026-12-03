@@ -59,6 +59,7 @@ from core.projects._resolution_values import (
 )
 from core.projects._runtime_agent import (
     AGENT_OVERRIDE_FIELDS,
+    AGENT_OVERRIDES_META_KEY,
     AgentOverrides,
     AgentResolutionError,
     ConfigAgent,
@@ -604,8 +605,12 @@ class AgentResolver:
             require_source_access(directory)
         return directory
 
-    async def session_overrides_async(self, address: SessionAddress) -> AgentOverrides:
+    async def session_overrides_async(
+        self, address: SessionAddress, *, metadata: dict[str, Any] | None = None
+    ) -> AgentOverrides:
         """Event-Loop-safe :meth:`session_overrides`."""
+        if metadata is not None:
+            return AgentOverrides.from_stored(metadata.get(AGENT_OVERRIDES_META_KEY))
         return await self._session_resolution.session_overrides_async(address)
 
     def capture_session_settings(

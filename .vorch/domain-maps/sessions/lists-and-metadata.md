@@ -28,6 +28,8 @@ The optional open metadata key `app_chat_launch_id` identifies the specialist Se
 
 ## Prompt state APIs
 
+Chat reads all pin payloads, seen Skills, affinity and generation as one snapshot at Run start. Binding a changed SSH directory clears its target-dependent state before returning the snapshot. Missing independently rendered pins share a write transaction that checks the live generation and selects each slot's acceptable winner.
+
 `bind_prompt_directory` compares the admitted SSH target with the persisted `pinned_ssh_directory` before Chat or manual Compaction renders an epoch. A change between server and SSH, or between remote hosts, paths or operating systems, drops the old Project instructions, Agent body, Skill catalog, seen Skills and Tool/block pins, and changes cache affinity in one transaction. Absence represents the server in pre-existing Sessions. An unchanged target costs only a read.
 
 `prompt_pin(address, slot)`, `ensure_prompt_pin(address, slot, value, accept)` (keeps an acceptable pin, else pins `value`; check and write share one transaction), `seen_skills(address)` (`None` before the first record), `record_seen_skills(address, SeenSkillsUpdate(baseline, added))` (seeds from `baseline` on first use, then adds `added`; an addition that changes nothing writes nothing) and `prompt_cache_affinity_id(address)`. The affinity id is the `prompt_cache_affinity_id` column; while that is NULL, `prompt_cache_affinity_id(address)` derives a deterministic default from the address. Unreferenced prompt blobs are deleted in the transaction that drops their last reference. `metadata_value(address, "seen_skills")` reads `None`, because prompt state is not in the facade; use `seen_skills(address)`.

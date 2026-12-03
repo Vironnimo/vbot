@@ -20,7 +20,13 @@ from core.sessions._metadata import (
     _is_prompt_cache_affinity_id,
     _new_prompt_cache_affinity_id,
 )
-from core.sessions._types import AGENT_BOUND_PROMPT_PIN_SLOTS, JsonObject, SeenSkillsUpdate
+from core.sessions._types import (
+    AGENT_BOUND_PROMPT_PIN_SLOTS,
+    JsonObject,
+    PromptPinCandidate,
+    PromptStateSnapshot,
+    SeenSkillsUpdate,
+)
 
 if TYPE_CHECKING:
     from core.sessions._types import SessionAddress
@@ -54,6 +60,23 @@ def prompt_pin(
     _require_slot(slot)
     state = _store_values._require_live(connection, address)
     return _pin_value(_pin_row(connection, int(state["session_key"]), slot))
+
+
+def prompt_state_snapshot(
+    connection: sqlite3.Connection, address: SessionAddress
+) -> PromptStateSnapshot:
+    state = _store_values._require_live(connection, address)
+    pins = {
+        row["slot"]: _store_values._json_from_payload(row["value_json"], "prompt pin")
+        for row in connection.execute(
+            "SELECT p.slot, b.value_json FROM session_prompt_pins p "
+            "JOIN prompt_blobs b USING(blob_key) WHERE p.session_key = ?",
+            (state["session_key"],),
+        )
+    }
+    return PromptStateSnapshot(
+        pins, _seen_skills(connection, state), affinity_of(state), str(state["generation_id"])
+    )
 
 
 def _blob_key(connection: sqlite3.Connection, value: JsonObject) -> int:
@@ -124,9 +147,34 @@ def ensure_prompt_pin(
     The check and the write share one transaction, so concurrent first builds
     settle on one value.
     """
-    _require_slot(slot)
+    return ensure_prompt_pins(connection, address, {slot: PromptPinCandidate(value, accept)})[slot]
+
+
+def ensure_prompt_pins(
+    connection: sqlite3.Connection,
+    address: SessionAddress,
+    candidates: Mapping[str, PromptPinCandidate],
+    *,
+    generation_id: str | None = None,
+) -> dict[str, JsonObject]:
     state = _store_values._require_live(connection, address)
+    if generation_id is not None and state["generation_id"] != generation_id:
+        raise ChatSessionError("Session generation changed during prompt preparation")
     session_key = int(state["session_key"])
+    return {
+        slot: _ensure_pin(connection, session_key, slot, value, accept)
+        for slot, (value, accept) in candidates.items()
+    }
+
+
+def _ensure_pin(
+    connection: sqlite3.Connection,
+    session_key: int,
+    slot: str,
+    value: JsonObject,
+    accept: Callable[[JsonObject], bool],
+) -> JsonObject:
+    _require_slot(slot)
     current = _pin_value(_pin_row(connection, session_key, slot))
     if current is not None and accept(current):
         return current
@@ -145,7 +193,10 @@ def replace_pins(
 
 def seen_skills(connection: sqlite3.Connection, address: SessionAddress) -> frozenset[str] | None:
     """Return the Skills this Session has seen, or ``None`` before its first record."""
-    state = _store_values._require_live(connection, address)
+    return _seen_skills(connection, _store_values._require_live(connection, address))
+
+
+def _seen_skills(connection: sqlite3.Connection, state: sqlite3.Row) -> frozenset[str] | None:
     if not state["seen_skills_initialized"]:
         return None
     return frozenset(

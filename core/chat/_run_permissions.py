@@ -24,7 +24,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from functools import cache
 from pathlib import Path
-from typing import TYPE_CHECKING, Final, Protocol
+from typing import TYPE_CHECKING, Any, Final, Protocol
 
 from core.access.server_record import server_access_path
 from core.agents import Agent, TemporaryAgent, default_workspace_dir
@@ -308,11 +308,11 @@ def _skill_dirs(
 
 
 async def _session_overrides(
-    dependencies: ChatLoopDependencies, address: SessionAddress
+    dependencies: ChatLoopDependencies, address: SessionAddress, metadata: dict[str, Any] | None
 ) -> AgentOverrides:
     """The Session's stored overrides, which hold its ceiling and the user's rules for it."""
     try:
-        return await dependencies.agent_resolver.session_overrides_async(address)
+        return await dependencies.agent_resolver.session_overrides_async(address, metadata=metadata)
     except ValueError as error:
         _LOGGER.warning("Unreadable Session permission rules (session=%s)", address.session_id)
         raise ChatError(_INVALID_CEILING) from error
@@ -364,11 +364,21 @@ class PermissionInputs:
             and self.overrides.read_folders == other.overrides.read_folders
         )
 
-    async def is_current(self, dependencies: ChatLoopDependencies, address: SessionAddress) -> bool:
+    async def is_current(
+        self,
+        dependencies: ChatLoopDependencies,
+        address: SessionAddress,
+        *,
+        metadata: dict[str, Any] | None = None,
+    ) -> bool:
         if await ssh_rule_sources_changed(self.sources):
             return False
         latest = await self.read(
-            dependencies, address, self.sources, verify_documents=self.verify_documents
+            dependencies,
+            address,
+            self.sources,
+            verify_documents=self.verify_documents,
+            metadata=metadata,
         )
         return self.matches(latest)
 
@@ -392,10 +402,11 @@ class PermissionInputs:
         sources: tuple[Path, ...] = (),
         *,
         verify_documents: bool = False,
+        metadata: dict[str, Any] | None = None,
     ) -> PermissionInputs:
         if not sources:
             sources = cls.files(Path(dependencies.storage.data_dir), address)
-        overrides = await _session_overrides(dependencies, address)
+        overrides = await _session_overrides(dependencies, address, metadata)
         stamps = await _CHAT_TRANSFORM_WORKERS.run(_stamps, sources, verify_documents)
         return cls(sources, stamps, overrides, verify_documents)
 
@@ -419,12 +430,14 @@ class RunPermissions:
     project_root: Path | None
     inputs: PermissionInputs
 
-    async def changed(self, dependencies: ChatLoopDependencies) -> bool:
+    async def changed(
+        self, dependencies: ChatLoopDependencies, *, metadata: dict[str, Any] | None = None
+    ) -> bool:
         """Whether a rule source or the Session's stored rules may have changed since the build."""
         if documents_written() != self.documents:
             return True
         return (
-            not await self.inputs.is_current(dependencies, self.address)
+            not await self.inputs.is_current(dependencies, self.address, metadata=metadata)
             or documents_written() != self.documents
         )
 

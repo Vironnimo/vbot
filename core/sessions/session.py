@@ -315,6 +315,11 @@ class ChatSession:
         with self._buffers.lock:
             self._buffers.defer_notes = True
 
+    @property
+    def has_deferred_notes(self) -> bool:
+        with self._buffers.lock:
+            return bool(self._buffers.deferred_note_messages)
+
     def _take_deferred_notes(self) -> list[ChatMessage]:
         with self._buffers.lock:
             notes = list(self._buffers.deferred_note_messages)

@@ -17,6 +17,7 @@ from core.sessions import (
     SUBAGENT_PARENT_META_KEY,
     SUBAGENT_REPLY_TARGET_META_KEY,
     SUBAGENT_SESSION_META_KEY,
+    PromptPinCandidate,
     SeenSkillsUpdate,
     SessionAddress,
 )
@@ -166,6 +167,38 @@ def test_prompt_cache_affinity_id_is_prompt_state_not_metadata(manager, monkeypa
     assert manager.prompt_pin(address, "pinned_working_project_context") == {"text": "remote"}
     assert manager.bind_prompt_directory(address, None) != remote_affinity
     assert manager.prompt_pin(address, "pinned_working_project_context") is None
+
+
+def test_prompt_pin_batch_preserves_concurrent_winners_and_rolls_back_together(manager) -> None:
+    address = _address("coder", "pin-batch")
+    session = manager.create(address.agent_id, session_id=address.session_id)
+    snapshot = manager.prompt_state_snapshot(address)
+    assert snapshot.seen_skills is None and snapshot.pins == {}
+    assert snapshot.affinity_id == manager.prompt_cache_affinity_id(address)
+
+    manager.ensure_prompt_pin(address, "pinned_first", {"text": "already won"}, bool)
+    candidates = {
+        "pinned_first": PromptPinCandidate({"text": "late"}, bool),
+        "pinned_second": PromptPinCandidate({"text": "new"}, bool),
+    }
+    with pytest.raises(ChatSessionError, match="invalid prompt pin slot"):
+        manager.ensure_prompt_pins(
+            address,
+            {**candidates, "invalid": candidates["pinned_first"]},
+            generation_id=session.generation_id,
+        )
+    assert manager.prompt_pin(address, "pinned_second") is None
+    winners = manager.ensure_prompt_pins(address, candidates, generation_id=session.generation_id)
+    manager.record_seen_skills(address, SeenSkillsUpdate(("one",)))
+    updated = manager.prompt_state_snapshot(address)
+    assert (
+        updated.pins
+        == winners
+        == {"pinned_first": {"text": "already won"}, "pinned_second": {"text": "new"}}
+    )
+    assert updated.seen_skills == {"one"} and snapshot.pins == {}
+    with pytest.raises(ChatSessionError, match="generation"):
+        manager.ensure_prompt_pins(address, candidates, generation_id="other")
 
 
 def test_metadata_activity_and_stream_drafts_change_state_not_history(manager) -> None:

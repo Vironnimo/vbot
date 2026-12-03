@@ -66,6 +66,7 @@ from core.chat.wire_shaping import (
 from core.debug import DebugContext
 from core.extensions import SessionRequestContext
 from core.performance import measure, record_span, session_track
+from core.providers.providers import context_capacity as effective_context_capacity
 from core.providers.adapter import (
     TERMINAL_OUTCOME_OUTPUT_TRUNCATED,
     TERMINAL_OUTCOME_TOOL_CALLS,
@@ -245,7 +246,7 @@ class AgenticProgression:
             # A changed boundary applies both to the next Tools and to the
             # attachment paths in this request, including inherited Tool media.
             was_restricted = context.permissions.restricted
-            metadata = await self._dependencies.sessions.get_metadata_async(session_address)
+            metadata = await context.current_metadata(self._dependencies.sessions)
             permissions_rebuilt = await refresh_run_permissions(
                 self._dependencies, context, force=delivered, metadata=metadata
             )
@@ -301,9 +302,9 @@ class AgenticProgression:
                     state.tool_loads is None and tool_epoch.loadable_names
                 ):
                     evaluated_tool_key = tool_key
-                    tool_catalog = await self._requests.tool_catalog.live_tool_catalog(
-                        context, known=tool_epoch.allowed_names, told=tool_epoch.known_names
-                    )
+                    _, _, tool_catalog = await self._requests.tool_catalog.startup_catalog(context, state)
+                    if state.startup_catalog is not None:
+                        context.request_state = state = replace(state, startup_catalog=None)
             # Saved changes apply to the next Run. This Run keeps its admitted
             # effort; the System Prompt keeps the prompt epoch's pinned effort.
             live_effort = thinking_effort(context.agent)
@@ -436,6 +437,13 @@ class AgenticProgression:
             messages_for_request, request_estimate = await self._model_step._prepare_model_request(
                 context, target, state
             )
+            context_window = await _CHAT_TRANSFORM_WORKERS.run(
+                self._requests.targets.resolve_context_window, agent, target
+            )
+            context_capacity = (
+                effective_context_capacity(context_window, target.adapter.input_token_limit(target.model_id))
+                if context_window is not None else None
+            )
             if (
                 self._compaction_service is not None
                 and overflow_recovery_iteration != run.iteration_count + 1
@@ -449,6 +457,7 @@ class AgenticProgression:
                     context,
                     target,
                     usage=None,
+                    context_window=context_window,
                     continuation_request_messages=messages_for_request,
                     request_estimate=request_estimate,
                     allow_continuation=True,
@@ -569,9 +578,6 @@ class AgenticProgression:
             recovered_body_limit = None
             while True:
                 run.raise_if_cancelled()
-                context_capacity = await self._requests.targets.resolve_context_capacity_async(
-                    agent, target
-                )
                 request_context_usage = context.context_usage.project_prepared(
                     request_estimate,
                     context_window=context_capacity,
@@ -614,6 +620,7 @@ class AgenticProgression:
                             run,
                             passed_only=context.subagent_session,
                             history=wire_history,
+                            fast_mode=metadata.get("fast_mode") is True,
                             shell_name=context.ssh_directory.shell_name
                             if context.ssh_directory
                             else None,
@@ -784,6 +791,7 @@ class AgenticProgression:
                     messages_for_request=messages_for_request,
                     request_estimate=request_estimate,
                     request_tools=tools,
+                    context_window=context_capacity,
                 ),
                 run,
                 preserve_after_cancel,
@@ -1165,9 +1173,7 @@ class AgenticProgression:
             messages[:] = limited_messages
             tool_context_usage = context.context_usage.project_prepared(
                 tool_context_estimate,
-                context_window=await self._requests.targets.resolve_context_capacity_async(
-                    context.agent, target
-                ),
+                context_window=context_capacity,
             )
             run.terminal_payload_extras["context_usage"] = tool_context_usage
 

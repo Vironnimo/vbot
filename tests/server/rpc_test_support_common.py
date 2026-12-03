@@ -527,8 +527,10 @@ class StubAgentResolver:
     def session_overrides(self, address: SessionAddress) -> AgentOverrides:
         return self._overrides.session_overrides(address)
 
-    async def session_overrides_async(self, address: SessionAddress) -> AgentOverrides:
-        return await self._overrides.session_overrides_async(address)
+    async def session_overrides_async(
+        self, address: SessionAddress, *, metadata: dict[str, Any] | None = None
+    ) -> AgentOverrides:
+        return await self._overrides.session_overrides_async(address, metadata=metadata)
 
     def preserve_shared_access(self) -> None:
         self._overrides.preserve_shared_access()

@@ -13,7 +13,6 @@ from core.chat._run_state import _RequestState
 from core.chat._tool_epoch import (
     LiveToolCatalog,
     ToolChange,
-    ToolEpochPin,
     ToolEpochView,
     definition_source,
 )
@@ -24,12 +23,8 @@ from core.chat.messages import (
     JsonObject,
 )
 from core.chat.model_resolution import _model_family
-from core.prompts.pinned_context import (
-    PINNED_TOOL_DEFINITIONS_SLOT,
-)
 from core.sessions import (
     ChatSession,
-    SessionAddress,
 )
 from core.tools import (
     ANALYZE_IMAGE_TOOL_NAME,
@@ -68,6 +63,26 @@ class RequestToolCatalog:
     def __init__(self, dependencies: ChatLoopDependencies, targets: RequestTargets) -> None:
         self._dependencies = dependencies
         self.targets = targets
+
+    async def startup_catalog(
+        self, context: _RunExecutionContext, state: _RequestState
+    ) -> tuple[int, bool, LiveToolCatalog]:
+        revision = self._dependencies.tools.revision
+        goal = context.goal_session
+        saved = state.startup_catalog
+        if (
+            context.request.temporary_binding is None
+            and saved is not None
+            and saved[:2] == (revision, goal)
+        ):
+            return saved
+        epoch = state.tool_epoch
+        catalog = await self.live_tool_catalog(
+            context,
+            known=epoch.allowed_names if epoch else state.allowed_tool_names,
+            told=epoch.known_names if epoch else (),
+        )
+        return revision, goal, catalog
 
     async def live_tool_catalog(
         self,
@@ -392,27 +407,6 @@ class RequestToolCatalog:
             return self._dependencies.tools.get(name)
         except ToolNotFoundError:
             return None
-
-    async def _read_tool_epoch_pin(self, session: ChatSession) -> ToolEpochPin | None:
-        return await _CHAT_TRANSFORM_WORKERS.run(self._stored_tool_epoch_pin, session.address)
-
-    def _stored_tool_epoch_pin(self, address: SessionAddress) -> ToolEpochPin | None:
-        return ToolEpochPin.from_payload(
-            self._dependencies.sessions.prompt_pin(address, PINNED_TOOL_DEFINITIONS_SLOT)
-        )
-
-    async def _ensure_tool_epoch_pin(self, session: ChatSession, pin: ToolEpochPin) -> ToolEpochPin:
-        """Pin *pin* unless a concurrent first request pinned a readable one meanwhile."""
-        return await _CHAT_TRANSFORM_WORKERS.run(self._pin_tool_epoch, session.address, pin)
-
-    def _pin_tool_epoch(self, address: SessionAddress, pin: ToolEpochPin) -> ToolEpochPin:
-        pinned = self._dependencies.sessions.ensure_prompt_pin(
-            address,
-            PINNED_TOOL_DEFINITIONS_SLOT,
-            pin.to_payload(),
-            lambda current: ToolEpochPin.from_payload(current) is not None,
-        )
-        return ToolEpochPin.from_payload(pinned) or pin
 
     async def _route_tool_definitions(
         self,

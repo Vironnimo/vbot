@@ -21,7 +21,7 @@ from core.chat._run_permissions import (
 )
 from core.chat._step_outcomes import _ToolProgress
 from core.chat._stream_draft import StreamDraft
-from core.chat._tool_epoch import ToolChange, ToolEpochView
+from core.chat._tool_epoch import LiveToolCatalog, ToolChange, ToolEpochView
 from core.chat._workers import _CHAT_TRANSFORM_WORKERS
 from core.chat.content_blocks import ContentBlock
 from core.chat.errors import ChatError
@@ -58,11 +58,18 @@ from core.projects._ssh_repository import SshSourceReads, ssh_source_resolution
 from core.projects.instructions import SshFolderInstructions
 from core.prompts import PinnedSkillCatalog, ProjectPromptContext
 from core.prompts.pinned_context import (
-    pinned_agent_body,
-    pinned_memory_files,
-    pinned_skill_catalog,
-    pinned_soul_context,
-    pinned_working_project_context,
+    PINNED_AGENT_BODY_SLOT,
+    PINNED_MEMORY_FILES_SLOT,
+    PINNED_SKILL_CATALOG_SLOT,
+    PINNED_SOUL_CONTEXT_SLOT,
+    PINNED_WORKING_PROJECT_CONTEXT_SLOT,
+    TextPin,
+    memory_files_pin,
+    pins_agent_body,
+    skill_catalog_pin,
+    soul_pin,
+    stamp_prompt_files_read,
+    working_project_pin,
 )
 from core.providers.accounts import ConnectionRef
 from core.providers.adapter import ChatTransportPreparer, TerminalOutcome
@@ -80,6 +87,8 @@ from core.sessions import (
     SUBAGENT_SESSION_META_KEY,
     ChatSession,
     PromptEpoch,
+    PromptPinCandidate,
+    PromptStateSnapshot,
     SeenSkillsUpdate,
     SessionAddress,
     SessionReadBatch,
@@ -156,6 +165,9 @@ class RequestState:
     # A Compaction projection owns this fresh budget until its checkpoint commits.
     image_budget: RequestImageBudget | None = None
     model_shell_name: str | None = None
+
+    # Measured while building this state's first Tool pin or Scratch announcement.
+    startup_catalog: tuple[int, bool, LiveToolCatalog] | None = None
 
     @property
     def loadable_tools(self) -> dict[str, JsonObject]:
@@ -451,6 +463,7 @@ class _RunExecutionContext:
     skill_registry: SkillRegistry
     skill_catalog: PinnedSkillCatalog
     prompt_cache_affinity_id: str
+    initial_prompt_state: PromptStateSnapshot | None
     session_snapshot: _SessionSnapshot
     # Every Tool Call of this Run checks its accesses against this boundary.
     permissions: PermissionBoundary
@@ -489,7 +502,16 @@ class _RunExecutionContext:
     # The Compaction coordinator's settings for this Run's decisions with the
     # revisions they were resolved at (its own format).
     compaction_settings: Any = None
+    metadata_revision: int | None = None
+    metadata: JsonObject = field(default_factory=dict)
     stream_draft: StreamDraft = field(init=False)
+
+    async def current_metadata(self, sessions: ChatSessionManager) -> JsonObject:
+        revision = sessions.metadata_revision
+        if revision != self.metadata_revision:
+            self.metadata = await sessions.get_metadata_async(self.session.address)
+            self.metadata_revision = revision
+        return self.metadata
 
     def __post_init__(self) -> None:
         self.stream_draft = StreamDraft(self.session)
@@ -816,6 +838,7 @@ class RequestBuildInputs:
     ssh_directory: SshDirectory | None = None
     skill_registry: SkillRegistry | None = None
     skill_catalog: PinnedSkillCatalog | None = None
+    initial_prompt_state: PromptStateSnapshot | None = None
     # Request-only message source; ``None`` loads the Session transcript.
     session_messages_override: list[ChatMessage] | None = None
     image_budget: RequestImageBudget | None = None
@@ -877,6 +900,9 @@ class RequestBuildInputs:
             ssh_directory=context.ssh_directory,
             skill_registry=context.skill_registry,
             skill_catalog=context.skill_catalog,
+            initial_prompt_state=context.initial_prompt_state
+            if context.request_state is None
+            else None,
             image_budget=context.image_budget,
             temporary_binding=context.request.temporary_binding,
             subagent_session=context.subagent_session,
@@ -1016,7 +1042,12 @@ async def refresh_run_permissions(
     require_ssh_work(remote)
     rebuilt = None
     with ssh_work_scope(remote if remote is not None else False):
-        if force or await current.changed(dependencies):
+        changed = force or await current.changed(dependencies, metadata=metadata)
+        if not changed and metadata is not None and context.metadata_revision != dependencies.sessions.metadata_revision:
+            # A Session edit raced the file checks. Validate its current overrides
+            # before projecting attachments under this boundary.
+            changed = await current.changed(dependencies)
+        if changed:
             rebuilt = await live_run_permission_boundary(
                 dependencies,
                 context.run,
@@ -1030,7 +1061,7 @@ async def refresh_run_permissions(
             )
     if check_target or (rebuilt is not None and context.run.working_project_id is not None):
         await check_directory()
-    if metadata is None or check_target:
+    if metadata is None or check_target or dependencies.sessions.metadata_revision != context.metadata_revision:
         latest = await dependencies.sessions.metadata_value_async(
             context.session.address, "execution"
         )
@@ -1128,6 +1159,43 @@ async def require_session_working_directory(
         require_ssh_work(actual)
 
 
+async def _resolve_text_pins(
+    dependencies: ChatLoopDependencies,
+    address: SessionAddress,
+    state: PromptStateSnapshot,
+    specs: Sequence[TextPin | None],
+) -> dict[str, str]:
+    texts: dict[str, str] = {}
+    missing: list[TextPin] = []
+    for spec in specs:
+        if spec is None:
+            continue
+        stored = state.pins.get(spec.slot)
+        if stored is not None and spec.accepts(stored):
+            texts[spec.slot] = str(stored[spec.text_key])
+        else:
+            missing.append(spec)
+    if missing:
+        captured = await asyncio.gather(
+            *(_CHAT_TRANSFORM_WORKERS.run(spec.capture) for spec in missing)
+        )
+        candidates = {
+            spec.slot: PromptPinCandidate(value, spec.accepts)
+            for spec, value in zip(missing, captured, strict=True)
+        }
+        winners = await dependencies.sessions.ensure_prompt_pins_async(
+            address, candidates, generation_id=state.generation_id
+        )
+        for spec in missing:
+            winner = winners[spec.slot]
+            texts[spec.slot] = str(winner[spec.text_key])
+            if winner[spec.text_key] == candidates[spec.slot].value[spec.text_key]:
+                stamp_prompt_files_read(
+                    dependencies.file_read_state, state.generation_id, spec.read_paths
+                )
+    return texts
+
+
 async def create_run_execution_context(
     dependencies: ChatLoopDependencies,
     requests: RequestBuilder,
@@ -1137,6 +1205,7 @@ async def create_run_execution_context(
     session: ChatSession,
     session_snapshot: _SessionSnapshot | None = None,
     metadata: JsonObject | None = None,
+    metadata_revision: int | None = None,
 ) -> _RunExecutionContext:
     """Resolve all stable execution inputs once at the Run boundary."""
     if session_snapshot is None:
@@ -1158,7 +1227,9 @@ async def create_run_execution_context(
             raise SessionCapabilityExpiredError("session capability expired")
     project_cwd: Path | None
     permission_revision = documents_written()
-    permission_inputs = await PermissionInputs.read(dependencies, session.address)
+    permission_inputs = await PermissionInputs.read(
+        dependencies, session.address, metadata=metadata
+    )
     agent = await resolve_run_agent(
         dependencies, run, request, session_overrides=permission_inputs.overrides
     )
@@ -1169,6 +1240,7 @@ async def create_run_execution_context(
             project_id=project_id, agent_id=run.agent_id, session_id=run.session_id
         )
         if metadata is None:
+            metadata_revision = dependencies.sessions.metadata_revision
             metadata = await dependencies.sessions.get_metadata_async(session_address)
         commands = dependencies.get_command_manager()
         if commands is not None:
@@ -1215,11 +1287,12 @@ async def create_run_execution_context(
             if ssh_directory is not None:
                 raise ChatError("Temporary execution requires a server working directory.")
             project_cwd = temporary_cwd
-        prompt_cache_affinity_id = await _CHAT_TRANSFORM_WORKERS.run(
-            dependencies.sessions.bind_prompt_directory,
+        prompt_state = await dependencies.sessions.prompt_state_for_directory(
             session_address,
             ssh_directory.to_dict() if ssh_directory else None,
+            generation_id=session_snapshot.cursor.generation_id,
         )
+        prompt_cache_affinity_id = prompt_state.affinity_id
         if isinstance(target.adapter, ChatTransportPreparer):
             target.adapter.start_chat_transport(
                 target.model_id,
@@ -1230,52 +1303,31 @@ async def create_run_execution_context(
                 ),
                 fast_mode=metadata.get("fast_mode") is True,
             )
-        folder_instructions = (
-            await _CHAT_TRANSFORM_WORKERS.run(prompt_project.folder_instructions_finder)
-            if prompt_project is not None and prompt_project.ssh_directory == ssh_directory
-            else None
-        )
-        agent_body = await _CHAT_TRANSFORM_WORKERS.run(
-            pinned_agent_body,
-            dependencies,
-            run.agent_id,
-            run.session_id,
-            agent,
-            project_id,
-            runtime_agent_body(agent),
-        )
-        if temporary_source is None or temporary_source.config.get("identity_agent"):
-            soul_context = await _CHAT_TRANSFORM_WORKERS.run(
-                pinned_soul_context,
-                dependencies,
-                run.agent_id,
-                run.session_id,
-                agent,
-                project_id,
-            )
+        has_identity = temporary_source is None or temporary_source.config.get("identity_agent")
+        if has_identity:
             skill_project_id, identity_agent_id = resolve_skill_scope(
                 project_id, prompt_project, agent
             )
         else:
-            soul_context = None
-            # A temporary participant has no identity-owned Skills, but an
-            # explicitly selected Project still supplies its shared Skill pool.
-            skill_project_id = working_project_id
-            identity_agent_id = None
-        skill_registry = await _CHAT_TRANSFORM_WORKERS.run(
+            skill_project_id, identity_agent_id = working_project_id, None
+        registry_work = _CHAT_TRANSFORM_WORKERS.run(
             project_inputs.skills, skill_project_id, identity_agent_id
         )
+        memory_workspace: Path | None
+        if prompt_project is not None:
+            skill_registry, memory_workspace, folder_instructions = await asyncio.gather(
+                registry_work,
+                _CHAT_TRANSFORM_WORKERS.run(
+                    dependencies.projects.memory_workspace, prompt_project.project_id
+                ),
+                _CHAT_TRANSFORM_WORKERS.run(prompt_project.folder_instructions_finder)
+                if prompt_project.ssh_directory == ssh_directory
+                else asyncio.sleep(0, result=None),
+            )
+        else:
+            skill_registry = await registry_work
+            memory_workspace = folder_instructions = None
         skill_registry = owned_skill_registry(skill_registry, owner_binding)
-        skill_catalog = await _CHAT_TRANSFORM_WORKERS.run(
-            pinned_skill_catalog,
-            dependencies,
-            run.agent_id,
-            run.session_id,
-            agent,
-            skill_registry,
-            project_id,
-            skill_project_id=skill_project_id,
-        )
         subagent_session = isinstance(metadata.get(SUBAGENT_PARENT_META_KEY), dict)
         subagent_tool_withheld = subagent_session and await _CHAT_TRANSFORM_WORKERS.run(
             withholds_subagent_tool, dependencies, session_address
@@ -1293,13 +1345,6 @@ async def create_run_execution_context(
             ssh_work=ssh_directory is not None,
         )
         # The frame carries only the instruction files the Run may read.
-        memory_workspace = (
-            await _CHAT_TRANSFORM_WORKERS.run(
-                dependencies.projects.memory_workspace, prompt_project.project_id
-            )
-            if prompt_project is not None
-            else None
-        )
         project_prompt_context = (
             await _CHAT_TRANSFORM_WORKERS.run(
                 permitted_project_context,
@@ -1310,25 +1355,26 @@ async def create_run_execution_context(
             if prompt_project is not None
             else None
         )
-        memory_files_context = await _CHAT_TRANSFORM_WORKERS.run(
-            pinned_memory_files,
+        agent_body = runtime_agent_body(agent)
+        text_pins = await _resolve_text_pins(
             dependencies,
-            run.agent_id,
-            run.session_id,
-            agent,
-            project_id,
-            project_prompt_context,
+            session_address,
+            prompt_state,
+            (
+                TextPin(PINNED_AGENT_BODY_SLOT, lambda: agent_body)
+                if pins_agent_body(agent)
+                else None,
+                soul_pin(dependencies, agent) if has_identity else None,
+                skill_catalog_pin(dependencies, agent, skill_registry, skill_project_id),
+                memory_files_pin(dependencies, agent, project_prompt_context),
+                working_project_pin(dependencies, agent, project_prompt_context),
+            ),
         )
-        working_project_context = await _CHAT_TRANSFORM_WORKERS.run(
-            pinned_working_project_context,
-            dependencies,
-            run.agent_id,
-            run.session_id,
-            agent,
-            prompt_project,
-            project_prompt_context,
-            project_id,
-        )
+        agent_body = text_pins.get(PINNED_AGENT_BODY_SLOT, agent_body)
+        skill_catalog = PinnedSkillCatalog(catalog_text=text_pins[PINNED_SKILL_CATALOG_SLOT])
+        soul_context = text_pins.get(PINNED_SOUL_CONTEXT_SLOT)
+        memory_files_context = text_pins.get(PINNED_MEMORY_FILES_SLOT)
+        working_project_context = text_pins.get(PINNED_WORKING_PROJECT_CONTEXT_SLOT)
         session.activated_skill_contents(session_snapshot.active_messages)
         context = _RunExecutionContext(
             run=run,
@@ -1350,6 +1396,7 @@ async def create_run_execution_context(
             skill_registry=skill_registry,
             skill_catalog=skill_catalog,
             prompt_cache_affinity_id=prompt_cache_affinity_id,
+            initial_prompt_state=prompt_state,
             session_snapshot=session_snapshot,
             subagent_session=subagent_session,
             chat_origin=classify_chat_origin(
@@ -1369,6 +1416,8 @@ async def create_run_execution_context(
             permissions=permissions.boundary,
             execution=working_directory_execution(metadata.get("execution"), ssh_directory),
             permission_sources=permissions,
+            metadata=metadata,
+            metadata_revision=metadata_revision,
             folder_instructions=folder_instructions,
             # The Session's newest measurement still anchors this Run's Context.
             context_usage=RequestContextUsage.resume(

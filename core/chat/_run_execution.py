@@ -142,7 +142,10 @@ class RunExecution:
         request: _RunRequest,
     ) -> ChatMessage:
         address = SessionAddress(run.project_id, run.agent_id, run.session_id)
-        metadata = await self._dependencies.sessions.get_metadata_async(address)
+        metadata_revision = self._dependencies.sessions.metadata_revision
+        session, metadata = await self._dependencies.sessions.get_with_metadata_async(
+            address, expected_generation_id=run.expected_session_generation_id
+        )
         authority = joined_input_authority(request.ssh_authority, delegated_ssh_authority(metadata))
         with (
             measure(
@@ -154,13 +157,15 @@ class RunExecution:
             admitted_ssh_scope(authority),
             cache_tool_result_text(),
         ):
-            return await self._execute_admitted_run(run, request, metadata)
+            return await self._execute_admitted_run(run, request, session.for_run(run.id), metadata, metadata_revision)
 
     async def _execute_admitted_run(
         self,
         run: Run,
         request: _RunRequest,
+        session: ChatSession,
         metadata: dict[str, Any],
+        metadata_revision: int,
     ) -> ChatMessage:
         run.internal = request.internal
         extension_registry = self._dependencies.get_extension_registry()
@@ -190,7 +195,6 @@ class RunExecution:
         session_address = SessionAddress(
             project_id=project_id, agent_id=run.agent_id, session_id=run.session_id
         )
-        session = (await self._dependencies.sessions.get_async(session_address)).for_run(run.id)
         try:
             if captured_ssh_target() is not None:
                 try:
@@ -209,6 +213,7 @@ class RunExecution:
                 session=session,
                 session_snapshot=session_snapshot,
                 metadata=metadata,
+                metadata_revision=metadata_revision,
             )
             if self._compaction_service is not None:
                 run.set_compaction_state("idle")
@@ -290,9 +295,10 @@ class RunExecution:
                     )
 
                 run.raise_if_cancelled()
+                assert context.initial_prompt_state is not None
                 skill_announcement = await _CHAT_TRANSFORM_WORKERS.run(
                     self._requests._plan_skill_announcement,
-                    session_address,
+                    context.initial_prompt_state.seen_skills,
                     agent,
                     context.skill_registry,
                 )
@@ -461,8 +467,9 @@ class RunExecution:
                         await activate_input_skills(
                             context, request.content, self._dependencies.tools
                         )
-                        async with self._dependencies.sessions.write_lock(session_address):
-                            await context.session_snapshot.flush_deferred_notes(session)
+                        if session.has_deferred_notes:
+                            async with self._dependencies.sessions.write_lock(session_address):
+                                await context.session_snapshot.flush_deferred_notes(session)
                     finally:
                         await session.flush_deferred_notes_async()
             # A Stop during speech-to-text ends the Run here; the commands end with it.
@@ -480,6 +487,7 @@ class RunExecution:
                         context.session_snapshot.active_messages
                     ),
                 )
+                context.initial_prompt_state = None
                 context.session_snapshot.forget_arrived_notes()
                 try:
                     checked_scratch = await self._announce_scratch(context)
@@ -752,11 +760,10 @@ class RunExecution:
             or context.run.run_kind not in SCRATCH_RUN_KINDS
         ):
             return False
-        catalog = await self._requests.tool_catalog.live_tool_catalog(
-            context,
-            known=state.allowed_tool_names,
-            told=state.tool_epoch.known_names if state.tool_epoch is not None else (),
-        )
+        measured = await self._requests.tool_catalog.startup_catalog(context, state)
+        if state.startup_catalog is not measured:
+            context.request_state = state = replace(state, startup_catalog=measured)
+        catalog = measured[2]
         tool_names = set(catalog.offered_by_name)
         if context.request.tool_restriction is not None:
             tool_names.intersection_update(context.request.tool_restriction)

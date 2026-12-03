@@ -251,6 +251,7 @@ class ModelStepBoundary:
         messages_for_request: list[JsonObject],
         request_estimate: RequestContextEstimate,
         request_tools: list[JsonObject],
+        context_window: int | None,
     ) -> tuple[ChatMessage, JsonObject, list[JsonObject], JsonObject, RequestContextEstimate]:
         if (
             not assistant_message.interrupted
@@ -276,9 +277,7 @@ class ModelStepBoundary:
             target=target,
             tools=request_tools,
             scope=context.prompt_cache_affinity_id,
-            context_window=await self._requests.targets.resolve_context_capacity_async(
-                context.agent, target
-            ),
+            context_window=context_window,
         )
 
     def tool_context(

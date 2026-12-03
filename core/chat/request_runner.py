@@ -167,6 +167,7 @@ class WireRequestRunner:
         finish_response: _FinishResponse,
         history: ModelFacingHistory | None = None,
         passed_only: bool,
+        fast_mode: bool,
         public_model: str,
         request_context_usage: JsonObject,
         provider_id: str = "",
@@ -206,7 +207,6 @@ class WireRequestRunner:
         address = SessionAddress(run.project_id, run.agent_id, run.session_id)
         source_messages, source_tools = messages, tools
         projected_masker = None
-        fast_mode = await self._dependencies.sessions.metadata_value_async(address, "fast_mode")
         request_context = {
             **session_request_context(
                 adapter,
@@ -217,7 +217,7 @@ class WireRequestRunner:
                 kind="chat",
             ),
             **effort_kwargs,
-            **adapter.fast_mode_kwargs(model_id, enabled=fast_mode is True),
+            **adapter.fast_mode_kwargs(model_id, enabled=fast_mode),
         }
         # Sampling reaches the wire only when configured; otherwise the
         # Provider's own default applies.
@@ -316,8 +316,7 @@ class WireRequestRunner:
                 await budget.begin(response_model, retry_notice)
                 if before_request is not None:
                     await before_request()
-                reasoning = await _CHAT_TRANSFORM_WORKERS.run(
-                    adapter.describe_reasoning_render,
+                reasoning = adapter.describe_reasoning_render(
                     model_id,
                     effort_kwargs["thinking_effort"],
                 )

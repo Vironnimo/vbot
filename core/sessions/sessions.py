@@ -29,6 +29,8 @@ from core.sessions._types import (
     JsonObject,
     OwnedRunRecord,
     OwnedSessionSummary,
+    PromptPinCandidate,
+    PromptStateSnapshot,
     SeenSkillsUpdate,
     SessionAddress,
     SessionConversationPage,
@@ -377,6 +379,17 @@ class ChatSessionManager:
     async def get_async(self, address: SessionAddress) -> ChatSession:
         return await self._store.run_async(self.get, address)
 
+    async def get_with_metadata_async(
+        self, address: SessionAddress, *, expected_generation_id: str | None = None
+    ) -> tuple[ChatSession, JsonObject]:
+        _validate_session_id(address.session_id)
+        generation, metadata = await self._store.run_async(
+            self._store.metadata_with_generation,
+            address,
+            expected_generation_id=expected_generation_id,
+        )
+        return ChatSession(self._store, address, generation_id=generation), metadata
+
     def get_or_create(self, address: SessionAddress) -> ChatSession:
         """Return the live Session, creating it when missing (existing ones cost a read).
 
@@ -466,6 +479,45 @@ class ChatSessionManager:
     def prompt_cache_affinity_id(self, address: SessionAddress) -> str:
         """Return the Session's prompt-cache affinity id (forks in one scope share it)."""
         return self._store.prompt_cache_affinity_id(address)
+
+    def prompt_state_snapshot(self, address: SessionAddress) -> PromptStateSnapshot:
+        return self._store.prompt_state_snapshot(address)
+
+    def ensure_prompt_pins(
+        self,
+        address: SessionAddress,
+        candidates: Mapping[str, PromptPinCandidate],
+        *,
+        generation_id: str,
+    ) -> dict[str, JsonObject]:
+        return self._store.ensure_prompt_pins(address, candidates, generation_id=generation_id)
+
+    async def prompt_state_for_directory(
+        self,
+        address: SessionAddress,
+        directory: JsonObject | None,
+        *,
+        generation_id: str,
+    ) -> PromptStateSnapshot:
+        state = await self._store.run_async(self._store.prompt_state_snapshot, address)
+        if state.generation_id != generation_id:
+            raise SessionNotFoundError(f"Session generation changed: {address.session_id}")
+        if state.pins.get("pinned_ssh_directory") == directory:
+            return state
+        return await self._store.write_async(
+            self._store.rebind_prompt_state, address, directory, generation_id=generation_id
+        )
+
+    async def ensure_prompt_pins_async(
+        self,
+        address: SessionAddress,
+        candidates: Mapping[str, PromptPinCandidate],
+        *,
+        generation_id: str,
+    ) -> dict[str, JsonObject]:
+        return await self._store.write_async(
+            self.ensure_prompt_pins, address, candidates, generation_id=generation_id
+        )
 
     def prompt_pin(self, address: SessionAddress, slot: str) -> JsonObject | None:
         """Return the value pinned in one prompt pin *slot*, or ``None``.

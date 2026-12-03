@@ -10,7 +10,6 @@ from typing import TYPE_CHECKING, Any
 from core.agents import skill_subject_id
 from core.chat._effort_epoch import (
     EffortPin,
-    ensure_effort_pin,
     thinking_effort,
 )
 from core.chat._prompt_block_epoch import (
@@ -58,11 +57,14 @@ from core.prompts import BLOCK_KIND_DATA, BlockDefinition
 from core.prompts.pinned_context import (
     PINNED_DYNAMIC_BLOCKS_SLOT,
     PINNED_THINKING_EFFORT_SLOT,
+    PINNED_TOOL_DEFINITIONS_SLOT,
     stamp_prompt_files_read,
 )
 from core.sessions import (
     SKILL_AVAILABLE_NOTE_PREFIX,
     ChatSession,
+    PromptPinCandidate,
+    PromptStateSnapshot,
     SeenSkillsUpdate,
     SessionAddress,
 )
@@ -167,7 +169,7 @@ class RequestBuilder:
 
     def _plan_skill_announcement(
         self,
-        address: SessionAddress,
+        seen: frozenset[str] | None,
         agent: Any,
         skill_registry: SkillRegistry,
     ) -> _SkillAnnouncement:
@@ -194,7 +196,6 @@ class RequestBuilder:
             str(skill.name): str(skill.description)
             for skill in skill_registry.filter_allowed(allowed)
         }
-        seen = self._dependencies.sessions.seen_skills(address)
         baseline = tuple(available_names)
         if seen is None:
             return _SkillAnnouncement(record_seen=SeenSkillsUpdate(baseline))
@@ -226,7 +227,10 @@ class RequestBuilder:
         # A live comparison follows the same epoch as the request the Model saw.
         # Pins without an order still need the full Session inventory for migration.
         state = context.request_state
-        pin = state.prompt_blocks if only is not None and state is not None else None
+        pin = state.prompt_blocks if state else None
+        snapshot = context.initial_prompt_state
+        if pin is None and snapshot is not None and PINNED_DYNAMIC_BLOCKS_SLOT not in snapshot.pins:
+            return None
         session_blocks = await self._session_prompt_blocks(
             inputs,
             only=only if pin is not None and pin.order else None,
@@ -243,7 +247,8 @@ class RequestBuilder:
             failed_blocks,
             read_paths,
             only,
-            pin,
+            state,
+            snapshot,
         )
         if read_paths:
             await _CHAT_TRANSFORM_WORKERS.run(
@@ -264,20 +269,21 @@ class RequestBuilder:
         failed_blocks: set[str],
         read_paths: list[FileRead],
         only: Collection[str] | None,
-        pin: PromptBlockPin | None,
+        state: _RequestState | None,
+        snapshot: PromptStateSnapshot | None,
     ) -> str | None:
-        sessions = self._dependencies.sessions
-        pin = pin or PromptBlockPin.from_payload(
-            sessions.prompt_pin(address, PINNED_DYNAMIC_BLOCKS_SLOT)
-        )
-        if pin is None:
+        tool_pin: ToolEpochPin | None
+        if state is not None and state.tool_epoch is not None:
+            pin = state.prompt_blocks
+            tool_pin = state.tool_epoch.pin
+            effort_pin = state.effort.pin if state.effort else None
+        else:
+            snapshot = snapshot or self._dependencies.sessions.prompt_state_snapshot(address)
+            pin = PromptBlockPin.from_payload(snapshot.pins.get(PINNED_DYNAMIC_BLOCKS_SLOT))
+            tool_pin = ToolEpochPin.from_payload(snapshot.pins.get(PINNED_TOOL_DEFINITIONS_SLOT))
+            effort_pin = EffortPin.from_payload(snapshot.pins.get(PINNED_THINKING_EFFORT_SLOT))
+        if pin is None or tool_pin is None:
             return None
-        tool_pin = self.tool_catalog._stored_tool_epoch_pin(address)
-        if tool_pin is None:
-            return None
-        effort_pin = EffortPin.from_payload(
-            sessions.prompt_pin(address, PINNED_THINKING_EFFORT_SLOT)
-        )
         render_inputs = self._block_render_inputs(
             inputs, tool_pin, prompt_effort=effort_pin.effort if effort_pin is not None else None
         )
@@ -289,6 +295,7 @@ class RequestBuilder:
                 address,
                 render_inputs,
                 fresh=False,
+                snapshot=snapshot,
                 session_blocks=session_blocks,
                 read_paths=read_paths,
             )
@@ -409,6 +416,7 @@ class RequestBuilder:
         render_inputs: Mapping[str, Any],
         *,
         fresh: bool,
+        snapshot: PromptStateSnapshot | None,
         session_blocks: Sequence[BlockDefinition],
         read_paths: list[FileRead],
     ) -> PromptBlockPin:
@@ -449,7 +457,9 @@ class RequestBuilder:
         if fresh:
             pin = render(None)
         else:
-            pin = ensure_prompt_block_pin(self._dependencies.sessions, address, render)
+            pin = ensure_prompt_block_pin(
+                self._dependencies.sessions, address, render, snapshot=snapshot
+            )
         # An inventory extension keeps the old epoch id. A concurrent winning
         # pin can hold different text from what this request just captured.
         # Stamp only files whose captured content this request actually shows.
@@ -513,11 +523,20 @@ class RequestBuilder:
             if inputs.input_modalities is not None
             else _model_input_modalities(self._dependencies, agent)
         )
-        pin = (
-            None
-            if inputs.fresh_prompt_epoch
-            else await self.tool_catalog._read_tool_epoch_pin(session)
+        prompt_state = inputs.initial_prompt_state
+        if prompt_state is None and not inputs.fresh_prompt_epoch:
+            sessions = self._dependencies.sessions
+            prompt_state = await sessions.run_async(sessions.prompt_state_snapshot, session.address)
+        pins = (
+            prompt_state.pins if prompt_state is not None and not inputs.fresh_prompt_epoch else {}
         )
+        pin = await _CHAT_TRANSFORM_WORKERS.run(
+            ToolEpochPin.from_payload, pins.get(PINNED_TOOL_DEFINITIONS_SLOT)
+        )
+        effort_pin = EffortPin.from_payload(pins.get(PINNED_THINKING_EFFORT_SLOT))
+        candidates: dict[str, PromptPinCandidate] = {}
+        catalog_revision = self._dependencies.tools.revision
+        proposed_epoch: str | None = None
         catalog: LiveToolCatalog | None = None
         if pin is None or inputs.temporary_binding is not None:
             # Measured on the Run's primary route, like every Tool announcement,
@@ -557,22 +576,38 @@ class RequestBuilder:
                     shell_name=inputs.ssh_directory.shell_name if inputs.ssh_directory else None,
                 )
             )
+            proposed_epoch = pin.epoch
             if not inputs.fresh_prompt_epoch:
-                pin = await self.tool_catalog._ensure_tool_epoch_pin(session, pin)
-        effort_pin = (
-            EffortPin.start(
-                thinking_effort(agent)
-                if inputs.fresh_thinking_effort is None
-                else inputs.fresh_thinking_effort
+                candidates[PINNED_TOOL_DEFINITIONS_SLOT] = PromptPinCandidate(
+                    await _CHAT_TRANSFORM_WORKERS.run(pin.to_payload),
+                    lambda current: ToolEpochPin.from_payload(current) is not None,
+                )
+        if effort_pin is None:
+            effort_pin = EffortPin.start(
+                inputs.fresh_thinking_effort
+                if inputs.fresh_prompt_epoch and inputs.fresh_thinking_effort is not None
+                else thinking_effort(agent)
             )
-            if inputs.fresh_prompt_epoch
-            else await _CHAT_TRANSFORM_WORKERS.run(
-                ensure_effort_pin,
-                self._dependencies.sessions,
+            if not inputs.fresh_prompt_epoch:
+                candidates[PINNED_THINKING_EFFORT_SLOT] = PromptPinCandidate(
+                    effort_pin.to_payload(),
+                    lambda current: EffortPin.from_payload(current) is not None,
+                )
+        if candidates:
+            assert prompt_state is not None
+            winners = await self._dependencies.sessions.ensure_prompt_pins_async(
                 session.address,
-                thinking_effort(agent),
+                candidates,
+                generation_id=prompt_state.generation_id,
             )
-        )
+            if PINNED_TOOL_DEFINITIONS_SLOT in winners:
+                pin = await _CHAT_TRANSFORM_WORKERS.run(
+                    ToolEpochPin.from_payload, winners[PINNED_TOOL_DEFINITIONS_SLOT]
+                )
+                assert pin is not None
+            if PINNED_THINKING_EFFORT_SLOT in winners:
+                effort_pin = EffortPin.from_payload(winners[PINNED_THINKING_EFFORT_SLOT])
+                assert effort_pin is not None
         render_inputs = self._block_render_inputs(inputs, pin, prompt_effort=effort_pin.effort)
         prompt_read_paths: list[FileRead] = []
         request_block_definitions = await self._session_prompt_blocks(inputs)
@@ -583,6 +618,7 @@ class RequestBuilder:
                 session.address,
                 render_inputs,
                 fresh=inputs.fresh_prompt_epoch,
+                snapshot=prompt_state,
                 session_blocks=request_block_definitions,
                 read_paths=prompt_read_paths,
             )
@@ -675,7 +711,12 @@ class RequestBuilder:
 
         return _RequestState(
             await self.media.resolve_history(
-                request_messages, effective_messages, session, inputs, effective_input_modalities
+                request_messages,
+                effective_messages,
+                session,
+                inputs,
+                effective_input_modalities,
+                prompt_state,
             ),
             tools,
             allowed_tool_names,
@@ -686,6 +727,9 @@ class RequestBuilder:
             tool_loads,
             effort,
             model_shell_name=inputs.ssh_directory.shell_name if inputs.ssh_directory else None,
+            startup_catalog=(catalog_revision, inputs.goal_session, catalog)
+            if catalog is not None and pin.epoch == proposed_epoch and not tool_epoch.changes
+            else None,
         )
 
     async def rebuild_live_request_state(
