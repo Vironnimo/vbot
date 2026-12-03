@@ -1,4 +1,4 @@
-"""Build the shell Tool's immediate result and hand long commands to background delivery."""
+"""Build shell Tool results and confirm the recovery checkpoint for a background handoff."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ from core.tools._shell_results import (
     silence_note,
     stop_action,
 )
-from core.tools.command_manager import CommandCheckpointError, CommandManager, CommandReport
+from core.tools.command_manager import CommandManager, CommandReport
 from core.tools.shell_hints import sleeps
 from core.tools.tools import JsonObject, ToolContext, tool_failure, tool_success
 from core.utils.logging import get_logger
@@ -82,7 +82,7 @@ async def waited_hint(
 async def background_result(
     commands: CommandManager,
     call: _ShellCall,
-    command_id: str,
+    report: CommandReport,
     names: ToolNames,
     context: ToolContext,
     *,
@@ -91,15 +91,12 @@ async def background_result(
 ) -> JsonObject:
     recovery_failed = False
     try:
-        report = await commands.to_background_durably(
-            command_id,
-            deliver=not commands.report(command_id).ended,
-        )
-    except CommandCheckpointError:
+        await commands.flush(report.command_id)
+    except Exception:
         _LOGGER.warning(
-            "Command recovery state unavailable (command=%s)", command_id, exc_info=True
+            "Command recovery state unavailable (command=%s)", report.command_id, exc_info=True
         )
-        report = commands.report(command_id)
+        report = commands.report(report.command_id)
         recovery_failed = True
     return shell_result(
         call,

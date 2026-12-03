@@ -71,6 +71,7 @@ from core.tools.command_manager import (
     CommandManagerError,
     CommandNotFoundError,
     CommandOwner,
+    CommandReport,
     CommandWaitOutcome,
     StopReason,
 )
@@ -465,8 +466,9 @@ class ShellTool:
             if handoff is not None or cli_grant is not None:
                 self._keep(self._release_when_finished(command_id, grants.pop_all().close))
         if call.background:
+            report = self._commands.to_background(command_id, deliver=True)
             result = await background_result(
-                self._commands, call, command_id, names, context, reason="background"
+                self._commands, call, report, names, context, reason="background"
             )
         else:
             result = await self._wait(context, call, command_id, names, cli_grant)
@@ -810,19 +812,18 @@ class ShellTool:
         names: ToolNames,
         cli_grant: ShellCliGrant | None,
     ) -> JsonObject:
-        moved = asyncio.Event()
-        # Set once this call hands the command to the background: from then on a
-        # stop of the call or its Run leaves the command running.
-        handed_off = False
+        moved: asyncio.Future[CommandReport] = asyncio.get_running_loop().create_future()
 
         def move_to_background() -> bool:
-            if moved.is_set() or self._commands.report(command_id).ended:
+            report = self._commands.report(command_id)
+            if report.background or report.ended:
                 return False
-            moved.set()
+            # Transfer ownership and arm delivery before acknowledging the user's move.
+            moved.set_result(self._commands.to_background(command_id, deliver=True))
             return True
 
         def cancel() -> asyncio.Task[Any] | None:
-            if handed_off:
+            if self._commands.report(command_id).background:
                 return None
             reason: StopReason = "run_cancelled" if context.is_cancelled() else "user"
             return self._keep(self._stop(command_id, reason))
@@ -844,34 +845,33 @@ class ShellTool:
                 await cli_grant.wait_for_reviews()
 
         waiting = asyncio.ensure_future(wait_for_command())
-        moving = asyncio.ensure_future(moved.wait())
         try:
-            await asyncio.wait({waiting, moving}, return_when=asyncio.FIRST_COMPLETED)
+            try:
+                await asyncio.wait((waiting, moved), return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                waiting.cancel()
+                await asyncio.gather(waiting, return_exceptions=True)
         except asyncio.CancelledError:
-            if not self._commands.report(command_id).ended:
+            report = self._commands.report(command_id)
+            if not report.background and not report.ended:
                 self._keep(self._stop(command_id, "run_cancelled"))
             raise
-        finally:
-            for task in (waiting, moving):
-                task.cancel()
-            await asyncio.gather(waiting, moving, return_exceptions=True)
 
-        error = waiting.exception() if waiting.done() and not waiting.cancelled() else None
-        if error is not None:
-            raise error
-        idle = waiting.done() and not waiting.cancelled() and waiting.result() == "idle"
+        if moved.done():
+            return await background_result(
+                self._commands, call, moved.result(), names, context, reason="moved"
+            )
+        idle = waiting.result() == "idle"
         report = self._commands.report(command_id)
         if report.ended and not report.still_running:
             waited = await waited_hint(self._commands, self._subagents, context, report)
             return shell_result(call, report, names, context, waited=waited)
         # Listed from now on, so the user and the Agent can see and stop it; a
         # command that ended is delivered by this result, not later.
-        handed_off = True
+        report = self._commands.to_background(command_id, deliver=not report.ended)
         reason = "timeout" if call.timeout_given else "default"
-        if moved.is_set():
-            reason = "moved"
         return await background_result(
-            self._commands, call, command_id, names, context, reason=reason, idle=idle
+            self._commands, call, report, names, context, reason=reason, idle=idle
         )
 
     async def _stop(self, command_id: str, reason: StopReason) -> None:

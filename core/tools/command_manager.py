@@ -374,7 +374,7 @@ class CommandManager:
         the foreground.
 
         Raises ``CommandNotStartedError`` when the Run *origin_run_id* was
-        cancelled, the execution group closed or vBot shuts down,
+        cancelled, the Session or execution group closed, or vBot shuts down,
         ``CommandCapacityError`` when ``COMMAND_MAX_LIVE`` commands run, and
         ``CommandLaunchError`` when the process cannot be started or tracked.
         A cancelled caller stops its command; an unconfirmed stop keeps the
@@ -751,12 +751,12 @@ class CommandManager:
         if self._closed:
             raise CommandNotStartedError("vBot is shutting down")
         if origin_run_id in self._cancelled_runs:
-            raise CommandNotStartedError("The Run that started this command was cancelled")
+            raise CommandNotStartedError("This Run was cancelled")
         if (
             execution_owner is not None
             and _group_key(execution_owner) in self._closed_execution_groups
         ):
-            raise CommandNotStartedError("The execution group of this command closed")
+            raise CommandNotStartedError("The execution group for this command has closed")
         live = sum(1 for record in self._records.values() if not record.finished)
         live += sum(1 for task in self._pending if not task.done())
         if live >= self._max_live:
@@ -771,7 +771,7 @@ class CommandManager:
         if self._checkpoints is not None:
             generation_id = await self._checkpoints.capture_generation(call.owner)
             if generation_id is None:
-                raise CommandNotStartedError("The Session that owned this command closed")
+                raise CommandNotStartedError("This Session has closed")
         record = await call.start_record(
             generation_id=generation_id,
             allocate_id=self._new_command_id,

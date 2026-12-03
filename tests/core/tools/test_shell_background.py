@@ -312,7 +312,9 @@ async def test_output_a_pipe_stage_holds_back_is_explained_while_running_and_aft
         assert stage in stopped["hint"] and "lost" in stopped["hint"]
 
 
-@pytest.mark.parametrize("request_kind", ["stop", "ssh-stop", "background", "turn-cancelled"])
+@pytest.mark.parametrize(
+    "request_kind", ["stop", "ssh-stop", "background", "background-then-cancel", "turn-cancelled"]
+)
 @pytest.mark.asyncio
 async def test_the_user_stops_the_command_or_moves_it_to_the_background(
     shell: Shell, request_kind: str
@@ -363,15 +365,20 @@ async def test_the_user_stops_the_command_or_moves_it_to_the_background(
             if request_kind == "ssh-stop"
             else "You stopped the command after 12 seconds."
         ]
-    elif request_kind == "background":
+    elif request_kind in {"background", "background-then-cancel"}:
         assert shell.background_callbacks[0]() is True
-        result = data(await shell.returned(call))
-        assert (result["status"], result["command_id"]) == ("running", command_id)
-        assert stop_calls(result["next"]) == [{"action": "stop", "id": command_id}]
-        # A second request finds it moved already, and a stop of the call no longer
-        # reaches the command it handed to the background.
+        # The waiting Tool has had no opportunity to resume since the user moved it.
         assert shell.background_callbacks[0]() is False
         assert shell.cancel_callbacks[0]() is None
+        if request_kind == "background-then-cancel":
+            call.cancel()
+            await shell.manager.cancel_run(context.run_id)
+            with pytest.raises(asyncio.CancelledError):
+                await call
+        else:
+            result = data(await shell.returned(call))
+            assert (result["status"], result["command_id"]) == ("running", command_id)
+            assert stop_calls(result["next"]) == [{"action": "stop", "id": command_id}]
         process.exit(0)
     else:
         # The turn was cancelled with its call: the command is stopped with it.
@@ -380,8 +387,9 @@ async def test_the_user_stops_the_command_or_moves_it_to_the_background(
             await call
     report = await shell.commands.finish(command_id)
 
-    if request_kind == "background":
+    if request_kind in {"background", "background-then-cancel"}:
         assert report.stop_reason is None
+        assert report.background and report.exit_code == 0
         assert len(shell.sink.submissions) == 1
     else:
         expected = "run_cancelled" if request_kind == "turn-cancelled" else "user"

@@ -381,8 +381,7 @@ class CommandNotFoundError(CommandManagerError):
 
 
 class CommandNotStartedError(CommandManagerError):
-    """The command was refused: its Run was cancelled, its execution group closed,
-    or vBot is shutting down."""
+    """The command was refused before launch. Its message names the lifecycle cause."""
 
 
 class CommandCheckpointError(CommandManagerError):

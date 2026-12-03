@@ -855,6 +855,19 @@ async def test_a_shell_that_cannot_start_names_the_state_instead_of_the_raw_erro
     assert stop_calls(message) == ([{"action": "list"}] if error.errno == errno.ENOMEM else [])
 
 
+@pytest.mark.asyncio
+async def test_a_closed_session_is_identified_when_its_command_cannot_start(tmp_path: Path) -> None:
+    data_dir = tmp_path / "sessions"
+    write_bootstrap_marker(data_dir)
+    with contextlib.closing(ChatSessionManager(data_dir)) as sessions:
+        async with command_harness(tmp_path, checkpoint_store=sessions) as commands:
+            shell = Shell(commands)
+            failure = (await shell.call({"command": "build"}))["error"]
+            assert (failure["code"], failure["retryable"]) == ("command_not_started", False)
+            assert "Session" in failure["message"]
+            assert shell.launcher.argv == []
+
+
 @windows_only
 @pytest.mark.parametrize(
     ("reason", "removed", "retryable", "fragment"),

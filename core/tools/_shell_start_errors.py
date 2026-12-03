@@ -88,7 +88,7 @@ def _start_failure(
     if isinstance(error, CommandNotStartedError):
         return tool_failure(
             "command_not_started",
-            f"{shell_name} was not run: this turn was cancelled, or vBot is shutting down.",
+            f"{shell_name} was not run. {error}.",
             retryable=False,
         )
     try:
