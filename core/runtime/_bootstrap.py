@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+from collections.abc import Iterator
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -1191,27 +1192,26 @@ def bootstrap(runtime: Runtime) -> None:
     raise startup_error
 
 
-def _protected_folders(data_dir: Path, projects: ProjectStore, agents: AgentStore) -> list[str]:
+def _protected_folders(data_dir: Path, projects: ProjectStore, agents: AgentStore) -> Iterator[str]:
     """The folders a shell command must not delete or move as a whole. Blocking.
 
     vBot's data directory and the roots of every Project and Workspace (user
     decision 2026-11-16; ``core/tools/_powershell.py``, Guards). A store that
     cannot be read protects nothing of its own: the command still runs.
     """
-    folders = [str(data_dir.absolute())]
+    # Only PowerShell consumes the roots. The POSIX shell never scans either store.
+    absolute = str(data_dir.absolute())
+    yield absolute
     # A configured data directory can itself be a junction. The stores already
     # return resolved Project and Workspace paths.
     with suppress(OSError):
         resolved = str(data_dir.resolve())
-        if resolved != folders[0]:
-            folders.append(resolved)
+        if resolved != absolute:
+            yield resolved
     with suppress(Exception):
-        folders.extend(project.cwd for project in projects.list() if project.local_cwd is not None)
+        yield from projects.local_project_cwds()
     with suppress(Exception):
-        folders.extend(
-            str(agent.workspace) for agent in agents.list_with_builtins() if agent.workspace
-        )
-    return folders
+        yield from agents.workspace_paths()
 
 
 def _watch_boundary(

@@ -102,6 +102,9 @@ def test_roster_verifies_every_current_session_in_one_read(
     for agent_id in ("alpha", "beta", "gamma"):
         create_with_session(store, agent_id)
     manager = store._session_manager()
+    store.ensure_builtin_agents()
+    manager.create("librarian", session_id="active")
+    store.update("librarian", current_session_id="active")
     dangling = store.get("beta").current_session_id
     manager.delete(SessionAddress(None, "beta", dangling))
     original = manager.existing_addresses
@@ -115,9 +118,10 @@ def test_roster_verifies_every_current_session_in_one_read(
     monkeypatch.setattr(manager, "existing_addresses", counted)
     monkeypatch.setattr(manager, "exists", point_probes.append)
 
-    agents = {agent.id: agent for agent in store.list()}
+    agents = {agent.id: agent for agent in store.list_with_builtins()}
 
-    assert probes == [3]
+    assert probes == [4]
+    assert agents["librarian"].current_session_id == "active"
     assert point_probes == []
     # The dangling pointer is cleared, not replaced by a new Session.
     assert agents["beta"].current_session_id == ""

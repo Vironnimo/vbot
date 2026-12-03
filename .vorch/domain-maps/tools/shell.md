@@ -255,9 +255,10 @@ than waiting for an answer.
   both for a linked data directory; Project and Workspace roots are stored resolved.
   Roots include the profile,
   Documents, Desktop, Downloads, both AppData folders, ProgramData, Program Files,
-  Windows, and the request's roots. Runtime reads the data directory, every
-  Project cwd and every Workspace anew for each shell Tool or Cron-watch/context
-  command, off the Event Loop; unreadable stores add no roots of their own.
+  Windows, and the request's roots. For each local PowerShell Tool or Cron-watch/context
+  command, Runtime reads local Project cwds and all Identity Agent Workspaces off the
+  Event Loop. Root discovery skips roster order, Workspace seeding, repository scans
+  and current-Session repairs. Readable neighbors of an invalid config stay protected.
   Explicit empty `-Path` values for the location and listing cmdlets terminate
   with PowerShell's binding message. An explicitly empty literal location also
   stops the command. For direct arguments, the host observes PowerShell's own

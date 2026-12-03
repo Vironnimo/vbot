@@ -37,6 +37,11 @@ Mutable-field validation lives server/core-side: effort vocabulary `null|""|none
 
 ## Roster order
 
+The store reuses validated configuration while its file identity, size and timestamps
+match, bypassing the cache for fresh writes. Workspace resolution and current-Session
+checks use live state. The roster including Built-in Agents verifies all its pointers in
+one Session read and appends the built-ins after the visible Agents.
+
 `AgentStore.personal_roster()` lists the user's Identity Agents. The stored `extension_owner` marks an identity created by an Extension, independent of its placement. Linking a personal Agent to a Factory leaves it personal. The persisted order, its revision and the last-personal-Chat-Agent guard apply only to the personal roster. Reading an old order removes owned identities while preserving personal order. Runtime enumeration (`AgentStore.list()`) also includes Extension-owned identities for delegation and lifecycle operations. Exact id reads work in either scope.
 
 `<data_dir>/agents/order.json` holds `{revision, agent_ids}` collection metadata: missing preserves id-sort until first materialization, absent valid agents append, stale ids filter out, malformed files never hide agents (`doctor config` reports). An incomplete directory scan or an unreadable listed member preserves the saved order and revision; an explicit reorder refuses until the complete roster is readable. A listing or reorder never rewrites an `order.json` it could not load, an unreadable one or one that cannot be checked included.

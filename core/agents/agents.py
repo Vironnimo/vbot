@@ -90,6 +90,7 @@ from core.agents._workspace import (
     _workspace_for_storage,
     default_workspace_dir,
 )
+from core.config_validation import ValidatedConfigFiles
 from core.database import MemberFrozenError, SnapshotBarrier
 from core.json_documents import JsonDocumentWriteError, document_change, write_json_document
 from core.memory import DEFAULT_MEMORY_PROMPT_MODE, MemoryPromptMode
@@ -97,6 +98,7 @@ from core.permissions import PermissionRules
 from core.sessions import ChatSessionManager, SessionAddress
 from core.settings import AgentDefaults, is_valid_agent_id
 from core.tools.availability import ToolAccess
+from core.utils.file_status import is_file_strict
 from core.utils.ids import has_id_entry
 from core.utils.logging import get_logger
 from core.utils.timestamps import utc_now_timestamp
@@ -195,6 +197,7 @@ class AgentStore:
             Path(template_dir) if template_dir is not None else _DEFAULT_TEMPLATE_DIR
         )
         self._defaults_provider = defaults_provider
+        self._documents = ValidatedConfigFiles()
         self._sessions = sessions
         self._owns_sessions = sessions is None
         self._reported_order_error: str | None = None
@@ -413,6 +416,31 @@ class AgentStore:
     def list_with_builtins(self) -> builtins.list[Agent]:
         """Return the roster followed by the built-in Agents that are available."""
         return self._roster.list_with_builtins()
+
+    def workspace_paths(self) -> builtins.list[str]:
+        """The configured roots, including built-ins, without seeding or Session repairs."""
+        with self._write_lock:
+            agents_dir = self._data_dir / "agents"
+            try:
+                entries = list(agents_dir.iterdir())
+            except FileNotFoundError:
+                return []
+            paths = []
+            for entry in entries:
+                config = entry / "agent.json"
+                try:
+                    if not is_file_strict(config):
+                        continue
+                    data = self._documents.read(config, _validated_agent_data)
+                    workspace = workspace_ops._workspace_from_data(
+                        data.get("workspace"),
+                        data_dir=self._data_dir,
+                        default_workspace=self._default_workspace(entry.name),
+                    )
+                    paths.append(str(workspace))
+                except (AgentError, OSError) as error:
+                    _LOGGER.warning("Skipping invalid Agent config %s: %s", config, error)
+            return paths
 
     def builtin_agent(self, builtin: BuiltinAgent) -> Agent | None:
         """Return a built-in Agent with defaults applied, ``None`` while unavailable."""
@@ -1043,10 +1071,10 @@ class AgentStore:
     def _load_seeded_agent(self, agent_path: Path) -> Agent:
         """Load a config, seeding its Workspace; the current-Session pointer is unverified."""
         with self._write_lock:
-            data = _validated_agent_data(agent_path)
+            data = self._documents.read(agent_path, _validated_agent_data)
             workspace_missing = _is_missing_workspace(data.get("workspace"))
             agent = _agent_from_dict(
-                data,
+                deepcopy(data),
                 data_dir=self._data_dir,
                 default_workspace=self._default_workspace(data["id"]),
             )
@@ -1064,10 +1092,10 @@ class AgentStore:
         pointer before it would otherwise be silently replaced. Unproven legacy
         delegation grants are filtered in memory, without writing.
         """
-        data = _validated_agent_data(agent_path)
+        data = self._documents.read(agent_path, _validated_agent_data)
         return _delegation.without_unbound_grants(
             _agent_from_dict(
-                data,
+                deepcopy(data),
                 data_dir=self._data_dir,
                 default_workspace=self._default_workspace(data["id"]),
             )
