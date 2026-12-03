@@ -42,6 +42,7 @@ from core.chat.streaming import (
     finalize_model_response,
 )
 from core.chat.wire_shaping import (
+    ModelFacingHistory,
     _assistant_message_from_response,
     model_facing_request,
     route_effort,
@@ -164,6 +165,7 @@ class WireRequestRunner:
         stream_draft: StreamDraft | None = None,
         *,
         finish_response: _FinishResponse,
+        history: ModelFacingHistory | None = None,
         passed_only: bool,
         public_model: str,
         request_context_usage: JsonObject,
@@ -231,7 +233,7 @@ class WireRequestRunner:
             if masker is not projected_masker:
                 projection = asyncio.create_task(
                     _CHAT_TRANSFORM_WORKERS.run(
-                        model_facing_request,
+                        history.project if history is not None else model_facing_request,
                         source_messages,
                         source_tools,
                         masker,

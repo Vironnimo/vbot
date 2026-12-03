@@ -138,6 +138,8 @@ Run-local rich Tool Results retain their persisted JSON-string envelope and carr
 
 Chat and Compaction use `session_request_context` on the selected Adapter. Its `request_cache_affinity` selects a cache route from the Session lineage, address and Working Project. The default uses the lineage. Transport preparation uses the same route. The Adapter's `request_context_kwargs` receives the separate Session identity and translates these values into its own wire options. OpenAI Subscription Project routing and WebSocket continuation are described in `providers/openai.md`.
 
+During a Chat Run, repeated text-only Tool Results reuse their wire rendering. The cache keys on immutable content, bounds ordinary and large results separately and clears when the Run exits. Results with supplemental blocks are rendered from the complete current input.
+
 ### Wire request extras
 
 The wire profile's free-form request rules `request.body_defaults`, `request.extra_body`, and `request.extra_headers` mean the same on every chat request path, in `send()` and `stream()` alike: Chat Completions (`OpenAICompatibleAdapter` and its subclasses, GitHub Copilot's Chat route included), Messages (`AnthropicCompatibleAdapter`, including the MiniMax and OpenCode Go/Zen inner Messages Adapters), the Platform `/responses` of `OpenAIAdapter` (OpenAI `api-key`, xAI, OpenCode Zen's Responses route), the Codex wire over SSE and WebSocket, the OpenRouter, GitHub Copilot, and OpenCode Go Responses routes, GitHub Copilot Messages, OpenCode Go/Zen Gemini, and native Ollama `/api/chat` (local and locally proxied Cloud Models; direct Ollama Cloud is a Chat Completions subclass).

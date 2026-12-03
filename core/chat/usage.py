@@ -164,6 +164,11 @@ class RequestContextUsage:
     _anchor: _Anchor | None = None
     _estimates: OrderedDict[tuple[str, str], int] = field(default_factory=OrderedDict, repr=False)
     _counted: _CountedRequest | None = field(default=None, repr=False)
+    # Only the Run's pinned Tool definitions are read-only. Ordinary callers
+    # may supply mutable JSON and always compute the canonical key afresh.
+    _pinned_key: tuple[str, str, tuple[object, ...], tuple[Mapping[str, Any], ...], str] | None = (
+        field(default=None, repr=False)
+    )
 
     @classmethod
     def resume(
@@ -225,11 +230,47 @@ class RequestContextUsage:
         target: ContextTarget,
         tools: Sequence[Mapping[str, Any]],
         scope: str,
+        pinned_tools: bool = False,
     ) -> RequestContextEstimate:
         """Count one request once for its send, measured response and Context consumers."""
-        key = _context_key(messages, target, tools, scope)
+        key = self._context_key(messages, target, tools, scope, pinned_tools=pinned_tools)
         request, tokens = self._count(key, target, messages, tools)
         return RequestContextEstimate(target.model_reference, key, request, tokens)
+
+    def _context_key(
+        self,
+        messages: Sequence[Mapping[str, Any]],
+        target: ContextTarget,
+        tools: Sequence[Mapping[str, Any]],
+        scope: str,
+        *,
+        pinned_tools: bool,
+    ) -> str:
+        system = tuple(
+            message.get("content") for message in messages if message.get("role") == "system"
+        )
+        # Hooks can return non-text system content. Only immutable strings are reusable.
+        reusable = pinned_tools and all(isinstance(content, str) for content in system)
+        cached = self._pinned_key
+        if reusable and cached is not None:
+            model, previous_scope, previous_system, definitions, key = cached
+            if (
+                model == target.model_reference
+                and scope == previous_scope
+                and system == previous_system
+                and len(tools) == len(definitions)
+                and all(
+                    current is previous
+                    for current, previous in zip(tools, definitions, strict=True)
+                )
+            ):
+                return key
+        # Preserve the stable digest a Session's persisted anchor uses across Runs.
+        key = _context_digest([ESTIMATOR_VERSION, target.model_reference, scope, tools, system])
+        self._pinned_key = (
+            (target.model_reference, scope, system, tuple(tools), key) if reusable else None
+        )
+        return key
 
     def observe_prepared(
         self,
@@ -316,7 +357,7 @@ class RequestContextUsage:
         tools: Sequence[Mapping[str, Any]],
     ) -> int:
         """The corrected local estimate of a whole request, ignoring the anchor."""
-        key = _context_key(messages, target, tools, "")
+        key = self._context_key(messages, target, tools, "", pinned_tools=False)
         _request, estimate = self._count(key, target, messages, tools)
         return round(estimate * self.factor(target))
 
@@ -552,28 +593,17 @@ def _message_digest(message: Mapping[str, Any]) -> bytes:
     ).digest()
 
 
-def _context_key(
-    messages: Sequence[Mapping[str, Any]], target: ContextTarget, tools: Any, scope: str
-) -> str:
-    # Stable across Runs and processes: an anchor outlives the Run's Adapter.
-    # Only the System Prompt text reaches the wire; every request build makes a
-    # system message with a new id and timestamp, which must not end the anchor.
-    # An anchor's estimate from another estimator version is no base for a delta.
-    return _context_digest(
-        [
-            ESTIMATOR_VERSION,
-            target.model_reference,
-            scope,
-            tools,
-            [message.get("content") for message in messages if message.get("role") == "system"],
-        ]
-    )
-
-
 def _context_digest(value: Any) -> str:
     return hashlib.sha256(
         json.dumps(value, sort_keys=True, ensure_ascii=True, separators=(",", ":")).encode()
     ).hexdigest()
+
+
+def terminal_session_usage(
+    messages: list[ChatMessage], active_messages: list[ChatMessage]
+) -> tuple[JsonObject, JsonObject | None]:
+    """Project whole-Session totals and active Context together on a Chat worker."""
+    return aggregate_session_usage(messages), latest_session_context_usage(active_messages)
 
 
 def latest_session_context_usage(messages: list[ChatMessage]) -> JsonObject | None:

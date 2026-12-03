@@ -19,7 +19,10 @@ from __future__ import annotations
 import json
 import re
 import textwrap
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
+from functools import lru_cache
 from typing import Any
 
 from core.skills.skills import format_skill_resources
@@ -48,7 +51,7 @@ def neutralize_system_reminder_tags(text: str) -> str:
     without a look-alike tag is returned as the same object.
     """
 
-    return _SYSTEM_REMINDER_TAG_START.sub(_NEUTRALIZED_TAG_START, text)
+    return _SYSTEM_REMINDER_TAG_START.sub(_NEUTRALIZED_TAG_START, text) if "<" in text else text
 
 
 def tool_result_envelope(content: Any) -> Mapping[str, Any] | None:
@@ -77,6 +80,38 @@ def tool_result_envelope(content: Any) -> Mapping[str, Any] | None:
     return value
 
 
+_CACHED_TEXT: ContextVar[Callable[[str], str] | None] = ContextVar("tool_result_text", default=None)
+
+
+@contextmanager
+def cache_tool_result_text() -> Iterator[None]:
+    """Reuse immutable Tool Result renderings across one Run's wire requests."""
+    # Large results have their own smaller allowance so a few file reads cannot
+    # evict all ordinary results or retain more than 4M input characters per tier.
+    small = lru_cache(maxsize=256)(_render_text)
+    large = lru_cache(maxsize=16)(_render_text)
+
+    def render(content: str) -> str:
+        if len(content) <= 16 * 1024:
+            return small(content)
+        if len(content) <= 256 * 1024:
+            return large(content)
+        return _render_text(content)
+
+    try:
+        with _CACHED_TEXT.set(render):
+            yield
+    finally:
+        small.cache_clear()
+        large.cache_clear()
+
+
+def _render_text(content: str) -> str:
+    envelope = tool_result_envelope(content)
+    text = content if envelope is None else render_tool_result_envelope(envelope)
+    return neutralize_system_reminder_tags(text)
+
+
 def tool_result_text(content: Any, *, content_blocks: Sequence[Mapping[str, Any]] = ()) -> Any:
     """Return what the Model reads for canonical Tool message content.
 
@@ -85,6 +120,9 @@ def tool_result_text(content: Any, *, content_blocks: Sequence[Mapping[str, Any]
     Look-alike System Reminder tags in the returned text are neutralized.
     """
 
+    if not content_blocks and isinstance(content, str):
+        render = _CACHED_TEXT.get() or _render_text
+        return render(content)
     envelope = tool_result_envelope(content)
     text = content if envelope is None else render_tool_result_envelope(envelope)
     return _neutralized(_append_text(text, _supplemental_text(content_blocks)))

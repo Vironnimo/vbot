@@ -258,6 +258,42 @@ def route_effort(
     return without_effort_updates(messages), {"thinking_effort": current}
 
 
+class ModelFacingHistory:
+    """Reuse one Run's unchanged, read-only message prefix at the wire boundary."""
+
+    def __init__(self) -> None:
+        self._source: list[JsonObject] = []
+        self._projected: list[JsonObject] = []
+        self._shell_name: str | None = None
+
+    def project(
+        self,
+        messages: list[JsonObject],
+        tools: list[JsonObject],
+        masker: SecretMasker,
+        *,
+        shell_name: str | None,
+    ) -> tuple[list[JsonObject], list[JsonObject]]:
+        if masker:
+            # Masking pairs Tool-call ids across the whole request.
+            self._source = []
+            self._projected = []
+            return model_facing_request(messages, tools, masker, shell_name=shell_name)
+        visible = [message for message in messages if not message.get("programmatic")]
+        shared = 0
+        if shell_name == self._shell_name:
+            for current, previous in zip(visible, self._source, strict=False):
+                if current is not previous:
+                    break
+                shared += 1
+        tail, tools = model_facing_request(visible[shared:], tools, masker, shell_name=shell_name)
+        projected = self._projected[:shared] + tail
+        self._source = visible
+        self._projected = projected
+        self._shell_name = shell_name
+        return projected, tools
+
+
 def model_facing_request(
     messages: list[JsonObject],
     tools: list[JsonObject],
@@ -603,11 +639,10 @@ def _strip_assistant_reasoning_fields(messages: list[JsonObject]) -> None:
     the old provider is stale by definition and must never be replayed to the
     new provider.
     """
-    for message in messages:
-        if message.get("role") == "assistant":
-            message.pop("reasoning", None)
-            message.pop("reasoning_meta", None)
-            message.pop("reasoning_scope", None)
+    keys = ("reasoning", "reasoning_meta", "reasoning_scope")
+    for index, message in enumerate(messages):
+        if message.get("role") == "assistant" and any(key in message for key in keys):
+            messages[index] = {key: value for key, value in message.items() if key not in keys}
 
 
 def matching_live_messages(

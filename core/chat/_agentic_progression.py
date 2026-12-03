@@ -58,6 +58,7 @@ from core.chat.usage import (
     projected_request_input,
 )
 from core.chat.wire_shaping import (
+    ModelFacingHistory,
     _message_to_request_dict,
     _parse_response_tool_calls,
     extend_request_with_notes,
@@ -156,11 +157,16 @@ class AgenticProgression:
         state = context.request_state
         messages = state.messages
         tools = state.tools
-        session_usage = run.terminal_payload_extras.get("session_usage")
-        if not isinstance(session_usage, dict):
-            session_usage = aggregate_session_usage(context.session_snapshot.messages)
+        previous_usage = run.terminal_payload_extras.get("session_usage")
+        if isinstance(previous_usage, dict):
+            session_usage = previous_usage
+        else:
+            session_usage = await _CHAT_TRANSFORM_WORKERS.run(
+                aggregate_session_usage, context.session_snapshot.messages.copy()
+            )
             run.terminal_payload_extras["session_usage"] = session_usage
         interruption_chain = context.interruption_chain
+        wire_history = ModelFacingHistory()
         emitted_change_stats: dict[str, object] | None = None
         # The Tool registry revision and prompt epoch whose Tool changes were
         # last announced; ``None`` evaluates at the next request boundary.
@@ -607,6 +613,7 @@ class AgenticProgression:
                             tools,
                             run,
                             passed_only=context.subagent_session,
+                            history=wire_history,
                             shell_name=context.ssh_directory.shell_name
                             if context.ssh_directory
                             else None,
@@ -1144,11 +1151,7 @@ class AgenticProgression:
 
             # Bound the live request view as well, before Compaction estimates or
             # another Tool cycle. Canonical artifacts remain available to reopen.
-            (
-                limited_messages,
-                _,
-                tool_context_estimate,
-            ) = await _CHAT_TRANSFORM_WORKERS.run(
+            limited_messages, tool_context_estimate = await _CHAT_TRANSFORM_WORKERS.run(
                 _prepare_tool_context,
                 messages,
                 [*messages_for_request, assistant_request_message, *tool_request_messages],

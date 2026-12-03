@@ -68,15 +68,13 @@ from core.chat.messages import (
 from core.chat.model_resolution import parse_bare_model
 from core.chat.recovery import RouteHealth, RoutePatience
 from core.chat.streaming import model_fallback_scope
-from core.chat.usage import (
-    aggregate_session_usage,
-    latest_session_context_usage,
-)
+from core.chat.usage import terminal_session_usage
 from core.chat.wire_shaping import _strip_assistant_reasoning_fields, extend_request_with_notes
 from core.computers.policy import delegated_ssh_authority
 from core.extensions import HookContext, SessionRequestContext
 from core.performance import measure, session_track
 from core.projects import ProjectError
+from core.providers.adapter import cache_tool_result_text
 from core.providers.errors import ProviderUsageLimitError
 from core.runs import (
     COMPACTION_ABORTED_EVENT,
@@ -154,6 +152,7 @@ class RunExecution:
                 args={"run_id": run.id, "run_kind": str(run.run_kind)},
             ),
             admitted_ssh_scope(authority),
+            cache_tool_result_text(),
         ):
             return await self._execute_admitted_run(run, request, metadata)
 
@@ -562,13 +561,12 @@ class RunExecution:
             # re-fetching history. Diagnostics only — never mask the outcome.
             try:
                 await context.session_snapshot.refresh(session)
-                terminal_messages = context.session_snapshot.messages
-                run.terminal_payload_extras["session_usage"] = aggregate_session_usage(
-                    terminal_messages
+                session_usage, terminal_context_usage = await _CHAT_TRANSFORM_WORKERS.run(
+                    terminal_session_usage,
+                    context.session_snapshot.messages.copy(),
+                    context.session_snapshot.active_messages.copy(),
                 )
-                terminal_context_usage = latest_session_context_usage(
-                    context.session_snapshot.active_messages
-                )
+                run.terminal_payload_extras["session_usage"] = session_usage
                 # A first request can fail before it leaves a durable Context anchor.
                 # Clear its in-flight projection for reconnect and terminal events.
                 if (

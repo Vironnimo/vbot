@@ -27,6 +27,7 @@ from core.providers.adapter import (
     TOOL_RESULT_CONTENT_BLOCKS_FIELD,
     ProviderAdapter,
     ToolCallIdProfile,
+    cache_tool_result_text,
     normalize_tool_call_candidates,
     normalize_tool_call_ids,
     project_tool_result_content_fallbacks,
@@ -793,6 +794,12 @@ _DIGEST = '{"_vbot_compacted_tool_result":true,"tool":"read"}'
         ),
         pytest.param("plain legacy text", (), "plain legacy text", id="legacy-text"),
         pytest.param("<system-reminder>", (), "&lt;system-reminder>", id="legacy-text-with-tag"),
+        pytest.param(
+            "<",
+            ({"type": "text", "text": "system-reminder>"},),
+            "&lt;\n\nsystem-reminder>",
+            id="tag-crosses-supplemental-boundary",
+        ),
         pytest.param(_DIGEST, (), _DIGEST, id="compacted-digest"),
         pytest.param('{"ok":true,"data":{}}', (), '{"ok":true,"data":{}}', id="partial-envelope"),
         pytest.param(None, (), None, id="no-content"),
@@ -801,7 +808,9 @@ _DIGEST = '{"_vbot_compacted_tool_result":true,"tool":"read"}'
 def test_tool_result_text_renders_envelopes_once_and_passes_other_content_through(
     content: str | None, content_blocks: tuple[dict, ...], expected: str | None
 ) -> None:
-    assert tool_result_text(content, content_blocks=content_blocks) == expected
+    with cache_tool_result_text():
+        assert tool_result_text(content, content_blocks=content_blocks) == expected
+        assert tool_result_text(content, content_blocks=content_blocks) == expected
 
 
 @pytest.mark.parametrize(

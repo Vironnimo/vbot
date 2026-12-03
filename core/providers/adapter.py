@@ -42,6 +42,7 @@ from core.providers._tool_calls import (
     tool_result_content_blocks,
 )
 from core.providers._tool_result_text import (
+    cache_tool_result_text,
     neutralize_system_reminder_tags,
     tool_result_function_response,
     tool_result_text,
@@ -89,6 +90,7 @@ __all__ = [
     "TerminalOutcome",
     "ToolCallIdProfile",
     "build_tool_call_rejection",
+    "cache_tool_result_text",
     "canonical_tool_result_is_error",
     "close_inactive_adapter",
     "estimate_wire_request_input_tokens",

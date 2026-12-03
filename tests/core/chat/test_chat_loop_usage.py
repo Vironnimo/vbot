@@ -645,7 +645,7 @@ async def test_fatal_request_without_counters_records_unknown_usage(
     recorder = runtime.usage_recorder = RecordingUsageRecorder()
     if fail_projection:
         monkeypatch.setattr(
-            "core.chat.request_runner.model_facing_request", Mock(side_effect=error)
+            "core.chat.wire_shaping.ModelFacingHistory.project", Mock(side_effect=error)
         )
 
     with pytest.raises(ProviderError):
