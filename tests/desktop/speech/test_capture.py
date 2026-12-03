@@ -481,14 +481,22 @@ def test_a_subscription_older_than_the_history_starts_with_a_gap(
     assert items[1].index > 1
 
 
-def test_a_slow_subscription_overruns_with_a_gap(start_capture: Callable[..., Running]) -> None:
+@pytest.mark.parametrize("drain", [False, True])
+def test_a_slow_subscription_overruns_with_a_gap(
+    start_capture: Callable[..., Running], drain: bool
+) -> None:
     sd = FakeSoundDevice()
     subscriptions: list[CaptureSubscription] = []
     run = start_capture(sd, subscribe=subscribe_to(subscriptions))
     slow = run.capture.subscribe(max_seconds=0.1)
 
     read_items(subscriptions[0], 8)
-    items = read_items(slow, 3)
+    if drain:
+        buffered = slow.drain_pending()
+        assert buffered is not None
+        items = list(buffered)
+    else:
+        items = read_items(slow, 3)
 
     assert items[0] == CaptureGap("overrun")
     indices = [item.index for item in items[1:]]  # type: ignore[union-attr]
@@ -509,6 +517,7 @@ def test_stopping_closes_the_stream_and_every_subscription(
     assert run.capture.join(5)
     assert subscriptions[0].closed
     assert subscriptions[0].read(0) is None
+    assert subscriptions[0].drain_pending() is None
     assert run.capture.status == CaptureStatus("stopped")
     assert all(stream.closed for stream in sd.streams)
     assert run.capture.subscribe(max_seconds=1.0).closed

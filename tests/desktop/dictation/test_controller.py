@@ -664,18 +664,28 @@ def test_dictation_learns_a_proxy_limit_and_only_transcribes_each_sample_once(
         return original(client, audio, filename=filename)
 
     monkeypatch.setattr(_FakeClient, "transcribe", limited)
+    add = PieceCutter.add
+
+    def process_after_stop(cutter: PieceCutter, pcm: bytes, rate: int, seconds: float) -> Any:
+        # Hold the consumer while the microphone finishes delivering the script.
+        assert rig.controller._take.finish_requested.wait(5)
+        return add(cutter, pcm, rate, seconds)
+
+    monkeypatch.setattr(PieceCutter, "add", process_after_stop)
     for attempt in range(2):
         rig.server.uploads.clear()
         rig.cues.played.clear()
         rig.inserter.inserted.clear()
         script = tone(2.0, RATE)
-        rig.sd.feed(LEAD_IN, script)
+        # The final device read occurs after the previous speech block was published.
+        rig.sd.feed(LEAD_IN, script, silence(0.02, RATE))
         rig.press()
         wait_until(lambda: "listen" in rig.cues.played and rig.sd.drained)
         rig.press()
         rig.wait_idle()
         heard = [upload for upload in rig.server.uploads if _energy(upload)]
-        assert sum(_energy(upload) for upload in heard) == _energy(script)
+        captured = np.concatenate([_samples(upload) for upload in heard])
+        np.testing.assert_array_equal(np.trim_zeros(captured), np.trim_zeros(script))
         assert rig.inserted_text() == " ".join(f"Teil {n}" for n in range(1, len(heard) + 1))
         assert bool(refused) is (attempt == 0)
         refused.clear()
