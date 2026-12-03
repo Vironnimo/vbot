@@ -12,14 +12,11 @@ import heapq
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from core.calendar._events import CalendarEvent, EventOccurrence, occurrence_id
 from core.calendar._time import _resolve_zone, span_length
 from core.calendar.recurrence import build_rule, resolve_local_span
-
-if TYPE_CHECKING:
-    from dateutil.rrule import rrulebase
 
 # Rule starts this much before a window still reach into it through their length.
 _MARGIN = timedelta(days=1)
@@ -27,15 +24,21 @@ _MARGIN = timedelta(days=1)
 
 @dataclass(frozen=True, slots=True)
 class _Series:
-    """An event read for expansion: anchor, length, zone and rule."""
+    """An event read for expansion: anchor, length, zone and removed keys."""
 
     event: CalendarEvent
     zone: tzinfo | None
     system_tz: tzinfo
     start: datetime
     length: timedelta
-    rule: rrulebase | None
     exdates: frozenset[str]
+
+    def keys_from(self, lower: datetime) -> Iterator[datetime]:
+        assert self.event.rrule is not None
+        rule = build_rule(
+            self.event.rrule, self.start, self.zone, self.event.start_utc, lower=lower
+        )
+        return iter(rule.xafter(lower, inc=True))
 
 
 def event_series(event: CalendarEvent, system_tz: tzinfo) -> _Series:
@@ -43,8 +46,7 @@ def event_series(event: CalendarEvent, system_tz: tzinfo) -> _Series:
     zone = None if event.tz_name is None else _resolve_zone(event.tz_name)
     start = local_time(event.start)
     length = span_length(event.start, event.end, event.start_utc, event.end_utc)
-    rule = None if event.rrule is None else build_rule(event.rrule, start, zone, event.start_utc)
-    return _Series(event, zone, system_tz, start, length, rule, frozenset(event.exdates))
+    return _Series(event, zone, system_tz, start, length, frozenset(event.exdates))
 
 
 def local_time(text: str) -> datetime:
@@ -64,7 +66,7 @@ def iter_occurrences(
 ) -> Iterator[EventOccurrence]:
     """Yield spans extending past the lower bound and reminders due at or after it."""
     series = event_series(event, system_tz)
-    if series.rule is None:
+    if event.rrule is None:
         single = _occurrence(series, series.start, None)
         if _visible_after(single, after, system_tz):
             yield single
@@ -102,7 +104,7 @@ def occurrence_keys(event: CalendarEvent, keys: Iterable[str]) -> frozenset[str]
 
 
 def _produced_keys(series: _Series, keys: Iterable[str]) -> frozenset[str]:
-    if series.rule is None:
+    if series.event.rrule is None:
         return frozenset()
     candidates: dict[datetime, str] = {}
     for key in keys:
@@ -116,31 +118,21 @@ def _produced_keys(series: _Series, keys: Iterable[str]) -> frozenset[str]:
         return frozenset()
     produced = set()
     last = max(candidates)
-    for moment in series.rule.xafter(min(candidates), inc=True):
-        if moment > last:
-            break
+    lower = min(candidates)
+    for moment in series.keys_from(lower):
         if moment in candidates:
             produced.add(candidates[moment])
+        if moment >= last:
+            break
     return frozenset(produced)
 
 
 def occurrence_at(event: CalendarEvent, key: str, system_tz: tzinfo) -> EventOccurrence | None:
     """The occurrence of a repeating ``event`` that originally starts at ``key``, if any."""
     series = event_series(event, system_tz)
-    if series.rule is None or key in series.exdates or not has_key(series.rule, key, series.zone):
+    if key in series.exdates or key not in _produced_keys(series, (key,)):
         return None
     return _representable_occurrence(series, local_time(key), event.overrides.get(key))
-
-
-def has_key(rule: rrulebase, key: str, zone: tzinfo | None) -> bool:
-    """Whether ``rule`` produces an occurrence that originally starts at ``key``."""
-    try:
-        moment = local_time(key)
-    except ValueError:
-        return False
-    if occurrence_key(moment, all_day=zone is None) != key:
-        return False
-    return moment in rule
 
 
 def _rule_occurrences(series: _Series, after: datetime) -> Iterator[EventOccurrence]:
@@ -151,7 +143,6 @@ def _rule_occurrences(series: _Series, after: datetime) -> Iterator[EventOccurre
     follow: UTC offsets are strictly between -24 and +24 hours. This also
     covers non-hour transitions and skipped dates without exhausting a rule.
     """
-    assert series.rule is not None
     event = series.event
     try:
         local_after = _local(series, after)
@@ -160,7 +151,7 @@ def _rule_occurrences(series: _Series, after: datetime) -> Iterator[EventOccurre
     lookbehind = series.length + _MARGIN
     low = local_after - min(lookbehind, local_after - datetime.min)
     pending: list[tuple[datetime, str, EventOccurrence]] = []
-    for moment in series.rule.xafter(low, inc=True):
+    for moment in series.keys_from(low):
         earliest_following = moment.replace(tzinfo=UTC) - _MARGIN
         while pending and pending[0][0] <= earliest_following:
             yield heapq.heappop(pending)[2]
@@ -232,7 +223,7 @@ def _occurrence(
         if series.zone is None
         else end_utc.astimezone(series.zone).replace(tzinfo=None)
     )
-    recurring = series.rule is not None
+    recurring = event.rrule is not None
     key = occurrence_key(original, all_day=all_day) if recurring else None
     return EventOccurrence(
         id=event.id if key is None else occurrence_id(event.id, key),

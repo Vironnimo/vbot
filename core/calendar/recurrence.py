@@ -15,14 +15,16 @@ from __future__ import annotations
 
 import math
 import re
-from calendar import monthrange
+from calendar import firstweekday, monthrange
+from collections.abc import Callable
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
+from functools import lru_cache
 from typing import TYPE_CHECKING, cast
 
 from core.calendar.errors import CalendarStorageError, CalendarValidationError
 
 if TYPE_CHECKING:
-    from dateutil.rrule import rrulebase
+    from dateutil.rrule import rrule, rrulebase
 
 RRULE_FREQUENCIES = ("DAILY", "WEEKLY", "MONTHLY", "YEARLY")
 MAX_RRULE_INTERVAL = 1000
@@ -129,13 +131,55 @@ def normalize_rrule(
 
 
 def build_rule(
-    rule_text: str, start: datetime, zone: tzinfo | None, anchor_utc: str | None = None
+    rule_text: str,
+    start: datetime,
+    zone: tzinfo | None,
+    anchor_utc: str | None = None,
+    *,
+    lower: datetime | None = None,
 ) -> rrulebase:
     """The dateutil rule of a stored RRULE for an event starting at ``start``.
 
     ``start`` and ``zone`` mean what they mean for :func:`normalize_rrule`.
+    With a lower bound, the rule preserves all occurrences from that bound onward.
     """
-    return _build(_rule_parts(rule_text), start, zone, anchor_utc)
+    parts = _rule_parts(rule_text)
+    cursor = _seek_start(parts, start, lower)
+    return _build(parts, start, zone, anchor_utc, cursor=cursor)
+
+
+def _seek_start(parts: dict[str, str], start: datetime, lower: datetime | None) -> datetime:
+    """Skip whole rule intervals; dateutil selects days within each period.
+
+    Keep the anchor's time, weekday for weeks, day for months, and month/day
+    for years so implicit BY defaults stay valid. Leave two whole periods
+    before the requested one: the first week may be partial and BYSETPOS
+    must see every key of the requested period.
+    """
+    if lower is None or lower <= start or "COUNT" in parts:
+        return start
+    step = int(parts.get("INTERVAL", "1"))
+    freq = parts["FREQ"]
+    if freq in {"DAILY", "WEEKLY"}:
+        days = step * (7 if freq == "WEEKLY" else 1)
+        periods = (lower.date() - start.date()).days // days
+        return start + timedelta(days=max(0, periods - 2) * days)
+    months = step * (12 if freq == "YEARLY" else 1)
+    difference = (lower.year - start.year) * 12 + lower.month - start.month
+    periods = difference // months
+    while periods > 2:
+        year, month = divmod(start.year * 12 + start.month - 1 + (periods - 2) * months, 12)
+        if start.day <= monthrange(year, month + 1)[1]:
+            return start.replace(year=year, month=month + 1)
+        periods -= 1
+    return start
+
+
+@lru_cache(maxsize=256)
+def _stored_rule(parser: Callable[..., rrulebase], rule_text: str, cursor: datetime) -> rrule:
+    # Cache the parsed rule only. Each iterator expands independently and does
+    # not accumulate historical occurrences in a dateutil cache.
+    return cast("rrule", parser(rule_text, dtstart=cursor))
 
 
 def resolve_local_span(
@@ -223,13 +267,13 @@ def _weekday_ordinal(day: str) -> int | None:
 
 
 def _build(
-    parts: dict[str, str], start: datetime, zone: tzinfo | None, anchor_utc: str | None = None
+    parts: dict[str, str],
+    start: datetime,
+    zone: tzinfo | None,
+    anchor_utc: str | None = None,
+    *,
+    cursor: datetime | None = None,
 ) -> rrulebase:
-    try:
-        from dateutil.rrule import rrule, rrulestr
-    except ImportError as error:
-        raise CalendarStorageError("Repeating calendar events require python-dateutil") from error
-
     if "BYDAY" in parts and parts["FREQ"] in {"MONTHLY", "YEARLY"}:
         # dateutil can index beyond the year for a weekday ordinal larger
         # than its containing month or year.
@@ -261,8 +305,15 @@ def _build(
         for key, item in parts.items()
         if key != "UNTIL" and not (bound_start and key == "COUNT")
     )
+    if "WKST" not in parts:
+        # dateutil takes its default week start from Python's current calendar.
+        expanded += ";WKST=" + ("MO", "TU", "WE", "TH", "FR", "SA", "SU")[firstweekday()]
     try:
-        rule = cast(rrule, rrulestr(f"{_PREFIX}{expanded}", dtstart=start))
+        from dateutil.rrule import rrulestr
+
+        rule = _stored_rule(rrulestr, f"{_PREFIX}{expanded}", cursor or start)
+    except ImportError as error:
+        raise CalendarStorageError("Repeating calendar events require python-dateutil") from error
     except (ValueError, TypeError) as error:
         raise CalendarValidationError(f"rrule is not valid: {error}") from error
     until = parts.get("UNTIL")
