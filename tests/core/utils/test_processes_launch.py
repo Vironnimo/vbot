@@ -10,7 +10,9 @@ from typing import Any
 
 import pytest
 
+from core.utils import processes
 from core.utils.processes import create_subprocess_exec
+from core.utils.workers import OwnerWorkerPools
 
 pytestmark = pytest.mark.skipif(os.name != "nt", reason="Proactor subprocess transport")
 
@@ -77,3 +79,31 @@ async def test_cancelled_launch_kills_the_process_it_created(monkeypatch):
 
     (process,) = created
     assert await asyncio.to_thread(process.wait, 10) is not None
+
+
+@pytest.mark.asyncio
+async def test_queued_launch_revalidates_after_worker_admission(monkeypatch):
+    workers = OwnerWorkerPools(name="test-launch", max_workers=1)
+    monkeypatch.setattr(processes, "_launch_workers", lambda: workers)
+    entered, release, created = _gate_os_launch(monkeypatch)
+    first = asyncio.create_task(create_subprocess_exec(sys.executable, "-c", "pass"))
+    assert await asyncio.to_thread(entered.wait, 5)
+    allowed = True
+
+    async def recheck() -> None:
+        if not allowed:
+            raise PermissionError("test-owned revocation")
+
+    queued = asyncio.create_task(
+        create_subprocess_exec(sys.executable, "-c", "pass", before_launch=recheck)
+    )
+    try:
+        await asyncio.sleep(0)
+        allowed = False
+    finally:
+        release.set()
+    process = await first
+    assert await process.wait() == 0
+    with pytest.raises(PermissionError):
+        await queued
+    assert len(created) == 1

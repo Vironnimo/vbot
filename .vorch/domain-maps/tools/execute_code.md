@@ -12,6 +12,8 @@ The Tool follows `bash` activation (the Model name is `powershell` on Windows), 
 
 Only `code` is advertised. The normalizer accepts plain Python source and the `python`, `script`, `source` and `command` aliases without rewriting the program. Each call starts a new interpreter in `ToolContext.effective_cwd`, with a 300-second hard deadline. Imports, variables and threads never carry into another call. The bundled vBot interpreter runs the child; a project's activated environment does not select another interpreter. The child runs with `-S`: the standard library is available and vBot's own third-party dependencies are excluded. Without it they were importable in packaged installs but not in a checkout running a system interpreter, so the definition could not say what is available (review 2026-10-27). After the trusted bootstrap imports finish, the working directory joins Python's import path, so the project's own modules import; their third-party imports fail.
 
+Preparing the program files and allocating the optional Scratch capture share one worker admission and a live command check. The worker records capture ownership immediately so cancellation also cleans up its file. The child launch rechecks after file preparation. At each check, newly classified login credentials are removed from the environment used for both authorization and the child. A call without Scratch skips capture allocation.
+
 Packaged Windows role hosts select their sibling `runtime/python.exe` for both
 command preflight and the child launch. `sys.executable` there names a native
 role host, which inserts its own module before those Python options;

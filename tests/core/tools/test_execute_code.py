@@ -6,30 +6,38 @@ import asyncio
 import json
 import os
 import sys
+import threading
+from collections.abc import Callable, Container
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
+import core.tools._code_process as code_process
 import core.tools.execute_code as execute_code
 import core.tools.shell_environment as shell_environment
 from core.permissions import CommandChecker
 from core.permissions.commands.commands import CommandAnalyzer
 from core.tools import ToolContext, ToolRegistry, tool_success
 from core.tools._code_process import CodeExecutionResult
-from core.tools.scratch_areas import ScratchAreas
+from core.tools.scratch_areas import ScratchAreas, ScratchFolder
 from core.utils import python_process
 from tests.core.permissions.command_check_support import restricted
 from tests.core.tools.tools_test_support import dispatch_as_executor, make_context
 
 
-def registry(scratch_areas: ScratchAreas | None = None) -> ToolRegistry:
+def registry(
+    scratch_areas: ScratchAreas | None = None,
+    *,
+    credential_names: Callable[[], Container[str]] = lambda: {"TEST_SERVICE_TOKEN"},
+) -> ToolRegistry:
     result = ToolRegistry()
     execute_code.register_execute_code_tool(
         result,
         command_checker=CommandChecker(lambda: CommandAnalyzer(powershell_executable=None)),
-        credential_names=lambda: {"TEST_SERVICE_TOKEN"},
+        credential_names=credential_names,
         scratch_areas=scratch_areas,
     )
     return result
@@ -111,6 +119,7 @@ async def test_python_source_reaches_worker_unchanged(
 
     async def worker(code: str, **kwargs: Any) -> CodeExecutionResult:
         calls.append(code)
+        kwargs["allocate_output"]()
         assert kwargs["cwd"] == tmp_path
         nested = await kwargs["invoke"]("read", {"path": "private.txt"})
         assert nested == tool_success({"name": "read", "path": "private.txt"})
@@ -128,6 +137,8 @@ async def test_python_source_reaches_worker_unchanged(
 
         monkeypatch.setattr(execute_code, "run_tool_worker", fail_delete)
     monkeypatch.setattr(execute_code, "run_python", worker)
+    folder = ScratchFolder(tmp_path, tmp_path, tmp_path, False, "test")
+    monkeypatch.setattr(execute_code._ExecuteCode, "_scratch", AsyncMock(return_value=folder))
     monkeypatch.setattr(execute_code, "_output_path", lambda _scratch: log)
     result = await dispatch_as_executor(
         registry(),
@@ -176,7 +187,19 @@ async def test_refused_code_never_starts(
 
 
 @pytest.mark.parametrize(
-    "case", ["allowed", "command", "unlisted", "workdir", "script", "packaged"]
+    "case",
+    [
+        "allowed",
+        "command",
+        "unlisted",
+        "workdir",
+        "script",
+        "packaged",
+        "revoke_after_log",
+        "revoke_before_spawn",
+        "revoke_shell_before_spawn",
+        "reclassify_before_spawn",
+    ],
 )
 @pytest.mark.asyncio
 async def test_python_launch_uses_existing_command_rules_and_confined_environment(
@@ -213,7 +236,12 @@ async def test_python_launch_uses_existing_command_rules_and_confined_environmen
     monkeypatch.setattr(
         shell_environment,
         "_login_environment",
-        lambda: {**os.environ, "TEST_SERVICE_TOKEN": "withheld", "USER_VARIABLE": "available"},
+        lambda: {
+            **os.environ,
+            "TEST_SERVICE_TOKEN": "withheld",
+            "USER_VARIABLE": "available",
+            "LATE_SETTING": "sentinel",
+        },
     )
     source = """import ast, os
 from pathlib import Path
@@ -224,30 +252,117 @@ assert os.environ["USER_VARIABLE"] == "available"
 print(ast.parse(Path("module.py").read_text()).body[0].name)
 print(__file__)
 """
+    classified = {"TEST_SERVICE_TOKEN"}
+    if case == "reclassify_before_spawn":
+        source += 'assert "LATE_SETTING" not in os.environ'
+    boundary = restricted(workdir, **rules)
+    live_boundary = boundary
+    shell_allowed = True
+    worked: list[Any] = []
+    capture_path: Path | None = None
+    if case == "revoke_after_log":
+        allocate = execute_code._output_path
+
+        def revoke(folder: ScratchFolder) -> Path:
+            nonlocal live_boundary, capture_path
+            capture_path = allocate(folder)
+            live_boundary = restricted(workdir, deny=[command])
+            return capture_path
+
+        monkeypatch.setattr(execute_code, "_output_path", revoke)
+
+    if case in {"revoke_before_spawn", "revoke_shell_before_spawn", "reclassify_before_spawn"}:
+        copy_program_client = code_process.shutil.copyfile
+
+        def after_preparation(src: Path, dst: Path) -> None:
+            nonlocal live_boundary, shell_allowed
+            copy_program_client(src, dst)
+            if case == "revoke_before_spawn":
+                live_boundary = restricted(workdir, deny=[command])
+            elif case == "revoke_shell_before_spawn":
+                shell_allowed = False
+            else:
+                classified.add("LATE_SETTING")
+
+        monkeypatch.setattr(code_process.shutil, "copyfile", after_preparation)
+
+    async def refresh(_force: bool) -> Any:
+        return live_boundary, {"computer_id": "server"}
+
     try:
-        result = await dispatch_as_executor(
-            registry(scratch),
-            make_context(
-                "execute_code",
-                workspace=workdir,
-                permissions=restricted(workdir, **rules),
-                tool_call_hook=invoke,
+        context = make_context(
+            "execute_code",
+            workspace=workdir,
+            permissions=boundary,
+            approval_refresh_hook=refresh,
+            tool_denial_resolver=lambda name: (
+                "revoked" if name == "bash" and not shell_allowed else None
             ),
+            worked_paths_hook=lambda _call, paths: worked.extend(paths),
+            tool_call_hook=invoke,
+        )
+        result = await dispatch_as_executor(
+            registry(scratch, credential_names=lambda: frozenset(classified)),
+            context,
             {"code": source},
             ["execute_code", "bash"],
         )
     finally:
         await scratch.aclose()
-    assert (workdir / "started").exists() is (case == "allowed")
-    if case == "allowed":
+    if case == "revoke_after_log":
+        assert capture_path is not None and not capture_path.exists()
+    allowed = case in {"allowed", "reclassify_before_spawn"}
+    context._commit_worked_paths()
+    assert worked == ([workdir] if allowed else [])
+    assert (workdir / "started").exists() is allowed
+    if allowed:
         assert result["data"]["status"] == "completed", result
         name, path = result["data"]["output"].splitlines()
         assert name == "Example"
         script = Path(path)
         assert script.is_relative_to(scratch.root)
         assert not script.parent.exists()
+    elif case == "revoke_shell_before_spawn":
+        assert result["error"]["code"] == "tool_not_allowed", result
     else:
         assert result["error"]["code"] == "permission_denied", result
+
+
+@pytest.mark.asyncio
+async def test_cancelled_capture_allocation_removes_the_scratch_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    allocated = asyncio.Event()
+    release = threading.Event()
+    loop = asyncio.get_running_loop()
+    folder = ScratchFolder(tmp_path, tmp_path, tmp_path, False, "test")
+    monkeypatch.setattr(execute_code._ExecuteCode, "_scratch", AsyncMock(return_value=folder))
+    allocate = execute_code._output_path
+
+    def held_allocation(scratch: ScratchFolder) -> Path:
+        path = allocate(scratch)
+        loop.call_soon_threadsafe(allocated.set)
+        assert release.wait(5)
+        return path
+
+    monkeypatch.setattr(execute_code, "_output_path", held_allocation)
+    task = asyncio.create_task(
+        dispatch_as_executor(
+            registry(),
+            make_context("execute_code", workspace=tmp_path, tool_call_hook=invoke),
+            {"code": "pass"},
+            ["execute_code", "bash"],
+        )
+    )
+    try:
+        async with asyncio.timeout(5):
+            await allocated.wait()
+        task.cancel()
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert not list(tmp_path.glob("code-*.log"))
 
 
 @pytest.mark.parametrize(
@@ -262,6 +377,7 @@ async def test_partial_execution_and_shortened_output_are_actionable(
     log.touch()
 
     async def worker(*args: Any, **kwargs: Any) -> CodeExecutionResult:
+        kwargs["allocate_output"]()
         if outcome == "startup":
             return CodeExecutionResult(
                 "failed", 2, "", "startup diagnostic", 0, 0, [], ran=False, started=False
@@ -296,6 +412,8 @@ async def test_partial_execution_and_shortened_output_are_actionable(
         )
 
     monkeypatch.setattr(execute_code, "run_python", worker)
+    folder = ScratchFolder(tmp_path, tmp_path, tmp_path, False, "test")
+    monkeypatch.setattr(execute_code._ExecuteCode, "_scratch", AsyncMock(return_value=folder))
     monkeypatch.setattr(execute_code, "_output_path", lambda _scratch: log)
     tools = registry()
     result = await dispatch_as_executor(

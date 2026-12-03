@@ -19,7 +19,7 @@ from typing import Any, BinaryIO, Literal, cast
 import psutil  # type: ignore[import-untyped]
 
 from core.tools._tool_results import tool_failure, tool_failure_for_exception, tool_success
-from core.tools._tool_workers import run_tool_worker
+from core.tools._tool_workers import run_tool_worker, run_tool_worker_guarded
 from core.tools.contracts import JsonObject
 from core.tools.process_tree import ProcessTree, track_process_tree
 from core.utils.processes import (
@@ -219,15 +219,18 @@ async def run_python(
     cwd: Path,
     environment: Mapping[str, str],
     invoke: ToolInvoker,
+    authorize_start: Callable[[], Awaitable[None]] | None = None,
     program_path: Path | None = None,
     timeout_seconds: float = 300,
     output_path: Path | None = None,
+    allocate_output: Callable[[], Path | None] | None = None,
     stop: asyncio.Event | None = None,
 ) -> CodeExecutionResult:
     """Execute a fresh cell; cancelling this await stops and drains everything it owns.
 
     *environment* and *cwd* have already passed the caller's normal process
-    permission checks. The optional caller-owned output file receives stdout and
+    permission checks. The caller can recheck access and narrow the environment
+    before preparing files and again before spawning. The optional output file receives stdout and
     stderr, capped at 8 MiB; inline captures retain each stream's head and tail.
     Setting *stop* ends the cell like cancellation but returns its result as
     ``stopped``, with the output captured until then.
@@ -249,8 +252,27 @@ async def run_python(
     failures: list[str] = []
     server: asyncio.Server | None = None
 
-    def write_program(path: Path) -> None:
-        nonlocal program_dir
+    admission_error: Exception | None = None
+
+    async def check_admission() -> None:
+        nonlocal admission_error
+        if authorize_start is not None:
+            try:
+                await authorize_start()
+            except Exception as error:
+                # Preserve the caller's refusal after draining the bridge and files.
+                admission_error = error
+                raise
+
+    def prepare_files() -> None:
+        nonlocal program_dir, program_path, log, output_path
+        if allocate_output is not None:
+            output_path = allocate_output()
+        if output_path is not None:
+            log = output_path.open("wb")
+        if program_path is None:
+            program_path = new_program_path()
+        path = program_path
         # Claim the approved location exclusively. Only clean up a directory we created.
         path.parent.mkdir(mode=0o700)
         program_dir = path.parent
@@ -290,12 +312,22 @@ async def run_python(
     async def launch() -> None:
         nonlocal process
         assert server is not None and server.sockets is not None
-        child_environment = dict(environment)
-        child_environment.update(
-            VBOT_CODE_PORT=str(server.sockets[0].getsockname()[1]),
-            VBOT_CODE_TOKEN=bridge.token,
-            VBOT_CODE_TIMEOUT=str(timeout_seconds),
-        )
+        child_environment: dict[str, str] = {}
+        port = str(server.sockets[0].getsockname()[1])
+
+        async def prepare_launch() -> None:
+            await check_admission()
+            child_environment.update(environment)
+            child_environment.update(
+                VBOT_CODE_PORT=port,
+                VBOT_CODE_TOKEN=bridge.token,
+                VBOT_CODE_TIMEOUT=str(timeout_seconds),
+            )
+
+        # POSIX builds its guardian argv from the admitted environment. Windows
+        # has a bounded OS launch worker and checks only after acquiring its slot.
+        if sys.platform != "win32":
+            await prepare_launch()
         # -S: only the standard library, the same in every installation; vBot's
         # own dependencies are not the program's.
         argv = [
@@ -322,6 +354,7 @@ async def run_python(
             cwd=cwd,
             env=child_environment,
             on_created=created,
+            before_launch=prepare_launch if sys.platform == "win32" else None,
             **options,
         )
 
@@ -398,11 +431,7 @@ async def run_python(
         server = await asyncio.start_server(
             bridge.accept, "127.0.0.1", 0, limit=MAX_REQUEST_BYTES + 1
         )
-        if output_path is not None:
-            log = await run_tool_worker(output_path.open, "wb")
-        if program_path is None:
-            program_path = await run_tool_worker(new_program_path)
-        await run_tool_worker(write_program, program_path)
+        await run_tool_worker_guarded(check_admission, prepare_files)
         async with asyncio.timeout(timeout_seconds):
             # A cancelled launch must still publish its process/tree to cleanup.
             launch_task = asyncio.create_task(launch())
@@ -443,6 +472,8 @@ async def run_python(
     except TimeoutError:
         status = "timed_out"
     except Exception as error:
+        if error is admission_error:
+            raise
         if not failures:
             record_failure("Python execution failed", error)
         status = "failed"
