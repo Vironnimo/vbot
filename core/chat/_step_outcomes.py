@@ -358,6 +358,8 @@ class _ToolProgress:
     )
     finalization_reason: str | None = None
     finalization_violations: int = 0
+    # The Run already reminded the Agent of its open plan steps once.
+    plan_reminded: bool = False
 
 
 def _tool_message_failure_code(message: ChatMessage) -> str | None:

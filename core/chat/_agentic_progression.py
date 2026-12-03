@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 from core.chat._boundaries import _finish_visible_boundary
 from core.chat._effort_epoch import thinking_effort
 from core.chat._model_step import ModelStepBoundary
+from core.chat._plan_followup import open_plan_note
 from core.chat._queued_input import (
     QueuedChatInput,
     persist_steering_input,
@@ -893,6 +894,16 @@ class AgenticProgression:
                     if self._dependencies.run_manager.pending_steering(run):
                         awaiting_steering = True
                         continue
+                    progress = context.tool_progress
+                    if progress.finalization_reason is None and not progress.plan_reminded:
+                        # Once per Run, an answer that leaves steps of its plan
+                        # open gets one more request to finish or explain them.
+                        plan_note = open_plan_note(context.session_snapshot.active_messages, run.id)
+                        if plan_note is not None:
+                            progress.plan_reminded = True
+                            await session.add_note_async(plan_note)
+                            await context.session_snapshot.refresh(session)
+                            continue
                     # Input selected after this check starts the next Run.
                     break
 

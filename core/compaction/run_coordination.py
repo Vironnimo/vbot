@@ -124,6 +124,7 @@ class CompactionRunHost(Protocol):
         checkpoint: ChatMessage,
         session_messages: list[ChatMessage],
         session: ChatSession,
+        run_id: str,
     ) -> ChatMessage: ...
 
     async def prepare_manual_prompt_refresh(self, run: Run, agent: Any, request: Any) -> object: ...
@@ -324,6 +325,7 @@ class CompactionRunCoordinator:
                 checkpoint,
                 messages,
                 session,
+                run.id,
             )
             checkpoint = checkpoint.with_compaction_duration_ms(
                 duration_ms=round((time.perf_counter() - compaction_started_perf) * 1000)
@@ -681,6 +683,7 @@ class CompactionRunCoordinator:
                     checkpoint,
                     session_messages,
                     session,
+                    run.id,
                 )
                 checkpoint = checkpoint.with_compaction_duration_ms(
                     duration_ms=round((time.perf_counter() - compaction_started_perf) * 1000)

@@ -175,6 +175,7 @@ from core.tools.status import register_status_tool
 from core.tools.subagent import register_subagent_tools
 from core.tools.tools import ToolPromptBlockRegistry, ToolRegistry
 from core.tools.update_goal import register_update_goal_tool
+from core.tools.update_plan import register_update_plan_tool
 from core.tools.vbot import register_vbot_tool
 from core.tools.watch_checks import WatchCheckRunner
 from core.usage import UsageRecorder
@@ -1097,6 +1098,7 @@ def bootstrap(runtime: Runtime) -> None:
         )
         register_update_goal_tool(runtime._tools, runtime._goal_service)
         register_create_goal_tool(runtime._tools, runtime._goal_service)
+        register_update_plan_tool(runtime._tools, runtime._tool_prompt_blocks)
         register_secrets_tool(
             runtime._tools,
             runtime._agent_secrets,

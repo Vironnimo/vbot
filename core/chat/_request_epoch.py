@@ -11,6 +11,7 @@ from core.chat._effort_epoch import (
     without_other_epoch_effort_changes,
 )
 from core.chat._message_history import finalize_checkpoint_guidance
+from core.chat._plan_followup import retain_plan
 from core.chat._prompt_block_epoch import (
     PromptBlockPin,
     without_other_epoch_prompt_block_changes,
@@ -36,14 +37,16 @@ def _finalize_compaction_checkpoint(
     session_messages: list[ChatMessage],
     scratch_note_id: object,
     goal_open: bool,
+    run_id: str,
 ) -> ChatMessage:
     ordinal = sum(message.role == "compaction_checkpoint" for message in session_messages) + 1
     kept_note_ids = [scratch_note_id]
     if goal_open:
         kept_note_ids.append(latest_goal_note_id(session_messages))
-    return preserve_notes(
+    checkpoint = preserve_notes(
         finalize_checkpoint_guidance(checkpoint, ordinal=ordinal), session_messages, kept_note_ids
     )
+    return retain_plan(checkpoint, session_messages, run_id)
 
 
 def _live_session_tool_grants(
