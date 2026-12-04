@@ -233,7 +233,7 @@ class _PooledSocket:
     route: ResponsesWebSocketRoute
     handshake: str
     websocket: Any
-    deflate_window_bits: int | None
+    deflate: _PrecompressedDeflate | None
     opened_at: float
     idle_since: float = 0.0
     continuation: _ResponsesContinuation | None = None
@@ -485,7 +485,7 @@ class ResponsesTransports:
             route=route,
             handshake=handshake,
             websocket=websocket,
-            deflate_window_bits=_negotiated_deflate_window_bits(websocket),
+            deflate=_negotiated_deflate(websocket),
             opened_at=self._clock(),
             retired=opening.retired,
         )
@@ -642,18 +642,23 @@ def _abort_websocket(websocket: Any) -> None:
 
 class _DeflatedText(bytes):
     """A text message's UTF-8 payload, already deflated for the negotiated window."""
+    def compress_message(self, data: bytes) -> _DeflatedText:
+        compressor = (
+            zlib.compressobj(DEFLATE_LEVEL, zlib.DEFLATED, -self.local_max_window_bits)
+            if self.local_no_context_takeover
+            else self.encoder
+        )
+        compressed = compressor.compress(data) + compressor.flush(zlib.Z_SYNC_FLUSH)
+        return _DeflatedText(compressed.removesuffix(_EMPTY_UNCOMPRESSED_BLOCK))
+
 
 
 class _PrecompressedDeflate(PerMessageDeflate):
     """permessage-deflate whose outgoing messages arrive compressed.
 
-    websockets compresses in ``send()``, on the Event Loop; a full Session
-    request would block it for about a second. Requests are deflated on the
-    request-body worker instead (:func:`_deflate_message`) and pass here
-    unchanged with RSV1 set. Every message is compressed on its own, which a
-    receiver that allows context takeover decodes all the same; anything not
-    precompressed is compressed here the same way. Incoming messages decode
-    as usual.
+    The request-body worker uses the negotiated encoder while the socket is
+    checked out exclusively. The Event Loop only sets RSV1 on precompressed
+    messages. The inbound decoder keeps its own state.
     """
 
     @override
@@ -662,12 +667,9 @@ class _PrecompressedDeflate(PerMessageDeflate):
             return frame
         if frame.opcode is CONT or not frame.fin:
             raise ProtocolError("Responses WebSocket messages are never fragmented")
-        data = (
-            frame.data
-            if isinstance(frame.data, _DeflatedText)
-            else _deflate_message(bytes(frame.data), self.local_max_window_bits)
-        )
-        return Frame(frame.opcode, data, frame.fin, True, frame.rsv2, frame.rsv3)
+        if not isinstance(frame.data, _DeflatedText):
+            return frame
+        return Frame(frame.opcode, frame.data, frame.fin, True, frame.rsv2, frame.rsv3)
 
 
 class _PrecompressingDeflateFactory(ClientPerMessageDeflateFactory):
@@ -678,6 +680,7 @@ class _PrecompressingDeflateFactory(ClientPerMessageDeflateFactory):
 
     @override
     def process_response_params(
+            compress_settings={"level": DEFLATE_LEVEL},
         self,
         params: Sequence[ExtensionParameter],
         accepted_extensions: Sequence[Extension],
@@ -691,18 +694,11 @@ class _PrecompressingDeflateFactory(ClientPerMessageDeflateFactory):
         )
 
 
-def _deflate_message(data: bytes, window_bits: int) -> _DeflatedText:
-    """One complete message deflated on its own, as permessage-deflate frames it."""
-    compressor = zlib.compressobj(DEFLATE_LEVEL, zlib.DEFLATED, -window_bits)
-    compressed = compressor.compress(data) + compressor.flush(zlib.Z_SYNC_FLUSH)
-    return _DeflatedText(compressed.removesuffix(_EMPTY_UNCOMPRESSED_BLOCK))
-
-
-def _negotiated_deflate_window_bits(websocket: Any) -> int | None:
+def _negotiated_deflate(websocket: Any) -> _PrecompressedDeflate | None:
     extensions = getattr(getattr(websocket, "protocol", None), "extensions", None) or ()
     for extension in extensions:
         if isinstance(extension, _PrecompressedDeflate):
-            return extension.local_max_window_bits
+            return extension
     return None
 
 
@@ -799,7 +795,7 @@ def _render_websocket_message(
     payload: dict[str, Any],
     digest: ResponsesRequestDigest,
     continuation: _ResponsesContinuation | None,
-    deflate_window_bits: int | None,
+    deflate: _PrecompressedDeflate | None,
     size_limit: int | None,
     turn_token: str | None,
 ) -> _ResponsesMessage:
@@ -828,7 +824,7 @@ def _render_websocket_message(
     ).encode("utf-8")
     if size_limit is not None and len(text) >= size_limit:
         return _ResponsesMessage(request, text, None)
-    data = text if deflate_window_bits is None else _deflate_message(text, deflate_window_bits)
+    data = text if deflate is None else deflate.compress_message(text)
     return _ResponsesMessage(request, text, data)
 
 
@@ -1110,7 +1106,7 @@ class ResponsesWebSocket:
                 payload,
                 digest,
                 pooled.continuation,
-                pooled.deflate_window_bits,
+                pooled.deflate,
                 self._transports.websocket_message_limit(self._connection),
                 turn.value if turn is not None else None,
             )

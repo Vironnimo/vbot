@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+import zlib
 from collections.abc import AsyncGenerator
 from pathlib import Path
 from typing import Any, cast
@@ -21,6 +22,7 @@ from websockets.frames import Close, CloseCode
 from websockets.http11 import Response
 from websockets.protocol import State
 
+import core.providers._responses_websocket as websocket_module
 import core.providers.http as http_module
 import core.providers.openai as openai_module
 from core.chat.streaming import stream_model_response
@@ -1533,14 +1535,28 @@ async def test_connection_close_does_not_wait_for_an_unrelated_session_handshake
 
 
 @pytest.mark.asyncio
-async def test_codex_websocket_messages_arrive_deflated_from_the_request_worker() -> None:
-    """permessage-deflate stays offered, but websockets never compresses on the Event
-    Loop: each message reaches ``send`` deflated on its own, which a backend keeping
-    its compression context decodes all the same."""
+@pytest.mark.parametrize("takeover", [True, False], ids=["takeover", "no-takeover"])
+async def test_codex_websocket_messages_arrive_deflated_from_the_request_worker(
+    takeover: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Compressed Requests use the worker and the server's negotiated window and history."""
+    thread_names: list[str] = []
+    compress = websocket_module._PrecompressedDeflate.compress_message
+
+    def record_thread(
+        extension: websocket_module._PrecompressedDeflate, data: bytes
+    ) -> websocket_module._DeflatedText:
+        thread_names.append(threading.current_thread().name)
+        return compress(extension, data)
+
+    monkeypatch.setattr(websocket_module._PrecompressedDeflate, "compress_message", record_thread)
+    params: list[tuple[str, str | None]] = [("client_max_window_bits", "12")]
+    if not takeover:
+        params.append(("client_no_context_takeover", None))
 
     websocket = FakeCodexWebSocket(
         [_tool_call_turn("resp_1"), _final_turn("resp_2")],
-        deflate_params=[("client_max_window_bits", "12")],
+        deflate_params=params,
     )
     connector = FakeCodexWebSocketConnector([websocket])
     adapter = codex_adapter(responses_websocket_connect=connector)
@@ -1559,13 +1575,67 @@ async def test_codex_websocket_messages_arrive_deflated_from_the_request_worker(
         assert frame.data == sent
     await adapter.aclose()
 
+    assert len(thread_names) == 2
+    assert all(name.startswith("vbot-provider-request-body") for name in thread_names)
 
 @pytest.mark.asyncio
 async def test_codex_websocket_requests_never_build_the_http_body(
     monkeypatch: pytest.MonkeyPatch,
+    second_frame = bytes(websocket.sent_frames[1].data) + b"\x00\x00\xff\xff"
+    fresh_decoder = zlib.decompressobj(wbits=-12)
+    if takeover:
+        with pytest.raises(zlib.error):
+            fresh_decoder.decompress(second_frame)
+    else:
+        assert json.loads(fresh_decoder.decompress(second_frame)) == websocket.sent_payloads[1]
 ) -> None:
     """A WebSocket request is digested once in its preparation hop, off the Event
     Loop, however often it is sent, and rendered as its message; neither a full
+@pytest.mark.asyncio
+async def test_cancelling_a_precompressed_continuation_retires_its_checkout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    started = asyncio.Event()
+    release = threading.Event()
+    loop = asyncio.get_running_loop()
+    compress = websocket_module._PrecompressedDeflate.compress_message
+
+    def hold_continuation(
+        extension: websocket_module._PrecompressedDeflate, data: bytes
+    ) -> websocket_module._DeflatedText:
+        compressed = compress(extension, data)
+        if json.loads(data).get("previous_response_id") == "resp_warm":
+            loop.call_soon_threadsafe(started.set)
+            release.wait()
+        return compressed
+
+    monkeypatch.setattr(
+        websocket_module._PrecompressedDeflate, "compress_message", hold_continuation
+    )
+    warm = FakeCodexWebSocket([_tool_call_turn("resp_warm")], deflate_params=[])
+    replacement = FakeCodexWebSocket([_final_turn("resp_other")], deflate_params=[])
+    connector = FakeCodexWebSocketConnector([warm, replacement])
+    adapter = codex_adapter(responses_websocket_connect=connector)
+    first = await _send(adapter, tools=CODEX_TOOLS)
+    continued = _messages_with_tool_result(first)
+    waiting = asyncio.create_task(_send(adapter, continued, tools=CODEX_TOOLS))
+    try:
+        await started.wait()
+        waiting.cancel()
+        await _send(adapter, continued, tools=CODEX_TOOLS)
+        assert not waiting.done()
+        assert "previous_response_id" not in replacement.sent_payloads[0]
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await waiting
+        assert warm.closed
+        assert len(warm.sent_payloads) == 1
+    finally:
+        release.set()
+        await asyncio.gather(waiting, return_exceptions=True)
+        await adapter.aclose()
+
+
     request nor a continuation also serializes the HTTP body."""
 
     encoded: list[None] = []
