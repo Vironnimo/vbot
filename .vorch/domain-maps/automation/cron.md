@@ -46,6 +46,8 @@ Chat masks Cron Run context for the receiving Session, including calendar contex
 
 ## Delivery
 
+Selecting a WhatsApp Channel's `self` chat binds the job to its established conversation route. In a WhatsApp Run, `deliver: here` takes the route of that Run. Channel account changes alone leave the destination intact. The job stores the optional private `delivery.whatsapp_route`; its public target is `self`. Each queued notification snapshots its route for delivery ordering, retries and the Session note. Older WhatsApp jobs and queued notifications containing only `self` belong to the original Channel conversation and wait until an account adopts it.
+
 User decision 2026-10-20 (`.vorch/plans/cron-proactive-automation.md`, phase 1): a job says where each Run's final answer goes. `_cron_delivery.py` owns the rules (silence, alert timing, texts, the chat check); `_cron_execution.py` records the outcome and stages messages; `_cron_notifications.py` owns their durable send/retry lifecycle in the existing job file; `_cron_context.run_context` builds the context note.
 
 - **Persisted fields** (optional, written only when set, in the shared catalog): `delivery` `{kind: app}` or `{kind: chat, channel_id, platform_target, thread_id?, platform?}`; kind `none` is stored as no field (`CronDelivery.stored()`). `last_result` `{text, at, run_id?}`: the latest answer that was not silent, cut to 2,000 characters ending in an ellipsis (`CronResult.excerpt`). `last_run_silent`: the latest Run succeeded with a silent answer; every other outcome clears it, and `last_outcome` keeps its values. A Project job refuses `chat` (Channels belong to Identity Agents). The cron RPCs return `delivery` (kind `none` when unset), `last_run_silent` and `last_result`.

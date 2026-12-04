@@ -270,6 +270,10 @@ class ChannelSessionRouting:
         if conversation.kind == "group":
             return self._group_conversation_key(conversation.chat_id)
 
+        # WhatsApp self chats belong to the paired account, even in main DM scope.
+        # The original 'self' route keeps its anchor for installations that adopt it.
+        if self._config.platform == "whatsapp" and conversation.chat_id != "self":
+            return _conversation_anchor(self._config.id, conversation.chat_id)
         scope = self._config.dm_scope
         if scope == "main":
             return main_conversation_id(self._config.id)
@@ -312,19 +316,24 @@ class ChannelSessionRouting:
 
         def update(metadata: dict[str, Any]) -> None:
             owner = metadata.get("source_channel_id")
+            target = metadata.get("last_reply_target")
+            old_chat = metadata.get("platform_conv_id")
+            if metadata.get("platform") == "whatsapp" and isinstance(target, dict):
+                old_chat = target.get("platform_target")
             if (
                 own_anchor
                 and isinstance(owner, str)
                 and owner != self._config.id
-                and _conversation_anchor(owner, str(metadata.get("platform_conv_id")))
-                == route.session_id
+                and _conversation_anchor(owner, str(old_chat)) == route.session_id
             ):
                 raise _ForeignAnchorError(route.session_id)
             metadata.update(
                 {
                     "source_channel_id": self._config.id,
                     "platform": conversation.platform,
-                    "platform_conv_id": conversation.chat_id,
+                    "platform_conv_id": "self"
+                    if conversation.platform == "whatsapp"
+                    else conversation.chat_id,
                     "last_reply_target": last_reply_target,
                 }
             )

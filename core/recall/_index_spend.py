@@ -124,7 +124,10 @@ def _measure(usage: EmbeddingUsage, characters: int) -> SpentMeasure:
 
 def _state(connection: sqlite3.Connection) -> sqlite3.Row | None:
     row: sqlite3.Row | None = connection.execute(
-        "SELECT s.*, h.provider_id FROM indexer_state AS s "
+        "SELECT s.requests, s.token_reports, s.input_tokens, s.total_tokens, s.cost_reports, "
+        "s.cost, s.classified_requests, s.measured_characters, s.measured_tokens, "
+        "s.priced_tokens, s.priced_cost, s.unpriced_tokens, s.unpriced_characters, "
+        "s.invalid_token_sums, s.last_completed_at, h.provider_id FROM indexer_state AS s "
         "LEFT JOIN store_header AS h ON h.singleton = s.singleton WHERE s.singleton = 1"
     ).fetchone()
     return row

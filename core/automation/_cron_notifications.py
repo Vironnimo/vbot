@@ -25,6 +25,7 @@ from core.automation._cron_jobs import (
 )
 from core.automation._cron_notification_model import CronNotification
 from core.channels import ChannelError, ChannelNotFoundError
+from core.channels.adapter import bound_whatsapp_target
 from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
 from core.utils.timestamps import format_canonical_timestamp, parse_canonical_timestamp
@@ -71,6 +72,7 @@ class CronNotifications:
                 agent_id=job.agent_id,
                 channel_id=delivery.channel_id,
                 platform_target=delivery.platform_target,
+                whatsapp_route=delivery.whatsapp_route,
                 platform=delivery.platform,
                 thread_id=delivery.thread_id,
                 text=text,
@@ -190,6 +192,7 @@ class CronNotifications:
                 channel_id=target.channel_id,
                 platform=target.platform,
                 platform_target=target.platform_target,
+                whatsapp_route=target.whatsapp_route,
                 thread_id=target.thread_id,
                 platform_blocked=False,
                 error=None,
@@ -212,7 +215,7 @@ class CronNotifications:
                     conversation = (
                         snapshot.channel_id,
                         snapshot.platform,
-                        snapshot.platform_target,
+                        snapshot.whatsapp_route or snapshot.platform_target,
                         snapshot.thread_id,
                     )
                     if conversation in held:
@@ -326,6 +329,15 @@ class CronNotifications:
                 ),
             )
             return
+        destination = item.platform_target
+        if item.platform == "whatsapp":
+            if destination != "self" or item.thread_id is not None:
+                await self._defer(
+                    job_id, item, ChannelError("WhatsApp delivers only to the self chat.")
+                )
+                return
+            # A snapshot without an account route belongs to the original self chat.
+            destination = bound_whatsapp_target(item.whatsapp_route or "self")
         sending = replace(item, state="sending", error=None)
         if not await self._update(job_id, sending):
             # Nothing was sent; a later successful write must retain that fact.
@@ -349,7 +361,7 @@ class CronNotifications:
             await chats.send(
                 item.channel_id,
                 text,
-                item.platform_target,
+                destination,
                 thread_id=item.thread_id,
                 expected_agent_id=item.agent_id,
                 expected_platform=item.platform,
@@ -372,7 +384,7 @@ class CronNotifications:
         try:
             await chats.record_outbound_note(
                 item.channel_id,
-                item.platform_target,
+                destination,
                 self._owner._secret_masker().mask(item.note),
                 thread_id=item.thread_id,
                 skip_session_id=item.session_id,

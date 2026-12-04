@@ -357,9 +357,9 @@ class ChannelService:
         run_origin: RouteFacts | None = None,
         expected_agent_id: str | None = None,
         expected_platform: str | None = None,
-    ) -> None:
-        """Delegate an outbound send to a running channel adapter."""
-        await _delivery.send(
+    ) -> str | None:
+        """Send and return the account-specific WhatsApp destination for recording context."""
+        return await _delivery.send(
             self,
             channel_id,
             message,
@@ -371,6 +371,20 @@ class ChannelService:
             expected_agent_id=expected_agent_id,
             expected_platform=expected_platform,
         )
+
+    async def whatsapp_reply_target(self, channel_id: str) -> str:
+        """Resolve a self destination on a confirmed connection or a routine outage."""
+        from core.channels.whatsapp import WhatsAppChannelAdapter
+
+        route = await self._state.run_async(self._state.whatsapp.active_route, channel_id)
+        adapter = self._connections.adapter(channel_id)
+        if isinstance(adapter, WhatsAppChannelAdapter):
+            route = adapter.configured_reply_target(route)
+        if route is None:
+            raise ChannelConfigError(
+                "Choose a WhatsApp account in Channel settings before linking a destination"
+            )
+        return route
 
     async def relay_completion_run(self, run: Run, reply_surface: ReplySurface) -> None:
         """Relay a background completion Run to its Session's latest Channel target."""
@@ -990,6 +1004,32 @@ class ChannelService:
                 await BRIDGE_WORKERS.for_owner(state_dir).run(reset_pairing, state_dir)
             await self._enable_channel(channel_id)
             _LOGGER.info("WhatsApp pairing requested (channel=%s reset=%s)", channel_id, reset)
+            return await self.whatsapp_status(channel_id)
+
+    async def select_whatsapp_account(
+        self, channel_id: str, *, choice: str, confirmation: str
+    ) -> dict[str, Any]:
+        """Apply the operator's choice to the pairing that presented it."""
+        from core.channels.whatsapp import WhatsAppChannelAdapter
+
+        if choice not in {"separate", "transfer"} or not confirmation:
+            raise ChannelConfigError("Choose separate or transfer using the current confirmation.")
+        channel_id = _normalize_channel_id(channel_id)
+        operation = self._whatsapp_operations.setdefault(channel_id, asyncio.Lock())
+        async with operation:
+            self._require_no_config_change(channel_id)
+            config = await self.get_channel(channel_id)
+            if config.platform != "whatsapp":
+                raise ChannelConfigError("This operation requires a WhatsApp Channel")
+            adapter = self._connections.adapter(channel_id) if config.enabled else None
+            if not isinstance(adapter, WhatsAppChannelAdapter):
+                raise ChannelConfigError("No WhatsApp account choice is pending. Check its status.")
+            await settle_before_cancelling(
+                adapter.select_account(choice=choice, confirmation=confirmation)
+            )
+            _LOGGER.info(
+                "WhatsApp account choice applied (channel=%s choice=%s)", channel_id, choice
+            )
             return await self.whatsapp_status(channel_id)
 
     def _require_idle(self, channel_id: str) -> None:

@@ -14,9 +14,11 @@ and the polling watermark names the Telegram bot whose update ids it counts.
 
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 
 from core.database import APPLICATION_IDS, CANONICAL, DatabaseSpec, Migration, SnapshotFacts
+from core.utils.ids import new_id
 
 CHANNEL_DATABASE_NAME = "channels"
 DATABASE_NAME = CHANNEL_DATABASE_NAME
@@ -115,6 +117,23 @@ CREATE TABLE channel_received (
 -- Reader: the FIFO prune after each recorded receipt (ChannelStateStore.record_received).
 CREATE INDEX channel_received_by_time
   ON channel_received (channel_id, received_at);
+
+-- Each route carries one self-chat history and its replies. NULL account_key
+-- reserves an earlier installation's unassigned self chat. The last active
+-- route holds a fresh version whenever an account switch commits.
+CREATE TABLE channel_whatsapp_routes (
+  channel_id TEXT NOT NULL,
+  route TEXT NOT NULL,
+  account_key TEXT,
+  active_version TEXT,
+  PRIMARY KEY (channel_id, route),
+  UNIQUE (channel_id, account_key),
+  FOREIGN KEY (channel_id) REFERENCES channels (channel_id) ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
+
+-- Reader: the default transfer source when a new WhatsApp account connects.
+CREATE UNIQUE INDEX channel_whatsapp_active_route ON channel_whatsapp_routes (channel_id)
+  WHERE active_version IS NOT NULL;
 
 -- One reply the Channel owes a conversation, kept until it was sent. Without
 -- run_id it answers an admitted inbound item that no Run took over yet; with
@@ -243,6 +262,20 @@ _SNAPSHOT_FACTS = SnapshotFacts(
 )
 
 
+def _reserve_existing_whatsapp_routes(connection: sqlite3.Connection) -> None:
+    # An earlier working Channel may have only an unpointed canonical Session,
+    # even when neither a receipt nor a bridge file survived a data restore.
+    existing = connection.execute(
+        "SELECT channel_id FROM channels AS c WHERE platform = 'whatsapp' AND NOT EXISTS "
+        "(SELECT 1 FROM channel_whatsapp_routes AS r WHERE r.channel_id = c.channel_id)"
+    ).fetchall()
+    connection.executemany(
+        "INSERT INTO channel_whatsapp_routes (channel_id, route, account_key, active_version) "
+        "VALUES (?, 'self', NULL, ?)",
+        ((channel_id, new_id("wap")) for (channel_id,) in existing),
+    )
+
+
 def channel_database_spec(path: Path) -> DatabaseSpec:
     """Declare the canonical Channel state database at ``path`` (``<data-dir>/channels.db``)."""
     return DatabaseSpec(
@@ -252,6 +285,13 @@ def channel_database_spec(path: Path) -> DatabaseSpec:
         application_id=APPLICATION_ID,
         format_generation=FORMAT_GENERATION,
         schema_sql=SCHEMA_SQL,
-        migrations=(Migration("channels.0001_member_tool_policies", breaks_older=True),),
+        migrations=(
+            Migration("channels.0001_member_tool_policies", breaks_older=True),
+            Migration(
+                "channels.0002_whatsapp_account_routes",
+                breaks_older=True,
+                apply=_reserve_existing_whatsapp_routes,
+            ),
+        ),
         snapshot_facts=_SNAPSHOT_FACTS,
     )

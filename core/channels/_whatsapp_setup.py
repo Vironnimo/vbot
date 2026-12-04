@@ -16,7 +16,7 @@ from core.utils.workers import OwnerWorkerPools
 
 BRIDGE_WORKERS = OwnerWorkerPools[Path](name="channel-whatsapp-bridge", max_workers=1)
 BRIDGE_SOURCE = Path(__file__).with_name("whatsapp_bridge")
-BRIDGE_FILES = ("package.json", "package-lock.json", "bridge.js", "gate.js")
+BRIDGE_FILES = ("package.json", "package-lock.json", "bridge.js", "gate.js", "delivery.js")
 
 
 def bridge_directory(state_dir: Path) -> Path:

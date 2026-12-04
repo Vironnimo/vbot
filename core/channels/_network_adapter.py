@@ -151,10 +151,13 @@ class NetworkChannelAdapter(ChannelAdapter):
             raise ChannelError("Send to the target before recording outbound context")
         return await self._engine.ensure_channel_session(replace(facts, thread_id=thread_id))
 
-    async def receive(self, facts: ConversationFacts, raw: dict[str, Any]) -> None:
-        if facts.chat_id not in self._config.allowed_chat_ids:
+    async def receive(
+        self, facts: ConversationFacts, raw: dict[str, Any], *, allowed_chat_id: str | None = None
+    ) -> None:
+        public_chat = allowed_chat_id or facts.chat_id
+        if public_chat not in self._config.allowed_chat_ids:
             self._denied.record(
-                chat_id=facts.chat_id, kind=facts.kind, display_name=raw.get("display_name")
+                chat_id=public_chat, kind=facts.kind, display_name=raw.get("display_name")
             )
             return
         async with self._ingress_lock:

@@ -47,6 +47,7 @@ from core.channels._member_tools import DEFAULT_MEMBER_TOOLS, normalize_member_t
 from core.channels._state_schema import DATABASE_NAME, channel_database_spec
 from core.channels._telegram_inbox import TelegramInbox, offset_cutoff, write_offset
 from core.channels._telegram_messages import telegram_binding_target
+from core.channels._whatsapp_state import WhatsAppAccountState
 from core.channels.adapter import (
     InboundClaim,
     PendingReply,
@@ -59,6 +60,7 @@ from core.channels.adapter import (
 from core.channels.config import (
     ChannelConfigError,
     ChannelError,
+    ChannelNotFoundError,
     _normalize_channel_id,
 )
 from core.chat.messages import GroupRole
@@ -102,6 +104,7 @@ class ChannelStateStore:
         self._run_button_claims: dict[tuple[str, str], int] = {}
         # Mailbox watermarks and recent mails of email Channels (_email_state.py).
         self.email = EmailMailState(database)
+        self.whatsapp = WhatsAppAccountState(database)
         with database.read() as connection:
             self._roles = _load_all_roles(connection)
 
@@ -796,7 +799,19 @@ class ChannelStateStore:
         received_at = utc_now_timestamp()
 
         def record(connection: sqlite3.Connection) -> None:
-            _registered_self_user_id(connection, normalized_id)
+            row = connection.execute(
+                "SELECT platform FROM channels WHERE channel_id = ?", (normalized_id,)
+            ).fetchone()
+            if row is None:
+                raise ChannelNotFoundError(f"Channel not found: {normalized_id}")
+            where = "channel_id = ?"
+            args: tuple[str, ...] = (normalized_id,)
+            if row[0] == "whatsapp":
+                # Receipts use '<route>:<message id>'. Bound the primary-key range to
+                # this exact prefix so traffic on a new account cannot evict the old one's.
+                route = message_ref.partition(":")[0]
+                where += " AND message_ref >= ? AND message_ref < ?"
+                args += (f"{route}:", f"{route};")
             connection.execute(
                 "INSERT OR IGNORE INTO channel_received (channel_id, message_ref, received_at) "
                 "VALUES (?, ?, ?)",
@@ -804,9 +819,9 @@ class ChannelStateStore:
             )
             connection.execute(
                 "DELETE FROM channel_received WHERE channel_id = ? AND message_ref IN ("
-                "SELECT message_ref FROM channel_received WHERE channel_id = ? "
+                f"SELECT message_ref FROM channel_received WHERE {where} "
                 "ORDER BY received_at DESC, message_ref DESC LIMIT -1 OFFSET ?)",
-                (normalized_id, normalized_id, RECEIVED_MESSAGE_WINDOW),
+                (normalized_id, *args, RECEIVED_MESSAGE_WINDOW),
             )
 
         # The conversation already admitted the input. Keep the receipt even
@@ -977,7 +992,9 @@ class ChannelStateStore:
 
         self._database.write(settle)
 
-    def take_pending_replies(self, channel_id: str, owner: str) -> tuple[list[PendingReply], int]:
+    def take_pending_replies(
+        self, channel_id: str, owner: str, platform_target: str | None = None
+    ) -> tuple[list[PendingReply], int]:
         """Return the replies other engines left owed, oldest first, for ``owner`` to send.
 
         Replies those engines left mid-send may have reached the chat, and replies
@@ -989,19 +1006,27 @@ class ChannelStateStore:
             datetime.now(UTC) - timedelta(seconds=PENDING_REPLY_RETENTION_SECONDS)
         )
 
+        # An account-specific connection must leave other accounts' replies untouched,
+        # including the age/abandoned-send decision made when their own route resumes.
+        where = "channel_id = ? AND owner != ?"
+        args: tuple[str, ...] = (normalized_id, owner)
+        if platform_target is not None:
+            where += " AND platform_target = ?"
+            args += (platform_target,)
+
         def take(connection: sqlite3.Connection) -> tuple[list[PendingReply], int]:
             dropped = connection.execute(
-                "DELETE FROM channel_pending_replies WHERE channel_id = ? AND owner != ? "
+                f"DELETE FROM channel_pending_replies WHERE {where} "
                 "AND (sending_at IS NOT NULL OR created_at < ?)",
-                (normalized_id, owner, cutoff),
+                (*args, cutoff),
             ).rowcount
             rows = connection.execute(
                 "SELECT reply_id, platform_target, thread_id, reply_to_message_id, agent_id, "
                 "session_id, run_id, binding_id, owner, created_at, retry_keyboard_json, "
                 "retry_at, recovery_notice, recovery_bot_id "
                 "FROM channel_pending_replies "
-                "WHERE channel_id = ? AND owner != ? ORDER BY created_at, reply_id",
-                (normalized_id, owner),
+                f"WHERE {where} ORDER BY created_at, reply_id",
+                args,
             ).fetchall()
             return [_pending_reply(normalized_id, tuple(row)) for row in rows], dropped
 

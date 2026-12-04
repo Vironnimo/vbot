@@ -267,6 +267,63 @@ async def test_platform_binding_survives_restart_and_only_reselection_binds_futu
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("legacy", [False, True])
+async def test_whatsapp_notifications_wait_for_their_original_account_after_a_restart(
+    tmp_path: Path, legacy: bool
+) -> None:
+    service, trigger = make_service(tmp_path)
+    first = "self" if legacy else "wa_first"
+    chats = FakeChats(
+        owners={"wa": "agent-one"}, platforms={"wa": "whatsapp"}, whatsapp_routes={"wa": first}
+    )
+    service.set_chat_delivery(chats)
+    selection = CronDelivery(kind="chat", channel_id="wa", platform_target="self")
+    job = await service.create_job(
+        agent_id="agent-one",
+        prompt="Check",
+        schedule_type="interval",
+        interval_seconds=60,
+        delivery=selection,
+    )
+    assert job.delivery is not None and "whatsapp_route" not in job.delivery.to_dict()
+    scripted_runs(trigger, (RunStatus.COMPLETED, "First account."))
+    await service._execution._trigger_job_run(job)
+    await service.aclose()
+    if legacy:
+        path = tmp_path / "cron" / "jobs.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        del data["jobs"][0]["delivery"]["whatsapp_route"]
+        del data["jobs"][0]["notifications"][0]["whatsapp_route"]
+        assert data["jobs"][0]["notifications"][0]["platform_target"] == "self"
+        path.write_text(json.dumps(data), encoding="utf-8")
+
+    recovered, trigger = make_service(tmp_path)
+    chats.whatsapp_routes["wa"] = "wa_second"
+    recovered.set_chat_delivery(chats)
+    # Finishing another Run and retrying an older snapshot while B is connected
+    # leave both messages on A's route, even for an old catalog with only "self".
+    existing = await recovered.update_job(job.id, prompt="Check again")
+    scripted_runs(trigger, (RunStatus.COMPLETED, "Still first."), (RunStatus.COMPLETED, "Second."))
+    await recovered._execution._trigger_job_run(existing)
+    selected = await recovered.update_job(job.id, delivery=selection)
+    await recovered._execution._trigger_job_run(selected)
+    await recovered._notifications.flush()
+    assert chats.sent == [("wa", "Second.", "wa_second", None)]
+    assert len(recovered.get_job(job.id).notifications) == 2
+    chats.whatsapp_routes["wa"] = first
+    await recovered.retry_delivery(job.id)
+    await recovered._notifications.flush()
+    target = "whatsapp:self" if legacy else first
+    assert chats.sent[1:] == [
+        ("wa", "First account.", target, None),
+        ("wa", "Still first.", target, None),
+    ]
+    assert [entry[1] for entry in chats.notes] == ["wa_second", target, target]
+    assert recovered.get_job(job.id).notifications == ()
+    await recovered.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("legacy", [False, True])
 async def test_explicit_retry_reselects_only_platform_blocked_unsent_messages_of_completed_jobs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, legacy: bool
 ) -> None:

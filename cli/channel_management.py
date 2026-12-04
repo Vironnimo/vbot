@@ -7,6 +7,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from cli._pagination import list_result
+from cli._recovery import format_command, target_options
 from cli.formatting import bool_text as _bool_text
 from cli.formatting import inline_text, record_fields
 from cli.formatting import string_or_default as _string_or_default
@@ -162,11 +163,19 @@ def channel_add(
 
 
 def channel_whatsapp(
-    instance: ServerInstance, channel_id: str, action: str, *, reset: bool = False
+    instance: ServerInstance,
+    channel_id: str,
+    action: str,
+    *,
+    reset: bool = False,
+    choice: str | None = None,
+    confirmation: str | None = None,
 ) -> CommandResult:
     params: dict[str, object] = {"id": channel_id}
     if action == "pair":
         params["reset"] = reset
+    elif action == "account":
+        params.update(choice=choice, confirmation=confirmation)
     payload = _rpc_call(instance, f"channel.whatsapp.{action}", params)
     if not payload.ok:
         return payload.to_command_result()
@@ -175,8 +184,33 @@ def channel_whatsapp(
         for key in ("id", "installed", "setup", "state", "error")
         if payload.data.get(key) is not None
     }
+    pending = payload.data.get("confirmation")
+    if fields.get("state") == "account_choice" and isinstance(pending, str):
+        fields["confirmation"] = pending
+        fields["legacy"] = payload.data.get("legacy") is True
     message = "\n".join(f"{key}: {value}" for key, value in fields.items())
-    message += "\nOpen Settings > Channels for the private pairing QR code."
+    if fields.get("state") == "account_choice":
+        source = (
+            "unassigned Channel history" if fields.get("legacy") else "previous account's history"
+        )
+        message += f"\nThe {source} is on hold."
+        if isinstance(pending, str):
+            command = ("vbot", "channel", "whatsapp", "account", channel_id)
+            options = ("--confirmation", pending, *target_options(instance))
+            message += (
+                "\nTo start a separate conversation: "
+                + format_command((*command, "separate", *options))
+                + "\nTo transfer the held Session and deliver its pending replies to this account: "
+                + format_command((*command, "transfer", *options))
+            )
+    elif action == "account":
+        message += (
+            "\nThe linked account has a separate conversation."
+            if choice == "separate"
+            else "\nThe linked account takes over the held conversation and its pending replies."
+        )
+    elif fields.get("state") == "pairing":
+        message += "\nOpen Settings > Channels for the private pairing QR code."
     return CommandResult(
         data=fields,
         ok=True,

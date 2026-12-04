@@ -1,6 +1,11 @@
 <script>
   import { onDestroy, untrack } from 'svelte';
-  import { getWhatsAppStatus, setupWhatsApp, pairWhatsApp } from '$lib/api.js';
+  import {
+    getWhatsAppStatus,
+    setupWhatsApp,
+    pairWhatsApp,
+    selectWhatsAppAccount,
+  } from '$lib/api.js';
   import { t } from '$lib/i18n.js';
   import Button from '../ui/Button.svelte';
   import Banner from '../ui/Banner.svelte';
@@ -11,6 +16,7 @@
   // collapsed view; errors and unfinished steps always show.
   let {
     channelId,
+    enabled = false,
     onChanged = () => {},
     hideWhenConnected = false,
     active = true,
@@ -25,6 +31,8 @@
 
   function schedule() {
     clearTimeout(timer);
+    // A displayed choice stays bound to the pairing the operator saw.
+    if (status?.state === 'account_choice') return;
     const pending =
       status?.setup === 'installing' ||
       status?.state === 'starting' ||
@@ -48,16 +56,13 @@
       if (request === revision) schedule();
     }
   }
-  async function act(action, reset = false) {
+  async function act(operation) {
     busy = true;
     error = '';
     ++revision;
     clearTimeout(timer);
     try {
-      const next =
-        action === 'setup'
-          ? await setupWhatsApp(channelId)
-          : await pairWhatsApp(channelId, reset);
+      const next = await operation();
       if (!disposed) {
         status = next;
         onChanged();
@@ -67,6 +72,12 @@
     } finally {
       busy = false;
       schedule();
+    }
+  }
+  function selectAccount(choice) {
+    const confirmation = status?.confirmation;
+    if (status?.state === 'account_choice' && confirmation) {
+      void act(() => selectWhatsAppAccount(channelId, choice, confirmation));
     }
   }
   let connected = $derived(
@@ -101,9 +112,23 @@
         {#if status.setup === 'installing'}
           <p role="status">{t('settings.channels.whatsapp.installing')}</p>
         {:else if !status.installed}
-          <p>{t('settings.channels.whatsapp.notInstalled')}</p>
+          <p>
+            {t(
+              enabled
+                ? 'settings.channels.whatsapp.disableForSetup'
+                : 'settings.channels.whatsapp.notInstalled',
+            )}
+          </p>
         {:else if status.state === 'connected'}
           <p role="status">{t('settings.channels.whatsapp.connected')}</p>
+        {:else if status.state === 'account_choice'}
+          <p role="status">
+            {t(
+              status.legacy
+                ? 'settings.channels.whatsapp.legacyChoice'
+                : 'settings.channels.whatsapp.accountChoice',
+            )}
+          </p>
         {:else if status.qr_image}
           <p>{t('settings.channels.whatsapp.scan')}</p>
         {:else}
@@ -114,18 +139,40 @@
           ariaLabel={t('settings.channels.whatsapp.helpAria')}
         />
       </div>
-      {#if !connected}
+      {#if !connected && status.state !== 'account_choice'}
         <p class="whatsapp-setup__risk">
           {t('settings.channels.whatsapp.risk')}
         </p>
       {/if}
-      <!-- While installing, polling reports the end; once connected, nothing
-           is left to do. -->
-      {#if status.setup !== 'installing' && !connected}
+      {#if status.setup !== 'installing'}
         {#if !status.installed}
-          <Button disabled={busy} onClick={() => act('setup')}
+          <Button
+            disabled={busy || enabled}
+            onClick={() => act(() => setupWhatsApp(channelId))}
             >{t('settings.channels.whatsapp.install')}</Button
           >
+        {:else if status.state === 'account_choice'}
+          <div class="whatsapp-setup__actions">
+            {#if error}
+              <Button disabled={busy} onClick={refresh}
+                >{t('common.refresh')}</Button
+              >
+            {:else}
+              <Button
+                disabled={busy || !status.confirmation}
+                onClick={() => selectAccount('separate')}
+              >
+                {t('settings.channels.whatsapp.separate')}
+              </Button>
+              <Button
+                variant="tertiary"
+                disabled={busy || !status.confirmation}
+                onClick={() => selectAccount('transfer')}
+              >
+                {t('settings.channels.whatsapp.transfer')}
+              </Button>
+            {/if}
+          </div>
         {:else if status.qr_image}
           <img
             src={status.qr_image}
@@ -135,13 +182,17 @@
           />
         {:else}
           <div class="whatsapp-setup__actions">
-            <Button disabled={busy} onClick={() => act('pair')}
-              >{t('settings.channels.whatsapp.connect')}</Button
-            >
+            {#if !connected}
+              <Button
+                disabled={busy}
+                onClick={() => act(() => pairWhatsApp(channelId, false))}
+                >{t('settings.channels.whatsapp.connect')}</Button
+              >
+            {/if}
             <Button
               variant="tertiary"
               disabled={busy}
-              onClick={() => act('pair', true)}
+              onClick={() => act(() => pairWhatsApp(channelId, true))}
               >{t('settings.channels.whatsapp.repair')}</Button
             >
           </div>

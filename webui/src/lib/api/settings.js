@@ -605,6 +605,9 @@ export function setupWhatsApp(id, options = {}) {
 export function pairWhatsApp(id, reset = false, options = {}) {
   return rpc('channel.whatsapp.pair', { id, reset }, options);
 }
+export function selectWhatsAppAccount(id, choice, confirmation, options = {}) {
+  return rpc('channel.whatsapp.account', { id, choice, confirmation }, options);
+}
 
 export function getChannelStatus(id, options = {}) {
   requireNonEmptyString(

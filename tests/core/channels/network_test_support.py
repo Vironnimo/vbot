@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 
@@ -36,6 +38,42 @@ _ADAPTER_CLASSES: dict[str, type[NetworkChannelAdapter]] = {
     "mattermost": MattermostChannelAdapter,
     "whatsapp": WhatsAppChannelAdapter,
 }
+
+
+class FakeBridge:
+    """Report a paired account, acknowledge its activation and record wire requests.
+
+    With ``answer``, send and download requests receive a successful response.
+    """
+
+    def __init__(
+        self, *, answer: bool = True, account: str = "a" * 64, legacy_delivery: bool = False
+    ) -> None:
+        self.stdout = asyncio.StreamReader()
+        self.stdin = SimpleNamespace(write=self._write, drain=AsyncMock(), close=Mock())
+        self.returncode: int | None = None
+        self.wait = AsyncMock(return_value=0)
+        self.requests: list[dict[str, Any]] = []
+        self.activations: list[dict[str, Any]] = []
+        self.written = asyncio.Event()
+        self._answer = answer
+        self.account = account
+        self.emit({"event": "account", "account": account, "legacy_delivery": legacy_delivery})
+
+    def emit(self, event: dict[str, Any]) -> None:
+        self.stdout.feed_data((json.dumps(event) + "\n").encode())
+
+    def _write(self, data: bytes) -> None:
+        request = json.loads(data)
+        assert request["account"] == self.account
+        if request["action"] == "activate":
+            self.activations.append(request)
+            self.emit({"event": "connected", "account": self.account})
+            return
+        self.requests.append(request)
+        self.written.set()
+        if self._answer:
+            self.emit({"id": request["id"], "ok": True})
 
 
 @dataclass
@@ -120,12 +158,14 @@ def make_adapter(
     trigger = AsyncMock(side_effect=complete)
     trigger_service = make_trigger_service(trigger)
     engine = make_channel_engine(tmp_path, config, trigger_service, make_sessions(tmp_path))
+    state = channel_state(tmp_path, config.id)
+    state.adopt({config.id: config.platform})
     adapter = ending_engine_on_stop(_ADAPTER_CLASSES[platform])(
         config,
         engine,
         lambda key: f"secret-{key}",
         attachment_store or AttachmentStore(tmp_path),
-        received_messages=channel_state(tmp_path, config.id),
+        received_messages=state,
         state_dir=tmp_path / "channels" / config.id,
     )
     # The Channel service connects the engine once the adapter reports its connection.

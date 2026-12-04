@@ -11,7 +11,7 @@ from core.channels import (
     ChannelNotFoundError,
     ChecklistItem,
 )
-from core.channels.adapter import FileData
+from core.channels.adapter import FileData, bound_whatsapp_target
 from core.extensions import InteractionButton
 from core.sessions import SessionAddress, SessionNotFoundError
 from core.tools._channel_send_arguments import (
@@ -269,6 +269,8 @@ async def _list_targets(
         )
         if current is not None:
             chat, thread = current
+            if config.platform == "whatsapp":
+                chat = "self"
             lines.append(
                 f"  this conversation's chat: {chat}" + (f", thread {thread}" if thread else "")
             )
@@ -301,24 +303,25 @@ async def _resolve_send_target(
     the Session's last destination or the Channel's sole allowed chat.
     """
     requested_thread_id = prepared.requested_thread_id
-    if prepared.requested_platform_target is not None:
-        return prepared.requested_platform_target, requested_thread_id
+    whatsapp = prepared.channel_config.platform == "whatsapp"
+    explicit = prepared.requested_platform_target
+    if explicit is not None:
+        if not whatsapp:
+            return explicit, requested_thread_id
+        if explicit != "self":
+            raise ChannelSendRefusedError("WhatsApp can send only to your self chat.")
 
-    run_target = _send_target_from_run(context, prepared.channel_id)
-    if run_target is not None:
-        platform_target, thread_id = run_target
-        return (
-            platform_target,
-            requested_thread_id if requested_thread_id is not None else thread_id,
-        )
-
-    metadata = await _route_metadata(chat_sessions, context)
-    metadata_target = _send_target_from_session_metadata(metadata, prepared.channel_id)
-    if metadata_target is not None:
-        metadata_platform_target, metadata_thread_id = metadata_target
-        return metadata_platform_target, (
-            requested_thread_id if requested_thread_id is not None else metadata_thread_id
-        )
+    target = _send_target_from_run(context, prepared.channel_id)
+    if target is None:
+        metadata = await _route_metadata(chat_sessions, context)
+        target = _send_target_from_session_metadata(metadata, prepared.channel_id)
+    if target is not None:
+        chat, thread = target
+        if whatsapp:
+            chat = bound_whatsapp_target(chat)
+        return chat, requested_thread_id if requested_thread_id is not None else thread
+    if explicit is not None:
+        return explicit, requested_thread_id
 
     config_platform_target = _platform_target_from_channel_config(prepared.channel_config)
     if config_platform_target is not None:

@@ -1129,6 +1129,17 @@ async def test_session_link_channel_records_the_reply_target_for_the_channel_age
     await rpc_result(state, "session.link_channel", agent_id="assistant", **link)
     assert len(resource_changes(state, "sessions")) == 1
 
+    config.platform = "whatsapp"
+    state.runtime.channel_service.whatsapp_reply_target = AsyncMock(
+        side_effect=["wa_first", "wa_second"]
+    )
+    link["platform_conv_id"] = "self"
+    for route in ("wa_first", "wa_second"):
+        await rpc_result(state, "session.link_channel", agent_id="assistant", **link)
+        assert sessions.saved_metadata[key]["last_reply_target"]["platform_target"] == route
+        assert sessions.saved_metadata[key]["platform_conv_id"] == "self"
+    assert len(resource_changes(state, "sessions")) == 3
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("operation", ["link_channel", "set_policy", "clear_policy"])

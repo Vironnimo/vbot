@@ -81,6 +81,8 @@ vbot channel whatsapp pair wa-main
 
 Setup runs in the background: repeat `whatsapp status` until it reports `installed: True`, and on a failure follow its error before retrying. Then pair: the user opens Settings > Channels in vBot and scans the QR code in WhatsApp under Settings > Linked devices > Link a device. Never copy the QR code or device credentials into the chat or logs. `state: connected` confirms the link; only a message in the self chat and its answer prove delivery. After `logged_out`, `whatsapp pair <channel-id> --reset` requests a new QR code. Pairing again does not remove the old device in WhatsApp; the user removes it there.
 
+If status reports `account_choice`, vBot is holding the previous conversation and its pending replies. `legacy: True` means the saved history has no recorded account. Use `vbot channel whatsapp account <channel-id> separate --confirmation <confirmation>` to start a separate conversation. Use `transfer` only when the user wants this linked account to take over the held history and receive its pending replies. Copy the confirmation from the current WhatsApp status.
+
 ## Slack and Mattermost
 
 Slack needs a bot token and a separate Socket Mode app token. Without saved tokens, create the Channel disabled, save each token from stdin, then enable it:

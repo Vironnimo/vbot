@@ -380,6 +380,53 @@ async def test_sends_in_one_model_turn_keep_their_delivery_order(tmp_path: Path)
     assert events == ["start:file", "end:file", "start:buttons", "end:buttons"]
 
 
+@pytest.mark.parametrize(
+    ("saved_route", "run_route", "explicit", "expected"),
+    [
+        ("wa_another", "wa_bound", None, "wa_bound"),
+        ("wa_another", "wa_bound", "self", "wa_bound"),
+        ("self", None, "self", "whatsapp:self"),
+        (None, None, "self", "self"),
+    ],
+)
+def test_whatsapp_self_sends_and_their_notes_stay_with_the_intended_account(
+    tmp_path: Path,
+    saved_route: str | None,
+    run_route: str | None,
+    explicit: str | None,
+    expected: str,
+) -> None:
+    config = make_channel_config(channel_id="phone", platform="whatsapp", allowed_chat_ids=["self"])
+    target = {"channel_id": config.id, "platform_target": saved_route} if saved_route else None
+    tool = channel_send(tmp_path, config, reply_target=target)
+    surface = (
+        ReplySurface.channel(
+            platform="whatsapp",
+            platform_display_name="WhatsApp",
+            channel_id=config.id,
+            platform_target=run_route,
+        )
+        if run_route
+        else None
+    )
+    # An unaffiliated Session uses the current account. Its send returns the
+    # route it actually reached in case pairing changes before it records the note.
+    if expected == "self":
+        tool.service.send.return_value = "wa_current"
+    args = {"platform_target": explicit} if explicit else {}
+    result = tool.call({"message": "hello", **args}, reply_surface=surface)
+    assert result["ok"]
+    assert tool.service.send.await_args.args[2] == expected
+    assert tool.service.record_outbound_note.await_args.args[1] == (
+        "wa_current" if expected == "self" else expected
+    )
+    for text in (
+        model_text(result),
+        model_text(tool.call({"action": "list"}, reply_surface=surface)),
+    ):
+        assert "self" in text and "wa_" not in text and "whatsapp:self" not in text
+
+
 def _reply_target(chat: str) -> dict[str, Any]:
     return {"last_reply_target": {"channel_id": "tg-main", "platform_target": chat}}
 

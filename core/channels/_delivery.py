@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
@@ -12,6 +13,7 @@ from core.channels.adapter import (
     RouteFacts,
     RunButtonBinding,
     bound_run_callback_data,
+    bound_whatsapp_target,
 )
 from core.channels.platforms import call_transport
 from core.chat.messages import ReplySurface
@@ -129,8 +131,8 @@ async def send(
     run_origin: RouteFacts | None = None,
     expected_agent_id: str | None = None,
     expected_platform: str | None = None,
-) -> None:
-    """Delegate an outbound send to a running channel adapter."""
+) -> str | None:
+    """Send and return the bound WhatsApp destination for the Session note."""
     normalized_id = _normalize_channel_id(channel_id)
     _check_chat_target(platform_target, thread_id)
 
@@ -165,6 +167,10 @@ async def send(
     sending = False
     try:
         adapter = _delivery_adapter(service, normalized_id, expected_agent_id, expected_platform)
+        note_target = None
+        if adapter.platform == "whatsapp" and platform_target == "self":
+            note_target = bound_whatsapp_target(_whatsapp_route(adapter))
+            platform_target = note_target
         outbound_buttons = normalized_buttons
         if run_origin is not None and normalized_buttons is not None:
             # One hop per database: the origin check on the Session database's
@@ -203,6 +209,7 @@ async def send(
             buttons=outbound_buttons,
             possibly_delivered=True,
         )
+        return note_target
     except BaseException as error:
         # Once the adapter started sending, only a failure that shows nothing was
         # delivered frees the binding: a tap on a delivered button must still work.
@@ -317,7 +324,24 @@ async def _relay(
             raise ChannelConfigError(
                 f"Session reply surface no longer matches Channel {channel_id}"
             )
+    if expected_platform is None and saved.platform == "whatsapp":
+        # Capture an explicit destination at admission, even if the connection is down.
+        # A Session's metadata already records its route, including the original 'self'.
+        if reply_plan.platform_target == "self":
+            route = await service.whatsapp_reply_target(channel_id)
+            reply_plan = replace(reply_plan, platform_target=route)
+        elif reply_plan.platform_target == bound_whatsapp_target("self"):
+            reply_plan = replace(reply_plan, platform_target="self")
     await engine.relay_run(run, reply_plan)
+
+
+def _whatsapp_route(adapter: ChannelAdapter) -> str:
+    route = getattr(adapter, "reply_target", None)
+    if not isinstance(route, str) or not route:
+        raise ChannelError(
+            "WhatsApp has no active account. Check pairing in Channel settings.", retryable=True
+        )
+    return route
 
 
 async def outbound_route(

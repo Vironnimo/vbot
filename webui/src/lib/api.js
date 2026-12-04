@@ -123,6 +123,7 @@ export {
   getWhatsAppStatus,
   setupWhatsApp,
   pairWhatsApp,
+  selectWhatsAppAccount,
   getChannelAccess,
   createChannel,
   updateChannel,

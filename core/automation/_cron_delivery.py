@@ -57,6 +57,8 @@ class ChatDelivery(Protocol):
 
     async def get_channel(self, channel_id: str) -> ChannelOwner: ...
 
+    async def whatsapp_reply_target(self, channel_id: str) -> str: ...
+
     async def send(
         self,
         channel_id: str,
@@ -66,7 +68,7 @@ class ChatDelivery(Protocol):
         thread_id: str | None = None,
         expected_agent_id: str | None = None,
         expected_platform: str | None = None,
-    ) -> None: ...
+    ) -> str | None: ...
 
     async def record_outbound_note(
         self,
@@ -159,7 +161,7 @@ def completion_activity(job_of: Callable[[], CronJob | None]) -> CompletionActiv
 async def check_chat_delivery(
     job: CronJob, chats: ChatDelivery | None, *, bind_platform: bool = False
 ) -> None:
-    """Refuse a chat delivery to a Channel that is missing or belongs to another Agent."""
+    """Check the Channel's owner and bind an explicitly selected destination."""
     delivery = job.delivery
     if delivery is None or delivery.kind != "chat":
         return
@@ -182,7 +184,20 @@ async def check_chat_delivery(
             raise CronJobValidationError(
                 "delivery Channel platform changed. Select the destination again."
             )
-        job.delivery = replace(delivery, platform=channel.platform)
+        route = delivery.whatsapp_route
+        if channel.platform == "whatsapp":
+            if delivery.platform_target != "self" or delivery.thread_id is not None:
+                raise CronJobValidationError(
+                    "WhatsApp delivers only to the self chat, without a thread."
+                )
+            if route is None:
+                try:
+                    route = await chats.whatsapp_reply_target(delivery.channel_id)
+                except Exception as error:
+                    raise CronJobValidationError(
+                        f"Cannot select the WhatsApp account for {delivery.channel_id}: {error}"
+                    ) from error
+        job.delivery = replace(delivery, platform=channel.platform, whatsapp_route=route)
 
 
 async def check_email_channel(job: CronJob, chats: ChatDelivery | None) -> None:

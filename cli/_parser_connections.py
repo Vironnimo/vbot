@@ -184,6 +184,25 @@ def _add_channel_parsers(subparsers: argparse._SubParsersAction[argparse.Argumen
                 help="Replace the linked device credentials and show a new QR code",
             )
 
+    account = _add_command_parser(
+        channel_subparsers,
+        "whatsapp-account",
+        "Choose the conversation and pending replies for a newly linked WhatsApp account",
+        example="channel whatsapp-account wa-main separate --confirmation <confirmation>",
+    )
+    account.add_argument("id", metavar="<channel-id>", help="WhatsApp Channel id")
+    account.add_argument(
+        "choice",
+        choices=("separate", "transfer"),
+        help="separate starts a fresh conversation; transfer sends the previous conversation's "
+        "pending replies to the linked account and continues its Session",
+    )
+    account.add_argument(
+        "--confirmation",
+        required=True,
+        help="Confirmation value for this pending choice from channel whatsapp status",
+    )
+
     identity_parser = _add_command_parser(
         channel_subparsers,
         "identity",

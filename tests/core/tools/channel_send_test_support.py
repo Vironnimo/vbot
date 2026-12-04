@@ -149,7 +149,7 @@ def channel_send(
     workspace.mkdir(exist_ok=True)
     if service is None:
         service = Mock()
-        service.send = AsyncMock()
+        service.send = AsyncMock(return_value=None)
         service.record_outbound_note = AsyncMock(return_value=True)
         service.list_channels.return_value = list(configs) or [
             make_channel_config(allowed_chat_ids=[111])
