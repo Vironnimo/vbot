@@ -76,6 +76,34 @@ from core.tools._fuzzy_types import FuzzyReplacement as FuzzyReplacement
 from core.tools._fuzzy_types import LineDifferences as LineDifferences
 
 
+class _MatchSource:
+    """Keep the original file and lazily share each fold for one replacement."""
+
+    def __init__(self, content: str) -> None:
+        self.content = content
+        self._folds: dict[bool, str] = {}
+        self._spans: dict[bool, list[tuple[int, int]]] = {}
+
+    def spans(self, *, typographic: bool = False) -> list[tuple[int, int]]:
+        # ASCII cannot contain a glyph that distinguishes the folds.
+        mode = typographic and not self.content.isascii()
+        if mode not in self._spans:
+            self._folds[mode], self._spans[mode] = _normalize_with_spans(
+                self.content, typographic=mode
+            )
+        return self._spans[mode]
+
+    def folded(self, *, typographic: bool = False) -> str:
+        mode = typographic and not self.content.isascii()
+        if mode not in self._folds:
+            self._folds[mode] = (
+                _normalize_newlines(self.content)
+                if self.content.isascii()
+                else _folded(self.content, typographic=mode)
+            )
+        return self._folds[mode]
+
+
 def replace_fuzzy(
     content: str,
     old_string: str,
@@ -108,20 +136,21 @@ def replace_fuzzy(
     replacement_text = _normalize_replacement_newlines(new_string)
     old_lf = _normalize_newlines(old_string)
     file_ending = dominant_line_ending(content)
+    source = _MatchSource(content)
 
     for name, matcher, reindent in _STRATEGIES:
         if not whitespace and name in {"line_trimmed", "whitespace_normalized"}:
             continue
         matches = (
             _match_normalized(
-                content,
+                source,
                 old_string,
                 typographic=True,
                 whole_lines=whole_lines,
                 trim_lines=whitespace,
             )
             if typographic and name == "normalized"
-            else matcher(content, old_string)
+            else matcher(source, old_string)
         )
         # A span never starts or ends inside a CRLF pair: an old text starting
         # with LF would leave the CR behind. The normalized step takes the pair.
@@ -176,7 +205,7 @@ def replace_fuzzy(
         return None
     matches = [
         (start, end)
-        for start, end in _match_rewrapped(content, old_string)
+        for start, end in _match_rewrapped(source, old_string)
         if not _inside_crlf(content, start) and not _inside_crlf(content, end)
     ]
     if len(matches) > 1 and not replace_all:
@@ -238,37 +267,37 @@ def _replaced(
     )
 
 
-def _match_exact(content: str, pattern: str) -> list[tuple[int, int]]:
-    return _find_all(content, pattern)
+def _match_exact(source: _MatchSource, pattern: str) -> list[tuple[int, int]]:
+    return _find_all(source.content, pattern)
 
 
 def _match_normalized(
-    content: str,
+    source: _MatchSource,
     pattern: str,
     *,
     typographic: bool = False,
     whole_lines: bool = False,
     trim_lines: bool = True,
 ) -> list[tuple[int, int]]:
-    normalized_pattern = _normalize_with_spans(pattern, typographic=typographic)[0]
+    normalized_pattern = _folded(pattern, typographic=typographic)
     if not normalized_pattern:
         return []
+    normalized_content = source.folded(typographic=typographic)
     matches: list[tuple[int, int]] = [
         (start, end)
-        for start, end in _found_with_crlf(content, pattern, typographic=typographic)
-        if not whole_lines or _on_line_boundaries(content, start, end)
+        for start, end in _found_with_crlf(
+            source.content, pattern, normalized_content, normalized_pattern
+        )
+        if not whole_lines or _on_line_boundaries(source.content, start, end)
     ]
     if matches:
         return matches
-    normalized_content, spans = _normalize_with_spans(content, typographic=typographic)
 
     matches = []
     pattern_length = len(normalized_pattern)
-    start = 0
-    while True:
-        position = normalized_content.find(normalized_pattern, start)
-        if position < 0:
-            break
+    position = normalized_content.find(normalized_pattern)
+    spans = source.spans(typographic=typographic) if position >= 0 else []
+    while position >= 0:
         end = position + pattern_length
         # A substring of an expanded glyph must not authorize replacing it.
         if (position == 0 or spans[position - 1] != spans[position]) and (
@@ -280,23 +309,36 @@ def _match_normalized(
                 and (end == len(normalized_content) or normalized_content[end] == "\n")
             ):
                 matches.append((left, right))
-        start = position + 1
+        position = normalized_content.find(normalized_pattern, position + 1)
     if not matches and typographic and trim_lines:
-        matches = [
-            (spans[start][0], spans[end - 1][1])
-            for start, end in _match_line_trimmed(normalized_content, normalized_pattern)
-            if end > start
-        ]
+        # ASCII after the first fold already has normalized newlines. Keep
+        # the additional Unicode fold for other text, where it may change spans.
+        trimmed = (
+            _trimmed_line_spans(normalized_content, _normalize_text(normalized_pattern))
+            if normalized_content.isascii()
+            else _match_line_trimmed(_MatchSource(normalized_content), normalized_pattern)
+        )
+        if trimmed:
+            spans = source.spans(typographic=True)
+            matches = [
+                (spans[start][0], spans[end - 1][1]) for start, end in trimmed if end > start
+            ]
     return matches
 
 
-def _match_line_trimmed(content: str, pattern: str) -> list[tuple[int, int]]:
+def _match_line_trimmed(source: _MatchSource, pattern: str) -> list[tuple[int, int]]:
     # Work on the normalized content (LF, Unicode-folded) with its span map, so a
     # match maps back to the exact original characters and CRLF endings are preserved.
-    normalized_content, spans = _normalize_with_spans(content)
-    content_lines = normalized_content.split("\n")
-    pattern_lines = _normalize_text(pattern).split("\n")
+    trimmed = _trimmed_line_spans(source.folded(), _normalize_text(pattern))
+    if not trimmed:
+        return []
+    spans = source.spans()
+    return [(spans[start][0], spans[end - 1][1]) for start, end in trimmed]
 
+
+def _trimmed_line_spans(content: str, pattern: str) -> list[tuple[int, int]]:
+    content_lines = content.split("\n")
+    pattern_lines = pattern.split("\n")
     trimmed_content = [line.strip() for line in content_lines]
     trimmed_pattern = [line.strip() for line in pattern_lines]
     window = len(trimmed_pattern)
@@ -316,46 +358,42 @@ def _match_line_trimmed(content: str, pattern: str) -> list[tuple[int, int]]:
             norm_start = line_offsets[index]
             last_line = index + window - 1
             norm_end = line_offsets[last_line] + len(content_lines[last_line])
-            if norm_start < len(spans) and norm_end > norm_start:
-                matches.append((spans[norm_start][0], spans[norm_end - 1][1]))
+            if norm_end > norm_start:
+                matches.append((norm_start, norm_end))
     return matches
 
 
-def _collapse_horizontal_whitespace_with_spans(
-    text: str,
-) -> tuple[str, list[tuple[int, int]]]:
-    """Normalize text and collapse each horizontal whitespace run to one space."""
-    normalized, source_spans = _normalize_with_spans(text)
-    chars: list[str] = []
+def _collapsed_whitespace_spans(
+    normalized: str,
+    source_spans: list[tuple[int, int]],
+) -> list[tuple[int, int]]:
+    """Collapse each run in a normalized span map to one space."""
     spans: list[tuple[int, int]] = []
     cursor = 0
     for run in _HORIZONTAL_WHITESPACE_RE.finditer(normalized):
         start, end = run.span()
-        chars.append(normalized[cursor:start])
         spans.extend(source_spans[cursor:start])
-        chars.append(" ")
         spans.append((source_spans[start][0], source_spans[end - 1][1]))
         cursor = end
-    chars.append(normalized[cursor:])
     spans.extend(source_spans[cursor:])
-    return "".join(chars), spans
+    return spans
 
 
-def _match_whitespace_normalized(content: str, pattern: str) -> list[tuple[int, int]]:
-    normalized_pattern = _collapse_horizontal_whitespace_with_spans(pattern)[0]
+def _match_whitespace_normalized(source: _MatchSource, pattern: str) -> list[tuple[int, int]]:
+    normalized_pattern = _HORIZONTAL_WHITESPACE_RE.sub(" ", _normalize_text(pattern))
     if not normalized_pattern:
         return []
-    normalized_content, spans = _collapse_horizontal_whitespace_with_spans(content)
-
-    matches: list[tuple[int, int]] = []
-    pattern_length = len(normalized_pattern)
-    start = 0
-    while True:
-        position = normalized_content.find(normalized_pattern, start)
-        if position < 0:
-            break
-        matches.append((spans[position][0], spans[position + pattern_length - 1][1]))
-        start = position + 1
+    normalized = source.folded()
+    collapsed = _HORIZONTAL_WHITESPACE_RE.sub(" ", normalized)
+    position = collapsed.find(normalized_pattern)
+    if position < 0:
+        return []
+    spans = _collapsed_whitespace_spans(normalized, source.spans())
+    matches = []
+    while position >= 0:
+        end = position + len(normalized_pattern)
+        matches.append((spans[position][0], spans[end - 1][1]))
+        position = collapsed.find(normalized_pattern, position + 1)
     return matches
 
 
@@ -391,7 +429,7 @@ def _rewrapped_parts(old: str) -> tuple[str, str, str]:
     return text[:start], core, text[start + len(core) :]
 
 
-def _match_rewrapped(content: str, old: str) -> list[tuple[int, int]]:
+def _match_rewrapped(source: _MatchSource, old: str) -> list[tuple[int, int]]:
     """Match ``old`` with its line breaks in other places than the file's.
 
     Every word (non-whitespace run) must be the file's, in order; a space and a
@@ -425,7 +463,7 @@ def _match_rewrapped(content: str, old: str) -> list[tuple[int, int]]:
         tail = r"[ \t]*$" if trail else ""
     pattern = re.compile(f"(?=({head}({body}){tail}))", re.MULTILINE)
     wanted = [run.count("\n") for run in runs]
-    folded = _folded(content, typographic=True)
+    folded = source.folded(typographic=True)
     found = [
         match.span(1)
         for match in pattern.finditer(folded)
@@ -437,7 +475,7 @@ def _match_rewrapped(content: str, old: str) -> list[tuple[int, int]]:
     ]
     if not found:
         return []
-    spans = _normalize_with_spans(content, typographic=True)[1]
+    spans = source.spans(typographic=True)
     matches = []
     for start, end in found:
         # A part of an expanded glyph must not authorize replacing it.

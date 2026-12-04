@@ -366,13 +366,12 @@ def test_closest_candidates_suppress_weak_noise() -> None:
     assert find_closest_candidates("alpha\nbeta\ngamma\n", "totally unrelated locator") == []
 
 
-def test_closest_candidates_bound_count_and_raw_excerpt() -> None:
-    content = "\n".join(f"target value {index}" for index in range(10))
+def test_closest_candidates_prioritize_earliest_lines_in_tie() -> None:
+    lines = [f"target value {suffix}" for suffix in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"]
 
-    candidates = find_closest_candidates(content, "target value x")
+    candidates = find_closest_candidates("\n".join(lines), "target value 0")
 
-    assert len(candidates) == 3
-    assert all(len(candidate.text) <= 1_200 for candidate in candidates)
+    assert [candidate.text for candidate in candidates] == lines[:3]
 
 
 def test_closest_candidates_return_bounded_prefix_for_long_raw_line() -> None:

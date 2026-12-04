@@ -273,7 +273,9 @@ def _folded(text: str, *, typographic: bool) -> str:
     return glyphs.sub(lambda found: mapping[found.group()], _normalize_newlines(_composed(text)))
 
 
-def _found_with_crlf(content: str, pattern: str, *, typographic: bool) -> list[tuple[int, int]]:
+def _found_with_crlf(
+    content: str, pattern: str, folded_content: str, folded_pattern: str
+) -> list[tuple[int, int]]:
     """Return the normalized matches of ``pattern`` as a literal search finds them.
 
     In a file with CRLF line breaks, the old text with CRLF line breaks finds
@@ -287,10 +289,7 @@ def _found_with_crlf(content: str, pattern: str, *, typographic: bool) -> list[t
     found = _find_all(content, _normalize_newlines(pattern).replace("\n", "\r\n"))
     if not found:
         return []
-    folded = _find_all(
-        _folded(content, typographic=typographic), _folded(pattern, typographic=typographic)
-    )
-    return found if len(folded) == len(found) else []
+    return found if len(_find_all(folded_content, folded_pattern)) == len(found) else []
 
 
 _WORD_RE = re.compile(r"\w+")
