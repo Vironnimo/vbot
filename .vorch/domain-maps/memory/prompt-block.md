@@ -1,0 +1,19 @@
+# Memory Prompt Block
+
+Read when changing how Memory renders into the System Prompt: the `{generated:memory_files}` expansion, prompt-epoch pinning, the budget cut and its notice, or what the `memory:guidance` text covers. The block declaration, its gate and the entry encoding are in `../memory.md` -> Prompt block.
+
+## Pinning
+
+Chat pins the combined rendering with the personal mode and effective Memory Project id. A mode, Project or Project Memory permission change replaces only that snapshot on the next Run; unchanged-selection file edits remain pinned until successful Compaction (`core/prompts/pinned_context.py`, `tests/core/chat/test_chat_prompt.py`).
+
+## Rendering
+
+The marker expands to rendered entries only: each selected scope under its heading label with `(used/limit chars used)`, counted as the sum of entry content lengths against the mutation budget, then its bullets or an explicit `No entries yet.` placeholder for missing/empty scopes (zero usage and identical framing before/after creation; reading never creates files), `""` when no selected scope renders. Guidance/wrapper live in the declaration; `read_prompt_files` renders personal entries and `read_prompt_scopes` renders Project entries, preceded by their JSON-quoted Project id.
+
+## Budget cut
+
+The mutation budget is also the prompt limit, because only a hand edit exceeds it; the 128 KiB file cap of other prompt files (`prompts/prompt-files.md`) would let a scope 30 times its budget into every request. A scope above its budget shows the entries that fit in file order (an entry that does not fit is skipped, so one runaway entry cannot hide the rest), then `_PROMPT_CUT_NOTICE` counting the left-out entries and characters; the label keeps the true total, so the scope reads as over budget. The notice names the `memory` Tool's `list` only when the prompts domain reports the Agent can call it (`memory_tool`); a denied Tool gets the plain notice. Each cut file warns once without entry text and logs INFO when it fits again; the Tool's `list` (`render_scopes`) stays whole (`test_prompt_cuts_a_scope_above_its_budget_and_counts_what_it_left_out`).
+
+## Guidance content
+
+The guidance text carries the writing-quality half: durable user preferences versus environment/project facts, declarative facts rather than standing self-instructions, and that the shown entries may be older than the stored ones (how the Tool addresses entries is its description's job). Equivalent facts need no write; procedures belong in Skills, and unavailable Memory is not a reason to copy facts there. This guidance also appears for read-only Memory, so Tool use is conditional on availability. Model decision evaluation is documented in `automation.md` under Reflection.

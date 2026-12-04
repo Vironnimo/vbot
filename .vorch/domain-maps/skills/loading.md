@@ -35,6 +35,8 @@ The global Skill scan composes the bundled `vbot-docs` package through `_documen
 Only `vbot-docs` is copied. The remaining bundled packages retain their installation paths and every bundled package retains its source identity, origin, disable policy, allowlist filtering and precedence. `_global_scanning.py` supplies explicit package roots for this bundled layer and maps policy exclusions to their containing homes. The assembled package is read-only to Skill authoring. A base-package or cache failure falls back to the original bundled source, with a diagnostic log, never to an older generated index; other Skills remain loadable.
 The bundled `vbot-docs` Extension references each fit one `skill` Tool read (`tests/resources/skills/test_bundled_skills.py` reads each whole). Its `assets/extensions/` templates are recursively readable Skill resources, not Extension scan roots: the nested `workflow` Skill becomes separately discoverable only after its containing Extension is installed and loaded (`tests/core/extensions/test_examples.py`).
 
+The bundled `vbot-docs` package includes the Extension documentation index and manifest-declared guides (`skills/loading.md` -> Extension documentation). Access to this bundled package permits shell use of the vBot CLI under Permission Rules (`tools/shell.md` -> Permission Rules).
+
 ## Catalog rendering
 
 `core/skills/skills.py::format_skill_catalog_entries` renders prompt-facing metadata as origin headings with one `- name: description` line per Skill inside an `<available_skills>` boundary (`core/prompts/_formatting.py` wraps it for the `core:skills` block, `prompts.md`) - the same text as the `skill` Tool's no-argument list and the shape of the new-Skill System Reminder:
@@ -90,6 +92,8 @@ metadata:
 - `all` requires every child; `any` at least one; `optional` failures report without changing `available`. Cycle detection follows required dependency edges and compares package paths, so an inventoried shadowed package does not get confused with its active namesake.
 - `env` checks a non-empty value in the snapshot environment (process env wins over the data-directory credential in the Secret Store). Names match case-insensitively on Windows (`os.name == "nt"`, where `os.environ` reports upper-cased names) and case-sensitively on POSIX (`core/skills/skills.py::_environment_key`, `test_skills.py`). Every declared `env` leaf doubles as an activation-time Bash grant surfaced via `environment_access` (Tool activations as sibling field, internal contexts wrapped before instructions), listing names and per-call `bash.env_keys` - permanent Agent grants are the separate `tools.bash.allowed_env` source (see `tools/shell.md`).
 - `binary` resolves via `shutil.which` against the snapshot PATH (the platform default when absent) - lookup, never shell execution. `skill` checks dependency loadable+available+allowed. An iterative depth-first walk reuses acyclic dependency results within each availability check or catalog filter. Cycles report their active path when they cause an unmet requirement. Malformed requirements, including recursive YAML requirement groups, make only that Skill invalid/non-loadable.
+
+Server-owned requirements use an environment snapshot. SSH Project packages use bounded host presence checks (`skills/loading.md` -> vBot requirements metadata). Credential reload updates it in every cached registry at once, keeping held Run references and pinned catalogs; explicit Skill reload also refreshes environment and binary availability.
 
 ## Diagnostics
 

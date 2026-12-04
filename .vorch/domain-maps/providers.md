@@ -62,7 +62,6 @@ Returning a Model's earlier reasoning state in later requests of the same conver
 - Adapters rebuild authorization headers inside every retry attempt and never cache raw OAuth tokens outside `TokenGetter`; rejected-token recovery is the shared `OAuthRequestRecovery`, which tells token rejection from entitlement before one renewal (`providers/connections.md`).
 - `NetworkError` is retryable and remains Provider-neutral. Chat exhausts same-Model recovery first, then its normalized network interruption may advance an explicitly configured Model fallback chain because a different route can reach another host. Only `ProviderStreamingUnsupportedError` permits Chat's streaming-to-nonstreaming fallback.
 - Kernel-internal note messages (`role: "note"`) never reach adapters: Chat renders persisted notes as system reminders before wire translation. See `model-communication.md`.
-- A Provider listing that contains proven-unusable ids uses `catalog_exclusions` in its static Provider config; discovery omits only those exact ids from the usable Model projection (logged per model at DEBUG, since it repeats on every refresh) and retains no raw response. Do not use this as a preference allow/deny list.
 
 ## Agent-facing text
 
@@ -73,7 +72,7 @@ Native history framing: `providers/claude-agent.md` -> Agent-facing text.
 - Verifying a Provider/Connection/Model's live compatibility, endpoint choice, Reasoning control/replay, Tool interaction, Usage, media, sampling, Context, output limit, or error behavior -> `providers/compatibility-verification.md`
 - Changing a wire profile file or a Custom Provider's `wire` block, protocol or layer resolution, family defaults, rules and admission, learned wire facts, or reported wire statuses -> `providers/wire-profiles.md`
 - Changing Provider/Connection config, Extension Provider registration, Accounts, credentials, enablement, OAuth/device flow, tokens, Connection RPCs, or local reachability -> `providers/connections.md`
-- Changing Model endpoint discovery, catalog normalization, connection-scoped merge, supplementary/task feeds, refresh retry behavior, or local auto-refresh -> `providers/catalog-discovery.md`
+- Changing Model endpoint discovery, catalog normalization, `catalog_exclusions`, connection-scoped merge, supplementary/task feeds, refresh retry behavior, or local auto-refresh -> `providers/catalog-discovery.md`
 - Changing Adapter request/response/SSE behavior, error/retry policy, reasoning, CoT replay, media support, output/context limits, token estimation, shared task HTTP plumbing, or `core/providers/` module layout -> `providers/request-policy.md`
 - Changing live subscription limits, usage fetchers/parsers, caching, timeout/fail-open behavior, usage history in `provider-usage.db`, or the `provider.usage*` RPCs -> `providers/usage.md`
 - Adding a Provider, Connection variant, Adapter selector or composed inner Adapter, discovery normalizer, or Provider-specific map -> `providers/add-a-provider.md`

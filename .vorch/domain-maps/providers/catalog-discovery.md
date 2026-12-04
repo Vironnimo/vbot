@@ -14,6 +14,8 @@ An OpenAI-compatible Custom Provider participates without a separate discovery p
 
 ## Fetch and normalization
 
+A Provider listing that contains proven-unusable ids uses `catalog_exclusions` in its static Provider config; discovery omits only those exact ids from the usable Model projection (logged per model at DEBUG, since it repeats on every refresh) and retains no raw response. Do not use this as a preference allow/deny list.
+
 - `build_discovery_request(provider_config, connection)` resolves the primary catalog request once: effective base URL, models URL with existing query parameters and URL-encoded Adapter parameters, and `DiscoveryRequest.headers(credential)` (Provider extra headers, Connection auth header unless keyless or empty, then Adapter discovery headers). `refresh_models` sends it and `debug.model_probe` reuses it, so a probe cannot drift from refresh. A Connection without an effective `models_endpoint` raises `ValueError`.
 - `refresh_models(..., raw_models=...)` accepts an already fetched native catalog as the primary source, then uses the ordinary normalizer, admission, Connection merge and projection publication without an HTTP request. Native login/model discovery stays in Providers; the Model layer does not start programs.
 - Primary catalog GET accepts top-level `data` or `models` lists and passes entries through the selected Adapter class's catalog filter/normalizer.
