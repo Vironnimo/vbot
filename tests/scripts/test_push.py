@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import os
 import shutil
 import subprocess
 import tarfile
@@ -85,6 +86,37 @@ def _fake_checks(
 
     monkeypatch.setattr(push, "run_checks", run_checks)
     return checked
+
+
+def test_push_log_rotation_preserves_live_checks_and_other_logs(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(push, "LOGS_KEPT", 1)
+    commit = _git(repo, "rev-parse", "HEAD")
+    with push._push_log(repo, commit) as (live, writer):
+        writer.write("still checking\n")
+        writer.flush()
+        # The process that owned this log exited before removing its lease.
+        interrupted = live.with_name("push-20000101-000000-0123456789ab-interrupted.log")
+        interrupted.write_text("partial\n", encoding="utf-8")
+        interrupted.with_suffix(".active").touch()
+        os.utime(interrupted, (1, 1))
+        legacy = live.parent.parent / "20000101-000000-0123456789ab.log"
+        ci = live.parent / "push-ci.log"
+        legacy.touch()
+        ci.touch()
+        with push._push_log(repo, commit) as (first, _log):
+            assert first != live
+        assert live.read_text(encoding="utf-8") == "still checking\n"
+        assert first.is_file()
+        assert not interrupted.exists()
+        assert not interrupted.with_suffix(".active").exists()
+        writer.write("finished\n")
+        writer.flush()
+        os.utime(live, (1, 1))
+    assert live.read_text(encoding="utf-8") == "still checking\nfinished\n"
+    assert not first.exists()
+    assert legacy.exists() and ci.exists()
 
 
 @pytest.mark.parametrize(

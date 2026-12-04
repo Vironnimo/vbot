@@ -37,8 +37,9 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import NamedTuple, TextIO
@@ -49,8 +50,10 @@ if sys.path[:1] != [str(_checkout_root)]:
     sys.path.insert(0, str(_checkout_root))
 
 from cli.application.runtime_sqlite import interpreter_problem  # noqa: E402
+from core.utils.file_lock import acquire_file_lock  # noqa: E402
 from scripts import commit_check  # noqa: E402
 from scripts._worktree_context import WorktreeContext  # noqa: E402
+from scripts._worktree_lock import _held_file_lock  # noqa: E402
 from scripts._worktree_removal import PUSH_DIR_PREFIX, WorktreeRemoval  # noqa: E402
 from scripts._worktree_seed import (  # noqa: E402
     seed_native_resources,
@@ -65,6 +68,7 @@ REMOTE = "origin"
 BRANCH = "main"
 LOG_DIR_NAME = "vbot-push-logs"
 LOGS_KEPT = 10
+_PUSH_LOG = re.compile(r"push-[0-9]{8}-[0-9]{6}-[0-9a-f]{12}-[A-Za-z0-9_-]+\.log")
 # Lines of a failed step's output the report shows; the log holds all of them.
 SHOWN_LINES = 30
 PYTEST_SUMMARY_PATTERN = re.compile(
@@ -402,15 +406,63 @@ def run_checks(checkout: Path, log: TextIO) -> list[Step]:
     return steps
 
 
-def _new_log(root: Path, commit: str) -> Path:
-    """Return the path of this run's log; only the newest ``LOGS_KEPT`` logs stay."""
+def _rotate_logs(directory: Path) -> None:
+    """Keep the newest finished checks. Called under the directory's rotation lock."""
+    finished: list[Path] = []
+    for path in directory.glob("push-*.log"):
+        if not _PUSH_LOG.fullmatch(path.name):
+            continue
+        marker = path.with_suffix(".active")
+        try:
+            with marker.open("r+b") as lease:
+                acquire_file_lock(lease.fileno())
+        except FileNotFoundError:
+            pass
+        except OSError:
+            continue  # A live writer or an inaccessible lease keeps the log.
+        else:
+            # Closing the descriptor above releases a dead or finished run's lease.
+            marker.unlink()
+        finished.append(path)
+    finished.sort(key=lambda path: (path.stat().st_mtime_ns, path.name))
+    for old in finished[:-LOGS_KEPT]:
+        try:
+            old.unlink()
+        except PermissionError:
+            # A reader on Windows can still be viewing a completed log. Retry next time.
+            print(f"note: could not remove old push log {old}", file=sys.stderr)
+
+
+@contextmanager
+def _push_log(root: Path, commit: str) -> Iterator[tuple[Path, TextIO]]:
+    """Claim a unique, readable log and hold its OS lease while checks write it."""
     common = _git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
-    directory = Path(common.stdout.strip()) / LOG_DIR_NAME
+    common.check_returncode()
+    directory = Path(common.stdout.strip()) / LOG_DIR_NAME / "checks"
     directory.mkdir(parents=True, exist_ok=True)
-    for old in sorted(directory.glob("*.log"))[: -(LOGS_KEPT - 1)]:
-        old.unlink(missing_ok=True)
     stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
-    return directory / f"{stamp}-{commit[:12]}.log"
+    lock_path = directory / "rotation.lock"
+    with ExitStack() as files:
+        with _held_file_lock(lock_path):
+            descriptor, name = tempfile.mkstemp(
+                dir=directory, prefix=f"push-{stamp}-{commit[:12]}-", suffix=".log"
+            )
+            log = files.enter_context(os.fdopen(descriptor, "w", encoding="utf-8", newline="\n"))
+            path = Path(name)
+            lease = files.enter_context(path.with_suffix(".active").open("xb"))
+            acquire_file_lock(lease.fileno())
+        try:
+            yield path, log
+        finally:
+            with _held_file_lock(lock_path):
+                files.close()
+                try:
+                    # Retain a long-running check by when it finished, even if its
+                    # last step wrote its output before checkout cleanup.
+                    os.utime(path)
+                    _rotate_logs(directory)
+                except OSError as exc:
+                    print(f"note: push log cleanup will retry next time: {exc}", file=sys.stderr)
 
 
 def _unpushable(root: Path, commit: str) -> str | None:
@@ -450,10 +502,9 @@ def check_and_push(commit: str, *, push: bool) -> int:
             return 1
 
     start = time.monotonic()
-    log_path = _new_log(root, commit)
     _worktrees.sweep_private_checkouts(_worktrees.context.worktrees_dir)
     with (
-        log_path.open("w", encoding="utf-8") as log,
+        _push_log(root, commit) as (log_path, log),
         _worktrees.private_checkout(PUSH_DIR_PREFIX, commit[:12]) as checkout,
     ):
         log.write(f"push check of {commit} ({subject}) in {checkout}\n\n")
