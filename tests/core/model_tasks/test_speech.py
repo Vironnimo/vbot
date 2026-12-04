@@ -560,9 +560,12 @@ class _CapturingProviderSpeechClient:
         accepted_formats: frozenset[str] = frozenset({"wav", "flac"}),
         *,
         max_audio_bytes: int = 25_000_000,
+        prefer_flac: bool = False,
     ) -> None:
         self._policy = TranscriptionInputPolicy(
-            accepted_formats=accepted_formats, max_audio_bytes=max_audio_bytes
+            accepted_formats=accepted_formats,
+            max_audio_bytes=max_audio_bytes,
+            prefer_flac=prefer_flac,
         )
         self.audio = b""
         self.filename = ""
@@ -586,21 +589,33 @@ class _CapturingProviderSpeechClient:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("profile", "configured_format", "rate", "output_format"),
+    [
+        ("compatibility", "wav", 16_000, "flac"),
+        ("custom", "wav", 24_000, "wav"),
+        ("custom", "flac", 24_000, "flac"),
+    ],
+)
 async def test_transcribe_normalizes_unsupported_provider_audio_to_configured_profile(
     tmp_path: Path,
+    profile: str,
+    configured_format: str,
+    rate: int,
+    output_format: str,
 ) -> None:
     import av
 
-    client = _CapturingProviderSpeechClient()
+    client = _CapturingProviderSpeechClient(prefer_flac=True)
     service = SpeechService(
         _ProviderSttModelTasks(),
         cast(Any, object()),
         tmp_path,
         transcription_audio_getter=lambda: {
             "transcription_audio": {
-                "profile": "custom",
-                "format": "flac",
-                "sample_rate_hz": 24_000,
+                "profile": profile,
+                "format": configured_format,
+                "sample_rate_hz": rate,
             }
         },
     )
@@ -619,13 +634,13 @@ async def test_transcribe_normalizes_unsupported_provider_audio_to_configured_pr
         await service.aclose()
 
     assert result.text == "hello"
-    assert client.filename == "recording.flac"
-    assert client.media_type == "audio/flac"
+    assert client.filename == f"recording.{output_format}"
+    assert client.media_type == f"audio/{output_format}"
     container = av.open(io.BytesIO(client.audio), mode="r")
     try:
         stream = container.streams.audio[0]
-        assert stream.codec_context.name == "flac"
-        assert stream.sample_rate == 24_000
+        assert stream.codec_context.name == ("flac" if output_format == "flac" else "pcm_s16le")
+        assert stream.sample_rate == rate
         assert stream.channels == 1
     finally:
         container.close()
@@ -676,13 +691,13 @@ async def test_transcription_learns_confirmed_formats_per_target_and_probes_agai
     def respond(request: httpx.Request) -> httpx.Response:
         sent = json.loads(request.content)["input_audio"]
         formats.append(sent["format"])
-        if sent["format"] != "flac":
+        if sent["format"] != "wav":
             return httpx.Response(
                 rejection, json={"error": {"message": "Unsupported input audio format"}}
             )
         import base64
 
-        assert base64.b64decode(sent["data"]).startswith(b"fLaC")
+        assert base64.b64decode(sent["data"]).startswith(b"RIFF")
         return httpx.Response(200, json={"text": "recovered"})
 
     respx.post(f"{OPENROUTER_BASE}/audio/transcriptions").mock(side_effect=respond)
@@ -694,7 +709,7 @@ async def test_transcription_learns_confirmed_formats_per_target_and_probes_agai
         ):
             assert (await service.transcribe(audio)).text == "recovered"
             assert (await service.transcribe(audio)).text == "recovered"
-            assert formats == ["webm", "wav", "flac", "flac"]
+            assert formats == ["webm", "flac", "wav", "wav"]
             # The same binding now selects a different default Account.
             transports = ProviderHTTPTransports()
             monkeypatch.setattr(
@@ -709,14 +724,14 @@ async def test_transcription_learns_confirmed_formats_per_target_and_probes_agai
                 ),
             )
             await service.transcribe(audio)
-            assert formats[-3:] == ["webm", "wav", "flac"]
+            assert formats[-3:] == ["webm", "flac", "wav"]
             bindings._binding = TaskModelBinding(TASK_SPEECH_TO_TEXT, "openrouter/other::api-key")
             await service.transcribe(audio)
-            assert formats[-3:] == ["webm", "wav", "flac"]
+            assert formats[-3:] == ["webm", "flac", "wav"]
             bindings._binding = TaskModelBinding(TASK_SPEECH_TO_TEXT, target)
             now[0] += 3601
             await service.transcribe(audio)
-            assert formats[-3:] == ["webm", "wav", "flac"]
+            assert formats[-3:] == ["webm", "flac", "wav"]
     finally:
         await service.aclose()
 

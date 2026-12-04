@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import struct
 from collections.abc import AsyncGenerator, Callable
@@ -143,7 +144,7 @@ async def test_browser_can_resume_or_discard_transcription_after_disconnect(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("media_type", ["audio/wav", "text/html"])
+@pytest.mark.parametrize("media_type", ["audio/wav", "audio/flac", "text/html"])
 async def test_debug_speech_audio_is_exact_and_authorization_follows_the_live_switch(
     tmp_path: Path,
     media_type: str,
@@ -152,6 +153,13 @@ async def test_debug_speech_audio_is_exact_and_authorization_follows_the_live_sw
     runtime.storage.update_settings_sections({"debug": {"enabled": True}})
     store = SpeechDebugStore(runtime.storage.data_dir, runtime.storage.load_debug_settings)
     audio = b"RIFF original upload sentinel"
+    if media_type == "audio/flac":
+        import soundfile
+
+        output = io.BytesIO()
+        with soundfile.SoundFile(output, "w", 48_000, 1, subtype="PCM_16", format="FLAC") as file:
+            file.buffer_write(bytes(9600), dtype="int16")
+        audio = output.getvalue()
     capture = store.begin(audio, media_type)
     assert capture is not None
     capture.finish("transcription sentinel", None)
@@ -162,8 +170,12 @@ async def test_debug_speech_audio_is_exact_and_authorization_follows_the_live_sw
         assert response.status_code == 200
         assert response.content == audio
         assert response.headers["content-type"] == (
-            "audio/wav" if media_type == "audio/wav" else "application/octet-stream"
+            media_type if media_type.startswith("audio/") else "application/octet-stream"
         )
+        if media_type == "audio/flac":
+            with soundfile.SoundFile(io.BytesIO(response.content)) as file:
+                assert file.samplerate == 48_000
+                assert file.buffer_read(file.frames, dtype="int16") == bytes(9600)
         assert response.headers["x-content-type-options"] == "nosniff"
         assert response.headers["cache-control"] == "no-store"
         assert client.get("/api/debug/speech/invalid/audio").status_code == 400

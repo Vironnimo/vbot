@@ -4,7 +4,7 @@ Provider-neutral speech-to-text and text-to-speech execution for configured task
 
 ## Overview
 
-`core/model_tasks/` (`speech*.py`) executes file-based STT and TTS. It resolves the configured `speech_to_text` or `text_to_speech` binding through `TaskModelService`, merges stored options with backend schema defaults, parses the target, and routes to either a provider-backed speech HTTP client or an optional local speech executor hook. STT preparation follows the target: local engines decode the original recording directly, while Provider requests preserve a supported original after validation and use `speech.transcription_audio` only when conversion is needed. The service owns input limits for every caller; the HTTP edge also enforces the per-upload limit (Transcription input below).
+`core/model_tasks/` (`speech*.py`) executes file-based STT and TTS. It resolves the configured `speech_to_text` or `text_to_speech` binding through `TaskModelService`, merges stored options with backend schema defaults, parses the target, and routes to either a provider-backed speech HTTP client or an optional local speech executor hook. STT preparation follows the target: local engines decode the original recording directly, while Provider requests validate the input and select a supported representation. The service owns input limits for every caller and the HTTP edge also enforces the per-upload limit (Transcription input below).
 
 This domain owns speech wire payloads and runtime artifacts; it does not own task-target discovery, settings validation, chat message persistence, or generic attachments. Provider execution supports OpenAI-compatible audio endpoints, OpenRouter's audio endpoints, Mistral's native file transcription and speech synthesis endpoints, and Google's Gemini `generateContent` (Google route below).
 
@@ -58,15 +58,21 @@ Speech execution writes durable Model Usage through the Runtime-injected recorde
 `speech_input.py` owns bounded PyAV decoding and Provider input preparation. File
 names and supplied media types do not establish the format: container and codec
 must agree with the supported source shape. A Provider-supported original within
-the target's byte budget is fully decoded for validation, then sent byte-for-byte
-unchanged with a canonical `recording.<format>` name and media type. Unsupported
-sources, mixed audio/video containers, and originals over the target's byte budget
-use the configured WAV/FLAC fallback in one decode-and-encode pass. No HTTP request
-is sent if validation or conversion fails.
+the target's byte budget is fully decoded for validation and sent with a canonical
+`recording.<format>` name and media type. On the Google, OpenAI, OpenRouter and
+Mistral routes, mono or stereo PCM16 WAV of at least 128 KiB can travel as FLAC
+when it is smaller, keeping the sample values, sample rate and channel order.
+Custom WAV keeps the original WAV. Supported compressed audio is forwarded directly.
+Unsupported sources, mixed audio/video containers, and originals over the target's
+byte budget use the configured WAV/FLAC conversion. No HTTP request is sent if
+validation or required conversion fails.
 
 When HTTP 400, 415 or 422 explicitly rejects the prepared audio format, the same
 STT target can receive the configured WAV/FLAC conversion and then the remaining
-supported lossless format. Each rejected format is tried once. A successful repair
+supported lossless format. A WAV repacked by the server can be retried as the
+original WAV. With the compatibility profile, rejected mono or stereo PCM16 FLAC
+can be wrapped in WAV at its original sample rate when it fits. Each rejected format
+is tried once. A successful repair
 remembers the rejected inputs for one hour, keyed by target, account, endpoint and
 options. Unrelated validation errors, rejected output formats and ambiguous
 responses never authorize resubmission. STT POSTs use the non-idempotent request
@@ -550,7 +556,7 @@ Missing STT bindings and Provider request failures are logged through `vbot.spee
 
 - STT consumes complete recordings; TTS can deliver early PCM playback while retaining one complete artifact. Realtime voice sessions and partial STT streaming are outside this domain.
 - Transcription decoding/conversion depends on PyAV from the `[server]` dependency group; its binary wheels carry FFmpeg support for decoding browser WebM/Opus input and encoding the WAV/PCM16 and FLAC/PCM16 fallback profiles. It runs on bounded workers outside the server Event Loop (Transcription input above).
-- The built-in conversion profiles are `compatibility` (WAV, mono PCM16, 16 kHz) and `high_quality` (FLAC, mono PCM16, 48 kHz); `custom` accepts WAV or FLAC at 16, 24, or 48 kHz. These remain stored profiles, but apply only when Provider input needs conversion; accepted originals and local STT bypass them. Settings labels describe the concrete presets without implying that upsampling improves recognition. The profile is live-read per Provider preparation; the input-size limit remains restart-applied.
+- The built-in conversion profiles are `compatibility` (mono PCM16 at 16 kHz, with FLAC preferred on the routes listed above and WAV available for format repair) and `high_quality` (FLAC, mono PCM16, 48 kHz). `custom` accepts WAV or FLAC at 16, 24, or 48 kHz. The stored compatibility value `format: "wav"` identifies its WAV fallback. Local STT ignores the profiles. The profile is live-read per Provider preparation and the input-size limit is restart-applied.
 - Binary audio transport stays outside JSON-RPC. Accessors use dedicated HTTP endpoints for recording upload and synthesized audio download.
 - The speech HTTP client is not the chat adapter stack. Provider-specific chat behavior, debug capture, streaming behavior, or message formatting changes do not automatically apply here.
 - Local speech imports remain dependency-free; dependency availability does not promise GPU/model readiness. Device, checkpoint and memory errors are reported during execution as `SpeechExecutionError`; missing extras remain `SpeechUnsupportedTargetError`.
