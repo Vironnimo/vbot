@@ -5,12 +5,15 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 
+from core.tools._web_vendor_http import open_vendor_client
 from core.utils.http_status import parse_retry_after
-from core.utils.tls import shared_ssl_context
+
+if TYPE_CHECKING:
+    from core.providers.http import ProviderHTTPTransports
 
 _MAX_BYTES = 12 * 1024 * 1024
 _DATA_URI = re.compile(
@@ -96,17 +99,23 @@ def _request(
 
 
 async def _post(
-    endpoint: str, headers: dict[str, str], payload: dict[str, Any], provider: str
+    endpoint: str,
+    headers: dict[str, str],
+    payload: dict[str, Any],
+    provider: str,
+    pools: ProviderHTTPTransports | None,
 ) -> dict[str, Any]:
     # A timeout after sending a billable POST is ambiguous. Do not silently
     # retry it (or send it to a second vendor) and risk duplicate charges.
     try:
         async with (
             asyncio.timeout(65),
-            httpx.AsyncClient(
+            open_vendor_client(
+                pools=pools,
+                service="web-fetch-service",
+                provider=provider,
+                request_headers=headers,
                 timeout=httpx.Timeout(60, connect=5),
-                follow_redirects=False,
-                verify=shared_ssl_context(),
             ) as client,
             client.stream("POST", endpoint, headers=headers, json=payload) as response,
         ):
@@ -146,9 +155,16 @@ async def _post(
     return result
 
 
-async def fetch_service(provider: str, key: str, url: str, output: str) -> dict[str, Any]:
+async def fetch_service(
+    provider: str,
+    key: str,
+    url: str,
+    output: str,
+    *,
+    pools: ProviderHTTPTransports | None = None,
+) -> dict[str, Any]:
     endpoint, headers, payload = _request(provider, key, url, output)
-    result = await _post(endpoint, headers, payload, provider)
+    result = await _post(endpoint, headers, payload, provider, pools)
     if provider == "firecrawl":
         row = result.get("data")
         if result.get("success") is False or not isinstance(row, dict):

@@ -219,6 +219,8 @@ def _steps(runtime: Runtime) -> Iterator[_Step]:
         yield _Step("command_analysis", None, checker.aclose)
     if (page_browser := runtime._page_browser) is not None:
         yield _Step("page_browser", page_browser.close, page_browser.aclose)
+    if (web_http := runtime._web_http_transports) is not None:
+        yield _Step("web_http_transports", web_http.abort, web_http.aclose)
     if (keep_awake := runtime._keep_awake) is not None:
         yield _Step("keep_awake", keep_awake.close, keep_awake.close)
     if (scratch := runtime._scratch_areas) is not None:

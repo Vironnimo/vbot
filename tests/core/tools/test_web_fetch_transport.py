@@ -7,6 +7,7 @@ import asyncio
 import ipaddress
 import logging
 import re
+import threading
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -656,6 +657,7 @@ async def test_server_or_ambiguous_failures_never_change_the_dns_pin(
         ),
         ("text/html", b"<p>Gr\xc3\xbc\xc3\x9fe aus K\xc3\xb6ln</p>", "Grüße aus Köln"),
         ("text/plain", b"Gr\xfc\xdfe \x93aus\x94 K\xf6ln", "Grüße \u201caus\u201d Köln"),
+        ("text/plain", b"Gr\xfc\xdfe " * 12000, "Grüße"),
         # A codec label that names no page charset falls back to detection.
         ("text/plain; charset=idna", b"Gr\xc3\xbc\xc3\x9fe aus K\xc3\xb6ln", "Grüße aus Köln"),
         (
@@ -670,6 +672,7 @@ async def test_server_or_ambiguous_failures_never_change_the_dns_pin(
         "meta-charset",
         "undeclared-utf-8",
         "undeclared",
+        "large-body",
         "failing-codec",
         "rewriting-codec",
     ],
@@ -679,11 +682,21 @@ async def test_bodies_are_decoded_as_a_browser_decodes_them(
 ) -> None:
     response = StreamingResponse([body], headers={"Content-Type": content_type})
     monkeypatch.setattr(curl_cffi.requests, "AsyncSession", lambda **_: StreamingSession(response))
+    decode = public_http._decoded
+    decoding_threads: list[int] = []
+
+    def record_decoding_thread(content: bytes, media_type: str) -> str:
+        decoding_threads.append(threading.get_ident())
+        return decode(content, media_type)
+
+    monkeypatch.setattr(public_http, "_decoded", record_decoding_thread)
 
     result = await fetch(tmp_path, {"url": "https://example.com/stream"})
 
     content = assert_success_envelope(result)["content"]
     assert text in content and "\ufffd" not in content
+    (decoding_thread,) = decoding_threads
+    assert (decoding_thread == threading.get_ident()) == (len(body) < 64 * 1024)
 
 
 @pytest.mark.asyncio
