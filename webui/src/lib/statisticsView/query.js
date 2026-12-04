@@ -32,6 +32,7 @@ export function statisticsTabShowsReport(tab) {
 const TAB_SECTIONS = Object.freeze({
   overview: Object.freeze(['overview']),
   usage: Object.freeze(['usage']),
+  calls: Object.freeze(['usage']),
   runs: Object.freeze(['runs']),
   tools: Object.freeze(['tools', 'skills']),
   extensions: Object.freeze(['extensions']),
@@ -40,6 +41,8 @@ const TAB_SECTIONS = Object.freeze({
   // the Overview's own report.
   activity: Object.freeze(['activity']),
 });
+
+const USAGE_DETAILS = Object.freeze({ usage: 'summary', calls: 'calls' });
 
 // Places of retired tabs open the tab that now holds their content.
 const RETIRED_PLACES = Object.freeze({
@@ -170,7 +173,10 @@ export class StatisticsReportQuery {
 
   get key() {
     const period = this.range === 'period' ? `|${this.periodStartedAt}` : '';
-    return `${statisticsTabSections(this.tab).join('+')}|${this.range}|${this.timeZone}${period}`;
+    const detail = Object.hasOwn(USAGE_DETAILS, this.tab)
+      ? `|${USAGE_DETAILS[this.tab]}`
+      : '';
+    return `${statisticsTabSections(this.tab).join('+')}|${this.range}|${this.timeZone}${period}${detail}`;
   }
 
   params(now = Date.now()) {
@@ -180,6 +186,9 @@ export class StatisticsReportQuery {
         : statisticsWindow(this.range, this.timeZone, now)),
       timezone: this.timeZone,
       sections: [...statisticsTabSections(this.tab)],
+      ...(Object.hasOwn(USAGE_DETAILS, this.tab)
+        ? { usage_detail: USAGE_DETAILS[this.tab] }
+        : {}),
     };
   }
 }

@@ -9,7 +9,7 @@ resolution uses the resolver's own async API.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import replace
 from typing import Any, cast
 
@@ -473,87 +473,129 @@ def _session_list_filters(params: JsonObject) -> SessionListFilters:
     )
 
 
-def _session_list_rows(
-    state: Any,
-    summaries: Sequence[JsonObject],
-    agent_policy: Callable[[str | None, str], Any],
-) -> list[JsonObject]:
-    """Shape Session summaries as ``session.list`` rows.
+class _SessionListProjection:
+    """Share one view of inherited Compaction Policy across every page in a reply."""
 
-    Each row names its owner as ``agent_address`` and carries whether a Run is
-    active, its Session activity (``activity_state``, ``work_started_at`` and
-    ``waiting_for``, as in ``session_activity_changed``) and its effective
-    Compaction Policy.
-    """
-    load_global_policy = _global_compaction_policy_loader(state)
-    run_manager = state.runtime.chat_run_manager
-    activity = session_activity_service(state)
-    sessions = [dict(summary) for summary in summaries]
-    for session in sessions:
-        session_id = session.get("id")
-        session_agent_id = session.pop("agent_id", None)
-        raw_project_id = session.pop("project_id", None)
-        if not isinstance(session_agent_id, str):
-            continue
-        session_project_id = raw_project_id if isinstance(raw_project_id, str) else None
-        session["agent_address"] = format_agent_address(session_agent_id, session_project_id)
-        session["has_active_run"] = isinstance(session_id, str) and (
-            run_manager.active_run(
-                agent_id=session_agent_id, session_id=session_id, project_id=session_project_id
+    def __init__(self, state: Any, *, compact: bool) -> None:
+        self._state = state
+        self._compact = compact
+        self._run_manager = state.runtime.chat_run_manager
+        self._activity = session_activity_service(state)
+        self._load_global_policy = _global_compaction_policy_loader(state)
+        self._global: JsonObject | None = None
+        self._agent_policies: dict[str, JsonObject | None] = {}
+
+    def page(self, page: SessionListPage) -> JsonObject:
+        return {
+            "sessions": self.rows(page.sessions),
+            "pinned": self.rows(page.pinned),
+            "next_cursor": _session_list_cursor_payload(page.next_cursor),
+            "total_count": page.total_count,
+        }
+
+    def shared_fields(self) -> JsonObject:
+        if not self._compact:
+            return {}
+        return {
+            "compaction_policy_defaults": {
+                "global": self._global,
+                "agents": {
+                    address: policy
+                    for address, policy in self._agent_policies.items()
+                    if policy is not None
+                },
+            }
+        }
+
+    def _inherited_policy(
+        self, agent_address: str, agent_id: str, project_id: str | None
+    ) -> JsonObject:
+        if agent_address not in self._agent_policies:
+            configured = _listed_agent_policy(self._state, project_id, agent_id)
+            self._agent_policies[agent_address] = (
+                effective_compaction_policy(None, configured, self._load_global_policy)
+                if isinstance(configured, dict)
+                else None
             )
-            is not None
-        )
-        current = (
-            activity.state(SessionAddress(session_project_id, session_agent_id, session_id))
-            if activity is not None and isinstance(session_id, str)
-            else IDLE
-        )
-        session["activity_state"] = current.state
-        session["work_started_at"] = (
-            format_canonical_timestamp(current.work_started_at)
-            if current.work_started_at is not None
-            else None
-        )
-        session["waiting_for"] = waiting_for_payload(current.waiting_for)
-        override = session.pop(COMPACTION_POLICY_META_KEY, None)
-        session["compaction_policy_override"] = (
-            dict(override) if isinstance(override, dict) else None
-        )
-        session["compaction_policy_effective"] = effective_compaction_policy(
-            override, agent_policy(session_project_id, session_agent_id), load_global_policy
-        )
-    return sessions
+        policy = self._agent_policies[agent_address]
+        if policy is not None:
+            return policy
+        if self._global is None:
+            self._global = effective_compaction_policy(None, None, self._load_global_policy)
+        return self._global
 
-
-def _listed_agent_policies(state: Any) -> Callable[[str | None, str], Any]:
-    """Resolve the Compaction Policy of each Agent a cross-Agent list meets, once.
-
-    A Session can outlive its Agent's definition (a Team member its Project no
-    longer defines); its rows then fall back to the global policy.
-    """
-    resolver = state.runtime.agent_resolver
-    policies: dict[tuple[str | None, str], Any] = {}
-
-    def policy(project_id: str | None, agent_id: str) -> Any:
-        key = (project_id, agent_id)
-        if key not in policies:
-            try:
-                if project_id is not None:
-                    project = state.runtime.projects.get(project_id)
-                    if project.ssh_directory is not None:
-                        policies[key] = project.overrides.get(agent_id, {}).get("compaction_policy")
-                        return policies[key]
-                # Repointing a local Project while rows are being rendered must
-                # never open an SSH connection on the Session database worker.
-                with ssh_work_scope(False):
-                    agent = resolver.resolve_agent(project_id, agent_id, require_model=False)
-            except AgentResolutionError, ProjectNotFoundError, SshProjectAccessError:
-                policies[key] = None
+    def rows(self, summaries: Sequence[JsonObject]) -> list[JsonObject]:
+        rows = []
+        for summary in summaries:
+            session = (
+                {
+                    field: value
+                    for field, value in summary.items()
+                    if value is not None or field == "working_project_id"
+                }
+                if self._compact
+                else dict(summary)
+            )
+            session_id = session.get("id")
+            agent_id = session.pop("agent_id", None)
+            raw_project_id = session.pop("project_id", None)
+            if not isinstance(agent_id, str):
+                rows.append(session)
+                continue
+            project_id = raw_project_id if isinstance(raw_project_id, str) else None
+            address = session["agent_address"] = format_agent_address(agent_id, project_id)
+            active = isinstance(session_id, str) and (
+                self._run_manager.active_run(
+                    agent_id=agent_id, session_id=session_id, project_id=project_id
+                )
+                is not None
+            )
+            if active or not self._compact:
+                session["has_active_run"] = active
+            current = (
+                self._activity.state(SessionAddress(project_id, agent_id, session_id))
+                if self._activity is not None and isinstance(session_id, str)
+                else IDLE
+            )
+            if current.state != "idle" or not self._compact:
+                session["activity_state"] = current.state
+            if current.work_started_at is not None:
+                session["work_started_at"] = format_canonical_timestamp(current.work_started_at)
+            elif not self._compact:
+                session["work_started_at"] = None
+            if current.waiting_for or not self._compact:
+                session["waiting_for"] = waiting_for_payload(current.waiting_for)
+            override = session.pop(COMPACTION_POLICY_META_KEY, None)
+            if isinstance(override, dict):
+                session["compaction_policy_override"] = dict(override)
+                session["compaction_policy_effective"] = effective_compaction_policy(
+                    override, None, self._load_global_policy
+                )
             else:
-                policies[key] = getattr(agent, "compaction_policy", None)
-        return policies[key]
+                inherited = self._inherited_policy(address, agent_id, project_id)
+                if not self._compact:
+                    session["compaction_policy_override"] = None
+                    session["compaction_policy_effective"] = inherited
+            rows.append(session)
+        return rows
 
-    return policy
+
+def _listed_agent_policy(state: Any, project_id: str | None, agent_id: str) -> Any:
+    """Resolve the Agent's Policy for listing, falling back for a removed Agent."""
+    try:
+        if project_id is not None:
+            project = state.runtime.projects.get(project_id)
+            if project.ssh_directory is not None:
+                return project.overrides.get(agent_id, {}).get("compaction_policy")
+        # Repointing a local Project during a list must avoid opening an SSH
+        # connection on the Session database worker.
+        with ssh_work_scope(False):
+            agent = state.runtime.agent_resolver.resolve_agent(
+                project_id, agent_id, require_model=False
+            )
+    except AgentResolutionError, ProjectNotFoundError, SshProjectAccessError:
+        return None
+    return getattr(agent, "compaction_policy", None)
 
 
 def _session_project_grouping(state: Any) -> tuple[SessionProjectGrouping, tuple[str, ...]]:
@@ -577,15 +619,9 @@ def _session_project_grouping(state: Any) -> tuple[SessionProjectGrouping, tuple
     return grouping, visible
 
 
-def _session_list_page_payload(
-    state: Any, page: SessionListPage, agent_policy: Callable[[str | None, str], Any]
-) -> JsonObject:
-    return {
-        "sessions": _session_list_rows(state, page.sessions, agent_policy),
-        "pinned": _session_list_rows(state, page.pinned, agent_policy),
-        "next_cursor": _session_list_cursor_payload(page.next_cursor),
-        "total_count": page.total_count,
-    }
+def _session_list_page_payload(state: Any, page: SessionListPage, *, compact: bool) -> JsonObject:
+    projection = _SessionListProjection(state, compact=compact)
+    return {**projection.page(page), **projection.shared_fields()}
 
 
 async def _list_sessions(state: Any, params: JsonObject) -> JsonObject:
@@ -594,6 +630,7 @@ async def _list_sessions(state: Any, params: JsonObject) -> JsonObject:
         rpc_request_fields("session.list"),
         "session.list",
     )
+    compact = _optional_bool(params, "compact", default=False)
     if sum(key in params for key in ("agent_id", "agent_ids", "working_project_id")) > 1:
         raise RpcError(
             RPC_ERROR_INVALID_REQUEST,
@@ -611,7 +648,7 @@ async def _list_sessions(state: Any, params: JsonObject) -> JsonObject:
             raise RpcError(
                 RPC_ERROR_INVALID_REQUEST, "Parent and Working Project filters cannot be combined"
             )
-        return await _list_project_sessions(state, params, limit, cursor, filters)
+        return await _list_project_sessions(state, params, limit, cursor, filters, compact=compact)
     requested_addresses = (
         [_required_string(params, "agent_id")]
         if "agent_id" in params
@@ -672,7 +709,7 @@ async def _list_sessions(state: Any, params: JsonObject) -> JsonObject:
             filters=selected_filters,
             required_address=required_address,
         )
-        return _session_list_page_payload(state, page, _listed_agent_policies(state))
+        return _session_list_page_payload(state, page, compact=compact)
 
     try:
         return cast(JsonObject, await state.runtime.chat_sessions.run_async(load_sessions))
@@ -686,6 +723,8 @@ async def _list_project_sessions(
     limit: int,
     cursor: SessionListCursor | None,
     filters: SessionListFilters,
+    *,
+    compact: bool,
 ) -> JsonObject:
     """One page of the Sessions of every Agent that work in one Project group.
 
@@ -715,7 +754,7 @@ async def _list_project_sessions(
         page = state.runtime.chat_sessions.list_project_page(
             grouping, project_id, limit=limit, cursor=cursor, filters=filters
         )
-        return _session_list_page_payload(state, page, _listed_agent_policies(state))
+        return _session_list_page_payload(state, page, compact=compact)
 
     try:
         return cast(JsonObject, await state.runtime.chat_sessions.run_async(load_sessions))
@@ -738,6 +777,7 @@ async def _list_session_project_groups(state: Any, params: JsonObject) -> JsonOb
     _reject_unsupported(
         params, rpc_request_fields("session.project_groups"), "session.project_groups"
     )
+    compact = _optional_bool(params, "compact", default=False)
     limit = (
         _optional_positive_integer(params, "limit", max_value=SESSION_PROJECT_GROUP_MAX_LIMIT)
         or SESSION_PROJECT_GROUP_DEFAULT_LIMIT
@@ -749,15 +789,16 @@ async def _list_session_project_groups(state: Any, params: JsonObject) -> JsonOb
         pages = state.runtime.chat_sessions.list_project_groups(
             grouping, limit=limit, filters=filters
         )
-        agent_policy = _listed_agent_policies(state)
+        projection = _SessionListProjection(state, compact=compact)
         return {
             "groups": [
                 {
                     "project_id": project_id,
-                    **_session_list_page_payload(state, pages[project_id], agent_policy),
+                    **projection.page(pages[project_id]),
                 }
                 for project_id in (*visible, None)
-            ]
+            ],
+            **projection.shared_fields(),
         }
 
     try:

@@ -487,7 +487,6 @@ describe('SettingsView editor saving', () => {
     async (late) => {
       const settings = settingsPayload();
       settings.general.timezone = 'UTC';
-      settings.general.available_timezones = ['UTC', 'Europe/Berlin'];
       const backend = createSettingsRpcMock({
         settings,
         settingsUpdate: (params, current) =>
@@ -523,6 +522,7 @@ describe('SettingsView editor saving', () => {
         await flushAsyncUpdates();
       };
       const chooseTimezone = async () => {
+        await flushAsyncUpdates();
         const opening = openSearchableDropdown('settings-general-timezone');
         await vi.advanceTimersByTimeAsync(0);
         await opening;
@@ -564,7 +564,6 @@ describe('SettingsView editor saving', () => {
     async (field, firstEvent, page, initial, firstChoice) => {
       const settings = settingsPayload();
       settings.general[field] = initial;
-      settings.general.available_timezones = ['UTC', 'Europe/Berlin'];
       const firstSave = Promise.withResolvers();
       let writeCount = 0;
       const backend = createSettingsRpcMock({

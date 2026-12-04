@@ -233,6 +233,16 @@ async def test_settings_update_persists_sections_and_returns_the_full_settings_p
 
     # The response is the complete settings payload, read back from storage.
     assert result == await rpc_result(state, "settings.get")
+    compact = await rpc_result(
+        state,
+        "settings.update",
+        include_timezones=False,
+        server={"timezone": "Europe/Berlin"},
+        base={"server": {"timezone": "America/New_York"}},
+    )
+    assert "available_timezones" not in compact["general"]
+    assert compact["general"]["timezone"] == "Europe/Berlin"
+    assert "include_timezones" not in storage.load_settings()
     assert result["general"]["server"] == state.server_bind
     assert result["general"]["keep_awake"] is True
     assert result["general"]["timezone"] == "America/New_York"

@@ -96,9 +96,11 @@ async def test_agent_default_ssh_project_requires_operator_authority(tmp_path: P
 async def test_agent_crud_round_trip(tmp_path: Path) -> None:
     state = make_state(tmp_path, StubAdapter())
     state.runtime.chat_sessions.create("coder", session_id="current-one")
-    state.runtime.agents.update("coder", current_session_id="current-one")
+    state.runtime.agents.update("coder", current_session_id="current-one", temperature=0.0)
 
     [listed] = (await rpc_result(state, "agent.list"))["agents"]
+    compact_list = await rpc_result(state, "agent.list", compact=True)
+    [compact_agent] = compact_list["agents"]
     created = await rpc_result(state, "agent.create", id="writer", description="Drafts texts")
     updated = await rpc_result(
         state,
@@ -111,6 +113,20 @@ async def test_agent_crud_round_trip(tmp_path: Path) -> None:
     deleted = await rpc_result(state, "agent.delete", id="writer")
 
     assert listed["current_session_id"] == "current-one"
+    assert compact_agent["current_session_id"] == listed["current_session_id"]
+    assert compact_agent["config"]["temperature"] == 0.0
+    assert "top_p" not in compact_agent["config"]
+    assert "custom_system_prompt_enabled" not in compact_agent
+    assert "tool_access_default" not in compact_agent
+    assert compact_list["defaults"] == {
+        key: listed[key]
+        for key in (
+            "tool_access_default",
+            "tool_loading_default",
+            "allowed_skills_default",
+            "permission_rules_default",
+        )
+    }
     # Connections are chosen per Model binding, never stored on the Agent.
     assert "connection" not in listed
     assert "fallback_connection" not in listed

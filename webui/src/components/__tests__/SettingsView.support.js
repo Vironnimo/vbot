@@ -444,6 +444,9 @@ export function createSettingsRpcMock(options = {}) {
     if (method === 'settings.get') {
       return deepClone(currentSettings);
     }
+    if (method === 'settings.timezones') {
+      return { timezones: ['America/New_York', 'Europe/Berlin', 'UTC'] };
+    }
 
     if (method === 'recall.status') {
       return recallIndexStatus();

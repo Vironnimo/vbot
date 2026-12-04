@@ -83,6 +83,7 @@
   let overviewMetric = $state('cost');
   let activityMetric = $state('runs');
   let usageMetric = $state('cost');
+  let recentCallsOpen = $state(false);
   let extensionsVisible = $state(false);
 
   const locale = $derived(activeLocaleTag());
@@ -97,6 +98,14 @@
       : null,
   );
   const entry = $derived(query ? statisticsReport(query.key) : null);
+  const recentCallsQuery = $derived(
+    periodLoaded && reportTab === 'usage'
+      ? new StatisticsReportQuery('calls', range, timeZone, periodStartedAt)
+      : null,
+  );
+  const recentCallsEntry = $derived(
+    recentCallsQuery ? statisticsReport(recentCallsQuery.key) : null,
+  );
   const extensionsQuery = $derived(
     periodLoaded
       ? new StatisticsReportQuery(
@@ -165,6 +174,13 @@
     untrack(() => requestStatisticsReport(selected));
   });
 
+  $effect(() => {
+    const selected = recentCallsQuery;
+    if (recentCallsOpen && selected) {
+      untrack(() => requestStatisticsReport(selected));
+    }
+  });
+
   // The Extensions tab shows only when the Extensions section reports
   // Extension activity in the range. It is asked once the shown tab has its
   // answer, so it never delays that tab; until a range has its answer, the
@@ -196,6 +212,12 @@
     if (activityQuery) {
       requestStatisticsReport(activityQuery, { force: true });
     }
+    if (recentCallsOpen) refreshRecentCalls();
+  }
+
+  function refreshRecentCalls() {
+    if (recentCallsQuery)
+      requestStatisticsReport(recentCallsQuery, { force: true });
   }
 
   function showTab(tab) {
@@ -491,6 +513,12 @@
             <UsagePanel
               section={report.usage}
               bucket={report.window?.bucket}
+              bind:recentCallsOpen
+              recentCalls={recentCallsEntry?.report?.usage?.recent_calls}
+              recentCallsError={recentCallsEntry?.error
+                ? errorText(recentCallsEntry.error)
+                : ''}
+              onRetryRecentCalls={refreshRecentCalls}
               bind:dimension={usageDimension}
               bind:granularity
               bind:metric={usageMetric}

@@ -70,6 +70,7 @@ export {
 } from './api/events.js';
 export {
   getSettings,
+  listSettingsTimezones,
   listExtensionPages,
   listExtensionContributions,
   invokeExtensionContribution,

@@ -40,6 +40,14 @@ function overviewCalls() {
   return reportCalls().filter((params) => params.sections.includes('overview'));
 }
 
+function openRecentCalls() {
+  const disclosure = [...panel().querySelectorAll('summary')].find(
+    (item) => item.textContent.trim() === t('statistics.cost.recent'),
+  ).parentElement;
+  disclosure.open = true;
+  disclosure.dispatchEvent(new Event('toggle'));
+}
+
 describe('StatisticsView', () => {
   const suite = setupStatisticsViewSuite();
 
@@ -154,14 +162,8 @@ describe('StatisticsView', () => {
     });
     await waitForOverview();
 
-    // A failed call names why it failed: its failure class and HTTP status.
     const expectations = [
-      [
-        'usage',
-        ['usage'],
-        'Plan the release',
-        `${t('statistics.failureClass.rate_limit')} · 429`,
-      ],
+      ['usage', ['usage'], 'Plan the release'],
       ['runs', ['runs'], 'model-error-sentinel'],
       ['tools', ['tools', 'skills'], 'unused-skill-sentinel'],
       [
@@ -176,6 +178,16 @@ describe('StatisticsView', () => {
       await waitForCondition(() => panel().textContent.includes(sentinel));
       expect(navigation.place).toEqual([tab]);
       expect(reportCalls().at(-1).sections).toEqual(sections);
+      if (tab === 'usage') {
+        expect(reportCalls().at(-1).usage_detail).toEqual('summary');
+        expect(
+          reportCalls().some((params) => params.usage_detail === 'calls'),
+        ).toBe(false);
+        const failure = `${t('statistics.failureClass.rate_limit')} · 429`;
+        openRecentCalls();
+        await waitForCondition(() => panel().textContent.includes(failure));
+        expect(reportCalls().at(-1).usage_detail).toEqual('calls');
+      }
       if (failure) expect(panel().textContent).toContain(failure);
     }
     // Diagnostics opens with every block collapsed.
@@ -685,6 +697,8 @@ describe('StatisticsView', () => {
     expect(table('statistics.usage.topSessions').textContent).toContain(
       'Plan the release',
     );
+    openRecentCalls();
+    await waitForCondition(() => table('statistics.cost.recent'));
     expect(table('statistics.cost.recent').textContent).toContain('57');
     expect(table('statistics.usage.topRuns').textContent).toContain(
       'Second participant run',

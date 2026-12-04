@@ -1,6 +1,6 @@
 # Model list by usage
 
-Read this reference when you change how `model.list` orders Models by usage, the usage fields it adds, or how it picks `preferred_id` (`server/rpc/model_methods.py::_order_by_usage`).
+Read this reference when changing Model list projections, usage order or preferred Connections (`server/rpc/model_methods.py`).
 
 ## Why
 
@@ -13,8 +13,12 @@ An Agent told to "use deepseek flash" finds that Model at several Providers, and
 - Chat records the request origin at dispatch. The Usage import fills missing origins from the exact retained Session and its own Run before purge. Proven origin survives purge, Session moves and index rebuilds. Requests with unknown origin remain in Usage totals and are excluded from ranking.
 - `preferred_id` is `<id>::<connection>` for the Connection with the most requests for this Model among its usable allowed Connections, else the Provider's most-used such Connection (summed over all its Models), when that differs from the bare resolution; otherwise it equals `id`.
 - The response adds `sort: "usage"` and `usage_days`. When Statistics cannot be read (busy, failed), the list stays in name order with `sort: "name"` and `usage_unavailable: true`, and the failure is logged; Model listing never fails because of Statistics.
-- Without `sort`, or with `sort: "name"`, the response is unchanged: the WebUI and TUI read it.
+- The default `sort: "name"` orders Models by Provider id and Model id. The WebUI and TUI use that order.
 - `vbot model list` sends `sort: "usage"` unless `--sort name` is given and prints the groups under headings, with `requests:` per row and a `Note:` explaining `::<connection>` when any row carries one (`cli/model_management.py`).
+
+## Compact accessor projection
+
+`model.list {compact: true}` serves the WebUI pickers. Capability filters and Connection eligibility still evaluate the full facts. This projection leaves supported parameters, JSON mode and output modalities to `model.get`. An omitted effective context window equals the advertised window, an omitted `local` means false, and absent sampling recommendations and verification dates mean none. With usage order, omitted `usage` means zero calls and omitted `preferred_id` selects the bare id. Default list replies, including CLI JSON and Extension Services, carry the complete list fields.
 
 ## Favorites
 

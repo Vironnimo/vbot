@@ -70,7 +70,7 @@ async def show_session(state: Any, params: JsonObject) -> JsonObject:
     offset = _nonnegative(params, "offset") or 0
 
     def read() -> JsonObject:
-        from server.rpc.session_methods import _listed_agent_policies, _session_list_rows
+        from server.rpc.session_methods import _SessionListProjection
 
         sessions: ChatSessionManager = state.runtime.chat_sessions
         address = resolve_session(state, session_id, agent)
@@ -90,16 +90,16 @@ async def show_session(state: Any, params: JsonObject) -> JsonObject:
         )
         if page["next_cursor"] is not None:
             page["next_cursor"]["history_id"] = sessions.history_id
-        policies = _listed_agent_policies(state)
+        projection = _SessionListProjection(state, compact=False)
         metadata = sessions.summary(address)
         if metadata is None or sessions.get(address).generation_id != page["generation_id"]:
             raise SessionNotFoundError("Session changed while reading; read it again")
-        page["session"] = _session_list_rows(state, [metadata], policies)[0]
+        page["session"] = projection.rows([metadata])[0]
         if entry is None:
             children = sessions.list_summaries_page(
                 None, limit=10, filters=SessionListFilters(parent=address)
             )
-            page["subagents"] = _session_list_rows(state, children.sessions, policies)
+            page["subagents"] = projection.rows(children.sessions)
             page["subagent_count"] = children.total_count
         return page
 

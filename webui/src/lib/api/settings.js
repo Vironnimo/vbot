@@ -15,7 +15,21 @@ import { trackSettingsResponse } from '../settingsResponseOrder.js';
 import { WEBUI_BUILD_FILE, servedWebuiBuild } from '../webuiBuild.js';
 
 export function getSettings(options = {}) {
-  return trackSettingsResponse(rpc('settings.get', {}, options));
+  return trackSettingsResponse(
+    rpc('settings.get', { include_timezones: false }, options),
+  );
+}
+
+// Timezone names come from this server's tzdata and need one read per page.
+// Retire a failed request so opening Preferences again or clicking Retry works.
+let settingsTimezones;
+
+export function listSettingsTimezones() {
+  settingsTimezones ??= rpc('settings.timezones').catch((error) => {
+    settingsTimezones = undefined;
+    throw error;
+  });
+  return settingsTimezones;
 }
 
 export function listExtensionPages(options = {}) {
@@ -312,7 +326,9 @@ export function updateSettings(settings, options = {}) {
     'Settings update must be an object',
     'settings.update',
   );
-  return trackSettingsResponse(rpc('settings.update', settings, options));
+  return trackSettingsResponse(
+    rpc('settings.update', { ...settings, include_timezones: false }, options),
+  );
 }
 
 export function setServiceKey(params = {}, options = {}) {
@@ -322,7 +338,11 @@ export function setServiceKey(params = {}, options = {}) {
     'settings.set_service_key',
   );
   return trackSettingsResponse(
-    rpc('settings.set_service_key', params, options),
+    rpc(
+      'settings.set_service_key',
+      { ...params, include_timezones: false },
+      options,
+    ),
   );
 }
 
@@ -766,13 +786,14 @@ export function setExtensionSecret(params = {}, options = {}) {
 // One Statistics report: the requested `sections` (all without them) over
 // `since`/`until`, with calendar days in the IANA `timezone`.
 export function getStatisticsReport(
-  { since, until, timezone, sections, period } = {},
+  { since, until, timezone, sections, period, usage_detail } = {},
   options = {},
 ) {
   const params = {};
   if (since) params.since = since;
   if (until) params.until = until;
   if (period !== undefined) params.period = period;
+  if (usage_detail !== undefined) params.usage_detail = usage_detail;
   if (timezone) params.timezone = timezone;
   if (Array.isArray(sections) && sections.length > 0) {
     params.sections = [...sections];

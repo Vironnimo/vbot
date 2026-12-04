@@ -13,7 +13,11 @@
   import StatusChip from '../ui/StatusChip.svelte';
   import Toggle from '../ui/Toggle.svelte';
   import SearchableDropdown from '../SearchableDropdown.svelte';
-  import { listClients, updateSettings } from '$lib/api.js';
+  import {
+    listClients,
+    listSettingsTimezones,
+    updateSettings,
+  } from '$lib/api.js';
   import { resolveClientConnectionId } from '$lib/clientIdentity.js';
   import { activeLocaleTag, t } from '$lib/i18n.js';
   import { formatDateTimeInApplicationZone } from '$lib/dateTimePrefs.svelte.js';
@@ -30,6 +34,7 @@
   let {
     settings = null,
     page = 'system',
+    active = true,
     clientsRefreshToken = 0,
     onOpenSetupGuide = noop,
     onCommit = noop,
@@ -57,12 +62,28 @@
   let timezoneValue = $state(
     untrack(() => settings?.general?.timezone ?? 'UTC'),
   );
+  let timezones = $state(null);
+  let timezoneLoadFailed = $state(false);
   let timezoneOptions = $derived(
-    (settings?.general?.available_timezones ?? []).map((timezone) => ({
+    (timezones ?? [timezoneValue]).map((timezone) => ({
       value: timezone,
       label: timezone,
     })),
   );
+  $effect(() => {
+    if (page === 'preferences' && active && timezones === null)
+      void loadTimezones();
+  });
+
+  async function loadTimezones() {
+    timezoneLoadFailed = false;
+    try {
+      timezones = (await listSettingsTimezones()).timezones;
+    } catch {
+      timezoneLoadFailed = true;
+    }
+  }
+
   let baselineKeepAwake = untrack(() => keepAwakeValue);
   let baselineTimezone = untrack(() => timezoneValue);
   let savingField = null;
@@ -228,7 +249,10 @@
           <InfoHint text={t('settings.general.timezoneHelp')} />
         </div>
       </div>
-      <div class="s-row-control s-row-control--input">
+      <div
+        class="s-row-control s-row-control--input"
+        aria-busy={timezones === null && !timezoneLoadFailed}
+      >
         <SearchableDropdown
           id="settings-general-timezone"
           value={timezoneValue}
@@ -240,6 +264,14 @@
       </div>
     </div>
   </div>
+  {#if timezoneLoadFailed}
+    <Banner variant="error">
+      {t('settings.general.timezoneLoadError')}
+      <Button variant="tertiary" onClick={loadTimezones}
+        >{t('common.retry')}</Button
+      >
+    </Banner>
+  {/if}
 
   {@render saveFooter()}
 

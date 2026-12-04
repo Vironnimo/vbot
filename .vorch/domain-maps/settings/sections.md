@@ -4,6 +4,8 @@ The contracts of individual Settings sections and paths: per-section update sema
 
 The Settings RPC projects each `settings.get` and `settings.catalog` from one validated document while holding the Settings mutation lock. Bulk Connection listings freeze only the saved enablement overrides for that listing. The installed-browser label for Settings is reused for up to three seconds. The next Settings request reads the file through the normal storage freshness checks.
 
+The WebUI omits the timezone catalog with `include_timezones: false` on Settings reads and writes. The General page's Preferences panel reads `settings.timezones` when shown and shares one successful catalog for the page lifetime. Other Accessors and Extension Services receive the catalog by default. Both the catalog and server-side timezone validation use the server's IANA data.
+
 ## Live effects per section
 
 Live side effects come either from read-at-use accessors or from the shared Runtime Settings coordinator (`core/runtime/_settings.py`, `runtime.md`) used by both mutation surfaces: OpenRouter routing snapshots per Run, Skills directories reload, Recall reloads backend, Extension directories rebuild, disabled-set applies surgically, `keep_awake` toggles power request, application `timezone` updates Calendar and Cron, a changed `archive` section wakes the archive's retention sweep.

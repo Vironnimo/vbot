@@ -55,6 +55,7 @@ from server.rpc.event_bridge import publish_resource_changed
 from server.rpc.provider_access import _provider_settings_connection
 from server.rpc.validation import (
     _ensure_model_connection_supported,
+    _optional_bool,
     _reject_unsupported,
     _required_string,
     rpc_request_fields,
@@ -207,10 +208,16 @@ async def _patch_setting_paths(state: Any, params: JsonObject) -> JsonObject:
 
 async def _get_settings(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(params, rpc_request_fields("settings.get"), "settings.get")
+    include_timezones = _optional_bool(params, "include_timezones", default=True)
     try:
-        return await _settings_response(state)
+        return await _settings_response(state, include_timezones=include_timezones)
     except Exception as exc:
         raise _map_expected_error(exc) from exc
+
+
+async def _settings_timezones(_state: Any, params: JsonObject) -> JsonObject:
+    _reject_unsupported(params, frozenset(), "settings.timezones")
+    return {"timezones": list(await SETTINGS_RPC_WORKERS.run(available_timezone_names))}
 
 
 def _preserve_shared_access(runtime: Any, previous: JsonObject, candidate: JsonObject) -> None:
@@ -224,7 +231,9 @@ def _preserve_shared_access(runtime: Any, previous: JsonObject, candidate: JsonO
 
 
 async def _update_settings(state: Any, params: JsonObject) -> JsonObject:
+    include_timezones = _optional_bool(params, "include_timezones", default=True)
     sections = dict(params)
+    sections.pop("include_timezones", None)
     raw_base = sections.pop("base", None)
     try:
         settings_update = parse_settings_update(sections)
@@ -275,7 +284,7 @@ async def _update_settings(state: Any, params: JsonObject) -> JsonObject:
         await apply_saved_settings(
             state, previous_settings, saved_settings, refresh_sections=requested
         )
-        response = await _settings_response(state)
+        response = await _settings_response(state, include_timezones=include_timezones)
     except Exception as exc:
         raise _map_expected_error(exc) from exc
 
@@ -703,15 +712,17 @@ def _validate_recall_backend_known(runtime: Any, backend: str) -> None:
         )
 
 
-async def _settings_response(state: Any) -> JsonObject:
-    response = await SETTINGS_RPC_WORKERS.run(_settings_response_payload, state)
+async def _settings_response(state: Any, *, include_timezones: bool) -> JsonObject:
+    response = await SETTINGS_RPC_WORKERS.run(
+        _settings_response_payload, state, include_timezones=include_timezones
+    )
     response["debug"]["trace_count"] = await _trace_count(
         state.runtime, response["debug"]["trace_limit"]
     )
     return response
 
 
-def _settings_response_payload(state: Any) -> JsonObject:
+def _settings_response_payload(state: Any, *, include_timezones: bool) -> JsonObject:
     runtime = state.runtime
     raw_settings = runtime.storage.load_settings()
     effective = build_effective_settings(raw_settings)
@@ -731,7 +742,11 @@ def _settings_response_payload(state: Any) -> JsonObject:
             "build": runtime.build.to_payload(),
             "keep_awake": effective["server"]["keep_awake"],
             "timezone": effective["server"]["timezone"],
-            "available_timezones": list(available_timezone_names()),
+            **(
+                {"available_timezones": list(available_timezone_names())}
+                if include_timezones
+                else {}
+            ),
         },
         "providers": {
             "items": [
@@ -836,7 +851,10 @@ def _service_key_items(runtime: Any, credentials: Mapping[str, str]) -> list[Jso
 
 async def _set_service_key(state: Any, params: JsonObject) -> JsonObject:
     """Save (or, with an empty value, remove) one web service API key in the Secret Store."""
-    _reject_unsupported(params, {"api_key_env", "value"}, "settings.set_service_key")
+    _reject_unsupported(
+        params, {"api_key_env", "value", "include_timezones"}, "settings.set_service_key"
+    )
+    include_timezones = _optional_bool(params, "include_timezones", default=True)
     variable = _required_string(params, "api_key_env")
     if variable not in _SERVICE_KEY_VARIABLES:
         allowed = ", ".join(sorted(_SERVICE_KEY_VARIABLES))
@@ -875,7 +893,7 @@ async def _set_service_key(state: Any, params: JsonObject) -> JsonObject:
         # The Secret Store's status is part of the data store status.
         publish_resource_changed(state, RESOURCE_KIND_DATA_STORE)
     try:
-        return await _settings_response(state)
+        return await _settings_response(state, include_timezones=include_timezones)
     except Exception as exc:
         raise _map_expected_error(exc) from exc
 
@@ -956,6 +974,7 @@ def method_handlers() -> dict[str, RpcMethodHandler]:
             _get_settings_raw, lock_attribute="_settings_mutation_lock"
         ),
         "settings.get": serialized_read(_get_settings, lock_attribute="_settings_mutation_lock"),
+        "settings.timezones": _settings_timezones,
         "settings.values": serialized_read(
             _get_public_settings, lock_attribute="_settings_mutation_lock"
         ),

@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from contextlib import AsyncExitStack
 from dataclasses import replace
-from typing import Any, cast
+from typing import Any
 
 from core.agents import AgentPlacement, AgentStore, SoulFile
 from core.archive import ArchiveSubjectInUseError
@@ -91,10 +91,13 @@ _LOGGER = get_logger("server.rpc.agents")
 __all__ = ["ALLOWED_THINKING_EFFORTS", "MAX_TEMPERATURE", "MIN_TEMPERATURE"]
 
 
-async def _list_agents(state: Any) -> JsonObject:
+async def _list_agents(state: Any, params: JsonObject) -> JsonObject:
+    _reject_unsupported(params, rpc_request_fields("agent.list"), "agent.list")
+    compact = _optional_bool(params, "compact", default=False)
+
     def read() -> JsonObject:
         # Agent reads load agent.json and may repair a current Session pointer.
-        return _agent_list_response(state, state.runtime.agents.personal_roster())
+        return _agent_list_response(state, state.runtime.agents.personal_roster(), compact=compact)
 
     return await _run_agent_operation(state, read)
 
@@ -130,23 +133,36 @@ async def _reorder_agents(state: Any, params: JsonObject) -> JsonObject:
     return await _run_agent_operation(state, _agent_list_response, state, listing)
 
 
-def _agent_list_response(state: Any, listing: Any) -> JsonObject:
+def _agent_list_response(state: Any, listing: Any, *, compact: bool = False) -> JsonObject:
     """Blocking: an Agent payload resolves its Model's Connection."""
     defaults = AgentResponseDefaults.read(state) if listing.agents else None
-    return {
+    inherited = defaults.inherited_payload() if compact and defaults is not None else None
+    rows = []
+    for agent in listing.agents:
         # The roster read holds each Agent's persisted values: no file is read again.
-        "agents": [
-            _agent_response(
-                state,
-                agent,
-                listing.persisted[agent.id],
-                placement=listing.placements[agent.id],
-                defaults=defaults,
-            )
-            for agent in listing.agents
-        ],
-        "order_revision": listing.order_revision,
-    }
+        row = _agent_response(
+            state,
+            agent,
+            listing.persisted[agent.id],
+            placement=listing.placements[agent.id],
+            defaults=defaults,
+            include_shared_defaults=not compact,
+        )
+        if inherited is not None:
+            row = {field: value for field, value in row.items() if value is not None}
+            config = row["config"]
+            row["config"] = {field: value for field, value in config.items() if value is not None}
+            if row["tool_access"] == inherited["tool_access_default"]:
+                del row["tool_access"]
+            if row["allowed_skills"] == inherited["allowed_skills_default"]:
+                del row["allowed_skills"]
+            if not row["custom_system_prompt_enabled"]:
+                del row["custom_system_prompt_enabled"]
+        rows.append(row)
+    result: JsonObject = {"agents": rows, "order_revision": listing.order_revision}
+    if inherited is not None:
+        result["defaults"] = inherited
+    return result
 
 
 async def _get_agent(state: Any, params: JsonObject) -> JsonObject:
@@ -803,11 +819,8 @@ def _validate_thinking_effort(
 def method_handlers() -> dict[str, RpcMethodHandler]:
     """Return the registered agent RPC handlers."""
 
-    async def list_agents(state: Any, _params: dict[str, Any]) -> dict[str, Any]:
-        return cast(dict[str, Any], await _list_agents(state))
-
     return {
-        "agent.list": list_agents,
+        "agent.list": _list_agents,
         "agent.reorder": _reorder_agents,
         "agent.get": _get_agent,
         "agent.suggest_description": _suggest_agent_description,

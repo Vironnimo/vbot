@@ -1018,13 +1018,13 @@ describe('SettingsView', () => {
     it('persists the application timezone from General settings', async () => {
       const settings = settingsPayload();
       settings.general.timezone = 'UTC';
-      settings.general.available_timezones = [
-        'America/New_York',
-        'Europe/Berlin',
-        'UTC',
-      ];
-      await mountSettings({ settings });
+      await mountSettings(
+        { settings },
+        { navigation: createStandaloneNavigation(['system']) },
+      );
+      expect(rpcMock).not.toHaveBeenCalledWith('settings.timezones');
       await openSettingsSection('General', 'preferences');
+      expect(rpcMock).toHaveBeenCalledWith('settings.timezones');
 
       await openSearchableDropdown('settings-general-timezone');
       selectSearchableOption('settings-general-timezone', 'Europe/Berlin');

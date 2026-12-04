@@ -1132,6 +1132,7 @@ _REVIEWED_RULES = {
     "expected_profile_rules": "Reviewed permission changes require the approved effective rules.",
 }
 RPC_ONLY_FIELDS: dict[str, dict[str, str]] = {
+    "agent.list": {"compact": "Accessors can share defaults across the roster."},
     "agent.create": {**_AGENT_OPERATOR_FIELDS, **_REVIEWED_RULES},
     "agent.update": {**_AGENT_OPERATOR_FIELDS, **_INLINE_RULE_GUARD, **_REVIEWED_RULES},
     "project.detect": {"ssh_directory": "Only an operator chooses an SSH destination."},
@@ -1148,6 +1149,8 @@ RPC_ONLY_FIELDS: dict[str, dict[str, str]] = {
             "Extensions cannot create grants."
         ),
     },
+    "session.list": {"compact": "Accessors can share Compaction Policy across rows."},
+    "session.project_groups": {"compact": "Accessors can share Compaction Policy across rows."},
 }
 
 SERVICE_EXCLUSIONS = {

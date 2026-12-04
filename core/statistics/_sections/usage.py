@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
+from typing import Literal
 
 from core.statistics._projection import UNKNOWN_COST, hour_sql
 from core.statistics._rollups import USAGE_ORIGIN_SQL
@@ -28,6 +29,7 @@ from core.statistics._sections.common import (
 TOP_RUNS = 50
 TOP_SESSIONS = 50
 RECENT_CALLS = 50
+type UsageDetail = Literal["full", "summary", "calls"]
 
 
 # Each breakdown's key over usage cube rows ``a`` and their report units ``u``.
@@ -41,10 +43,12 @@ _DIMENSIONS = {
 }
 
 
-def build(context: ReportContext) -> JsonObject:
+def build(context: ReportContext, *, detail: UsageDetail = "full") -> JsonObject:
     units = context.units_table
+    if detail == "calls":
+        return {"recent_calls": _recent_calls(context, units)}
     runs, session_runs = _run_counts(context)
-    return {
+    result: JsonObject = {
         "totals": {
             **usage_totals(context).json(),
             **_first_token_percentiles(context, "''").get("", _empty_percentiles()),
@@ -55,8 +59,10 @@ def build(context: ReportContext) -> JsonObject:
         "series": _series(context),
         "top_runs": context.run_rows("1", RUN_COST_ORDER, TOP_RUNS),
         "top_sessions": _top_sessions(context, units, session_runs),
-        "recent_calls": _recent_calls(context, units),
     }
+    if detail == "full":
+        result["recent_calls"] = _recent_calls(context, units)
+    return result
 
 
 def _run_counts(context: ReportContext) -> tuple[dict[str, Counter[str]], Counter[int]]:

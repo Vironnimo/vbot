@@ -184,6 +184,97 @@ describe('rpc()', () => {
 // Each wrapper's wire contract: the RPC method (the first word of the case
 // label) and the params it sends, and the result it resolves to.
 describe('RPC wrappers', () => {
+  it('applies roster defaults without replacing an explicit Agent selection', async () => {
+    const shared = { mode: 'selected', allowed: ['read'] };
+    const own = { mode: 'selected', allowed: ['bash'] };
+    const defaults = {
+      tool_access_default: shared,
+      allowed_skills_default: ['*'],
+      tool_loading_default: { on_demand: true },
+      permission_rules_default: null,
+    };
+    const fetch = rpcFetch({
+      defaults,
+      agents: [
+        { id: 'one', config: {} },
+        {
+          id: 'two',
+          tool_access: own,
+          allowed_skills: [],
+          config: { tool_access: own },
+        },
+      ],
+      order_revision: 4,
+    });
+    const roster = await api.listAgents({ fetch });
+    expect(roster).not.toHaveProperty('defaults');
+    expect(roster.order_revision).toBe(4);
+    expect(roster.agents[0]).toMatchObject({
+      ...defaults,
+      tool_access: shared,
+      allowed_skills: ['*'],
+      config: {},
+    });
+    expect(roster.agents[1]).toMatchObject({
+      ...defaults,
+      tool_access: own,
+      allowed_skills: [],
+      config: { tool_access: own },
+    });
+  });
+
+  it('loads the timezone catalog on demand and retains a successful answer', async () => {
+    const catalog = { timezones: ['Europe/Berlin', 'UTC'] };
+    const fetch = rpcFetch(catalog);
+    fetch.mockRejectedValueOnce(new Error('offline'));
+    vi.stubGlobal('fetch', fetch);
+    try {
+      await expect(api.listSettingsTimezones()).rejects.toMatchObject({
+        code: RPC_ERROR_NETWORK,
+      });
+      const first = api.listSettingsTimezones();
+      expect(api.listSettingsTimezones()).toBe(first);
+      expect(await first).toEqual(catalog);
+      expect(await api.listSettingsTimezones()).toEqual(catalog);
+      expect(sentEnvelopes(fetch)).toEqual([
+        { method: 'settings.timezones', params: {} },
+        { method: 'settings.timezones', params: {} },
+      ]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('restores inherited Session policies without replacing explicit overrides', async () => {
+    const global = { enabled: true };
+    const perAgent = { enabled: false };
+    const override = { enabled: false, tail: 1024 };
+    const fetch = rpcFetch({
+      sessions: [{ id: 'one', agent_address: 'constructor' }],
+      pinned: [
+        { id: 'two', agent_address: 'coder' },
+        {
+          id: 'three',
+          agent_address: 'coder',
+          compaction_policy_effective: override,
+        },
+      ],
+      total_count: 3,
+      compaction_policy_defaults: { global, agents: { coder: perAgent } },
+    });
+    const page = await api.listSessions(
+      ['constructor', 'coder'],
+      {},
+      { fetch },
+    );
+    expect(page).not.toHaveProperty('compaction_policy_defaults');
+    expect(page.sessions[0].compaction_policy_effective).toEqual(global);
+    expect(page.pinned.map((row) => row.compaction_policy_effective)).toEqual([
+      perAgent,
+      override,
+    ]);
+  });
+
   it('shares overlapping catalog reads until completion or invalidation', async () => {
     const reads = [];
     const fetch = vi.fn(() => new Promise((resolve) => reads.push(resolve)));
@@ -674,6 +765,7 @@ describe('RPC wrappers', () => {
         ),
       {
         agent_ids: ['alpha', 'builder@vbot'],
+        compact: true,
         limit: 20,
         cursor,
         include_subagents: false,
@@ -691,12 +783,12 @@ describe('RPC wrappers', () => {
           { limit: 5, includeCron: false, includeChannels: false },
           o,
         ),
-      { limit: 5, include_cron: false, include_channels: false },
+      { compact: true, limit: 5, include_cron: false, include_channels: false },
     ],
     [
       'session.list (one Project group)',
       (o) => api.listProjectSessions(null, { limit: 10, cursor }, o),
-      { working_project_id: null, limit: 10, cursor },
+      { working_project_id: null, compact: true, limit: 10, cursor },
     ],
     [
       'session.activity_list',

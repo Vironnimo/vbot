@@ -899,9 +899,17 @@ function makeUsageReport(overrides = {}) {
 function routedRpc(usageReport = makeUsageReport(), reportFor = null) {
   return (method, params) => {
     if (method === 'statistics.report') {
-      return Promise.resolve(
+      const request = Promise.resolve(
         reportFor ? reportFor(params) : makeReport(params?.sections),
       );
+      if (!params?.usage_detail) return request;
+      return request.then((report) => {
+        const { recent_calls, ...summary } = report.usage;
+        return {
+          ...report,
+          usage: params.usage_detail === 'calls' ? { recent_calls } : summary,
+        };
+      });
     }
     if (method === 'provider.usage') return Promise.resolve(usageReport);
     if (method === 'provider.usage_history') {
