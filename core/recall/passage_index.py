@@ -965,9 +965,11 @@ def _count_pending(
     bounds, bound_parameters = time_bounds("p", since, until)
     conditions.extend(bounds)
     row = connection.execute(
+        # In a fully indexed store no candidate view needs to be enumerated.
+        "SELECT CASE WHEN EXISTS(SELECT 1 FROM pending_vectors) THEN ("
         "SELECT COUNT(*) FROM pending_vectors AS q "
         "JOIN passages AS p ON p.passage_ref = q.passage_ref "
-        f"WHERE {' AND '.join(conditions)}",
+        f"WHERE {' AND '.join(conditions)}) ELSE 0 END",
         (refs_parameter(refs), *bound_parameters),
     ).fetchone()
     return int(row[0])

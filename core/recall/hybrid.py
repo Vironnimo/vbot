@@ -14,7 +14,7 @@ import asyncio
 import dataclasses
 import hashlib
 from collections.abc import Callable
-from typing import Protocol, override
+from typing import NamedTuple, Protocol, override
 
 from core.recall._literal_search import (
     LITERAL_ONLY_REASON,
@@ -129,7 +129,7 @@ class HybridRecallBackend(CanonicalSessionRecallBackend):
             semantic_arm = None
         literal_page: RecallSearchPage | None = None
         semantic_page: RecallSearchPage | None = None
-        fused: list[RecallSearchHit] = []
+        fused: list[_RankedPassage] = []
 
         while True:
             literal_result, semantic_result = await asyncio.gather(
@@ -164,7 +164,10 @@ class HybridRecallBackend(CanonicalSessionRecallBackend):
             raise RecallSearchError(
                 "stale_cursor", "Session search source changed; repeat the search."
             )
-        selected = fused[request.offset : request.offset + request.limit]
+        selected = [
+            dataclasses.replace(item.hit, score=item.score, sources=item.sources)
+            for item in fused[request.offset : request.offset + request.limit]
+        ]
         reason = _degradation_reason(literal_page, semantic_page)
         total_sessions = max(
             literal_page.total_candidate_sessions if literal_page is not None else 0,
@@ -263,44 +266,44 @@ def _hybrid_unavailable() -> RecallSearchError:
     )
 
 
+class _RankedPassage(NamedTuple):
+    hit: RecallSearchHit
+    score: float
+    sources: tuple[str, ...]
+
+
 def _fuse_rrf(
     literal_page: RecallSearchPage | None,
     semantic_page: RecallSearchPage | None,
-) -> list[RecallSearchHit]:
-    hits_by_key: dict[tuple[str, str], RecallSearchHit] = {}
-    scores: dict[tuple[str, str], float] = {}
-    sources: dict[tuple[str, str], list[str]] = {}
+) -> list[_RankedPassage]:
+    ranked: dict[tuple[str, str], _RankedPassage] = {}
     for source, page in (("literal", literal_page), ("semantic", semantic_page)):
         if page is None:
             continue
-        seen: set[tuple[str, str]] = set()
+        sole_source = (source,)
         for rank, hit in enumerate(page.hits, start=1):
             key = (hit.session_id, hit.passage_id or hit.message_id)
-            if key in seen:
+            previous = ranked.get(key)
+            if previous is not None and source in previous.sources:
                 continue
-            seen.add(key)
-            scores[key] = scores.get(key, 0.0) + 1.0 / (_RRF_RANK_CONSTANT + rank)
-            if key not in hits_by_key or source == "literal":
-                hits_by_key[key] = hit
-            source_list = sources.setdefault(key, [])
-            if source not in source_list:
-                source_list.append(source)
-    fused = [
-        dataclasses.replace(hit, score=scores[key], sources=tuple(sources[key]))
-        for key, hit in hits_by_key.items()
-    ]
-    fused.sort(
-        key=lambda hit: (
-            -hit.score,
-            hit.session_id,
-            hit.passage_id or hit.message_id,
-        )
+            score = 1.0 / (_RRF_RANK_CONSTANT + rank)
+            ranked[key] = (
+                _RankedPassage(hit, score, sole_source)
+                if previous is None
+                else _RankedPassage(previous.hit, previous.score + score, ("literal", "semantic"))
+            )
+    return sorted(
+        ranked.values(),
+        key=lambda item: (
+            -item.score,
+            item.hit.session_id,
+            item.hit.passage_id or item.hit.message_id,
+        ),
     )
-    return fused
 
 
 def _rrf_page_is_stable(
-    fused: list[RecallSearchHit],
+    fused: list[_RankedPassage],
     literal_page: RecallSearchPage | None,
     semantic_page: RecallSearchPage | None,
     needed: int,
