@@ -51,11 +51,7 @@ The WebUI is vBot's Svelte accessor: it presents server-owned state and sends us
 - In WebUI code, eslint forbids a mutable `Map` in Svelte derived contexts (`svelte/prefer-svelte-reactivity`, enabled by the Svelte plugin's recommended config in `webui/eslint.config.js`) - group with plain objects.
 - Debug inspection and probes require Debug Mode; Settings -> Debug remains available while it is off.
 - Only the Chat timeline scrolls Chat; native `title` attributes are not product help; `reasoning_meta` never leaks into rendering or client persistence; untrusted content renders only through safe text/Markdown/media paths, and attachment paths never become filesystem addressing.
-- Production builds minify with **Terser**, not Vite's default esbuild, which breaks xterm 6 at runtime (`tools/terminal.md`); changing the minifier requires a real built-browser TUI check, not just Vitest.
-- Third-party `codeSplitting` groups in `webui/vite.config.js` use `entriesAware` to keep libraries used only by lazy views deferred. Direct dynamic imports (`@xterm/*`, `tldts`) remain outside those groups. Check the full static import graph when changing grouping; individual chunk sizes do not show startup cost.
 - I18n (PROJECT.md -> I18n): `i18n.js` owns visible-string resolution and composes the domain catalogs in `lib/i18n/`, rejecting duplicate keys; `registerCatalog(entries)` adds an Extension page's own catalog at page startup and rejects keys the core catalog or an earlier registration already defines. `t(key, values)` renders the active-locale entry, else the English entry, with `{name}` placeholders filled from `values`; a key without an entry renders as the raw key, so every new key needs its entry in `lib/i18n/<domain>.js` (or in the Extension page's `ui/i18n.js`). The one fallback form is `tOr(key, fallback, values)` for a composed key built from a server-sent code (log levels, Local Speech codes, Provider ids, prompt block ids): a code without an entry renders `fallback`, usually the code itself. Composed keys over a fixed WebUI list use `t` and need an entry for every value. Modules import `t` from `lib/i18n.js` and call it directly; no function receives it as an injected parameter. Keys stay statically visible: a table or conditional passes one literal-key `t()` call per entry or branch (label thunks such as `label: () => t('navigation.chat')`), never a key held in a variable. `lib/__tests__/i18nCatalog.guard.test.js` enforces these rules over `webui/src` and `resources/extensions/*/ui`, including unused catalog entries, placeholders the call's literal params object does not supply, and composed keys missing from its `COMPOSED_KEYS` table. Never reuse a view-specific catalog key for generic text: its view-specific catalog string renders everywhere the key is reused.
-
-The update notice and Settings version open the changelog dialog. The browser remembers the running version for the post-update notice (`webui/app-shell.md`).
 
 ## References
 
@@ -73,5 +69,5 @@ Read when the task matches.
 - Settings, Providers and Model pickers, Extensions, Skills view, Agents, onboarding, appearance, logs, channels, Desktop Voice, Access & devices, named credentials, credential texts, Agent Secrets -> `webui/settings.md`
 - Projects management view/discovery/scans/Team rows/overrides -> `webui/projects.md`
 - The Settings Archive page (retention, archived items, entry sub-pages) or the delete dialogs' permanent option -> `webui/archive.md`
-
+- Changing the production build: the minifier or `codeSplitting` groups in `webui/vite.config.js` -> `webui/build.md`
 - External history reads, imports and continuation -> `external-history.md`

@@ -1,6 +1,6 @@
 # Extension Activity, Group Usage and Session Tree Usage
 
-How Statistics attributes Extension-owned Sessions (`extension:<owner>` actors, participant slices, the report's Extension activity), how `StatisticsService.group_usage` reports one owner group, and how `statistics.session_usage` sums one Session tree.
+Group usage lives in `core/statistics/_group_usage.py`. How Statistics attributes Extension-owned Sessions (`extension:<owner>` actors, participant slices, the report's Extension activity), how `StatisticsService.group_usage` reports one owner group, and how `statistics.session_usage` sums one Session tree.
 
 ## Extension activity
 
