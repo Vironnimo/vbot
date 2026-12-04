@@ -8,11 +8,17 @@ export function isSignedFileUrl(url) {
   );
 }
 
-export function imagePreviewUrl(url, width = 320) {
-  return isSignedFileUrl(url) ||
-    /^\/api\/attachments\/[a-z0-9][a-z0-9_-]{0,127}$/i.test(url)
-    ? `${url}?w=${width}`
-    : url;
+export function imagePreviewUrl(
+  url,
+  width = 320,
+  { allowOriginalFallback = true } = {},
+) {
+  if (isSignedFileUrl(url)) return `${url}?w=${width}`;
+  if (!/^\/api\/attachments\/[a-z0-9][a-z0-9_-]{0,127}$/i.test(url)) {
+    return url;
+  }
+  const fallback = allowOriginalFallback ? '' : '&fallback=false';
+  return `${url}?w=${width}${fallback}`;
 }
 
 export function isSpeechPlaybackUrl(url) {

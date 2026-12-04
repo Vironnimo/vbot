@@ -585,6 +585,11 @@ describe('ChatAssistantRun', () => {
       expect(document.querySelector('#app-tooltip').dataset.floatingOpen).toBe(
         'false',
       );
+      thumbnail.querySelector('img').dispatchEvent(new Event('error'));
+      card.querySelector('img').dispatchEvent(new Event('error'));
+      flushSync();
+      expect(thumbnail.querySelector('img').hidden).toBe(true);
+      expect(card.textContent.trim()).toBe(t('chat.image.previewUnavailable'));
       thumbnail.click();
       flushSync();
       const viewer = document.querySelector('[role="dialog"]');

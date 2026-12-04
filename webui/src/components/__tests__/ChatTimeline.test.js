@@ -467,27 +467,51 @@ describe('ChatTimeline messages', () => {
       trigger.remove();
     });
 
-    it('shows a signed image preview in Markdown and opens the original on click', () => {
-      timeline.render(
-        sessionWithOutput(
-          '![chart.png](/api/files/image.signature)\n\n[report.txt](/api/files/file-token)',
-        ),
-      );
+    it.each(['image', 'fallback link'])(
+      'opens the original signed Markdown image from its %s',
+      (triggerKind) => {
+        timeline.render(
+          sessionWithOutput(
+            '![chart.png](/api/files/image.signature)\n\n[report.txt](/api/files/file-token)',
+          ),
+        );
 
-      const image = document.querySelector('.assistant-run .msg-markdown img');
-      const link = document.querySelector('.assistant-run .msg-markdown a');
-      expect(image.getAttribute('src')).toBe(
-        '/api/files/image.signature?w=640',
-      );
-      expect(link.textContent).toBe('report.txt');
-      expect(link.getAttribute('href')).toBe('/api/files/file-token');
+        const image = document.querySelector(
+          '.assistant-run .msg-markdown img',
+        );
+        const link = document.querySelector('.assistant-run .msg-markdown a');
+        expect(image.getAttribute('src')).toBe(
+          '/api/files/image.signature?w=640',
+        );
+        expect(link.textContent).toBe('report.txt');
+        expect(link.getAttribute('href')).toBe('/api/files/file-token');
+        expect(document.querySelector('[data-image-fallback]')).toBeNull();
 
-      image.click();
-      flushSync();
-      expect(
-        document.querySelector('.image-lightbox__image').getAttribute('src'),
-      ).toBe('/api/files/image.signature');
-    });
+        let trigger = image;
+        if (triggerKind === 'fallback link') {
+          image.dispatchEvent(new Event('error'));
+          const fallback = document.querySelector('a[data-image-fallback]');
+          expect(image.hidden).toBe(true);
+          expect(fallback.getAttribute('href')).toBe(
+            '/api/files/image.signature',
+          );
+          expect(fallback.textContent).toContain(image.alt);
+          fallback.focus();
+          trigger = fallback;
+        }
+        expect(document.querySelector('.image-lightbox')).toBeNull();
+        trigger.click();
+        flushSync();
+        expect(
+          document.querySelector('.image-lightbox__image').getAttribute('src'),
+        ).toBe('/api/files/image.signature');
+        if (triggerKind === 'fallback link') {
+          document.querySelector('.image-lightbox__close').click();
+          flushSync();
+          expect(document.activeElement).toBe(trigger);
+        }
+      },
+    );
 
     it.each([
       ['an image larger than the viewport', [4000, 3000], [800, 600], true],

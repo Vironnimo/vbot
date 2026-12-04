@@ -53,7 +53,9 @@
         <span class="tool-media-preview__frame">
           {#if item.kind === 'image'}
             <img
-              src={imagePreviewUrl(item.src)}
+              src={imagePreviewUrl(item.src, 320, {
+                allowOriginalFallback: false,
+              })}
               alt=""
               loading="lazy"
               onerror={(event) => {
@@ -63,7 +65,7 @@
             <svg
               class="tool-media-preview__missing"
               role="img"
-              aria-label={t('chat.image.unavailable')}
+              aria-label={t('chat.image.previewUnavailable')}
               viewBox="0 0 24 24"
             >
               <rect x="2" y="4" width="20" height="16" rx="2" /><path
@@ -92,7 +94,11 @@
           {/if}
         </span>
         {#if item.kind === 'image'}
-          <AttachmentHoverPreview src={item.src} touch={false} />
+          <AttachmentHoverPreview
+            src={item.src}
+            touch={false}
+            allowOriginalFallback={false}
+          />
         {/if}
       </a>
     {/each}

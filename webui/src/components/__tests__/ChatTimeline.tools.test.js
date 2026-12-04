@@ -1400,6 +1400,8 @@ describe('ChatTimeline Tools', () => {
           name === 'web_fetch'
             ? `/api/attachments/${images[0].attachment_id}`
             : '/api/files/original0.signature';
+        const previewSource = (width) =>
+          `${expectedSource}?w=${width}${name === 'web_fetch' ? '&fallback=false' : ''}`;
         const pressEscape = () => {
           document.dispatchEvent(
             new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
@@ -1443,17 +1445,25 @@ describe('ChatTimeline Tools', () => {
             disclosure.querySelectorAll('.tool-media-preview'),
           ).toHaveLength(name === 'analyze_image' ? 2 : 1);
           expect(disclosure.querySelector('.tool-media-more')).toBeNull();
-          expect(preview.querySelector('img').getAttribute('src')).toBe(
-            `${expectedSource}?w=320`,
-          );
+          const thumbnail = preview.querySelector('img');
+          expect(thumbnail.getAttribute('src')).toBe(previewSource(320));
           expect(document.querySelector('.attachment-hover-image')).toBeNull();
           preview.focus();
           flushSync();
-          expect(
-            document
-              .querySelector('.attachment-hover-image')
-              ?.getAttribute('src'),
-          ).toBe(`${expectedSource}?w=640`);
+          const largeImage = document.querySelector('.attachment-hover-image');
+          expect(largeImage.getAttribute('src')).toBe(previewSource(640));
+          thumbnail.dispatchEvent(new Event('error'));
+          largeImage.dispatchEvent(new Event('error'));
+          flushSync();
+          expect(thumbnail.hidden).toBe(true);
+          expect(thumbnail.nextElementSibling.getAttribute('aria-label')).toBe(
+            t('chat.image.previewUnavailable'),
+          );
+          const card = document.querySelector('.attachment-hover-preview');
+          expect(card.textContent.trim()).toBe(
+            t('chat.image.previewUnavailable'),
+          );
+          expect(card.querySelector('img')).toBeNull();
           preview.click(); // Keyboard activation targets the link.
           flushSync();
           expect(
@@ -1465,10 +1475,6 @@ describe('ChatTimeline Tools', () => {
 
           expect(disclosure.open).toBe(false);
           openDisclosures('.tool-event');
-          const thumbnail = preview.querySelector('img');
-          thumbnail.dispatchEvent(new Event('error'));
-          expect(thumbnail.hidden).toBe(true);
-          expect(thumbnail.nextElementSibling.getAttribute('role')).toBe('img');
           preview.click();
           flushSync();
           document

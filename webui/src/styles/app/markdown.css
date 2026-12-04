@@ -321,3 +321,15 @@
   cursor: zoom-in;
   vertical-align: middle;
 }
+
+.msg-markdown [data-image-fallback] {
+  display: inline-block;
+  max-width: 100%;
+  margin: 0.4em 0;
+  padding: 0.2em 0.6em;
+  border: 1px solid var(--border-2);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  cursor: zoom-in;
+  overflow-wrap: anywhere;
+}
