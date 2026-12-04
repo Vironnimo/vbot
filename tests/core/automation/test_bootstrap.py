@@ -197,7 +197,10 @@ async def test_once_job_arms_for_next_startup_and_completes(
 
 
 @pytest.mark.asyncio
-async def test_always_job_runs_once_per_startup(tmp_path: Path) -> None:
+@pytest.mark.parametrize("catalog_outage", [False, True])
+async def test_always_job_runs_once_per_startup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, catalog_outage: bool
+) -> None:
     creator = make_service(StubTriggerService(), tmp_path, "creator")
     created = await creator.create_job(
         agent_id="main", prompt="Health check", schedule_type="startup", startup_mode="always"
@@ -205,13 +208,30 @@ async def test_always_job_runs_once_per_startup(tmp_path: Path) -> None:
 
     trigger = StubTriggerService()
     service = make_service(trigger, tmp_path, "boot-a")
-    service.startup.activate()
+    if catalog_outage:
+        from core.automation import _cron_timing
+
+        retry = asyncio.Event()
+        monkeypatch.setattr(_cron_timing, "_sleep", lambda _delay: retry.wait())
+        catalog = tmp_path / "cron" / "jobs.json"
+        saved = catalog.read_bytes()
+        catalog.write_bytes(b"{")
+        await service.start()
+        service.startup.activate()
+        await asyncio.sleep(0)
+        assert not trigger.calls
+        catalog.write_bytes(saved)
+        retry.set()
+    else:
+        service.startup.activate()
     await service.startup.wait_until_idle()
+    assert len(trigger.calls) == 1
     service.startup.activate()
     await service.startup.wait_until_idle()
 
     assert len(trigger.calls) == 1
     assert service.get_job(created.id).status == "active"
+    await service.aclose()
 
     next_trigger = StubTriggerService()
     next_service = make_service(next_trigger, tmp_path, "boot-b")
