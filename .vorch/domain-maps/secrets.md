@@ -44,19 +44,11 @@ The record of an unfinished plaintext conversion: which files it imported and th
 - `archive_revocations`: cleanup receipts (`archive/recovery.md`).
 - `plaintext_import`: the Import record, only while a conversion is unfinished.
 
-A sealed entry is `base64(nonce || ciphertext || tag)`, AES-256-GCM with a fresh 96-bit nonce per write; the associated data is `vbot-secret-store/1`, store id, key id, section and name, so a ciphertext copied to another name, section, store or key does not open (`_crypto.py`). Entry names match `ENTRY_NAME_PATTERN`. Values are UTF-8 strings.
-
-`<data-dir>/secrets.lock` is the inter-process write lock (Conventions); it holds no data.
-
 The document is in `DURABLE_DOCUMENTS` (`"secrets"`, validated by `validate_secret_store_file` in `doctor config`, which also reports an unopenable key and damaged entries), in `SNAPSHOT_DOCUMENTS`, and therefore in configuration backups. All three copies hold only ciphertext; a copy restores usefully only where its key is available. Whole-set restores keep the live store (`DOCUMENTS_KEPT_BY_RESTORES`, `database/snapshots-and-recovery.md` -> JSON document set restore): a configuration backup restores it only when it is named (`--file secrets.json`), because the store holds credentials set, rotated or converted after the copy, whose plaintext files are gone.
 
 ## Keys
 
-`default_key_protections()` lists what this system can open; the first one protects a new store (`_keys.py`):
-
-- Windows: `dpapi` first, then `key_file`. DPAPI wraps the key for the current user with entropy bound to store id and key id, never prompting (`CRYPTPROTECT_UI_FORBIDDEN`); the wrapped key lives in `secrets.json`, so a copy of the data directory opens only under the same Windows account on the same computer. Its location reads `Windows DPAPI of the user <DOMAIN\user>, wrapped in secrets.json`, so two processes under different accounts report different locations. `key_file` stays available to open a store created elsewhere with a key file.
-- Other systems: `key_file`. By default new keys go in `~/.config/vbot/keys/<store id>.key` so the update shell and later service find the same key. Lookup then searches absolute `$XDG_CONFIG_HOME/vbot/keys/` for legacy keys. Without a resolvable home, legacy lookup still works but creation refuses. `VBOT_SECRET_KEY_FILE` is exclusive and independent of the default directory: adopt the named vBot key-file JSON (`{format_version: 1, key_id, key}`) or create a key there. Key files are 0o600 in a 0o700 directory. `KeyFileProtection.key_paths()` protects these locations from Agent reads.
-- A key file is never overwritten: it is written owner-only into a staging file and published with a hard link (exclusive create where links are unsupported), so a key path that already exists fails the creation (an explicit `VBOT_SECRET_KEY_FILE` created meanwhile is adopted), and a missing, foreign or unreadable key makes the store unavailable.
+On Windows DPAPI wraps the data key for the current user, so a copy of the data directory opens only under the same Windows account on the same computer; other systems keep it in a key file, by default `~/.config/vbot/keys/<store id>.key`, or in the exclusive `VBOT_SECRET_KEY_FILE`. A key file is never overwritten, and a missing, foreign or unreadable key makes the store unavailable (`secrets/store-internals.md` -> Keys).
 
 ## Interfaces
 
@@ -79,23 +71,21 @@ The document is in `DURABLE_DOCUMENTS` (`"secrets"`, validated by `validate_secr
 
 ## States
 
-- `absent`: no document. Reads are empty; the first write creates the store and its key. A write never creates a missing data directory, and the data-directory check runs before a key is created.
-- `available`: the key opens the key check. A wrong JSON type for an individual sealed value also counts as damaged. Damaged entries are left out of bulk reads (`entry` raises), listed in `status().damaged` and logged once.
-- `unavailable`: the document envelope fails to load or validate, the encryption library or key protection is unavailable, or the key is missing or wrong. Reads are empty, `entry` raises, every write raises `SecretStoreUnavailableError`, and the files stay byte-identical. One WARN names the reason and `vbot data-store secrets reset --yes`; the server keeps starting, credentials report as not configured, `doctor` reports an error on `$.key`, and the data-store status degrades.
-- A read that fails with an I/O error (a scanner or backup tool holding `secrets.json`, a key file that cannot be read now) is retried after 50 ms and 200 ms; when it keeps failing, the store reads as unavailable for that access only (`_View.transient`, never cached), logs its own WARN, and the next access tries again. Format and validation failures can be cached until the document changes (key files: Constraints & Gotchas). Loading a new document version also repairs inherited file permissions from earlier releases.
-- `reset()` refuses a store this process opens and a transient failure. It saves a private copy at `<data-dir>/quarantine/secret-store/<UTC stamp>-<hex>/secrets.json` before it atomically replaces the original with an empty store. The copy opens again with its key (for example with `SecretStore(<that folder>)`).
+- `absent`: no document; the first write creates the store and its key.
+- `available`: the key opens the store; damaged entries read as missing, stay untouched and are reported.
+- `unavailable`: the envelope, the encryption library, the key protection or the key fails. Reads are empty, every write raises `SecretStoreUnavailableError` and the files stay byte-identical; the server keeps starting, credentials report as not configured and the data-store status degrades. `vbot data-store secrets reset --yes` replaces the store after saving a private copy.
+
+Transient read failures, caching and `reset()` rules: `secrets/store-internals.md` -> States.
 
 ## Conventions
 
 - Never log, return or print a value; logs and status name entries, sections, files, line numbers and reasons only.
-- One `SecretStore` instance per data directory and process: its `RLock` serializes reads and writes. Every write holds `secrets.lock` (an OS-owned `msvcrt`/`fcntl` lock released when a process ends; re-entrant within one instance; 30 s timeout raises `SecretStoreError` with nothing changed) from its re-read to its write, so the server, the CLI and an update's verification start never lose each other's changes.
-- OS acquire/release uses `core/utils/file_lock.py`; no sentinel is written before locking byte 0 beyond EOF, avoiding a race with another first writer (`test_concurrent_writers_keep_every_entry`).
+- One `SecretStore` instance per data directory and process; every write holds the inter-process `secrets.lock` from its re-read to its write, so the server, the CLI and an update's verification start never lose each other's changes (`secrets/store-internals.md` -> Locking).
 - Enter writes through `update` (it holds `document_change` for the snapshot freeze before the store lock).
 - Tests use `KeyFileProtection(directories=...)` or the isolated test home (`tests/conftest.py` clears `XDG_CONFIG_HOME` and `VBOT_SECRET_KEY_FILE`); on Windows the default store uses real DPAPI. Case-folding tests monkeypatch `core.secrets.store.CREDENTIAL_NAMES_IGNORE_CASE`. Tests: `tests/core/secrets/`, `tests/core/storage/test_storage_credentials.py`, `tests/core/providers/test_token_store.py`, `tests/cli/test_data_store.py`, `tests/server/rpc/test_secret_methods.py`.
 
 ## Constraints & Gotchas
 
-- Key-file-backed stores re-read the external key before each access, including writes: removal or replacement makes the store unavailable immediately, and restoring the original key restores access without restarting. Document-backed protections can cache a view until `secrets.json` changes (Runtime still snapshots credentials at start).
 - Key lookup depends on the process: its account (DPAPI, `HOME`) and `VBOT_SECRET_KEY_FILE`. A CLI started with another account or variable can fail to open a store the server opens; `secrets reset` therefore defers to the running server, and the store is never destroyed.
 - Because restores keep the live store, a future store format change needs its own rollback story. Restoring a named copy from before a `reset` brings back a document whose key may be gone.
 
@@ -109,5 +99,6 @@ Read these only when your task matches - not by default.
 
 - Changing the `.env`/`oauth` conversion (import, retire, `settle_plaintext_credentials`), the Import record, or the plaintext and quarantined-store findings of `doctor` and the data-store status -> `secrets/plaintext-conversion.md`
 - Changing the `secrets.*` RPCs or their clients -> `secrets/credential-rpcs.md`
+- Changing the store's encryption, key protection or lookup, read states and caching, `reset()` or locking -> `secrets/store-internals.md`
 - Changing Agent Secrets: capture, grants, sinks, masking, Secret Sources, requests, `/secret`, Channels or `agent_secrets.*` RPCs -> `secrets/agent-secrets.md`
 - Changing the bundled KeePassXC or 1Password Secret Source -> `extensions/keepassxc.md`, `extensions/onepassword.md`
