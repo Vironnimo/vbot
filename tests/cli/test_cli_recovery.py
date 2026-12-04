@@ -68,7 +68,14 @@ def test_every_published_leaf_example_has_valid_read_or_help_recovery(
                     "permissions-show",
                     "custom-show",
                     "custom-list",
+                    "whatsapp-status",
                 }
+                if args.area == "channel" and args.command == "whatsapp-account":
+                    assert (followup.area, followup.command, followup.id) == (
+                        "channel",
+                        "whatsapp-status",
+                        args.id,
+                    )
         count += 1
         capsys.readouterr()
     assert count > 120
