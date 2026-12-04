@@ -58,7 +58,7 @@ Temporary Session bindings, delivery receipts, Run execution owners and group ti
 ## Storage Contract
 
 - `sessions` stores one row per generation, with exactly one live row per public address and any number of archived generations. Entries, Runs, lineage, prompt state and owned relations reference the immutable surrogate `session_key`, so Agent renames and Session moves update one row.
-- `finish_run` returns the committed Chat History cursor; only then does Run management publish a persistence acknowledgement. Startup settles started Runs as `interrupted` (`process_restart`) without replay; unstarted Accessor receipts remain recoverable, and Sessions writes their terminal line, which the Run manager never sees (`sessions/runs.md`).
+- `finish_run` returns the committed Chat History cursor; only then does Run management publish a persistence acknowledgement. Startup settles started Runs as `interrupted` (`process_restart`) without replay and logs each one's terminal line, since the Run manager never sees these Runs; unstarted Accessor receipts remain recoverable (`sessions/runs.md`).
 - Missing live-address reads raise the typed `SessionNotFoundError` (a `ChatSessionError` subtype), allowing disposable consumers to distinguish a concurrent delete/archive race from storage failure.
 - Task input provenance (`input_source_id`) is created with its Session and stripped on every fork; it authorizes continuation only through that input (`automation/triggers.md`).
 - Channel conversation pointers, conversation kinds and group participants are Channel state in `channels.db`, not Session metadata (Channel metadata keys: `channels.md`).
@@ -107,5 +107,4 @@ Read these only when your task matches - not by default.
 - Session creation and lookup, lists, summaries, batched reads, metadata keys, prompt-state APIs, Recall visibility or Ephemeral Sessions -> `sessions/lists-and-metadata.md`
 - Working Project binding, rename retargeting, Sub-Agent links, archive scope membership, restore provenance or paired Agent/Project changes -> `sessions/ownership.md`
 - Session or group title generation, the title parser or title callbacks -> `sessions/titles.md`
-
 - Reading or importing another coding agent's conversation, imported-message provenance, and atomic initial history -> `external-history.md`
