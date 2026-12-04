@@ -28,7 +28,7 @@ a.inline-attachment {
   text-decoration: none;
 }
 
-a.inline-attachment:focus-visible {
+:is(a.inline-attachment, .tool-media-preview--image):focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
@@ -43,7 +43,7 @@ a.inline-attachment:focus-visible {
   background: var(--bg);
 }
 
-.inline-attachment-card .attachment-thumb {
+:is(a.inline-attachment, .tool-media-preview--image) {
   cursor: zoom-in;
 }
 

@@ -279,6 +279,15 @@
     );
   }
 
+  function workingGroupTooltip(node, getSummary) {
+    // Let a thumbnail's image card own hover and focus within its link.
+    return tooltip(node, () =>
+      node.querySelector('.tool-media-preview--image:is(:hover, :focus)')
+        ? ''
+        : workingGroupDetails(getSummary()),
+    );
+  }
+
   // The name a Tool row shows, also listed by the Working line.
   function runToolName(tool) {
     if (isSubAgentSpawnTool(tool)) return t('chat.subagent.label');
@@ -844,6 +853,7 @@
               source={child.content ?? ''}
               streaming={working}
               caret={working}
+              previewImages
               class={`msg-markdown${working ? ' streaming-text' : ''}`}
             />
           </div>
@@ -912,7 +922,7 @@
         >
           <summary
             class="working-block__summary tool-event-line"
-            use:tooltip={() => workingGroupDetails(summary)}
+            use:workingGroupTooltip={() => summary}
           >
             <!-- A quiet heading over the rows it folds: a spinner and
                  "Working…", or "Thinking…" while the Agent thinks, while it is

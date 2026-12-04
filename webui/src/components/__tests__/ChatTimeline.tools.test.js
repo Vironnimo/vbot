@@ -1444,9 +1444,16 @@ describe('ChatTimeline Tools', () => {
           ).toHaveLength(name === 'analyze_image' ? 2 : 1);
           expect(disclosure.querySelector('.tool-media-more')).toBeNull();
           expect(preview.querySelector('img').getAttribute('src')).toBe(
-            name === 'web_fetch' ? `${expectedSource}?w=320` : expectedSource,
+            `${expectedSource}?w=320`,
           );
+          expect(document.querySelector('.attachment-hover-image')).toBeNull();
           preview.focus();
+          flushSync();
+          expect(
+            document
+              .querySelector('.attachment-hover-image')
+              ?.getAttribute('src'),
+          ).toBe(`${expectedSource}?w=640`);
           preview.click(); // Keyboard activation targets the link.
           flushSync();
           expect(
@@ -1550,7 +1557,9 @@ describe('ChatTimeline Tools', () => {
       const updated = document.querySelector('.tool-media-preview img');
       expect(updated).not.toBe(original);
       expect(updated.hidden).toBe(false);
-      expect(updated.getAttribute('src')).toBe('/api/files/second.signature');
+      expect(updated.getAttribute('src')).toBe(
+        '/api/files/second.signature?w=320',
+      );
       updated.closest('a').click();
       flushSync();
       expect(

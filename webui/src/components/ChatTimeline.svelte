@@ -518,7 +518,10 @@
     event.preventDefault();
     lightboxImage = {
       kind: 'image',
-      src: attachment?.href ?? (image.currentSrc || image.src),
+      src:
+        attachment?.href ??
+        image.dataset.originalSrc ??
+        (image.currentSrc || image.src),
       filename: image.alt,
     };
   }

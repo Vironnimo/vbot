@@ -1,4 +1,4 @@
-import { attachmentUrl } from '$lib/mediaUrls.js';
+import { attachmentUrl, isSignedFileUrl } from '$lib/mediaUrls.js';
 import { t } from '$lib/i18n.js';
 import { isPlainObject } from '$lib/values.js';
 
@@ -23,7 +23,6 @@ const TOOL_ERROR_DETAIL_KEYS = [
 ];
 
 const TOOL_MEDIA_KINDS = ['image', 'video', 'audio'];
-const SIGNED_FILE_URL = /^\/api\/files\/[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
 const ATTACHMENT_ID = /^[a-z0-9][a-z0-9_-]{0,127}$/;
 
 function mediaFilename(value) {
@@ -46,10 +45,7 @@ function mediaCandidates(tool, result) {
   return [
     ...(Array.isArray(displayed) ? displayed : []).map((item) => ({
       kind: item?.kind,
-      src:
-        typeof item?.url === 'string' && SIGNED_FILE_URL.test(item.url)
-          ? item.url
-          : null,
+      src: isSignedFileUrl(item?.url) ? item.url : null,
       filename: item?.filename,
       source: item?.role === 'source',
     })),

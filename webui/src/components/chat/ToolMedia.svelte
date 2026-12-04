@@ -1,9 +1,10 @@
 <script>
   import { t } from '$lib/i18n.js';
-  import { attachmentPreviewUrl } from '$lib/mediaUrls.js';
+  import { imagePreviewUrl } from '$lib/mediaUrls.js';
   import { mountHold } from '$lib/mountHold.js';
   import { tooltip } from '$lib/tooltip.js';
   import MediaLightbox from '../MediaLightbox.svelte';
+  import AttachmentHoverPreview from './AttachmentHoverPreview.svelte';
 
   let { items } = $props();
   const visibleLimit = 3;
@@ -40,18 +41,19 @@
         : t('chat.toolMedia.open', { filename: item.filename })}
       <a
         class="tool-media-preview"
+        class:tool-media-preview--image={item.kind === 'image'}
         href={item.src}
         target="_blank"
         rel="noreferrer"
         aria-label={label}
         aria-haspopup="dialog"
-        use:tooltip={label}
+        use:tooltip={item.kind === 'image' ? '' : label}
         onclick={(event) => open(event, index)}
       >
         <span class="tool-media-preview__frame">
           {#if item.kind === 'image'}
             <img
-              src={attachmentPreviewUrl(item.src)}
+              src={imagePreviewUrl(item.src)}
               alt=""
               loading="lazy"
               onerror={(event) => {
@@ -89,6 +91,9 @@
             >
           {/if}
         </span>
+        {#if item.kind === 'image'}
+          <AttachmentHoverPreview src={item.src} touch={false} />
+        {/if}
       </a>
     {/each}
     {#if remaining}

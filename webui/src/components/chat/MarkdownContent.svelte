@@ -16,6 +16,7 @@
     caret = false,
     class: className = '',
     contentId = undefined,
+    previewImages = false,
   } = $props();
 
   const getReferences = getContext('sessionMarkdownReferences');
@@ -47,6 +48,7 @@
     document: renderedDocument,
     fileLinks: message,
     references: message ? getReferences?.() : null,
+    previewImages,
     copyLabel: t('chat.copyCode'),
     copiedLabel: t('chat.codeCopied'),
     previewHint: t('chat.fileLink.previewHint'),

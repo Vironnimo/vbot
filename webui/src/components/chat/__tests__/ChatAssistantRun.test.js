@@ -15,7 +15,10 @@ import {
   toolChild,
 } from './ChatAssistantRun.support.js';
 import { t } from '../../../lib/i18n.js';
-import { TOOLTIP_SHOW_DELAY_MS } from '../../../lib/tooltip.js';
+import {
+  HOVER_CARD_SHOW_DELAY_MS,
+  TOOLTIP_SHOW_DELAY_MS,
+} from '../../../lib/tooltip.js';
 
 vi.mock(
   'svelte/store',
@@ -510,6 +513,7 @@ describe('ChatAssistantRun', () => {
     });
 
     it('collects arriving media in its own folded Working summary', () => {
+      vi.useFakeTimers();
       const source = {
         kind: 'image',
         url: '/api/files/source.sig',
@@ -552,6 +556,42 @@ describe('ChatAssistantRun', () => {
           a.getAttribute('href'),
         );
       expect(links()).toEqual([image.url, source.url]);
+      const thumbnail = summary.querySelector('.tool-media-preview');
+      expect(thumbnail.querySelector('img').getAttribute('src')).toBe(
+        `${image.url}?w=320`,
+      );
+      expect(document.querySelector('.attachment-hover-image')).toBeNull();
+      thumbnail.dispatchEvent(new Event('pointerenter'));
+      vi.advanceTimersByTime(HOVER_CARD_SHOW_DELAY_MS);
+      flushSync();
+      const card = document.querySelector(
+        '.attachment-hover-preview[data-floating-open="true"]',
+      );
+      expect(card.parentElement).toBe(document.body);
+      expect(card.querySelector('img').getAttribute('src')).toBe(
+        `${image.url}?w=640`,
+      );
+      expect(block.open).toBe(false);
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+      summary.focus();
+      expect(document.querySelector('#app-tooltip').dataset.floatingOpen).toBe(
+        'true',
+      );
+      thumbnail.focus();
+      flushSync();
+      expect(card.dataset.floatingOpen).toBe('true');
+      expect(document.querySelector('#app-tooltip').dataset.floatingOpen).toBe(
+        'false',
+      );
+      thumbnail.click();
+      flushSync();
+      const viewer = document.querySelector('[role="dialog"]');
+      expect(viewer.querySelector('img').getAttribute('src')).toBe(image.url);
+      expect(block.open).toBe(false);
+      viewer.querySelector('.image-lightbox__close').click();
+      flushSync();
 
       const completed = {
         ...pending,

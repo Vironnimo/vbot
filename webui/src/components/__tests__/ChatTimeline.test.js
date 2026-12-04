@@ -467,16 +467,18 @@ describe('ChatTimeline messages', () => {
       trigger.remove();
     });
 
-    it('renders signed server file URLs as an image lightbox and download link', () => {
+    it('shows a signed image preview in Markdown and opens the original on click', () => {
       timeline.render(
         sessionWithOutput(
-          '![chart.png](/api/files/image-token)\n\n[report.txt](/api/files/file-token)',
+          '![chart.png](/api/files/image.signature)\n\n[report.txt](/api/files/file-token)',
         ),
       );
 
       const image = document.querySelector('.assistant-run .msg-markdown img');
       const link = document.querySelector('.assistant-run .msg-markdown a');
-      expect(image.getAttribute('src')).toBe('/api/files/image-token');
+      expect(image.getAttribute('src')).toBe(
+        '/api/files/image.signature?w=640',
+      );
       expect(link.textContent).toBe('report.txt');
       expect(link.getAttribute('href')).toBe('/api/files/file-token');
 
@@ -484,7 +486,7 @@ describe('ChatTimeline messages', () => {
       flushSync();
       expect(
         document.querySelector('.image-lightbox__image').getAttribute('src'),
-      ).toBe(new URL('/api/files/image-token', document.baseURI).href);
+      ).toBe('/api/files/image.signature');
     });
 
     it.each([

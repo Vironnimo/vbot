@@ -1,4 +1,5 @@
 import { mount, unmount } from 'svelte';
+import { imagePreviewUrl, isSignedFileUrl } from '$lib/mediaUrls.js';
 import { tooltip } from '$lib/tooltip.js';
 import CopyButton from '../ui/CopyButton.svelte';
 
@@ -12,13 +13,24 @@ function createMarkdownDom(target) {
   let prefix = null;
   let previousDocument;
   let previousReferences;
+  let previousPreviewImages;
   const sourceByNode = new WeakMap();
 
-  function parse(html, references) {
+  function parse(html, references, previewImages) {
     if (!html) return [];
     const template = document.createElement('template');
     template.innerHTML = html;
     references?.decorate(template.content);
+    // Rewrite signed image sources before nodes leave the inert template.
+    // Assigning the original to a live image first can start a full transfer.
+    if (previewImages && html.includes('/api/files/')) {
+      for (const image of template.content.querySelectorAll('img[src]')) {
+        const src = image.getAttribute('src');
+        if (!isSignedFileUrl(src)) continue;
+        image.dataset.originalSrc = src;
+        image.setAttribute('src', imagePreviewUrl(src, 640));
+      }
+    }
     const sources = [...template.content.childNodes];
     return sources;
   }
@@ -91,12 +103,14 @@ function createMarkdownDom(target) {
 
   return {
     sourceAttribute: (node, name) => sourceByNode.get(node)?.getAttribute(name),
-    update(rendered, references) {
-      if (rendered === previousDocument && references === previousReferences)
-        return [];
+    update(rendered, references, previewImages) {
+      const sameProjection =
+        references === previousReferences &&
+        previewImages === previousPreviewImages;
+      if (rendered === previousDocument && sameProjection) return [];
       const nextPrefix = rendered.prefix ?? null;
       const reuse =
-        references === previousReferences &&
+        sameProjection &&
         active.every((record) => record.node.parentNode === target) &&
         (prefix === nextPrefix || (nextPrefix && rendered.base === prefix));
       const previous = reuse ? active : [...stable, ...active];
@@ -108,8 +122,13 @@ function createMarkdownDom(target) {
             ? rendered.addedHtml
             : nextPrefix?.html,
         references,
+        previewImages,
       );
-      const tail = parse(rendered.tailHtml ?? rendered.html, references);
+      const tail = parse(
+        rendered.tailHtml ?? rendered.html,
+        references,
+        previewImages,
+      );
       const next = reconcile(target, previous, [...added, ...tail]);
       for (let index = 0; index < added.length; index++)
         stable.push(next[index]);
@@ -117,6 +136,7 @@ function createMarkdownDom(target) {
       prefix = nextPrefix;
       previousDocument = rendered;
       previousReferences = references;
+      previousPreviewImages = previewImages;
       return [...new Set([...previous, ...next].map((record) => record.node))];
     },
   };
@@ -180,7 +200,11 @@ export function renderMarkdownDom(target, options) {
     if (currentReferences && !options.references)
       target.removeEventListener('click', activateReference);
     currentReferences = options.references;
-    const changed = dom.update(options.document, currentReferences);
+    const changed = dom.update(
+      options.document,
+      currentReferences,
+      options.previewImages,
+    );
     // A locale or file-link mode change also refreshes the stable controls.
     const roots =
       previousOptions &&

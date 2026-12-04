@@ -1,5 +1,5 @@
 <script>
-  import { attachmentPreviewUrl } from '$lib/mediaUrls.js';
+  import { imagePreviewUrl } from '$lib/mediaUrls.js';
   import { floatingHoverCard } from '$lib/tooltip.js';
 
   let { src, touch = true } = $props();
@@ -20,7 +20,7 @@
   {#if open}
     <img
       class="attachment-hover-image"
-      src={attachmentPreviewUrl(src, 640)}
+      src={imagePreviewUrl(src, 640)}
       alt=""
     />
   {/if}
