@@ -984,8 +984,11 @@ def test_learned_facts_shape_unconfigured_profiles_and_survive_a_restart(tmp_pat
     assert reloaded.forget("acme", "api-key") == 1
     assert _resolve(profiles, "m") == before
     assert _resolve(profiles, "m", "other") is loaded_other_connection
-    assert reloaded.forget("acme") == 1
+    reloaded.record_reasoning_returned("acme", "api-key", "unknown")
+    assert _resolve(profiles, "unknown").reasoning.supported is True
+    assert reloaded.forget("acme") == 2
     assert "top_p" not in _resolve(profiles, "m", "other").request.parameters
+    assert _resolve(profiles, "unknown").reasoning.supported is None
     assert profiles.resolve("other", "api-key", "m") is loaded_other_provider
 
 

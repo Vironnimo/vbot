@@ -31,6 +31,7 @@ Key wire facts (verified live against Ollama 0.24.0 on 2026-07-07):
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import aclosing
@@ -121,6 +122,17 @@ __all__ = [
 ]
 
 
+def _is_non_loopback_host(host: str) -> bool:
+    host = host.rstrip(".").lower()
+    if not host or host == "localhost" or host.endswith(".localhost"):
+        return False
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return True
+    return not (address.is_loopback or address.is_unspecified)
+
+
 class OllamaAdapter(ProviderAdapter):
     """Native ``/api/chat`` adapter for local and locally proxied Cloud Models.
 
@@ -168,6 +180,7 @@ class OllamaAdapter(ProviderAdapter):
             debug_recorder=debug_recorder,
             http_transport=http_transport,
         )
+        self._networked_endpoint = _is_non_loopback_host(self._client.base_url.host)
 
     @classmethod
     @override
@@ -445,7 +458,20 @@ class OllamaAdapter(ProviderAdapter):
             local_load_floor=lambda rendered: request_floor(
                 self, model_id, messages, kwargs, rendered
             ),
+            repack_png=self._should_repack_png(model_id),
         )
+
+    def _should_repack_png(self, model_id: str) -> bool:
+        model = self._model_lookup(model_id) if self._model_lookup is not None else None
+        if model is None:
+            return self._networked_endpoint
+        if "image" not in model.capabilities.input_modalities:
+            return False
+        if self._networked_endpoint:
+            return True
+        # Ollama forwards these Models' native requests beyond the local daemon.
+        metadata = model.metadata.get(OLLAMA_METADATA_KEY)
+        return isinstance(metadata, Mapping) and metadata.get(REMOTE_METADATA_FIELD) is True
 
     @override
     def reported_context_window(self, model_id: str) -> int | None:

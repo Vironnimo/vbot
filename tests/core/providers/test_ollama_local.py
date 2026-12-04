@@ -3,12 +3,15 @@ completed-response and NDJSON stream normalization, and transport errors."""
 
 from __future__ import annotations
 
+import base64
+import io
 import json
 from typing import Any
 
 import httpx
 import pytest
 import respx
+from PIL import Image, ImageDraw, PngImagePlugin
 
 from core.chat.streaming import StreamingAccumulator
 from core.providers.adapter import TOOL_RESULT_CONTENT_BLOCKS_FIELD
@@ -28,6 +31,8 @@ from tests.core.providers.ollama_test_support import (
     sent_body,
 )
 
+NETWORK_OLLAMA_URL = "http://192.0.2.10:11434"
+
 WEATHER_TOOL = {
     "name": "get_weather",
     "description": "Get the weather.",
@@ -37,6 +42,25 @@ WEATHER_TOOL = {
         "required": ["city"],
     },
 }
+
+
+def _native_png_request(*, metadata: bool = False) -> tuple[list[dict[str, Any]], str]:
+    image = Image.new("RGBA", (192, 96), (23, 45, 67, 0))
+    draw = ImageDraw.Draw(image)
+    for row in range(10):
+        draw.rectangle((7, 9 * row, 135, 9 * row + 3), fill="white")
+    info = PngImagePlugin.PngInfo()
+    if metadata:
+        info.add_text("source", "fixture profile")
+    with io.BytesIO() as data:
+        image.save(data, format="PNG", compress_level=0, pnginfo=info)
+        encoded = base64.b64encode(data.getvalue()).decode("ascii")
+    return [
+        {
+            "role": "user",
+            "content": [{"type": "media", "base64": encoded, "media_type": "image/png"}],
+        }
+    ], encoded
 
 
 @respx.mock
@@ -568,3 +592,109 @@ async def test_native_in_band_refusal_preserves_its_transport_status(streaming):
             await adapter.send(SAMPLE_MESSAGES, model_id="thinking-model", thinking_effort="high")
     assert failure.value.status_code is None and route.call_count == 1
     await adapter.aclose()
+
+
+@pytest.mark.parametrize(
+    ("base_url", "model_id", "metadata"),
+    [
+        pytest.param(NETWORK_OLLAMA_URL, "vision-model", False, id="remote-palette"),
+        pytest.param(NETWORK_OLLAMA_URL, "vision-model", True, id="remote-metadata"),
+        pytest.param("http://localhost:11434", "vision-cloud", False, id="local-cloud-proxy"),
+    ],
+)
+@pytest.mark.asyncio
+@respx.mock
+async def test_native_png_repacking_preserves_pixels_and_metadata(
+    base_url: str, model_id: str, metadata: bool
+) -> None:
+    messages, original = _native_png_request(metadata=metadata)
+    route = respx.post(f"{base_url}/api/chat").mock(
+        return_value=httpx.Response(200, json=TEXT_RESPONSE)
+    )
+    async with local_adapter(base_url=base_url) as adapter:
+        await adapter.send(messages, model_id=model_id)
+
+    [sent] = sent_body(route)["messages"][0]["images"]
+    assert len(sent) < len(original)
+    assert messages[0]["content"][0]["base64"] == original
+    with (
+        Image.open(io.BytesIO(base64.b64decode(sent))) as compact,
+        Image.open(io.BytesIO(base64.b64decode(original))) as source,
+    ):
+        assert compact.format == "PNG"
+        assert compact.size == source.size
+        assert compact.mode == ("RGBA" if metadata else "P")
+        assert compact.info.get("source") == source.info.get("source")
+        assert compact.convert("RGBA").tobytes() == source.tobytes()
+
+
+@pytest.mark.parametrize("host", ["localhost", "127.0.0.1", "[::1]"])
+@pytest.mark.asyncio
+@respx.mock
+async def test_native_loopback_uses_the_prepared_png(host: str) -> None:
+    messages, original = _native_png_request()
+    base_url = f"http://{host}:11434"
+    route = respx.post(f"{base_url}/api/chat").mock(
+        return_value=httpx.Response(200, json=TEXT_RESPONSE)
+    )
+    async with local_adapter(base_url=base_url) as adapter:
+        await adapter.send(messages, model_id="vision-model")
+
+    assert sent_body(route)["messages"][0]["images"] == [original]
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.asyncio
+@respx.mock
+async def test_native_png_decoder_refusal_retries_and_remembers_accepted_original(
+    streaming: bool,
+) -> None:
+    messages, original = _native_png_request()
+    refusal = {"error": "Failed to load image or audio file"}
+
+    def success() -> httpx.Response:
+        return ndjson(TEXT_RESPONSE) if streaming else httpx.Response(200, json=TEXT_RESPONSE)
+
+    route = respx.post(f"{NETWORK_OLLAMA_URL}/api/chat").mock(
+        side_effect=[
+            ndjson(refusal) if streaming else httpx.Response(500, json=refusal),
+            success(),
+            success(),
+        ]
+    )
+    async with local_adapter(base_url=NETWORK_OLLAMA_URL) as adapter:
+        for _ in range(2):
+            if streaming:
+                result = [
+                    delta async for delta in adapter.stream(messages, model_id="vision-model")
+                ]
+                assert [delta["text"] for delta in result if delta["type"] == "content_delta"] == [
+                    TEXT_RESPONSE["message"]["content"]
+                ]
+            else:
+                assert await adapter.send(messages, model_id="vision-model") == TEXT_RESPONSE
+
+    first, fallback, learned = [
+        json.loads(call.request.content)["messages"][0]["images"][0] for call in route.calls
+    ]
+    assert len(first) < len(original)
+    assert fallback == learned == original
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_native_png_decoder_refusal_after_output_does_not_repeat_stream() -> None:
+    messages, _ = _native_png_request()
+    route = respx.post(f"{NETWORK_OLLAMA_URL}/api/chat").mock(
+        return_value=ndjson(
+            {"message": {"content": "partial"}},
+            {"error": "Failed to load image or audio file"},
+        )
+    )
+    async with local_adapter(base_url=NETWORK_OLLAMA_URL) as adapter:
+        events = adapter.stream(messages, model_id="vision-model")
+        assert await anext(events) == {"type": "content_delta", "text": "partial"}
+        with pytest.raises(ProviderError):
+            await anext(events)
+
+    assert route.call_count == 1

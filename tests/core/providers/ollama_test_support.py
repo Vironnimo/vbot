@@ -139,12 +139,13 @@ def _model(
     model_id: str,
     reasoning: ReasoningCapabilities,
     *,
+    vision: bool = False,
     metadata: dict[str, Any] | None = None,
 ) -> Model:
     return Model(
         model_id=model_id,
         name=model_id,
-        capabilities=Capabilities(vision=False, tools=True, json_mode=False, reasoning=reasoning),
+        capabilities=Capabilities(vision=vision, tools=True, json_mode=False, reasoning=reasoning),
         context_window=32768,
         max_output_tokens=None,
         metadata=metadata or {},
@@ -162,6 +163,8 @@ _MODELS = {
         _model("thinking-model", ReasoningCapabilities(True, REASONING_CONTROL_ON_OFF)),
         _model("unknown-control", ReasoningCapabilities(True)),
         _model("plain-model", ReasoningCapabilities(False)),
+        _model("vision-model", ReasoningCapabilities(False), vision=True),
+        _model("vision-cloud", ReasoningCapabilities(False), vision=True, metadata=_CLOUD_PROFILE),
         _model(
             "gpt-oss:20b",
             ReasoningCapabilities(True, REASONING_CONTROL_LEVELS, ("low", "medium", "high")),

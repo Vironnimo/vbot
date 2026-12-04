@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import base64
 import json
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from core.providers._ollama_constants import (
     _OLLAMA_OPENAI_PATH,
@@ -23,6 +24,9 @@ from core.providers.adapter import (
 )
 from core.providers.errors import ProviderError
 from core.usage import request_token_count
+
+if TYPE_CHECKING:
+    from core.attachments.images import ImageConverter
 
 
 def _ollama_openai_base_url(native_base_url: str) -> str:
@@ -46,6 +50,31 @@ def _ollama_image_count(payload: Mapping[str, Any]) -> int:
         for message in messages
         if isinstance(message, Mapping) and isinstance(images := message.get("images"), list)
     )
+
+
+def _repack_ollama_pngs(payload: dict[str, Any], converter: ImageConverter) -> dict[str, Any]:
+    """Use smaller PNGs on the native wire's bare-base64 image arrays."""
+    messages = payload.get("messages")
+    if not isinstance(messages, list):
+        return payload
+    updated = None
+    for index, message in enumerate(messages):
+        if not isinstance(message, dict) or message.get("role") != "user":
+            continue
+        images = message.get("images")
+        if not isinstance(images, list):
+            continue
+        repacked = None
+        for image_index, image in enumerate(images):
+            if isinstance(image, str) and (smaller := converter.repack_inline_png(image)):
+                if repacked is None:
+                    repacked = list(images)
+                repacked[image_index] = base64.b64encode(smaller.data).decode("ascii")
+        if repacked is not None:
+            if updated is None:
+                updated = list(messages)
+            updated[index] = {**message, "images": repacked}
+    return {**payload, "messages": updated} if updated is not None else payload
 
 
 def _to_ollama_messages(

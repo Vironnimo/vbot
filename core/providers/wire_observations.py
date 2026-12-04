@@ -51,6 +51,7 @@ ROUTE_FACT_TTL = {
     "think": timedelta(days=30),
     "image/webp": timedelta(days=7),
     "image/gif": timedelta(days=7),
+    "ollama_png": timedelta(days=7),
     "service_tier": timedelta(minutes=15),
     "stream": timedelta(minutes=15),
     "body_bytes": timedelta(minutes=15),
@@ -178,9 +179,9 @@ class WireObservations:
         return store
 
     def facts_for(self, provider_id: str, connection_id: str, model_id: str) -> ObservedFacts:
-        self._expire()
         """Return the immutable fact snapshot used to validate this target's cached profile."""
 
+        self._expire()
         return self._facts.get(_key(provider_id, connection_id, model_id), _NO_FACTS)
 
     def snapshot(self) -> Mapping[str, ObservedFacts]:

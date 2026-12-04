@@ -11,6 +11,7 @@ from collections.abc import Collection, Iterator, Mapping
 from functools import cache
 from typing import TYPE_CHECKING, Any
 
+from core.providers._ollama_wire import _repack_ollama_pngs
 from core.providers.errors import (
     ProviderError,
     ProviderInBandError,
@@ -32,6 +33,7 @@ _STREAM_REFUSAL = re.compile(
     r"|(?:does not support|doesn't support) streaming|stream(?:ing)? must be (?:set to )?false)\b"
 )
 _IMAGE_FORMATS = ("image/webp", "image/gif")
+_OLLAMA_PNG = "ollama_png"
 
 
 def _field_rejected(detail: str, field: str) -> bool:
@@ -73,8 +75,22 @@ _ROUTE_STREAM_REFUSAL = re.compile(
 
 
 def rejected_shape(
-    error: ProviderError, payload: Mapping[str, Any], protocol: str, *, plain_available: bool = True
+    error: ProviderError,
+    payload: Mapping[str, Any],
+    protocol: str,
+    *,
+    plain_available: bool = True,
+    repacked_png: bool = False,
 ) -> tuple[str, int] | None:
+    if (
+        repacked_png
+        and protocol == "ollama_chat"
+        and (error.status_code in {400, 422, 500} or isinstance(error, ProviderInBandError))
+        and _error_message(error).rstrip(".") == "failed to load image or audio file"
+    ):
+        # A rebuild sends the original PNGs. The learner skips an unchanged
+        # rebuild and remembers the rejection only after a successful retry.
+        return _OLLAMA_PNG, 1
     if (
         error.status_code not in {400, 403, 415, 422}
         and not isinstance(error, ProviderInBandError)
@@ -202,7 +218,12 @@ def _converter() -> ImageConverter:
 
 
 def apply_shape(
-    payload: dict[str, Any], protocol: str, changes: Mapping[str, int], supported: frozenset[str]
+    payload: dict[str, Any],
+    protocol: str,
+    changes: Mapping[str, int],
+    supported: frozenset[str],
+    *,
+    repack_png: bool = False,
 ) -> dict[str, Any]:
     if changes.get("stream_options") and payload.get("stream_options") == {"include_usage": True}:
         payload.pop("stream_options")
@@ -216,6 +237,11 @@ def apply_shape(
         if type(payload.get(other)) is int and to not in payload:
             payload[to] = payload.pop(other)
     if "image/png" not in supported:
+        return payload
+    if protocol == "ollama_chat":
+        # The local GGUF runner does not have a still-image WebP decoder.
+        if repack_png and not changes.get(_OLLAMA_PNG):
+            return _repack_ollama_pngs(payload, _converter())
         return payload
     compact_png = "image/webp" in supported and "image/webp" not in changes
     transcode = {kind for kind in _IMAGE_FORMATS if kind in changes}
@@ -254,8 +280,9 @@ def apply_shape(
 
 
 def cached_shapes(wire: WireBinding, model_id: str, protocol: str) -> dict[str, int]:
+    image_shapes = (_OLLAMA_PNG,) if protocol == "ollama_chat" else _IMAGE_FORMATS
     return {
         name: value
-        for name in ("stream_options", "service_tier", "think", "output_field", *_IMAGE_FORMATS)
+        for name in ("stream_options", "service_tier", "think", "output_field", *image_shapes)
         if (value := wire.route_fact(model_id, name, protocol=protocol)) is not None
     }

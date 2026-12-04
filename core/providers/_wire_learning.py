@@ -394,11 +394,15 @@ async def _wire_attempts(
     reduced_window: int | None = None
     configured: int | None = None
     floor: int | None = None
+    repacked_png = False
 
     def build() -> dict[str, Any]:
-        nonlocal configured, floor
-        payload = original_build()
-        payload = apply_shape(payload, profile.protocol, changes, profile.media.types)
+        nonlocal configured, floor, repacked_png
+        original = original_build()
+        payload = apply_shape(
+            original, profile.protocol, changes, profile.media.types, repack_png=plan.repack_png
+        )
+        repacked_png = plan.repack_png and payload is not original
         options = payload.get("options")
         if (
             plan.local_load_floor
@@ -463,7 +467,11 @@ async def _wire_attempts(
                 request = await prepare_request(plan)
                 continue
             shape = rejected_shape(
-                error, request.payload, profile.protocol, plain_available=plan.plain_available
+                error,
+                request.payload,
+                profile.protocol,
+                plain_available=plan.plain_available,
+                repacked_png=repacked_png,
             )
             if shape is not None:
                 name, value = shape

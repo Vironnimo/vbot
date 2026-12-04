@@ -14,11 +14,12 @@ import struct
 import threading
 import warnings
 from collections import OrderedDict
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cache
-from typing import TYPE_CHECKING, Any, override
+from typing import TYPE_CHECKING, Any, cast, override
 
-from core.attachments._png import can_encode_exact_webp, recompress_png
+from core.attachments._png import can_encode_exact_palette, can_encode_exact_webp, recompress_png
 from core.attachments.attachments import AttachmentError, sniff_media_type
 from core.utils.workers import BoundedWorkerPool
 
@@ -29,7 +30,8 @@ _WORKERS = BoundedWorkerPool(name="image-conversion", max_workers=1)
 _CACHE_BYTES = 32 * 1024 * 1024
 _VALIDATION_CACHE_SIZE = 256
 _PIXEL_LIMIT = 32_000_000
-_MIN_WEBP_SOURCE_BYTES = 4 * 1024
+_MIN_INLINE_PNG_BYTES = 4 * 1024
+_MAX_PALETTE_PIXELS = 4_000_000
 _FORMATS = {"image/png": "PNG", "image/webp": "WEBP", "image/jpeg": "JPEG"}
 _SOURCE_FORMATS = {
     **_FORMATS,
@@ -239,7 +241,7 @@ class ImageConverter:
         self._cache: OrderedDict[tuple[Any, ...], PreparedImage] = OrderedDict()
         self._cache_bytes = 0
         self._validated: OrderedDict[tuple[bytes, str], _ImageInfo] = OrderedDict()
-        self._webp_misses: OrderedDict[bytes, None] = OrderedDict()
+        self._inline_png_misses: OrderedDict[tuple[bytes, str], None] = OrderedDict()
 
     async def convert(
         self,
@@ -353,26 +355,41 @@ class ImageConverter:
         limits and only where both PNG and WebP are supported. Key the lookup by
         the inline text so repeated requests avoid decoding the PNG again.
         """
-        if len(encoded) < 4 * ((_MIN_WEBP_SOURCE_BYTES + 2) // 3):
+        return self._compact_inline_png(encoded, "image/webp", _encode_compact_png)
+
+    def repack_inline_png(self, encoded: str) -> PreparedImage | None:
+        """Try a smaller lossless inline copy for a wire that needs PNG."""
+        return self._compact_inline_png(encoded, "image/png", _encode_smaller_png)
+
+    def _compact_inline_png(
+        self,
+        encoded: str,
+        media_type: str,
+        compact: Callable[[bytes], PreparedImage | None],
+    ) -> PreparedImage | None:
+        if len(encoded) < 4 * ((_MIN_INLINE_PNG_BYTES + 2) // 3) or not encoded.startswith(
+            "iVBORw0KGgo"
+        ):
             return None
         try:
             encoded_bytes = encoded.encode("ascii")
         except UnicodeError:
             return None
         digest = hashlib.sha256(encoded_bytes).digest()
-        key = (digest, "inline_png", "image/webp")
+        key = (digest, "inline_png", media_type)
+        miss = (digest, media_type)
         with self._lock:
             if key in self._cache:
                 self._cache.move_to_end(key)
                 return self._cache[key]
-            if digest in self._webp_misses:
-                self._webp_misses.move_to_end(digest)
+            if miss in self._inline_png_misses:
+                self._inline_png_misses.move_to_end(miss)
                 return None
-            result = _encode_compact_png(encoded_bytes)
+            result = compact(encoded_bytes)
             if result is None:
-                self._webp_misses[digest] = None
-                if len(self._webp_misses) > _VALIDATION_CACHE_SIZE:
-                    self._webp_misses.popitem(last=False)
+                self._inline_png_misses[miss] = None
+                if len(self._inline_png_misses) > _VALIDATION_CACHE_SIZE:
+                    self._inline_png_misses.popitem(last=False)
             else:
                 self._remember(key, result)
             return result
@@ -475,13 +492,14 @@ class ImageConverter:
         raise ImageConversionError("output_too_large", max_bytes=max_bytes)
 
 
-def _verify_raster(data: bytes, media_type: str) -> None:
+def _verify_raster(data: bytes, media_type: str) -> tuple[int, int]:
     with open_raster(data) as image:
         if image.format != _SOURCE_FORMATS.get(media_type):
             raise ImageConversionError("invalid_image")
         if image.width * image.height > _PIXEL_LIMIT:
             raise ImageConversionError("image_too_large", pixels=image.width * image.height)
         image.verify()
+        return image.size
 
 
 def _encode_compact_png(encoded: bytes) -> PreparedImage | None:
@@ -492,7 +510,7 @@ def _encode_compact_png(encoded: bytes) -> PreparedImage | None:
     try:
         data = base64.b64decode(encoded, validate=True)
         if (
-            len(data) < _MIN_WEBP_SOURCE_BYTES
+            len(data) < _MIN_INLINE_PNG_BYTES
             or not can_encode_exact_webp(data)
             or not features.check_module("webp")
         ):
@@ -522,6 +540,66 @@ def _encode_compact_png(encoded: bytes) -> PreparedImage | None:
         *_DECODE_ERRORS,
     ):
         return None
+
+
+def _encode_smaller_png(encoded: bytes) -> PreparedImage | None:
+    try:
+        from PIL import Image
+    except ImportError, OSError:
+        return None
+    try:
+        data = base64.b64decode(encoded, validate=True)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            width, height = _verify_raster(data, "image/png")
+            indexed = (
+                _indexed_png(data)
+                if width * height <= _MAX_PALETTE_PIXELS and can_encode_exact_palette(data)
+                else None
+            )
+        compact = indexed or recompress_png(
+            data, max_decoded_bytes=width * height * 8 + height * 7, level=9
+        )
+        if len(compact) < len(data):
+            return PreparedImage(compact, "image/png", (width, height), (width, height))
+    except (
+        ImageConversionError,
+        Image.DecompressionBombWarning,
+        Image.DecompressionBombError,
+        *_DECODE_ERRORS,
+    ):
+        pass
+    return None
+
+
+def _indexed_png(data: bytes) -> bytes | None:
+    from PIL import Image, ImageChops
+
+    with open_raster(data) as image:
+        colors = image.getcolors(256)
+        if colors is None:
+            return None
+        depth = next(bits for bits in (1, 2, 4, 8) if len(colors) <= 1 << bits)
+        if image.mode == "RGB":
+            rgb_colors = cast("list[tuple[int, tuple[int, ...]]]", colors)
+            reference = Image.new("P", (1, 1))
+            reference.putpalette(
+                [channel for _, rgb in sorted(rgb_colors, reverse=True) for channel in rgb]
+            )
+            palette = image.quantize(palette=reference, dither=Image.Dither.NONE)
+        else:
+            palette = image.quantize(colors=len(colors), method=Image.Quantize.FASTOCTREE)
+        with io.BytesIO() as output:
+            palette.save(output, format="PNG", bits=depth)
+            compact = output.getvalue()
+        if len(compact) < len(data):
+            # The encoder may merge colors, including under transparent pixels.
+            # Only replace the PNG after checking the actual decoded output.
+            with open_raster(compact) as decoded:
+                difference = ImageChops.difference(image, decoded.convert(image.mode))
+                if difference.getbbox(alpha_only=False) is None:
+                    return compact
+    return None
 
 
 def _resampling_source(image: Image.Image) -> Image.Image:
