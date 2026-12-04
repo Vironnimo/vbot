@@ -19,7 +19,7 @@ from typing import Any
 from urllib.parse import quote
 
 from core.attachments import sniff_media_type
-from core.utils.file_status import is_link_status, stat_or_none
+from core.utils.file_status import file_revision, is_link_status, stat_or_none
 from core.utils.workers import BoundedWorkerPool, OwnerWorkerPools
 from server._capability_file import VerifiedFile, open_canonical_file
 
@@ -54,6 +54,7 @@ _SIGNED_TOKEN = re.compile(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}")
 # A literal base64url HMAC, or a Unicode escape that could encode part of it.
 _SIGNATURE_IN_JSON = re.compile(rb"\.[A-Za-z0-9_-]{43}")
 _HASHED_EXTENSION_ASSET = re.compile(r"assets/[^/]+-[A-Za-z0-9_-]{8}\.(?:js|css)")
+_APP_ROOT = Path(__file__).resolve().parents[1]
 _ABSOLUTE_URL = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.-]*://|//)")
 _FORMATTED_REFERENCE = re.compile(
     # Match complete destinations/attributes, so an absolute URL's path or
@@ -493,9 +494,34 @@ class FileDelivery:
 
     def _open_extension_asset(self, claims: JsonObject, relative_path: str) -> OpenedFile:
         try:
-            return self._open_scoped_asset(Path(claims["root"]), relative_path)
+            root = Path(claims["root"])
+            try:
+                return self._open_scoped_asset(root, relative_path)
+            except FileNotFoundError:
+                return self._open_shared_extension_font(root, claims["extension"], relative_path)
         except (OSError, RuntimeError, ValueError, TypeError) as exc:
             raise ValueError("Extension page is unavailable") from exc
+
+    def _open_shared_extension_font(self, root: Path, owner: str, relative_path: str) -> OpenedFile:
+        font = PurePosixPath(relative_path).name
+        if (
+            root.parent.parent != _APP_ROOT / "resources/extensions"
+            or root.parent.name != owner
+            or root.name != "web"
+            or relative_path != f"assets/{font}"
+            or not font.startswith("geist-")
+            or not font.endswith(".woff2")
+        ):
+            raise ValueError("Shared Extension font is unavailable")
+        # The package builder records only fonts this page built and whose bytes
+        # match the WebUI copy. The URL and its authority remain within the page.
+        alias = open_canonical_file(root / ".vbot-shared-fonts" / (font + ".ref"))
+        try:
+            if alias.status.st_size:
+                raise ValueError("Shared Extension font is unavailable")
+        finally:
+            alias.close()
+        return self._open_scoped_asset(_APP_ROOT / "webui/dist", relative_path)
 
     def extension_page_claims(self, token: str) -> JsonObject:
         """Return signed page claims for the server's current-owner check."""
@@ -842,7 +868,7 @@ class FileDelivery:
                                 else entry.stat(follow_symlinks=False)
                             )
                             if not is_link_status(status):
-                                files.append((prefix + name, _file_revision(status)))
+                                files.append((prefix + name, file_revision(status)))
                 if base.resolve() != base:
                     if base == root:
                         raise ValueError("Preview folder changed during scan")
@@ -1099,7 +1125,7 @@ class FileDelivery:
         # revalidation headers. Give each observed file revision a distinct URL.
         # The revision changes cache identity only: old links still serve the
         # current original, and missing files retain an address for UI recovery.
-        revision = _file_revision(status) if status is not None else None
+        revision = file_revision(status) if status is not None else None
         payload = _urlsafe_encode(
             json.dumps({"path": str(path), "revision": revision}, separators=(",", ":")).encode(
                 "utf-8"
@@ -1121,10 +1147,6 @@ class FileDelivery:
                 raise
         except OSError, RuntimeError, ValueError:
             return None
-
-
-def _file_revision(status: os.stat_result) -> tuple[int, int, int, int, int]:
-    return status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns, status.st_ctime_ns
 
 
 def _original_presentation(handle: VerifiedFile) -> DeliveredFile:

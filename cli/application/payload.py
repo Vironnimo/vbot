@@ -5,6 +5,7 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
+from core.utils.file_status import is_file_strict
 from vbot_extension_sdk import SDK_VERSION
 
 SHAPES = ("server", "server-desktop", "desktop-client")
@@ -83,6 +84,24 @@ def _copy_tree(source: Path, destination: Path, payload_root: Path) -> None:
             shutil.copy2(child, target)
 
 
+def _share_bundled_page_fonts(app_root: Path) -> None:
+    """Keep the bundled pages' relative URLs and store byte-identical fonts once."""
+    shared_assets = app_root / "webui/dist/assets"
+    for assets in sorted(app_root.glob("resources/extensions/*/web/assets")):
+        aliases = assets.parent / ".vbot-shared-fonts"
+        for font in sorted(assets.glob("geist-*.woff2", case_sensitive=True)):
+            shared = shared_assets / font.name
+            if (
+                is_file_strict(font)
+                and is_file_strict(shared)
+                and font.read_bytes() == shared.read_bytes()
+            ):
+                # FileDelivery recognizes this marker only in the bundled page.
+                aliases.mkdir(exist_ok=True)
+                (aliases / (font.name + ".ref")).touch(exist_ok=False)
+                font.unlink()
+
+
 def copy_application(source: Path, destination: Path, shape: str, *, search_target: str) -> None:
     """Copy the safe runtime source surface while preserving repository-relative paths.
 
@@ -101,6 +120,7 @@ def copy_application(source: Path, destination: Path, shape: str, *, search_targ
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(item, target)
     if shape != "desktop-client":
+        _share_bundled_page_fonts(destination)
         # Imported here, not at module level: native-host compilation imports
         # this module from a stdlib-only build environment. Search provisioning
         # must also work without installed application dependencies.

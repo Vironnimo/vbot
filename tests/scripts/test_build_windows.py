@@ -213,6 +213,16 @@ def test_copy_application_respects_shape_and_exclusions(
     sdk_path = Path("resources/sdk/vbot-extension-sdk-1.2.0.tgz")
     (source / sdk_path).parent.mkdir(parents=True, exist_ok=True)
     (source / sdk_path).write_bytes(b"built extension SDK")
+    page_web = Path("resources/extensions/fixture/web")
+    font = Path("assets/geist-sans-variable-9A2zc_Nm.woff2")
+    local_font = Path("assets/geist-mono-variable-kA3c2f_V.woff2")
+    for root in (source / page_web, source / "webui/dist"):
+        (root / "assets").mkdir(parents=True)
+        (root / font).write_bytes(b"wOF2 shared")
+        (root / local_font).write_bytes(b"wOF2 " + root.name.encode())
+        (root / "fonts").mkdir()
+        (root / "fonts/OFL.txt").write_text("Font license", encoding="utf-8")
+
     build_windows.copy_application(
         source, destination, shape, search_target=build_windows.SEARCH_TARGET
     )
@@ -227,6 +237,14 @@ def test_copy_application_respects_shape_and_exclusions(
         assert not (destination / sdk_path).exists()
     else:
         assert (destination / sdk_path).read_bytes() == b"built extension SDK"
+        assert not (destination / page_web / font).exists()
+        marker = destination / page_web / ".vbot-shared-fonts" / (font.name + ".ref")
+        assert marker.read_bytes() == b""
+        assert (destination / "webui/dist" / font).read_bytes() == b"wOF2 shared"
+        assert (destination / page_web / local_font).read_bytes() == b"wOF2 web"
+        assert (destination / page_web / "fonts/OFL.txt").is_file()
+        assert (destination / "webui/dist/fonts/OFL.txt").is_file()
+        assert (source / page_web / font).read_bytes() == b"wOF2 shared"
 
     for relative in present:
         assert (destination / relative).exists()
