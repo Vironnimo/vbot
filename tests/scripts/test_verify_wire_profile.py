@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -64,7 +66,10 @@ def _tool_call_reply(prompt_tokens: int) -> dict[str, object]:
 
 @pytest.mark.asyncio
 async def test_debug_wire_probes_publish_their_own_traces(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     data = StorageManager(tmp_path)
     data.save_settings({"debug": {"enabled": True, "trace_limit": 1}})
@@ -92,6 +97,16 @@ async def test_debug_wire_probes_publish_their_own_traces(
             )
             assert trace["response"]["status_code"] == 200
 
+        def deny_capture_directory(*, prefix: str, dir: Path) -> str:
+            raise PermissionError("probe-directory-unavailable")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(tempfile, "mkdtemp", deny_capture_directory)
+            assert await _run(args) == 0
+        assert any(
+            record.levelno == logging.WARNING and "probe-directory-unavailable" in record.message
+            for record in caplog.records
+        )
         data.save_settings({"debug": {"enabled": False}})
         assert await _run(args) == 0
         assert set(data.layout.artifacts.glob("wire-profile-*")) == directories

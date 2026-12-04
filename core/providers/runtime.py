@@ -853,11 +853,16 @@ class ProviderRuntime:
         debug_settings = self._storage.load_debug_settings()
         if not debug_settings.get("enabled", False):
             return None
+        try:
+            directory = self._debug_directory() if self._debug_directory else None
+        except OSError as error:
+            self._logger.warning("Debug trace directory unavailable, capture disabled: %s", error)
+            return None
         return ProviderDebugRecorder(
             store=DebugTraceStore(
                 self._storage.data_dir,
                 trace_limit=lambda: self._storage.load_debug_settings().get("trace_limit", 50),
-                directory=self._debug_directory() if self._debug_directory else None,
+                directory=directory,
             ),
             body_limit=body_limit,
         )
