@@ -15,8 +15,8 @@ launch_workers = OwnerWorkerPools[object](name="terminal_launch", max_workers=1)
 lifecycle_workers = OwnerWorkerPools[object](name="terminal_lifecycle", max_workers=1)
 renderer_workers = OwnerWorkerPools[object](name="terminal_renderer_setup", max_workers=1)
 
-# Visual observation and style projection share bounded admission outside the event loop.
-TERMINAL_VISUAL_WORKERS = BoundedWorkerPool(name="terminal_visual", max_workers=2)
+# Scan terminal text for Secrets outside the event loop.
+terminal_mask_workers = BoundedWorkerPool(name="terminal_mask", max_workers=2)
 
 
 class TerminalWorkers:

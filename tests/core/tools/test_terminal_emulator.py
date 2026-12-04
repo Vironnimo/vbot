@@ -3,17 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import re
 
 import pytest
 
-from core.secrets._references import SecretMasker
+from core.secrets._references import EMPTY_MASKER, SecretMasker
 from core.tools._terminal_control import _EmulatorStream
-from core.tools._terminal_vt_types import VisualColors, VisualRun
 from core.tools.terminal_emulator import (
-    HIGHLIGHT_END,
-    HIGHLIGHT_START,
-    SUGGESTION_END,
-    SUGGESTION_START,
     TERMINAL_TITLE_MAX_CHARS,
     TerminalEmulator,
 )
@@ -49,60 +45,39 @@ def test_screen_signature_tracks_styles_but_ignores_cursor_and_empty_extent() ->
     assert emulator.observe().has_styles
 
 
-def test_observation_marks_highlighted_text_and_the_visible_cursor() -> None:
+def test_observation_preserves_reverse_video_including_trailing_spaces() -> None:
     emulator = TerminalEmulator(12, 4, scrollback_lines=20)
     emulator.feed("a\r\n\x1b[7m> b\x1b[0m c\r\n\x1b[7m bar      \x1b[0m\r\n")
-
     observed = emulator.observe()
-    # Reverse-video text stands between the marks; blank cells ending a row are
-    # left out, and so are blank rows below the last drawn one.
-    assert observed.screen == (
-        f"a\n{HIGHLIGHT_START}> b{HIGHLIGHT_END} c\n{HIGHLIGHT_START} bar{HIGHLIGHT_END}"
-    )
+    assert observed.screen == "a\n\x1b[7m> b\x1b[m c\n\x1b[7m bar      \x1b[m"
     assert observed.cursor == (4, 1)
-    # The screen-wide reverse mode changes how the whole screen looks, not what stands out.
     assert emulator.feed("\x1b[?5h").view_change == "new"
     reversed_screen = emulator.observe()
+    assert reversed_screen.ansi_prefix == "\x1b[?5h"
     assert reversed_screen.screen == observed.screen
     assert reversed_screen.signature != observed.signature
     emulator.feed("\x1b[?5l\x1b[?25l")
     hidden = emulator.observe()
     assert hidden.cursor is None
-    # The program's next line goes to the cursor's row, also while the cursor is hidden.
     assert hidden.cursor_line == hidden.screen_start_line + 3
 
 
 @pytest.mark.parametrize("columns", [30, 10])
-def test_observation_marks_faint_text_after_the_visible_cursor_as_a_suggestion(
-    columns: int,
-) -> None:
-    wrapped = TerminalEmulator(columns, 5, scrollback_lines=10)
-    wrapped.feed("PS> Get\x1b[2mChildItem -Name\r\nUnrelated\x1b[0m\x1b[1;8H")
+def test_observation_shows_faint_text_across_wrapped_or_independent_rows(columns: int) -> None:
+    emulator = TerminalEmulator(columns, 5, scrollback_lines=10)
+    emulator.feed("PS> Get\x1b[2mChildItem -Name\r\nUnrelated\x1b[0m\x1b[1;8H")
     expected = (
-        f"PS> Get{SUGGESTION_START}ChildItem -Name{SUGGESTION_END}\nUnrelated"
+        "PS> Get\x1b[2mChildItem -Name\x1b[m\n\x1b[2mUnrelated\x1b[m"
         if columns == 30
         else (
-            f"PS> Get{SUGGESTION_START}Chi{SUGGESTION_END}\n"
-            f"{SUGGESTION_START}ldItem -Na{SUGGESTION_END}\n"
-            f"{SUGGESTION_START}me{SUGGESTION_END}\nUnrelated"
+            "PS> Get\x1b[2mChi\x1b[m\n\x1b[2mldItem -Na\x1b[m\n"
+            "\x1b[2mme\x1b[m\n\x1b[2mUnrelated\x1b[m"
         )
     )
-    assert wrapped.observe().screen == expected
-
-    emulator = TerminalEmulator(30, 3, scrollback_lines=10)
-    # PSReadLine draws its prediction faint after the typed text and moves the cursor back.
-    emulator.feed("\x1b[2mPS\x1b[0m> Get-Chi\x1b[97;2;3mldItem -Name\x1b[0m\x1b[12G")
-
-    assert emulator.observe().screen == f"PS> Get-Chi{SUGGESTION_START}ldItem -Name{SUGGESTION_END}"
-    assert emulator.screen_text() == "PS> Get-ChildItem -Name"
-    # A placeholder whose first cell a program draws as its cursor.
-    emulator.feed("\r\n> \x1b[2;7mT\x1b[27mry this\x1b[0m\x1b[3G")
-    assert emulator.observe().screen.endswith(
-        f"> {SUGGESTION_START}{HIGHLIGHT_START}T{HIGHLIGHT_END}ry this{SUGGESTION_END}"
-    )
-    # Without a visible cursor, faint text is ordinary text.
+    assert emulator.observe().screen == expected
+    assert emulator.observe().cursor == (1, 8)
     emulator.feed("\x1b[?25l")
-    assert SUGGESTION_START not in emulator.observe().screen
+    assert emulator.observe().screen == expected
 
 
 # The screen as xterm.js 5 (headless, Unicode 11) shows the same output, except
@@ -129,7 +104,7 @@ XTERM_SCREENS = [
     pytest.param(
         "x" * 9 + "\x1b[7m\u4f60\x1b[0m|",
         10,
-        "x" * 9 + "\u27e6 \u27e7\n\u27e6\u4f60\u27e7|",
+        "x" * 9 + "\n\u4f60|",
         id="wide-wraps-in-attributes",
     ),
     pytest.param("\x1b[?7l" + "x" * 9 + "\u4f60\u597d|", 10, "x" * 9 + "|", id="wide-no-wrap"),
@@ -142,16 +117,16 @@ XTERM_SCREENS = [
     pytest.param("a\x1b_Gf=24;AAAA\x1b\\b", 20, "ab", id="apc"),
     pytest.param("a\x1bXsos\x1b\\b\x1b^pm\x1b\\c", 20, "abc", id="sos-pm"),
     pytest.param("a\x90abc\x9cb\x98x\x9cc\x9ex\x9cd\x9fx\x9ce", 20, "abcde", id="c1-strings"),
-    pytest.param("a\x1bPabc\x1b[7mX\x1b[0mb", 20, "a\u27e6X\u27e7b", id="escape-ends-string"),
+    pytest.param("a\x1bPabc\x1b[7mX\x1b[0mb", 20, "aXb", id="escape-ends-string"),
     pytest.param("a\x1bPabc\x18def", 20, "adef", id="cancel-ends-string"),
-    pytest.param("\x1b]2;tt\x1b[7mX\x1b[0m", 20, "\u27e6X\u27e7", id="escape-ends-osc"),
+    pytest.param("\x1b]2;tt\x1b[7mX\x1b[0m", 20, "X", id="escape-ends-osc"),
     # Sequences with intermediates draw nothing; DECSTR resets the attributes.
     pytest.param('a\x1b[1"qb\x1b Fc\x1b[2 qd', 20, "abcd", id="intermediates"),
-    pytest.param("\x1b[7ma\x1b[!pb", 20, "\u27e6a\u27e7b", id="soft-reset"),
+    pytest.param("\x1b[7ma\x1b[!pb", 20, "ab", id="soft-reset"),
     # Parameters the parser cannot read end the sequence; ESC starts the next one.
     pytest.param("a\x1b[\u00b2mb", 20, "amb", id="superscript-parameter"),
     pytest.param("a\x1b[" + "1" * 4400 + "mb", 20, "ab", id="long-parameter"),
-    pytest.param("a\x1b[1\x1b[7mb\x1b[0m", 20, "a\u27e6b\u27e7", id="escape-in-csi"),
+    pytest.param("a\x1b[1\x1b[7mb\x1b[0m", 20, "ab", id="escape-in-csi"),
     pytest.param("a\x1b[38:2::255:0:0mb\x1b[4:3mc\x1b[1:2Hd", 20, "dbc", id="colon-sub-parameters"),
     pytest.param("a\x1b[>4;1mb\x1b[=1uc\x1b[<ud\x1b[?1u", 20, "abcd", id="keyboard-modes"),
     pytest.param("a\x85b\x84c", 20, "a\nb\n c", id="c1-next-line-index"),
@@ -193,8 +168,8 @@ XTERM_SCREENS = [
         id="graphics-set",
     ),
     # The screen-wide reverse mode leaves what stands out as it is.
-    pytest.param("a\x1b[7mb\x1b[0mc\x1b[?5h", 20, "a\u27e6b\u27e7c", id="reverse-screen"),
-    pytest.param("\x1b[?5ha\x1b[7mb\x1b[0mc", 20, "a\u27e6b\u27e7c", id="reverse-screen-first"),
+    pytest.param("a\x1b[7mb\x1b[0mc\x1b[?5h", 20, "abc", id="reverse-screen"),
+    pytest.param("\x1b[?5ha\x1b[7mb\x1b[0mc", 20, "abc", id="reverse-screen-first"),
     # Concealed text is blank, as on a screen; xterm.js keeps it in its buffer.
     pytest.param("a\x1b[8msecret\x1b[28mb\x1b[8mc\x1b[0md", 20, "a      b d", id="conceal"),
 ]
@@ -211,14 +186,15 @@ def test_screen_shows_what_xterm_shows_whole_or_split(
     for character in output:
         split.feed(character)
 
-    assert whole.observe().screen == split.observe().screen == screen
+    assert whole.screen_text() == split.screen_text() == screen
+    assert whole.observe() == split.observe()
 
 
 def test_output_the_screen_cannot_apply_is_skipped_and_drawing_goes_on(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     emulator = TerminalEmulator(20, 3, scrollback_lines=10)
-    # pyte fails on ED 5: the operation is skipped.
+    # Unknown erase modes are skipped.
     update = emulator.feed("before\x1b[5Jafter")
     assert (emulator.screen_text(), update.skipped) == ("beforeafter", 1)
 
@@ -387,7 +363,10 @@ def test_page_addresses_retained_lines_by_stable_number() -> None:
         "next_start_line": None,
     }
     # Lines 0-7 scrolled off; the newest four of them are retained.
-    emulator.feed("".join(f"line-{index}\r\n" for index in range(10)) + "prompt")
+    emulator.feed(
+        "".join(f"line-{index}\r\n" for index in range(7))
+        + "\x1b[44mline-7  \x1b[m\r\n\x1b[31mline-8\x1b[m\r\nline-9\r\nprompt"
+    )
 
     assert emulator.page(start_line=None, limit=3) == {
         "text": "line-5\nline-6\nline-7",
@@ -410,6 +389,9 @@ def test_page_addresses_retained_lines_by_stable_number() -> None:
     # A page runs on into the screen.
     into_screen = emulator.page(start_line=7, limit=3)
     assert (into_screen["text"], into_screen["next_start_line"]) == ("line-7\nline-8\nline-9", 10)
+    # The same ANSI page spans retained and visible rows, including painted blanks.
+    styled = "\x1b[44mline-7  \x1b[m\n\x1b[31mline-8\x1b[m\nline-9"
+    assert emulator.page(start_line=7, limit=3, ansi=True)["text"] == styled
     beyond = emulator.page(start_line=99, limit=3)
     assert (beyond["text"], beyond["start_line"], beyond["end_line"]) == ("", 11, 11)
     assert (beyond["previous_start_line"], beyond["next_start_line"]) == (8, None)
@@ -417,6 +399,7 @@ def test_page_addresses_retained_lines_by_stable_number() -> None:
     # A number keeps naming its line while new output scrolls the screen.
     emulator.feed("\r\nmore\r\nmore")
     assert emulator.page(start_line=7, limit=3)["text"] == "line-7\nline-8\nline-9"
+    assert emulator.page(start_line=7, limit=3, ansi=True)["text"] == styled
     assert emulator.page(start_line=None, limit=1)["screen_start_line"] == 10
 
 
@@ -563,7 +546,9 @@ async def test_history_beyond_the_largest_screen_stays_readable_after_resizing(r
         for height in (10, 20, 80, 10, 80):
             await resize(height)
         assert (await screen.page(start_line=0, limit=1))["text"] == "line-000 wide: \u754c"
-        assert (await screen.observe()).screen.startswith("\u27e6line-081\u27e7")
+        first = (await screen.page(start_line=0, limit=1, masker=EMPTY_MASKER))["text"]
+        assert first.startswith("\x1b[31;7mline-000\x1b[m wide: \u754c") and "hidden" not in first
+        assert (await screen.observe()).screen.startswith("\x1b[31;7mline-081\x1b[m")
 
         # Resizing the hidden primary screen has the same restoration bound.
         await screen.feed("\x1b[?1049hFULL SCREEN")
@@ -749,40 +734,57 @@ def test_ansi_snapshot_preserves_styles_cursor_and_visibility() -> None:
 
     snapshot = emulator.ansi_snapshot()
 
-    assert "\x1b[0;31;49;1mred" in snapshot
+    assert "\x1b[0;31;1mred" in snapshot
     assert "tail" in snapshot
     assert snapshot.endswith("\x1b[2;8H\x1b[?25l")
 
 
-def test_visual_rows_preserve_cell_geometry_colors_and_styles() -> None:
+@pytest.mark.parametrize(
+    ("control", "expected"),
+    [
+        ("\x1b[J", "A\n B~~~~~~~\n~~~~~~~~~"),
+        ("\x1b[1J", "~~~~~~~~~\n~~~ C\n      Z"),
+        ("\x1b[2J\x1b[H\x1b[mAlpha", "Alpha~~~~\n~~~~~~~~~\n~~~~~~~~~"),
+        ("\x1b[K", "A\n B~~~~~~~\n      Z"),
+        ("\x1b[1K", "A\n~~~ C\n      Z"),
+        ("\x1b[2K", "A\n~~~~~~~~~\n      Z"),
+        ("\x1b[2X", "A\n B~~C\n      Z"),
+        ("\x1b[2@", "A\n B~~  C\n      Z"),
+        ("\x1b[2P", "A\n BC    ~~\n      Z"),
+        ("\x1b[L", "A\n~~~~~~~~~\n B  C"),
+        ("\x1b[M", "A\n      Z\n~~~~~~~~~"),
+        ("\x1b[S", " B  C\n      Z\n~~~~~~~~~"),
+        ("\x1b[T", "\nA\n B  C"),
+        ("\x1b[3;1H\n", " B  C\n      Z\n~~~~~~~~~"),
+        ("\x1b[H\x1bM", "~~~~~~~~~\nA\n B  C"),
+    ],
+)
+def test_erase_and_shift_fill_new_cells_with_xterm_background(control: str, expected: str) -> None:
+    emulator = TerminalEmulator(9, 3, scrollback_lines=10)
+    emulator.feed("A\r\n B  C\r\n      Z\x1b[2;3H\x1b[1;7;31;44m" + control)
+    # Each tilde is a cleared blue cell, including previously untouched columns.
+    screen = re.sub("~+", lambda run: "\x1b[44m" + " " * len(run[0]) + "\x1b[m", expected)
+    assert emulator.observe().screen == screen
+    viewer = TerminalEmulator(9, 3, scrollback_lines=10)
+    viewer.feed(emulator.ansi_snapshot())
+    assert viewer.observe().screen == screen
+
+
+def test_inline_sgr_preserves_cell_geometry_and_conceals_hidden_glyphs() -> None:
     emulator = TerminalEmulator(10, 3, scrollback_lines=10)
     emulator.feed(
         "\x1b[?5h\x1b[1;2;3;4;5;7;9;38:5:196;48;2;255;0;0mA界x\u0301"
-        "\x1b[0;38;2;255;0;0;48;5;1mR\x1b[8m字S"
-        "\x1b[0;105m\x1b[K"
+        "\x1b[0;38;2;255;0;0;48;5;1mR\x1b[8m字S\x1b[0;105m\x1b[K"
     )
-    view = emulator.visual()
-    assert (view.columns, view.rows, view.cursor, view.reverse_screen) == (10, 3, (1, 9), True)
-    assert view.lines[0] == (
-        VisualRun(
-            1,
-            4,
-            196,
-            "#ff0000",
-            ("bold", "dim", "italic", "underline", "strikethrough", "reverse", "blink"),
-        ),
-        VisualRun(5, 1, "#ff0000", 1, ()),
-        VisualRun(6, 3, "#ff0000", 1, ("conceal",)),
-        VisualRun(9, 2, None, 13, ()),
+    view = emulator.observe()
+    assert view.screen == (
+        "\x1b[38;5;196;48;2;255;0;0;1;2;3;4;5;7;9mA界x\u0301"
+        "\x1b[0;38;2;255;0;0;41mR\x1b[8m   \x1b[0;105m  \x1b[m"
     )
-    assert view.lines[1:] == ((), ())
-
-    # The operator joining late receives the same palette indices and truecolor.
+    assert (view.cursor, view.ansi_prefix) == ((1, 9), "\x1b[?5h")
     viewer = TerminalEmulator(10, 3, scrollback_lines=10)
     viewer.feed(emulator.ansi_snapshot())
-    assert viewer.visual() == view
-    emulator.feed("\x1b[?25l")
-    assert emulator.visual().cursor is None
+    assert viewer.observe() == view
 
 
 def test_program_palette_and_default_colors_recolor_cells_and_replay_to_a_late_viewer() -> None:
@@ -794,111 +796,115 @@ def test_program_palette_and_default_colors_recolor_cells_and_replay_to_a_late_v
         "\x1b]10;#abc;rgb:000/ccc/fff;#987654321\x1b\\"
     )
     assert update.responses == "" and update.view_change == "new"
-    assert emulator.observe().screen == baseline.screen
-    assert emulator.observe().signature != baseline.signature
-    colors = VisualColors(((1, "#123456"), (200, "#ff33cc")), "#a0b0c0", "#00ccff", "#986532")
-    view = emulator.visual()
-    assert view.colors == colors and view.lines[0][0].background == 1
+    view = emulator.observe()
+    assert view.signature != baseline.signature
+    assert view.screen == "\x1b[48;2;18;52;86mMenu\x1b[m"
+    assert view.ansi_prefix == "\x1b]10;#a0b0c0\x1b\\\x1b]11;#00ccff\x1b\\"
+    assert view.cursor_ansi == "\x1b]12;#986532\x1b\\"
     assert emulator.feed("\x1b]11;#12345\x07").view_change == "same"
-
     viewer = TerminalEmulator(10, 2, scrollback_lines=5)
     viewer.feed("\x1b]4;30;#fff\x07\x1b]11;#888\x07")
     viewer.feed(emulator.ansi_snapshot())
-    assert viewer.visual() == view
-    emulator.feed("\x1bc")
-    assert emulator.visual().colors == colors
+    assert viewer.observe() == view
+
+    emulator.feed("\x1bc\x1b[48;5;200mX")
+    assert emulator.observe().screen == "\x1b[48;2;255;51;204mX\x1b[m"
     emulator.feed("\x1b]104;200\x07\x1b]111\x07")
-    assert emulator.visual().colors == colors._replace(palette=((1, "#123456"),), background=None)
+    assert emulator.observe().screen == "\x1b[48;5;200mX\x1b[m"
+    assert emulator.observe().ansi_prefix == "\x1b]10;#a0b0c0\x1b\\"
     emulator.feed("\x1b]104\x07\x1b]110\x07\x1b]112\x07")
-    assert emulator.visual().colors == VisualColors()
-    # One legal OSC can set all 256 slots using X11's 16-bit components.
+    assert not (emulator.observe().ansi_prefix or emulator.observe().cursor_ansi)
     pairs = ";".join(f"{slot};rgb:1111/aaaa/bbbb" for slot in range(256))
-    emulator.feed(f"\x1b]4;{pairs}\x07")
-    assert emulator.visual().colors.palette == tuple((slot, "#11aabb") for slot in range(256))
+    emulator.feed(f"\x1b]4;{pairs}\x07\x1b[48;5;255mY")
+    assert emulator.observe().screen == "\x1b[48;2;17;170;187mXY\x1b[m"
+
+    # A scrolled-out line still holds its palette slots, just as when a resize
+    # restores the same cells. Literal RGB components keep their numeric values.
+    emulator.feed(
+        "\x1bc\x1b]104\x07\x1b]4;1;#112233\x07\x1b[31;48;2;31;32;41;58;5;1;4mABC\x1b[m\r\nD\r\nE"
+    )
+    for command, fg, underline in (
+        ("\x1b]4;1;#445566\x07", "38;2;68;85;102", "58;2;68;85;102"),
+        ("\x1b]104;1\x07", "31", "58;5;1"),
+    ):
+        emulator.feed(command)
+        row = f"\x1b[{fg};48;2;31;32;41;{underline};4mABC\x1b[m"
+        assert emulator.page(start_line=0, limit=1, ansi=True)["text"] == row
+        assert emulator.page(start_line=0, limit=1)["text"] == "ABC"
+        emulator.resize(10, 3)
+        assert emulator.observe().screen.split("\n")[0] == row
+        emulator.resize(10, 2)
 
 
-def test_underlines_keep_their_own_color_and_style_in_visual_and_ansi_views() -> None:
+def test_underlines_keep_their_own_color_and_style_in_agent_and_operator_views() -> None:
     emulator = TerminalEmulator(10, 2, scrollback_lines=5)
     emulator.feed(
         "\x1b[31;4;58;2;255;0;0mA\x1b[4;58;5;7mB\x1b[4:3;58:2::1:2:3mC"
         "\x1b[4:4;59mD\x1b[4:5mE\x1b[21mF\x1b[24;53mG\x1b[55mH"
     )
-    runs = emulator.visual().lines[0]
-    assert [
-        (r.column, r.foreground, r.attributes, r.underline_style, r.underline_color) for r in runs
-    ] == [
-        (1, 1, ("underline",), None, "#ff0000"),
-        (2, 1, ("underline",), None, 7),
-        (3, 1, ("underline",), "curly", "#010203"),
-        (4, 1, ("underline",), "dotted", None),
-        (5, 1, ("underline",), "dashed", None),
-        (6, 1, ("underline",), "double", None),
-        (7, 1, ("overline",), None, None),
-        (8, 1, (), None, None),
-    ]
+    assert emulator.observe().screen == (
+        "\x1b[31;58;2;255;0;0;4mA\x1b[58;5;7mB\x1b[58;2;1;2;3;4:3mC"
+        "\x1b[59;4:4mD\x1b[4:5mE\x1b[4:2mF\x1b[24;53mG\x1b[55mH\x1b[m"
+    )
     emulator.feed("\x1b[4:3;58:5:9m")
     viewer = TerminalEmulator(10, 2, scrollback_lines=5)
     viewer.feed(emulator.ansi_snapshot())
     viewer.feed("H")
     emulator.feed("H")
-    assert viewer.visual() == emulator.visual()
-    emulator.feed("\x1bc\x1b[53mA\x1b[55mB")
-    assert emulator.observe().has_styles
-    assert emulator.visual().lines[0] == (VisualRun(1, 1, None, None, ("overline",)),)
+    assert viewer.observe() == emulator.observe()
 
 
 def test_cursor_shape_and_blink_follow_decscusr_through_hide_replay_and_reset() -> None:
     emulator = TerminalEmulator(10, 2, scrollback_lines=5)
     viewer = TerminalEmulator(10, 2, scrollback_lines=5)
-    for mode, shape, blink in (
-        (6, "bar", False),
-        (3, "underline", True),
-        (4, "underline", False),
-        (2, "block", False),
-        (0, "block", None),
-    ):
+    for mode in (6, 3, 4, 2, 0):
         before = emulator.observe().signature
         assert emulator.feed(f"\x1b[{mode} q").view_change != "same"
         assert emulator.observe().signature != before
+        expected = f"\x1b[{mode} q" if mode else ""
+        assert emulator.observe().cursor_ansi == expected
         emulator.feed("\x1b[?25l")
-        view = emulator.visual()
-        assert (view.cursor, view.cursor_shape, view.cursor_blink) == (None, shape, blink)
+        assert (emulator.observe().cursor, emulator.observe().cursor_ansi) == (None, "")
         viewer.feed(emulator.ansi_snapshot())
-        assert viewer.visual() == view
+        viewer.feed("\x1b[?25h")
         emulator.feed("\x1b[?25h")
-        assert emulator.visual().cursor == (1, 1)
+        assert viewer.observe() == emulator.observe()
+        assert emulator.observe().cursor == (1, 1)
     for reset in ("\x1b[!p", "\x1bc"):
         emulator.feed("\x1b[5 q" + reset)
-        assert emulator.visual().cursor_shape == "block"
-        assert emulator.visual().cursor_blink is None
+        assert not emulator.observe().cursor_ansi
 
 
 @pytest.mark.asyncio
-async def test_visual_screen_redacts_rows_before_exposing_cells() -> None:
+async def test_styled_observation_guards_rows_and_cursor_across_soft_wraps() -> None:
     host = TerminalRenderHost.in_process()
     try:
         screen = host.open_screen(12, 3, scrollback_lines=20)
         masker = SecretMasker({"credential1234": "{{secret:TEST}}"}, filter_references=True)
-        # The start scrolled into history. Text on screen has a different style.
+        # The beginning of the credential has already scrolled into history.
         await screen.feed("credential\x1b[31m1234\r\n\x1b[32mvisible\x1b[0m\r\nlast")
-        view = await screen.visual(masker)
-        assert view.lines == ((), (VisualRun(1, 7, 2, None, ()),), ())
+        view = await screen.observe(masker)
+        masked, visible, last = view.screen.split("\n")
+        assert masked == "" and "\x1b[32mvisible" in visible and last == "last"
         assert view.cursor == (3, 5)
 
-        # A protected reference and a growing literal prefix both cross style runs.
-        await screen.feed("\x1bc{{sec\x1b[34mret:TEST}}\r\ncreden")
-        view = await screen.visual(masker, running=True)
-        assert view.lines == ((), (), ())
-        assert view.cursor is None
-        assert (await screen.visual(masker)).lines[2] == (VisualRun(1, 6, 4, None, ()),)
+        # A reference and an unfinished value cross style runs. Hide the
+        # cursor on the sensitive row, including any custom shape or color.
+        await screen.feed("\x1bc{{sec\x1b[34mret:TEST}}\r\ncreden\x1b[6 q")
+        view = await screen.observe(masker, running=True)
+        assert "creden" not in view.screen and "TEST" not in view.screen
+        assert "\x1b" not in view.screen
+        assert view.cursor is None and not view.cursor_ansi
+        assert "creden" in (await screen.observe(masker)).screen
 
-        # An as-yet unknown key can cross the top of the viewport. Mask it before
-        # Chat's later detection, even without any known Secret values.
+        # A newly detected key can start before the viewport, even when the
+        # Session has no registered values. The raw Operator read stays available.
         token = "ghp_" + "0123456789abcdefghijklmnopqrstuvwxyz"
         await screen.feed("\x1bc\x1b[31m" + token)
-        view = await screen.visual()
-        assert view.lines == ((), (), ())
+        view = await screen.observe(SecretMasker({}))
+        assert token[-8:] not in view.screen and "\x1b" not in view.screen
         assert view.cursor is None
+        assert token[-4:] in await screen.screen_text()
     finally:
         host.close()
 
@@ -926,7 +932,7 @@ async def test_render_host_renders_on_a_worker_until_it_is_closed() -> None:
         assert await screen.screen_text() == "one\ntwo"
         assert (await screen.page(start_line=0, limit=5))["text"] == "one\ntwo"
         await screen.feed("\x1b[4m!")
-        assert (await screen.visual()).lines[1] == (VisualRun(4, 1, None, None, ("underline",)),)
+        assert (await screen.observe()).screen == "one\ntwo\x1b[4m!\x1b[m"
     finally:
         host.close()
 

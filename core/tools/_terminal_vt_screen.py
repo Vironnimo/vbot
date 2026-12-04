@@ -17,7 +17,6 @@ from ._terminal_cells import _is_wide, _sgr_color, _sgr_parameters
 from ._terminal_vt_types import (
     _ALTERNATE_SCREEN_MODES,
     _BRACKETED_PASTE_MODE,
-    _CURSOR_SHAPES,
     _ERASE_SAVED_LINES,
     _FOCUS_REPORTING_MODE,
     _MAX_CELL_MARKS,
@@ -25,7 +24,6 @@ from ._terminal_vt_types import (
     _REVERSE_SCREEN_MODE,
     _SCREEN_STATE_FIELDS,
     _SOFT_RESET_MODES,
-    _UNDERLINE_STYLES,
     VisualColors,
     _Cell,
 )
@@ -136,7 +134,7 @@ class _EmulatorScreen(pyte.Screen):
         ]
 
     def set_cursor_style(self, value: int) -> None:
-        if 0 <= value < len(_CURSOR_SHAPES):
+        if 0 <= value <= 6:
             self.cursor_style = value
 
     def set_colors(self, code: str, data: str) -> None:
@@ -350,13 +348,40 @@ class _EmulatorScreen(pyte.Screen):
             line.wrapped = False
         super().linefeed()
 
+    def _blank_cells(self, y: int, start: int, end: int) -> None:
+        """Background-color erase: a blank retains only the pen's background."""
+        if start >= end:
+            return
+        line = self.buffer[y]
+        if self.cursor.attrs.bg != self.default_char.bg:
+            blank = self.default_char._replace(bg=self.cursor.attrs.bg)
+            line.update(dict.fromkeys(range(start, end), blank))
+        elif start == 0 and end == self.columns:
+            line.clear()
+        else:
+            for x in range(start, end):
+                line.pop(x, None)
+        self.dirty.add(y)
+
+    def _erase_cells(self, y: int, start: int, end: int) -> None:
+        line = self.buffer[y]
+        if start < end:
+            if start and _is_wide(line[start - 1].data):
+                start -= 1
+            if end < self.columns and _is_wide(line[end - 1].data):
+                end += 1
+            self._blank_cells(y, start, end)
+
     @override
     def erase_in_line(self, how: int = 0, private: bool = False) -> None:
-        if how == 2 or (how == 0 and self.cursor.x < self.columns):
+        if how not in (0, 1, 2):
+            raise ValueError(f"unsupported erase-in-line mode {how}")
+        start = self.cursor.x if how == 0 else 0
+        end = min(self.cursor.x + 1, self.columns) if how == 1 else self.columns
+        self._erase_cells(self.cursor.y, start, end)
+        if start < end and end == self.columns:
             line: Any = self.buffer[self.cursor.y]
-            if getattr(line, "wrapped", False):
-                line.wrapped = False
-        super().erase_in_line(how, private)
+            line.wrapped = False
 
     @override
     def erase_in_display(self, how: int = 0, *args: Any, **kwargs: Any) -> None:
@@ -365,25 +390,97 @@ class _EmulatorScreen(pyte.Screen):
             # as it is; pyte would erase the screen instead.
             self._on_clear_history()
             return
-        if how in (0, 2):
-            first = self.cursor.y + 1 if how == 0 else 0
-            for y in range(first, self.lines):
-                line: Any = self.buffer.get(y)
-                if line is not None and getattr(line, "wrapped", False):
-                    line.wrapped = False
-        super().erase_in_display(how, *args, **kwargs)
+        if how not in (0, 1, 2):
+            raise ValueError(f"unsupported erase-in-display mode {how}")
+        if how != 2:
+            self.erase_in_line(how)
+        start = self.cursor.y + 1 if how == 0 else 0
+        end = self.cursor.y if how == 1 else self.lines
+        for y in range(start, end):
+            self._blank_cells(y, 0, self.columns)
+            line: Any = self.buffer[y]
+            line.wrapped = False
         if how == 2 and self._primary_state is None:
             self._on_clear()
+
+    @override
+    def erase_characters(self, count: int | None = None) -> None:
+        self.cursor.x = min(self.cursor.x, self.columns - 1)
+        end = min(self.cursor.x + (count or 1), self.columns)
+        self._erase_cells(self.cursor.y, self.cursor.x, end)
+
+    @override
+    def insert_characters(self, count: int | None = None) -> None:
+        self.cursor.x = x = min(self.cursor.x, self.columns - 1)
+        count = min(count or 1, self.columns - x)
+        line = self.buffer[self.cursor.y]
+        if x and _is_wide(line[x - 1].data):
+            self._blank_cells(self.cursor.y, x - 1, x)
+        for column in range(self.columns - 1, x + count - 1, -1):
+            line[column] = line[column - count]
+        self._blank_cells(self.cursor.y, x, x + count)
+        if _is_wide(line[self.columns - 1].data):
+            self._blank_cells(self.cursor.y, self.columns - 1, self.columns)
+
+    @override
+    def delete_characters(self, count: int | None = None) -> None:
+        self.cursor.x = x = min(self.cursor.x, self.columns - 1)
+        count = min(count or 1, self.columns - x)
+        line = self.buffer[self.cursor.y]
+        for column in range(x, self.columns - count):
+            line[column] = line[column + count]
+        self._blank_cells(self.cursor.y, self.columns - count, self.columns)
+        if x and _is_wide(line[x - 1].data):
+            self._blank_cells(self.cursor.y, x - 1, x)
+        if not line[x].data:
+            self._blank_cells(self.cursor.y, x, x + 1)
+
+    def _shift_lines(self, first: int, last: int, offset: int) -> None:
+        """Shift the region, filling newly exposed rows with the erase background."""
+        rows = range(last, first - 1, -1) if offset > 0 else range(first, last + 1)
+        for y in rows:
+            source = y - offset
+            if first <= source <= last:
+                self.buffer[y] = self.buffer[source]
+            else:
+                self.buffer.pop(y, None)
+                self._blank_cells(y, 0, self.columns)
+        self.dirty.update(rows)
+
+    @override
+    def insert_lines(self, count: int | None = None) -> None:
+        top, bottom = self.margins or (0, self.lines - 1)
+        if top <= self.cursor.y <= bottom:
+            self._shift_lines(self.cursor.y, bottom, count or 1)
+            self.carriage_return()
+
+    @override
+    def delete_lines(self, count: int | None = None) -> None:
+        top, bottom = self.margins or (0, self.lines - 1)
+        if top <= self.cursor.y <= bottom:
+            self._shift_lines(self.cursor.y, bottom, -(count or 1))
+            self.carriage_return()
 
     @override
     def index(self) -> None:
         top, bottom = self.margins or (0, self.lines - 1)
         # Like xterm, only a region that starts at the top row scrolls lines
         # into history; a region lower on the screen discards them.
-        if self.cursor.y == bottom and top == 0 and self._primary_state is None:
-            self._on_scroll(self.buffer[top])
-            self._shift_saved_cursor(-1)
-        super().index()
+        if self.cursor.y == bottom:
+            if top == 0 and self._primary_state is None:
+                self._on_scroll(self.buffer[top])
+                self._shift_saved_cursor(-1)
+            self._shift_lines(top, bottom, -1)
+        else:
+            self.cursor_down()
+
+    @override
+    def reverse_index(self) -> None:
+        top, bottom = self.margins or (0, self.lines - 1)
+        if self.cursor.y == top:
+            self._shift_lines(top, bottom, 1)
+        else:
+            self.cursor_up()
 
     def scroll_up(self, *params: int) -> None:
         """SU: scroll the region up, as if the cursor indexed at its bottom."""
@@ -406,7 +503,8 @@ class _EmulatorScreen(pyte.Screen):
         x, y = self.cursor.x, self.cursor.y
         self.cursor.y = top
         for _ in range(count):
-            self.reverse_index()
+            # Unlike RI and SU, xterm's SD uses the default background.
+            super().reverse_index()
         self.cursor.x, self.cursor.y = x, y
 
     def repeat_character(self, *params: int) -> None:
@@ -436,7 +534,7 @@ class _EmulatorScreen(pyte.Screen):
             elif attr in (4, 21, 24):
                 style = {4: 1, 21: 2, 24: 0}[attr]
                 if attr == 4 and operands:
-                    style = operands[0] if operands[0] < len(_UNDERLINE_STYLES) else 1
+                    style = operands[0] if operands[0] <= 5 else 1
                 changes.update(underscore=bool(style), underline_style=style)
             elif attr in graphics.FG_ANSI or attr in graphics.FG_AIXTERM:
                 changes["fg"] = graphics.FG_ANSI.get(attr) or graphics.FG_AIXTERM[attr]

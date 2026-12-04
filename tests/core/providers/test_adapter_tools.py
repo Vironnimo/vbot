@@ -764,6 +764,20 @@ _DIGEST = '{"_vbot_compacted_tool_result":true,"tool":"read"}'
             id="supplemental-text-follows-the-body",
         ),
         pytest.param(
+            _content(
+                tool_success(
+                    {
+                        "terminal_id": "term_1",
+                        "history": "  earlier",
+                        "screen": "\x1b[44mAlpha  \x1b[m\nBravo",
+                    }
+                )
+            ),
+            (),
+            "terminal_id: term_1\nhistory:\n  earlier\nscreen:\n\x1b[44mAlpha  \x1b[m\nBravo",
+            id="terminal-text-preserves-ansi-and-cell-columns",
+        ),
+        pytest.param(
             _content(tool_success({"content": _LITERAL_ENVELOPE})),
             (),
             _LITERAL_ENVELOPE,

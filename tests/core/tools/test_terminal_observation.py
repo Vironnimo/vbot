@@ -170,8 +170,12 @@ async def test_status_pages_the_whole_buffer_by_absolute_start_line(
     assert (await status(lines=3))["history"] == "line-29\nline-30\nline-31"
 
     await _render(
-        terminal_manager, factory, terminal_id, "".join(f"tail-{i}\r\n" for i in range(150))
+        terminal_manager,
+        factory,
+        terminal_id,
+        "\x1b[31mred warning\x1b[m\r\n" + "".join(f"tail-{i}\r\n" for i in range(150)),
     )
+    assert (await status(start_line=55, lines=1))["history"] == "\x1b[31mred warning\x1b[m"
     capped = await status(start_line=0, lines="500")
     assert len(capped["history"].splitlines()) == 100
     assert capped["scrollback"]["newer_request"] == request(100, 100)
@@ -327,7 +331,7 @@ async def test_a_screen_that_cannot_be_drawn_says_so_and_catches_up_later(
         return "out of date" in data.get("note", "")
 
     await eventually(behind)
-    assert "styles" not in await terminal_manager.read(terminal_id)
+    assert (await terminal_manager.read(terminal_id))["screen"] == "\x1b[31mbefore\x1b[m"
     # The reply ends at a quiet boundary, which a screen behind its output
     # cannot show; the short timeout ends it instead.
     typing: JsonObject = {"action": "input", "terminal_id": terminal_id, "text": "y"}
@@ -350,13 +354,12 @@ async def test_a_screen_that_cannot_be_drawn_says_so_and_catches_up_later(
     async def caught_up() -> bool:
         data = cast(dict[str, Any], (await call(terminal_manager, context, status))["data"])
         return data["screen"].splitlines() == [
-            "before",
+            "\x1b[31mbefore\x1b[m",
             "missed",
             "after \u20ac\U0001f600\ufffd\ufffd",
         ] and ("out of date" not in data.get("note", ""))
 
     await eventually(caught_up, attempts=600)
-    assert (await terminal_manager.read(terminal_id))["styles"]
     assert (await terminal_manager.read_for_operator(terminal_id))["bracketed_paste"] is True
     info = terminal_manager.terminal(terminal_id, OWNER)
     assert (info.columns, info.rows) == (100, 30)
@@ -784,12 +787,11 @@ async def test_output_persistence_stays_off_loop_ordered_and_owned_until_closed(
     finally:
         release.set()
     observed = await snapshot
-    assert observed["screen"] == "retained output"
-    assert observed["styles"]
+    assert observed["screen"] == output
     if ending == "natural":
         factory.adapters[0].finish(0)
         await eventually(lambda: terminal_manager.terminal(terminal_id, OWNER).state == "exited")
-        assert (await terminal_manager.read(terminal_id))["styles"] == observed["styles"]
+        assert (await terminal_manager.read(terminal_id))["screen"] == observed["screen"]
     await terminal_manager.aclose()
     assert log_path.read_bytes() == output.encode()
     assert events.index("written") < events.index("closed")

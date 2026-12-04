@@ -129,6 +129,7 @@ from ._terminal_results import (
     _prefix,
     _reply_pending_text,
     _screen_result,
+    _set_screen,
     _short_program,
     _terminal_facts,
     _terminal_info,
@@ -621,13 +622,9 @@ async def _started_result(
         )
     else:
         if await _screen_allowed(terminal_manager, context, terminal_id, owner):
-            _acknowledge_after_persistence(terminal_manager, context, owner, snapshot)
             data = _screen_result(snapshot, view="start", unseen_from=_unseen_from(snapshot))
-            shown_nothing = (
-                data.get("screen") == ""
-                and not data.get("styles")
-                and not snapshot.get("screen_behind")
-            )
+            _acknowledge_after_persistence(terminal_manager, context, owner, snapshot, data)
+            shown_nothing = data.get("screen") == "" and not snapshot.get("screen_behind")
         else:
             current = _terminal_info(terminal_manager, terminal_id)
             data = {**_terminal_facts(current, owner), "note": screen_hidden_note()}
@@ -796,9 +793,7 @@ async def _handle_status(
     holders = await _subagent_holders(subagents, owner, [info])
     snapshot = None
     if await _screen_allowed(terminal_manager, context, terminal_id):
-        snapshot = await terminal_manager.read(
-            terminal_id, lines=lines, start_line=start_line, row=arguments.get("row", 1)
-        )
+        snapshot = await terminal_manager.read(terminal_id, lines=lines, start_line=start_line)
     if snapshot is None or not await _screen_allowed(terminal_manager, context, terminal_id):
         info = _terminal_info(terminal_manager, terminal_id)
         facts = {**_terminal_facts(info, owner), **_attachment_fields(info, owner, holders)}
@@ -807,8 +802,6 @@ async def _handle_status(
     attached_here = info.attachment == owner
     if attached_here:
         terminal_manager.follow_from(terminal_id, owner, context.run_id, context.execution_owner)
-    if attached_here and start_line is None:
-        _acknowledge_after_persistence(terminal_manager, context, owner, snapshot)
     data = _screen_result(
         snapshot,
         view="status",
@@ -818,6 +811,8 @@ async def _handle_status(
         unseen_by_you=attached_here,
         requested_start=start_line,
     )
+    if attached_here and start_line is None:
+        _acknowledge_after_persistence(terminal_manager, context, owner, snapshot, data)
     if requested_lines > lines:
         _with_notes(
             data,
@@ -869,8 +864,8 @@ async def _handle_wait(
         notes.append(_capped_wait_note())
     snapshot = await terminal_manager.snapshot(terminal_id, owner)
     await context.revalidate_permissions()
-    _acknowledge_after_persistence(terminal_manager, context, owner, snapshot)
     data = _screen_result(snapshot, view="wait", unseen_from=_unseen_from(snapshot))
+    _acknowledge_after_persistence(terminal_manager, context, owner, snapshot, data)
     data["wait_ended"] = _wait_end(ended, data)
     if ended == "timeout" and pattern is None and data["state"] == "running":
         data["next"] = (
@@ -1126,8 +1121,8 @@ async def _handle_input(
     notes.extend(_wait_ended_notes(ended, pattern=pattern is not None, seconds=seconds))
     if capped and ended == "timeout":
         notes.append(_capped_wait_note())
-    _acknowledge_after_persistence(terminal_manager, context, owner, snapshot)
     data = _screen_result(snapshot, view="input", unseen_from=_unseen_from(snapshot))
+    _acknowledge_after_persistence(terminal_manager, context, owner, snapshot, data)
     if pattern is not None:
         data["wait_ended"] = _wait_end(ended, data)
     elif snapshot.get("state") == "working":
@@ -1171,8 +1166,8 @@ async def _handle_resize(
     if not await _screen_allowed(terminal_manager, context, terminal_id, owner):
         current = _terminal_info(terminal_manager, terminal_id)
         return tool_success({**_terminal_facts(current, owner), "note": screen_hidden_note()})
-    _acknowledge_after_persistence(terminal_manager, context, owner, snapshot)
     data = _screen_result(snapshot, view="resize", unseen_from=_unseen_from(snapshot))
+    _acknowledge_after_persistence(terminal_manager, context, owner, snapshot, data)
     # The Agent asked for this size; the notice is for sizes it did not set.
     data.pop("size_change", None)
     notes = [] if changed else [f"{terminal_id} already had this size; nothing changed."]
@@ -1200,9 +1195,7 @@ async def _handle_kill(
         snapshot = await terminal_manager.read(terminal_id)
         data["note"] = "The program had already ended; nothing was stopped."
         if await _screen_allowed(terminal_manager, context, terminal_id, owner):
-            data["screen"] = snapshot.get("screen") or ""
-            if snapshot.get("styles"):
-                data["styles"] = snapshot["styles"]
+            _set_screen(data, snapshot)
         else:
             _with_notes(data, [screen_hidden_note()])
     return tool_success(data)
@@ -1235,8 +1228,11 @@ def _acknowledge_after_persistence(
     context: ToolContext,
     owner: TerminalOwner,
     snapshot: dict[str, Any],
+    data: JsonObject,
 ) -> None:
     """Once the result is durable, its screen and the attention it showed are delivered."""
+    if "next_screen_request" in data:
+        return
     attention = snapshot.get("attention")
     terminal_id = str(snapshot["terminal_id"])
     observation = snapshot["observation"]
@@ -1308,7 +1304,6 @@ def register_terminal_tool(
             "parameters.computer_id",
             "parameters.workdir",
             "parameters.lines",
-            "parameters.row",
         ),
         # Answers password prompts; the length limit applies to the real value.
         secret_sinks={"text": "terminal", "data": "terminal"},

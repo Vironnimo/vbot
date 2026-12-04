@@ -11,18 +11,15 @@ from collections.abc import Awaitable, Callable, Coroutine, Sequence
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from core.secrets._references import EMPTY_MASKER, SecretMasker
-from core.tools._terminal_vt_types import EmulatorUpdate, ScreenObservation, VisualScreen
-from core.tools.contracts import ToolContractError
+from core.secrets._references import EMPTY_MASKER
+from core.tools._terminal_vt_types import EmulatorUpdate
 from core.tools.terminal_backend import TerminalAdapter
 from core.utils.logging import get_logger
 from core.utils.paths import model_path
 from core.utils.workers import settle_before_cancelling
 
 from ._terminal_log import TerminalLog, log_workers
-from ._terminal_notices import (
-    _seen_through,
-)
+from ._terminal_notices import MISSING_OUTPUT_NOTE, _seen_through
 from ._terminal_render_host import TerminalScreen
 from ._terminal_state import (
     _CONDITIONS,
@@ -31,7 +28,7 @@ from ._terminal_state import (
     TerminalSessionServices,
     _attention_data,
 )
-from ._terminal_workers import TERMINAL_VISUAL_WORKERS, TerminalWorkers
+from ._terminal_workers import TerminalWorkers
 
 _READ_CHUNK_CHARS = 4096
 _REPLAY_PIECE_BYTES = 1 << 20
@@ -42,12 +39,6 @@ _CLEARS_KEPT = 64
 _SURROGATE = re.compile("[\ud800-\udfff]")
 
 _LOGGER = get_logger("tools.terminal_manager")
-
-
-def _viewport_styles(frame: VisualScreen, row: int, terminal_id: str) -> dict[str, Any]:
-    from ._terminal_styles import viewport_styles
-
-    return viewport_styles(frame, row, terminal_id)
 
 
 class TerminalOutput:
@@ -62,7 +53,6 @@ class TerminalOutput:
         lock: asyncio.Lock,
         services: TerminalSessionServices,
         finished: Callable[[], bool],
-        visual_available: Callable[[], bool],
         background: Callable[[Coroutine[Any, Any, None], str], asyncio.Task[None]],
         replaced: Callable[[EmulatorUpdate | None, int | None], Awaitable[None]],
     ) -> None:
@@ -73,7 +63,6 @@ class TerminalOutput:
         # Order incoming frames with the native resize that determines their geometry.
         self.geometry_lock = asyncio.Lock()
         self._services = services
-        self._visual_available = visual_available
         self._finished = finished
         self._background = background
         self._replaced = replaced
@@ -164,11 +153,11 @@ class TerminalOutput:
         *,
         lines: int,
         start_line: int | None,
-        row: int = 1,
+        incomplete_output: bool,
     ) -> dict[str, Any]:
         """Return the screen, one history page and the facts an Agent result shows.
 
-        ``screen`` marks reverse-video text and suggestions, ``cursor`` is the visible
+        ``screen`` includes inline ANSI rendition, ``cursor`` is the visible
         cursor's row and column (``ScreenObservation``); ``seen_line`` is the
         history line above which the attached Agent has seen every line (None
         before it saw any screen). ``log_file`` names the output log, and
@@ -177,8 +166,6 @@ class TerminalOutput:
         is the rendering error while the screen misses output.
         """
         masker = self._services.masker or EMPTY_MASKER
-        if not 1 <= row <= info.rows:
-            raise ToolContractError(f"row must be between 1 and {info.rows} for this viewport.")
         page = await self.screen.page(
             start_line=start_line,
             limit=lines,
@@ -189,10 +176,7 @@ class TerminalOutput:
         observation = await self.screen.observe(
             masker, running=not info.finished, capture_keys=True
         )
-        if start_line is None:
-            observation = await self.styled_observation(
-                observation, masker, running=not info.finished, row=row
-            )
+        screen_prefix = observation.ansi_prefix + observation.cursor_ansi
         data: dict[str, Any] = {
             "terminal_id": self.terminal_id,
             "computer_id": info.computer_id,
@@ -211,7 +195,7 @@ class TerminalOutput:
             "screen_revision": info.screen_revision,
             "attention_revision": info.attention_revision,
             "alternate_screen": info.alternate_screen,
-            "screen": observation.screen,
+            "screen": screen_prefix + observation.screen,
             "cursor": observation.cursor,
             "scrollback": page,
             "attention": _attention_data(info.attention),
@@ -231,8 +215,6 @@ class TerminalOutput:
                 self.clear_count,
             ),
         }
-        if observation.styles:
-            data["styles"] = observation.styles
         observed = self.observed
         if observed is not None and observed.resize_count < self.resize_count:
             data["size_change"] = {
@@ -253,26 +235,11 @@ class TerminalOutput:
                 "this terminal will recover "
                 "by checking the same process, without starting another one."
             )
+        elif incomplete_output:
+            data["note"] = MISSING_OUTPUT_NOTE
         data["program"] = info.program
         data["stopped"] = info.stopped
         return data
-
-    async def styled_observation(
-        self,
-        observation: ScreenObservation,
-        masker: SecretMasker | None,
-        *,
-        running: bool,
-        row: int = 1,
-    ) -> ScreenObservation:
-        """Attach visible styles from this revision under the Session lock."""
-        if not observation.has_styles:
-            return observation
-        if not self.current or self.failure or self.read_failure or not self._visual_available():
-            return observation
-        frame = await self.screen.visual(masker, running=running)
-        styles = await TERMINAL_VISUAL_WORKERS.run(_viewport_styles, frame, row, self.terminal_id)
-        return observation._replace(cursor=frame.cursor, styles=styles or None)
 
     def saw_lines(self, line: int, clears: int) -> None:
         """The attached Agent has now seen every history line above *line* of a

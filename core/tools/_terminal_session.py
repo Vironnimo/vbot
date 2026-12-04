@@ -144,7 +144,6 @@ class TerminalSession:
             lock=self._lock,
             services=services,
             finished=lambda: self.finished,
-            visual_available=self._visual_available,
             background=self._background,
             replaced=self._screen_replaced,
         )
@@ -589,22 +588,22 @@ class TerminalSession:
 
     # Observation
 
-    async def snapshot(self, *, lines: int, start_line: int | None, row: int = 1) -> dict[str, Any]:
+    async def snapshot(self, *, lines: int, start_line: int | None) -> dict[str, Any]:
         async with self._lock:
             return await self._output.snapshot(
                 self.info(),
                 self._activity.idle_reason,
                 lines=lines,
                 start_line=start_line,
-                row=row,
+                incomplete_output=self._incomplete_output(),
             )
 
-    def _visual_available(self) -> bool:
-        if isinstance(self._adapter, RemoteTerminalAdapter):
-            if self.finished:
-                return self._adapter.output_complete
-            return self._adapter.online and not self._adapter.launch_pending
-        return True
+    def _incomplete_output(self) -> bool:
+        return self._output.read_failure is not None or (
+            self.finished
+            and isinstance(self._adapter, RemoteTerminalAdapter)
+            and not self._adapter.output_complete
+        )
 
     def acknowledge_screen(self, observation: TerminalObservation) -> None:
         """Remember a durably delivered screen without consuming a later resize.
@@ -817,7 +816,7 @@ class TerminalSession:
                     return
                 self._settles += 1
                 self._waits.signal_change()
-                if (observation.screen or observation.has_styles) and not self._waits.screen_shown:
+                if (observation.screen or observation.ansi_prefix) and not self._waits.screen_shown:
                     # The first screen also shows when the program's first
                     # output came right after a resize and counts as a redraw.
                     self._waits.screen_shown = True
@@ -869,26 +868,35 @@ class TerminalSession:
 
         Records and delivers the idle screen when the Agent has not seen it.
         """
+        reason = self._activity.idle_reason_at(generation, self._services.monotonic())
+        if reason is None:
+            return False
+        # Guard only a selected idle boundary. State and attention are published
+        # together, using any durable acknowledgement made during the guard.
+        shown = None
+        try:
+            shown = await self._output.screen.guard_observation(
+                observation, self._services.masker or EMPTY_MASKER, running=True
+            )
+        except Exception as error:
+            self._output.render_failed(error, self._output.log.size)
         observed = self._output.observed
         effect = self._activity.idle(
             generation,
-            self._services.monotonic(),
+            reason,
             observation.signature,
             seen=observed is not None and observed.screen_revision == self._output.revision,
-            blank=not (observation.screen or observation.has_styles),
+            blank=not (observation.screen or observation.ansi_prefix),
         )
         if effect is None:
             return False
         if effect.record:
-            observation = await self._output.styled_observation(
-                observation, self._services.masker, running=True
-            )
             self._notices.set(
                 kind="idle",
                 summary="The program is idle.",
                 details={"screen_revision": self._output.revision, "reason": effect.reason},
                 deliver=effect.deliver,
-                observation=observation,
+                observation=shown,
             )
         else:
             self._publish_state()
@@ -947,9 +955,7 @@ class TerminalSession:
             if self._snapshot_on_settle:
                 self._snapshot_on_settle = False
                 await self._publish_snapshot()
-            return await self._output.screen.observe(
-                self._services.masker or EMPTY_MASKER, running=True
-            )
+            return await self._output.screen.observe()
         except Exception as error:
             self._output.render_failed(error, self._output.log.size)
             return None
@@ -991,9 +997,9 @@ class TerminalSession:
             )
         async with self._lock:
             error = self._output.read_failure
-            self._activity.finish(error=error is not None)
+            final_ansi = None
             try:
-                await self._publish_snapshot()
+                final_ansi = await self._output.screen.ansi_snapshot()
             except Exception:
                 # A failed renderer must not keep the Session from finishing.
                 _LOGGER.warning(
@@ -1001,30 +1007,33 @@ class TerminalSession:
                     self.terminal_id,
                     exc_info=True,
                 )
+            observation = None
+            if not self._suppress_exit_attention:
+                with contextlib.suppress(Exception):
+                    observation = await self._output.screen.observe(
+                        self._services.masker or EMPTY_MASKER
+                    )
+            # All potentially asynchronous final reads complete before a caller can see
+            # the terminal as finished without its corresponding attention.
+            self._activity.finish(error=error is not None)
+            if final_ansi is not None:
+                self._emit_snapshot(final_ansi)
             if self._suppress_exit_attention:
                 self._publish_state()
             else:
-                observation: ScreenObservation | None = None
-                with contextlib.suppress(Exception):
-                    masker = self._services.masker or EMPTY_MASKER
-                    observation = await self._output.screen.observe(masker)
-                    observation = await self._output.styled_observation(
-                        observation, masker, running=False
-                    )
-                if error is None:
-                    self._notices.set(
-                        kind="exited",
-                        summary=f"The program exited with code {self.exit_code}.",
-                        details={"exit_code": self.exit_code},
-                        observation=observation,
-                    )
-                else:
-                    self._notices.set(
-                        kind="error",
-                        summary="The terminal failed.",
-                        details={"error": str(error)},
-                        observation=observation,
-                    )
+                self._notices.set(
+                    kind="exited" if error is None else "error",
+                    summary=(
+                        f"The program exited with code {self.exit_code}."
+                        if error is None
+                        else "The terminal failed."
+                    ),
+                    details={"exit_code": self.exit_code}
+                    if error is None
+                    else {"error": str(error)},
+                    observation=observation,
+                    incomplete_output=self._incomplete_output(),
+                )
             self._output_event.set()
             self._waits.signal_change()
             self._finish_files()
@@ -1041,7 +1050,9 @@ class TerminalSession:
         )
 
     async def _publish_snapshot(self) -> None:
-        ansi = await self._output.screen.ansi_snapshot()
+        self._emit_snapshot(await self._output.screen.ansi_snapshot())
+
+    def _emit_snapshot(self, ansi: str) -> None:
         self._stream_sequence += 1
         self._stream.publish(
             {

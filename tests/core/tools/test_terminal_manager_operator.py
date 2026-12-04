@@ -384,7 +384,7 @@ async def test_model_views_guard_secrets_split_by_the_terminal(tmp_path: Path) -
 
         token = "ghp_" + "0123456789abcdefghijklmnopqrstuvwxyz"
         # The first key wraps at column 40; a marked run breaks the second in
-        # half. Cell coordinates and partial text expose neither value.
+        # half. Inline color changes must not expose the fragments.
         for prefix, value, suffix in (
             ("wrapped ", token, "DONE1"),
             ("", token[:12] + "\x1b[7m" + token[12:] + "\x1b[27m", "DONE2"),
@@ -399,7 +399,7 @@ async def test_model_views_guard_secrets_split_by_the_terminal(tmp_path: Path) -
         factory.adapters[0].emit("\x1bc\x1b[7m" + token + "\x1b[m DONE3")
         await eventually(lambda: screen_shows(manager, terminal_id, "DONE3"))
         captured = await manager.read(terminal_id)
-        assert token in captured["screen"] and "styles" not in captured
+        assert token in captured["screen"] and "\x1b" not in captured["screen"].split("\n")[0]
     finally:
         await manager.aclose()
 

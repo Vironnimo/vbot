@@ -326,19 +326,16 @@ class TerminalActivity:
         )
 
     def idle(
-        self, generation: int, now: float, signature: str, *, seen: bool, blank: bool
+        self, generation: int, reason: IdleReason, signature: str, *, seen: bool, blank: bool
     ) -> IdleEffect | None:
-        """Whether the cycle of ``generation`` reached its idle boundary at *now*.
+        """End the selected idle cycle once its screen can be published.
 
         *seen* tells that the attached Agent's last result showed this screen
-        revision; *blank* that the screen shows nothing. Returns None for a
-        stale timer and while the program works.
+        revision; *blank* that the screen shows nothing. A newer activity
+        generation may have superseded the selected boundary.
         """
         cycle = self._cycle
         if generation != self.generation or self._phase != "working" or cycle is None:
-            return None
-        reason = self._idle_reason(cycle, now)
-        if reason is None:
             return None
         self._phase = "ready"
         self._cycle = None
@@ -416,7 +413,11 @@ class TerminalActivity:
             return self._quiet_seconds
         return max(0.0, cycle.declared_at + self._quiet_seconds - now)
 
-    def _idle_reason(self, cycle: _Cycle, now: float) -> IdleReason | None:
+    def idle_reason_at(self, generation: int, now: float) -> IdleReason | None:
+        """Whether this cycle reached an idle boundary, before publishing its screen."""
+        cycle = self._cycle
+        if generation != self.generation or self._phase != "working" or cycle is None:
+            return None
         quiet_for = now - cycle.last_output_at
         if self._progress:
             return None

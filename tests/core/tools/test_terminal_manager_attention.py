@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import threading
 from collections.abc import Callable
@@ -80,7 +79,7 @@ async def test_operator_activity_wakes_the_attached_agent_session(
     started = await spawn(manager, tmp_path)
     await manager.send_operator_input(started.terminal_id, "look\r")
     monkeypatch.setattr(terminal_notices, "TERMINAL_NOTICE_MESSAGE_CAP_CHARS", 1000)
-    colored = "".join(f"\x1b[38;2;0;0;{n}mx" for n in range(64))
+    colored = "".join(f"\x1b[38;2;0;0;{n}mx" for n in range(12))
     text = "".join(f"\x1b[31mline {row:02d} " + "x" * 60 + "\r\n" for row in range(1, 17))
     factory.adapters[0].emit(text + colored)
     await eventually(lambda: terminal_info(manager, started.terminal_id).attention_revision == 1)
@@ -92,18 +91,21 @@ async def test_operator_activity_wakes_the_attached_agent_session(
     await eventually(lambda: len(trigger.submissions) == 1)
     assert trigger.submissions[0][0] == (owner().address,)
     body = trigger.submissions[0][1]["body"]
-    assert len(body) <= 1000 and "line 16 " in body and "x" * 64 in body
-    sample = json.loads(body.splitlines()[-1].split(": ", 1)[1])
-    assert sample["cells"] and sample["next_request"]["terminal_id"] == started.terminal_id
-    shown = sample["next_request"]["row"]
-    assert shown > 1 and f"line {shown:02d} " in body
-    assert all(
-        int(position.split(" ")[0][1:]) >= shown
-        for positions in sample["cells"].values()
-        for position in positions
+    assert len(body) <= 1000 and "line 16 " in body and "line 01 " not in body
+    assert "left out" in body and started.terminal_id in body
+    screen = (await manager.read(started.terminal_id))["screen"]
+    shown_rows = body.split("```text\n")[1].split("\n```")[0].splitlines()
+    assert shown_rows == screen.splitlines()[-len(shown_rows) :]
+    assert shown_rows[0].startswith("\x1b[31m") and shown_rows[-1].endswith("\x1b[m")
+    trigger.release.set()
+    await eventually(
+        lambda: (
+            (attention := terminal_info(manager, started.terminal_id).attention) is not None
+            and attention.delivered
+        )
     )
-    styles = (await manager.read(started.terminal_id))["styles"]
-    assert sample["cells"].keys() < styles["cells"].keys()
+    # Receiving only the last rows cannot mark the whole primary screen as seen.
+    assert (await manager.read(started.terminal_id))["seen_line"] == 0
 
 
 @pytest.mark.asyncio
@@ -142,10 +144,10 @@ async def test_attention_auto_delivers_and_manual_ack_cancels_exactly_once(
     body = kwargs["body"]
     assert body.startswith(f"Terminal {terminal_id} (Anna, fake-tui)")
     assert "can still be working" in body
-    assert "\n```text\nworking...\nREADY>\n```\n" in body
+    expected = "working...\n\x1b[32mREADY>\x1b[m"
+    assert f"\n```text\n{expected}\n```\n" in body
     assert f'terminal_id "{terminal_id}"' in body
-    styles = (await manager.read(terminal_id))["styles"]
-    assert json.loads(body.splitlines()[-1].split(": ", 1)[1]) == styles
+    assert (await manager.read(terminal_id))["screen"] == expected
     attention = terminal_info(manager, started.terminal_id).attention
     assert attention is not None
     assert (attention.kind, attention.details["reason"]) == ("idle", "quiet")
@@ -170,7 +172,7 @@ async def test_attention_auto_delivers_and_manual_ack_cancels_exactly_once(
     await eventually(lambda: len(trigger.submissions) == 2)
     assert trigger.submissions[1][1]["origin_run_id"] == context.run_id
     exit_body = trigger.submissions[1][1]["body"]
-    assert json.loads(exit_body.splitlines()[-1].split(": ", 1)[1]) == styles
+    assert f"\n```text\n{expected}\n```" in exit_body
 
 
 @pytest.mark.asyncio
@@ -734,7 +736,8 @@ async def test_a_blinking_view_is_no_work_while_it_toggles(
             terminal_id, owner(), seconds=1, after_quiet=int(sent["quiet_boundaries"])
         )
     assert ended == "quiet"
-    assert terminal_info(manager, terminal_id).state == "ready"
+    # A quiet reply can precede the idle notice while its screen is being guarded.
+    await eventually(lambda: terminal_info(manager, terminal_id).state == "ready")
 
     await clock.advance(TEST_ACTIVITY_QUIET_SECONDS * 2)
     await show(cursor_off)
@@ -803,7 +806,9 @@ async def test_work_the_processes_show_keeps_a_quiet_program_working(
 
             tree.running = tree.running[:1]
             await run_until(began + TEST_IDLE_SECONDS - 0.5)
-            assert len(trigger.submissions) == cycle + 1
+            # The selected idle screen is guarded on a worker. Delivery must now
+            # finish without advancing the virtual clock to the fallback.
+            await eventually(lambda cycle=cycle: len(trigger.submissions) == cycle + 1)
             attention = terminal_info(manager, started.terminal_id).attention
             assert attention is not None
             assert attention.details["reason"] == "quiet"
@@ -865,7 +870,7 @@ async def test_unchanged_screen_stays_silent_until_content_changes(
 
 @pytest.mark.asyncio
 async def test_a_start_result_keeps_only_the_screen_it_showed_from_being_delivered(
-    clocked_manager: Clocked, tmp_path: Path
+    clocked_manager: Clocked, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The first screen the start result showed is not delivered again, also when
     its idle boundary came before the result was durable; the program's later
@@ -894,6 +899,36 @@ async def test_a_start_result_keeps_only_the_screen_it_showed_from_being_deliver
     await eventually(lambda: len(trigger.submissions) == shown + 1)
     assert "loaded" in trigger.submissions[-1][1]["body"]
     assert len(trigger.cancellations) == shown
+
+    # A status reply can also become durable while the idle screen is being guarded.
+    persisted.clear()
+    await manager.send_operator_input(terminal_id, "work\r")
+    revision = terminal_info(manager, terminal_id).screen_revision
+    factory.adapters[0].emit("\r\nnext")
+    await eventually(lambda: terminal_info(manager, terminal_id).screen_revision > revision)
+    status = await call(manager, context, {"action": "status", "terminal_id": terminal_id})
+    assert status["data"]["screen"].endswith("next")
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    guard = TerminalScreen.guard_observation
+
+    async def hold_guard(screen: TerminalScreen, *args: Any, **kwargs: Any) -> Any:
+        entered.set()
+        await release.wait()
+        return await guard(screen, *args, **kwargs)
+
+    monkeypatch.setattr(TerminalScreen, "guard_observation", hold_guard)
+    submissions = len(trigger.submissions)
+    try:
+        await clock.advance(TEST_IDLE_SECONDS)
+        await eventually(entered.is_set)
+        assert terminal_info(manager, terminal_id).state == "working"
+        for acknowledge in persisted:
+            acknowledge()
+    finally:
+        release.set()
+    await eventually(lambda: terminal_info(manager, terminal_id).state == "ready")
+    assert len(trigger.submissions) == submissions
 
 
 @pytest.mark.parametrize("failing", ["read", "render"])
@@ -924,7 +959,7 @@ async def test_terminal_failure_keeps_the_program_until_it_ends_then_delivers_it
         # The read in progress returns the next output; the one after it fails.
         adapter.read = broken_read  # type: ignore[method-assign]
         adapter.emit("done")
-        last_screen = "partial output\ndone"
+        last_screen = "\x1b[33mpartial output\x1b[m\ndone"
     else:
         error = "renderer broke"
 
@@ -934,7 +969,7 @@ async def test_terminal_failure_keeps_the_program_until_it_ends_then_delivers_it
         # Output is still read; only the screen falls behind it.
         monkeypatch.setattr(TerminalScreen, "feed", broken_feed)
         adapter.emit("lost")
-        last_screen = "partial output"
+        last_screen = "\x1b[33mpartial output\x1b[m"
     await eventually(
         lambda: any(
             record.levelno >= logging.WARNING and terminal_id in record.getMessage()
@@ -966,12 +1001,13 @@ async def test_terminal_failure_keeps_the_program_until_it_ends_then_delivers_it
     await eventually(delivered)
     body = trigger.submissions[-1][1]["body"]
     assert f"\n```text\n{last_screen}\n```" in body
-    assert "styles" not in await manager.read(terminal_id)
+    assert (await manager.read(terminal_id))["screen"] == last_screen
     status = await call(
         manager, make_context(tmp_path), {"action": "status", "terminal_id": terminal_id}
     )
     if failing == "read":
-        assert body.endswith(f"\n```text\n{last_screen}\n```")
+        assert "missing" in status["data"]["note"]
+        assert body.endswith(status["data"]["note"])
         assert error not in body
         assert "output" in body
         assert status["data"]["state"] == "failed"

@@ -75,14 +75,7 @@ def _terminal_description(*, shell: str | None, ssh: bool = False) -> str:
             f"On the {computer}, run all other commands, servers included, with {shell}."
         )
     sentences.append("Programs keep running across turns until they exit or are stopped.")
-    sentences.append(
-        "Screens group 1-based cells by color and attributes. r2 c4-6 means row 2, "
-        "columns 4 through 6. Screen markers occupy no cells."
-    )
-    sentences.append(
-        "In screens, ⟦ and ⟧ mark reverse-video text, such as a selection or a drawn cursor, "
-        "and ⟪ and ⟫ mark faint suggestion text after the cursor, which Enter does not submit."
-    )
+    sentences.append("Faint text after the cursor can be an unaccepted suggestion.")
     return " ".join(sentences)
 
 
@@ -167,11 +160,6 @@ TERMINAL_TOOL_PARAMETERS: JsonObject = {
                 f"For start, omit for {TERMINAL_DEFAULT_ROWS}. "
                 "For resize, omit to keep the current height."
             ),
-        },
-        "row": {
-            "type": "integer",
-            "minimum": 1,
-            "description": "For status, first viewport row of a style page (default 1).",
         },
         "lines": {
             "type": "integer",

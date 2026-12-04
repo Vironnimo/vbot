@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from core.secrets.agent_secrets import SecretMasker
@@ -21,6 +21,8 @@ from ._terminal_state import (
     TerminalAttention,
 )
 
+MISSING_OUTPUT_NOTE = "The screen shows the last output received. Some output may be missing."
+
 
 def _attention_body(
     terminal_id: str,
@@ -32,15 +34,21 @@ def _attention_body(
     idle_seconds: float,
     behind: str | None = None,
     masker: SecretMasker | None = None,
-) -> str:
-    """The message that tells the attached Agent its interactive program needs a look.
+) -> tuple[str, bool]:
+    """The attention message and whether it contains the entire observed screen.
 
     It shows the whole screen; when the message would exceed its cap, the
     screen's top rows are left out, and the message says how many.
     """
     rows = observation.screen.split("\n") if observation is not None and observation.screen else []
     cursor = observation.cursor if observation is not None else None
+    prefix = observation.ansi_prefix + observation.cursor_ansi if observation else ""
     left_out = 0
+    # Do not rebuild and fence a dense viewport once for every discarded row.
+    remaining_chars = sum(map(len, rows)) + max(0, len(rows) - 1)
+    while left_out < len(rows) and remaining_chars > TERMINAL_NOTICE_MESSAGE_CAP_CHARS:
+        remaining_chars -= len(rows[left_out]) + 1
+        left_out += 1
     while True:
         body = _compose_attention(
             terminal_id,
@@ -48,60 +56,22 @@ def _attention_body(
             attention,
             rows=rows[left_out:],
             readable=observation is not None,
-            styled=bool(observation is not None and observation.styles),
+            prefix=prefix,
             cursor=cursor,
             left_out=left_out,
             unseen=unseen,
             behind=behind,
             idle_seconds=idle_seconds,
         )
-        if (
-            observation is not None
-            and observation.styles
-            and len(body) <= TERMINAL_NOTICE_MESSAGE_CAP_CHARS
-        ):
-            body += "\n" + _notice_styles(
-                observation.styles,
-                terminal_id,
-                TERMINAL_NOTICE_MESSAGE_CAP_CHARS - len(body) - 1,
-                first_row=left_out + 1,
-            )
         if len(body) <= TERMINAL_NOTICE_MESSAGE_CAP_CHARS or left_out >= len(rows):
             break
         left_out += 1
     if len(body) <= TERMINAL_NOTICE_MESSAGE_CAP_CHARS:
-        return body
-    end = TERMINAL_NOTICE_MESSAGE_CAP_CHARS
-    return (masker.guard_slice(body, 0, end) if masker else body[:end]) + "\n[message cut]"
-
-
-def _notice_styles(styles: dict[str, Any], terminal_id: str, room: int, *, first_row: int) -> str:
-    """Show the full style page if it fits beside the text, otherwise a bounded excerpt."""
-    request: dict[str, Any] = {"action": "status", "terminal_id": terminal_id}
-    if first_row > 1:
-        request["row"] = first_row
-        styles = styles.copy()
-        visible = {}
-        cells = styles.pop("cells", {})
-        for style, positions in cells.items():
-            rows = [pos for pos in positions if int(pos.split(" ", 1)[0][1:]) >= first_row]
-            if rows:
-                visible[style] = rows
-        if visible:
-            styles["cells"] = visible
-        elif cells or "next_request" in styles:
-            styles["next_request"] = request
-    full = "Screen styles: " + json.dumps(styles, separators=(",", ":"))
-    if len(full) <= max(room, 512):
-        return full
-    sample = {key: value for key, value in styles.items() if key not in {"cells", "next_request"}}
-    cells = styles.get("cells", {})
-    if cells:
-        sample["cells"] = {
-            style: [positions[0].split(",")[0]] for style, positions in list(cells.items())[:3]
-        }
-    sample["next_request"] = request
-    return "Screen styles (excerpt): " + json.dumps(sample, separators=(",", ":"))
+        return body, left_out == 0
+    # All rows were removed and the surrounding metadata alone exceeds the cap.
+    suffix = "\n[message cut]"
+    end = max(0, TERMINAL_NOTICE_MESSAGE_CAP_CHARS - len(suffix))
+    return (masker.guard_slice(body, 0, end) if masker else body[:end]) + suffix, False
 
 
 def _compose_attention(
@@ -111,7 +81,7 @@ def _compose_attention(
     *,
     rows: list[str],
     readable: bool,
-    styled: bool,
+    prefix: str,
     cursor: tuple[int, int] | None,
     left_out: int,
     unseen: str | None,
@@ -120,10 +90,10 @@ def _compose_attention(
 ) -> str:
     if not readable:
         screen = "(the screen could not be read)"
-    elif rows:
-        screen = _fenced("\n".join(rows))
-    elif styled:
-        screen = "(the screen has styles and no text)"
+    elif rows or (prefix and not left_out):
+        screen = _fenced(prefix + "\n".join(rows))
+    elif left_out:
+        screen = "(screen omitted)"
     else:
         screen = "(the screen is empty)"
     if attention.kind == "idle":
@@ -168,7 +138,7 @@ def _compose_attention(
         status = json.dumps({"action": "status", "terminal_id": terminal_id})
         lines.append(
             f"The top {_count(left_out, 'line')} of the screen {_are(left_out)} left out; "
-            f"to see the whole screen, call terminal {status}."
+            f"to read the screen from the top, call terminal {status}."
         )
     if behind:
         lines.append(behind)

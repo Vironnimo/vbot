@@ -11,12 +11,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from core.secrets._references import EMPTY_MASKER, SecretMasker
+from core.secrets._references import SecretMasker
 
 from ._interpreter_host import DEFAULT_WORKERS, HostedObject, InterpreterHost
 from ._terminal_state import TERMINAL_MAX_ROWS
-from ._terminal_vt_types import EmulatorUpdate, ScreenObservation, VisualScreen
-from ._terminal_workers import TERMINAL_VISUAL_WORKERS
+from ._terminal_vt_types import EmulatorUpdate, ScreenObservation
+from ._terminal_workers import terminal_mask_workers
 
 
 class TerminalScreen:
@@ -50,16 +50,34 @@ class TerminalScreen:
         capture_keys: bool = False,
     ) -> ScreenObservation:
         observation: ScreenObservation = await self._emulator.call("observe")
-        if masker is not None and (masker or observation.has_styles) and observation.screen:
-            display = await self.guard_rows(
-                observation.screen,
-                observation.screen_start_line,
-                masker,
-                running=running,
-                capture_keys=capture_keys,
-            )
-            return observation._replace(screen=display)
-        return observation
+        if masker is None:
+            return observation
+        return await self.guard_observation(
+            observation, masker, running=running, capture_keys=capture_keys
+        )
+
+    async def guard_observation(
+        self,
+        observation: ScreenObservation,
+        masker: SecretMasker,
+        *,
+        running: bool = False,
+        capture_keys: bool = False,
+    ) -> ScreenObservation:
+        """Guard a selected screen under the same Session lock as the observation."""
+        if not observation.screen:
+            return observation
+        display, hide_cursor = await self._guard_rows(
+            observation.screen,
+            observation.screen_start_line,
+            masker,
+            running=running,
+            capture_keys=capture_keys,
+            cursor_row=observation.cursor[0] if observation.cursor else None,
+        )
+        if hide_cursor:
+            return observation._replace(screen=display, cursor=None, cursor_ansi="")
+        return observation._replace(screen=display)
 
     async def guard_rows(
         self,
@@ -70,33 +88,38 @@ class TerminalScreen:
         running: bool,
         capture_keys: bool = False,
     ) -> str:
-        """Callers hold the Session lock across the rendered view and its source window."""
+        text, _ = await self._guard_rows(
+            display, start, masker, running=running, capture_keys=capture_keys
+        )
+        return text
+
+    async def _guard_rows(
+        self,
+        display: str,
+        start: int,
+        masker: SecretMasker,
+        *,
+        running: bool,
+        capture_keys: bool,
+        cursor_row: int | None = None,
+    ) -> tuple[str, bool]:
+        """Callers hold the Session lock across the display and its unstyled source.
+
+        An unknown key can start before the visible rows. 256 characters cover
+        the longest shape in api_key_rules.json plus a delimiter.
+        """
         source, spans, open_end = await self._emulator.call(
             "model_window", start, display.count("\n") + 1, max(256, masker.window_context)
         )
-        return await TERMINAL_VISUAL_WORKERS.run(
+        return await terminal_mask_workers.run(
             masker.guard_rows,
             source,
             spans,
             display,
             growing=running and open_end,
             capture_keys=capture_keys,
+            cursor_row=cursor_row,
         )
-
-    async def visual(
-        self, masker: SecretMasker | None = None, *, running: bool = False
-    ) -> VisualScreen:
-        """Callers hold the Session lock until masking and cell capture both finish."""
-        masker = masker or EMPTY_MASKER
-        # A newly recognized API key can start above a wrapped viewport. 256
-        # characters cover the longest shape in api_key_rules.json plus a delimiter.
-        padding = max(256, masker.window_context)
-        source, spans, open_end = await self._emulator.call("visual_window", padding)
-        hidden = await TERMINAL_VISUAL_WORKERS.run(
-            masker.protected_rows, source, spans, growing=running and open_end
-        )
-        view: VisualScreen = await self._emulator.call("visual", hidden)
-        return view
 
     async def screen_text(self) -> str:
         text: str = await self._emulator.call("screen_text")
@@ -111,11 +134,15 @@ class TerminalScreen:
         running: bool = False,
         capture_keys: bool = False,
     ) -> dict[str, Any]:
-        page: dict[str, Any] = await self._emulator.call("page", start_line=start_line, limit=limit)
-        if masker and page["text"]:
+        page: dict[str, Any] = await self._emulator.call(
+            "page", start_line=start_line, limit=limit, ansi=masker is not None
+        )
+        if masker is not None and page["text"]:
             page["text"] = await self.guard_rows(
                 page["text"], page["start_line"], masker, running=running, capture_keys=capture_keys
             )
+            if page["text"] and page.get("ansi_prefix"):
+                page["text"] = page["ansi_prefix"] + page["text"]
         return page
 
     async def mark_input(self) -> None:
