@@ -229,7 +229,9 @@
     {/if}
 
     {#if model.loading}
-      <p class="factory-loading" role="status">{t('factory.loading')}</p>
+      <p class="factory-loading loading-delayed" role="status">
+        {t('factory.loading')}
+      </p>
     {:else if model.view === 'job-run'}
       <LazyContent load={loadRunDetail}>
         {#snippet children(Component)}

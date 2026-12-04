@@ -17,6 +17,7 @@
     runStatusVariant,
   } from '$lib/statisticsView.js';
   import { createViewVisibility } from '$lib/viewVisibility.svelte.js';
+  import { useViewMemory } from '$lib/viewMemory.svelte.js';
   import { tooltip } from '$lib/tooltip.js';
   import Banner from '../ui/Banner.svelte';
   import Button from '../ui/Button.svelte';
@@ -44,17 +45,23 @@
   const CLOCK_MS = 60000;
   const REFETCH_MS = 5 * CLOCK_MS;
 
-  let overview = $state(null);
+  // A revisit starts from the overview shown last and refreshes it silently
+  // (lib/viewMemory.svelte.js); the first visit reveals tiles, timeline and
+  // lists together once all three reads settled, instead of piece by piece.
+  const memory = useViewMemory('automations.dashboard');
+  const remembered = memory.read();
+  let overview = $state(remembered?.overview ?? null);
   let overviewError = $state('');
   // The week's Automation cost: undefined while it loads, null when unknown.
-  let cost = $state(undefined);
+  let cost = $state(remembered ? remembered.cost : undefined);
   // Server time minus local time at the last fetch, so the timeline's now
   // follows the server's clock between fetches.
-  let skew = 0;
+  let skew = remembered?.skew ?? 0;
   let clock = $state(Date.now());
-  let runs = $state([]);
-  let nextBefore = $state(null);
+  let runs = $state(remembered?.runs ?? []);
+  let nextBefore = $state(remembered?.nextBefore ?? null);
   let runsLoading = $state(true);
+  let revealed = $state(Boolean(remembered));
   let runsError = $state('');
   let filter = $state('all');
   let wanted = PAGE;
@@ -91,6 +98,21 @@
       panelId: 'cron-recent-panel',
     },
   ]);
+
+  $effect(() => {
+    if (revealed) return;
+    if (
+      (overview !== null || overviewError) &&
+      !runsLoading &&
+      cost !== undefined
+    )
+      revealed = true;
+  });
+
+  $effect(() => {
+    if (!overview || filter !== 'all') return;
+    memory.write({ overview, cost, skew, runs, nextBefore });
+  });
 
   function attention(job) {
     if (job.unread_alert) return job.unread_alert.message;
@@ -223,202 +245,216 @@
 
 <div class="cron-dashboard page-scroll">
   <h2 class="view-header__title">{t('cron.dashboard.title')}</h2>
-  {#if alerts.length}
-    <section class="attention">
-      <h3 class="s-section__title">{t('cron.dashboard.attention')}</h3>
-      {#each alerts as { job, message } (job.id)}
-        <button class="notice" onclick={() => onSettings(job)}
-          ><strong>{job.name}</strong><span>{message}</span></button
-        >
-      {/each}
-    </section>
-  {/if}
-
-  {#if overviewError}
-    <section>
-      <Banner variant="error">{overviewError}</Banner>
-      <Button variant="tertiary" onClick={() => refresh.run()}
-        >{t('common.retry')}</Button
-      >
-    </section>
-  {/if}
-
-  <section aria-busy={overview === null && !overviewError}>
-    <div class="tiles">
-      {#each tiles as tile (tile.id)}
-        <div class="tile tile--{tile.id}" data-tone={tile.tone || undefined}>
-          <span class="tile__label">{tile.label}</span>
-          <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users reach the exact value here.) -->
-          <span
-            class="tile__value"
-            tabindex={tile.valueTooltip ? 0 : undefined}
-            use:tooltip={tile.valueTooltip ?? ''}
-            >{overview === null && tile.id !== 'cost' ? '…' : tile.value}</span
+  {#if !revealed}
+    <p class="cron-dashboard__loading loading-delayed" role="status">
+      {t('cron.dashboard.loading')}
+    </p>
+  {:else}
+    {#if alerts.length}
+      <section class="attention">
+        <h3 class="s-section__title">{t('cron.dashboard.attention')}</h3>
+        {#each alerts as { job, message } (job.id)}
+          <button class="notice" onclick={() => onSettings(job)}
+            ><strong>{job.name}</strong><span>{message}</span></button
           >
-          <span class="tile__detail">{tile.detail}</span>
-        </div>
-      {/each}
-    </div>
-  </section>
-
-  <section class="timeline">
-    <div class="section-head">
-      <h3 class="s-section__title">{t('cron.dashboard.timeline')}</h3>
-      <span class="legend" aria-hidden="true">
-        <span
-          ><i class="dot dot--success"></i>{t(
-            'cron.dashboard.legend.completed',
-          )}</span
-        >
-        <span
-          ><i class="dot dot--error"></i>{t(
-            'cron.dashboard.legend.failed',
-          )}</span
-        >
-        <span
-          ><i class="dot dot--info"></i>{t(
-            'cron.dashboard.legend.running',
-          )}</span
-        >
-        <span
-          ><i class="dot dot--planned"></i>{t(
-            'cron.dashboard.legend.planned',
-          )}</span
-        >
-      </span>
-    </div>
-    {#if overview}
-      <CronTimeline
-        timeline={overview.timeline}
-        {jobsById}
-        {now}
-        {timezone}
-        {onSelect}
-        {onOpenSession}
-      />
-    {:else if !overviewError}
-      <p>{t('cron.dashboard.loading')}</p>
-    {/if}
-  </section>
-
-  <div class="columns">
-    <section class="recent" aria-busy={runsLoading}>
-      <div class="section-head">
-        <h3 class="s-section__title">{t('cron.dashboard.recent')}</h3>
-        <TabList
-          items={filters}
-          value={filter}
-          appearance="segmented"
-          density="compact"
-          idPrefix="cron-recent"
-          ariaLabel={t('cron.dashboard.filter.label')}
-          onChange={chooseFilter}
-        />
-      </div>
-      <div
-        id="cron-recent-panel"
-        role="tabpanel"
-        aria-labelledby="cron-recent-tab-{filter}"
-      >
-        {#if runsError}
-          <Banner variant="error">{runsError}</Banner>
-          <Button variant="tertiary" onClick={() => runsRefresh.run()}
-            >{t('common.retry')}</Button
-          >
-        {/if}
-        {#each runDays as day (day.date)}
-          <h4 class="day">
-            {dayHeading(day.runs[0].started_at, timezone, new Date(now))}
-          </h4>
-          {#each day.runs as run (run.run_key)}
-            <button class="entry run" onclick={() => openRun(run)}>
-              <time datetime={run.started_at}
-                ><i class="dot dot--{runStatusVariant(run.status)}"
-                ></i>{clockTime(run.started_at, timezone)}</time
-              >
-              <span class="name">{jobsById[run.schedule_id].name}</span>
-              <span class="meta">
-                {#if run.status !== 'completed'}
-                  <span
-                    class="outcome"
-                    class:danger={runStatusVariant(run.status) === 'error'}
-                    >{runStatusLabel(run.status)}</span
-                  >
-                {/if}
-                {#if run.duration_ms != null}
-                  <span class="duration"
-                    >{formatDurationMs(run.duration_ms)}</span
-                  >
-                {/if}
-              </span>
-            </button>
-          {/each}
-        {:else}
-          {#if !runsError}<p>
-              {runsLoading
-                ? t('cron.runs.loading')
-                : filter === 'failed'
-                  ? t('cron.dashboard.noFailed')
-                  : t('cron.dashboard.noRecent')}
-            </p>{/if}
         {/each}
-        {#if nextBefore}
-          <div class="more">
-            <Button variant="tertiary" onClick={more} disabled={runsLoading}
-              >{t('cron.runs.more')}</Button
+      </section>
+    {/if}
+
+    {#if overviewError}
+      <section>
+        <Banner variant="error">{overviewError}</Banner>
+        <Button variant="tertiary" onClick={() => refresh.run()}
+          >{t('common.retry')}</Button
+        >
+      </section>
+    {/if}
+
+    <section aria-busy={overview === null && !overviewError}>
+      <div class="tiles">
+        {#each tiles as tile (tile.id)}
+          <div class="tile tile--{tile.id}" data-tone={tile.tone || undefined}>
+            <span class="tile__label">{tile.label}</span>
+            <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users reach the exact value here.) -->
+            <span
+              class="tile__value"
+              tabindex={tile.valueTooltip ? 0 : undefined}
+              use:tooltip={tile.valueTooltip ?? ''}
+              >{overview === null && tile.id !== 'cost'
+                ? '…'
+                : tile.value}</span
             >
+            <span class="tile__detail">{tile.detail}</span>
           </div>
-        {/if}
+        {/each}
       </div>
     </section>
-    <section class="upcoming">
+
+    <section class="timeline">
       <div class="section-head">
-        <h3 class="s-section__title">{t('cron.dashboard.upcoming')}</h3>
+        <h3 class="s-section__title">{t('cron.dashboard.timeline')}</h3>
+        <span class="legend" aria-hidden="true">
+          <span
+            ><i class="dot dot--success"></i>{t(
+              'cron.dashboard.legend.completed',
+            )}</span
+          >
+          <span
+            ><i class="dot dot--error"></i>{t(
+              'cron.dashboard.legend.failed',
+            )}</span
+          >
+          <span
+            ><i class="dot dot--info"></i>{t(
+              'cron.dashboard.legend.running',
+            )}</span
+          >
+          <span
+            ><i class="dot dot--planned"></i>{t(
+              'cron.dashboard.legend.planned',
+            )}</span
+          >
+        </span>
       </div>
       {#if overview}
-        {#each upcoming as day (day.date)}
-          <h4 class="day">
-            {dayHeading(day.items[0].first_fire_at, timezone, new Date(now))}
-          </h4>
-          {#each day.items as item (item.job_id)}
-            <button class="entry" onclick={() => onSelect(item.job)}>
-              <time datetime={item.first_fire_at}
-                >{clockTime(item.first_fire_at, timezone)}</time
-              >
-              <span class="name">{item.job.name}</span>
-              {#if item.count > 1}
-                <span
-                  class="count"
-                  use:tooltip={item.capped
-                    ? t('cron.dashboard.firesThatDayCapped', {
-                        count: item.count,
-                      })
-                    : t('cron.dashboard.firesThatDay', { count: item.count })}
-                  >{item.capped
-                    ? t('cron.dashboard.fireCountCapped', { count: item.count })
-                    : t('cron.dashboard.fireCount', {
-                        count: item.count,
-                      })}</span
-                >
-              {/if}
-            </button>
-          {/each}
-        {:else}
-          <p>{t('cron.dashboard.noUpcoming')}</p>
-        {/each}
-        {#if overview.upcoming.incomplete}
-          <p class="note">{t('cron.dashboard.upcomingIncomplete')}</p>
-        {/if}
+        <CronTimeline
+          timeline={overview.timeline}
+          {jobsById}
+          {now}
+          {timezone}
+          {onSelect}
+          {onOpenSession}
+        />
       {:else if !overviewError}
         <p>{t('cron.dashboard.loading')}</p>
       {/if}
     </section>
-  </div>
+
+    <div class="columns">
+      <section class="recent" aria-busy={runsLoading}>
+        <div class="section-head">
+          <h3 class="s-section__title">{t('cron.dashboard.recent')}</h3>
+          <TabList
+            items={filters}
+            value={filter}
+            appearance="segmented"
+            density="compact"
+            idPrefix="cron-recent"
+            ariaLabel={t('cron.dashboard.filter.label')}
+            onChange={chooseFilter}
+          />
+        </div>
+        <div
+          id="cron-recent-panel"
+          role="tabpanel"
+          aria-labelledby="cron-recent-tab-{filter}"
+        >
+          {#if runsError}
+            <Banner variant="error">{runsError}</Banner>
+            <Button variant="tertiary" onClick={() => runsRefresh.run()}
+              >{t('common.retry')}</Button
+            >
+          {/if}
+          {#each runDays as day (day.date)}
+            <h4 class="day">
+              {dayHeading(day.runs[0].started_at, timezone, new Date(now))}
+            </h4>
+            {#each day.runs as run (run.run_key)}
+              <button class="entry run" onclick={() => openRun(run)}>
+                <time datetime={run.started_at}
+                  ><i class="dot dot--{runStatusVariant(run.status)}"
+                  ></i>{clockTime(run.started_at, timezone)}</time
+                >
+                <span class="name">{jobsById[run.schedule_id].name}</span>
+                <span class="meta">
+                  {#if run.status !== 'completed'}
+                    <span
+                      class="outcome"
+                      class:danger={runStatusVariant(run.status) === 'error'}
+                      >{runStatusLabel(run.status)}</span
+                    >
+                  {/if}
+                  {#if run.duration_ms != null}
+                    <span class="duration"
+                      >{formatDurationMs(run.duration_ms)}</span
+                    >
+                  {/if}
+                </span>
+              </button>
+            {/each}
+          {:else}
+            {#if !runsError}<p>
+                {runsLoading
+                  ? t('cron.runs.loading')
+                  : filter === 'failed'
+                    ? t('cron.dashboard.noFailed')
+                    : t('cron.dashboard.noRecent')}
+              </p>{/if}
+          {/each}
+          {#if nextBefore}
+            <div class="more">
+              <Button variant="tertiary" onClick={more} disabled={runsLoading}
+                >{t('cron.runs.more')}</Button
+              >
+            </div>
+          {/if}
+        </div>
+      </section>
+      <section class="upcoming">
+        <div class="section-head">
+          <h3 class="s-section__title">{t('cron.dashboard.upcoming')}</h3>
+        </div>
+        {#if overview}
+          {#each upcoming as day (day.date)}
+            <h4 class="day">
+              {dayHeading(day.items[0].first_fire_at, timezone, new Date(now))}
+            </h4>
+            {#each day.items as item (item.job_id)}
+              <button class="entry" onclick={() => onSelect(item.job)}>
+                <time datetime={item.first_fire_at}
+                  >{clockTime(item.first_fire_at, timezone)}</time
+                >
+                <span class="name">{item.job.name}</span>
+                {#if item.count > 1}
+                  <span
+                    class="count"
+                    use:tooltip={item.capped
+                      ? t('cron.dashboard.firesThatDayCapped', {
+                          count: item.count,
+                        })
+                      : t('cron.dashboard.firesThatDay', { count: item.count })}
+                    >{item.capped
+                      ? t('cron.dashboard.fireCountCapped', {
+                          count: item.count,
+                        })
+                      : t('cron.dashboard.fireCount', {
+                          count: item.count,
+                        })}</span
+                  >
+                {/if}
+              </button>
+            {/each}
+          {:else}
+            <p>{t('cron.dashboard.noUpcoming')}</p>
+          {/each}
+          {#if overview.upcoming.incomplete}
+            <p class="note">{t('cron.dashboard.upcomingIncomplete')}</p>
+          {/if}
+        {:else if !overviewError}
+          <p>{t('cron.dashboard.loading')}</p>
+        {/if}
+      </section>
+    </div>
+  {/if}
 </div>
 
 <style>
   .cron-dashboard {
     container-type: inline-size;
+  }
+  .cron-dashboard__loading {
+    margin-top: var(--space-xl);
+    color: var(--text-med);
   }
   section {
     margin-top: var(--space-xl);

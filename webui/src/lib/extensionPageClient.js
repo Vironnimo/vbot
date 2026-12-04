@@ -5,6 +5,7 @@ import { validPaneWidth } from './extensionPaneWidths.js';
 
 const BRIDGE_VERSION = 1;
 const MAX_MESSAGE_BYTES = 64 * 1024;
+const MAX_VIEW_MEMORY_BYTES = 1024 * 1024;
 const MAX_HOST_MESSAGE_BYTES = 8 * 1024 * 1024;
 const MAX_REQUEST_ID_LENGTH = 128;
 const REQUEST_TIMEOUT_MS = 30_000;
@@ -28,6 +29,7 @@ export function createExtensionPageClient({ target = window.parent } = {}) {
   // The pane widths the host stored for this page, keyed like the browser
   // storage a resizable pane uses in the App.
   let paneWidths = new Map();
+  let viewMemory = null;
   const paneListeners = new Set();
 
   function hostMessage(type, values = {}) {
@@ -229,6 +231,7 @@ export function createExtensionPageClient({ target = window.parent } = {}) {
           : { version: null, features: [] },
       };
       forwardHistoryInput(data.forwardHistoryInput === true);
+      viewMemory = isPlainObject(data.viewMemory) ? data.viewMemory : null;
       paneWidths = new Map(
         Object.entries(
           isPlainObject(data.paneWidths) ? data.paneWidths : {},
@@ -554,6 +557,28 @@ export function createExtensionPageClient({ target = window.parent } = {}) {
     // The storage a resizable pane (`ui/SecondaryPane.svelte`) takes in a
     // page: the frame has no browser storage of its own, so the host keeps the
     // widths for the page's owner and sends them with every init.
+    // The page's last state, kept by the host while the App lives: the frame
+    // starts empty on every visit, so a page can render what it showed last at
+    // once and refresh it silently. `read()` is the value the current init
+    // brought (null without one); `write(value)` stores a plain JSON object of
+    // at most 1 MiB. It is a starting picture, never truth: the page still
+    // reads the server, and a new registration epoch starts empty.
+    viewMemory: {
+      read: () => viewMemory,
+      write(value) {
+        if (!isPlainObject(value)) return;
+        let json;
+        try {
+          json = JSON.stringify(value);
+        } catch {
+          return;
+        }
+        if (new TextEncoder().encode(json).byteLength > MAX_VIEW_MEMORY_BYTES)
+          return;
+        viewMemory = JSON.parse(json);
+        hostMessage('vbot.extension.view_memory', { value: viewMemory });
+      },
+    },
     paneWidthStorage: {
       read: (key) => paneWidths.get(key) ?? null,
       write(key, width) {

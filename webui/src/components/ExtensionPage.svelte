@@ -27,6 +27,7 @@
   } from '$lib/extensionChatContext.js';
   import { getAppChats } from '$lib/appChats.svelte.js';
   import { readPaneWidths, writePaneWidth } from '$lib/extensionPaneWidths.js';
+  import { useViewMemories } from '$lib/viewMemory.svelte.js';
   import { useAutosaveContext } from '$lib/autosave.js';
   import {
     createStandaloneNavigation,
@@ -49,6 +50,9 @@
 
   const BRIDGE_VERSION = 1;
   const MAX_MESSAGE_BYTES = 64 * 1024;
+  // A page's remembered state (at most 1 MiB, `extensionPageClient.js`) plus
+  // the message envelope may be larger than an ordinary message.
+  const MAX_VIEW_MEMORY_BYTES = 1024 * 1024 + MAX_MESSAGE_BYTES;
   const MAX_HOST_MESSAGE_BYTES = 8 * 1024 * 1024;
   const MAX_REQUEST_ID_LENGTH = 128;
   const safeId = (value) =>
@@ -229,6 +233,13 @@
       return null;
     }
   }
+
+  // The page's last reported state, kept by App while it lives and handed back
+  // with every init, so a revisited page renders its previous state before its
+  // first read returns. A new registration epoch starts empty.
+  const viewMemories = useViewMemories();
+  const viewMemoryKey = (captured) =>
+    `extension:${captured.owner}:${captured.page}:${captured.epoch}`;
 
   function captureDescriptor(value) {
     if (
@@ -432,6 +443,7 @@
       api: apiCapabilities,
       forwardHistoryInput: context.forwardsHistoryInput,
       paneWidths: readPaneWidths(captured.owner),
+      viewMemory: viewMemories.read(viewMemoryKey(captured)) ?? null,
     });
   }
 
@@ -548,7 +560,12 @@
       event.origin !== 'null' ||
       !context ||
       event.source !== context.window ||
-      !serialize(data, MAX_MESSAGE_BYTES) ||
+      !serialize(
+        data,
+        data?.type === 'vbot.extension.view_memory'
+          ? MAX_VIEW_MEMORY_BYTES
+          : MAX_MESSAGE_BYTES,
+      ) ||
       !matchesContext(data, context)
     )
       return;
@@ -574,6 +591,14 @@
       typeof data.pending === 'boolean'
     ) {
       context.autosavePending = data.pending;
+      return;
+    }
+    if (
+      context.ready &&
+      data.type === 'vbot.extension.view_memory' &&
+      isPlainObject(data.value)
+    ) {
+      viewMemories.write(viewMemoryKey(context.descriptor), data.value);
       return;
     }
     if (context.ready && data.type === 'vbot.extension.pane.width') {

@@ -51,8 +51,10 @@
                 onClick={model.retry}>{t('common.retry')}</Button
               >{/if}</Banner
           >{/if}
-        {#if model.loading}<Banner variant="info" role="status"
-            >{t('swarm.loading')}</Banner
+        {#if model.loading}<Banner
+            variant="info"
+            role="status"
+            class="loading-delayed">{t('swarm.loading')}</Banner
           >{/if}
       </div>{/if}
     {#if model.editor}

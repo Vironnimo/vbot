@@ -162,6 +162,7 @@ export function createFactoryPageModel(bridgeClient) {
             recentRuns = [];
           }
           refreshError = '';
+          remember();
         } catch (cause) {
           if (!disposed && currentRoute === route) {
             if (
@@ -183,6 +184,41 @@ export function createFactoryPageModel(bridgeClient) {
     return refreshPromise;
   }
 
+  // The frame starts empty on every visit; the host keeps what the page showed
+  // last (client.viewMemory), so a revisit of the same place renders it at
+  // once and the first refresh updates it silently.
+  function remember() {
+    client.viewMemory?.write({
+      route,
+      catalog,
+      factories,
+      factory,
+      members,
+      jobs,
+      needsAttention,
+      running,
+      upcoming,
+      recentRuns,
+      selectedRun,
+    });
+  }
+
+  function restore(place) {
+    const saved = client.viewMemory?.read();
+    if (!saved || saved.route !== place) return false;
+    catalog = saved.catalog ?? {};
+    factories = saved.factories ?? [];
+    factory = saved.factory ?? null;
+    members = saved.members ?? [];
+    jobs = saved.jobs ?? [];
+    needsAttention = saved.needsAttention ?? [];
+    running = saved.running ?? [];
+    upcoming = saved.upcoming ?? [];
+    recentRuns = saved.recentRuns ?? [];
+    selectedRun = saved.selectedRun ?? null;
+    return true;
+  }
+
   async function applyRoute(next, { initial = false } = {}) {
     const valid =
       next === '' ||
@@ -198,7 +234,7 @@ export function createFactoryPageModel(bridgeClient) {
     if (!initial && route === normalized) return;
     route = normalized;
     error = '';
-    loading = true;
+    loading = !(initial && restore(normalized));
     await refresh();
   }
 

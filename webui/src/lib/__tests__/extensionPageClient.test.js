@@ -590,6 +590,36 @@ describe('extension page client', () => {
     ]);
   });
 
+  it('reads the view memory from each init and reports what the page keeps', () => {
+    const target = parent();
+    client = createExtensionPageClient({ target });
+    expect(client.viewMemory.read()).toBeNull();
+    initialize(target, 'nonce-a', 'epoch-a', { viewMemory: { route: 'a' } });
+    expect(client.viewMemory.read()).toEqual({ route: 'a' });
+
+    const kept = { route: 'b', at: new Date(0) };
+    client.viewMemory.write(kept);
+    kept.route = 'changed';
+    expect(client.viewMemory.read()).toEqual({
+      route: 'b',
+      at: '1970-01-01T00:00:00.000Z',
+    });
+    client.viewMemory.write({ text: 'x'.repeat(1024 * 1024) });
+    client.viewMemory.write(['not', 'an', 'object']);
+    const reports = target.postMessage.mock.calls
+      .map(([data]) => data)
+      .filter((data) => data.type === 'vbot.extension.view_memory');
+    expect(reports).toEqual([
+      expect.objectContaining({
+        nonce: 'nonce-a',
+        value: { route: 'b', at: '1970-01-01T00:00:00.000Z' },
+      }),
+    ]);
+
+    initialize(target, 'nonce-b', 'epoch-a', { viewMemory: 'bad' });
+    expect(client.viewMemory.read()).toBeNull();
+  });
+
   it('reports whether layers are open and closes the topmost one when the host asks', async () => {
     const target = parent();
     client = createExtensionPageClient({ target });

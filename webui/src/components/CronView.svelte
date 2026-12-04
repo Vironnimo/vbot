@@ -49,6 +49,7 @@
   import { createAgentTargetCatalogLoader } from '$lib/agentTargetOptions.js';
   import { createCronEditor, NEW_JOB_PLACE } from './cron/editor.svelte.js';
   import { readAutomationPlace } from './cron/navigation.js';
+  import { useViewMemory } from '$lib/viewMemory.svelte.js';
 
   const noop = () => {};
 
@@ -102,7 +103,20 @@
     },
   });
 
-  let viewState = $state(createCronViewState());
+  // A revisit starts from the Automations, Agents and Channels this view
+  // showed last and refreshes them silently (lib/viewMemory.svelte.js).
+  const memory = useViewMemory('automations');
+  const remembered = memory.read();
+  let viewState = $state({
+    ...createCronViewState(),
+    ...(remembered
+      ? {
+          agents: remembered.agents,
+          jobs: remembered.jobs,
+          systemTimezone: remembered.systemTimezone,
+        }
+      : {}),
+  });
   const detailTabs = [
     { id: 'runs', label: t('cron.runs.title') },
     { id: 'settings', label: t('cron.settings.title') },
@@ -130,14 +144,24 @@
 
   // The Channels a job can deliver to, from `channel.list`. Loaded with the
   // view; without them the chat delivery offers no Channel.
-  let channels = $state([]);
+  let channels = $state(remembered?.channels ?? []);
 
   let destroyed = false;
   // Set once the first job and agent lists arrived, so the place can be
   // checked against them (a new job's form needs the agents).
-  let jobsLoaded = $state(false);
-  let agentsLoaded = $state(false);
+  let jobsLoaded = $state(Boolean(remembered));
+  let agentsLoaded = $state(Boolean(remembered));
   let placeReady = $derived(jobsLoaded && agentsLoaded);
+
+  $effect(() => {
+    if (!placeReady) return;
+    memory.write({
+      agents: viewState.agents,
+      jobs: viewState.jobs,
+      systemTimezone: viewState.systemTimezone,
+      channels,
+    });
+  });
   let jobsRequestId = 0;
   let agentsRequestId = 0;
   let lastCronRefreshToken = 0;
@@ -548,8 +572,8 @@
           </p>
         {/if}
 
-        {#if isLoading && !serverUnavailable}
-          <p class="cron-list-state" role="status">
+        {#if isLoading && !placeReady && !serverUnavailable}
+          <p class="cron-list-state loading-delayed" role="status">
             {t('cron.loading')}
           </p>
         {:else if viewState.jobsError && !serverUnavailable}

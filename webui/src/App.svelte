@@ -114,6 +114,10 @@
   import { createScheduleActivity } from './app/scheduleActivity.svelte.js';
   import { createComputers, provideComputers } from '$lib/computers.svelte.js';
   import {
+    createViewMemory,
+    provideViewMemory,
+  } from '$lib/viewMemory.svelte.js';
+  import {
     createAppController,
     createAppControllerState,
   } from '$lib/appController.js';
@@ -168,6 +172,7 @@
   setContext('portals', { sessionPortals, watchPortals, closePortal });
   const selection = createAppSelection();
   const computers = provideComputers(createComputers());
+  provideViewMemory(createViewMemory());
   onDestroy(() => computers.destroy());
   const speechAudio = provideSpeechAudio(
     createSpeechAudio({ readAudio: (...args) => readSpeechPlayback(...args) }),
