@@ -1389,9 +1389,17 @@ export default Object.freeze({
     'Unofficial connection; WhatsApp may restrict the account.',
   'settings.channels.whatsapp.notInstalled':
     'WhatsApp support is not installed yet.',
+  'settings.channels.whatsapp.disableForSetup':
+    'Disable this Channel to install WhatsApp support, then connect it again.',
   'settings.channels.whatsapp.installing': 'Installing WhatsApp support…',
   'settings.channels.whatsapp.install': 'Install WhatsApp support',
   'settings.channels.whatsapp.connected': 'WhatsApp connected.',
+  'settings.channels.whatsapp.accountChoice':
+    'The previous account’s conversation and pending replies are on hold. Start a separate conversation or transfer the history and deliver its pending replies to the linked account.',
+  'settings.channels.whatsapp.legacyChoice':
+    'This Channel has history without a recorded WhatsApp account. Start a separate conversation or assign the history and deliver its pending replies to the linked account.',
+  'settings.channels.whatsapp.separate': 'Start a separate conversation',
+  'settings.channels.whatsapp.transfer': 'Transfer history and pending replies',
   'settings.channels.whatsapp.scan':
     'In WhatsApp, open Settings → Linked devices → Link a device, then scan this QR code.',
   'settings.channels.whatsapp.qr': 'WhatsApp device linking QR code',

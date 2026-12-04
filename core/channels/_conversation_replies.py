@@ -107,27 +107,35 @@ class ChannelReplies:
         self._access = access
         self._owner = owner
         self._transport: ConversationTransport | None = None
-        self._connected = asyncio.Event()
+        self._connected = False
+        self._connection_changed = asyncio.Event()
+        self._recovered_targets: set[str | None] = set()
         self._stopped = False
         self._tasks: set[asyncio.Task[Any]] = set()
         self._recordings: set[asyncio.Task[bool]] = set()
 
     def attach(self, transport: ConversationTransport) -> None:
         self._transport = transport
-        self._connected.clear()
+        self.set_connected(False)
 
     def set_connected(self, connected: bool) -> None:
-        if connected and self._transport is not None and not self._stopped:
-            self._connected.set()
-        else:
-            self._connected.clear()
+        self._connected = connected and self._transport is not None and not self._stopped
+        self._connection_changed.set()
+        self._connection_changed = asyncio.Event()
 
     def start(self) -> None:
-        self.spawn(self._resume_pending_replies())
+        target = None
+        if self._config.platform == "whatsapp":
+            target = getattr(self._transport, "reply_target", None)
+            if not self._connected or target is None:
+                return
+        if target not in self._recovered_targets:
+            self._recovered_targets.add(target)
+            self.spawn(self._resume_pending_replies(target))
 
     def begin_stop(self) -> tuple[asyncio.Task[Any], ...]:
         self._stopped = True
-        self._connected.clear()
+        self.set_connected(False)
         return tuple(self._tasks)
 
     async def finish_stop(self) -> None:
@@ -268,7 +276,7 @@ class ChannelReplies:
         async def notify() -> None:
             async with contextlib.aclosing(run.watch_approvals()) as requests:
                 async for request_id in requests:
-                    await self.ready_transport()
+                    await self.ready_transport(reply_plan.platform_target)
                     if run.claim_approval_notice(request_id):
                         await self.send_ingress(reply_plan, _APPROVAL_REPLY)
 
@@ -457,13 +465,17 @@ class ChannelReplies:
         if await asyncio.shield(pending.recorded):
             await self._update_pending(self._pending_replies.settle_reply, pending.reply_id)
 
-    async def _resume_pending_replies(self) -> None:
+    async def _resume_pending_replies(self, platform_target: str | None) -> None:
         """Send the replies the Channel's earlier engines left owed, each at most once."""
         try:
             replies, dropped = await self._pending_replies.run_async(
-                self._pending_replies.take_pending_replies, self._config.id, self._owner
+                self._pending_replies.take_pending_replies,
+                self._config.id,
+                self._owner,
+                platform_target,
             )
         except Exception as error:
+            self._recovered_targets.discard(platform_target)
             _LOGGER.error(
                 "Channel owed replies unavailable (channel=%s): %s",
                 self._config.id,
@@ -646,7 +658,7 @@ class ChannelReplies:
                     await self._update_pending(self._pending_replies.settle_reply, reply_id)
             return
         while True:
-            await self.ready_transport()
+            await self.ready_transport(reply_plan.platform_target)
             try:
                 claimed = await self._claim(reply_ids)
             except Exception:
@@ -662,7 +674,7 @@ class ChannelReplies:
                 return
             # The adapter can disconnect or be replaced during the durable claim.
             transport = self._transport
-            if transport is None or not self._is_connected(transport):
+            if transport is None or not self._is_connected(transport, reply_plan.platform_target):
                 await settle_before_cancelling(self._release_claims(claimed))
                 if self._stopped:
                     return
@@ -744,7 +756,7 @@ class ChannelReplies:
                     attempt += 1
                     await _retry_sleep(delay)
                     continue
-                if unsent and not self._is_connected(transport):
+                if unsent and not self._is_connected(transport, reply_plan.platform_target):
                     await settle_before_cancelling(self._release_claims(claimed))
                     if self._stopped:
                         return
@@ -780,7 +792,11 @@ class ChannelReplies:
         would hold the adapter's shutdown.
         """
         transport = self._transport
-        if transport is None or self._stopped:
+        if (
+            transport is None
+            or self._stopped
+            or not self._serves(transport, reply_plan.platform_target)
+        ):
             return
         try:
             await retry_async(
@@ -823,22 +839,32 @@ class ChannelReplies:
             raise ChannelError(f"Channel has no running adapter: {self._config.id}")
         return transport
 
-    async def ready_transport(self) -> ConversationTransport:
-        """Wait until the attached transport is connected and return it."""
+    async def ready_transport(self, platform_target: str) -> ConversationTransport:
+        """Wait until the conversation's own transport is connected."""
         while True:
-            await self._connected.wait()
             transport = self._transport
-            if transport is not None and self._connected.is_set():
+            if transport is not None and self._is_connected(transport, platform_target):
                 return transport
+            await self._connection_changed.wait()
 
-    def _is_connected(self, transport: ConversationTransport) -> bool:
-        return self._transport is transport and self._connected.is_set()
+    def _serves(self, transport: ConversationTransport, platform_target: str) -> bool:
+        return (
+            self._config.platform != "whatsapp"
+            or getattr(transport, "reply_target", None) == platform_target
+        )
+
+    def _is_connected(self, transport: ConversationTransport, platform_target: str) -> bool:
+        return (
+            self._transport is transport
+            and self._connected
+            and self._serves(transport, platform_target)
+        )
 
     @contextlib.asynccontextmanager
     async def activity(self, reply_plan: ReplyPlanFacts) -> AsyncIterator[None]:
         """Show the connected transport's activity indicator; nothing while disconnected."""
         transport = self._transport
-        if transport is None or not self._connected.is_set():
+        if transport is None or not self._is_connected(transport, reply_plan.platform_target):
             yield
             return
         if self._config.platform in ALLOWED_CHANNEL_PLATFORMS:

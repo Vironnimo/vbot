@@ -127,6 +127,11 @@ class ChannelAccessRegistry(Protocol):
     ) -> GroupRole: ...
 
 
+def bound_whatsapp_target(route: str) -> str:
+    """Address an account's route, including the original route named 'self'."""
+    return "whatsapp:self" if route == "self" else route
+
+
 def main_conversation_id(channel_id: str) -> str:
     """Return the anchor of a Channel's shared direct conversation (``dm_scope`` "main").
 
@@ -231,7 +236,7 @@ class PendingReplyStore(Protocol):
     def settle_reply(self, channel_id: str, reply_id: str) -> None: ...
 
     def take_pending_replies(
-        self, channel_id: str, owner: str
+        self, channel_id: str, owner: str, platform_target: str | None = None
     ) -> tuple[list[PendingReply], int]: ...
 
     async def owed_run_reply_route(self, channel_id: str, reply_id: str) -> RouteFacts | None: ...

@@ -548,6 +548,23 @@ async def _whatsapp_pair(state: Any, params: JsonObject) -> JsonObject:
         raise _map_expected_error(exc) from exc
 
 
+async def _whatsapp_account(state: Any, params: JsonObject) -> JsonObject:
+    _reject_unsupported(params, {"id", "choice", "confirmation"}, "channel.whatsapp.account")
+    channel_id = _required_string(params, "id")
+    choice = _required_string(params, "choice")
+    confirmation = _required_string(params, "confirmation")
+    if choice not in {"separate", "transfer"}:
+        raise RpcError(RPC_ERROR_INVALID_REQUEST, "choice must be separate or transfer")
+    try:
+        result = await state.runtime.channel_service.select_whatsapp_account(
+            channel_id, choice=choice, confirmation=confirmation
+        )
+    except Exception as exc:
+        raise _map_expected_error(exc) from exc
+    publish_resource_changed(state, RESOURCE_KIND_CHANNELS)
+    return cast(JsonObject, result)
+
+
 def _save_channel_tokens(
     storage: Any, requested: dict[str, str], previous: dict[str, tuple[str, str] | None]
 ) -> None:
@@ -700,6 +717,7 @@ def method_handlers() -> dict[str, RpcMethodHandler]:
         "channel.whatsapp.status": _whatsapp_status,
         "channel.whatsapp.setup": _whatsapp_setup,
         "channel.whatsapp.pair": _whatsapp_pair,
+        "channel.whatsapp.account": _whatsapp_account,
         "channel.create": serialized_mutation(
             _create_channel,
             lock_attribute="_settings_mutation_lock",

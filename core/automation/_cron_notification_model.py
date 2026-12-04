@@ -16,6 +16,7 @@ NOTIFICATION_FIELDS = frozenset(
         "platform_target",
         "platform",
         "platform_blocked",
+        "whatsapp_route",
         "thread_id",
         "text",
         "note",
@@ -53,6 +54,7 @@ class CronNotification:
     channel_missing_since: str | None = None
     platform: str | None = None
     platform_blocked: bool = False
+    whatsapp_route: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
@@ -62,6 +64,8 @@ class CronNotification:
             del data["platform"]
         if not self.platform_blocked:
             del data["platform_blocked"]
+        if self.whatsapp_route is None:
+            del data["whatsapp_route"]
         return data
 
     def due(self, now: datetime) -> bool:
@@ -90,6 +94,16 @@ class CronNotification:
             stamp = value.get(key)
             if stamp is not None and not is_canonical_timestamp(stamp):
                 raise ValueError(f"notification {key} must be a UTC timestamp or null")
+        route = value.get("whatsapp_route")
+        if route is not None and (
+            not isinstance(route, str)
+            or not route.strip()
+            or platform != "whatsapp"
+            or value["platform_target"] != "self"
+        ):
+            raise ValueError(
+                "notification whatsapp_route requires a WhatsApp self chat and a route"
+            )
         return cls(
             id=value["id"],
             agent_id=value["agent_id"],
@@ -105,6 +119,7 @@ class CronNotification:
             channel_missing_since=value.get("channel_missing_since"),
             platform=platform,
             platform_blocked=platform_blocked,
+            whatsapp_route=route,
         )
 
 

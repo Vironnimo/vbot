@@ -800,6 +800,9 @@ SERVICE_EXCLUSIONS = {
     "channel.whatsapp.pair": (
         "Starts or resets account pairing; reserved for the operator credential workflow."
     ),
+    "channel.whatsapp.account": (
+        "Assigns conversation history and pending replies in the operator pairing workflow."
+    ),
     "channel.whatsapp.status": (
         "Includes a pairing QR credential; channel.status provides credential-free health."
     ),

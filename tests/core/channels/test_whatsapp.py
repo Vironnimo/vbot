@@ -4,11 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import gc
-import json
 import shutil
 import subprocess
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 
@@ -19,36 +17,9 @@ from core.channels.config import ChannelError
 
 from .channels_test_support import wait_until
 from .engine_test_support import FakeTransport, connect, make_completed_run, settle_replies
-from .network_test_support import make_adapter
+from .network_test_support import FakeBridge, make_adapter
 
 pytestmark = pytest.mark.usefixtures("current_format_data_directory")
-
-
-class FakeBridge:
-    """Stands in for the bridge process: reports a connection and records requests.
-
-    With ``answer``, every request is confirmed with ``ok``.
-    """
-
-    def __init__(self, *, answer: bool = True) -> None:
-        self.stdout = asyncio.StreamReader()
-        self.stdin = SimpleNamespace(write=self._write, drain=AsyncMock(), close=Mock())
-        self.returncode: int | None = None
-        self.wait = AsyncMock(return_value=0)
-        self.requests: list[dict[str, Any]] = []
-        self.written = asyncio.Event()
-        self._answer = answer
-        self.emit({"event": "connected"})
-
-    def emit(self, event: dict[str, Any]) -> None:
-        self.stdout.feed_data((json.dumps(event) + "\n").encode())
-
-    def _write(self, data: bytes) -> None:
-        request = json.loads(data)
-        self.requests.append(request)
-        self.written.set()
-        if self._answer:
-            self.emit({"id": request["id"], "ok": True})
 
 
 async def start_bridge(
@@ -62,7 +33,10 @@ async def start_bridge(
     )
     listener = asyncio.create_task(adapter.start())
     await wait_until(
-        lambda: listener.done() or adapter.pairing_status()["state"] == "connected", timeout=5
+        lambda: (
+            listener.done() or adapter.pairing_status()["state"] in {"connected", "account_choice"}
+        ),
+        timeout=5,
     )
     return listener
 
@@ -99,14 +73,59 @@ async def test_sends_only_to_the_self_chat_with_media(
         assert bridge.requests == []
         await adapter.send("hello", "self", files=[FileData("note.txt", "text/plain", b"test")])
         assert bridge.requests == [
-            {"action": "send", "target": "self", "text": "hello", "id": "1"},
+            {
+                "action": "send",
+                "target": "self",
+                "text": "hello",
+                "id": "1",
+                "account": bridge.account,
+            },
             {
                 "action": "send",
                 "target": "self",
                 "file": {"name": "note.txt", "mimetype": "text/plain", "data": "dGVzdA=="},
                 "id": "2",
+                "account": bridge.account,
             },
         ]
+    finally:
+        await stop_bridge(adapter, listener)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["disconnect_after_commit", "activation_pipe"])
+async def test_committed_account_transfer_resumes_after_a_connection_loss(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    adapter = make_adapter(tmp_path, "whatsapp", connected=False).adapter
+    channel, old_account = adapter._config.id, "1" * 64
+    accounts = adapter._state.whatsapp
+    route = accounts.connect(channel, old_account).route
+    bridge = FakeBridge()
+    listener = await start_bridge(adapter, bridge, monkeypatch)
+    try:
+        status = adapter.pairing_status()
+        assert status["state"] == "account_choice"
+        assert not bridge.activations
+        with pytest.raises(ChannelError):
+            await adapter.select_account(choice="transfer", confirmation="stale")
+        if failure == "disconnect_after_commit":
+            run = adapter._state.run_async
+
+            async def disconnect_after(*args: Any, **kwargs: Any) -> Any:
+                result = await run(*args, **kwargs)
+                bridge.emit({"event": "closed"})
+                await wait_until(listener.done)
+                return result
+
+            monkeypatch.setattr(adapter._state, "run_async", disconnect_after)
+        else:
+            monkeypatch.setattr(bridge.stdin, "write", Mock(side_effect=BrokenPipeError))
+            monkeypatch.setattr(bridge, "kill", bridge.stdout.feed_eof, raising=False)
+        await adapter.select_account(choice="transfer", confirmation=status["confirmation"])
+        assert adapter.pairing_status() == {"state": "disconnected", "qr_image": None}
+        assert accounts.connect(channel, bridge.account).route == route
+        assert accounts.connect(channel, old_account).route is None
     finally:
         await stop_bridge(adapter, listener)
 
@@ -117,7 +136,6 @@ async def test_reader_resolves_worker_requests_and_propagates_worker_failure(
 ) -> None:
     adapter = make_adapter(tmp_path, "whatsapp", connected=False).adapter
     bridge = FakeBridge()
-    bridge.emit({"event": "message", "id": "first"})
 
     async def handle(event: dict[str, Any]) -> None:
         # The ingress worker waits on a bridge reply the reader must still deliver.
@@ -127,6 +145,7 @@ async def test_reader_resolves_worker_requests_and_propagates_worker_failure(
     adapter.handle_event = handle
     listener = await start_bridge(adapter, bridge, monkeypatch)
     try:
+        bridge.emit({"event": "message", "id": "first", "account": bridge.account})
         with pytest.raises(ChannelError, match="worker failed"):
             await asyncio.wait_for(listener, timeout=2)
         assert adapter._pending == {}
@@ -170,6 +189,7 @@ async def test_logout_fails_pending_calls_without_leaving_pairing_idle(
     adapter = make_adapter(tmp_path, "whatsapp", connected=False).adapter
     bridge = FakeBridge(answer=False)
     listener = await start_bridge(adapter, bridge, monkeypatch)
+    route = adapter.reply_target
     sending = asyncio.create_task(adapter.call_bridge({"action": "send"}))
     try:
         async with asyncio.timeout(2):
@@ -185,19 +205,25 @@ async def test_logout_fails_pending_calls_without_leaving_pairing_idle(
             # Revoked credentials cannot recover by restarting; the loop stays idle.
             assert not listener.done()
 
-        # A Run finishing during logout waits for the next connected transport.
+        # A Run finishing during logout waits for its own account to reconnect.
         send_on_old_connection = AsyncMock(wraps=adapter.send_text)
         monkeypatch.setattr(adapter, "send_text", send_on_old_connection)
         engine = adapter._engine
         await engine.relay_run(
-            make_completed_run(output_text="answer"), ReplyPlanFacts("test-whatsapp", "self")
+            make_completed_run(output_text="answer"), ReplyPlanFacts("test-whatsapp", route)
         )
         await asyncio.sleep(0)  # let the scheduled delivery select its transport
         next_transport = FakeTransport()
+        wrong_account = FakeTransport()
+        monkeypatch.setattr(wrong_account, "reply_target", "another-route", raising=False)
+        connect(engine, wrong_account)
+        await asyncio.sleep(0)
+        assert not wrong_account.sent
+        monkeypatch.setattr(next_transport, "reply_target", route, raising=False)
         connect(engine, next_transport)
         await settle_replies(engine)
         send_on_old_connection.assert_not_awaited()
-        assert next_transport.sent == [("self", "answer")]
+        assert next_transport.sent == [(route, "answer")]
     finally:
         await stop_bridge(adapter, listener, sending)
 
@@ -222,8 +248,8 @@ async def test_drain_failure_retrieves_pending_disconnect_error(
         await wait_until(lambda: adapter.pairing_status()["state"] == "disconnected")
         raise BrokenPipeError
 
-    bridge.stdin.drain = disconnect_during_drain
     listener = await start_bridge(adapter, bridge, monkeypatch)
+    bridge.stdin.drain = disconnect_during_drain
     written = asyncio.create_task(adapter.call_bridge({"action": "send"}))
     await bridge.written.wait()
     queued = asyncio.create_task(adapter.call_bridge({"action": "send"}))

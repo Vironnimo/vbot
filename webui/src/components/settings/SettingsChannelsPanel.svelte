@@ -202,9 +202,10 @@
 
         {#if channel.platform === 'whatsapp' || channel.denied_chats?.length}
           <div class="s-channel-attention">
-            {#if channel.platform === 'whatsapp' && (expanded || channel.running !== true)}
+            {#if channel.platform === 'whatsapp' && (expanded || channel.connected !== true)}
               <WhatsAppSetup
                 {active}
+                enabled={channel.enabled}
                 channelId={channel.id}
                 onChanged={channels.loadChannelsPanel}
                 hideWhenConnected={!expanded}

@@ -39,8 +39,12 @@ from .engine_test_support import (
     channel_state,
     connect,
     drain,
+    make_channel_engine,
+    make_config,
     make_conversation,
     make_engine,
+    make_sessions,
+    make_trigger_service,
     settle_replies,
     stored_telegram_update,
 )
@@ -172,9 +176,9 @@ async def test_an_answer_finished_while_the_adapter_restarts_reaches_the_next_co
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("reconnect", [True, False], ids=["adapter-replacement", "engine-stop"])
+@pytest.mark.parametrize("reconnect", ["replacement", "stop", "other-account"])
 async def test_adapter_lost_during_send_claim_preserves_owed_answer(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reconnect: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reconnect: str
 ) -> None:
     runs = _Runs()
     engine, sessions, _trigger, old_transport = make_engine(tmp_path, trigger_run=runs.trigger)
@@ -182,6 +186,12 @@ async def test_adapter_lost_during_send_claim_preserves_owed_answer(
     run_async = state.run_async
     claim_settled, released = asyncio.Event(), asyncio.Event()
     new_transport = FakeTransport()
+    other_transport = FakeTransport()
+    if reconnect == "other-account":
+        engine.config.platform = "whatsapp"
+        monkeypatch.setattr(old_transport, "reply_target", "12345", raising=False)
+        monkeypatch.setattr(new_transport, "reply_target", "12345", raising=False)
+        monkeypatch.setattr(other_transport, "reply_target", "wa_other", raising=False)
     stale_send = AsyncMock(side_effect=ChannelError("adapter closed", possibly_delivered=True))
     monkeypatch.setattr(old_transport, "send_text", stale_send)
 
@@ -189,8 +199,8 @@ async def test_adapter_lost_during_send_claim_preserves_owed_answer(
         result = await run_async(function, *args, **kwargs)
         if function == state.claim_reply and not claim_settled.is_set():
             engine.set_connected(False)
-            if reconnect:
-                connect(engine, new_transport)
+            if reconnect != "stop":
+                connect(engine, other_transport if reconnect == "other-account" else new_transport)
             claim_settled.set()
         if function in (state.release_reply, state.settle_reply):
             released.set()
@@ -205,13 +215,17 @@ async def test_adapter_lost_during_send_claim_preserves_owed_answer(
         _record_history(sessions, run.id, "answer", "completed")
         _answer(run, "answer")
         await released.wait()
-        if reconnect:
+        if reconnect == "other-account":
+            assert other_transport.sent == []
+            assert state.take_pending_replies(engine.config.id, "inspector")[0]
+            connect(engine, new_transport)
+        if reconnect != "stop":
             await drain(engine, 12345)
     finally:
         await engine.stop()
 
     stale_send.assert_not_awaited()
-    if reconnect:
+    if reconnect != "stop":
         assert new_transport.sent == [("12345", "answer")]
     else:
         replacement, _, recovered = await _next_engine(tmp_path)
@@ -317,6 +331,64 @@ async def test_a_run_answer_an_ended_engine_owed_is_sent_once_from_session_histo
     assert first.sent == []
     assert transport.sent == [("12345", reply)]
     assert later.sent == []
+
+
+@pytest.mark.asyncio
+async def test_whatsapp_recovers_only_the_paired_accounts_conversation_and_replies(
+    tmp_path: Path,
+) -> None:
+    config = replace(
+        make_config(dm_scope="main"), id="phone", platform="whatsapp", allowed_chat_ids=["self"]
+    )
+    sessions = make_sessions(tmp_path)
+    engine = make_channel_engine(tmp_path, config, make_trigger_service(AsyncMock()), sessions)
+    state = channel_state(tmp_path, config.id)
+    for route in ("self", "wa_second"):
+        state.owe_reply(
+            config.id,
+            PendingReply(
+                id=route,
+                owner="previous",
+                created_at=utc_now_timestamp(),
+                reply_plan=ReplyPlanFacts(config.id, route),
+            ),
+        )
+    try:
+        engine.start()
+        await settle_replies(engine)
+        assert len(state.take_pending_replies(config.id, "inspector")[0]) == 2
+
+        class AccountTransport(FakeTransport):
+            def __init__(self, reply_target: str) -> None:
+                super().__init__()
+                self.reply_target = reply_target
+
+        for route, expected_session in (
+            ("wa_second", "ch-phone-wa_5fsecond"),
+            ("self", "ch-phone-main"),
+        ):
+            transport = AccountTransport(route)
+            connect(engine, transport)
+            await settle_replies(engine)
+            assert [target for target, _text in transport.sent] == [route]
+            conversation = replace(
+                make_conversation(chat_id=route, user_id=route),
+                channel_id=config.id,
+                platform="whatsapp",
+            )
+            location = await engine.ensure_channel_session(conversation)
+            assert location.session_id == expected_session
+            metadata = sessions.get_metadata(
+                SessionAddress(None, config.agent_id, location.session_id)
+            )
+            assert metadata["platform_conv_id"] == "self"
+            assert metadata["last_reply_target"]["platform_target"] == route
+            if route == "wa_second":
+                assert [
+                    reply.id for reply in state.take_pending_replies(config.id, "inspector")[0]
+                ] == ["self"]
+    finally:
+        await engine.stop()
 
 
 @pytest.mark.asyncio

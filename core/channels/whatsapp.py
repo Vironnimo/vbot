@@ -5,9 +5,14 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import re
 import time
+from collections.abc import Callable
+from contextlib import suppress
+from pathlib import Path
 from typing import Any, override
 
+from core.attachments import AttachmentStore
 from core.channels._network_adapter import NetworkChannelAdapter
 from core.channels._whatsapp_setup import (
     BRIDGE_WORKERS,
@@ -16,16 +21,42 @@ from core.channels._whatsapp_setup import (
     child_options,
     node_executable,
 )
-from core.channels.adapter import ConversationFacts, DeliveryProgress, FileData
-from core.channels.config import ChannelError
+from core.channels.adapter import (
+    ConversationFacts,
+    DeliveryProgress,
+    FileData,
+    RouteFacts,
+    bound_whatsapp_target,
+)
+from core.channels.config import ChannelConfig, ChannelConfigError, ChannelError
+from core.channels.engine import ChannelConversationEngine
+from core.channels.state import ChannelStateStore
+from core.utils.ids import new_id
 
 
 class WhatsAppChannelAdapter(NetworkChannelAdapter):
     platform = "whatsapp"
     platform_display_name = "WhatsApp"
 
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
+    def __init__(
+        self,
+        config: ChannelConfig,
+        engine: ChannelConversationEngine,
+        credential_resolver: Callable[[str], str],
+        attachment_store: AttachmentStore | None = None,
+        *,
+        received_messages: ChannelStateStore,
+        state_dir: Path,
+    ) -> None:
+        super().__init__(
+            config,
+            engine,
+            credential_resolver,
+            attachment_store,
+            received_messages=received_messages,
+            state_dir=state_dir,
+        )
+        self._state = received_messages
         self._process: asyncio.subprocess.Process | None = None
         self._pending: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self._write_lock = asyncio.Lock()
@@ -33,6 +64,26 @@ class WhatsAppChannelAdapter(NetworkChannelAdapter):
         self._qr: str | None = None
         self._qr_deadline = 0.0
         self._pairing_state = "starting"
+        self._account: str | None = None
+        self._route: str | None = None
+        self._source: str | None = None
+        self._confirmation: str | None = None
+        self._legacy = False
+        self._closing = False
+
+    @property
+    def reply_target(self) -> str | None:
+        return self._route if self._connected else None
+
+    def configured_reply_target(self, offline_route: str | None) -> str | None:
+        """Resolve a new destination while an established or freshly seen account is offline."""
+        if self._account is None:
+            return offline_route
+        if self._route is None:
+            raise ChannelConfigError(
+                "Choose a WhatsApp account in Channel settings before linking a destination"
+            )
+        return self._route
 
     @override
     async def _listen(self) -> None:
@@ -70,27 +121,34 @@ class WhatsAppChannelAdapter(NetworkChannelAdapter):
                     future = self._pending.get(event.get("id"))
                     if future is not None and not future.done():
                         future.set_result(event)
-                elif event.get("event") == "message":
+                elif (
+                    event.get("event") == "message"
+                    and self._connected
+                    and event.get("account") == self._account
+                ):
                     try:
                         inbound.put_nowait(event)
                     except asyncio.QueueFull:
                         raise ChannelError("WhatsApp inbound buffer is full") from None
-                elif event.get("event") == "qr":
+                elif event.get("event") == "qr" and self._account is None:
                     self._qr = event["image"]
                     self._qr_deadline = time.monotonic() + 45
                     self._pairing_state = "pairing"
+                elif event.get("event") == "account" and not self._closing:
+                    await self._observe_account(event)
                 elif event.get("event") == "connected":
+                    if self._route is None or event.get("account") != self._account:
+                        raise ChannelError("WhatsApp account was not confirmed")
                     self._connected = True
                     self._pairing_state = "connected"
                     self._qr = None
                     self._report_connected()
                 elif event.get("event") in {"closed", "failed"}:
-                    self._pairing_state = event.get("reason", "disconnected")
-                    self._disconnect()
-                    if self._pairing_state == "logged_out":
-                        # Remain idle until an explicit new pairing request; repeated
-                        # restarts cannot repair revoked device credentials.
+                    self._disconnect(event.get("reason", "disconnected"))
+                    if self._pairing_state in {"logged_out", "account_unavailable"}:
+                        # Wait for re-pairing when the linked identity is revoked or unproven.
                         await asyncio.Future()
+                    raise ChannelError("WhatsApp bridge disconnected", retryable=True)
             raise ChannelError("WhatsApp bridge disconnected", retryable=True)
 
         reader = asyncio.create_task(
@@ -106,9 +164,79 @@ class WhatsAppChannelAdapter(NetworkChannelAdapter):
             await asyncio.gather(reader, worker, return_exceptions=True)
             self._disconnect()
 
-    def _disconnect(self) -> None:
+    async def _observe_account(self, event: dict[str, Any]) -> None:
+        account = event.get("account")
+        if (
+            self._account is not None
+            or not isinstance(account, str)
+            or not re.fullmatch(r"[a-f0-9]{64}", account)
+            or not isinstance(event.get("legacy_delivery"), bool)
+        ):
+            raise ChannelError("WhatsApp did not confirm its account identity")
+        self._account = account
+        self._qr = None
+        binding = await self._state.run_async(
+            self._state.whatsapp.connect,
+            self._config.id,
+            account,
+            legacy_state=event["legacy_delivery"],
+        )
+        if self._account != account:
+            return
+        if binding.route is not None:
+            await self._activate(account, binding.route)
+        else:
+            self._source = binding.source
+            self._legacy = binding.legacy
+            self._confirmation = new_id("wa")
+            self._pairing_state = "account_choice"
+
+    async def select_account(self, *, choice: str, confirmation: str) -> None:
+        account, source = self._account, self._source
+        if account is None or source is None or self._confirmation != confirmation:
+            raise ChannelConfigError("Refresh WhatsApp status before choosing an account")
+        binding = await self._state.run_async(
+            self._state.whatsapp.choose,
+            self._config.id,
+            account,
+            source,
+            choice,
+        )
+        if self._account != account or self._confirmation != confirmation:
+            # The choice is durable. Its account will activate the route on reconnect.
+            return
+        assert binding.route is not None
+        await self._activate(account, binding.route)
+
+    async def _activate(self, account: str, route: str) -> None:
+        process = self._process
+        if process is None or process.stdin is None or process.returncode is not None:
+            self._disconnect("disconnected")
+            return
+        self._confirmation = None
+        self._source = None
+        self._route = route
+        self._pairing_state = "starting"
+        frame = {"action": "activate", "account": account, "legacy": route == "self"}
+        try:
+            async with asyncio.timeout(5):
+                process.stdin.write((json.dumps(frame) + "\n").encode())
+                await process.stdin.drain()
+        except OSError, TimeoutError:
+            self._disconnect("disconnected")
+            # End this connection; its supervisor retries the committed route.
+            if process.returncode is None:
+                with suppress(ProcessLookupError):
+                    process.kill()
+
+    def _disconnect(self, reason: str | None = None) -> None:
+        if reason is not None:
+            self._pairing_state = reason
+        elif self._account is not None or self._qr is not None:
+            self._pairing_state = "disconnected"
         self._qr = None
         self._connected = False
+        self._account = self._route = self._confirmation = self._source = None
         self._engine.set_connected(False)
         for future in self._pending.values():
             if not future.done():
@@ -118,6 +246,7 @@ class WhatsAppChannelAdapter(NetworkChannelAdapter):
 
     @override
     async def stop(self) -> None:
+        self._closing = True
         self._disconnect()
         process = self._process
         if process is not None:
@@ -136,6 +265,16 @@ class WhatsAppChannelAdapter(NetworkChannelAdapter):
         return {
             "state": self._pairing_state,
             "qr_image": self._qr if time.monotonic() < self._qr_deadline else None,
+            **(
+                {"error": "WhatsApp could not verify the linked account. Pair again."}
+                if self._pairing_state == "account_unavailable"
+                else {}
+            ),
+            **(
+                {"confirmation": self._confirmation, "legacy": self._legacy}
+                if self._confirmation
+                else {}
+            ),
         }
 
     async def call_bridge(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -151,7 +290,12 @@ class WhatsAppChannelAdapter(NetworkChannelAdapter):
                     if not self._connected:
                         raise ChannelError("WhatsApp is not connected")
                     self._pending[request_id] = future
-                    process.stdin.write((json.dumps({**payload, "id": request_id}) + "\n").encode())
+                    process.stdin.write(
+                        (
+                            json.dumps({**payload, "account": self._account, "id": request_id})
+                            + "\n"
+                        ).encode()
+                    )
                     await process.stdin.drain()
                 response = await future
             if not response.get("ok"):
@@ -177,17 +321,31 @@ class WhatsAppChannelAdapter(NetworkChannelAdapter):
                 future.cancel()
 
     def self_facts(self, message_id: str | None = None) -> ConversationFacts:
+        route = self.reply_target
+        if route is None:
+            raise ChannelError("WhatsApp is not connected", retryable=True)
         return ConversationFacts(
             platform=self.platform,
             channel_id=self._config.id,
-            chat_id="self",
-            user_id="self",
+            chat_id=route,
+            user_id=route,
             message_id=message_id,
         )
 
     async def handle_event(self, event: dict[str, Any]) -> None:
-        if event.get("event") == "message" and isinstance(event.get("id"), str):
-            await self.receive(self.self_facts(event["id"]), event)
+        if (
+            self._connected
+            and event.get("account") == self._account
+            and isinstance(event.get("id"), str)
+        ):
+            await self.receive(self.self_facts(event["id"]), event, allowed_chat_id="self")
+
+    @override
+    async def ensure_outbound_session(
+        self, platform_target: str, *, thread_id: str | None = None
+    ) -> RouteFacts:
+        route = self._send_target(platform_target, thread_id)
+        return await super().ensure_outbound_session(route)
 
     @override
     async def download(self, file: dict[str, Any]) -> bytes:
@@ -204,7 +362,21 @@ class WhatsAppChannelAdapter(NetworkChannelAdapter):
         thread_id: str | None = None,
         buttons: Any = None,
     ) -> None:
+        if platform_target != self.reply_target:
+            raise ChannelError("WhatsApp reply belongs to a different account", retryable=True)
         await self.send(text, platform_target, thread_id=thread_id, buttons=buttons)
+
+    def _send_target(self, target: str, thread_id: str | None) -> str:
+        route = self.reply_target
+        if route is None:
+            raise ChannelError("WhatsApp is not connected", retryable=True)
+        if thread_id is not None:
+            raise ChannelError("WhatsApp supports only the self chat, without threads")
+        if target not in {"self", bound_whatsapp_target(route)}:
+            raise ChannelError(
+                "Connect the WhatsApp account for this conversation in Channel settings"
+            )
+        return route
 
     @override
     async def send(
@@ -217,8 +389,7 @@ class WhatsAppChannelAdapter(NetworkChannelAdapter):
         buttons: Any = None,
     ) -> None:
         self.check_send(message, files, buttons)
-        if platform_target != "self" or thread_id is not None:
-            raise ChannelError("WhatsApp supports only platform_target 'self', without threads")
+        self._send_target(platform_target, thread_id)
         self.remember(self.self_facts())
         with DeliveryProgress() as progress:
             for chunk in self.message_chunks(message):

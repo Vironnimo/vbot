@@ -325,6 +325,8 @@ def _purge_command(data: Mapping[str, Any], target: tuple[str, ...]) -> str | No
 
 def _inspection(args: argparse.Namespace) -> list[str] | None:
     area = args.area
+    if area == "channel" and args.command == "whatsapp-account":
+        return ["channel", "whatsapp", "status", args.id]
     if area == "chat":
         if args.session:
             return ["session", "show", args.session, "--agent", args.agent, "--summary"]

@@ -91,6 +91,7 @@ class FakeChats:
         default_factory=lambda: {"tg-main": "agent-one", "mail-main": "agent-one"}
     )
     platforms: dict[str, str] = field(default_factory=dict)
+    whatsapp_routes: dict[str, str] = field(default_factory=dict)
     email_authserv_ids: dict[str, tuple[str, ...]] = field(default_factory=dict)
     relayed: list[tuple[Any, str, str, str | None]] = field(default_factory=list)
     sent: list[tuple[str, str, str, str | None]] = field(default_factory=list)
@@ -117,6 +118,11 @@ class FakeChats:
     ) -> None:
         self.relayed.append((run, channel_id, platform_target, thread_id))
 
+    async def whatsapp_reply_target(self, channel_id: str) -> str:
+        if channel_id not in self.whatsapp_routes:
+            raise ChannelConfigError("No WhatsApp account selected")
+        return self.whatsapp_routes[channel_id]
+
     async def send(
         self,
         channel_id: str,
@@ -133,6 +139,10 @@ class FakeChats:
             channel = await self.get_channel(channel_id)
             if channel.platform != expected_platform:
                 raise ChannelConfigError("Channel platform changed")
+            if channel.platform == "whatsapp":
+                route = await self.whatsapp_reply_target(channel_id)
+                if platform_target != ("whatsapp:self" if route == "self" else route):
+                    raise ChannelConfigError("WhatsApp account changed")
         self.sent.append((channel_id, message, platform_target, thread_id))
 
     async def record_outbound_note(

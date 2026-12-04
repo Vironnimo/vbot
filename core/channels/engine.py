@@ -211,6 +211,8 @@ class ChannelConversationEngine:
     def set_connected(self, connected: bool) -> None:
         """Record whether the attached transport's platform connection is up."""
         self._replies.set_connected(connected)
+        if self._started and connected:
+            self._replies.start()
 
     def start(self) -> None:
         """Begin sending the replies the Channel's earlier engines left owed."""
@@ -925,7 +927,7 @@ class ChannelConversationEngine:
         content: str | list[ContentBlock] = queued.message.content
         if queued.conversation.kind == "group" and queued.raw_message is not None:
             try:
-                transport = await self._replies.ready_transport()
+                transport = await self._replies.ready_transport(reply_plan.platform_target)
                 quoted = await call_transport(
                     self._config, transport.build_quoted_message, queued.raw_message
                 )
@@ -1012,7 +1014,7 @@ class ChannelConversationEngine:
         rejected = False
         for message, source in zip(queued.messages, queued.message_ids, strict=True):
             try:
-                transport = await self._replies.ready_transport()
+                transport = await self._replies.ready_transport(reply_plan.platform_target)
                 blocks = await call_transport(self._config, transport.build_media_blocks, message)
                 if queued.conversation.kind == "group" and await group_content_has_key(
                     blocks, self._attachment_store, self._text_carries_secret_argument

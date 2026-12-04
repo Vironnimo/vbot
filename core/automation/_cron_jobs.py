@@ -216,7 +216,9 @@ _CRON_JOB_FIELDS = _MUTABLE_FIELDS | {
 CRON_JOBS_FORMAT_VERSION = 2
 
 _EVENT_PROGRESS_FIELDS = frozenset(("due_at", "occurrence_ids"))
-_DELIVERY_FIELDS = frozenset(("kind", "channel_id", "platform", "platform_target", "thread_id"))
+_DELIVERY_FIELDS = frozenset(
+    ("kind", "channel_id", "platform", "platform_target", "thread_id", "whatsapp_route")
+)
 _LAST_RESULT_FIELDS = frozenset(("text", "at", "run_id"))
 _WATCH_KINDS = ("command", "url")
 _WATCH_FIELDS = frozenset((*_WATCH_KINDS, "always"))
@@ -1016,7 +1018,7 @@ class CronJob:
         if self.schedule_type == "task":
             del data["prompt"]
         if self.delivery is not None:
-            data["delivery"] = self.delivery.to_dict()
+            data["delivery"] = self.delivery.to_dict(include_binding=True)
         if self.last_result is not None:
             data["last_result"] = self.last_result.to_dict()
         if self.last_run_silent:
@@ -1269,17 +1271,21 @@ class CronDelivery:
     platform_target: str | None = None
     thread_id: str | None = None
     platform: str | None = None
+    # An internal conversation route. The public WhatsApp chat target stays "self".
+    whatsapp_route: str | None = None
 
     def stored(self) -> CronDelivery | None:
         """The value a job keeps: ``none`` is stored as no delivery."""
         return None if self.kind == "none" else self
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self, *, include_binding: bool = False) -> dict[str, Any]:
         data: dict[str, Any] = {"kind": self.kind}
         for field_name in ("channel_id", "platform_target", "thread_id", "platform"):
             value = getattr(self, field_name)
             if value is not None:
                 data[field_name] = value
+        if include_binding and self.whatsapp_route is not None:
+            data["whatsapp_route"] = self.whatsapp_route
         return data
 
     @classmethod
@@ -1296,18 +1302,23 @@ class CronDelivery:
                 )
             return cls(kind=cast(DeliveryKind, kind))
         texts: dict[str, str | None] = {}
-        for name in ("channel_id", "platform_target", "thread_id", "platform"):
+        for name in ("channel_id", "platform_target", "thread_id", "platform", "whatsapp_route"):
             raw = value.get(name)
             text = raw.strip() if isinstance(raw, str) else None
             if (raw is not None or name in {"channel_id", "platform_target"}) and not text:
                 raise CronJobValidationError(f"delivery.{name} must be a non-empty string")
             texts[name] = text
+        if texts["whatsapp_route"] is not None and (
+            texts["platform"] != "whatsapp" or texts["platform_target"] != "self"
+        ):
+            raise CronJobValidationError("delivery.whatsapp_route requires a WhatsApp self chat")
         return cls(
             kind="chat",
             channel_id=texts["channel_id"],
             platform_target=texts["platform_target"],
             thread_id=texts["thread_id"],
             platform=texts["platform"],
+            whatsapp_route=texts["whatsapp_route"],
         )
 
 

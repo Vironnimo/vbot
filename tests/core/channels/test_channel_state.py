@@ -16,7 +16,13 @@ import core.channels.state as state_module
 from core.channels import ChannelConfigError, ChannelError, ChannelNotFoundError
 from core.channels.adapter import PendingReply, ReplyPlanFacts, RouteFacts, RunButtonBinding
 from core.channels.state import ChannelStateStore
-from core.database import APPLICATION_IDS, DatabaseUnavailableError, write_bootstrap_marker
+from core.database import (
+    APPLICATION_IDS,
+    DatabaseFormatError,
+    DatabaseUnavailableError,
+    open_database,
+    write_bootstrap_marker,
+)
 from core.runtime.databases import canonical_database_specs
 from core.utils.timestamps import format_canonical_timestamp, utc_now_timestamp
 
@@ -749,6 +755,99 @@ async def test_receipts_keep_a_fifo_window_per_channel(
     ]
     assert await store.has_received("other", "keep")
     assert not await store.has_received("other", "-100:4")
+
+    store.reset("wa", "whatsapp")
+    await store.record_received("wa", "self:0")
+    for index in range(5):
+        await store.record_received("wa", f"wa_second:{index}")
+    assert await store.has_received("wa", "self:0")
+    assert not await store.has_received("wa", "wa_second:0")
+    assert await store.has_received("wa", "wa_second:4")
+
+
+def test_whatsapp_accounts_resume_separate_routes_and_transfer_only_the_confirmed_source(
+    tmp_path: Path,
+) -> None:
+    first, second, third = "a" * 64, "b" * 64, "c" * 64
+    state = _open(tmp_path)
+    try:
+        state.reset("wa", "whatsapp")
+        route_a = state.whatsapp.connect("wa", first).route
+        assert route_a and route_a != "self"
+        offer_b = state.whatsapp.connect("wa", second)
+        assert offer_b.route is None and offer_b.source and not offer_b.legacy
+        assert state.whatsapp.active_route("wa") == route_a
+        with pytest.raises(ChannelConfigError):
+            state.whatsapp.choose("wa", third, offer_b.source, "transfer")
+        route_b = state.whatsapp.choose("wa", second, offer_b.source, "separate").route
+        assert route_b and route_b not in {"self", route_a}
+    finally:
+        state.close()
+
+    state = _open(tmp_path)
+    try:
+        assert state.whatsapp.active_route("wa") == route_b
+        assert state.whatsapp.connect("wa", second).route == route_b
+        assert state.whatsapp.connect("wa", first).route == route_a
+        offer_c = state.whatsapp.connect("wa", third)
+        assert offer_c.source and not offer_c.legacy
+        # Switching away and back to A invalidates an older transfer decision.
+        assert state.whatsapp.connect("wa", second).route == route_b
+        assert state.whatsapp.connect("wa", first).route == route_a
+        with pytest.raises(ChannelConfigError):
+            state.whatsapp.choose("wa", third, offer_c.source, "transfer")
+        refreshed = state.whatsapp.connect("wa", third)
+        assert refreshed.source
+        assert state.whatsapp.choose("wa", third, refreshed.source, "transfer").route == route_a
+        assert state.whatsapp.connect("wa", first).route is None
+        assert state.whatsapp.connect("wa", second).route == route_b
+        assert state.whatsapp.connect("wa", third).route == route_a
+        state.unregister("wa")
+        with pytest.raises(ChannelNotFoundError):
+            state.whatsapp.connect("wa", second)
+        state.reset("wa", "whatsapp")
+        assert state.whatsapp.connect("wa", second).route not in {None, route_a, route_b}
+    finally:
+        state.close()
+
+
+@pytest.mark.parametrize("evidence", ["registered_before_upgrade", "bridge", "database"])
+def test_earlier_whatsapp_route_survives_a_separate_start_until_an_account_adopts_it(
+    tmp_path: Path, evidence: str
+) -> None:
+    first, second = "a" * 64, "b" * 64
+    write_bootstrap_marker(tmp_path)
+    spec = schema_module.channel_database_spec(tmp_path / "channels.db")
+    old_spec = replace(spec, migrations=spec.migrations[:-1])
+    if evidence == "registered_before_upgrade":
+        # Even an old Channel with no pointer can have a canonical Session.
+        old = ChannelStateStore(open_database(old_spec))
+        try:
+            old.reset("wa", "whatsapp")
+            old.database.write(lambda conn: conn.execute("DROP TABLE channel_whatsapp_routes"))
+        finally:
+            old.close()
+    state = _open(tmp_path)
+    try:
+        if evidence != "registered_before_upgrade":
+            state.reset("wa", "whatsapp")
+        if evidence == "database":
+            state.point_conversation("wa", "ch-wa-self", "direct", "ses_old")
+        offer = state.whatsapp.connect("wa", first, legacy_state=evidence == "bridge")
+        assert offer.route is None and offer.source and offer.legacy
+        assert state.whatsapp.active_route("wa") is None
+        independent = state.whatsapp.choose("wa", first, offer.source, "separate")
+        assert independent.route and independent.route != "self"
+        remaining = state.whatsapp.connect("wa", second)
+        assert remaining.legacy and remaining.source
+        assert state.whatsapp.choose("wa", second, remaining.source, "transfer").route == "self"
+        assert state.whatsapp.active_route("wa") == "self"
+        assert state.whatsapp.connect("wa", first) == independent
+        assert state.whatsapp.connect("wa", second).route == "self"
+    finally:
+        state.close()
+    with pytest.raises(DatabaseFormatError):
+        open_database(old_spec)
 
 
 def test_polling_watermark_is_monotonic_while_fresh(store: ChannelStateStore) -> None:

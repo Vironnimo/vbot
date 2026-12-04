@@ -120,6 +120,8 @@ def dispatch_channel_command(
             args.id,
             args.command.removeprefix("whatsapp-"),
             reset=getattr(args, "reset", False),
+            choice=getattr(args, "choice", None),
+            confirmation=getattr(args, "confirmation", None),
         )
     if args.command == "list":
         return list_channels(instance)

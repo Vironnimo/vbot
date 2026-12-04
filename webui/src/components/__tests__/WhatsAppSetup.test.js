@@ -2,7 +2,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import WhatsAppSetup from '../settings/WhatsAppSetup.svelte';
-import { getWhatsAppStatus, setupWhatsApp, pairWhatsApp } from '$lib/api.js';
+import {
+  getWhatsAppStatus,
+  setupWhatsApp,
+  pairWhatsApp,
+  selectWhatsAppAccount,
+} from '$lib/api.js';
 import { reactiveProps } from './reactiveProps.support.svelte.js';
 
 vi.mock(
@@ -13,6 +18,7 @@ vi.mock('$lib/api.js', () => ({
   getWhatsAppStatus: vi.fn(),
   setupWhatsApp: vi.fn(),
   pairWhatsApp: vi.fn(),
+  selectWhatsAppAccount: vi.fn(),
 }));
 
 describe('WhatsApp setup', () => {
@@ -46,10 +52,16 @@ describe('WhatsApp setup', () => {
       installed: false,
       state: 'disconnected',
     });
+    const props = reactiveProps({ channelId: 'wa', enabled: true });
     component = mount(WhatsAppSetup, {
       target: document.body,
-      props: { channelId: 'wa' },
+      props,
     });
+    await settle();
+    click('Install WhatsApp support');
+    expect(setupWhatsApp).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain('Disable this Channel');
+    props.enabled = false;
     await settle();
     setupWhatsApp.mockResolvedValue({ installed: false, setup: 'installing' });
     click('Install WhatsApp support');
@@ -107,6 +119,43 @@ describe('WhatsApp setup', () => {
     expect(document.body.textContent).toContain('Session expired');
   });
 
+  it.each([
+    ['separate', 'Start a separate conversation', false],
+    ['transfer', 'Transfer history and pending replies', true],
+  ])(
+    'submits only the selected account choice and its displayed confirmation (%s)',
+    async (choice, label, legacy) => {
+      const props = { channelId: 'wa', hideWhenConnected: true };
+      getWhatsAppStatus.mockResolvedValue({
+        installed: true,
+        state: 'account_choice',
+        confirmation: 'pair-a',
+        legacy,
+      });
+      component = mount(WhatsAppSetup, { target: document.body, props });
+      await settle();
+      expect(document.querySelector('img')).toBeNull();
+      expect(selectWhatsAppAccount).not.toHaveBeenCalled();
+      expect(document.body.textContent).toContain(
+        legacy ? 'without a recorded WhatsApp account' : 'previous account',
+      );
+      selectWhatsAppAccount.mockResolvedValue({
+        installed: true,
+        state: 'connected',
+      });
+      click(label);
+      await settle();
+      expect(selectWhatsAppAccount).toHaveBeenCalledExactlyOnceWith(
+        'wa',
+        choice,
+        'pair-a',
+      );
+      expect(document.querySelector('.whatsapp-setup')).toBeNull();
+      await vi.advanceTimersByTimeAsync(9000);
+      expect(getWhatsAppStatus).toHaveBeenCalledOnce();
+    },
+  );
+
   it('shows failures and stops polling after unmount', async () => {
     getWhatsAppStatus.mockResolvedValue({
       installed: true,
@@ -127,6 +176,49 @@ describe('WhatsApp setup', () => {
     const count = getWhatsAppStatus.mock.calls.length;
     await vi.advanceTimersByTimeAsync(10000);
     expect(getWhatsAppStatus).toHaveBeenCalledTimes(count);
+  });
+
+  it('keeps the displayed account choice until the operator refreshes after a stale choice', async () => {
+    const pending = { installed: true, state: 'account_choice' };
+    getWhatsAppStatus.mockResolvedValueOnce({
+      ...pending,
+      confirmation: 'pair-a',
+    });
+    component = mount(WhatsAppSetup, {
+      target: document.body,
+      props: { channelId: 'wa' },
+    });
+    await settle();
+    getWhatsAppStatus.mockResolvedValue({ ...pending, confirmation: 'pair-b' });
+    await vi.advanceTimersByTimeAsync(9000);
+    expect(getWhatsAppStatus).toHaveBeenCalledOnce();
+    selectWhatsAppAccount.mockRejectedValueOnce(new Error('Pairing changed'));
+    click('Transfer history and pending replies');
+    await settle();
+    expect(selectWhatsAppAccount).toHaveBeenLastCalledWith(
+      'wa',
+      'transfer',
+      'pair-a',
+    );
+    await vi.advanceTimersByTimeAsync(9000);
+    expect(getWhatsAppStatus).toHaveBeenCalledOnce();
+    expect(document.body.textContent).not.toContain(
+      'Transfer history and pending replies',
+    );
+    click('Refresh');
+    await settle();
+    expect(selectWhatsAppAccount).toHaveBeenCalledOnce();
+    selectWhatsAppAccount.mockResolvedValue({
+      installed: true,
+      state: 'connected',
+    });
+    click('Start a separate conversation');
+    await settle();
+    expect(selectWhatsAppAccount).toHaveBeenLastCalledWith(
+      'wa',
+      'separate',
+      'pair-b',
+    );
   });
 
   it('pauses hidden setup reads and preserves an installation until the visible view refreshes', async () => {

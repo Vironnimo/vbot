@@ -18,8 +18,13 @@ from core.channels.config import (
     ChannelNotFoundError,
 )
 from core.channels.whatsapp import WhatsAppChannelAdapter
+from core.chat import ChatMessage, ReplySurface
+from core.runs import Run
+from core.sessions import SessionAddress
 
-from .channels_test_support import make_service
+from .channels_test_support import make_service, wait_until
+from .engine_test_support import make_completed_run, make_sessions, make_trigger_service
+from .network_test_support import FakeBridge
 
 pytestmark = pytest.mark.usefixtures("current_format_data_directory")
 
@@ -97,7 +102,7 @@ async def test_failed_whatsapp_setup_is_background_activity_until_the_channel_go
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("operation", ["setup", "pair"])
+@pytest.mark.parametrize("operation", ["setup", "pair", "account"])
 async def test_whatsapp_operation_blocks_channel_changes_until_it_ends(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str
 ) -> None:
@@ -115,10 +120,27 @@ async def test_whatsapp_operation_blocks_channel_changes_until_it_ends(
         monkeypatch.setattr("core.channels._whatsapp_setup.install_bridge", hold)
         running = asyncio.create_task(service.setup_whatsapp("wa"))
         await running
-    else:
+    elif operation == "pair":
         # Pairing holds the Channel's operation while it prepares the connection.
         monkeypatch.setattr(service, "whatsapp_status", hold)
         running = asyncio.create_task(service.pair_whatsapp("wa"))
+    else:
+        with pytest.raises(ChannelConfigError):
+            await service.select_whatsapp_account("wa", choice="transfer", confirmation="old")
+        await service.enable_channel("wa")
+        start_adapter.reset_mock()
+        adapter = Mock(spec=WhatsAppChannelAdapter)
+
+        async def select(*, choice: str, confirmation: str) -> None:
+            assert (choice, confirmation) == ("transfer", "current")
+            await hold(None)
+
+        adapter.select_account = select
+        adapter.pairing_status.return_value = {"state": "connected", "qr_image": None}
+        monkeypatch.setattr(service._connections, "adapter", lambda _: adapter)
+        running = asyncio.create_task(
+            service.select_whatsapp_account("wa", choice="transfer", confirmation="current")
+        )
     changes = {
         "enable": lambda: service.enable_channel("wa"),
         "disable": lambda: service.disable_channel("wa"),
@@ -131,7 +153,7 @@ async def test_whatsapp_operation_blocks_channel_changes_until_it_ends(
         for change in changes.values():
             with pytest.raises(ChannelError, match="^Wait for"):
                 await change()
-        assert not service.list_channels()[0].enabled
+        assert service.list_channels()[0].enabled == (operation == "account")
         start_adapter.assert_not_called()
 
         release.set()
@@ -140,11 +162,13 @@ async def test_whatsapp_operation_blocks_channel_changes_until_it_ends(
             # Pairing ends by enabling the Channel and starting its adapter.
             assert service.list_channels()[0].enabled
             start_adapter.assert_called_once()
-        else:
+        elif operation == "setup":
             async with asyncio.timeout(2):
                 while (await service.whatsapp_status("wa"))["setup"] != "ready":
                     await asyncio.sleep(0)
             assert service.setup_activities() == [{"channel_id": "wa", "state": "completed"}]
+        else:
+            assert running.result()["state"] == "connected"
         await service.delete_channel("wa")
         assert service.list_channels() == []
     finally:
@@ -254,3 +278,121 @@ async def test_whatsapp_setup_refuses_an_enabled_channel(
         install.assert_not_awaited()
     finally:
         await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_whatsapp_pairing_keeps_sessions_and_late_answers_with_their_account(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, separate, returning, transfer = [FakeBridge(account=key * 64) for key in "abac"]
+    monkeypatch.setattr("core.channels._whatsapp_setup.bridge_ready", lambda _: True)
+    monkeypatch.setattr("core.channels.whatsapp.bridge_ready", lambda _: True)
+    monkeypatch.setattr("core.channels.whatsapp.node_executable", lambda: "node")
+    monkeypatch.setattr(
+        "core.channels.whatsapp.asyncio.create_subprocess_exec",
+        AsyncMock(side_effect=[first, separate, returning, transfer]),
+    )
+    sessions = make_sessions(tmp_path)
+
+    def acknowledge(_agent_id: str, _content: Any, session_id: str, **_kwargs: Any) -> Run:
+        return make_completed_run(session_id=session_id, output_text="received")
+
+    def open_service() -> ChannelService:
+        service = make_service(tmp_path, chat_sessions=sessions)
+        monkeypatch.setattr(
+            service, "_trigger_service", make_trigger_service(AsyncMock(side_effect=acknowledge))
+        )
+        return service
+
+    async def status(wanted: str) -> dict[str, Any]:
+        async with asyncio.timeout(8):
+            while (result := await service.whatsapp_status("wa"))["state"] != wanted:
+                await asyncio.sleep(0)
+        return result
+
+    async def ask(bridge: FakeBridge) -> str:
+        # Two accounts can use the very same upstream message id.
+        bridge.emit(
+            {"event": "message", "account": bridge.account, "id": "message-1", "text": "hello"}
+        )
+        await wait_until(lambda: bool(bridge.requests))
+        assert [r["text"] for r in bridge.requests] == ["received"]
+        return (await service.ensure_outbound_session("wa", "self")).session_id
+
+    async def finish_background(session_id: str, run_id: str, text: str) -> None:
+        run = Run(run_id=run_id, agent_id="assistant", session_id=session_id)
+        await sessions.start_run(run)
+        address = SessionAddress(None, "assistant", session_id)
+        sessions.get(address).for_run(run.id).append(
+            ChatMessage.assistant(model="model", content=text)
+        )
+        run.mark_completed(text)
+        timing = {"started_at": run.created_at, "completed_at": run.created_at, "duration_ms": 0}
+        await sessions.finish_run(run, "completed", {"timing": timing}, completion_reason=None)
+        await service.relay_completion_run(
+            run,
+            ReplySurface.channel(
+                platform="whatsapp", platform_display_name="WhatsApp", channel_id="wa"
+            ),
+        )
+
+    service = open_service()
+    try:
+        await service.create_channel(
+            ChannelConfig(
+                id="wa",
+                platform="whatsapp",
+                agent_id="assistant",
+                enabled=False,
+                dm_scope="main",
+                allowed_chat_ids=["self"],
+            )
+        )
+        await service.pair_whatsapp("wa")
+        await status("connected")
+        first_session = await ask(first)
+        await service.pair_whatsapp("wa", reset=True)
+        choice = await status("account_choice")
+        with pytest.raises(ChannelConfigError):
+            await service.whatsapp_reply_target("wa")
+        assert not separate.activations
+        await service.select_whatsapp_account(
+            "wa", choice="separate", confirmation=choice["confirmation"]
+        )
+        await status("connected")
+        second_route = await service.whatsapp_reply_target("wa")
+        assert second_route
+        assert await ask(separate) != first_session
+
+        # A background Run from the first Session finishes with the second account connected.
+        await finish_background(first_session, "late", "first account only")
+        await service.aclose()
+        service.close()
+        assert [r["text"] for r in separate.requests] == ["received"]
+
+        service = open_service()
+        assert await service.whatsapp_reply_target("wa") == second_route
+        await service.pair_whatsapp("wa", reset=True)
+        await status("connected")
+        await wait_until(lambda: bool(returning.requests))
+        assert [r["text"] for r in returning.requests] == ["first account only"]
+        assert (await service.ensure_outbound_session("wa", "self")).session_id == first_session
+
+        await service.pair_whatsapp("wa", reset=True)
+        current = await status("account_choice")
+        await finish_background(first_session, "transfer", "approved transfer")
+        with pytest.raises(ChannelConfigError):
+            await service.select_whatsapp_account(
+                "wa", choice="transfer", confirmation=choice["confirmation"]
+            )
+        assert not transfer.activations
+        await service.select_whatsapp_account(
+            "wa", choice="transfer", confirmation=current["confirmation"]
+        )
+        await status("connected")
+        await wait_until(lambda: bool(transfer.requests))
+        assert [r["text"] for r in transfer.requests] == ["approved transfer"]
+        assert (await service.ensure_outbound_session("wa", "self")).session_id == first_session
+    finally:
+        await service.aclose()
+        service.close()

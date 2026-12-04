@@ -396,7 +396,7 @@ async def _handle_channel_send_tool(
             )
         await context.revalidate_permissions()
         sending = True
-        await finish_despite_cancel(
+        note_target = await finish_despite_cancel(
             channel_service.send(
                 prepared.channel_id,
                 prepared.message,
@@ -436,7 +436,7 @@ async def _handle_channel_send_tool(
         _record_outbound_message_note(
             channel_service,
             prepared.channel_id,
-            platform_target,
+            note_target or platform_target,
             thread_id=thread_id,
             sender_session_id=context.session_id,
             sender_agent_id=context.agent_id,
@@ -448,7 +448,8 @@ async def _handle_channel_send_tool(
         ),
         cancellation_allowed=context.is_cancelled,
     )
-    content = f"Sent to chat {platform_target} on {prepared.channel_id}"
+    visible_target = "self" if prepared.channel_config.platform == "whatsapp" else platform_target
+    content = f"Sent to chat {visible_target} on {prepared.channel_id}"
     if thread_id is not None:
         content += f", thread {thread_id}"
     content += "."
@@ -621,7 +622,7 @@ async def _record_outbound_message_note(
         _LOGGER.warning(
             "Could not record channel_send outbound note (channel=%s target=%s): %s",
             channel_id,
-            platform_target,
+            "self" if expected_platform == "whatsapp" else platform_target,
             error,
             exc_info=(type(error), error, error.__traceback__),
         )

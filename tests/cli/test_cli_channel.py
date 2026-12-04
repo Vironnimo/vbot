@@ -557,12 +557,38 @@ def test_channel_whatsapp_status_omits_the_private_qr_and_reports_setup_attentio
 
 
 def test_channel_whatsapp_pair_can_reset_the_linked_account(rpc: FakeRpc, run_cli: RunCli) -> None:
-    rpc.reply("channel.whatsapp.pair", {"id": "wa", "state": "pairing"})
+    rpc.reply(
+        "channel.whatsapp.pair",
+        {
+            "id": "wa",
+            "state": "account_choice",
+            "confirmation": "pair-a",
+            "legacy": True,
+            "qr_image": "private-qr",
+        },
+    )
 
-    code, _out, _err = run_cli("channel", "whatsapp", "pair", "wa", "--reset")
+    code, out, err = run_cli("channel", "whatsapp", "pair", "wa", "--reset", "--json")
 
     assert code == 0
-    assert rpc.calls == [("channel.whatsapp.pair", {"id": "wa", "reset": True})]
+    assert json.loads(out)["result"] == {
+        "id": "wa",
+        "state": "account_choice",
+        "confirmation": "pair-a",
+        "legacy": True,
+    }
+    assert "private-qr" not in out + err
+    rpc.reply(
+        "channel.whatsapp.account", {"id": "wa", "state": "connected", "confirmation": "retired"}
+    )
+    code, out, err = run_cli(
+        "channel", "whatsapp", "account", "wa", "separate", "--confirmation", "pair-a"
+    )
+    assert code == 0 and "retired" not in out + err
+    assert rpc.calls == [
+        ("channel.whatsapp.pair", {"id": "wa", "reset": True}),
+        ("channel.whatsapp.account", {"id": "wa", "choice": "separate", "confirmation": "pair-a"}),
+    ]
 
 
 @pytest.mark.parametrize("command", ["add", "update"])

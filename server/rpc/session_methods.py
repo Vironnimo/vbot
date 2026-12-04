@@ -1141,6 +1141,13 @@ async def _link_session_to_channel(state: Any, params: JsonObject) -> JsonObject
                 f"Channel {channel_id} belongs to agent {channel_config.agent_id}, not {agent_id}"
             )
 
+        target = platform_conv_id
+        if channel_config.platform == "whatsapp":
+            if platform_conv_id != "self":
+                raise ChannelConfigError("WhatsApp supports only the self chat")
+            target = await channel_service.whatsapp_reply_target(channel_id)
+        reply_target = {"channel_id": channel_id, "platform_target": target}
+
         # The metadata mutation itself rejects a missing Session.
         def link_channel(metadata: JsonObject) -> None:
             metadata.update(
@@ -1148,10 +1155,7 @@ async def _link_session_to_channel(state: Any, params: JsonObject) -> JsonObject
                     "source_channel_id": channel_id,
                     "platform": channel_config.platform,
                     "platform_conv_id": platform_conv_id,
-                    "last_reply_target": {
-                        "channel_id": channel_id,
-                        "platform_target": platform_conv_id,
-                    },
+                    "last_reply_target": reply_target,
                 }
             )
 
@@ -1165,10 +1169,11 @@ async def _link_session_to_channel(state: Any, params: JsonObject) -> JsonObject
             previous.get("source_channel_id"),
             previous.get("platform"),
             previous.get("platform_conv_id"),
+            previous.get("last_reply_target"),
         )
     except Exception as exc:
         raise _map_expected_error(exc) from exc
-    if previous_link != (channel_id, channel_config.platform, platform_conv_id):
+    if previous_link != (channel_id, channel_config.platform, platform_conv_id, reply_target):
         publish_session_changed(state, address)
         _LOGGER.info(
             "Session linked to Channel (agent=%s session=%s channel=%s)",

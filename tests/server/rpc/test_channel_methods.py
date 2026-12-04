@@ -323,7 +323,17 @@ async def test_whatsapp_creation_needs_no_token_and_pairing_uses_dedicated_rpc()
     assert not state.runtime.storage.credentials
     assert paired == {"state": "pairing", "qr_image": "private-qr"}
     service.pair_whatsapp.assert_awaited_once_with("wa", reset=True)
-    assert resource_changes(state) == [_CHANNELS_CHANGED, _CHANNELS_CHANGED]
+    service.select_whatsapp_account = AsyncMock(return_value={"state": "connected"})
+    params = {"id": "wa", "choice": "transfer", "confirmation": "pair-a"}
+    for invalid in ({"choice": "auto"}, {"confirmation": None}):
+        error = await rpc_error(state, "channel.whatsapp.account", **(params | invalid))
+        assert error["code"] == "invalid_request"
+    selected = await rpc_result(state, "channel.whatsapp.account", **params)
+    assert selected == {"state": "connected"}
+    service.select_whatsapp_account.assert_awaited_once_with(
+        "wa", choice="transfer", confirmation="pair-a"
+    )
+    assert resource_changes(state) == [_CHANNELS_CHANGED] * 3
 
 
 # ---------------------------------------------------------------------------

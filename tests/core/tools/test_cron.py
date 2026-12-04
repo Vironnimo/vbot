@@ -6,6 +6,7 @@ import asyncio
 import json
 import re
 from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 from unittest.mock import AsyncMock, Mock
@@ -854,6 +855,19 @@ def _chat(thread_id: str | None = None) -> ReplySurface:
         pytest.param(None, {}, CronDelivery(kind="app"), "app", id="vbot"),
         pytest.param(None, {"deliver": "here"}, CronDelivery(kind="app"), "app", id="here-in-vbot"),
         pytest.param(
+            replace(_chat(), platform="whatsapp", channel_id="wa", platform_target="wa_origin"),
+            {"deliver": "here"},
+            CronDelivery(
+                kind="chat",
+                channel_id="wa",
+                platform="whatsapp",
+                platform_target="self",
+                whatsapp_route="wa_origin",
+            ),
+            "chat self of Channel wa",
+            id="whatsapp-origin-account",
+        ),
+        pytest.param(
             _chat(),
             {},
             CronDelivery(
@@ -901,6 +915,9 @@ def test_answers_go_to_the_conversation_the_job_was_made_in_unless_told_otherwis
     shown: str,
 ) -> None:
     tool = cron_tool(tmp_path)
+    tool.chats.owners["wa"] = "agent-one"
+    tool.chats.platforms["wa"] = "whatsapp"
+    tool.chats.whatsapp_routes["wa"] = "wa_another"
 
     envelope, text = tool.call(
         {"action": "create", "prompt": PROMPT, "schedule": "0 9 * * *", **fields},
