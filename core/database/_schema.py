@@ -96,45 +96,30 @@ def quote_identifier(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
+# Quoted tokens are copied verbatim; only unquoted text is case-folded. A
+# comment and the whitespace on either side count as one token separator.
+_DDL_TOKENS = re.compile(
+    r"""'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]"""
+    r"|(?P<space>\s+|--[^\n]*|/\*.*?(?:\*/|\Z))"
+    r"""|(?P<bare>[^\s'"`\[/\-]+|.)""",
+    re.DOTALL,
+)
+
+
 @lru_cache(maxsize=1024)
 def _normalized_ddl(sql: str, *, fold_case: bool = False) -> str:
     """Normalize formatting and comments outside quoted SQL tokens, never their values."""
     result: list[str] = []
-    quote: str | None = None
     pending_space = False
-    index = 0
-    while index < len(sql):
-        character = sql[index]
-        if quote is not None:
-            result.append(character)
-            if character == quote:
-                if quote != "]" and index + 1 < len(sql) and sql[index + 1] == quote:
-                    result.append(sql[index + 1])
-                    index += 1
-                else:
-                    quote = None
-        elif sql.startswith("--", index):
-            # A newline ends a line comment; collapsing it first would turn
-            # SQL on the next line into comment text and hide shape changes.
-            end = sql.find("\n", index + 2)
-            index = len(sql) if end < 0 else end + 1
+    for token in _DDL_TOKENS.finditer(sql):
+        if token.lastgroup == "space":
             pending_space = bool(result)
             continue
-        elif sql.startswith("/*", index):
-            end = sql.find("*/", index + 2)
-            index = len(sql) if end < 0 else end + 2
-            pending_space = bool(result)
-            continue
-        elif character.isspace():
-            pending_space = bool(result)
-        else:
-            if pending_space:
-                result.append(" ")
-                pending_space = False
-            if character in {"'", '"', "`", "["}:
-                quote = "]" if character == "[" else character
-            result.append(character.lower() if fold_case else character)
-        index += 1
+        if pending_space:
+            result.append(" ")
+            pending_space = False
+        value = token.group()
+        result.append(value.lower() if fold_case and token.lastgroup == "bare" else value)
     return "".join(result)
 
 
@@ -315,31 +300,53 @@ def schema_changes(
     ``DatabaseSchemaMismatchError`` naming ``database`` and the object for every
     shape the additive reconcile cannot express.
     """
+    live = {
+        (kind, name): sql
+        for kind, name, sql in connection.execute("SELECT type, name, sql FROM sqlite_master")
+    }
+    live_kinds = {name: kind for kind, name in live}
     planned: list[PlannedChange] = []
-    for table_name, columns in declared.table_columns.items():
-        planned.extend(
-            _missing_column_statements(
-                database,
-                table_name,
-                columns,
-                declared.table_constraints[table_name],
-                declared.table_suffixes[table_name],
-                connection,
-            )
-        )
-    planned.extend(_missing_object_statements(database, declared, connection))
-    if retired_indexes:
-        live_indexes = {
-            str(row[0])
-            for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'index'")
-        }
-        for name in retired_indexes:
-            if name in live_indexes:
-                planned.append(
-                    PlannedChange(
-                        f"DROP INDEX {quote_identifier(name)};", "dropped", f"retired index {name}"
-                    )
+    creates: list[PlannedChange] = []
+    for kind, name, sql in declared.objects:
+        if (kind, name) not in live:
+            if name in live_kinds:
+                raise DatabaseSchemaMismatchError(
+                    database, f"{kind} {name}", f"exists as a {live_kinds[name]}"
                 )
+            creates.append(PlannedChange(f"{sql};", "created", f"{kind} {name}"))
+            continue
+        live_sql = live[kind, name]
+        if live_sql == sql:
+            continue
+        if live_sql is None:
+            raise DatabaseSchemaMismatchError(
+                database, f"{kind} {name}", "has no stored definition"
+            )
+        if kind == "table":
+            planned.extend(
+                _missing_column_statements(
+                    database,
+                    name,
+                    declared.table_columns[name],
+                    declared.table_constraints[name],
+                    declared.table_suffixes[name],
+                    live_sql,
+                    connection,
+                )
+            )
+        elif _normalized_ddl(live_sql) != declared.object_text[name]:
+            raise DatabaseSchemaMismatchError(
+                database, f"{kind} {name}", "has a definition that differs from the declaration"
+            )
+    # New indexes and views may depend on the columns being added.
+    planned.extend(creates)
+    for name in retired_indexes:
+        if ("index", name) in live:
+            planned.append(
+                PlannedChange(
+                    f"DROP INDEX {quote_identifier(name)};", "dropped", f"retired index {name}"
+                )
+            )
     return planned
 
 
@@ -349,21 +356,14 @@ def _missing_column_statements(
     columns: dict[str, DeclaredColumn],
     declared_constraints: tuple[str, ...],
     declared_suffix: str,
+    live_sql: str,
     connection: sqlite3.Connection,
 ) -> list[PlannedChange]:
     """ADD COLUMN statements for addable gaps; any other shape change fails closed."""
     live_rows = connection.execute(f"PRAGMA table_xinfo({quote_identifier(table_name)})").fetchall()
-    if not live_rows:
-        # The table is created whole by _missing_object_statements.
-        return []
     table = f"table {table_name}"
-    live_sql_row = connection.execute(
-        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", (table_name,)
-    ).fetchone()
-    if live_sql_row is None or live_sql_row[0] is None:
-        raise DatabaseSchemaMismatchError(database, table, "has no stored definition")
     try:
-        live_expressions, live_constraints, live_suffix = _table_declaration(str(live_sql_row[0]))
+        live_expressions, live_constraints, live_suffix = _table_declaration(live_sql)
     except ValueError as exc:
         raise DatabaseSchemaMismatchError(
             database, table, f"has a stored definition this vBot cannot parse ({exc})"
@@ -441,35 +441,3 @@ def _verify_declared_shape(
             f"does not match the declared shape (live '{live_definition or live_type}', "
             f"declared '{_normalized_ddl(column.type_expression)}')",
         )
-
-
-def _missing_object_statements(
-    database: str, declared: DeclaredSchema, connection: sqlite3.Connection
-) -> list[PlannedChange]:
-    """CREATE statements for declared objects the database lacks by name.
-
-    A live index, view or trigger with a declared name but a different
-    definition fails closed; the reconciler never drops it.
-    """
-    live = {
-        str(row[1]): (str(row[0]), _normalized_ddl(str(row[2] or "")))
-        for row in connection.execute(
-            "SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL"
-        )
-    }
-    statements: list[PlannedChange] = []
-    for kind, name, sql in declared.objects:
-        live_object = live.get(name)
-        if live_object is None:
-            statements.append(PlannedChange(f"{sql};", "created", f"{kind} {name}"))
-            continue
-        live_kind, live_text = live_object
-        if live_kind != kind:
-            raise DatabaseSchemaMismatchError(
-                database, f"{kind} {name}", f"exists as a {live_kind}"
-            )
-        if kind != "table" and live_text != declared.object_text[name]:
-            raise DatabaseSchemaMismatchError(
-                database, f"{kind} {name}", "has a definition that differs from the declaration"
-            )
-    return statements
