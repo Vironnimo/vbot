@@ -12,7 +12,7 @@ Creation seeds a Workspace from bundled templates; `current_session_id` stays em
 
 ### Placement
 
-Where an Identity Agent lives: Chat, Helper or Private (`agent/placement.md`).
+Where an Identity Agent lives: Chat (in conversation selection), Helper (hidden there; other Agents can start it as a Sub-Agent only after an individual grant) or Private (hidden; only its owning Chat Agent and that owner's other Private Agents can start it) (`agent/placement.md`). Not a Sub-Agent, which is a Session.
 
 ### Chat Agent
 
@@ -33,7 +33,7 @@ The older term for the Default Project (GLOSSARY -> Default Project). Code and s
 
 ## Built-in Agents
 
-vBot creates hidden Identity Agents for the Librarian, Live voice calls and built-in app chat profiles (GLOSSARY -> Built-in Agent). Each lives in an ordinary Identity Agent directory. Kind/id mappings and predicates for resolved Agents live in `core/agents/_types.py`. Shared behavior (`test_agents.py`, `tests/core/runtime/test_runtime_wiring.py`):
+vBot creates hidden Identity Agents for the Librarian, Live voice calls and built-in app chat profiles (GLOSSARY -> Agent). Each lives in an ordinary Identity Agent directory. Kind/id mappings and predicates for resolved Agents live in `core/agents/_types.py`. Shared behavior (`test_agents.py`, `tests/core/runtime/test_runtime_wiring.py`):
 
 - `builtin` (optional, written only when set) marks a built-in Agent vBot creates itself: each kind is valid only on its reserved id. Adding an app chat profile is documented in `agent/builtin-agents.md`.
 - **Fixed capabilities:** every load and create forces the built-in Agent's capabilities, whatever `agent.json` says (`agent/builtin-agents.md` -> Fixed capabilities).

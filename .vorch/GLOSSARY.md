@@ -3,7 +3,11 @@
 vBot's shared terms, distinguished from the coding agent's environment and other systems. How a concept works lives in its domain map.
 
 ## Agent
-A Session participant that vBot runs: it supplies the identity, instructions and runtime configuration (Model, Tools, Skills) for a Session's Runs. vBot has Identity Agents, Project Agents and temporary Agents managed by an Extension (`agent.md`). Not the coding agent working on this repository, a background process, or a Session.
+A Session participant that vBot runs: it supplies the identity, instructions and runtime configuration (Model, Tools, Skills) for a Session's Runs (`agent.md`). Not the coding agent working on this repository, a background process, or a Session. Kinds:
+- Identity Agent: stored with its own configuration, Workspace and Memory; placed as a Chat, Helper or Private Agent (`agent.md` -> Terms).
+- Project Agent: a Team member resolved at runtime from its Project's repository, without Workspace or personal Memory; code calls it Config Agent (`projects/resolution.md`).
+- Built-in Agent: an Identity Agent vBot keeps itself and hides, such as the Librarian, which keeps other Agents' Skills small (`agent.md` -> Built-in Agents).
+- Temporary Agent: managed by an Extension (`agent/temporary-agents.md`).
 
 ## Agentic Loop
 The chat processing cycle: the Model receives a user message, produces text and/or Tool calls, and receives Tool results until it answers without Tool calls (`chat.md`). Not an event loop, game loop or separate process.
@@ -121,21 +125,6 @@ The temporary area in vBot's data directory for one conversation and its Sub-Age
 
 ## Team
 A Project's addressable Agents, combined from the Project's active Sources (`projects.md`). Membership belongs to the Project, not to vBot's stored Agents; loading Project Context does not make an Identity Agent a member.
-
-## Project Agent
-An Agent of a Project's Team, which vBot resolves at runtime from its repository definition, Project defaults and overrides; it has no Workspace, personal Memory or stored identity of its own (`projects/resolution.md`). Code and older notes call it Config Agent. Not an Identity Agent.
-
-## Identity Agent
-An Agent that vBot stores with its own configuration, Workspace and Memory, which persist across Sessions (`agent.md`). Not a Project Agent or a temporary Agent.
-
-## Chat, Helper and Private Agent
-The placement of an Identity Agent (`agent/placement.md`): a Chat Agent appears in conversation selection; a Helper Agent is hidden there and others can start it as a Sub-Agent only after an individual grant; a Private Agent is hidden and only its owning Chat Agent and that owner's other Private Agents can start it. Not a Sub-Agent (a Session), Project Agent or Built-in Agent.
-
-## Built-in Agent
-An Identity Agent vBot creates and keeps itself and hides from the user's roster, such as the Librarian (`agent.md` -> Built-in Agents). Not a bundled template, a Project Agent, or a user's Agent of the same name.
-
-## Librarian
-vBot's Built-in Agent that keeps other Identity Agents' own Skills small and current, in passes the user can open as Sessions (`agent.md`, `automation.md` -> Librarian). Not a Tool, a Reflection, or a user's Agent named "librarian".
 
 ## Default Project
 The Working Project for an Identity Agent's new Sessions unless their creator selects another Project, the Workspace or an SSH working directory. Also called Rooting (`agent.md`).
