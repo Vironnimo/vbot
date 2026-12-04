@@ -20,6 +20,8 @@ from core.automation.inputs import ProgramTasks
 from core.chat import ChatMessage, ChatSessionManager, ToolCall
 from core.chat.messages import GoalEvent, ModelFallback, SubAgentMessage, WidgetState
 from core.database import write_bootstrap_marker
+from core.extensions import ExtensionRegistrationIdentity
+from core.extensions.services import ExtensionServiceCatalog
 from core.memory import MemoryService, MemoryWriter
 from core.projects import AgentResolutionError
 from core.runs import ChatRunManager, Run, RunAdmission, RunKind
@@ -31,8 +33,10 @@ from core.subagents.links import link_session
 from core.tools.process_tree import RunningProcess
 from core.tools.tools import tool_success
 from core.usage import UsageRecorder
+from server.extension_services import bind_application_services
 from server.file_delivery import FileDelivery
 from server.rpc import _chat_reads as chat_reads
+from server.rpc.methods import METHODS
 from tests.core.sessions.history_fixtures import append_tool_fixture, complete_run, seed_history
 from tests.server.rpc.chat_methods_test_support import call
 
@@ -974,20 +978,12 @@ async def test_side_chat_pages_its_own_messages_and_defaults_to_the_full_convers
     side = await history.sessions.fork(parent.address, side_chat_note="Side chat")
     side.append_many([_user(2), _user(3)])
     full = await history.read(method=method, session_id=side.id)
-    expected = ["message-001", "message-002", "message-003"]
-    if method == "chat.timeline":
-        # The inherited Tool declaration is visible in the Run's semantic rows.
-        tools = [
-            child
-            for item in full["items"]
-            if item.get("run_id") == "source-run" and item["type"] == "assistant_run"
-            for child in item["items"]
-            if child["type"] == "tool_call"
-        ]
-        assert [tool["assistantMessageId"] for tool in tools] == [pending.id]
-    else:
-        expected.insert(1, pending.id)
-    assert [row["id"] for row in full["messages"]] == expected
+    assert [row["id"] for row in full["messages"]] == [
+        "message-001",
+        pending.id,
+        "message-002",
+        "message-003",
+    ]
     if method == "chat.timeline":
         inherited = next(row for row in full["items"] if row["type"] == "assistant_run")
         assert inherited["status"] == inherited["items"][0]["status"] == "interrupted"
@@ -1055,6 +1051,67 @@ async def test_history_cursor_is_positional_when_message_ids_repeat(
 
 
 @pytest.mark.asyncio
+async def test_timeline_zero_requests_compact_full_run_on_both_public_entrances(
+    history: _History,
+) -> None:
+    usage = {"input_tokens": 64, "output_tokens": 12}
+    answer = ChatMessage.assistant(model="test/model", content="An answer", usage=usage)
+    seed_history(
+        history.session(),
+        [
+            ChatMessage.user("Read it"),
+            ChatMessage.assistant(
+                model="test/model",
+                content=None,
+                tool_calls=[ToolCall(id="call-one", name="read", arguments={"path": "a.txt"})],
+            ),
+            ChatMessage.tool(tool_call_id="call-one", name="read", content="A file"),
+            answer,
+            _summary("run-one", "summary"),
+        ],
+    )
+    address = {"agent_id": "coder", "session_id": "session-one"}
+    legacy = await history.read(method="chat.timeline", **address)
+    assert await history.read(method="chat.timeline", **address, child_limit=None) == legacy
+    compact = await history.read(method="chat.timeline", **address, child_limit=0)
+
+    catalog = ExtensionServiceCatalog()
+    history.state.runtime.extension_services = catalog
+    unbind = bind_application_services(history.state, METHODS)
+    services = catalog.for_owner(ExtensionRegistrationIdentity("fixture", "one"), lambda: None)
+    try:
+        assert await services.query("chat.timeline", address) == legacy
+        assert await services.query("chat.timeline", {**address, "child_limit": 0}) == compact
+    finally:
+        unbind()
+
+    assert [record["role"] for record in legacy["messages"]] == [
+        "user",
+        "assistant",
+        "tool",
+        "assistant",
+        "run_summary",
+    ]
+    assert legacy["messages"][2]["content"] == "A file"
+    assert compact["messages"] == legacy["messages"][:1]
+    assert "windowed" not in legacy and "windowed" not in compact
+    assert legacy["timeline_version"] == compact["timeline_version"] == 1
+    assert legacy["last_usage"] == compact["last_usage"] == usage
+    legacy_run = next(item for item in legacy["items"] if item["type"] == "assistant_run")
+    compact_run = next(item for item in compact["items"] if item["type"] == "assistant_run")
+    assert [step["id"] for step in legacy_run["items"]] == [
+        step["id"] for step in compact_run["items"]
+    ]
+    assert [step["type"] for step in compact_run["items"]] == ["tool_call", "assistant_output"]
+    legacy_answer, compact_answer = legacy_run["items"][-1], compact_run["items"][-1]
+    assert legacy_answer["content"] == compact_answer["content"] == answer.content
+    assert legacy_answer["messages"] == [
+        {**compact_answer["messages"][0], "content": answer.content}
+    ]
+    assert "content" not in compact_answer["messages"][0]
+
+
+@pytest.mark.asyncio
 async def test_timeline_bounds_run_delivery_and_pages_the_same_durable_children(
     history: _History,
     monkeypatch: pytest.MonkeyPatch,
@@ -1086,7 +1143,7 @@ async def test_timeline_bounds_run_delivery_and_pages_the_same_durable_children(
         history.session(),
         [ChatMessage.user("Question"), *steps, _summary("run-one", "summary")],
     )
-    full = await history.read(method="chat.timeline")
+    full = await history.read(method="chat.timeline", child_limit=0)
     delivery = history.state.file_delivery
     project_message = delivery.project_message
     projected_widgets = []
@@ -1435,6 +1492,14 @@ async def test_history_rejects_invalid_page_parameters(
 # ---------------------------------------------------------------------------
 # Live state: active Run, reflection Runs, Compaction Policy
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("child_limit", [-1, 201, False, 0.0])
+async def test_timeline_rejects_invalid_child_limits(history: _History, child_limit: Any) -> None:
+    response = await call(history.state, "chat.timeline", agent_id="coder", child_limit=child_limit)
+    assert response["ok"] is False
+    assert response["error"]["code"] == "invalid_request"
 
 
 @pytest.mark.asyncio

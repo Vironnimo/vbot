@@ -248,9 +248,15 @@ async def _chat_history(state: Any, params: JsonObject, *, timeline: bool = Fals
     if not include_summary_state and before is None:
         raise RpcError(RPC_ERROR_INVALID_REQUEST, "include_summary_state=false requires before")
     after = _optional_string(params, "after")
-    child_limit = (
-        _optional_positive_integer(params, "child_limit", max_value=200) or 0 if timeline else 0
-    )
+    child_limit = params.get("child_limit") if timeline else None
+    if child_limit is not None and (
+        not isinstance(child_limit, int)
+        or isinstance(child_limit, bool)
+        or not 0 <= child_limit <= 200
+    ):
+        raise RpcError(
+            RPC_ERROR_INVALID_REQUEST, "params.child_limit must be an integer from 0 to 200"
+        )
     try:
         if session_id is None:
             # A project Session has no anchor-level current pointer (the config
@@ -774,7 +780,7 @@ def _project_chat_history(
     file_delivery: Any,
     timeline: bool,
     active_snapshot: JsonObject | None,
-    child_limit: int,
+    child_limit: int | None,
     newest: bool,
 ) -> _ChatHistoryProjection:
     from server.rpc.payloads import remove_opaque_provider_metadata, windowed_history_message

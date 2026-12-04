@@ -833,7 +833,9 @@ class ConversationApp(App[int]):
             await self.client.rpc("chat.stop_all", view.params())
             self._notice("Stop all requested. This Session's queued messages remain queued.")
         else:
-            current = await self.client.rpc("chat.timeline", {**view.params(), "limit": 1})
+            current = await self.client.rpc(
+                "chat.timeline", {**view.params(), "limit": 1, "child_limit": 1}
+            )
             if self.conversation is not view or view.key != key or not view.available:
                 return
             run = current.get("active_run") or {}

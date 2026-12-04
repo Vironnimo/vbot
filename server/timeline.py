@@ -172,11 +172,10 @@ def _run_state(run: Run, projection: RunTimeline) -> JsonObject:
 def project_timeline_history(
     history_response: JsonObject,
     active_run_snapshot: JsonObject | None = None,
-    child_limit: int = 0,
+    child_limit: int | None = None,
     *,
     context_messages: Sequence[ChatMessage] = (),
     deferred_files: Any | None = None,
-    include_history_messages: bool = False,
 ) -> JsonObject:
     """Add complete semantic elements to an already public History response."""
     response = {**history_response, "timeline_version": TIMELINE_VERSION}
@@ -245,16 +244,17 @@ def project_timeline_history(
         items = window_timeline_items(items, child_limit)
         if deferred_files is not None:
             items = project_window_files(items, deferred_files)
-    response["items"] = _synchronize_public_text(items)
+    compact = child_limit is not None
+    response["items"] = _synchronize_public_text(items, compact=compact)
     response["replace_run_ids"] = list(
         dict.fromkeys(
             [row["run_id"] for row in history_response.get("runs", [])]
             + [item["run_id"] for item in items if item.get("run_id")]
         )
     )
-    # The semantic rows carry the visible bodies. Keep the User records used
-    # by edit admission even when the caller loads all Run children.
-    if not include_history_messages:
+    # An explicit limit selects semantic rows with only the User records
+    # needed for edits. Zero selects that shape without cutting the children.
+    if compact:
         response["messages"] = [
             message
             for message in history_response.get("messages", [])
@@ -607,28 +607,36 @@ _ROW_DEFAULTS: dict[str, JsonObject] = {
 _MISSING = object()
 
 
-def _synchronize_public_text(items: list[JsonObject], *, partial: bool = False) -> list[JsonObject]:
+def _synchronize_public_text(
+    items: list[JsonObject], *, partial: bool = False, compact: bool = True
+) -> list[JsonObject]:
     """Keep the signed answer in the row, leaving metadata with its Message."""
     result = items
     for index, item in enumerate(items):
         updated = item
         if item.get("type") == "assistant_run":
-            children = _synchronize_public_text(item["items"])
-            if children is not item["items"]:
+            children = _synchronize_public_text(item["items"], compact=compact)
+            if not compact:
+                updated = {**item, "items": children, "events": []}
+            elif children is not item["items"]:
                 updated = {**item, "items": children}
         elif item.get("type") == "assistant_output":
             target = item.get("set", item)
             messages = target.get("messages") or []
-            text = messages[-1].get("content") if messages else None
+            text = (
+                messages[-1].get("content", target.get("content") if not compact else None)
+                if messages
+                else None
+            )
             if isinstance(text, str):
-                target = {
-                    **target,
-                    "content": text,
-                    "messages": [
+                if compact:
+                    messages = [
                         {key: value for key, value in message.items() if key != "content"}
                         for message in messages
-                    ],
-                }
+                    ]
+                elif "content" not in messages[-1]:
+                    messages = [*messages[:-1], {**messages[-1], "content": text}]
+                target = {**target, "content": text, "messages": messages}
                 if partial:
                     updated = {**item, "set": target}
                     if appendix := {
@@ -639,14 +647,14 @@ def _synchronize_public_text(items: list[JsonObject], *, partial: bool = False) 
                         updated.pop("append", None)
                 else:
                     updated = target
-        if not partial and (defaults := _ROW_DEFAULTS.get(item.get("type", ""))):
-            compact = updated
+        if compact and not partial and (defaults := _ROW_DEFAULTS.get(item.get("type", ""))):
+            pruned = updated
             for key, default in defaults.items():
                 if updated.get(key, _MISSING) == default:
-                    if compact is updated:
-                        compact = updated.copy()
-                    del compact[key]
-            updated = compact
+                    if pruned is updated:
+                        pruned = updated.copy()
+                    del pruned[key]
+            updated = pruned
         if updated is not item:
             if result is items:
                 result = items.copy()

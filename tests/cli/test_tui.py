@@ -415,6 +415,23 @@ async def test_terminal_send_stream_navigation_and_detach() -> None:
 
 
 @pytest.mark.asyncio
+async def test_terminal_stop_uses_a_bounded_timeline_to_find_the_active_run() -> None:
+    server = Server()
+    server.active = True
+    app = ConversationApp(server, agent_id="main")
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        await pilot.press("ctrl+x")
+        await pilot.pause()
+    lookup = (
+        "chat.timeline",
+        {"agent_id": "main", "session_id": "session-one", "limit": 1, "child_limit": 1},
+    )
+    cancel = ("chat.cancel", {"run_id": "run-one", "reason": "user"})
+    assert server.calls.index(lookup) < server.calls.index(cancel)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("edited", ["Edited queue", "/secret NPM_TOKEN npm_value"])
 async def test_queue_edit_shortcut_does_not_send_the_hidden_draft(edited: str) -> None:
     server = Server()

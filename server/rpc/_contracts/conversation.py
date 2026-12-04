@@ -735,7 +735,7 @@ SERVICE_DEFINITIONS: tuple[ServiceDefinition, ...] = (
     service(
         "chat.timeline",
         "query",
-        params({**_HISTORY_FIELDS, "child_limit": nullable(integer(1, 200))}, ("agent_id",)),
+        params({**_HISTORY_FIELDS, "child_limit": nullable(integer(0, 200))}, ("agent_id",)),
         ("sessions", "runs"),
         "Read the presented Chat timeline and optional Tool children.",
     ),

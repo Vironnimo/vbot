@@ -64,11 +64,17 @@ def test_websocket_forwards_run_lifecycle_without_deltas_or_provider_metadata(
             {"type": "reasoning_meta", "reasoning_meta": {"secret": "opaque"}},
             {"type": "content_delta", "text": "Hello"},
             {"type": "finish", "reason": "stop"},
-        ]
+        ],
+        block=True,
     )
     runtime = StubRuntime(tmp_path, adapter)
     runtime.agents.update("coder", model="openai/gpt-5.2::api-key")
     app = create_app(runtime=cast(Any, runtime))
+
+    async def release_with_controls(run_id: str) -> None:
+        await adapter.request_started.wait()
+        app.state.chat_runs.get(run_id).set_compaction_state("idle")
+        adapter.release.set()
 
     with TestClient(app) as client:
         client.post(
@@ -79,6 +85,7 @@ def test_websocket_forwards_run_lifecycle_without_deltas_or_provider_metadata(
             },
         )
         with client.websocket_connect("/ws") as websocket:
+            assert websocket.receive_json()["type"] == "connection_ready"
             response = client.post(
                 "/api/rpc",
                 json={
@@ -87,42 +94,75 @@ def test_websocket_forwards_run_lifecycle_without_deltas_or_provider_metadata(
                 },
             )
             run_id = response.json()["result"]["run_id"]
-            assert websocket.receive_json()["type"] == "connection_ready"
-            events = [websocket.receive_json() for _ in range(9)]
+            assert client.portal is not None
+            client.portal.call(release_with_controls, run_id)
+            events = []
+            while True:
+                event = websocket.receive_json()
+                assert event["type"] != "heartbeat", "Run settlement was not delivered"
+                events.append(event)
+                if (
+                    event["type"] == "resource_changed"
+                    and event["payload"]["kind"] == "sessions"
+                    and event["payload"].get("scope", {}).get("run_id") == run_id
+                ):
+                    break
 
-    status_events = [
-        event
+    run_events = [
+        event["payload"]
         for event in events
-        if event["payload"].get("run_event_type") == "provider_request_status"
+        if event["type"].startswith("run_") and event["payload"]["run_id"] == run_id
     ]
-    assert [event["payload"]["output"]["state"] for event in status_events] == [
-        "waiting",
-        "finished",
+    assert [
+        event["output"]["state"]
+        for event in run_events
+        if event["run_event_type"] == "provider_request_status"
+    ] == ["waiting", "finished"]
+    assert [
+        event["output"] for event in run_events if event["run_event_type"] == "run_controls_changed"
+    ] == [
+        {"compaction": "idle", "background_tool_call_ids": []},
+        {"compaction": "unavailable", "background_tool_call_ids": []},
     ]
-    events = [event for event in events if event not in status_events]
-    resources = [event for event in events if event["type"] == "resource_changed"]
-    assert [event["payload"]["kind"] for event in resources] == ["agents"]
-    events = [event for event in events if event["type"] != "resource_changed"]
-    assert [event["type"] for event in events] == [
-        "run_started",
-        "run_output",
-        "run_output",
-        "run_output",
-        "run_output",
-        "run_completed",
-    ]
-    assert [event["payload"]["run_event_type"] for event in events] == [
-        "run_started",
-        "user_message_persisted",
-        "reasoning",
-        "assistant_output",
-        "model_step_usage",
-        "run_completed",
-    ]
-    assert all(event["payload"]["run_id"] == run_id for event in events)
-    # Streaming deltas stay on the Run's SSE stream; opaque provider metadata never leaves.
-    hidden = ("reasoning_delta", "assistant_output_delta", "tool_call_delta", "reasoning_meta")
-    assert [fragment for fragment in hidden if fragment in str(events)] == []
+    assert [
+        event["run_event_type"]
+        for event in run_events
+        if event["run_event_type"] not in {"provider_request_status", "run_controls_changed"}
+    ] == ["run_started", "model_step_usage", "run_completed"]
+    assert all(
+        (event["agent_id"], event["project_id"], event["session_id"])
+        == ("coder", None, "session-one")
+        for event in run_events
+    )
+    sequences = [event["run_event_sequence"] for event in run_events]
+    assert sequences == sorted(set(sequences))
+    terminal = run_events[-1]
+    assert terminal["status"] == "completed" and terminal["iteration_count"] == 1
+    assert terminal["timing"]["duration_ms"] >= 0
+    usage = next(
+        event["output"] for event in run_events if event["run_event_type"] == "model_step_usage"
+    )
+    assert usage["usage"]["output_tokens"] > 0
+    assert usage["iteration_count"] == terminal["iteration_count"]
+    assert events[-1]["payload"] == {
+        "kind": "sessions",
+        "scope": {
+            "agent_id": "coder",
+            "project_id": None,
+            "session_id": "session-one",
+            "run_id": run_id,
+        },
+    }
+    hidden = (
+        "reasoning_delta",
+        "assistant_output_delta",
+        "tool_call_delta",
+        "reasoning_meta",
+        "opaque",
+        "Readable thinking",
+        "Hello",
+    )
+    assert [fragment for fragment in hidden if fragment in str(run_events)] == []
 
 
 def test_websocket_forwards_bus_events_and_unsubscribes_on_disconnect(tmp_path: Path) -> None:
