@@ -26,14 +26,13 @@ from core.tools._read_arguments import (
     message_id_refusal,
     normalize_read_arguments,
 )
+from core.tools._read_pattern import render_matching_path, render_matching_text
 from core.tools._read_text import (
     DEFAULT_LINE_LIMIT,
     MAX_FILE_BYTES,
     _size_text,
     read_position,
     render_directory_listing,
-    render_matching_lines,
-    render_matching_path,
     render_text_file,
     render_text_page,
     render_text_path,
@@ -51,7 +50,7 @@ from core.tools._ssh_files import (
 from core.tools._swarm_references import wiki_page_call
 from core.tools._tool_display import _builtin_display
 from core.tools._tool_workers import run_tool_worker_guarded
-from core.tools.arguments import optional_int, split_text_lines
+from core.tools.arguments import optional_int
 from core.tools.contracts import ToolContractError
 from core.tools.edit import offered_edit_tool
 from core.tools.file_state import FileReadState, os_error_reason
@@ -661,8 +660,7 @@ def _read_extracted_document(
     header = f"[Extracted text from {label} ({document_label(kind)})]:"
     try:
         if arguments.get("pattern") is not None:
-            lines = split_text_lines(extracted, keepends=True)
-            page = render_matching_lines(lines, arguments, label, prefix=f"{header}\n")
+            page = render_matching_text(extracted, arguments, label, prefix=f"{header}\n")
             return tool_success(page.data())
         position = read_position(arguments)
         limit = optional_int(arguments.get("limit"), field_name="limit", minimum=1)

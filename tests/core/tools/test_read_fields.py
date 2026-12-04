@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from core.tools import FileReadState
+from core.tools import FileReadState, _read_pattern
 from core.tools.file_state import StaleReason
 from core.tools.model_names import SHELL_MODEL_NAME
 from tests.core.tools.read_test_support import make_context, read_registry
@@ -423,6 +424,44 @@ async def test_pattern_on_a_file_shows_the_matching_lines(project: Path) -> None
             assert f'offset="1:{character + 2000}"' in page
         else:
             assert page.endswith(" END\n")
+
+
+@pytest.mark.asyncio
+async def test_a_limited_pattern_search_identifies_the_first_unchecked_line(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = project / "lines.txt"
+    arguments = {"path": path.name, "pattern": "^hit$"}
+    # Force both CRLF and the overlong physical line to span reads. A prefix of
+    # line 2 or a later matching line must never contribute to the count.
+    monkeypatch.setattr(_read_pattern, "_TEXT_STREAM_CHUNK_CHARACTERS", 4)
+    monkeypatch.setattr(_read_pattern, "_LINE_LIMIT", 6)
+    path.write_bytes(b"hit\r\nhit    \rhit")
+    page = await dispatch(project, arguments)
+    assert page["data"]["search_complete"] is False
+    assert "offset=2" in content(page) and "1| hit" in content(page)
+    assert "2| " not in content(page) and "3| " not in content(page)
+
+    notebook = project / "notes.ipynb"
+    notebook.write_text(json.dumps({"cells": [{"cell_type": "markdown", "source": ["long line"]}]}))
+    extracted = await dispatch(project, {**arguments, "path": notebook.name})
+    assert extracted["data"]["search_complete"] is False
+    assert "Extracted text" in content(extracted)
+
+    # Exact-size files finish, including lone CR; the next byte triggers an
+    # incomplete result, even in an encoding with fewer characters than bytes.
+    monkeypatch.setattr(_read_pattern, "_INPUT_LIMIT", 8)
+    for value, complete in (("hit\r", True), ("hit\rX", False)):
+        path.write_bytes(value.encode("utf-16-le"))
+        page = await dispatch(project, {**arguments, "encoding": "utf-16-le"})
+        assert page["data"].get("search_complete", True) is complete
+
+    path.write_bytes(b"hit\n")
+    # A real engine deadline, exercised deterministically on an ordinary word.
+    monkeypatch.setattr(_read_pattern, "_MATCH_SECONDS", 0)
+    page = await dispatch(project, arguments)
+    assert page["data"]["search_complete"] is False
+    assert "offset=1" in content(page) and "1| hit" not in content(page)
 
 
 @pytest.mark.asyncio
