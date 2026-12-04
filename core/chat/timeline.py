@@ -128,8 +128,7 @@ def history_timeline(
                 )
                 continue
         if run is None:
-            run = RunTimeline(str(run_id), timestamp=message.get("timestamp"))
-            run.run.update(source="history", iterationCount=None)
+            run = RunTimeline(str(run_id), timestamp=message.get("timestamp"), history=True)
         event: JsonObject = {
             "run_id": run.run_id,
             "sequence": 0,
@@ -182,13 +181,13 @@ def history_tool_call(
     Arguments and content may be storage keys. The same occurrence logic
     identifies the row before Sessions reads the selected values.
     """
-    run = RunTimeline(run_id)
+    run = RunTimeline(run_id, history=True)
     for message in messages:
         role = message["role"]
         if message.get("external_history") is not None or role == "agent_takeover":
             if (raw := run.raw_tool_call(tool_id)) is not None:
                 return raw
-            run = RunTimeline(run_id)
+            run = RunTimeline(run_id, history=True)
         elif role == "assistant":
             run.apply_history_tools({"type": "assistant_output", "payload": {"message": message}})
         elif role == "tool":

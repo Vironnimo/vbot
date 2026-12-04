@@ -16,6 +16,7 @@ from typing import Any
 
 from core.runs._timeline_arguments import ToolArgumentPreview
 from core.runs._timeline_tools import (
+    HistoryToolRows,
     bounded_preview,
     merged_secrets_used,
     presented_display,
@@ -66,7 +67,7 @@ def _hidden(child: JsonObject) -> bool:
 class RunTimeline:
     """Fold neutral Run events into keyed conversation elements, without I/O."""
 
-    def __init__(self, run_id: str, *, timestamp: str | None = None) -> None:
+    def __init__(self, run_id: str, *, timestamp: str | None = None, history: bool = False) -> None:
         self.run_id = run_id
         self.sequence = 0
         self.state: JsonObject = {}
@@ -77,7 +78,7 @@ class RunTimeline:
             "type": "assistant_run",
             "runId": run_id,
             "run_id": run_id,
-            "source": "live",
+            "source": "history" if history else "live",
             "timestamp": timestamp,
             "startTimestamp": timestamp,
             "endTimestamp": None,
@@ -86,7 +87,7 @@ class RunTimeline:
             "durationMs": None,
             "providerHeartbeat": None,
             "providerRequestStatus": None,
-            "iterationCount": 0,
+            "iterationCount": None if history else 0,
             "items": [],
         }
         self._counts: dict[str, int] = {}
@@ -106,10 +107,10 @@ class RunTimeline:
         self._programmatic_parents: dict[str, str] = {}
         self._pending_programmatic: dict[str, list[str]] = {}
         self._parent_tools: dict[str, JsonObject] = {}
-        # Lookups scan the rows, which makes folding a long Run quadratic.
-        # These sets hold every value a row ever had, never fewer: a value
-        # outside them matches no row, so the scan is skipped; one inside
-        # still scans.
+        # Durable Tool records have stable identities and can index their
+        # last matching row. Live events can rekey or retire provisional rows.
+        self._history_tools = HistoryToolRows() if history else None
+        # These sets skip live row lookups for values no row has ever held.
         self._streaming_text = False
         self._active_text: dict[str, JsonObject] = {}
         self._append_child: JsonObject | None = None
@@ -580,23 +581,29 @@ class RunTimeline:
         call_id = call.get("id") or payload.get("tool_call_id") or payload.get("id")
         assistant_id = payload.get("assistant_message_id")
         key = f"id-{call_id}" if call_id else f"index-{call.get('index', 0)}"
-        previous_key = f"id-{payload.get('previous_tool_call_id')}"
-        known = key in self._tool_keys or previous_key in self._tool_keys
-        child = next(
-            (
-                item
-                for item in (reversed(self.run["items"]) if known else ())
-                if item["type"] == "tool_call"
-                and item["key"] in {key, previous_key}
-                and (
-                    not assistant_id
-                    or not item.get("assistantMessageId")
-                    or item["assistantMessageId"] == assistant_id
-                )
-                and not (kind == "tool_call_delta" and item.get("finished"))
-            ),
-            None,
-        )
+        occurrence = None
+        if self._history_tools is not None:
+            occurrence = self._history_tools.find(key, assistant_id)
+            child = occurrence.row if occurrence is not None else None
+        else:
+            previous_key = f"id-{payload.get('previous_tool_call_id')}"
+            known = key in self._tool_keys or previous_key in self._tool_keys
+            child = next(
+                (
+                    item
+                    for item in (reversed(self.run["items"]) if known else ())
+                    if item["type"] == "tool_call"
+                    and item["key"] in {key, previous_key}
+                    and (
+                        not assistant_id
+                        or not item.get("assistantMessageId")
+                        or item["assistantMessageId"] == assistant_id
+                    )
+                    and not (kind == "tool_call_delta" and item.get("finished"))
+                ),
+                None,
+            )
+            self._tool_keys.add(key)
         if child is None:
             child = {
                 # Programmatic ids are generated per call, unlike Provider
@@ -628,10 +635,11 @@ class RunTimeline:
                 "output": "",
             }
             self.run["items"].append(child)
+        if self._history_tools is not None:
+            self._history_tools.record(child, occurrence, key, assistant_id)
         child["toolCallId"] = call_id or child.get("toolCallId")
         self._dirty_children.add(child["id"])
         child["key"] = key
-        self._tool_keys.add(key)
         child["identityKey"] = key
         if assistant_id:
             child["assistantMessageId"] = assistant_id
