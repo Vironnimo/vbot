@@ -9,7 +9,6 @@ import struct
 from collections import OrderedDict
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
-from functools import lru_cache
 from pathlib import Path
 from threading import Lock
 from typing import TYPE_CHECKING
@@ -38,6 +37,8 @@ _MAX_SOURCE_BYTES = 20 * 1024 * 1024
 _MAX_SOURCE_PIXELS = 32_000_000
 _MAX_PREVIEW_BYTES = 256 * 1024
 
+type _AttachmentPreviewKey = tuple[Path, tuple[int, int, int, int, int], str, int, bool]
+
 
 @dataclass(frozen=True)
 class FilePreview:
@@ -47,6 +48,8 @@ class FilePreview:
 
 _FILE_PREVIEWS: OrderedDict[tuple[str, str, int], FilePreview | None] = OrderedDict()
 _FILE_PREVIEWS_LOCK = Lock()
+_ATTACHMENT_PREVIEWS: OrderedDict[_AttachmentPreviewKey, bytes | None] = OrderedDict()
+_ATTACHMENT_PREVIEWS_LOCK = Lock()
 _READ_GATES: WeakKeyDictionary[BoundedWorkerPool, dict[asyncio.AbstractEventLoop, asyncio.Lock]] = (
     WeakKeyDictionary()
 )
@@ -146,17 +149,40 @@ async def attachment_preview(
     """Prepare a verified attachment's browser preview."""
     if not _can_preview(record.media_type, record.size_bytes, bounded=bounded):
         return None
-    return await _ATTACHMENT_WORKERS.run(
-        _attachment_preview,
+    key = (
         Path(record.file_path),
         file_revision(status),
         record.media_type,
         width,
         bounded,
     )
+    found, preview = _cached_attachment_preview(key)
+    if found:
+        return preview
+    return await _ATTACHMENT_WORKERS.run(_prepare_attachment_preview, key)
 
 
-@lru_cache(maxsize=_CACHE_ENTRIES)
+def _cached_attachment_preview(key: _AttachmentPreviewKey) -> tuple[bool, bytes | None]:
+    with _ATTACHMENT_PREVIEWS_LOCK:
+        if key in _ATTACHMENT_PREVIEWS:
+            _ATTACHMENT_PREVIEWS.move_to_end(key)
+            return True, _ATTACHMENT_PREVIEWS[key]
+    return False, None
+
+
+def _prepare_attachment_preview(key: _AttachmentPreviewKey) -> bytes | None:
+    # A preceding preview on this worker may have finished while we waited.
+    found, preview = _cached_attachment_preview(key)
+    if found:
+        return preview
+    preview = _attachment_preview(*key)
+    with _ATTACHMENT_PREVIEWS_LOCK:
+        _ATTACHMENT_PREVIEWS[key] = preview
+        if len(_ATTACHMENT_PREVIEWS) > _CACHE_ENTRIES:
+            _ATTACHMENT_PREVIEWS.popitem(last=False)
+    return preview
+
+
 def _attachment_preview(
     path: Path, revision: tuple[int, int, int, int, int], media_type: str, width: int, bounded: bool
 ) -> bytes | None:

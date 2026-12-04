@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import stat
 import zlib
+from codecs import utf_8_decode
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -31,7 +32,6 @@ from core.json_documents import (
     JsonDocumentWriteError,
     json_document,
     render_json_document,
-    strip_unknown_fields,
     validate_format_version,
     write_json_document,
 )
@@ -359,7 +359,7 @@ class AttachmentStore:
         if self._regular_file_status(sidecar_path) is None:
             raise AttachmentNotFoundError(f"Attachment not found: {normalized_id}")
         try:
-            data = load_validated_json_file(
+            metadata = load_validated_json_file(
                 sidecar_path, validate_attachment_metadata_data, missing_ok=True
             )
         except JsonConfigValidationError as exc:
@@ -368,10 +368,9 @@ class AttachmentStore:
                     f"Cannot read attachment metadata {sidecar_path}: {exc.__cause__}"
                 ) from exc.__cause__
             raise AttachmentError(f"Invalid attachment metadata: {exc}") from exc
-        if data is None:
+        if metadata is None:
             raise AttachmentNotFoundError(f"Attachment not found: {normalized_id}")
 
-        metadata = strip_unknown_fields(data, ATTACHMENT_METADATA_SHAPE)
         if metadata["id"].lower() != normalized_id:
             raise AttachmentError(
                 f"Attachment metadata id mismatch: expected {normalized_id}, got {metadata['id']}"
@@ -759,8 +758,21 @@ def _sniff_legacy_office_media_type(data: bytes, filename: str) -> str | None:
 
 
 def _is_utf8_text(data: bytes) -> bool:
+    if data.isascii():
+        return True
+    chunk_bytes = 64 * 1024
     try:
-        data.decode("utf-8")
+        if len(data) <= chunk_bytes:
+            data.decode("utf-8")
+            return True
+        # MIME sniffing only needs to know if every byte decodes. Keep the
+        # decoded text bounded, revisiting any partial codepoint in the next chunk.
+        with memoryview(data) as source:
+            offset = 0
+            while offset < len(source):
+                end = min(offset + chunk_bytes, len(source))
+                _, consumed = utf_8_decode(source[offset:end], "strict", end == len(source))
+                offset += consumed
     except UnicodeDecodeError:
         return False
     return True

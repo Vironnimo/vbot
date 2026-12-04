@@ -64,6 +64,10 @@ class _TransferUploadFile(UploadFile):
         else:
             await self._worker.run(self.file.seek, offset)
 
+    async def combine_reads(self, chunks: list[bytes]) -> bytes:
+        """Assemble a multi-chunk upload on its transfer worker."""
+        return await self._worker.run(b"".join, chunks)
+
     @override
     async def close(self) -> None:
         if self.file.closed:
@@ -211,6 +215,8 @@ async def _read_upload_file_with_limit(
         read_size = min(UPLOAD_READ_CHUNK_SIZE_BYTES, max_size_bytes - size_bytes + 1)
         chunk = await file.read(read_size)
         if not chunk:
+            if len(chunks) > 1 and isinstance(file, _TransferUploadFile):
+                return await file.combine_reads(chunks)
             return b"".join(chunks)
         size_bytes += len(chunk)
         if size_bytes > max_size_bytes:
