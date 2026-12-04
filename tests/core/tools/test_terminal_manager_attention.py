@@ -6,7 +6,7 @@ import asyncio
 import logging
 import threading
 from collections.abc import Callable
-from itertools import pairwise
+from itertools import count, pairwise
 from pathlib import Path
 from typing import Any
 
@@ -243,6 +243,39 @@ async def test_notice_rechecks_new_secrets_before_publication(
     filtered = await submitted["filter_body"](address, submitted["body"])
     # The completion broker applies the recipient mask to this protected text.
     assert "value: [redacted]!" in masker.mask(filtered)
+
+
+@pytest.mark.asyncio
+async def test_exit_notice_marks_output_withheld_during_secret_changes(
+    delivering_manager: Delivering, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manager, factory, trigger = delivering_manager
+    started = await spawn(manager, tmp_path)
+    terminal_id = started.terminal_id
+    revisions = count()
+
+    def changing_masker(_services: terminal_state.TerminalSessionServices) -> SecretMasker:
+        return SecretMasker({f"synthetic-key-{next(revisions)}": "[redacted]"})
+
+    monkeypatch.setattr(terminal_state.TerminalSessionServices, "masker", property(changing_masker))
+    factory.adapters[0].emit("retained output\r\n")
+    factory.adapters[0].finish(0)
+    await eventually(lambda: len(trigger.submissions) == 1)
+    (address,), submitted = trigger.submissions[0]
+    with_omission = await submitted["filter_body"](address, submitted["body"])
+    assert terminal_notices.OMITTED_OUTPUT_NOTE in with_omission
+    assert "retained output" not in with_omission
+    trigger.release.set()
+    await eventually(
+        lambda: (
+            (attention := terminal_info(manager, terminal_id).attention) is not None
+            and attention.delivered
+        )
+    )
+
+    monkeypatch.setattr(terminal_state.TerminalSessionServices, "masker", property(lambda _: None))
+    result = await manager.snapshot(terminal_id, owner(), incremental=True)
+    assert "retained output" in result["update"].text
 
 
 @pytest.mark.asyncio
