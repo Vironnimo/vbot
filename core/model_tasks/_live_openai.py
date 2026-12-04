@@ -509,7 +509,7 @@ class OpenAILiveWire:
         if self._closed:
             raise WireSendError("Live control channel is closed")
         try:
-            await self._socket.send(json.dumps(event, ensure_ascii=False))
+            await self._socket.send(json.dumps(event, ensure_ascii=False, separators=(",", ":")))
         except ConnectionClosed as exc:
             raise WireSendError("Live control channel is closed") from exc
 

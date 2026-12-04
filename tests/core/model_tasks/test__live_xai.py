@@ -829,7 +829,9 @@ class FakeSocket:
     async def send(self, message: str) -> None:
         if self.closed:
             raise ConnectionClosedError(None, None)
-        self.sent.append(json.loads(message))
+        event = json.loads(message)
+        assert message == json.dumps(event, ensure_ascii=False, separators=(",", ":"))
+        self.sent.append(event)
 
     async def close(self) -> None:
         self.closed = True

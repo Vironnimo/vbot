@@ -78,7 +78,11 @@ async def open_xai_live_wire(
     socket = await client.connect(connect or websocket_connect)
     try:
         session = XaiSession(tools=tools, clock=clock, wall_clock=wall_clock)
-        await socket.send(json.dumps(session.configure(instructions, voice), ensure_ascii=False))
+        await socket.send(
+            json.dumps(
+                session.configure(instructions, voice), ensure_ascii=False, separators=(",", ":")
+            )
+        )
     except BaseException as exc:
         with contextlib.suppress(Exception):
             await finish_despite_cancel(socket.close())
@@ -222,7 +226,9 @@ class XaiLiveWire:
     async def _send(self, commands: list[JsonObject]) -> None:
         try:
             for command in commands:
-                await self._socket.send(json.dumps(command, ensure_ascii=False))
+                await self._socket.send(
+                    json.dumps(command, ensure_ascii=False, separators=(",", ":"))
+                )
         except ConnectionClosed as exc:
             raise WireSendError("xAI realtime connection is closed") from exc
 
