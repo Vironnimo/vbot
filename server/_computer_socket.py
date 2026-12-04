@@ -8,7 +8,8 @@ from contextlib import suppress
 from typing import Any
 
 from core.computers import ComputerError, ComputerRegistry
-from core.computers.computers import MAX_FRAME_BYTES, ComputerConnection
+from core.computers.computers import ComputerConnection
+from core.utils.native_capabilities import MAX_FRAME_BYTES, decode_binary_result
 from core.utils.workers import cancel_and_wait, settle_before_cancelling
 from server._http_dependencies import WebSocketDisconnect
 from server.access import scope_principal
@@ -44,7 +45,13 @@ async def serve_computer_socket(websocket: Any, computers: ComputerRegistry) -> 
             raise ComputerError("computer_protocol", "Computer registration must be an object.")
         connection = await computers.connect(hello, actor=principal.actor)
         link = asyncio.create_task(
-            _exchange(websocket, computers, connection, hello["computer_id"])
+            _exchange(
+                websocket,
+                computers,
+                connection,
+                hello["computer_id"],
+                binary_results=hello.get("binary_results") is True,
+            )
         )
         ended = asyncio.create_task(connection.ended.wait())
         try:
@@ -79,23 +86,27 @@ async def _exchange(
     computers: ComputerRegistry,
     connection: ComputerConnection,
     registration_id: str,
+    *,
+    binary_results: bool,
 ) -> None:
-    await _write(
-        websocket,
-        {
-            "type": "welcome",
-            "protocol": 1,
-            "computer_id": registration_id,
-            "registered_id": connection.info.id,
-            "instance_id": connection.info.instance_id,
-            "server_instance": computers.server_instance,
-            "capability_updates": 1,
-        },
-    )
+    welcome = {
+        "type": "welcome",
+        "protocol": 1,
+        "computer_id": registration_id,
+        "registered_id": connection.info.id,
+        "instance_id": connection.info.instance_id,
+        "server_instance": computers.server_instance,
+        "capability_updates": 1,
+    }
+    if binary_results:
+        welcome["binary_results"] = True
+    await _write(websocket, welcome)
     sender = asyncio.create_task(
         _send(websocket, connection), name=f"computer-link:{connection.info.id}"
     )
-    receiver = asyncio.create_task(_receive_messages(websocket, computers, connection))
+    receiver = asyncio.create_task(
+        _receive_messages(websocket, computers, connection, binary_results=binary_results)
+    )
     try:
         done, _ = await asyncio.wait((receiver, sender), return_when=asyncio.FIRST_COMPLETED)
         await (sender if sender in done else receiver)
@@ -104,16 +115,22 @@ async def _exchange(
 
 
 async def _receive_messages(
-    websocket: Any, computers: ComputerRegistry, connection: ComputerConnection
+    websocket: Any,
+    computers: ComputerRegistry,
+    connection: ComputerConnection,
+    *,
+    binary_results: bool,
 ) -> None:
     while not connection.closed:
-        computers.receive(connection, await _receive(websocket))
+        computers.receive(connection, await _receive(websocket, binary_results=binary_results))
 
 
-async def _receive(websocket: Any) -> Any:
+async def _receive(websocket: Any, *, binary_results: bool = False) -> Any:
     frame = await websocket.receive()
     if frame["type"] == "websocket.disconnect":
         raise WebSocketDisconnect(frame.get("code", 1000), frame.get("reason", ""))
+    if binary_results and isinstance(payload := frame.get("bytes"), bytes):
+        return decode_binary_result(payload)
     raw = frame.get("text")
     if not isinstance(raw, str):
         raise ValueError("Expected a text frame")

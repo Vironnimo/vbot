@@ -42,6 +42,8 @@ Adding a native capability declares a local Desktop entry in the Extension manif
 
 Capability ids, catalog bounds, live capability updates and socket write bounds: `computers/native-protocol.md`.
 
+Protocol 1 also negotiates binary result frames per connection. The socket restores an opaque bytes field in the ordinary result before registry correlation, without interpreting a capability's data. Framing and text fallback: `desktop/computer-sharing.md` -> Connection and execution.
+
 ## Lifecycle and evidence
 
 Runtime constructs the registry before TerminalManager, injects it there and into Extension hosts, and closes it after TerminalManager so active terminal cleanup still has its connection (`runtime/lifecycle-steps.md`). Registry mutation and publication stay on the serving Event Loop; durable registration writes run on a bounded worker. Async shutdown waits for an admitted mutation to settle and refuses queued mutations; cancellation never leaves a live connection without a socket owner (`computers/registration.md` -> Cancellation).

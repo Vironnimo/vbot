@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Protocol, override
 
 from core.utils.ids import new_id
+from core.utils.native_capabilities import MAX_FRAME_BYTES, encode_native_frame
 from core.utils.workers import settle_before_cancelling
 from desktop._http import shared_ssl_context
 from desktop.credentials import DeviceTokenStore, StoredComputerIdentity
@@ -38,7 +39,6 @@ from desktop.settings import read_section, update_section
 
 logger = logging.getLogger("vbot.desktop.execution")
 SETTINGS_KEY = "computer_sharing"
-MAX_MESSAGE_BYTES = 16 * 1024 * 1024
 MAX_PENDING_CALLS = 64
 MAX_REMEMBERED_CALLS = 4096
 RETIREMENT_TIMEOUT = 10.0
@@ -70,7 +70,7 @@ class Authorization(Protocol):
 
 
 class Socket(Protocol):
-    async def send(self, message: str) -> None: ...
+    async def send(self, message: str | bytes) -> None: ...
 
     async def recv(self) -> str | bytes: ...
 
@@ -91,7 +91,7 @@ async def connect_socket(url: str, header: str | None) -> AsyncIterator[Socket]:
     target = url.replace("https://", "wss://", 1).replace("http://", "ws://", 1)
     options: dict[str, Any] = {
         "additional_headers": {"Authorization": header} if header else {},
-        "max_size": MAX_MESSAGE_BYTES,
+        "max_size": MAX_FRAME_BYTES,
         "proxy": None,
         "open_timeout": 10,
         "close_timeout": 2,
@@ -939,6 +939,7 @@ class ComputerSharing:
                                 "name": name,
                                 "platform": sys.platform,
                                 "capabilities": sorted(scope.handlers),
+                                "binary_results": True,
                             }
                         )
                     )
@@ -981,6 +982,7 @@ class ComputerSharing:
                     self._welcomes += 1
                     self._socket = socket
                 self._set_connection(True, None)
+                binary_results = welcome.get("binary_results") is True
                 while True:
                     message = _message(await socket.recv())
                     if message.get("type") == "error":
@@ -1011,7 +1013,11 @@ class ComputerSharing:
                         )
                         continue
                     scope.seen.add(call_id)
-                    task = asyncio.create_task(self._call(scope, socket, scope.connection, message))
+                    task = asyncio.create_task(
+                        self._call(
+                            scope, socket, scope.connection, message, binary_results=binary_results
+                        )
+                    )
                     scope.calls.add(task)
                     task.add_done_callback(scope.calls.discard)
                     capability = message.get("capability")
@@ -1046,7 +1052,13 @@ class ComputerSharing:
                 )
 
     async def _call(
-        self, scope: _Scope, socket: Socket, connection: int, request: dict[str, Any]
+        self,
+        scope: _Scope,
+        socket: Socket,
+        connection: int,
+        request: dict[str, Any],
+        *,
+        binary_results: bool,
     ) -> None:
         call_id = request["id"]
         starting_terminal = False
@@ -1107,7 +1119,9 @@ class ComputerSharing:
             if not isinstance(result, dict):
                 raise TypeError("A computer capability returned an invalid result")
             await self._send(
-                socket, {"type": "result", "id": call_id, "ok": True, "result": result}
+                socket,
+                {"type": "result", "id": call_id, "ok": True, "result": result},
+                binary_results=binary_results,
             )
         except Exception as error:
             code = getattr(error, "code", getattr(error, "error_code", None))
@@ -1132,12 +1146,12 @@ class ComputerSharing:
                     self._starting_terminals -= 1
             self._report()
 
-    async def _send(self, socket: Socket, message: dict[str, Any]) -> None:
+    async def _send(
+        self, socket: Socket, message: dict[str, Any], *, binary_results: bool = False
+    ) -> None:
         if self._socket is not socket:
             return
-        encoded = json.dumps(message)
-        if len(encoded.encode("utf-8")) > MAX_MESSAGE_BYTES:
-            raise ValueError("Computer response exceeds transport limit")
+        encoded = encode_native_frame(message, binary_results=binary_results)
         try:
             async with asyncio.timeout(_WRITE_TIMEOUT):
                 await socket.send(encoded)
