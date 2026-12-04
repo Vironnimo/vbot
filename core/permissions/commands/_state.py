@@ -63,6 +63,7 @@ class Listing:
     # Text output can still name bounded targets (for example rg --files).
     # Select-String searches text itself; other consumers may treat it as paths.
     text: bool = False
+    strings: bool = False  # Every output object is a string, including after parameter binding.
     # FileSystem items or match/path objects, distinct from native programs'
     # textual output which can contain arbitrary paths in file content.
     filesystem_items: bool = False

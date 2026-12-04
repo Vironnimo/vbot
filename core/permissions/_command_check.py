@@ -28,7 +28,13 @@ from typing import TYPE_CHECKING, Final
 from core.permissions._addresses import canonical_host
 from core.permissions._approval_access import ApprovalRequirement
 from core.permissions._listed_paths import check_listed_links, concrete_listing_access
-from core.permissions._paths import ALTERNATE_DATA_STREAM, is_inside, path_key, split_lexical
+from core.permissions._paths import (
+    ALTERNATE_DATA_STREAM,
+    NETWORK_PATH,
+    is_inside,
+    path_key,
+    split_lexical,
+)
 from core.permissions._refusal import PathAccess, PermissionRefusal
 from core.permissions.permissions import PermissionBoundary
 
@@ -467,7 +473,7 @@ class CommandChecker:
                 )
             elif (
                 refused is not None
-                and refused.location == ALTERNATE_DATA_STREAM
+                and refused.location in (ALTERNATE_DATA_STREAM, NETWORK_PATH)
                 and kind == "read"
                 and '\\"' in access.source
                 and not access.source.startswith(("'", '"'))
@@ -724,7 +730,7 @@ class CommandChecker:
         for command in plan.commands:
             if command.instance_cli:
                 continue  # The checked CLI pins its target, including explicit target options.
-            texts = [word.text for word in command.words if word.static]
+            texts = [word.text for word in command.words if word.static and not word.literal_data]
             hosts = False
             ports = False
             for text in texts:

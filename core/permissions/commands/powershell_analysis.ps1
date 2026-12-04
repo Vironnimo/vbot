@@ -512,9 +512,12 @@ function Get-CallTarget($Expression) {
         if ($null -ne $target) { return $target }
         return @{ kind = 'variable'; variable = (Get-ReferenceName $Expression) }
     }
-    $variable = Get-TextVariable $Expression
-    if ($null -ne $variable) {
-        return @{ kind = 'variable'; variable = $variable }
+    $receiver = $Expression
+    while ($receiver -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and
+        -not $receiver.Static -and $receiver.Member -is [System.Management.Automation.Language.StringConstantExpressionAst] -and
+        $receiver.Member.Value -eq 'Replace') { $receiver = $receiver.Expression }
+    if (-not [object]::ReferenceEquals($receiver, $Expression)) {
+        return @{ kind = 'replacement'; receiver = (Get-CallTarget $receiver) }
     }
     return @{ kind = 'other' }
 }

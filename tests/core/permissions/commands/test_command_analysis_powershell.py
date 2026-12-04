@@ -778,9 +778,10 @@ async def analyzer() -> AsyncIterator[CommandAnalyzer]:
             id="external program output is text without a per-program spec",
         ),
         case(
-            "unknown-command | Remove-Item; $objects | Select-String x",
+            "unknown-command | Remove-Item; $objects | Select-String x; "
+            "$objects | Format-Hex; $objects | Out-String -Stream | Format-Hex",
             id="text classification never invents file targets",
-            unresolved=("path_write", "path_read"),
+            unresolved=("path_write", "path_read", "path_read"),
         ),
         case(
             "$s = Get-Content -Raw a.txt; $s.Replace('C:/outside/', '') | Set-Content a.txt; "
@@ -790,8 +791,10 @@ async def analyzer() -> AsyncIterator[CommandAnalyzer]:
             paths=("read w/p/a.txt", "write w/p/a.txt", "read w/p/b.txt", "write w/p/b.txt"),
         ),
         case(
-            "(Get-Content a.txt -Raw).Replace('C:/outside/', ''); "
-            "(Get-ChildItem | Out-String).Replace('C:/outside/', ''); "
+            "(Get-Content a.txt -Raw).Replace('a', 'b').Replace('C:/outside/', ''); "
+            "Get-Content a.txt | Select-Object -Skip 2 -First 3 | "
+            "ForEach-Object { $_.Replace('x', 'y') }; "
+            "(Get-ChildItem | Out-String).Replace('a', 'b').Replace('C:/outside/', ''); "
             "('literal').Replace('C:/outside/', ''); ([string]$value).Replace('a', 'b'); "
             "foreach ($piece in 'a', 'b') { $piece.Replace('C:/outside/', '') }",
             id="direct string receivers do not turn replacement text into paths",
@@ -855,7 +858,8 @@ async def analyzer() -> AsyncIterator[CommandAnalyzer]:
         ),
         case(
             "rg -n '/api/rpc' server; rg '/api/rpc'; rg -e '/api/rpc' server; "
-            "rg -f patterns.txt server",
+            "rg -f patterns.txt server; rg -n 'http://|word' server; "
+            "rg --regexp=https://example.test -ehttp://word server",
             id="ripgrep positional and option patterns are not file paths",
             paths=("read w/p/server/**", "read w/p/**", "read w/p/patterns.txt/**"),
         ),
