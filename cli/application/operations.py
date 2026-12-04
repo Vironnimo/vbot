@@ -656,9 +656,8 @@ type _OperationRecord = tuple[tuple[int, int, int, int], Operation | Application
 class OperationObserver:
     """Report the newest operation, rereading only records whose file changed.
 
-    Include the replacement file's identity or creation time in the directory
-    entry signature so an unchanged size and modification time can still reveal
-    a replacement. A long-running observer stays as cheap as one directory listing.
+    Creation and modification times can both survive a same-size replacement
+    on Windows. Check the displayed record's file id even on an idle poll.
     """
 
     def __init__(self, install: Installation) -> None:
@@ -685,27 +684,54 @@ class OperationObserver:
             except FileNotFoundError:
                 entries = []
             records: dict[str, _OperationRecord] = {}
+            latest: Operation | None = None
+            latest_entry: os.DirEntry[str] | None = None
+            failure: ApplicationError | None = None
             for entry in entries:
                 identifier = entry.name.removesuffix(".json")
-                stat = entry.stat(follow_symlinks=False)
-                # Windows directory entries carry creation time but no inode.
-                identity_time = getattr(stat, "st_birthtime_ns", stat.st_ctime_ns)
-                signature = (stat.st_ino, identity_time, stat.st_mtime_ns, stat.st_size)
-                cached = self._records.get(identifier)
-                if cached is None or cached[0] != signature:
-                    try:
-                        cached = (signature, load_operation(self._install, identifier))
-                    except ApplicationError as exc:
-                        cached = (signature, exc)
+                cached = self._record(entry, identifier, self._records.get(identifier))
                 records[identifier] = cached
+                record = cached[1]
+                if isinstance(record, ApplicationError):
+                    failure = record
+                elif latest is None or record.created_at > latest.created_at:
+                    latest, latest_entry = record, entry
             self._records = records
-        latest: Operation | None = None
-        for _signature, record in records.values():
-            if isinstance(record, ApplicationError):
-                raise record
-            if latest is None or record.created_at > latest.created_at:
-                latest = record
-        return latest
+            if failure is not None:
+                raise failure
+            if latest is None or latest_entry is None:
+                return None
+            # An operation keeps its creation timestamp. Only the winner can
+            # affect the displayed result without changing the directory listing.
+            cached = self._record(latest_entry, latest.id, records[latest.id], verify_identity=True)
+            records[latest.id] = cached
+            if isinstance(cached[1], ApplicationError):
+                raise cached[1]
+            return cached[1]
+
+    def _record(
+        self,
+        entry: os.DirEntry[str],
+        identifier: str,
+        cached: _OperationRecord | None,
+        *,
+        verify_identity: bool = False,
+    ) -> _OperationRecord:
+        stat = entry.stat(follow_symlinks=False)
+        identity_time = getattr(stat, "st_birthtime_ns", stat.st_ctime_ns)
+        metadata = (identity_time, stat.st_mtime_ns, stat.st_size)
+        if cached is not None and cached[0][1:] == metadata:
+            # Windows' directory listing omits the file id. Fetch it only
+            # for a displayed or unreadable record; others are checked on promotion.
+            inspect = verify_identity or isinstance(cached[1], ApplicationError)
+            inode = stat.st_ino or (entry.inode() if inspect else cached[0][0])
+            if cached[0][0] == inode:
+                return cached
+        signature = (stat.st_ino or entry.inode(), *metadata)
+        try:
+            return signature, load_operation(self._install, identifier)
+        except ApplicationError as exc:
+            return signature, exc
 
 
 def result_summary(install: Installation, operation: Operation) -> str:
