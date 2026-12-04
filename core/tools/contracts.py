@@ -6,7 +6,6 @@ import copy
 import difflib
 import hashlib
 import json
-import math
 import re
 import threading
 from collections import OrderedDict
@@ -408,38 +407,6 @@ class ToolContract:
         ):
             data = {key: value for key, value in data.items() if key != CALL_NOTE_FIELD}
         _validate_instance(self.result_validator, data, label="data")
-
-    def matches_input_schema(self, schema: JsonObject) -> bool:
-        """Whether a Provider definition can use this already compiled contract."""
-        return _same_schema_content(self.input_schema, schema)
-
-
-def _same_schema_content(expected: Any, actual: Any) -> bool:
-    """Fast path for common JSON types, with no bool/number equality shortcut."""
-    if expected is actual:
-        return True
-    kind = type(expected)
-    if type(actual) is not kind:
-        return False
-    if kind is dict:
-        if expected.keys() != actual.keys():
-            return False
-        for key, value in actual.items():
-            if type(key) is not str or not _same_schema_content(expected[key], value):
-                return False
-        return True
-    if kind is list:
-        if len(expected) != len(actual):
-            return False
-        for left, right in zip(expected, actual, strict=True):
-            if not _same_schema_content(left, right):
-                return False
-        return True
-    if kind is float:
-        return expected == actual and (
-            expected != 0.0 or math.copysign(1.0, expected) == math.copysign(1.0, actual)
-        )
-    return kind in (str, bool, int) and expected == actual
 
 
 def compile_tool_contract(

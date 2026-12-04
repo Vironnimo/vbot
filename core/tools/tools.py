@@ -981,9 +981,6 @@ class ToolRegistry:
             tool = self._tools.get(name)
             if tool is None:
                 continue
-            if tool.contract.matches_input_schema(parameters):
-                contracts[name] = tool.contract
-                continue
             contracts[name] = compile_tool_contract(
                 name=name,
                 input_schema=parameters,

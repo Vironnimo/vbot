@@ -414,11 +414,7 @@ def _commit(
     for path in sorted(changed, key=lambda p: not pending[p].exists):
         target = pending[path]
         try:
-            # A single replacement already checked these bytes just after planning,
-            # and checks them again immediately before publishing its staged file.
-            # Deletions have no replace callback; moves protect both entries.
-            if target.payload is None or len(before) != 1:
-                check_expected()
+            check_expected()
             stale = _staleness(state, context, path, before[path]) is StaleReason.MODIFIED
             if target.payload is None:
                 path.unlink()
