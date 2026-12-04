@@ -22,6 +22,8 @@ import copy
 import hashlib
 import inspect
 import json
+import sys
+import threading
 import time
 import zlib
 from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Mapping, Sequence
@@ -105,6 +107,9 @@ _PER_RESPONSE_FIELDS = frozenset({"input", "previous_response_id", "max_output_t
 _AUTH_HANDSHAKE_STATUSES = frozenset({401, 403})
 _UPGRADE_REQUIRED_STATUS = 426
 _EMPTY_UNCOMPRESSED_BLOCK = b"\x00\x00\xff\xff"
+_CACHED_STRING_DIGEST_MIN_CHARS = 4 * 1024
+_CACHED_STRING_DIGEST_MAX_BYTES = 16 * 1024 * 1024
+_CACHED_STRING_DIGEST_ENTRY_BYTES = 64
 
 type ResponsesConnectionKey = tuple[str, str]
 """``(provider id, local Connection id)``: the unit of WebSocket availability,
@@ -136,19 +141,60 @@ class ResponsesRequestDigest:
     items: tuple[bytes, ...] | None
 
 
-def responses_request_digest(payload: Mapping[str, Any]) -> ResponsesRequestDigest:
+class ResponsesStringDigests:
+    """Keep immutable large-string digests on one Adapter, never an idle socket."""
+
+    def __init__(self) -> None:
+        self._digests: dict[str, bytes] = {}
+        self._size = 0
+        self._closed = False
+        self._lock = threading.Lock()
+
+    def digest(self, value: str) -> bytes:
+        with self._lock:
+            if (existing := self._digests.get(value)) is not None:
+                return existing
+        digest = _string_digest(value)
+        size = sys.getsizeof(value) + sys.getsizeof(digest) + _CACHED_STRING_DIGEST_ENTRY_BYTES
+        with self._lock:
+            # Keep the repeatedly visited prefix if the history is longer than
+            # the budget. Cycling all entries would miss every time in that case.
+            if (
+                not self._closed
+                and self._size + size <= _CACHED_STRING_DIGEST_MAX_BYTES
+                and value not in self._digests
+            ):
+                self._digests[value] = digest
+                self._size += size
+        return digest
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            self._digests.clear()
+            self._size = 0
+
+
+def _string_digest(value: str) -> bytes:
+    return hashlib.sha256(value.encode("utf-8", "surrogatepass")).digest()
+
+
+def responses_request_digest(
+    payload: Mapping[str, Any], string_digests: ResponsesStringDigests | None = None
+) -> ResponsesRequestDigest:
     """Digest one request in its preparation hop, off the Event Loop.
 
-    Every item is hashed once per request, however often the request is sent;
-    a 55 MB request with 100 screenshots takes about 27 ms.
+    Every item is inspected once per request, however often the request is sent.
+    Large immutable strings may reuse their content's digest.
     """
     items = payload.get("input")
     fields = _json_digest(
-        {key: value for key, value in payload.items() if key not in _PER_RESPONSE_FIELDS}
+        {key: value for key, value in payload.items() if key not in _PER_RESPONSE_FIELDS},
+        string_digests,
     )
     if not isinstance(items, list):
         return ResponsesRequestDigest(fields, None)
-    item_digests = tuple(_json_digest(item) for item in items)
+    item_digests = tuple(_json_digest(item, string_digests) for item in items)
     if item_digests and isinstance(items[0], Mapping) and items[0].get("role") == "developer":
         # Chat and auxiliary requests can have identical tools and options.
         # Keep their sockets separate when input carries the standing prompt.
@@ -156,22 +202,32 @@ def responses_request_digest(payload: Mapping[str, Any]) -> ResponsesRequestDige
     return ResponsesRequestDigest(fields, item_digests)
 
 
-def _json_digest(value: Any) -> bytes:
+def _json_digest(value: Any, string_digests: ResponsesStringDigests | None) -> bytes:
     digest = hashlib.sha256()
-    _feed_json(digest.update, value)
+    _feed_json(digest.update, value, string_digests)
     return digest.digest()
 
 
-def _feed_json(feed: Callable[[bytes], object], value: Any) -> None:
+def _feed_json(
+    feed: Callable[[bytes], object], value: Any, string_digests: ResponsesStringDigests | None
+) -> None:
     """Feed one JSON value, every part tagged and strings length-prefixed.
 
-    No two JSON values produce the same stream. Strings go in as their UTF-8
-    bytes without escaping, the bulk of which SHA-256 hashes outside the GIL.
+    Small strings go in as their UTF-8 bytes without escaping. Large strings
+    go in as a separate type tag and their own SHA-256 digest.
     """
     if isinstance(value, str):
-        data = value.encode("utf-8", "surrogatepass")
-        feed(b"s%d:" % len(data))
-        feed(data)
+        if len(value) >= _CACHED_STRING_DIGEST_MIN_CHARS:
+            feed(b"S")
+            feed(
+                string_digests.digest(value)
+                if string_digests is not None and type(value) is str
+                else _string_digest(value)
+            )
+        else:
+            data = value.encode("utf-8", "surrogatepass")
+            feed(b"s%d:" % len(data))
+            feed(data)
     elif value is None:
         feed(b"n")
     elif value is True:
@@ -185,12 +241,12 @@ def _feed_json(feed: Callable[[bytes], object], value: Any) -> None:
     elif isinstance(value, dict):
         feed(b"{%d:" % len(value))
         for key in sorted(value, key=str):
-            _feed_json(feed, key)
-            _feed_json(feed, value[key])
+            _feed_json(feed, key, string_digests)
+            _feed_json(feed, value[key], string_digests)
     elif isinstance(value, list | tuple):
         feed(b"[%d:" % len(value))
         for element in value:
-            _feed_json(feed, element)
+            _feed_json(feed, element, string_digests)
     else:
         raise TypeError(f"Responses request value of type {type(value).__name__} is not JSON")
 
@@ -1127,15 +1183,16 @@ class ResponsesWebSocket:
             while True:
                 raw_frame = await pooled.websocket.recv()
                 if isinstance(raw_frame, bytes):
-                    frame_bytes = raw_frame
                     frame_text = raw_frame.decode("utf-8", errors="replace")
                 elif isinstance(raw_frame, str):
                     frame_text = raw_frame
-                    frame_bytes = raw_frame.encode("utf-8")
                 else:
                     raise TypeError("Responses WebSocket returned a non-text frame")
                 events_received = True
                 if capture is not None:
+                    frame_bytes = (
+                        raw_frame if isinstance(raw_frame, bytes) else raw_frame.encode("utf-8")
+                    )
                     capture.feed_body(frame_bytes + b"\n")
                 event = json.loads(frame_text)
                 if not isinstance(event, Mapping):

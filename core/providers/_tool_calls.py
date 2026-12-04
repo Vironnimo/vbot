@@ -10,7 +10,6 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
 
-from core.providers._tool_result_text import tool_result_envelope
 from core.utils.json_text import explain_json_break, quote_bare_values
 
 JsonObject = dict[str, Any]
@@ -313,21 +312,6 @@ def build_tool_call_rejection(
         "message": message,
         "fingerprint": hashlib.sha256(evidence.encode("utf-8", errors="replace")).hexdigest(),
     }
-
-
-def canonical_tool_result_is_error(message: Mapping[str, Any]) -> bool:
-    """Return whether a canonical Tool message carries a failure envelope.
-
-    Provider Adapters use this request-only projection to add native error
-    signals without changing the serialized Tool Result content or teaching
-    Chat about Provider wire fields. Legacy/non-envelope Tool content remains
-    ordinary content and therefore receives no native failure flag.
-    """
-
-    if message.get("role") != "tool":
-        return False
-    envelope = tool_result_envelope(message.get("content"))
-    return envelope is not None and envelope["ok"] is False
 
 
 def tool_result_content_blocks(message: Mapping[str, Any]) -> list[JsonObject]:

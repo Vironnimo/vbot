@@ -73,12 +73,14 @@ def _copy_schema(value: Any, memo: dict[int, Any]) -> Any:
         memo[key] = target
         for field, item in value.items():
             name = field if type(field) is str else copy.deepcopy(field, memo)
-            target[name] = _copy_schema(item, memo)
+            target[name] = item if type(item) in _JSON_SCALARS else _copy_schema(item, memo)
         return target
     if kind is list:
         items: list[Any] = []
         memo[key] = items
-        items.extend(_copy_schema(item, memo) for item in value)
+        items.extend(
+            item if type(item) in _JSON_SCALARS else _copy_schema(item, memo) for item in value
+        )
         return items
     return copy.deepcopy(value, memo)
 

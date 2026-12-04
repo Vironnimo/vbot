@@ -16,6 +16,7 @@ import json
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import aclosing
 from dataclasses import replace
+from functools import partial
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast, override
 
 import httpx
@@ -69,6 +70,7 @@ from core.providers._responses_profile import (
 from core.providers._responses_websocket import (
     ResponsesConnectionKey,
     ResponsesRequestDigest,
+    ResponsesStringDigests,
     ResponsesTransports,
     ResponsesWebSocket,
     _ResponsesWebSocketTransportError,
@@ -210,6 +212,7 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
             http_transport=http_transport,
         )
         self._responses_transport = responses_transport
+        self._responses_string_digests = ResponsesStringDigests()
         self._owns_responses_transports = responses_transports is None
         self._responses_transports = responses_transports or ResponsesTransports()
         self._responses_connection: ResponsesConnectionKey = responses_connection or (
@@ -252,6 +255,7 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
                 if self._owns_responses_transports:
                     await self._responses_transports.aclose()
             finally:
+                self._responses_string_digests.close()
                 await super().aclose()
 
     @classmethod
@@ -769,7 +773,13 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
             plain_available=self._connection_mode != CODEX_RESPONSES_MODE,
         )
         if self._tries_websocket(cache_scope_id, conversation_id):
-            plan = replace(plan, lazy_body=True, digest=responses_request_digest)
+            plan = replace(
+                plan,
+                lazy_body=True,
+                digest=partial(
+                    responses_request_digest, string_digests=self._responses_string_digests
+                ),
+            )
         return stream_learning_from_rejections(
             open_stream,
             plan,

@@ -342,10 +342,10 @@ async def test_idle_expiry_replaces_socket_without_wall_clock_waits(
         ) as client,
     ):
         await client.get("/")
-        now += 19
+        now += 60
         await client.get("/")
         assert server.accepted == 1
-        now += 20
+        now += 300
         await client.get("/")
         assert server.accepted == 2
         await server.wait_closed(1)

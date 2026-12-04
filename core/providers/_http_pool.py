@@ -67,19 +67,20 @@ class ProviderHTTPTransports:
         max_pools: int = 32,
         max_connections: int = 100,
         max_keepalive_connections: int = 20,
-        keepalive_expiry: float = 20.0,
+        keepalive_expiry: float = 120.0,
+        pool_idle_expiry: float = 300.0,
     ) -> None:
         if min(max_pools, max_connections, max_keepalive_connections) < 1:
             raise ValueError("Provider HTTP pool limits must be positive")
-        if keepalive_expiry <= 0:
-            raise ValueError("Provider HTTP keepalive expiry must be positive")
+        if keepalive_expiry <= 0 or pool_idle_expiry <= 0:
+            raise ValueError("Provider HTTP idle limits must be positive")
         self._max_pools = max_pools
         self._limits = httpx.Limits(
             max_connections=max_connections,
             max_keepalive_connections=max_keepalive_connections,
             keepalive_expiry=keepalive_expiry,
         )
-        self._keepalive_expiry = keepalive_expiry
+        self._pool_idle_expiry = pool_idle_expiry
         self._lock = threading.RLock()
         self._cache: OrderedDict[_PoolKey, _Entry] = OrderedDict()
         self._rejected_encodings: set[tuple[str, str, RequestBodyEncoding]] = set()
@@ -171,7 +172,7 @@ class ProviderHTTPTransports:
                 raise RuntimeError("Provider HTTP transports are closed")
             now = monotonic()
             for old in tuple(self._cache.values()):
-                if old.active == 0 and now - old.last_used >= self._keepalive_expiry:
+                if old.active == 0 and now - old.last_used >= self._pool_idle_expiry:
                     self._retire(old)
             entry = self._cache.get(key)
             if entry is None:
