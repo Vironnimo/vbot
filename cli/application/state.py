@@ -517,7 +517,15 @@ def _requires_operation_details(install: Installation, value: dict[str, Any], sc
 
 
 def load_operation(install: Installation, operation_id: str) -> Operation:
-    value = read_json(contained(install.root, f"operations/{safe_id(operation_id)}.json"))
+    try:
+        value = read_json(contained(install.root, f"operations/{safe_id(operation_id)}.json"))
+    except ApplicationError as exc:
+        if isinstance(exc.__cause__, FileNotFoundError):
+            raise ApplicationError(
+                f"No recorded update operation {operation_id}. "
+                "Use vbot update status to see the latest operation."
+            ) from exc
+        raise
     schema = value.pop("schema_version", None)
     if type(schema) is not int or schema not in {1, 2} or value.get("id") != operation_id:
         raise ApplicationError("Unsupported update operation record")

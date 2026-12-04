@@ -85,8 +85,10 @@ def test_request_coalesces_a_live_operation_and_recovers_an_orphan(
 
     monkeypatch.setattr(operations.psutil, "Process", process)
     selector = f"v{release_version}" if release_version else None
+    pending.save(install)
     assert operations.request_update(install, release_version=selector) is pending
     operations.recover_operations(install)
+    assert operations.recover_operations(install, operation_id=pending.id) == pending
     assert spawned == []
 
     def gone(_pid):

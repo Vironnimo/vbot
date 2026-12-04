@@ -80,13 +80,16 @@ def _add_update_parsers(subparsers: argparse._SubParsersAction[argparse.Argument
         "update_action",
         nargs="?",
         type=_update_selector,
-        metavar="<version|status|activate>",
-        help="Exact release, status, or activate. Omit to update from the configured channel",
+        metavar="<version|status|activate|resume>",
+        help=(
+            "Exact release, status, activate, or resume an interrupted operation by id "
+            "from your own terminal. Omit to update from the configured channel"
+        ),
     )
     update_parser.add_argument(
         "operation_id",
         nargs="?",
-        help="Update operation id for status or activate",
+        help="Update operation id for status, activate, or resume (required for resume)",
     )
     update_parser.add_argument(
         "--yes",
@@ -126,7 +129,7 @@ def _add_update_parsers(subparsers: argparse._SubParsersAction[argparse.Argument
 
 
 def _update_selector(value: str) -> str:
-    if value in {"status", "activate"}:
+    if value in {"status", "activate", "resume"}:
         return value
     from cli.application.state import normalize_release_version
 
@@ -155,6 +158,16 @@ def check_application_arguments(parser: argparse.ArgumentParser, args: argparse.
         return
     if args.area != "update":
         return
+    if args.update_action == "resume":
+        if not args.operation_id:
+            parser.error(
+                "use vbot update resume <operation-id>; vbot update status shows the latest id"
+            )
+        if args.package is not None or args.no_restart or args.yes:
+            parser.error(
+                "update resume uses the saved request; omit --package, --no-restart and --yes"
+            )
+        return
     selected_version = args.update_action not in {None, "status", "activate"}
     if selected_version and (args.package or args.operation_id):
         parser.error("a release version cannot be combined with a package or operation id")
@@ -163,7 +176,7 @@ def check_application_arguments(parser: argparse.ArgumentParser, args: argparse.
     if args.update_action == "status" and (args.yes or args.detach):
         parser.error("update status reads an operation; omit --yes and --detach")
     if args.update_action is None and args.operation_id:
-        parser.error("an operation id requires update status or update activate")
+        parser.error("an operation id requires update status, update activate or update resume")
 
 
 def _add_application_parsers(

@@ -244,6 +244,7 @@ vbot update status            # inspect the latest saved operation
 vbot update status OPERATION_ID
 vbot update --no-restart       # prepare a candidate without changing the active version
 vbot update activate OPERATION_ID
+vbot update resume OPERATION_ID # recover an interrupted update from your own terminal
 ```
 
 An update downloads the signed package of the channel, verifies its signature, and prepares the new version under `versions/<id>` beside the active one, with the same shape and server target and the Extension dependencies it needs. It then stops the server right away, like `vbot server stop`: active Runs are cancelled and keep their history up to that point, and queued messages are discarded. Then it creates a data snapshot of every canonical database and the JSON configuration documents. It verifies the candidate before switching `active-version` to it and verifies normal startup. If the candidate fails its verification start, the updater restores that snapshot, but only when the candidate changed the data and no other vBot server uses the data directory, and keeps the previous version once its startup is verified. After the candidate passed verification, the snapshot is never restored automatically; apart from this rollback, vBot restores a data snapshot on its own only to repair a damaged or missing database (see Data-store maintenance). If recovery cannot establish a safe result, the operation reports that it needs attention; when a data restore was interrupted, it names the `vbot data-store snapshot restore <snapshot-id> --all --yes` command that finishes it. An open Desktop switches through its restart handoff.
@@ -1368,7 +1369,7 @@ Installed commands use `vbot`. From a development checkout, `python cli/main.py`
 | Optional services | `service status`, `service install`, `service start`, `service stop`, `service update`, `service remove` (service id: `searxng`) |
 | Paths | `home [--data-dir ...]` |
 | Desktop | `desktop [--host ... --port ...]` |
-| Installation lifecycle | `update`, `update status`, `update activate`, `uninstall`, `autostart enable`, `autostart disable`, `autostart status`, `application status`, `application channel`, `application dependencies` |
+| Installation lifecycle | `update`, `update status`, `update resume`, `update activate`, `uninstall`, `autostart enable`, `autostart disable`, `autostart status`, `application status`, `application channel`, `application dependencies` |
 | Agents | `agent list`, `agent show`, `agent create`, `agent update`, `agent rename`, `agent reorder`, `agent delete` |
 | Projects | `project add`, `project list`, `project show`, `project set`, `project override set`, `project override clear`, `project detect`, `project remove` |
 | Sessions | `session list`, `session create`, `session fork`, `session rename`, `session policy set`, `session delete`, `session channel link` |

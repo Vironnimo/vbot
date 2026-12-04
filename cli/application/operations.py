@@ -280,10 +280,16 @@ def request_update(
                 rollback=rollback,
                 restore_snapshot=restore_snapshot,
             ):
-                raise ApplicationError(
+                detail = (
                     f"Update {operation.id} is already in progress with different options; "
                     f"inspect it with vbot update status {operation.id}"
                 )
+                if not worker_alive(operation):
+                    detail += (
+                        f". Its worker is gone. To recover that operation, run "
+                        f"vbot update resume {operation.id} in your own terminal"
+                    )
+                raise ApplicationError(detail)
             if worker_alive(operation):
                 return operation
             handoff = _dispatch(install, operation, host=host)
@@ -318,20 +324,31 @@ def request_update(
     return operation if handoff is None else _await_host(install, operation.id, handoff)
 
 
-def recover_operations(install: Installation, *, host: bool = False) -> None:
-    """Start a worker for an unfinished operation whose worker is gone, like ``request_update``."""
+def recover_operations(
+    install: Installation, *, operation_id: str | None = None, host: bool = False
+) -> Operation | None:
+    """Resume the named operation, or find an orphan at tray startup, with its saved authority."""
 
     with exclusive(install.root, "dispatch", timeout=5):
         ensure_not_removing(install.root)
-        orphan = next(
-            (item for item in operations(install) if not item.terminal and not worker_alive(item)),
-            None,
-        )
-        if orphan is None:
-            return
-        handoff = _dispatch(install, orphan, host=host)
-    if handoff is not None:
-        _await_host(install, orphan.id, handoff)
+        operation: Operation | None
+        if operation_id is not None:
+            operation = load_operation(install, operation_id)
+            if operation.terminal or worker_alive(operation):
+                return operation
+        else:
+            operation = next(
+                (
+                    item
+                    for item in operations(install)
+                    if not item.terminal and not worker_alive(item)
+                ),
+                None,
+            )
+            if operation is None:
+                return None
+        handoff = _dispatch(install, operation, host=host)
+    return operation if handoff is None else _await_host(install, operation.id, handoff)
 
 
 def host_running(install: Installation) -> bool:
@@ -797,5 +814,5 @@ def wait(install: Installation, operation_id: str, *, progress=None) -> Operatio
             )
             > 10
         ):
-            recover_operations(install)
+            recover_operations(install, operation_id=operation_id)
         time.sleep(0.5)
