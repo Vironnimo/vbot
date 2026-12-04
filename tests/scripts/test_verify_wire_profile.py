@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -10,6 +13,7 @@ import httpx
 import pytest
 import respx
 
+from core.debug import DebugTraceStore
 from core.providers._wire_profile_files import parse_wire_profile_file
 from core.providers.wire_observations import WireObservations
 from core.providers.wire_profiles import WireProfiles, custom_provider_wire_file
@@ -21,6 +25,7 @@ from scripts._wire_verify.proposal import (
     write_custom_provider_entry,
     write_entry,
 )
+from scripts.verify_wire_profile import _run, build_parser
 from tests.core.providers.openai_compatible_test_support import (
     MINIMAL_URL,
     NO_DEFAULTS_CONFIG,
@@ -57,6 +62,55 @@ def _tool_call_reply(prompt_tokens: int) -> dict[str, object]:
         "choices": [{"message": message, "finish_reason": "tool_calls"}],
         "usage": {"prompt_tokens": prompt_tokens, "completion_tokens": 9},
     }
+
+
+@pytest.mark.asyncio
+async def test_debug_wire_probes_publish_their_own_traces(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    data = StorageManager(tmp_path)
+    data.save_settings({"debug": {"enabled": True, "trace_limit": 1}})
+    monkeypatch.setenv("MISTRAL_API_KEY", "test-credential")
+    server = DebugTraceStore(tmp_path, trace_limit=1)
+    server_trace = "beafcafe000040008000000000000000"
+    server.save_trace(server_trace, {"timestamp": "2026-11-17T00:00:00Z"})
+
+    args = build_parser().parse_args(
+        ["--data-dir", str(tmp_path), "--provider", "mistral", "--model", "m", "--check", "send"]
+    )
+    with respx.mock:
+        respx.post("https://api.mistral.ai/v1/chat/completions").respond(
+            200, json={"choices": [{"message": {"role": "assistant", "content": "ready"}}]}
+        )
+        assert await asyncio.gather(_run(args), _run(args)) == [0, 0]
+        directories = set(data.layout.artifacts.glob("wire-profile-*"))
+        output = capsys.readouterr().out
+        assert len(directories) == 2
+        for directory in directories:
+            assert str(directory) in output
+            (entry,) = json.loads((directory / "index.json").read_text(encoding="utf-8"))
+            trace = json.loads(
+                (directory / "traces" / f"{entry['trace_id']}.json").read_text(encoding="utf-8")
+            )
+            assert trace["response"]["status_code"] == 200
+
+        def deny_capture_directory(*, prefix: str, dir: Path) -> str:
+            raise PermissionError("probe-directory-unavailable")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(tempfile, "mkdtemp", deny_capture_directory)
+            assert await _run(args) == 0
+        assert any(
+            record.levelno == logging.WARNING and "probe-directory-unavailable" in record.message
+            for record in caplog.records
+        )
+        data.save_settings({"debug": {"enabled": False}})
+        assert await _run(args) == 0
+        assert set(data.layout.artifacts.glob("wire-profile-*")) == directories
+    assert [item["trace_id"] for item in server.get_traces()] == [server_trace]
 
 
 @pytest.mark.asyncio

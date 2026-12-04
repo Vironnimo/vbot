@@ -13,6 +13,7 @@ from core.channels.adapter import (
 )
 from core.utils.logging import get_logger
 
+from ._telegram_inbox import TelegramInboxClaim
 from ._telegram_messages import _parse_message_id, _telegram_message_id
 
 _LOGGER = get_logger("channels.telegram")
@@ -29,6 +30,7 @@ class _PendingForwardComment:
     text: str
     message_id: int
     raw_message: Any
+    claim: TelegramInboxClaim | None
 
 
 class TelegramInboundBuffer:
@@ -39,7 +41,10 @@ class TelegramInboundBuffer:
         channel_id: str,
         text_handler: Callable[..., Awaitable[object]],
         media_handler: Callable[..., Awaitable[object]],
+        on_failure: Callable[[BaseException], None],
     ) -> None:
+        self._on_failure = on_failure
+        self._album_claims: dict[_AlbumKey, list[TelegramInboxClaim]] = {}
         self._channel_id = channel_id
         self._text_handler = text_handler
         self._media_handler = media_handler
@@ -60,8 +65,11 @@ class TelegramInboundBuffer:
         message: Any,
         *,
         comment: _PendingForwardComment | None = None,
+        claim: TelegramInboxClaim | None = None,
     ) -> None:
         album_key = (conversation.chat_id, album_id)
+        if claim is not None:
+            self._album_claims.setdefault(album_key, []).append(claim)
         existing_messages = self._album_buffers.get(album_key)
         if existing_messages is not None:
             existing_messages.append(message)
@@ -107,21 +115,34 @@ class TelegramInboundBuffer:
         if not messages or conversation is None:
             return
 
-        await self.dispatch_media(conversation, tuple(messages), comment)
+        await self.dispatch_media(
+            conversation, tuple(messages), comment, self._album_claims.pop(album_key, [])
+        )
 
     async def dispatch_media(
         self,
         conversation: ConversationFacts,
         messages: tuple[Any, ...],
         comment: _PendingForwardComment | None,
+        claims: list[TelegramInboxClaim],
     ) -> None:
+        if comment and comment.claim:
+            claims = [comment.claim, *claims]
+        claim = (
+            TelegramInboxClaim(claims[0].inbox, tuple(i for item in claims for i in item.ids))
+            if claims
+            else None
+        )
         await self._media_handler(
             conversation,
             messages,
             message_ids=tuple(_telegram_message_id(message) for message in messages),
             companion_text=comment.text if comment else None,
             companion_message_id=comment.conversation.message_id if comment else None,
+            inbox_claim=claim,
         )
+        if claim is not None:
+            await claim.settle()
 
     def _on_album_task_done(self, album_key: _AlbumKey, task: asyncio.Task[None]) -> None:
         self._tasks.discard(task)
@@ -137,6 +158,7 @@ class TelegramInboundBuffer:
 
         # Losing an entire inbound album is not "expected"; carry the traceback so the
         # dropped media is diagnosable beyond str(error).
+        self._on_failure(error)
         _LOGGER.warning(
             "Telegram album flush failed (channel=%s): %s",
             self._channel_id,
@@ -149,6 +171,7 @@ class TelegramInboundBuffer:
         conversation: ConversationFacts,
         message_text: str,
         raw_message: Any,
+        claim: TelegramInboxClaim | None = None,
     ) -> None:
         message_id = _parse_message_id(conversation.message_id)
         if message_id is None:
@@ -156,7 +179,10 @@ class TelegramInboundBuffer:
                 conversation,
                 message_text,
                 raw_message=raw_message,
+                inbox_claim=claim,
             )
+            if claim is not None:
+                await claim.settle()
             return
 
         await self._flush_pending_forward_comment(conversation.chat_id)
@@ -165,6 +191,7 @@ class TelegramInboundBuffer:
             text=message_text,
             message_id=message_id,
             raw_message=raw_message,
+            claim=claim,
         )
         task = asyncio.create_task(
             self._flush_forward_comment_after_delay(conversation.chat_id),
@@ -211,11 +238,26 @@ class TelegramInboundBuffer:
         pending = self._pending_forward_comments.pop(chat_id, None)
         self._cancel_forward_comment_task(chat_id)
         if pending is not None:
-            await self._text_handler(
-                pending.conversation,
-                pending.text,
-                raw_message=pending.raw_message,
-            )
+            await self._dispatch_text(pending)
+
+    async def _dispatch_text(self, pending: _PendingForwardComment) -> None:
+        await self._text_handler(
+            pending.conversation,
+            pending.text,
+            raw_message=pending.raw_message,
+            inbox_claim=pending.claim,
+        )
+        if pending.claim is not None:
+            await pending.claim.settle()
+
+    async def wait_idle(self) -> None:
+        """Wait for admission, including timers that hand off an entire album."""
+        while self._tasks:
+            tasks = list(self._tasks)
+            for result in await asyncio.gather(*tasks, return_exceptions=True):
+                if isinstance(result, Exception):
+                    raise result
+            self._tasks.difference_update(tasks)
 
     def _cancel_forward_comment_task(self, chat_id: str) -> None:
         task = self._forward_comment_tasks.pop(chat_id, None)
@@ -232,6 +274,7 @@ class TelegramInboundBuffer:
         error = task.exception()
         if error is None:
             return
+        self._on_failure(error)
         _LOGGER.warning(
             "Telegram forward-comment flush failed (channel=%s): %s",
             self._channel_id,
@@ -263,6 +306,7 @@ class TelegramInboundBuffer:
                 self._album_conversations.pop(album_key, None),
                 messages,
                 self._album_comments.pop(album_key, None),
+                self._album_claims.pop(album_key, []),
             )
             for album_key, messages in self._album_buffers.items()
         ]
@@ -270,14 +314,12 @@ class TelegramInboundBuffer:
         self._album_conversations.clear()
         self._album_comments.clear()
         for pending in comments:
-            await self._dispatch(
-                self._text_handler(
-                    pending.conversation, pending.text, raw_message=pending.raw_message
-                )
-            )
-        for conversation, messages, comment in albums:
+            await self._dispatch(self._dispatch_text(pending))
+        for conversation, messages, comment, claims in albums:
             if conversation is not None and messages:
-                await self._dispatch(self.dispatch_media(conversation, tuple(messages), comment))
+                await self._dispatch(
+                    self.dispatch_media(conversation, tuple(messages), comment, claims)
+                )
 
     async def _dispatch(self, handling: Awaitable[object]) -> None:
         try:

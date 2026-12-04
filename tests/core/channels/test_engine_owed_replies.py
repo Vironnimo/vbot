@@ -42,6 +42,7 @@ from .engine_test_support import (
     make_conversation,
     make_engine,
     settle_replies,
+    stored_telegram_update,
 )
 from .telegram_test_support import make_adapter, make_callback_update
 
@@ -641,3 +642,28 @@ async def test_an_answer_waits_for_its_durable_send_claim(
     assert recovered.sent == ([] if failures == 1 else [("12345", "answer")])
     assert later.sent == []
     assert state.take_pending_replies("tg-assistant", "after") == ([], 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("connected_bot", [17, 18])
+async def test_an_interrupted_extension_action_reports_uncertainty_only_to_its_original_bot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, connected_bot: int
+) -> None:
+    engine, _, _, _ = make_engine(tmp_path)
+    claim = stored_telegram_update(tmp_path)
+    destination = make_conversation()
+    async with engine.external_action(destination, claim, bot_id=17) as admitted:
+        assert admitted
+        # Read the committed record from a fresh engine while the first handler
+        # has not returned. These are the rows a hard process stop would leave.
+        replacement, _, _, transport = make_engine(tmp_path)
+        monkeypatch.setattr(transport, "bot_id", connected_bot, raising=False)
+        replacement.start()
+        await settle_replies(replacement)
+        assert bool(transport.sent) is (connected_bot == 17)
+        if transport.sent:
+            assert "Check whether" in transport.sent_texts[0]
+        async with replacement.external_action(destination, claim, bot_id=17) as replayed:
+            assert not replayed
+        await replacement.stop()
+    await engine.stop()

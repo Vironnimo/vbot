@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import io
+import os
 import shutil
 import subprocess
 import tarfile
 from collections.abc import Callable
+from contextlib import ExitStack
 from pathlib import Path
 from typing import TextIO
 
@@ -85,6 +87,46 @@ def _fake_checks(
 
     monkeypatch.setattr(push, "run_checks", run_checks)
     return checked
+
+
+def test_push_log_rotation_preserves_live_checks_and_other_logs(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(push, "LOGS_KEPT", 2)
+    commit = _git(repo, "rev-parse", "HEAD")
+    with ExitStack() as exits:
+        runs = {}
+        for _ in range(3):
+            lifetime = exits.enter_context(ExitStack())
+            path, log = lifetime.enter_context(push._push_log(repo, commit))
+            runs[path] = (lifetime, log)
+        # Finish in reverse filename order, with identical filesystem timestamps.
+        first, second, live = sorted(runs, reverse=True)
+        writer = runs[live][1]
+        writer.write("still checking\n")
+        writer.flush()
+        # The process that owned this log exited before removing its lease.
+        interrupted = live.with_name("push-20000101-000000-0123456789ab-interrupted.log")
+        interrupted.write_text("partial\n", encoding="utf-8")
+        interrupted.with_suffix(".active").touch()
+        os.utime(interrupted, (1, 1))
+        legacy = live.parent.parent / "20000101-000000-0123456789ab.log"
+        ci = live.parent / "push-ci.log"
+        legacy.touch()
+        ci.touch()
+        for path in (first, second):
+            runs[path][0].close()
+            os.utime(path, (2, 2))
+        assert live.read_text(encoding="utf-8") == "still checking\n"
+        assert first.is_file()
+        assert not interrupted.exists()
+        assert not interrupted.with_suffix(".active").exists()
+        writer.write("finished\n")
+        writer.flush()
+        os.utime(live, (1, 1))
+    assert live.read_text(encoding="utf-8") == "still checking\nfinished\n"
+    assert second.exists() and not first.exists()
+    assert legacy.exists() and ci.exists()
 
 
 @pytest.mark.parametrize(

@@ -17,6 +17,7 @@ from core.utils.server_control import (
     is_authorized_control_token,
     live_server_ports,
     offline_data_change,
+    offline_data_removal,
     process_started,
     read_server_control,
     remove_server_control,
@@ -162,6 +163,23 @@ def test_offline_data_changes_exclude_new_claims_until_they_finish(
     with pytest.raises(FileNotFoundError), offline_data_change(missing):
         pytest.fail("offline admission must not initialize a data directory")
     assert not missing.exists()
+
+
+def test_retiring_the_root_fences_starts_even_after_rename(tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    data.mkdir()
+    with offline_data_change(data), pytest.raises(OSError), offline_data_removal(data):
+        pytest.fail("retirement must respect an offline operation that started first")
+    with offline_data_removal(data):
+        with pytest.raises(RuntimeError), server_control_claim(data, 8420):
+            pytest.fail("the old data must remain offline")
+        data.rename(tmp_path / "retired")
+        with pytest.raises(RuntimeError), server_control_claim(data, 8421):
+            pytest.fail("a start cannot initialize the replacement before retirement finishes")
+        assert not data.exists()
+    with server_control_claim(data, 8421):
+        assert (data / "data-store.json").is_file()
+        assert live_server_ports(data) == (8421,)
 
 
 def test_process_exit_releases_claim_without_replacing_record(tmp_path: Path) -> None:

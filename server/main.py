@@ -39,7 +39,7 @@ from core.access.server_record import (
     read_server_access,
     write_server_access,
 )
-from core.storage.layout import DataDirectoryLayout, initialize_data_directory
+from core.storage.layout import DataDirectoryLayout
 from core.tools.shell_environment import NO_CLI_LAUNCHERS, provide_instance_command
 from core.utils.config import (
     DEFAULT_HOST,
@@ -172,11 +172,6 @@ def main(argv: list[str] | None = None) -> None:
     # Before containment, which nests this process in a Job of its own.
     enclosing_job = _enclosing_foreign_job()
     activate_process_containment()
-    if not config.data_dir.expanduser().exists():
-        # The control claim writes into the data directory. A fresh root must come
-        # from the canonical layout so it carries the Session store's bootstrap
-        # marker; an existing root without that marker is refused at startup.
-        initialize_data_directory(config.data_dir)
     with server_control_claim(config.data_dir, server_bind["listen_port"]) as previous:
         # An offline change may have completed after the preflight reads. Only
         # configuration loaded under our lifetime claim can govern this server.

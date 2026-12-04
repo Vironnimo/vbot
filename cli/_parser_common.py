@@ -140,7 +140,7 @@ AREA_HELP = {
     "server": "Start, stop, restart, and inspect the local server",
     "desktop": "Open the desktop window pointed at a local or remote server",
     "home": "Show the application and data directories",
-    "update": "Update this installation and inspect or activate a prepared update",
+    "update": "Update this installation, inspect or resume updates, and activate prepared versions",
     "rollback": "Return to the previous installation, keeping current data",
     "application": "Inspect and manage the packaged local vBot application",
     "uninstall": "Remove the application, its data, or both with explicit confirmation",

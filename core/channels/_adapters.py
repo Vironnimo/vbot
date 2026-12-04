@@ -31,6 +31,7 @@ def create_adapter(
     credential_resolver: Callable[[str], str],
     attachment_store: AttachmentStore | None,
     state: ChannelStateStore,
+    capture_agent_identity: Callable[[str], str],
     channel_root: Path,
     chat_migration_persister: Callable[..., None],
     migration_account_is_current: Callable[[ChannelConfig, str], bool],
@@ -95,6 +96,7 @@ def create_adapter(
             retarget_keyboard=partial(state.retarget_run_button_keyboard, config.id),
             interaction_dispatcher=interaction_dispatcher,
             update_offset_store=state,
+            capture_agent_identity=capture_agent_identity,
         )
 
     raise ChannelConfigError(f"Unsupported channel platform: {config.platform}")

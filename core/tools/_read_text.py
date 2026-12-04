@@ -14,10 +14,8 @@ from __future__ import annotations
 import codecs
 import io
 import json
-import re
 from bisect import bisect_right
-from collections import deque
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from itertools import accumulate
 from typing import IO, Any, Protocol, override
@@ -42,8 +40,6 @@ _TEXT_STREAM_CHUNK_CHARACTERS = 64 * 1024
 # A cut-off read reports the file's line count when counting stays this cheap.
 _LINE_COUNT_MAX_BYTES = 256 * 1024 * 1024
 _COUNT_CHUNK_BYTES = 1024 * 1024
-# A matching line longer than this is cut, with the offset that continues it.
-_MATCH_LINE_CHARACTERS = 2000
 
 
 def read_continuation(offset: int | str) -> str:
@@ -57,6 +53,7 @@ class ReadPage:
 
     content: str
     next_offset: int | str | None = None
+    search_incomplete: bool = False
 
     def prefixed(self, text: str) -> ReadPage:
         return replace(self, content=text + self.content)
@@ -65,6 +62,8 @@ class ReadPage:
         data: JsonObject = {"content": self.content}
         if self.next_offset is not None:
             data["next_offset"] = self.next_offset
+        if self.search_incomplete:
+            data["search_complete"] = False
         return data
 
 
@@ -178,9 +177,12 @@ class _LogDecoding:
         self._decoders: list[CommandOutputDecoder] = []
 
     def open(self, resolved: FileTarget) -> _LogBytes:
+        return self.decode(resolved.open("rb", buffering=0))
+
+    def decode(self, raw: IO[bytes]) -> _LogBytes:
         decoder = CommandOutputDecoder(ansi_fallback=True)
         self._decoders.append(decoder)
-        return _LogBytes(resolved.open("rb", buffering=0), decoder)
+        return _LogBytes(raw, decoder)
 
     def note(self, shown: Iterable[int]) -> str | None:
         """Name the *shown* lines that held text decoded as UTF-16 or NUL bytes left out."""
@@ -882,146 +884,6 @@ def count_lines(
     if size and last not in (b"\n", b"\r"):
         count += 1
     return count
-
-
-def _without_bom(lines: Iterable[str]) -> Iterator[str]:
-    """Yield text lines with a leading byte order mark removed."""
-    iterator = iter(lines)
-    first = next(iterator, None)
-    if first is None:
-        return
-    yield first.removeprefix("\ufeff")
-    yield from iterator
-
-
-def render_matching_path(
-    resolved: FileTarget, arguments: JsonObject, label: str, *, command_log: bool = False
-) -> ReadPage:
-    """Show the lines of a local text file that match ``pattern``, as ``render_matching_lines``.
-
-    A command's log (*command_log*) is searched in the text a read shows of it,
-    with the note on the lines shown (``render_text_path``).
-    """
-    encoding = arguments.get("encoding")
-    log = _LogDecoding() if command_log and encoding is None else None
-    with _open_text(resolved, log, encoding) as text:
-        return render_matching_lines(_without_bom(text), arguments, label, log=log)
-
-
-def render_matching_lines(
-    lines: Iterable[str],
-    arguments: JsonObject,
-    label: str,
-    *,
-    prefix: str = "",
-    log: _LogDecoding | None = None,
-) -> ReadPage:
-    """Show numbered matching lines with their filter, context and decoding notes."""
-    pattern = arguments["pattern"]
-    flags = re.IGNORECASE if arguments.get("ignore_case") is True else 0
-    note = ""
-    try:
-        regex = re.compile(pattern, flags)
-    except re.error:
-        regex = re.compile(re.escape(pattern), flags)
-        note = " (as plain text: it is not a valid regex)"
-    context = optional_int(arguments.get("context"), field_name="context", minimum=0) or 0
-    position = read_position(arguments)
-    if position.line < 0:
-        raise ValueError(
-            "offset counts back from the end, which pattern cannot use; omit offset or "
-            "give the line to start searching at"
-        )
-    max_lines = (
-        optional_int(arguments.get("limit"), field_name="limit", minimum=1) or DEFAULT_LINE_LIMIT
-    )
-
-    shown: list[str] = []
-    notes = _Utf8Notes()
-    shown_numbers: list[int] = []
-    shown_bytes = 0
-    last_shown = 0
-    resume_at: int | None = None
-    matches = 0
-    before: deque[tuple[int, str]] = deque(maxlen=context)
-    after = 0
-
-    def show(number: int, text: str) -> None:
-        nonlocal last_shown, resume_at, shown_bytes
-        if resume_at is not None:
-            return
-        character = position.character if number == position.line else 1
-        text = text[character - 1 :]
-        if len(text) > _MATCH_LINE_CHARACTERS:
-            continuation = f"{number}:{character + _MATCH_LINE_CHARACTERS}"
-            text = (
-                f"{text[:_MATCH_LINE_CHARACTERS]} [line continues; read "
-                f'offset="{continuation}" for the rest]'
-            )
-        invalid_at = text.find(_INVALID_UTF8)
-        text = text.replace(_INVALID_UTF8, "\ufffd")
-        rendered = f"{_line_gutter(number, character)}{text}\n"
-        if last_shown and number > last_shown + 1:
-            rendered = "--\n" + rendered
-        size = len(rendered.encode("utf-8"))
-        if len(shown_numbers) >= max_lines or shown_bytes + size > MAX_FILE_BYTES:
-            resume_at = number
-            return
-        if invalid_at >= 0:
-            notes.record(number, character + invalid_at)
-        shown.append(rendered)
-        shown_numbers.append(number)
-        shown_bytes += size
-        last_shown = number
-
-    context_start = position.line - context
-    for number, line in enumerate(lines, start=1):
-        if number < context_start:
-            continue
-        text = plain_line_end(line).removesuffix("\n")
-        matched = regex.search(text.replace(_INVALID_UTF8, "\ufffd"))
-        if number < position.line:
-            # A previous page can end in a match's trailing context. Recover the
-            # remaining window without counting the match or showing earlier lines.
-            if matched:
-                after = number + context - position.line + 1
-            continue
-        if matched:
-            matches += 1
-            for previous_number, previous in before:
-                show(previous_number, previous)
-            before.clear()
-            show(number, text)
-            after = context
-        elif after:
-            show(number, text)
-            after -= 1
-        else:
-            before.append((number, text))
-
-    scope = f" from line {position.line} on" if position.line > 1 else ""
-    quoted = json.dumps(pattern, ensure_ascii=False)
-    if len(quoted.encode("utf-8")) > 4096:
-        quoted = _truncate_utf8(quoted, 4096) + '..."'
-    if matches:
-        noun = "line" if matches == 1 else "lines"
-        verb = "matches" if matches == 1 else "match"
-        header = f"{matches} {noun} of {label}{scope} {verb} {quoted}{note}:\n"
-    elif shown:
-        header = f"Showing context in {label}{scope} for earlier matches of {quoted}{note}.\n"
-    else:
-        return ReadPage(f"{prefix}No line of {label}{scope} matches {quoted}{note}.")
-    while True:
-        decoding_note = log.note(shown_numbers) if log else notes.note(shown_numbers)
-        output = prefix + (decoding_note + "\n" if decoding_note else "") + header + "".join(shown)
-        if resume_at is not None:
-            output += (
-                f"[Output stopped before line {resume_at}. Use offset={resume_at} to continue.]"
-            )
-        if len(output.encode("utf-8")) <= MAX_FILE_BYTES or not shown:
-            return ReadPage(output, resume_at)
-        shown.pop()
-        resume_at = shown_numbers.pop()
 
 
 class ListingStat(Protocol):

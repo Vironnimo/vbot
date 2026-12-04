@@ -93,6 +93,7 @@ class ProviderRuntime:
         resources_path: Path,
         logger: Any,
         custom_providers: Mapping[str, Mapping[str, Any]] | None = None,
+        debug_directory: Callable[[], Path] | None = None,
     ) -> None:
         self._providers = providers
         self._models = models
@@ -101,6 +102,7 @@ class ProviderRuntime:
         self._storage = storage
         self._resources_path = resources_path
         self._logger = logger
+        self._debug_directory = debug_directory
         self._catalog_refresh_lock: asyncio.Lock | None = None
         self._catalog_refresh_tasks: set[asyncio.Task[Any]] = set()
         self._catalog_refresh_closed = False
@@ -851,10 +853,16 @@ class ProviderRuntime:
         debug_settings = self._storage.load_debug_settings()
         if not debug_settings.get("enabled", False):
             return None
+        try:
+            directory = self._debug_directory() if self._debug_directory else None
+        except OSError as error:
+            self._logger.warning("Debug trace directory unavailable, capture disabled: %s", error)
+            return None
         return ProviderDebugRecorder(
             store=DebugTraceStore(
                 self._storage.data_dir,
                 trace_limit=lambda: self._storage.load_debug_settings().get("trace_limit", 50),
+                directory=directory,
             ),
             body_limit=body_limit,
         )

@@ -29,6 +29,7 @@ from .engine_test_support import (
     make_engine,
     make_new_only_dispatcher,
     settle_replies,
+    stored_telegram_update,
 )
 
 _ADDRESS = SessionAddress(project_id=None, agent_id="assistant", session_id=SESSION_ID)
@@ -159,7 +160,11 @@ async def test_recovery_deduplicates_a_committed_batch_after_acknowledgement_fai
     inbox = ChannelObservationInbox(channel_state(tmp_path), sessions)
     sessions.get_or_create(_ADDRESS)
     async with _held_session(sessions):
-        await engine.handle_inbound_text(make_conversation(kind="group"), "kept once")
+        receipt = stored_telegram_update(tmp_path)
+        for _ in range(2):
+            await engine.handle_inbound_text(
+                make_conversation(kind="group"), "kept once", inbox_claim=receipt
+            )
         await engine.stop()
     original = inbox._settle
 

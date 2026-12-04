@@ -21,9 +21,9 @@ from weakref import WeakValueDictionary
 from core.runs import RunInterruptedError
 from core.sessions import SessionAddress
 from core.storage.layout import DataDirectoryLayout
-from core.tools._scratch_identity import linux_birthtime_ns
 from core.tools._scratch_owners import LegacyScratchOwners
 from core.utils.atomic import atomic_write_text
+from core.utils.directory_identity import directory_identity
 from core.utils.errors import VBotError
 from core.utils.file_status import is_link_status, stat_or_none
 from core.utils.ids import is_safe_id, new_id
@@ -831,10 +831,8 @@ def _directory_identity(path: Path) -> str:
     _require_directory(path, status)
     # Birth time prevents file-id reuse where available. Neither ordinary file
     # writes nor directory-entry edits change these values, unlike ctime/mtime.
-    birthtime = getattr(status, "st_birthtime_ns", None)
-    if birthtime is None:
-        birthtime = linux_birthtime_ns(path, status)
-    return f"{status.st_dev}:{status.st_ino}:{birthtime if birthtime is not None else 0}"
+    device, inode, birthtime = directory_identity(path, status)
+    return f"{device}:{inode}:{birthtime if birthtime is not None else 0}"
 
 
 def _warn(root_id: str | None, error: OSError) -> None:

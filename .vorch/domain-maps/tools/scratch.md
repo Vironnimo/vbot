@@ -216,7 +216,7 @@ which files are missing.
 
 - Resource ownership and filesystem contracts: `core/tools/scratch_areas.py`,
   `tests/core/tools/test_scratch_areas.py`; Linux creation-time lookup:
-  `core/tools/_scratch_identity.py`, `tests/core/tools/test_scratch_identity.py`.
+  `core/utils/directory_identity.py`, `tests/core/utils/test_directory_identity.py`.
 - Run-start note and Compaction retention: `core/chat/_run_execution.py`,
   `core/chat/_scratch_context.py`, `core/chat/_request_builder.py`,
   `tests/core/chat/test_chat_loop_scratch.py`.

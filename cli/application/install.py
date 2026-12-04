@@ -8,6 +8,7 @@ import json
 from contextlib import suppress
 from pathlib import Path
 
+from cli.application._data_removal import forget_finished_uninstall
 from cli.application._install_recovery import FirstInstall
 from cli.application.packages import validate_release
 from cli.application.state import (
@@ -118,6 +119,7 @@ def install_payload(
         else:
             if not pending:
                 transaction.reserve()
+            forget_finished_uninstall(root)
             transaction.publish_payload()
             transaction.publish_bootstraps()
             if install.owns_server and not exists_strict(resolved_data):

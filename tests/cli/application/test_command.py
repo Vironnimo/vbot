@@ -131,6 +131,59 @@ def test_prepared_release_activation_keeps_the_explicit_selection(
 
 
 @pytest.mark.parametrize(
+    ("phase", "outcome", "exit_code"),
+    [("verifying", "completed", 0), ("stopping", "needs_attention", 1)],
+)
+def test_operator_resumes_the_recorded_phase_and_authority_by_id(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    phase: str,
+    outcome: str,
+    exit_code: int,
+) -> None:
+    from cli.application import worker
+
+    install = _install(tmp_path)
+    pending = Operation(
+        id="upd_interrupted",
+        phase=phase,
+        previous_version="rel_previous",
+        candidate_version="rel_current",
+        reviewed_version_id="rel_current",
+        handoff_ticket="the-original-ticket" if phase == "verifying" else None,
+        rollback=phase == "stopping",
+        restore_snapshot="snap_original" if phase == "stopping" else None,
+        data_restore_started=phase == "stopping",
+    )
+    pending.save(install)
+    spawned: list[Operation] = []
+
+    def spawn(install: Installation, saved: Operation) -> None:
+        assert saved == pending
+        spawned.append(saved)
+        worker.execute(install, saved)
+
+    monkeypatch.setattr(command, "discover", lambda: install)
+    monkeypatch.setattr(operations, "confining_job", lambda: None)
+    monkeypatch.setattr(operations, "spawn_worker", spawn)
+    monkeypatch.setattr(worker, "validate_release", lambda *_a, **_kw: None)
+    monkeypatch.setenv("VBOT_RUN_AGENT_ID", "another-agent")
+    args = ["update", "resume", pending.id, "--json"]
+    assert run(args) == 1
+    assert not spawned
+    assert json.loads(capsys.readouterr().out)["ok"] is False
+    monkeypatch.delenv("VBOT_RUN_AGENT_ID")
+
+    for _ in range(2):
+        assert run(args) == exit_code
+        record = json.loads(capsys.readouterr().out)["result"]
+        assert record["operation_id"] == pending.id
+        assert record["phase"] == outcome
+    assert len(spawned) == 1
+
+
+@pytest.mark.parametrize(
     "arguments",
     [
         ["update", "1.2.3", "--package", "release.zip"],
@@ -140,6 +193,10 @@ def test_prepared_release_activation_keeps_the_explicit_selection(
         ["update", "status", "--package", "release.zip"],
         ["update", "status", "--yes"],
         ["update", "status", "--detach"],
+        ["update", "resume"],
+        ["update", "resume", "upd_previous", "--package", "release.zip"],
+        ["update", "resume", "upd_previous", "--no-restart"],
+        ["update", "resume", "upd_previous", "--yes"],
         ["application", "dependencies", "status", "--requirements", "recipe.txt"],
         ["application", "dependencies", "install"],
         ["update", "activate", "upd_prepared", "--no-restart"],

@@ -1,4 +1,4 @@
-"""Read immutable Linux directory creation times for Scratch identity checks."""
+"""Identify directory instances across moves and distinguish reused filesystem ids."""
 
 from __future__ import annotations
 
@@ -92,7 +92,7 @@ def linux_birthtime_ns(path: Path, status: os.stat_result) -> int | None:
             return None
         raise OSError(code, os.strerror(code), str(path))
     if result.mask & _STATX_TYPE and not stat.S_ISDIR(result.mode):
-        raise OSError(errno.ENOTDIR, "Scratch path is not a real directory", str(path))
+        raise OSError(errno.ENOTDIR, "Path is not a directory", str(path))
     required = _STATX_TYPE | _STATX_INO | _STATX_BTIME
     if result.mask & required != required:
         return None
@@ -101,5 +101,13 @@ def linux_birthtime_ns(path: Path, status: os.stat_result) -> int | None:
         os.minor(status.st_dev),
         status.st_ino,
     ):
-        raise OSError(errno.ESTALE, "Scratch directory changed during lookup", str(path))
+        raise OSError(errno.ESTALE, "Directory changed during identity lookup", str(path))
     return int(result.birth.seconds) * 1_000_000_000 + int(result.birth.nanoseconds)
+
+
+def directory_identity(path: Path, status: os.stat_result) -> tuple[int, int, int | None]:
+    """Return device, inode and immutable creation time where the filesystem has one."""
+    birthtime = getattr(status, "st_birthtime_ns", None)
+    if birthtime is None:
+        birthtime = linux_birthtime_ns(path, status)
+    return status.st_dev, status.st_ino, birthtime

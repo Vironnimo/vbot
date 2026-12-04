@@ -201,7 +201,7 @@ async def test_ssh_file_tools_share_remote_content_and_host_scoped_read_authorit
 
     assert "example.txt" in text(await invoke("read", {"path": "."}))
     spelling = path.lower() if platform == "windows" else "example.txt"
-    assert "1| on host" in text(await invoke("read", {"path": spelling}))
+    assert "1| on host" in text(await invoke("read", {"path": spelling, "pattern": "on host"}))
     assert "1| on host" in text(await invoke("read", {"path": "missing/../example.txt"}))
     write = {"path": "example.txt", "content": "replaced\n"}
     other = await invoke("write", write, SshDirectory("another", directory.path, platform=platform))

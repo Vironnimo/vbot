@@ -112,6 +112,8 @@ The updater stops the server at once, like `vbot server stop`: it cancels every 
 
 `--output plain` returns the structured result without progress, and `vbot update status <operation-id>` reads it later. `--detach` returns after acceptance; closing the terminal does not cancel the update. `vbot update --no-restart` prepares a version without activating it; `vbot update activate <operation-id>` activates it later. `--package <path>` installs a local package instead of the channel's. An open Desktop switches through its restart handoff.
 
+If an update worker exited while its operation is still pending, give the user `vbot update resume <operation-id>` to run in their own terminal. It recovers the saved request with its original settings and reports the outcome.
+
 Inspect the saved phase, message and error after a failure. `rolled_back` means the previous code was verified and retained; its message also states whether the updater restored the data from the snapshot it took before the update, found the data unchanged, or did not restore it and why. `needs_attention` means versions and data were preserved for inspection. If its message says a data restore did not complete, no version can start until the printed `vbot data-store snapshot restore <snapshot-id> --all --yes` completes; report this to the user and run it only when the user asks. Never restore a data snapshot on your own initiative.
 
 ## Additional Python packages

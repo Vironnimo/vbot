@@ -94,6 +94,7 @@ CREATE TABLE channel_run_buttons (
     CHECK (json_valid(button_data_json) AND json_type(button_data_json) = 'array'),
   created_at TEXT NOT NULL,
   consumed_at TEXT,
+  consumed_by_delivery TEXT,
   PRIMARY KEY (channel_id, binding_id),
   FOREIGN KEY (channel_id) REFERENCES channels (channel_id) ON DELETE CASCADE
 ) STRICT, WITHOUT ROWID;
@@ -137,6 +138,8 @@ CREATE TABLE channel_pending_replies (
   created_at TEXT NOT NULL,
   sending_at TEXT,
   retry_keyboard_json TEXT,
+  recovery_notice TEXT,
+  recovery_bot_id INTEGER,
   retry_at TEXT,
   PRIMARY KEY (channel_id, reply_id),
   FOREIGN KEY (channel_id) REFERENCES channels (channel_id) ON DELETE CASCADE
@@ -176,6 +179,24 @@ CREATE TABLE channel_polling (
   bot_id INTEGER CHECK (bot_id IS NULL OR bot_id > 0),
   last_update_id INTEGER NOT NULL CHECK (last_update_id >= 0),
   updated_at TEXT NOT NULL,
+  FOREIGN KEY (channel_id) REFERENCES channels (channel_id) ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
+
+-- Unadmitted Telegram updates. Sensitive inputs have a receipt only and
+-- remain unconfirmed upstream until the Channel admits or declines them.
+CREATE TABLE channel_telegram_inbox (
+  channel_id TEXT NOT NULL,
+  bot_id INTEGER NOT NULL,
+  update_id INTEGER NOT NULL,
+  admission_order INTEGER NOT NULL,
+  owner TEXT NOT NULL,
+  received_at TEXT NOT NULL,
+  reply_target TEXT,
+  reply_thread TEXT,
+  payload TEXT,
+  handled INTEGER NOT NULL DEFAULT 0,
+  checkpointed INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (channel_id, bot_id, update_id),
   FOREIGN KEY (channel_id) REFERENCES channels (channel_id) ON DELETE CASCADE
 ) STRICT, WITHOUT ROWID;
 

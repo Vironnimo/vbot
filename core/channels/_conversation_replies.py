@@ -13,6 +13,7 @@ from uuid import uuid4
 from core.channels._choices import ALLOWED_CHANNEL_PLATFORMS
 from core.channels.adapter import (
     ConversationFacts,
+    InboundClaim,
     PendingReply,
     PendingReplyStore,
     ReplyPlanFacts,
@@ -204,7 +205,12 @@ class ChannelReplies:
             pending.taken = True
             if await asyncio.shield(pending.recorded):
                 reply_id = pending.reply_id
-        await self._deliver((reply_id,), reply_plan, text)
+        await self._deliver(
+            (reply_id,),
+            reply_plan,
+            text,
+            recovery_bot_id=pending.recovery_bot_id if pending else None,
+        )
 
     async def relay(
         self, run: Run, reply_plan: ReplyPlanFacts, pending: _PendingItem | None = None
@@ -332,7 +338,15 @@ class ChannelReplies:
         # the process that ran it is gone.
         return projection.settle(status, reason)
 
-    def owe_admitted(self, queued: _QueuedWork, reply_plan: ReplyPlanFacts) -> _PendingItem:
+    def owe_admitted(
+        self,
+        queued: _QueuedWork | None,
+        reply_plan: ReplyPlanFacts,
+        inbox_claim: InboundClaim | None = None,
+        *,
+        recovery_notice: str | None = None,
+        recovery_bot_id: int | None = None,
+    ) -> _PendingItem:
         """Record durably that an admitted item is owed an answer, without blocking ingress."""
         reply = PendingReply(
             id=uuid4().hex,
@@ -340,12 +354,19 @@ class ChannelReplies:
             owner=self._owner,
             created_at=utc_now_timestamp(),
             binding_id=queued.binding_id if isinstance(queued, _QueuedInternalPrompt) else None,
+            recovery_notice=recovery_notice,
+            recovery_bot_id=recovery_bot_id,
             retry_keyboard=(
                 queued.retry_keyboard if isinstance(queued, _QueuedInternalPrompt) else None
             ),
         )
-        recorded = self._record_reply(reply)
-        return _PendingItem(reply_id=reply.id, created_at=reply.created_at, recorded=recorded)
+        recorded = self._record_reply(reply, inbox_claim=inbox_claim)
+        return _PendingItem(
+            reply_id=reply.id,
+            created_at=reply.created_at,
+            recorded=recorded,
+            recovery_bot_id=recovery_bot_id,
+        )
 
     async def _owe_run_reply(
         self, run: Run, reply_plan: ReplyPlanFacts, pending: _PendingItem | None
@@ -377,10 +398,17 @@ class ChannelReplies:
         *,
         after: asyncio.Task[bool] | None = None,
         generation_id: str | None = None,
+        inbox_claim: InboundClaim | None = None,
     ) -> asyncio.Task[bool]:
         """Keep admission and Run writes ordered and alive until stop drains them."""
 
         async def record() -> bool:
+            if inbox_claim is not None:
+                # A write failure leaves the delivery replayable. Do not start its
+                # worker or fall back to a live-only reply as ordinary relays can.
+                return await self._pending_replies.run_async(
+                    self._pending_replies.owe_reply, self._config.id, reply, inbox_claim=inbox_claim
+                )
             if after is not None and not await after:
                 return False
             scope = (
@@ -500,6 +528,14 @@ class ChannelReplies:
         messages = []
         registry = self._run_button_binding_registry
         for reply in replies:
+            if reply.recovery_notice is not None:
+                await self._deliver(
+                    (reply.id,),
+                    reply.reply_plan,
+                    reply.recovery_notice,
+                    recovery_bot_id=reply.recovery_bot_id,
+                )
+                continue
             if reply.binding_id is None and reply.retry_keyboard is None:
                 messages.append(reply)
                 continue
@@ -595,6 +631,7 @@ class ChannelReplies:
         buttons: list[list[InteractionButton]] | None = None,
         run_answer: bool = False,
         attempt: int = 0,
+        recovery_bot_id: int | None = None,
     ) -> None:
         """Send one reply at most once over the connected transport, then forget it.
 
@@ -630,6 +667,17 @@ class ChannelReplies:
                 if self._stopped:
                     return
                 continue
+            if recovery_bot_id is not None and (
+                getattr(transport, "bot_id", None) != recovery_bot_id
+                or reply_plan.platform_target not in self._config.allowed_chat_ids
+            ):
+                for reply_id in claimed:
+                    await self._update_pending(self._pending_replies.settle_reply, reply_id)
+                _LOGGER.info(
+                    "Channel interruption notice retired after destination changed (channel=%s)",
+                    self._config.id,
+                )
+                return
             try:
                 send_kwargs: dict[str, Any] = {
                     "reply_to_message_id": reply_plan.reply_to_message_id,

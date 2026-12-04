@@ -166,16 +166,9 @@ _REJECTED_TOKEN_STATUSES = frozenset({401, 404})
 class _PollingHealth:
     """Report long-polling outages as transitions: one WARNING, one INFO on recovery.
 
-    PTB retries an unanswered ``getUpdates`` forever. A failure reaches :meth:`failed`
-    as the updater's ``error_callback``, which also replaces PTB's traceback per
-    attempt; PTB retries timed-out and rate-limited polls without that callback, so
-    :func:`_observed_polling_request` reports those failures and answers itself. The
-    first unanswered poll opens an outage, every unanswered poll logs DEBUG, and the
-    outage warns once it has lasted ``_POLLING_OUTAGE_SECONDS``; the next answered
-    poll ends it, with one INFO line only after a warning. A rejected token is
-    different: PTB stops polling for good, so ``on_rejected`` lets the adapter fail.
-    Signals after :meth:`close` are ignored; :meth:`failed` never raises, since an
-    exception from PTB's error callback silently ends polling too.
+    The request observes responses, timeouts and flood-control errors directly.
+    The poller reports other failures. Signals after close are ignored; a
+    rejected token ends this adapter's lifetime through the supervisor.
     """
 
     def __init__(
@@ -207,8 +200,8 @@ class _PollingHealth:
             self._on_rejected()
         elif 200 <= status < 300:
             self._answered(started_at)
-        # Other failures reach failed() through PTB's callback or the request's
-        # RetryAfter observer, since PTB retries that error without its callback.
+        # Other failures reach failed() through the poller or the request's
+        # RetryAfter observer.
 
     def _unanswered(self, error: BaseException) -> None:
         now = self.clock()
@@ -297,7 +290,7 @@ def _observed_polling_request(health: _PollingHealth) -> Any:
     class _ObservedPollingRequest(httpx_request):  # type: ignore[misc]
         async def _request_wrapper(self, *args: Any, **kwargs: Any) -> bytes:
             # PTB interprets Telegram's retry_after payload above do_request and
-            # handles that exception without invoking the updater's error callback.
+            # produces the flood-control wait that the poller honors.
             try:
                 payload: bytes = await super()._request_wrapper(*args, **kwargs)
             except retry_after as error:

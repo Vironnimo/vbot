@@ -42,6 +42,7 @@ if sys.path[:1] != [str(PROJECT_ROOT)]:
 
 from cli._server_target import probe_health, resolve_instance  # noqa: E402
 from cli.rpc_client import rpc_call  # noqa: E402
+from core.debug import drain_debug_traces  # noqa: E402
 from core.utils.config import Config  # noqa: E402
 from core.utils.errors import StorageError  # noqa: E402
 from scripts._wire_verify.checks import CHECKS, CheckResult, run_checks  # noqa: E402
@@ -104,7 +105,10 @@ async def _run(args: argparse.Namespace) -> int:
             target.adapter, target.model_id, checks=args.check or CHECKS, vision=vision
         )
     finally:
-        await target.adapter.aclose()
+        try:
+            await target.adapter.aclose()
+        finally:
+            await drain_debug_traces()
     for result in results:
         _print_result(result)
 

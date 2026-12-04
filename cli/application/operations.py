@@ -280,10 +280,16 @@ def request_update(
                 rollback=rollback,
                 restore_snapshot=restore_snapshot,
             ):
-                raise ApplicationError(
+                detail = (
                     f"Update {operation.id} is already in progress with different options; "
                     f"inspect it with vbot update status {operation.id}"
                 )
+                if not worker_alive(operation):
+                    detail += (
+                        f". Its worker is gone. To recover that operation, run "
+                        f"vbot update resume {operation.id} in your own terminal"
+                    )
+                raise ApplicationError(detail)
             if worker_alive(operation):
                 return operation
             handoff = _dispatch(install, operation, host=host)
@@ -318,20 +324,31 @@ def request_update(
     return operation if handoff is None else _await_host(install, operation.id, handoff)
 
 
-def recover_operations(install: Installation, *, host: bool = False) -> None:
-    """Start a worker for an unfinished operation whose worker is gone, like ``request_update``."""
+def recover_operations(
+    install: Installation, *, operation_id: str | None = None, host: bool = False
+) -> Operation | None:
+    """Resume the named operation, or find an orphan at tray startup, with its saved authority."""
 
     with exclusive(install.root, "dispatch", timeout=5):
         ensure_not_removing(install.root)
-        orphan = next(
-            (item for item in operations(install) if not item.terminal and not worker_alive(item)),
-            None,
-        )
-        if orphan is None:
-            return
-        handoff = _dispatch(install, orphan, host=host)
-    if handoff is not None:
-        _await_host(install, orphan.id, handoff)
+        operation: Operation | None
+        if operation_id is not None:
+            operation = load_operation(install, operation_id)
+            if operation.terminal or worker_alive(operation):
+                return operation
+        else:
+            operation = next(
+                (
+                    item
+                    for item in operations(install)
+                    if not item.terminal and not worker_alive(item)
+                ),
+                None,
+            )
+            if operation is None:
+                return None
+        handoff = _dispatch(install, operation, host=host)
+    return operation if handoff is None else _await_host(install, operation.id, handoff)
 
 
 def host_running(install: Installation) -> bool:
@@ -656,9 +673,8 @@ type _OperationRecord = tuple[tuple[int, int, int, int], Operation | Application
 class OperationObserver:
     """Report the newest operation, rereading only records whose file changed.
 
-    Include the replacement file's identity or creation time in the directory
-    entry signature so an unchanged size and modification time can still reveal
-    a replacement. A long-running observer stays as cheap as one directory listing.
+    Creation and modification times can both survive a same-size replacement
+    on Windows. Check the displayed record's file id even on an idle poll.
     """
 
     def __init__(self, install: Installation) -> None:
@@ -685,27 +701,54 @@ class OperationObserver:
             except FileNotFoundError:
                 entries = []
             records: dict[str, _OperationRecord] = {}
+            latest: Operation | None = None
+            latest_entry: os.DirEntry[str] | None = None
+            failure: ApplicationError | None = None
             for entry in entries:
                 identifier = entry.name.removesuffix(".json")
-                stat = entry.stat(follow_symlinks=False)
-                # Windows directory entries carry creation time but no inode.
-                identity_time = getattr(stat, "st_birthtime_ns", stat.st_ctime_ns)
-                signature = (stat.st_ino, identity_time, stat.st_mtime_ns, stat.st_size)
-                cached = self._records.get(identifier)
-                if cached is None or cached[0] != signature:
-                    try:
-                        cached = (signature, load_operation(self._install, identifier))
-                    except ApplicationError as exc:
-                        cached = (signature, exc)
+                cached = self._record(entry, identifier, self._records.get(identifier))
                 records[identifier] = cached
+                record = cached[1]
+                if isinstance(record, ApplicationError):
+                    failure = record
+                elif latest is None or record.created_at > latest.created_at:
+                    latest, latest_entry = record, entry
             self._records = records
-        latest: Operation | None = None
-        for _signature, record in records.values():
-            if isinstance(record, ApplicationError):
-                raise record
-            if latest is None or record.created_at > latest.created_at:
-                latest = record
-        return latest
+            if failure is not None:
+                raise failure
+            if latest is None or latest_entry is None:
+                return None
+            # An operation keeps its creation timestamp. Only the winner can
+            # affect the displayed result without changing the directory listing.
+            cached = self._record(latest_entry, latest.id, records[latest.id], verify_identity=True)
+            records[latest.id] = cached
+            if isinstance(cached[1], ApplicationError):
+                raise cached[1]
+            return cached[1]
+
+    def _record(
+        self,
+        entry: os.DirEntry[str],
+        identifier: str,
+        cached: _OperationRecord | None,
+        *,
+        verify_identity: bool = False,
+    ) -> _OperationRecord:
+        stat = entry.stat(follow_symlinks=False)
+        identity_time = getattr(stat, "st_birthtime_ns", stat.st_ctime_ns)
+        metadata = (identity_time, stat.st_mtime_ns, stat.st_size)
+        if cached is not None and cached[0][1:] == metadata:
+            # Windows' directory listing omits the file id. Fetch it only
+            # for a displayed or unreadable record; others are checked on promotion.
+            inspect = verify_identity or isinstance(cached[1], ApplicationError)
+            inode = stat.st_ino or (entry.inode() if inspect else cached[0][0])
+            if cached[0][0] == inode:
+                return cached
+        signature = (stat.st_ino or entry.inode(), *metadata)
+        try:
+            return signature, load_operation(self._install, identifier)
+        except ApplicationError as exc:
+            return signature, exc
 
 
 def result_summary(install: Installation, operation: Operation) -> str:
@@ -771,5 +814,5 @@ def wait(install: Installation, operation_id: str, *, progress=None) -> Operatio
             )
             > 10
         ):
-            recover_operations(install)
+            recover_operations(install, operation_id=operation_id)
         time.sleep(0.5)

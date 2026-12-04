@@ -10,7 +10,7 @@ Traces are local-only JSON files under `<data_dir>/artifacts/debug/traces/` plus
 
 A capture retains decoded header text, including non-ASCII values. It uses only Content-Encoding to select a body decoder.
 
-The trace worker reads the current retention limit before each publication, including a capture from an Adapter that predates a Settings update.
+The trace worker reads the current retention limit before each publication, including a capture from an Adapter that predates a Settings update. Standalone wire verification owns an isolated trace directory per invocation (`providers/compatibility-verification.md` -> Existing local probes).
 
 ## Trace contract (hard)
 

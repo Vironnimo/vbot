@@ -6,14 +6,12 @@ import asyncio
 import contextlib
 import functools
 import logging
-import threading
 import traceback
-from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, Mock, call
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -24,19 +22,22 @@ import telegram.request
 
 import core.channels._telegram_api as telegram_api
 import core.channels.telegram as telegram_module
+from core.attachments import AttachmentStore
 from core.channels import ChannelConfigError, ChannelError
+from core.channels._telegram_inbox import TelegramInbox, TelegramInboxClaim, TelegramInput
 from core.channels.telegram import TelegramChannelAdapter
+from core.chat.content_blocks import TextBlock
 from core.utils.tls import shared_ssl_context
 
 from .engine_test_support import (
     QUEUE_DRAIN_TIMEOUT_SECONDS,
     channel_state,
     make_completed_run,
+    settle_replies,
 )
 from .telegram_test_support import (
     drain_chat_queue,
     make_adapter,
-    make_update,
     make_workflow_dispatcher,
     sent_texts,
 )
@@ -51,36 +52,30 @@ _IDENTITY = SimpleNamespace(id=_BOT, username="MyBot", full_name="Helpful Bot")
 class _FakeApplication:
     """python-telegram-bot's Application as the adapter drives it, with PTB's state rules."""
 
-    def __init__(
-        self, bot: SimpleNamespace, *identities: object, with_updater: bool = True
-    ) -> None:
+    def __init__(self, bot: SimpleNamespace, *identities: object) -> None:
         self.bot = bot
         self.events: list[str] = []
-        self.handlers: list[Any] = []
-        self.error_handlers: list[Callable[[object, Any], Awaitable[None]]] = []
         self.polling = asyncio.Event()
-        self.drain_on_stop: Callable[[], Awaitable[None]] | None = None
-        self.error_callback: Callable[[telegram.error.TelegramError], None] | None = None
-        self.polling_options: dict[str, Any] = {}
-        # What each initialize's identity lookup (getMe) answers; the last one repeats.
+        self.requests: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        self.responses: asyncio.Queue[list[telegram.Update]] = asyncio.Queue()
         self._identities = list(identities)
-        self._running = False
-        self.updater = (
-            SimpleNamespace(start_polling=self._start_polling, stop=self._stop_polling)
-            if with_updater
-            else None
-        )
+
+        async def delete_webhook(*, drop_pending_updates: bool) -> None:
+            assert not drop_pending_updates
+            self.events.append("delete_webhook")
+
+        async def get_updates(**options: Any) -> list[telegram.Update]:
+            self.requests.put_nowait(options)
+            self.polling.set()
+            return await self.responses.get()
+
+        bot.get_updates = get_updates
+        bot.delete_webhook = delete_webhook
 
         async def shutdown_bot() -> None:
             self.events.append("bot.shutdown")
 
         bot.shutdown = shutdown_bot
-
-    def add_handler(self, handler: Any) -> None:
-        self.handlers.append(handler)
-
-    def add_error_handler(self, handler: Callable[[object, Any], Awaitable[None]]) -> None:
-        self.error_handlers.append(handler)
 
     async def initialize(self) -> None:
         # PTB's initialize fetches the bot's identity and caches it as ``bot.bot``.
@@ -90,37 +85,11 @@ class _FakeApplication:
             raise identity
         self.bot.bot = identity
 
-    async def start(self) -> None:
-        self.events.append("start")
-        self._running = True
-
-    async def stop(self) -> None:
-        self.events.append("stop")
-        if not self._running:
-            raise RuntimeError("This Application is not running!")
-        if self.drain_on_stop is not None:
-            # PTB hands still-queued updates to their handlers inside Application.stop.
-            await self.drain_on_stop()
-        self._running = False
-
     async def shutdown(self) -> None:
         self.events.append("shutdown")
 
-    async def _start_polling(
-        self,
-        *,
-        error_callback: Callable[[telegram.error.TelegramError], None] | None = None,
-        **options: Any,
-    ) -> None:
-        self.events.append("updater.start_polling")
-        self.error_callback = error_callback
-        self.polling_options = options
-        self.polling.set()
-
-    async def _stop_polling(self) -> None:
-        self.events.append("updater.stop")
-        if not self.polling.is_set():
-            raise RuntimeError("This Updater is not running!")
+    async def next_poll(self) -> dict[str, Any]:
+        return await asyncio.wait_for(self.requests.get(), QUEUE_DRAIN_TIMEOUT_SECONDS)
 
 
 class _RecordingBuilder:
@@ -194,17 +163,17 @@ async def _start(
     adapter: TelegramChannelAdapter, application: _FakeApplication
 ) -> asyncio.Task[None]:
     polling = asyncio.create_task(adapter.start())
-    await asyncio.wait_for(application.polling.wait(), timeout=QUEUE_DRAIN_TIMEOUT_SECONDS)
+    started = asyncio.create_task(application.polling.wait())
+    done, _ = await asyncio.wait(
+        (started, polling), timeout=QUEUE_DRAIN_TIMEOUT_SECONDS, return_when=asyncio.FIRST_COMPLETED
+    )
+    if not started.done():
+        started.cancel()
+        await asyncio.gather(started, return_exceptions=True)
+    if polling in done:
+        await polling
+    assert started in done
     return polling
-
-
-async def _deliver(application: _FakeApplication, update: telegram.Update) -> None:
-    """Hand one update to the first handler that accepts it, as PTB's dispatcher does."""
-    for handler in application.handlers:
-        if handler.check_update(update):
-            await handler.callback(update, None)
-            return
-    raise AssertionError(f"no handler accepts update {update.update_id}")
 
 
 def _message(chat_id: int = 12345, **content: Any) -> telegram.Message:
@@ -281,36 +250,21 @@ async def test_start_polls_as_the_resolved_bot_and_stop_drains_before_shutdown(
     monkeypatch.setattr(httpx, "AsyncClient", recording_client)
 
     polling = await _start(adapter, application)
-    # Telegram redelivers unconfirmed updates after a restart: the stored
-    # watermark of this bot skips update 7, and update 8 runs.
-    await _deliver(application, _text_update(7, "already answered"))
-    await _deliver(application, _text_update(8, "hello"))
+    options = await application.next_poll()
+    assert options["offset"] == 8
+    assert set(options["allowed_updates"]) == {"message", "callback_query"}
+    application.responses.put_nowait(
+        [_text_update(7, "already answered"), _text_update(8, "hello")]
+    )
+    assert (await application.next_poll())["offset"] == 9
+    assert storage.load_update_offset("tg-assistant", _BOT) == 8
     await drain_chat_queue(adapter, 12345)
     assert [awaited.args[1] for awaited in trigger.await_args_list] == ["hello"]
     bot.send_message.assert_awaited_once_with(chat_id=12345, text="ok")
 
-    # A failing update handler is logged once with its Channel; the update never is.
-    caplog.set_level(logging.ERROR, logger="vbot.channels.telegram")
-    [log_handler_error] = application.error_handlers
-    await log_handler_error(
-        _text_update(99, "private words"), SimpleNamespace(error=RuntimeError("handler broke"))
-    )
-    [record] = [
-        record
-        for record in caplog.records
-        if record.name == "vbot.channels.telegram" and record.levelno == logging.ERROR
-    ]
-    assert "tg-assistant" in record.getMessage()
-    assert "private words" not in caplog.text
-
-    async def drain_pending_updates() -> None:
-        await _deliver(application, _text_update(9, "last question"))
-        await _deliver(application, _text_update(10, "/ping"))
-
-    # A second start while polling builds nothing and ends with the first.
     second_start = asyncio.create_task(adapter.start())
-    await asyncio.sleep(0)
-    application.drain_on_stop = drain_pending_updates
+    application.responses.put_nowait([_text_update(9, "last question"), _text_update(10, "/ping")])
+    assert (await application.next_poll())["offset"] == 11
     await adapter.stop()
     await asyncio.wait_for(
         asyncio.gather(polling, second_start), timeout=QUEUE_DRAIN_TIMEOUT_SECONDS
@@ -329,17 +283,10 @@ async def test_start_polls_as_the_resolved_bot_and_stop_drains_before_shutdown(
     assert application.events == [
         "initialize",
         "initialize",
-        "start",
-        "updater.start_polling",
-        "updater.stop",
-        "stop",
+        "delete_webhook",
         "shutdown",
         "bot.shutdown",
     ]
-    # Telegram keeps the update types a token last asked for; button taps must be among them.
-    assert set(application.polling_options["allowed_updates"]) == {"message", "callback_query"}
-    # Drained updates still reach the live bot; stop then settles the work they
-    # started and their watermark saves before the application shuts down.
     assert "pong" in sent_texts(bot)
     assert _running_tasks(earlier_tasks) == []
     assert storage.load_update_offset("tg-assistant", _BOT) == 10
@@ -415,7 +362,8 @@ async def test_polling_warns_only_about_an_outage_and_logs_its_end(
 
     polling = await _start(adapter, application)
     request = builder.received_get_updates_request
-    report_failure = application.error_callback
+    assert adapter._polling_health is not None
+    report_failure = adapter._polling_health.failed
     assert isinstance(request, telegram.request.HTTPXRequest)
     assert report_failure is not None
 
@@ -486,9 +434,6 @@ async def test_a_token_rejected_while_polling_fails_the_adapter(
 
     with pytest.raises(ChannelConfigError, match="rejected the bot token"):
         await asyncio.wait_for(polling, timeout=QUEUE_DRAIN_TIMEOUT_SECONDS)
-    # The updater re-raises the rejection that ended its polling; stop expects it.
-    assert application.updater is not None
-    application.updater.stop = AsyncMock(side_effect=telegram.error.InvalidToken("Unauthorized"))
     caplog.set_level(logging.WARNING, logger="vbot.channels.telegram")
     await adapter.stop()
 
@@ -498,30 +443,26 @@ async def test_a_token_rejected_while_polling_fails_the_adapter(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("identity", "with_updater", "connect_waits", "stop_events"),
+    ("identity", "connect_waits"),
     [
         # A network that stays down fails the start after about 30 s of retries.
         # Before polling starts, PTB's stop calls raise RuntimeError; stop ignores them.
         (
             telegram.error.NetworkError("down"),
-            True,
             [1.0, 2.0, 4.0, 8.0, 15.0],
-            ["updater.stop", "stop"],
         ),
-        (_IDENTITY, False, [], ["stop"]),
+        (SimpleNamespace(id=None), []),
     ],
-    ids=["telegram-unreachable", "no-updater"],
+    ids=["telegram-unreachable", "no-bot-identity"],
 )
 async def test_stop_after_a_failed_start_still_shuts_the_application_down(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     identity: object,
-    with_updater: bool,
     connect_waits: list[float],
-    stop_events: list[str],
 ) -> None:
     adapter, _sessions, _trigger, bot = make_adapter(tmp_path, monkeypatch, running=False)
-    application = _FakeApplication(bot, identity, with_updater=with_updater)
+    application = _FakeApplication(bot, identity)
     _install_ptb(monkeypatch, application)
     waits: list[float] = []
 
@@ -537,7 +478,7 @@ async def test_stop_after_a_failed_start_still_shuts_the_application_down(
 
     assert waits == connect_waits
     # The bot's HTTP clients close even when initializing never completed.
-    assert application.events[events_before_stop:] == [*stop_events, "shutdown", "bot.shutdown"]
+    assert application.events[events_before_stop:] == ["shutdown", "bot.shutdown"]
     with pytest.raises(ChannelError, match="not running"):
         await adapter.send("late", "12345")
 
@@ -677,7 +618,7 @@ async def test_each_update_kind_reaches_only_its_handler(
             update = telegram.Update(update_id=update_id, **content)
             accepting = [
                 handler.callback.__name__
-                for handler in application.handlers
+                for handler in adapter._handlers
                 if handler.check_update(update)
             ]
             assert accepting == ([expected] if expected else []), kind
@@ -687,130 +628,182 @@ async def test_each_update_kind_reaches_only_its_handler(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("stored_bot", "identity", "expected_loads", "expected_saves"),
-    [
-        # Another bot's update ids form their own sequence below the old watermark.
-        (_OTHER_BOT, _IDENTITY, [call("tg-assistant", _BOT)], [call("tg-assistant", _BOT, 5)]),
-        # Without the bot's id no stored watermark can be matched to it.
-        (_BOT, SimpleNamespace(id=None, username=None, full_name=None), [], []),
-    ],
-    ids=["another-bot", "unknown-identity"],
-)
-async def test_the_polling_watermark_belongs_to_the_polling_bot(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    stored_bot: int,
-    identity: SimpleNamespace,
-    expected_loads: list[Any],
-    expected_saves: list[Any],
+async def test_polling_replays_unadmitted_album_parts_only_for_the_same_bot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    storage = channel_state(tmp_path)
-    storage.save_update_offset("tg-assistant", stored_bot, 900_000)
-    store = Mock(wraps=storage)
+    store = channel_state(tmp_path)
+    inbox = store.telegram_inbox("tg-assistant", _BOT, "original-owner")
+    other = store.telegram_inbox("tg-assistant", _OTHER_BOT, "original-owner")
+    updates = [
+        telegram.Update(
+            update_id=number,
+            message=_message(
+                caption=str(number),
+                media_group_id="album",
+                photo=[
+                    telegram.PhotoSize(
+                        file_id=f"file{number}", file_unique_id=f"id{number}", width=1, height=1
+                    )
+                ],
+            ),
+        )
+        for number in (40, 41)
+    ]
+    # These payloads survived a hard stop after the confirming poll, before
+    # the album timer could hand them to the Channel FIFO.
+    inbox.receive([TelegramInput(u.update_id, u.to_json()) for u in updates])
+    inbox.checkpoint((40, 41))
+    other.receive([TelegramInput(1, _text_update(1, "another account").to_json())])
+    replaced = store.telegram_inbox("tg-assistant", _BOT, "retired-owner")
+    replaced.receive(
+        [
+            TelegramInput(42, _text_update(42, "private old turn").to_json(), "12345"),
+            TelegramInput(43, _text_update(43, "revoked chat").to_json(), "9988"),
+            TelegramInput(44, None),
+        ]
+    )
+    # A crash can leave both recoverable payloads and a content-free receipt
+    # across a saved reassignment, with no opportunity to drain the old adapter.
+    replaced.checkpoint((42, 43))
     trigger = AsyncMock(return_value=make_completed_run(output_text="ok"))
-    adapter, _sessions, _trigger, bot = make_adapter(
+    adapter, _, _, bot = make_adapter(
         tmp_path,
         monkeypatch,
         allowed_chat_ids=[12345],
         trigger_run=trigger,
-        update_offset_store=store,
+        attachment_store=AttachmentStore(tmp_path),
         running=False,
     )
-    application = _FakeApplication(bot, identity)
+
+    # Isolate transport downloads; the real buffer, engine and database retain ownership.
+    async def media(item: Any) -> list[TextBlock]:
+        return [TextBlock(type="text", text=item.caption)]
+
+    monkeypatch.setattr(adapter._transport, "build_media_blocks", media)
+    application = _FakeApplication(bot, _IDENTITY)
     _install_ptb(monkeypatch, application)
-    polling = await _start(adapter, application)
-
-    await _deliver(application, _text_update(5, "hello"))
-    await drain_chat_queue(adapter, 12345)
-    await adapter.stop()
-    await polling
-
-    trigger.assert_awaited_once()
-    assert store.load_update_offset.call_args_list == expected_loads
-    assert store.save_update_offset.call_args_list == expected_saves
+    task = await _start(adapter, application)
+    try:
+        assert (await application.next_poll())["offset"] == 44
+        application.responses.put_nowait([_text_update(44, "old receipt redelivery")])
+        assert (await application.next_poll())["offset"] == 45
+        await drain_chat_queue(adapter, 12345)
+        await settle_replies(adapter._engine)
+        assert all(send.kwargs["chat_id"] == 12345 for send in bot.send_message.await_args_list)
+        # One interruption notice, then the reply to the current owner's album.
+        assert len(bot.send_message.await_args_list) == 2
+        assert "private old turn" not in str(bot.send_message.await_args_list)
+        trigger.assert_awaited_once()
+        assert trigger.await_args is not None
+        assert [block.text for block in trigger.await_args.args[1]] == ["40", "41"]
+        assert inbox.pending() == []
+        assert [row[0] for row in other.pending()] == [1]
+    finally:
+        await adapter.stop()
+        await task
 
 
 @pytest.mark.asyncio
-async def test_update_ids_restart_after_the_idle_window(
+async def test_a_failed_inbox_commit_cannot_confirm_the_poll(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Telegram may restart update ids after a week without updates; the adapter
-    # forgets its in-memory watermark once the 48-hour offset lifetime has passed.
-    clock = [0.0]
-    monkeypatch.setattr(telegram_module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
-    trigger = AsyncMock(side_effect=lambda *_args, **_kwargs: make_completed_run(output_text="ok"))
-    adapter, _sessions, _trigger, _bot = make_adapter(
-        tmp_path, monkeypatch, allowed_chat_ids=[12345], trigger_run=trigger
-    )
-
-    for hours, update_id, text in [
-        (0, 100, "first"),
-        (47, 99, "stale redelivery"),
-        (48, 5, "after the window"),
-        (48, 5, "duplicate delivery"),
-        (48, 6, "next"),
-    ]:
-        clock[0] = hours * 60 * 60
-        await adapter._handle_inbound_message(make_update(text=text, update_id=update_id), None)
-    await drain_chat_queue(adapter, 12345)
-
-    assert [awaited.args[1] for awaited in trigger.await_args_list] == [
-        "first",
-        "after the window",
-        "next",
-    ]
-    await adapter.stop()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("cancel_stop", [False, True])
-async def test_stop_waits_for_an_in_flight_watermark_save(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cancel_stop: bool
-) -> None:
-    # A replacement adapter loads the watermark at start, so stop must not return
-    # (or shut down) before the last save landed, even when stop is cancelled.
-    storage = channel_state(tmp_path)
-    entered = threading.Event()
-    release = threading.Event()
-
-    def save(channel_id: str, bot_id: int, update_id: int) -> None:
-        entered.set()
-        assert release.wait(timeout=QUEUE_DRAIN_TIMEOUT_SECONDS)
-        storage.save_update_offset(channel_id, bot_id, update_id)
-
-    adapter, _sessions, _trigger, bot = make_adapter(
-        tmp_path,
-        monkeypatch,
-        update_offset_store=SimpleNamespace(
-            load_update_offset=storage.load_update_offset, save_update_offset=save
-        ),
-        running=False,
+    store = channel_state(tmp_path)
+    adapter, _, trigger, bot = make_adapter(
+        tmp_path, monkeypatch, allowed_chat_ids=[12345], running=False
     )
     application = _FakeApplication(bot, _IDENTITY)
     _install_ptb(monkeypatch, application)
-    polling = await _start(adapter, application)
-    # A denied chat's update is still claimed, so its watermark save starts.
-    await _deliver(application, _text_update(7, "hello"))
-    assert await asyncio.to_thread(entered.wait, QUEUE_DRAIN_TIMEOUT_SECONDS)
 
-    stop = asyncio.create_task(adapter.stop())
+    def fail(*args: Any) -> None:
+        raise OSError("cannot persist")
+
+    monkeypatch.setattr(TelegramInbox, "receive", fail)
+    task = await _start(adapter, application)
+    await application.next_poll()
+    application.responses.put_nowait([_text_update(37, "keep upstream")])
+    with pytest.raises(OSError):
+        await task
+    await adapter.stop()
+    assert application.requests.empty()
+    assert store.load_update_offset("tg-assistant", _BOT) == 0
+    trigger.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_sensitive_updates_stay_unconfirmed_until_admission(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The rejected group key must not enter the journal even temporarily.
+
+    adapter, _, trigger, bot = make_adapter(
+        tmp_path, monkeypatch, allowed_chat_ids=[-12345], running=False
+    )
+    bot.delete_message = AsyncMock()
+    original = adapter._dispatch_update
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def held(update: telegram.Update, claim: TelegramInboxClaim) -> None:
+        entered.set()
+        await release.wait()
+        await original(update, claim)
+
+    monkeypatch.setattr(adapter, "_dispatch_update", held)
+    application = _FakeApplication(bot, _IDENTITY)
+    _install_ptb(monkeypatch, application)
+    task = await _start(adapter, application)
     try:
-        await asyncio.sleep(0)
-        if cancel_stop:
-            stop.cancel()
-            await asyncio.sleep(0)
-            stop.cancel()
-        # A short observation window: the save is blocked, so any finite wait
-        # shows stop still pending; release proves it then completes.
-        done, _ = await asyncio.wait({stop}, timeout=0.05)
-        assert not done
-        assert "shutdown" not in application.events
+        await application.next_poll()
+        key = "ghp_" + ("AbCdEf0123456789" * 3)[:36]
+        application.responses.put_nowait([_text_update(38, key, chat_id=-12345)])
+        await asyncio.wait_for(entered.wait(), QUEUE_DRAIN_TIMEOUT_SECONDS)
+        store = channel_state(tmp_path)
+        with store.database.read() as connection:
+            row = connection.execute(
+                "SELECT payload, handled FROM channel_telegram_inbox"
+            ).fetchone()
+        assert tuple(row) == (None, 0)
+        assert store.load_update_offset("tg-assistant", _BOT) == 0
+        assert application.requests.empty()
+        release.set()
+        assert (await application.next_poll())["offset"] == 39
+        trigger.assert_not_awaited()
+        assert bot.delete_message.await_count == 1
     finally:
         release.set()
-        await asyncio.gather(stop, return_exceptions=True)
-    await polling
+        await adapter.stop()
+        await task
 
-    assert storage.load_update_offset("tg-assistant", _BOT) == 7
-    assert application.events.count("shutdown") == 1
-    assert application.events[-2:] == ["shutdown", "bot.shutdown"]
+
+@pytest.mark.asyncio
+async def test_reassigned_update_ids_survive_an_unclean_prior_checkpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = channel_state(tmp_path)
+    inbox = store.telegram_inbox("tg-assistant", _BOT, "original-owner")
+    inbox.receive([TelegramInput(31, None), TelegramInput(32, "already admitted")])
+    assert await TelegramInboxClaim(inbox, (32,)).settle()
+    # A crash prevented checkpointing. Telegram may assign either number again
+    # after a week offline. Neither the old receipt nor the old payload can win.
+    store.database.write(
+        lambda c: c.execute(
+            "UPDATE channel_telegram_inbox SET received_at = '2000-01-01T00:00:00.000000Z'"
+        )
+    )
+    trigger = AsyncMock(side_effect=lambda *_args, **_kwargs: make_completed_run(output_text="ok"))
+    adapter, _, _, bot = make_adapter(
+        tmp_path, monkeypatch, allowed_chat_ids=[12345], trigger_run=trigger, running=False
+    )
+    application = _FakeApplication(bot, _IDENTITY)
+    _install_ptb(monkeypatch, application)
+    task = await _start(adapter, application)
+    try:
+        assert (await application.next_poll())["offset"] == 0
+        assert inbox.pending() == []
+        application.responses.put_nowait([_text_update(31, "new one"), _text_update(32, "new two")])
+        assert (await application.next_poll())["offset"] == 33
+        await drain_chat_queue(adapter, 12345)
+        assert [call.args[1] for call in trigger.await_args_list] == ["new one", "new two"]
+        assert inbox.pending() == []
+    finally:
+        await adapter.stop()
+        await task

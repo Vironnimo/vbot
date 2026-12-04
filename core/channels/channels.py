@@ -864,6 +864,7 @@ class ChannelService:
             credential_resolver=self._credential_resolver,
             attachment_store=self._attachment_store,
             state=self._state,
+            capture_agent_identity=self._agent_store.capture_creation_identity,
             channel_root=self._channel_root,
             chat_migration_persister=self.record_chat_id_migration,
             migration_account_is_current=self._telegram_migration_account_is_current,

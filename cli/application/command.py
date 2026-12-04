@@ -186,7 +186,9 @@ def _print_update_result(
         print_application_update_result(install, operation, handoff=handoff)
 
 
-def _wait_update(install: Installation, operation: Operation) -> Operation:
+def _wait_update(
+    install: Installation, operation: Operation, *, resuming: bool = False
+) -> Operation:
     from cli._progress import status_line
     from cli.application import operations
     from cli.application.packages import version_label
@@ -195,9 +197,10 @@ def _wait_update(install: Installation, operation: Operation) -> Operation:
     if output_mode.get() == "plain":
         return operations.wait(install, operation.id)
     installed = version_label(read_json(install.version() / "release.json", limit=32 * 1024**2))
-    print(status_line("busy", f"Checking for updates. Installed: {installed}"), flush=True)
+    action = f"Recovering update {operation.id}" if resuming else "Checking for updates"
+    print(status_line("busy", f"{action}. Installed: {installed}"), flush=True)
     with ProgressPrinter(live=True) as progress:
-        progress.track("Waiting for the update to start")
+        progress.track(operation.message if resuming else "Waiting for the update to start")
         announced: str | None = None
 
         def report(value: Operation) -> None:
@@ -497,10 +500,23 @@ def _dispatch_installed(
             else:
                 _print({"message": "No update operation has been recorded"})
             return 0
-        if args.operation_id and args.update_action != "activate":
-            raise ApplicationError(
-                "An operation id is only valid with update status or update activate"
+        if args.update_action == "resume":
+            from cli.device_management import run_refusal
+
+            refusal = run_refusal(
+                "update resume",
+                f"run vbot update resume {args.operation_id} yourself in a terminal to recover "
+                "the original request",
             )
+            if refusal is not None:
+                raise ApplicationError(refusal)
+            operation = operations.recover_operations(install, operation_id=args.operation_id)
+            assert operation is not None  # A named operation is returned or its read fails.
+            if not args.detach and not operation.terminal:
+                operation = _wait_update(install, operation, resuming=True)
+            failed = operation.terminal and operation.phase not in {"completed", "prepared"}
+            _print_update_result(install, operation, failed=failed)
+            return 1 if failed else 0
         package: Path | None = None
         prepared_version: str | None = None
         release_version = (

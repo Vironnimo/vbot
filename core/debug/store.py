@@ -108,10 +108,17 @@ class DebugTraceStore:
                      the current limit on the trace thread. Traces
                      exceeding this limit are deleted (oldest first)
                      after every ``save_trace()`` call.
+        directory: An independent capture directory for a standalone writer.
     """
 
-    def __init__(self, data_dir: str | Path, trace_limit: int | Callable[[], int]) -> None:
-        self._debug_dir = DataDirectoryLayout(data_dir).debug
+    def __init__(
+        self,
+        data_dir: str | Path,
+        trace_limit: int | Callable[[], int],
+        *,
+        directory: Path | None = None,
+    ) -> None:
+        self._debug_dir = directory or DataDirectoryLayout(data_dir).debug
         self._traces_dir = self._debug_dir / _TRACES_DIR_NAME
         self._index_path = self._debug_dir / _INDEX_FILE_NAME
         self._trace_limit = trace_limit
@@ -121,7 +128,7 @@ class DebugTraceStore:
     # ------------------------------------------------------------------
 
     def get_data_dir(self) -> Path:
-        """Return the debug data directory path under ``artifacts/debug/``."""
+        """Return the directory containing this store's index and traces."""
         return self._debug_dir
 
     def save_trace(self, trace_id: str, trace_data: dict[str, Any]) -> None:

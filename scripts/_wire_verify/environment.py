@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import os
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -71,6 +72,13 @@ def open_target(
         token_store=token_store,
         enabled_overrides_loader=lambda: {},
     )
+
+    def new_debug_directory() -> Path:
+        storage.layout.artifacts.mkdir(parents=True, exist_ok=True)
+        directory = Path(tempfile.mkdtemp(prefix="wire-profile-", dir=storage.layout.artifacts))
+        print(f"Debug traces: {directory}", flush=True)
+        return directory
+
     runtime = ProviderRuntime(
         providers=providers,
         models=models,
@@ -80,6 +88,7 @@ def open_target(
         resources_path=RESOURCES_DIR,
         logger=logging.getLogger("vbot.wire_verify"),
         custom_providers=custom_providers,
+        debug_directory=new_debug_directory,
     )
     config = providers.get(provider_id)
     connection = connection_id or _usable_connection(credentials, provider_id, config)
