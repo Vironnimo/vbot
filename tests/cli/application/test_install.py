@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from cli.application import _install_recovery, install
+from cli.application._data_removal import finish_data_removal, finished_data_removal
 from cli.application.install import install_payload
 from cli.application.state import CHANNEL_URLS, ApplicationError, current_platform
 from core.access.config import AccessConfig, access_config
@@ -64,6 +65,7 @@ def test_install_accepts_inno_registration_files_and_persists_key_and_channel(
     (root / "unins000.dat").write_bytes(b"registration")
     public_key = base64.b64encode(b"k" * 32).decode("ascii")
 
+    finish_data_removal(root, True)
     install = install_payload(
         root,
         _payload(tmp_path),
@@ -73,6 +75,7 @@ def test_install_accepts_inno_registration_files_and_persists_key_and_channel(
         channel=channel,
     )
 
+    assert finished_data_removal(root) is None
     assert (root / "vBot.GUI.exe").read_bytes() == b"gui-bootstrap"
     saved = json.loads((root / "application.json").read_text(encoding="utf-8"))
     assert saved["release_public_key"] == public_key

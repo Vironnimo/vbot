@@ -11,11 +11,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from cli.application import integration, services
+from cli.application import _data_removal, integration, services
+from cli.application._data_removal import DataRemoval
 from cli.application.autostart import UNIT_NAME, CommandRun, autostart, owned_unit, user_unit_dir
 from cli.application.integration import RemovalMode, request_host_exit, uninstall
 from cli.application.state import ApplicationError, Installation
 from cli.server_management import ServerState
+from core.utils import server_control, tree_move
 from core.utils.server_control import server_control_claim
 
 
@@ -231,8 +233,8 @@ def test_notification_identity_is_removed_only_by_the_installation_it_points_int
 @pytest.mark.parametrize(
     ("state", "expected"),
     [
-        pytest.param("running", ["stop", "remove:data", "start"], id="running"),
-        pytest.param("absent", ["remove:data"], id="stopped"),
+        pytest.param("running", ["stop", "start", "remove:retired"], id="running"),
+        pytest.param("absent", ["remove:retired"], id="stopped"),
         # A server that lives without answering is neither stopped nor reset under.
         pytest.param("unresponsive", None, id="busy-server"),
         pytest.param("foreign", None, id="foreign-server"),
@@ -256,6 +258,12 @@ def test_data_only_reset_preserves_application_autostart_and_running_state(
         events.append("start")
         return SimpleNamespace(ok=True, message="started")
 
+    def remove(path: Path) -> None:
+        assert path.parent == data.parent and path != data
+        assert (path / "state.db").read_bytes() == b"state"
+        events.append("remove:retired")
+        integration._remove_tree(path)
+
     with (
         nullcontext()
         if expected is not None
@@ -268,7 +276,7 @@ def test_data_only_reset_preserves_application_autostart_and_running_state(
             server_state=lambda _install: state,
             stop=stop,
             start=start,
-            remove_tree=lambda path: events.append(f"remove:{path.name}"),
+            remove_tree=remove,
         )
 
     assert events == (expected or [])
@@ -281,6 +289,207 @@ def test_data_only_reset_preserves_application_autostart_and_running_state(
             "data_removed": True,
             "server_restarted": state == "running",
         }
+
+
+@pytest.mark.parametrize(
+    "interruption", ["before-marker", "during-cleanup", "without-birthtime", "after-owner-mark"]
+)
+def test_interrupted_reset_finishes_only_the_retired_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, interruption: str
+) -> None:
+    if interruption in {"without-birthtime", "after-owner-mark"}:
+        monkeypatch.setattr(
+            _data_removal,
+            "directory_identity",
+            lambda path, status: (status.st_dev, status.st_ino, None),
+        )
+
+    install = _install(tmp_path / "app")
+    data = Path(str(install.server_data_directory))
+    data.mkdir()
+    (data / "old").write_bytes(b"old")
+    starts: list[Installation] = []
+    stops: list[Installation] = []
+
+    def start(candidate: Installation) -> SimpleNamespace:
+        starts.append(candidate)
+        data.mkdir(exist_ok=True)
+        return SimpleNamespace(ok=True)
+
+    def stop(candidate: Installation) -> SimpleNamespace:
+        stops.append(candidate)
+        return SimpleNamespace(ok=True)
+
+    def fail_cleanup(path: Path) -> None:
+        (path / "old").unlink()
+        raise PermissionError("busy")
+
+    save = DataRemoval._save
+
+    def fail_after_rename(removal: DataRemoval) -> None:
+        if removal.detached:
+            raise InterruptedError
+        save(removal)
+
+    with monkeypatch.context() as patch:
+        if interruption == "before-marker":
+            patch.setattr(DataRemoval, "_save", fail_after_rename)
+        if interruption == "without-birthtime":
+            remove_entry = tree_move.remove_tree
+
+            def fail_after_entry(path: Path, *, within: Path) -> None:
+                remove_entry(path, within=within)
+                raise PermissionError("cleanup interrupted")
+
+            patch.setattr(tree_move, "remove_tree", fail_after_entry)
+        if interruption == "after-owner-mark":
+            rmdir = Path.rmdir
+
+            def fail_after_mark(path: Path) -> None:
+                if path.name.startswith(".vbot-removed-"):
+                    assert list(path.iterdir()) == []
+                    raise PermissionError("directory temporarily busy")
+                rmdir(path)
+
+            patch.setattr(Path, "rmdir", fail_after_mark)
+        with pytest.raises(
+            InterruptedError if interruption == "before-marker" else ApplicationError
+        ):
+            uninstall(
+                install,
+                mode=RemovalMode.DATA,
+                server_state=lambda _: "running",
+                start=start,
+                stop=stop,
+                remove_tree=fail_cleanup,
+            )
+    # A server can use the address again before the operator retries cleanup.
+    with server_control_claim(data, 8439):
+        (data / "fresh").write_bytes(b"keep")
+        if interruption == "after-owner-mark":
+            (retired,) = tmp_path.glob(".vbot-removed-*")
+            late = retired / "unexpected"
+            late.write_bytes(b"keep")
+            with pytest.raises(ApplicationError):
+                uninstall(install, mode=RemovalMode.DATA, start=start, stop=stop)
+            assert late.read_bytes() == b"keep"
+            late.unlink()
+        uninstall(
+            install,
+            mode=RemovalMode.DATA,
+            server_state=lambda _: pytest.fail("checking the new data for removal"),
+            start=start,
+            stop=stop,
+        )
+        assert (data / "fresh").read_bytes() == b"keep"
+    assert starts == stops == [install]
+    assert not (install.root / "data-removal.json").exists()
+    assert not list(tmp_path.glob(".vbot-removed-*"))
+
+
+@pytest.mark.parametrize("mode", [RemovalMode.DATA, RemovalMode.ALL])
+@pytest.mark.parametrize("recycled_inode", [False, True])
+def test_pending_removal_leaves_a_replacement_server_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: RemovalMode, recycled_inode: bool
+) -> None:
+    if recycled_inode:
+        monkeypatch.setattr(_data_removal, "directory_identity", lambda path, status: (1, 2, None))
+    install = _install(tmp_path / "app")
+    data = Path(str(install.server_data_directory))
+    data.mkdir()
+
+    def interrupted(_: Installation) -> SimpleNamespace:
+        raise InterruptedError
+
+    with pytest.raises(InterruptedError):
+        uninstall(
+            install,
+            mode=mode,
+            platform="linux",
+            server_state=lambda _: "running",
+            stop=interrupted,
+            exit_host=lambda _: None,
+        )
+
+    data.rename(tmp_path / "original")
+    with server_control_claim(data, 8420):
+
+        def unexpected(_: Installation) -> SimpleNamespace:
+            pytest.fail("stopping the replacement or removing its services")
+
+        monkeypatch.setattr(services, "remove_for_uninstall", unexpected)
+        with pytest.raises(ApplicationError):
+            uninstall(
+                install,
+                mode=mode,
+                platform="linux",
+                server_state=lambda _: "running",
+                stop=unexpected,
+                exit_host=unexpected,
+            )
+        assert server_control.live_server_ports(data) == (8420,)
+        assert (tmp_path / "original").is_dir()
+
+
+@pytest.mark.parametrize(
+    ("platform", "had_data"),
+    [("win32", True), ("linux", True), ("linux", False)],
+)
+def test_retrying_full_uninstall_preserves_data_created_after_retirement(
+    tmp_path: Path,
+    platform: str,
+    had_data: bool,
+) -> None:
+    install = _install(tmp_path / "app")
+    (install.root / "versions").mkdir()
+    data = Path(str(install.server_data_directory))
+    if had_data:
+        data.mkdir()
+        (data / "old").write_bytes(b"retire")
+    (install.root / "unins000.exe").touch()
+    (install.root / "unins000.dat").touch()
+    targets: list[Path] = []
+
+    def remove_application(path: Path) -> None:
+        targets.append(path)
+        if len(targets) == 1:
+            # A recursive remover has already deleted the in-tree transaction record.
+            (install.root / "data-removal.json").unlink(missing_ok=True)
+            raise OSError("application removal interrupted")
+
+    def remove_tree(path: Path) -> None:
+        if path == install.root:
+            remove_application(path)
+        else:
+            integration._remove_tree(path)
+
+    def remove() -> None:
+        uninstall(
+            install,
+            mode=RemovalMode.ALL,
+            platform=platform,
+            runner=lambda command: CommandRun(3, "", ""),
+            stop=lambda _: SimpleNamespace(ok=True),
+            exit_host=lambda _: None,
+            launcher=remove_application,
+            remove_tree=remove_tree,
+        )
+
+    with pytest.raises(OSError):
+        remove()
+    data.mkdir()
+    (data / "fresh").write_bytes(b"keep")
+    remove()
+    target = install.root if platform == "linux" else install.root / "unins000.exe"
+    assert targets == [target, target]
+    assert (data / "fresh").read_bytes() == b"keep"
+
+    # A previous-generation installer can reuse even the same empty application
+    # directory without knowing about receipts. Its versions tree is a new one.
+    (install.root / "versions").rename(tmp_path / "retired-versions")
+    (install.root / "versions").mkdir()
+    remove()
+    assert not data.exists()
 
 
 @pytest.mark.parametrize("mode", ["application", "data", "all"])
@@ -335,7 +544,7 @@ def test_data_removal_requires_every_server_claim_to_be_released(
         raise PermissionError("cannot enumerate claims")
 
     if claim == "unreadable":
-        monkeypatch.setattr(integration, "live_server_ports", unavailable)
+        monkeypatch.setattr(server_control, "live_server_ports", unavailable)
     with server_control_claim(data, 8439), pytest.raises(ApplicationError):
         uninstall(
             install,
@@ -348,3 +557,16 @@ def test_data_removal_requires_every_server_claim_to_be_released(
 
     assert sentinel.read_bytes() == b"keep"
     assert install.root.is_dir()
+    # A refused deletion must not force a later app-only uninstall to remove data.
+    (install.root / "unins000.exe").touch()
+    (install.root / "unins000.dat").touch()
+    kept = uninstall(
+        install,
+        mode=RemovalMode.APPLICATION,
+        platform="win32",
+        runner=lambda _: CommandRun(3, "", ""),
+        stop=lambda _: SimpleNamespace(ok=True),
+        exit_host=lambda _: None,
+        launcher=lambda _: None,
+    )
+    assert kept["data_preserved"] and sentinel.read_bytes() == b"keep"

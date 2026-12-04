@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from cli.application import processes
+from cli.application._data_removal import DataRemoval, finish_data_removal, finished_data_removal
 from cli.application.autostart import Runner, autostart, same_path
 from cli.application.state import (
     ApplicationError,
@@ -28,7 +29,7 @@ from cli.application.state import (
 )
 from cli.server_management import ServerState
 from core.utils.file_status import exists_strict
-from core.utils.server_control import live_server_ports, process_started
+from core.utils.server_control import process_started
 
 _LOGGER = logging.getLogger("vbot.application.integration")
 
@@ -222,13 +223,17 @@ def uninstall(
             raise ApplicationError(
                 f"Update {pending[0].id} is still active; wait for it before removing vBot"
             )
+        finished = finished_data_removal(install.root) if mode is RemovalMode.ALL else None
+        removal = DataRemoval.pending(install.root, data, mode.value) if finished is None else None
+        # A pending request may only stop a server on its original data tree.
+        moved = removal is not None and removal.moved()
         if mode is not RemovalMode.DATA:
             exit_host(install)
         with exclusive(install.root, "operation", timeout=5):
+            # The record survives the retired tree. Repeating a removal must
+            # never discard the fresh data a new server created at the same path.
             was_running = False
-            if install.owns_server and mode is RemovalMode.DATA:
-                # A reset keeps the server's prior state, so a busy server must never
-                # be taken for a stopped one and have its data deleted underneath it.
+            if mode is RemovalMode.DATA and not moved:
                 state = server_state(install)
                 if state == "unresponsive":
                     raise ApplicationError(
@@ -241,6 +246,9 @@ def uninstall(
                         "so vBot data was not reset"
                     )
                 was_running = state == "running"
+            if mode in {RemovalMode.DATA, RemovalMode.ALL} and removal is None and finished is None:
+                assert data is not None
+                removal = DataRemoval.begin(install.root, data, mode.value, restart=was_running)
             if install.owns_server and (was_running or mode is not RemovalMode.DATA):
                 result = stop(install)
                 if not result.ok:
@@ -248,36 +256,27 @@ def uninstall(
                         "Application removal aborted because the server could not stop: "
                         f"{result.message}"
                     )
-            removed_data = False
             if mode is not RemovalMode.DATA:
                 from cli.application.services import remove_for_uninstall
 
                 remove_for_uninstall(install)
-            if mode in {RemovalMode.DATA, RemovalMode.ALL}:
-                assert data is not None  # Validated before any changes above.
-                try:
-                    claims = live_server_ports(data)
-                except OSError as exc:
-                    raise ApplicationError(
-                        "Application data removal aborted: server claims could not be checked"
-                    ) from exc
-                if claims:
-                    raise ApplicationError(
-                        f"Application data is still in use by a server on ports: {claims}"
-                    )
-                if exists_strict(data):
-                    remove_tree(data)
-                    removed_data = True
-            if mode is RemovalMode.DATA:
-                restarted = False
-                if was_running:
+            restarted = False
+            if removal is not None:
+                removal.detach()
+                if removal.restart:
                     result = start(install)
                     if not result.ok:
                         raise ApplicationError(
                             "Application data was reset, but the server could not restart: "
-                            f"{result.message}"
+                            f"{result.message}. Retry vbot uninstall --data-only --yes."
                         )
                     restarted = True
+                    removal.restarted()
+                removal.finish(remove_tree)
+            removed_data = removal is not None if finished is None else finished
+            if mode is RemovalMode.ALL and finished is None:
+                finish_data_removal(install.root, removed_data)
+            if mode is RemovalMode.DATA:
                 return {
                     "ok": True,
                     "completed": True,

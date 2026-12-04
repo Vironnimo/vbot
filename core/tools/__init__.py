@@ -390,7 +390,6 @@ _SUBMODULES = frozenset(
         "_public_http",
         "_read_arguments",
         "_read_text",
-        "_scratch_identity",
         "_session_recall_results",
         "_shell_arguments",
         "_shell_results",

@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
 import re
 import secrets
+import stat
 import sys
 from collections.abc import Iterator
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Any
@@ -18,7 +20,7 @@ import psutil  # type: ignore[import-untyped]
 
 from core.utils.atomic import atomic_write_bytes
 from core.utils.file_lock import acquire_file_lock, release_file_lock
-from core.utils.file_status import is_dir_strict
+from core.utils.file_status import exists_strict, is_dir_strict, is_link_status, stat_or_none
 
 CONTROL_DIRECTORY_NAME = "runtime"
 CONTROL_TOKEN_HEADER = "X-VBot-Control-Token"
@@ -67,16 +69,89 @@ def _unlock_claim(handle: IO[bytes]) -> None:
 
 
 @contextmanager
-def _server_admission_lock(data_dir: str | Path) -> Iterator[None]:
-    """Serialize new lifetime claims with offline data changes, without waiting."""
-    directory = Path(data_dir).expanduser().resolve() / CONTROL_DIRECTORY_NAME
-    directory.mkdir(parents=True, exist_ok=True)
-    with (directory / "server-admission.lock").open("a+b") as handle:
+def _lock_handle(handle: IO[bytes]) -> Iterator[None]:
+    with handle:
         acquire_file_lock(handle.fileno())
         try:
             yield
         finally:
             _unlock_claim(handle)
+
+
+@contextmanager
+def _outer_admission(root: Path, *, create: bool) -> Iterator[bool]:
+    """The sibling fence survives replacement of the root and is never unlinked."""
+    key = hashlib.sha256(os.fsencode(os.path.normcase(root.name))).hexdigest()
+    path = root.parent / f".vbot-server-admission-{key}.lock"
+    if create:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    entry = stat_or_none(path, follow_symlinks=False)
+    if entry is not None and (is_link_status(entry) or not stat.S_ISREG(entry.st_mode)):
+        raise OSError(f"Invalid server admission lock: {path}")
+    flags = os.O_RDWR | (os.O_CREAT if create else 0)
+    if sys.platform != "win32":
+        flags |= os.O_NOFOLLOW | os.O_NONBLOCK
+    try:
+        handle = os.fdopen(os.open(path, flags, 0o600), "r+b")
+    except FileNotFoundError:
+        if create:
+            raise
+        yield False
+        return
+    with _lock_handle(handle):
+        yield True
+
+
+@contextmanager
+def _inner_admission(root: Path) -> Iterator[None]:
+    directory = root / CONTROL_DIRECTORY_NAME
+    # Only a server with the outer fence may create a missing root.
+    directory.mkdir(exist_ok=True)
+    with _lock_handle((directory / "server-admission.lock").open("a+b")):
+        yield
+
+
+@contextmanager
+def _server_admission_lock(root: Path, *, server_start: bool = False) -> Iterator[None]:
+    with ExitStack() as locks:
+        new = server_start and not exists_strict(root)
+        outer = locks.enter_context(_outer_admission(root, create=new))
+        if new and not exists_strict(root):
+            from core.storage.layout import initialize_data_directory
+
+            initialize_data_directory(root)
+        locks.enter_context(_inner_admission(root))
+        if not outer:
+            # A reset may have published the sibling fence after our first lookup.
+            # Existing roots otherwise need no write permission in their parent.
+            locks.enter_context(_outer_admission(root, create=False))
+        yield
+
+
+def _require_offline(root: Path) -> None:
+    ports = live_server_ports(root)
+    if ports:
+        raise OSError(
+            "A vBot server still uses this data directory (port "
+            + ", ".join(str(port) for port in ports)
+            + "); stop it before changing the data"
+        )
+
+
+@contextmanager
+def offline_data_removal(root: Path) -> Iterator[None]:
+    """Fence a same-parent rename. Keep the outer lock until the move is recorded."""
+    root = root.resolve()
+    with _outer_admission(root, create=True), ExitStack() as legacy:
+        if is_dir_strict(root):
+            legacy.enter_context(_inner_admission(root))
+            _require_offline(root)
+            if sys.platform == "win32":
+                # An open file in the tree prevents its Windows rename. All new
+                # claims now check the outer lock. Windows also refuses the move
+                # if a legacy server opens its inner or lifetime lock meanwhile.
+                legacy.close()
+        yield
 
 
 @contextmanager
@@ -91,13 +166,7 @@ def offline_data_change(data_dir: str | Path) -> Iterator[None]:
     if not is_dir_strict(root):
         raise FileNotFoundError(f"The data directory does not exist: {root}")
     with _server_admission_lock(root):
-        ports = live_server_ports(root)
-        if ports:
-            raise OSError(
-                "A vBot server still uses this data directory (port "
-                + ", ".join(str(port) for port in ports)
-                + "); stop it before changing the data"
-            )
+        _require_offline(root)
         yield
 
 
@@ -114,7 +183,7 @@ def server_control_claim(data_dir: str | Path, port: int) -> Iterator[ServerCont
     handle: IO[bytes] | None = None
     locked = False
     try:
-        with _server_admission_lock(data_dir):
+        with _server_admission_lock(record_path.parent.parent, server_start=True):
             handle = lock_path.open("a+b")
             acquire_file_lock(handle.fileno())
             locked = True
@@ -335,6 +404,7 @@ __all__ = [
     "live_server_ports",
     "normalize_stop_initiator",
     "offline_data_change",
+    "offline_data_removal",
     "read_server_control",
     "remove_server_control",
     "server_control_claim",

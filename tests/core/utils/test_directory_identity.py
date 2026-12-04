@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from core.tools import _scratch_identity as identity
+from core.utils import directory_identity as identity
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Linux statx ABI")
 
