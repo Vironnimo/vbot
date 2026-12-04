@@ -103,6 +103,15 @@ App's views do: `<SecondaryPane paneKey="runs" storage={client.paneWidthStorage}
 The user can resize it, and the host remembers its width for the page's
 Extension, since the frame has no browser storage of its own.
 
+The frame reloads on every visit, so a page starts empty each time. To show its
+previous state at once, a page stores what it showed with
+`client.viewMemory.write(value)` (a plain JSON object of at most 1 MiB) and
+reads it back with `client.viewMemory.read()` once the init arrived; the host
+keeps it while the application runs and drops it for a new registration. Treat
+it as a starting picture: read the owner's state as usual and replace it
+without a loading state. Give loading text the `loading-delayed` class, which
+shows it only when a read takes longer than 300 ms.
+
 Use the client's owner operation method for Extension state, and the declared
 host capabilities for application actions. Shared controls that access host
 services must receive the matching bridge callback: for example, give `PathField`
@@ -144,7 +153,12 @@ view at the size and position of the component. Bound its container's height.
 </script>
 
 <div style="height: 420px">
-  <SessionEmbed {client} {groupId} participantId={worker.id} presentation="full" />
+  <SessionEmbed
+    {client}
+    {groupId}
+    participantId={worker.id}
+    presentation="full"
+  />
 </div>
 ```
 
@@ -161,10 +175,23 @@ route the activated local fragment in `onReference`. For example:
 
 ```svelte
 <SessionEmbed
-  {client} {groupId} participantId={worker.id}
+  {client}
+  {groupId}
+  participantId={worker.id}
   references={[
-    { prefix: '#', fragment: '#post/', label: 'Board post', first: 0, last: newestPost },
-    { prefix: '@', fragment: '#participant/', label: 'Participant', names: [['Ada', 'p1']] },
+    {
+      prefix: '#',
+      fragment: '#post/',
+      label: 'Board post',
+      first: 0,
+      last: newestPost,
+    },
+    {
+      prefix: '@',
+      fragment: '#participant/',
+      label: 'Participant',
+      names: [['Ada', 'p1']],
+    },
   ]}
   onReference={openRecord}
 />
@@ -233,9 +260,9 @@ handshake, so retained requests cannot act on the next Message or editor.
 ```json
 {
   "all": [
-    {"field": "message_role", "op": "in", "value": ["assistant", "user"]},
-    {"field": "context_tokens", "op": "gte", "value": 1000},
-    {"not": {"run_active": true}}
+    { "field": "message_role", "op": "in", "value": ["assistant", "user"] },
+    { "field": "context_tokens", "op": "gte", "value": 1000 },
+    { "not": { "run_active": true } }
   ]
 }
 ```

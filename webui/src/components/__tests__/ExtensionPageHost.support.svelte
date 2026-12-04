@@ -3,6 +3,7 @@
   import { provideAutosaveContext } from '../../lib/autosave.js';
   import { provideNavigation } from '../../lib/navigation.svelte.js';
   import { provideAppChats } from '../../lib/appChats.svelte.js';
+  import { provideViewMemory } from '../../lib/viewMemory.svelte.js';
 
   let {
     initialDescriptor,
@@ -17,6 +18,8 @@
     embedded = false,
     autosaveContext = null,
     appChats = null,
+    // The App's view memory, when the test checks what a page keeps.
+    viewMemory = null,
   } = $props();
   let descriptor = $state(initialDescriptor);
   let theme = $state(initialContext.theme ?? {});
@@ -30,6 +33,7 @@
   if (autosaveContext) provideAutosaveContext(autosaveContext);
   if (shell) provideNavigation(shell);
   if (appChats) provideAppChats(appChats);
+  if (viewMemory) provideViewMemory(viewMemory);
 
   function subscribeInvalidations(listener) {
     invalidationListeners.push(listener);

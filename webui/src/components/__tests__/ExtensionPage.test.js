@@ -42,6 +42,7 @@ const { createStandaloneNavigation } =
   await import('$lib/navigation.svelte.js');
 const { default: ExtensionPageHost } =
   await import('./ExtensionPageHost.support.svelte');
+const { createViewMemory } = await import('$lib/viewMemory.svelte.js');
 
 const descriptor = {
   extension: 'alpha',
@@ -1027,6 +1028,23 @@ describe('ExtensionPage frame bridge', () => {
       'vbot.secondaryPane.list': 340,
     });
     localStorage.clear();
+  });
+
+  it('hands a revisited page the state it last reported, per registration', () => {
+    const viewMemory = createViewMemory();
+    const page = mountPage({ viewMemory });
+    expect(page.init.viewMemory).toBeNull();
+    const report = (value) =>
+      page.message({ ...page.init, type: 'vbot.extension.view_memory', value });
+    report({ early: true });
+    page.ready();
+    report({ jobs: [1, 2] });
+    report(['not', 'an', 'object']);
+    expect(loadFrame().init.viewMemory).toEqual({ jobs: [1, 2] });
+
+    component.update({ descriptor: { ...descriptor, epoch: 'epoch-b' } });
+    flushSync();
+    expect(loadFrame().init.viewMemory).toBeNull();
   });
 
   it('reads and changes the favorite Models for the page', async () => {
