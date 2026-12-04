@@ -24,7 +24,7 @@ Offline fallback for status, credential reads/writes and unregister requires RPC
 
 ## Format conversion
 
-`convert --yes` runs the JSON document converters (`json-documents.md` -> Document rules) on a loopback target's data directory. It converts `project.json` versions 1 through 3, including archive entries through `sessions.db`. It checks live and archived documents before stopping the target and restarts it after conversion if it was running (`tests/cli/test_data_store.py`).
+`convert --yes` runs the JSON document converters (`json-documents.md` -> Document rules) on a loopback target's data directory. It converts `project.json` versions 1 through 3, including archive entries through `sessions.db`, and, while the retired automation catalogs remain, the automation catalog into `cron/jobs.json` version 2 (`automation/cron.md` -> Modules and lifecycle). It checks live and archived documents before stopping the target and restarts it after conversion if it was running (`tests/cli/test_data_store.py`).
 
 ## Secrets
 
