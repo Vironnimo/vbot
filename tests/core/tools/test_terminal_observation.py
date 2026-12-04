@@ -308,7 +308,7 @@ async def test_a_screen_that_cannot_be_drawn_says_so_and_catches_up_later(
     context = make_context(tmp_path)
     started = await call(terminal_manager, context, {"action": "start", "command": "fake"})
     terminal_id = cast(dict[str, Any], started["data"])["terminal_id"]
-    await _render(terminal_manager, factory, terminal_id, "before\r\n")
+    await _render(terminal_manager, factory, terminal_id, "\x1b[31mbefore\x1b[m\r\n")
     feed = TerminalScreen.feed
     # Multibyte text crosses replay pieces; only the final handover flushes
     # an incomplete byte sequence, as the live reader does at EOF.
@@ -327,6 +327,7 @@ async def test_a_screen_that_cannot_be_drawn_says_so_and_catches_up_later(
         return "out of date" in data.get("note", "")
 
     await eventually(behind)
+    assert "styles" not in await terminal_manager.read(terminal_id)
     # The reply ends at a quiet boundary, which a screen behind its output
     # cannot show; the short timeout ends it instead.
     typing: JsonObject = {"action": "input", "terminal_id": terminal_id, "text": "y"}
@@ -355,6 +356,7 @@ async def test_a_screen_that_cannot_be_drawn_says_so_and_catches_up_later(
         ] and ("out of date" not in data.get("note", ""))
 
     await eventually(caught_up, attempts=600)
+    assert (await terminal_manager.read(terminal_id))["styles"]
     assert (await terminal_manager.read_for_operator(terminal_id))["bracketed_paste"] is True
     info = terminal_manager.terminal(terminal_id, OWNER)
     assert (info.columns, info.rows) == (100, 30)
@@ -762,7 +764,8 @@ async def test_output_persistence_stays_off_loop_ordered_and_owned_until_closed(
 
     monkeypatch.setattr(TerminalLog, "_write", held_write)
     monkeypatch.setattr(TerminalLog, "_close", observed_close)
-    factory.adapters[0].emit("retained output")
+    output = "\x1b[36mretained output\x1b[m"
+    factory.adapters[0].emit(output)
     await entered.wait()
     snapshot = asyncio.create_task(terminal_manager.snapshot(terminal_id, OWNER))
     await asyncio.sleep(0)
@@ -782,10 +785,12 @@ async def test_output_persistence_stays_off_loop_ordered_and_owned_until_closed(
         release.set()
     observed = await snapshot
     assert observed["screen"] == "retained output"
+    assert observed["styles"]
     if ending == "natural":
         factory.adapters[0].finish(0)
         await eventually(lambda: terminal_manager.terminal(terminal_id, OWNER).state == "exited")
+        assert (await terminal_manager.read(terminal_id))["styles"] == observed["styles"]
     await terminal_manager.aclose()
-    assert log_path.read_bytes() == b"retained output"
+    assert log_path.read_bytes() == output.encode()
     assert events.index("written") < events.index("closed")
     assert not raw_log.pending_tasks()

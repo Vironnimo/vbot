@@ -121,6 +121,7 @@ def test_definition_follows_flat_action_conventions_within_its_budget(tmp_path: 
         "data",
         "columns",
         "rows",
+        "row",
         "lines",
         "pattern",
         "timeout",
@@ -137,6 +138,7 @@ def test_definition_follows_flat_action_conventions_within_its_budget(tmp_path: 
         "name",
     }
     assert properties["action"]["enum"] == list(TERMINAL_ACTIONS)
+    assert properties["row"]["minimum"] == 1
     assert (properties["lines"]["default"], properties["timeout"]["default"]) == (30, 60)
     # The cap is stated in the description and applied with a note, not refused.
     assert "maximum" not in properties["timeout"]

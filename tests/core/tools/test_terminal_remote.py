@@ -246,7 +246,7 @@ async def test_remote_terminal_replays_disconnected_output_and_never_restarts_un
     terminal_id = started["data"]["terminal_id"]
     assert started["data"]["launch_pending"]
     assert not manager.list_for_operator()[0]["computer_online"]
-    factory.adapters[0].emit("\r\noffline output")
+    factory.adapters[0].emit("\r\n\x1b[32moffline output\x1b[m")
     refused = await call(
         manager, context, {"action": "input", "terminal_id": terminal_id, "data": "unsafe"}
     )
@@ -258,6 +258,7 @@ async def test_remote_terminal_replays_disconnected_output_and_never_restarts_un
         return "offline output" in (await manager.read_for_operator(terminal_id))["screen"]
 
     await eventually(replayed)
+    assert (await manager.read(terminal_id))["styles"]
     assert len(factory.adapters) == 1
     assert not manager.list_for_operator()[0]["launch_pending"]
     stopped = await call(manager, context, {"action": "kill", "terminal_id": terminal_id})
@@ -391,7 +392,7 @@ async def test_remote_io_recovers_safe_reads_and_does_not_replay_unconfirmed_inp
     terminal_id = started["data"]["terminal_id"]
     link.fail_next["read"] = transient
     link.fail_next["status"] = transient
-    factory.adapters[0].emit("\r\ncontinued output")
+    factory.adapters[0].emit("\r\n\x1b[32mcontinued output\x1b[m")
 
     async def replayed() -> bool:
         return "continued output" in (await manager.read_for_operator(terminal_id))["screen"]
@@ -412,6 +413,7 @@ async def test_remote_io_recovers_safe_reads_and_does_not_replay_unconfirmed_inp
     # only after the controlled failure, or the first release can fail on the new link.
     await eventually(lambda: "release" not in link.fail_next)
     assert link.native._processes  # the failed release did not abort the server's exit state
+    assert (await manager.read(terminal_id))["styles"]
     if remove:
         link.registry.disconnect(link.connection)
         await link.registry.forget(link.connection.info.id)
@@ -468,7 +470,14 @@ async def test_replacement_desktop_cannot_receive_an_old_terminal_input(
     context = _context(tmp_path, link)
     started = await call(manager, context, {"action": "start", "command": "editor"})
     terminal_id = started["data"]["terminal_id"]
+    factory.adapters[0].emit("\x1b[32mold desktop\x1b[m")
+
+    async def styled() -> bool:
+        return bool((await manager.read(terminal_id)).get("styles"))
+
+    await eventually(styled)
     link.registry.disconnect(link.connection)
+    assert "styles" not in await manager.read(terminal_id)
     await link.native.close()
     with pytest.raises(TerminalManagerError, match="offline"):
         await manager.kill_for_operator(terminal_id)
@@ -482,6 +491,7 @@ async def test_replacement_desktop_cannot_receive_an_old_terminal_input(
     assert factory.adapters[0].writes == []
     # The replacement instance confirms the end, also after the unconfirmed stop.
     await eventually(lambda: manager.list_for_operator()[0]["finished_at"] is not None)
+    assert "styles" not in await manager.read(terminal_id)
     assert link.native.active_count == 0
 
 

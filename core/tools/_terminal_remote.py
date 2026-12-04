@@ -48,6 +48,7 @@ class RemoteTerminalAdapter:
         self._pid = int(result["pid"])
         self.metadata = dict(result)
         self.launch_pending = result.get("launch_pending") is True
+        self.output_complete = False
         self._offset = 0
         self._decoder = codecs.getincrementaldecoder("utf-8")("surrogateescape")
         self._missing_launch = False
@@ -134,6 +135,10 @@ class RemoteTerminalAdapter:
         self._offset = next_offset
         self._eof = result.get("eof") is True
         self._read_error = str(result["error"]) if result.get("error") else None
+        if self._eof:
+            # A replaced Desktop or an unknown process can end the Session
+            # without ever delivering the last bytes of its screen.
+            self.output_complete = result.get("missing") is not True and self._read_error is None
         if self._missing_launch:
             raise RuntimeError("The Desktop has no process for this unconfirmed launch")
         text = self._decoder.decode(data, final=self._eof)

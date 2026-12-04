@@ -6,7 +6,7 @@ import copy
 import hashlib
 import itertools
 from collections import deque
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, cast
 
 import pyte
 from pyte import charsets
@@ -18,6 +18,7 @@ from ._terminal_cells import (
     _render_buffer_line,
     _style_sequence,
     _visible_cells,
+    _visual_row,
 )
 from ._terminal_control import SignalScanner as SignalScanner
 from ._terminal_control import _EmulatorStream, _GuardedScreen
@@ -26,7 +27,11 @@ from ._terminal_vt_types import (
     _ALTERNATE_SCREEN_MODES,
     _APPLICATION_CURSOR_MODE,
     _BRACKETED_PASTE_MODE,
+    _CURSOR_SHAPES,
     _FOCUS_REPORTING_MODE,
+    VisualColors,
+    VisualScreen,
+    _Cell,
 )
 from ._terminal_vt_types import FOCUS_IN_REPORT as FOCUS_IN_REPORT
 from ._terminal_vt_types import FOCUS_OUT_REPORT as FOCUS_OUT_REPORT
@@ -157,11 +162,14 @@ class TerminalEmulator:
         return hash(
             (
                 tuple(self._row_keys),
+                screen.colors,
                 cursor.x,
                 cursor.y,
                 cursor.hidden,
+                screen.cursor_style if not cursor.hidden else None,
                 self._next_line,
                 screen.alternate_active,
+                pyte.modes.DECSCNM in screen.mode,
                 self.title,
             )
         )
@@ -198,27 +206,69 @@ class TerminalEmulator:
         while lines and not lines[-1]:
             lines.pop()
         position = None if cursor.hidden else (cursor.y + 1, min(cursor.x + 1, screen.columns))
+        signature, has_styles = self._signature()
         return ScreenObservation(
-            self._signature(),
+            signature,
             "\n".join(lines),
             position,
             self._next_line,
             self._history[0].number if self._history else self._next_line,
             self._next_line + screen.primary_cursor_row,
+            has_styles,
         )
 
-    def _signature(self) -> str:
-        """Compare visible cells, including selection styles, without cursor blink."""
+    def visual(self, hidden_rows: tuple[int, ...] = ()) -> VisualScreen:
+        screen = self._screen
+        cursor = screen.cursor
+        hidden = frozenset(hidden_rows)
+        return VisualScreen(
+            screen.columns,
+            screen.lines,
+            None
+            if cursor.hidden or cursor.y in hidden
+            else (cursor.y + 1, min(cursor.x + 1, screen.columns)),
+            pyte.modes.DECSCNM in screen.mode,
+            tuple(
+                () if y in hidden else _visual_row(screen.buffer[y], screen.columns)
+                for y in range(screen.lines)
+            ),
+            colors=screen.colors,
+            cursor_shape=_CURSOR_SHAPES[screen.cursor_style],
+            cursor_blink=bool(screen.cursor_style % 2) if screen.cursor_style else None,
+        )
+
+    def visual_window(self, padding: int) -> tuple[str, list[tuple[int, int]], bool]:
+        return self.model_window(self._next_line, self.rows, padding)
+
+    def _signature(self) -> tuple[str, bool]:
+        """Compare visible cells, collecting whether any need a styled observation."""
         digest = hashlib.sha256()
-        default = self._screen.default_char
+        screen = self._screen
+        colors = screen.colors
+        has_styles = (
+            colors.foreground is not None
+            or colors.background is not None
+            or (colors.cursor is not None and not screen.cursor.hidden)
+        )
+        if colors != VisualColors():
+            digest.update(repr(screen.colors).encode("ascii"))
+        if pyte.modes.DECSCNM in screen.mode:
+            digest.update(b"DECSCNM")
+            has_styles = True
+        if screen.cursor_style and not screen.cursor.hidden:
+            digest.update(f"DECSCUSR:{screen.cursor_style}".encode("ascii"))
+            has_styles = True
+        default = screen.default_char
         for row in range(self.rows):
-            line = self._screen.buffer[row]
+            line = screen.buffer[row]
             cells = [
                 (column, line[column]) for column in range(self.columns) if line[column] != default
             ]
             if cells:
                 digest.update(repr((row, cells)).encode("utf-8"))
-        return digest.hexdigest()
+                if not has_styles:
+                    has_styles = any(cast(_Cell, cell).has_visible_style() for _, cell in cells)
+        return digest.hexdigest(), has_styles
 
     def model_window(
         self, start: int, count: int, padding: int
@@ -377,6 +427,16 @@ class TerminalEmulator:
         """
         screen = self._screen
         parts = ["\x1bc", "\x1b[?25l", "\x1b[0m", "\x1b[2J", "\x1b[H"]
+        # RIS does not restore xterm's theme. A recovering viewer can still
+        # have overrides the program since reset while its stream was incomplete.
+        parts.extend(f"\x1b]{code}\x1b\\" for code in (104, 110, 111, 112))
+        colors = screen.colors
+        if colors.palette:
+            pairs = ";".join(f"{index};{color}" for index, color in colors.palette)
+            parts.append(f"\x1b]4;{pairs}\x1b\\")
+        for code, color in ((10, colors.foreground), (11, colors.background), (12, colors.cursor)):
+            if color is not None:
+                parts.append(f"\x1b]{code};{color}\x1b\\")
         if self._history:
             parts.append("\r\n".join(line.text for line in self._history))
             parts.append("\r\n")
@@ -406,9 +466,11 @@ class TerminalEmulator:
                     active_style = style
                 parts.append(text)
         cursor = screen.cursor
+        if screen.cursor_style:
+            parts.append(f"\x1b[{screen.cursor_style} q")
         parts.extend(
             (
-                "\x1b[0m",
+                _style_sequence(cursor.attrs) if cursor.attrs != screen.default_char else "\x1b[0m",
                 f"\x1b[{cursor.y + 1};{cursor.x + 1}H",
                 "\x1b[?25l" if cursor.hidden else "\x1b[?25h",
             )
@@ -471,6 +533,13 @@ class TerminalEmulator:
         self._history_cells.clear()
 
     def _cleared(self) -> None:
+        # The erased first row no longer continues a soft wrap from scrollback.
+        # Otherwise a token drawn on the fresh screen can appear glued to old text.
+        if self._history and self._history[-1].wrapped:
+            last = self._history[-1]
+            self._history[-1] = last._replace(text=last.text.rstrip(), wrapped=False)
+            if self._history_cells:
+                self._history_cells[-1].wrapped = False
         # Everything drawn on a cleared screen is new: after input, the
         # pattern matches from the cleared screen on.
         if self._match_start is not None:

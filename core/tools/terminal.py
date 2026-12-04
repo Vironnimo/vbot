@@ -623,7 +623,11 @@ async def _started_result(
         if await _screen_allowed(terminal_manager, context, terminal_id, owner):
             _acknowledge_after_persistence(terminal_manager, context, owner, snapshot)
             data = _screen_result(snapshot, view="start", unseen_from=_unseen_from(snapshot))
-            shown_nothing = data.get("screen") == "" and not snapshot.get("screen_behind")
+            shown_nothing = (
+                data.get("screen") == ""
+                and not data.get("styles")
+                and not snapshot.get("screen_behind")
+            )
         else:
             current = _terminal_info(terminal_manager, terminal_id)
             data = {**_terminal_facts(current, owner), "note": screen_hidden_note()}
@@ -792,7 +796,9 @@ async def _handle_status(
     holders = await _subagent_holders(subagents, owner, [info])
     snapshot = None
     if await _screen_allowed(terminal_manager, context, terminal_id):
-        snapshot = await terminal_manager.read(terminal_id, lines=lines, start_line=start_line)
+        snapshot = await terminal_manager.read(
+            terminal_id, lines=lines, start_line=start_line, row=arguments.get("row", 1)
+        )
     if snapshot is None or not await _screen_allowed(terminal_manager, context, terminal_id):
         info = _terminal_info(terminal_manager, terminal_id)
         facts = {**_terminal_facts(info, owner), **_attachment_fields(info, owner, holders)}
@@ -1195,6 +1201,8 @@ async def _handle_kill(
         data["note"] = "The program had already ended; nothing was stopped."
         if await _screen_allowed(terminal_manager, context, terminal_id, owner):
             data["screen"] = snapshot.get("screen") or ""
+            if snapshot.get("styles"):
+                data["styles"] = snapshot["styles"]
         else:
             _with_notes(data, [screen_hidden_note()])
     return tool_success(data)
@@ -1300,6 +1308,7 @@ def register_terminal_tool(
             "parameters.computer_id",
             "parameters.workdir",
             "parameters.lines",
+            "parameters.row",
         ),
         # Answers password prompts; the length limit applies to the real value.
         secret_sinks={"text": "terminal", "data": "terminal"},

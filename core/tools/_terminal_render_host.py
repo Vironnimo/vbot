@@ -9,14 +9,14 @@ subinterpreter can start.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import Any
+
+from core.secrets._references import EMPTY_MASKER, SecretMasker
 
 from ._interpreter_host import DEFAULT_WORKERS, HostedObject, InterpreterHost
 from ._terminal_state import TERMINAL_MAX_ROWS
-from ._terminal_vt_types import EmulatorUpdate, ScreenObservation
-
-if TYPE_CHECKING:
-    from core.secrets.agent_secrets import SecretMasker
+from ._terminal_vt_types import EmulatorUpdate, ScreenObservation, VisualScreen
+from ._terminal_workers import TERMINAL_VISUAL_WORKERS
 
 
 class TerminalScreen:
@@ -43,24 +43,60 @@ class TerminalScreen:
         self.rows = rows
 
     async def observe(
-        self, masker: SecretMasker | None = None, *, running: bool = False
+        self,
+        masker: SecretMasker | None = None,
+        *,
+        running: bool = False,
+        capture_keys: bool = False,
     ) -> ScreenObservation:
         observation: ScreenObservation = await self._emulator.call("observe")
-        if masker and observation.screen:
+        if masker is not None and (masker or observation.has_styles) and observation.screen:
             display = await self.guard_rows(
-                observation.screen, observation.screen_start_line, masker, running=running
+                observation.screen,
+                observation.screen_start_line,
+                masker,
+                running=running,
+                capture_keys=capture_keys,
             )
             return observation._replace(screen=display)
         return observation
 
     async def guard_rows(
-        self, display: str, start: int, masker: SecretMasker, *, running: bool
+        self,
+        display: str,
+        start: int,
+        masker: SecretMasker,
+        *,
+        running: bool,
+        capture_keys: bool = False,
     ) -> str:
         """Callers hold the Session lock across the rendered view and its source window."""
         source, spans, open_end = await self._emulator.call(
-            "model_window", start, display.count("\n") + 1, masker.window_context
+            "model_window", start, display.count("\n") + 1, max(256, masker.window_context)
         )
-        return masker.guard_rows(source, spans, display, growing=running and open_end)
+        return await TERMINAL_VISUAL_WORKERS.run(
+            masker.guard_rows,
+            source,
+            spans,
+            display,
+            growing=running and open_end,
+            capture_keys=capture_keys,
+        )
+
+    async def visual(
+        self, masker: SecretMasker | None = None, *, running: bool = False
+    ) -> VisualScreen:
+        """Callers hold the Session lock until masking and cell capture both finish."""
+        masker = masker or EMPTY_MASKER
+        # A newly recognized API key can start above a wrapped viewport. 256
+        # characters cover the longest shape in api_key_rules.json plus a delimiter.
+        padding = max(256, masker.window_context)
+        source, spans, open_end = await self._emulator.call("visual_window", padding)
+        hidden = await TERMINAL_VISUAL_WORKERS.run(
+            masker.protected_rows, source, spans, growing=running and open_end
+        )
+        view: VisualScreen = await self._emulator.call("visual", hidden)
+        return view
 
     async def screen_text(self) -> str:
         text: str = await self._emulator.call("screen_text")
@@ -73,11 +109,12 @@ class TerminalScreen:
         limit: int,
         masker: SecretMasker | None = None,
         running: bool = False,
+        capture_keys: bool = False,
     ) -> dict[str, Any]:
         page: dict[str, Any] = await self._emulator.call("page", start_line=start_line, limit=limit)
         if masker and page["text"]:
             page["text"] = await self.guard_rows(
-                page["text"], page["start_line"], masker, running=running
+                page["text"], page["start_line"], masker, running=running, capture_keys=capture_keys
             )
         return page
 

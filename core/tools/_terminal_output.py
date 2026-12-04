@@ -11,9 +11,9 @@ from collections.abc import Awaitable, Callable, Coroutine, Sequence
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from core.tools._terminal_vt_types import (
-    EmulatorUpdate,
-)
+from core.secrets._references import EMPTY_MASKER, SecretMasker
+from core.tools._terminal_vt_types import EmulatorUpdate, ScreenObservation, VisualScreen
+from core.tools.contracts import ToolContractError
 from core.tools.terminal_backend import TerminalAdapter
 from core.utils.logging import get_logger
 from core.utils.paths import model_path
@@ -31,7 +31,7 @@ from ._terminal_state import (
     TerminalSessionServices,
     _attention_data,
 )
-from ._terminal_workers import TerminalWorkers
+from ._terminal_workers import TERMINAL_VISUAL_WORKERS, TerminalWorkers
 
 _READ_CHUNK_CHARS = 4096
 _REPLAY_PIECE_BYTES = 1 << 20
@@ -42,6 +42,12 @@ _CLEARS_KEPT = 64
 _SURROGATE = re.compile("[\ud800-\udfff]")
 
 _LOGGER = get_logger("tools.terminal_manager")
+
+
+def _viewport_styles(frame: VisualScreen, row: int, terminal_id: str) -> dict[str, Any]:
+    from ._terminal_styles import viewport_styles
+
+    return viewport_styles(frame, row, terminal_id)
 
 
 class TerminalOutput:
@@ -56,6 +62,7 @@ class TerminalOutput:
         lock: asyncio.Lock,
         services: TerminalSessionServices,
         finished: Callable[[], bool],
+        visual_available: Callable[[], bool],
         background: Callable[[Coroutine[Any, Any, None], str], asyncio.Task[None]],
         replaced: Callable[[EmulatorUpdate | None, int | None], Awaitable[None]],
     ) -> None:
@@ -66,6 +73,7 @@ class TerminalOutput:
         # Order incoming frames with the native resize that determines their geometry.
         self.geometry_lock = asyncio.Lock()
         self._services = services
+        self._visual_available = visual_available
         self._finished = finished
         self._background = background
         self._replaced = replaced
@@ -150,7 +158,13 @@ class TerminalOutput:
             )
 
     async def snapshot(
-        self, info: TerminalInfo, idle_reason: str | None, *, lines: int, start_line: int | None
+        self,
+        info: TerminalInfo,
+        idle_reason: str | None,
+        *,
+        lines: int,
+        start_line: int | None,
+        row: int = 1,
     ) -> dict[str, Any]:
         """Return the screen, one history page and the facts an Agent result shows.
 
@@ -162,11 +176,23 @@ class TerminalOutput:
         ``log_end_line`` the first history line it lacks when known. ``screen_behind``
         is the rendering error while the screen misses output.
         """
-        masker = self._services.masker
+        masker = self._services.masker or EMPTY_MASKER
+        if not 1 <= row <= info.rows:
+            raise ToolContractError(f"row must be between 1 and {info.rows} for this viewport.")
         page = await self.screen.page(
-            start_line=start_line, limit=lines, masker=masker, running=not info.finished
+            start_line=start_line,
+            limit=lines,
+            masker=masker,
+            running=not info.finished,
+            capture_keys=True,
         )
-        observation = await self.screen.observe(masker, running=not info.finished)
+        observation = await self.screen.observe(
+            masker, running=not info.finished, capture_keys=True
+        )
+        if start_line is None:
+            observation = await self.styled_observation(
+                observation, masker, running=not info.finished, row=row
+            )
         data: dict[str, Any] = {
             "terminal_id": self.terminal_id,
             "computer_id": info.computer_id,
@@ -205,6 +231,8 @@ class TerminalOutput:
                 self.clear_count,
             ),
         }
+        if observation.styles:
+            data["styles"] = observation.styles
         observed = self.observed
         if observed is not None and observed.resize_count < self.resize_count:
             data["size_change"] = {
@@ -228,6 +256,23 @@ class TerminalOutput:
         data["program"] = info.program
         data["stopped"] = info.stopped
         return data
+
+    async def styled_observation(
+        self,
+        observation: ScreenObservation,
+        masker: SecretMasker | None,
+        *,
+        running: bool,
+        row: int = 1,
+    ) -> ScreenObservation:
+        """Attach visible styles from this revision under the Session lock."""
+        if not observation.has_styles:
+            return observation
+        if not self.current or self.failure or self.read_failure or not self._visual_available():
+            return observation
+        frame = await self.screen.visual(masker, running=running)
+        styles = await TERMINAL_VISUAL_WORKERS.run(_viewport_styles, frame, row, self.terminal_id)
+        return observation._replace(cursor=frame.cursor, styles=styles or None)
 
     def saw_lines(self, line: int, clears: int) -> None:
         """The attached Agent has now seen every history line above *line* of a

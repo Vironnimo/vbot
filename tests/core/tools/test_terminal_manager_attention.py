@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import threading
 from collections.abc import Callable
@@ -12,6 +13,7 @@ from typing import Any
 
 import pytest
 
+import core.tools._terminal_notices as terminal_notices
 import core.tools._terminal_output as terminal_output
 import core.tools._terminal_session as terminal_session
 import core.tools._terminal_state as terminal_state
@@ -72,12 +74,15 @@ async def _agent_input(
 
 @pytest.mark.asyncio
 async def test_operator_activity_wakes_the_attached_agent_session(
-    delivering_manager: Delivering, tmp_path: Path
+    delivering_manager: Delivering, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     manager, factory, trigger = delivering_manager
     started = await spawn(manager, tmp_path)
     await manager.send_operator_input(started.terminal_id, "look\r")
-    factory.adapters[0].emit("screen changed")
+    monkeypatch.setattr(terminal_notices, "TERMINAL_NOTICE_MESSAGE_CAP_CHARS", 1000)
+    colored = "".join(f"\x1b[38;2;0;0;{n}mx" for n in range(64))
+    text = "".join(f"\x1b[31mline {row:02d} " + "x" * 60 + "\r\n" for row in range(1, 17))
+    factory.adapters[0].emit(text + colored)
     await eventually(lambda: terminal_info(manager, started.terminal_id).attention_revision == 1)
 
     settled = terminal_info(manager, started.terminal_id)
@@ -86,6 +91,19 @@ async def test_operator_activity_wakes_the_attached_agent_session(
     assert settled.attention.kind == "idle"
     await eventually(lambda: len(trigger.submissions) == 1)
     assert trigger.submissions[0][0] == (owner().address,)
+    body = trigger.submissions[0][1]["body"]
+    assert len(body) <= 1000 and "line 16 " in body and "x" * 64 in body
+    sample = json.loads(body.splitlines()[-1].split(": ", 1)[1])
+    assert sample["cells"] and sample["next_request"]["terminal_id"] == started.terminal_id
+    shown = sample["next_request"]["row"]
+    assert shown > 1 and f"line {shown:02d} " in body
+    assert all(
+        int(position.split(" ")[0][1:]) >= shown
+        for positions in sample["cells"].values()
+        for position in positions
+    )
+    styles = (await manager.read(started.terminal_id))["styles"]
+    assert sample["cells"].keys() < styles["cells"].keys()
 
 
 @pytest.mark.asyncio
@@ -114,7 +132,7 @@ async def test_attention_auto_delivers_and_manual_ack_cancels_exactly_once(
     manager, factory, trigger = delivering_manager
     started = await spawn(manager, tmp_path)
     await _agent_input(manager, started, text="do work", key="enter")
-    factory.adapters[0].emit("working...\r\nREADY> ")
+    factory.adapters[0].emit("working...\r\n\x1b[32mREADY>\x1b[m ")
     await eventually(lambda: len(trigger.submissions) == 1)
 
     args, kwargs = trigger.submissions[0]
@@ -126,6 +144,8 @@ async def test_attention_auto_delivers_and_manual_ack_cancels_exactly_once(
     assert "can still be working" in body
     assert "\n```text\nworking...\nREADY>\n```\n" in body
     assert f'terminal_id "{terminal_id}"' in body
+    styles = (await manager.read(terminal_id))["styles"]
+    assert json.loads(body.splitlines()[-1].split(": ", 1)[1]) == styles
     attention = terminal_info(manager, started.terminal_id).attention
     assert attention is not None
     assert (attention.kind, attention.details["reason"]) == ("idle", "quiet")
@@ -149,6 +169,8 @@ async def test_attention_auto_delivers_and_manual_ack_cancels_exactly_once(
     factory.adapters[0].finish(0)
     await eventually(lambda: len(trigger.submissions) == 2)
     assert trigger.submissions[1][1]["origin_run_id"] == context.run_id
+    exit_body = trigger.submissions[1][1]["body"]
+    assert json.loads(exit_body.splitlines()[-1].split(": ", 1)[1]) == styles
 
 
 @pytest.mark.asyncio
@@ -705,13 +727,14 @@ async def test_a_blinking_view_is_no_work_while_it_toggles(
     await clock.advance(TEST_ACTIVITY_QUIET_SECONDS / 2)
     await show(cursor_on)
     await clock.advance(TEST_ACTIVITY_QUIET_SECONDS / 2)
-    await _turns()
-    # One quiet period after the last real change, although the view kept toggling.
-    assert terminal_info(manager, terminal_id).state == "ready"
-    ended = await manager.wait_for_reply(
-        terminal_id, owner(), seconds=0, after_quiet=int(sent["quiet_boundaries"])
-    )
+    # The fake clock stays at exactly one quiet period after the last real
+    # change. Wait for the styled observation to finish on its worker.
+    async with asyncio.timeout(2):
+        ended = await manager.wait_for_reply(
+            terminal_id, owner(), seconds=1, after_quiet=int(sent["quiet_boundaries"])
+        )
     assert ended == "quiet"
+    assert terminal_info(manager, terminal_id).state == "ready"
 
     await clock.advance(TEST_ACTIVITY_QUIET_SECONDS * 2)
     await show(cursor_off)
@@ -889,7 +912,7 @@ async def test_terminal_failure_keeps_the_program_until_it_ends_then_delivers_it
     started = await spawn(manager, tmp_path)
     terminal_id = started.terminal_id
     adapter = factory.adapters[0]
-    adapter.emit("partial output\r\n")
+    adapter.emit("\x1b[33mpartial output\x1b[m\r\n")
     await eventually(lambda: terminal_info(manager, terminal_id).screen_revision > 0)
 
     if failing == "read":
@@ -943,6 +966,7 @@ async def test_terminal_failure_keeps_the_program_until_it_ends_then_delivers_it
     await eventually(delivered)
     body = trigger.submissions[-1][1]["body"]
     assert f"\n```text\n{last_screen}\n```" in body
+    assert "styles" not in await manager.read(terminal_id)
     status = await call(
         manager, make_context(tmp_path), {"action": "status", "terminal_id": terminal_id}
     )

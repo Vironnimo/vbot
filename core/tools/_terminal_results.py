@@ -326,10 +326,12 @@ def _screen_result(
         projected["history"] = history
     if include_screen:
         projected["screen"] = screen if isinstance(screen, str) else ""
+        if snapshot.get("styles"):
+            projected["styles"] = snapshot["styles"]
         cursor = snapshot.get("cursor")
         if (
             projected["state"] == "running"
-            and projected["screen"]
+            and (projected["screen"] or projected.get("styles"))
             and isinstance(cursor, tuple | list)
             and cursor
         ):

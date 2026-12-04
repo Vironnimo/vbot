@@ -7,7 +7,6 @@ from typing import Any, override
 
 import pyte
 
-from ._terminal_cells import _sgr_attributes
 from ._terminal_vt_types import (
     _BRACKETED_PASTE_MODE,
     _CSI_C1,
@@ -396,7 +395,7 @@ class _EmulatorStream(pyte.Stream):
                     if "0" <= char <= "9":
                         if intermediates:
                             valid = False
-                        value = min(max(value, 0) * 10 + ord(char) - 48, 99999)
+                        value = min(max(value, 0) * 10 + ord(char) - 48, _MAX_CSI_VALUE)
                     elif char == ";" or char == ":":
                         # Count sub-parameters too: a single unfinished group can
                         # otherwise retain unbounded values across output chunks.
@@ -488,10 +487,12 @@ class _EmulatorStream(pyte.Stream):
         respond: QueryResponder,
     ) -> None:
         prefix, intermediates, final = sequence
-        params = tuple(min(values[0], _MAX_CSI_VALUE) for values in groups)
+        params = tuple(values[0] for values in groups)
         if intermediates:
             if intermediates == "!" and final == "p" and not prefix:
                 listener.soft_reset()
+            elif intermediates == " " and final == "q" and not prefix:
+                listener.set_cursor_style(params[0])
             elif intermediates == "$" and final == "p":
                 respond(prefix, params, intermediates, final)
             return
@@ -507,10 +508,9 @@ class _EmulatorStream(pyte.Stream):
             # Keyboard protocol and other xterm extensions (CSI > 4 ; 1 m,
             # CSI < u, CSI = 1 u) that a screen does not show.
             return
-        if final == "m" and any(len(values) > 1 for values in groups):
-            params = tuple(min(value, _MAX_CSI_VALUE) for value in _sgr_attributes(groups))
-            if not params:
-                return
+        if final == "m":
+            listener.set_renditions(groups)
+            return
         handler = csi_dispatch.get(final)
         if handler is not None:
             handler(*params)
@@ -518,6 +518,9 @@ class _EmulatorStream(pyte.Stream):
     @staticmethod
     def _dispatch_osc(payload: str, listener: Any) -> None:
         code, _, text = payload.partition(";")
+        if code in {"4", "10", "11", "12", "104", "110", "111", "112"}:
+            listener.set_colors(code, text)
+            return
         if code in ("0", "1"):
             listener.set_icon_name(text)
         if code in ("0", "2"):
