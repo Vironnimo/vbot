@@ -14,10 +14,12 @@ A root map holds at most 16,000 characters (about 4,000 tokens); `.vorch/PROJECT
 
 - When your change would leave a file above budget and larger than before, move material out in the same change so the file ends no larger than it started, beginning with the section you touched: from a root map, task-gated material into a supplementary file of that domain; from `.vorch/PROJECT.md`, facts whose use is confined to one domain into that domain's map; from `.vorch/GLOSSARY.md`, mechanics into the owning maps and terms only one domain uses into that map's Terms.
 - Content that every agent of the domain (for PROJECT.md: every agent) needs stays, even above budget. The budget tells you to look for task-gated material; it is never a reason to split always-needed content, which only forces an extra read.
+- Never meet the budget by compressing: denser prose keeps the same facts in every task's reading and loses meaning. Move task-gated material out instead.
+- The budget is a ceiling, not a target: a root map well under it still holds only what passes Every map change, step 1.
 
 ## Every map change
 
-1. **Place it.** Ask: would an agent working on a different feature of this domain still need this to choose the correct owner or layer, or to avoid breaking a domain-wide invariant? Yes -> root map. No -> supplementary file. Importance does not decide placement: a critical recovery contract of one feature still belongs in a supplementary file.
+1. **Place it.** Name two or three typical tasks in this domain other than yours (for the Secret Store: adding a credential consumer, changing the credential page in Settings, capturing keys from Tool results). Would one of them go wrong without this sentence - choose the wrong owner or layer, or break a domain-wide invariant? Yes -> root map. No -> supplementary file. Importance does not decide placement: a critical recovery contract of one feature still belongs in a supplementary file. Be strictest with the feature you just built or changed: you know its mechanics best and overrate how many tasks need them. Its mechanics go into a supplementary file for that feature; the root map gets at most the contract other code relies on and a References trigger.
 2. **Write it once.** Each fact has one canonical home; elsewhere use a pointer (`see sessions.md -> Interfaces`). When a supplementary file is created or its scope changes, add or sharpen its trigger in the root map's References.
 3. **Write only what you verified** from source, tests, an existing map or `.vorch/PROJECT.md`, or an explicit user decision, never from memory. Keep observations, requirements and proposals distinguishable (`AGENTS.md` -> Interpret documentation). Remove unsupported claims or mark them as unresolved; never turn an unverified claim into a rule to keep it.
 4. **Make the narrow update the work needs:** what changed in ownership, contracts, invariants, gotchas or documented behavior. A record of how the change was made belongs in the commit, not the map.
@@ -31,13 +33,13 @@ For doc-only map work, run no application tests; verify by reading the source, a
 **Root map content** - eligible kinds, not a list of everything to keep there; exact payloads, state transitions and procedures of one feature belong in a supplementary file:
 - Responsibility and boundary: what the domain owns and what it does not.
 - Cross-domain touchpoints: which domains depend on it or feed it.
-- Cross-task contracts other code relies on: public functions, events, API shapes, storage formats, message payloads, return shapes.
+- Cross-task contracts other code relies on: public functions, events, API shapes, storage formats that code outside the owning module reads or writes, message payloads, return shapes.
 - Invariants ("only one active Run per Session") and decision rules ("fix this here, not there").
 - Domain conventions beyond `AGENTS.md`.
 - Constraints and gotchas: non-obvious behavior, fragile areas, earlier failures, security and performance traps.
 - Source-of-truth pointers that let agents verify or extend behavior quickly.
 
-**Supplementary file content:** feature-specific behavior and contracts, exact payload or state-transition detail, recovery matrices, step-by-step procedures ("how to add a Provider"), deep references (endpoint catalogs, probing recipes), and the reasons for Agent-facing text.
+**Supplementary file content:** feature-specific behavior and contracts, exact payload or state-transition detail, recovery matrices, step-by-step procedures ("how to add a Provider"), deep references (endpoint catalogs, probing recipes), and the reasons for Agent-facing text. Also how the domain implements its contract where only its own code depends on that: field-by-field formats it alone reads, cryptography, lock and retry protocols, recovery steps. Consumers need the contract; only agents changing the implementation need its internals.
 
 **Cut:**
 - Inventories of RPCs, methods, fields, settings keys, CLI commands or schemas that restate what callers read in the code or the artifact itself; field-by-field code mirroring; per-component UI inventories.
@@ -97,7 +99,7 @@ Maps use ASCII punctuation: `->` for pointers, `-` for dashes, `...` for ellipse
 **Creating a root map**, when a new domain emerges or a domain has no map:
 1. Identify the boundary: a module or subsystem with a clear responsibility where working without context risks misunderstanding interfaces, ownership or conventions. Use a nested root map only when a child domain has enough independent contracts or gotchas to warrant its own index row.
 2. Gather evidence from `.vorch/PROJECT.md`, related maps, user decisions, source and tests.
-3. Write only the template sections that apply, within the size budget, with task-gated material in supplementary files from the start.
+3. Before writing, list the domain's features and its typical tasks; then place every fact with Every map change, step 1. A feature whose mechanics need more than a few sentences gets its own supplementary file from the start. The root map holds the boundary, consumers, Terms, cross-feature contracts and invariants, and References; write only the template sections that apply. A new root map usually needs well under the size budget: one that starts near it almost certainly holds feature mechanics.
 4. Add the map to the Domain Maps index in `.vorch/PROJECT.md`.
 
 **Restructuring a map** (splitting, merging, renaming, or cleaning up one map):
