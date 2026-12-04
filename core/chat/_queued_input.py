@@ -11,6 +11,7 @@ from core.chat._message_history import (
     _append_input_origin_note,
     _append_reply_surface_note,
 )
+from core.chat._plan_followup import with_plan_sentence
 from core.chat._request_history import _assign_session_image_references
 from core.chat._run_state import (
     RequestBuildInputs,
@@ -157,9 +158,14 @@ async def persist_steering_input(
         session.add_note(SUBAGENT_REPLY_TO_USER_SYSTEM_REMINDER)
     if not request.session_message:
         session.add_note(
-            PARENT_AGENT_STEERING_SYSTEM_REMINDER
-            if request.parent_agent_input
-            else STEERING_SYSTEM_REMINDER
+            with_plan_sentence(
+                PARENT_AGENT_STEERING_SYSTEM_REMINDER
+                if request.parent_agent_input
+                else STEERING_SYSTEM_REMINDER,
+                context.session_snapshot.active_messages,
+                context.run.id,
+                continues_work=context.run.run_kind == RunKind.SYSTEM,
+            )
         )
     message = ChatMessage.user(
         _assign_session_image_references(

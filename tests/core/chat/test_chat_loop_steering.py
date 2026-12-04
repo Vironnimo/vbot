@@ -12,6 +12,7 @@ from typing import Any, cast, override
 import pytest
 
 from core.attachments import AttachmentStore
+from core.chat._plan_followup import STEERING_PLAN_SENTENCE
 from core.chat._queued_input import STEERING_SYSTEM_REMINDER
 from core.chat.block_resolver import ContentBlockResolver
 from core.chat.content_blocks import ContentBlock, MediaBlock
@@ -21,6 +22,7 @@ from core.model_tasks.speech import SpeechError
 from core.providers.errors import NetworkError
 from core.runs import PROVIDER_REQUEST_STATUS_EVENT, RunCancelledError, RunKind, RunStatus
 from core.tools import ToolRegistry, tool_success
+from core.tools.update_plan import register_update_plan_tool
 from tests.core.chat.chat_loop_compaction_test_support import compaction_runtime
 from tests.core.chat.chat_loop_support import (
     PolicyStubAdapter,
@@ -181,6 +183,42 @@ async def test_steer_keeps_same_run_and_follows_complete_tool_batch(
         for e in await runtime.timelines.events(run)
         if e.type == "user_message_persisted"
     ] == [None, items[0].item_id, items[1].item_id]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("open_steps", [True, False], ids=["open-plan", "completed-plan"])
+async def test_steering_into_an_open_plan_asks_to_update_it(
+    tmp_path: Path, open_steps: bool
+) -> None:
+    plan = [
+        {"step": "Fix the bug", "status": "completed"},
+        {"step": "Run the tests", "status": "pending" if open_steps else "completed"},
+    ]
+    plan_call = {"id": "call_plan", "name": "update_plan", "arguments": {"plan": plan}}
+    adapter = SteeringAdapter(
+        [
+            {"content": "", "tool_calls": [plan_call]},
+            *({"content": f"Answer {index}", "tool_calls": None} for index in range(3)),
+        ],
+        steer_requests=range(1, 2),
+    )
+    tools = ToolRegistry()
+    register_update_plan_tool(tools)
+    agent = StubAgent(id="coder", model="openai/gpt-5.2", allowed_tools=["update_plan"])
+    runtime: Any = StubRuntime(data_dir=tmp_path, agent=agent, adapter=adapter, tools=tools)
+    runtime.chat_sessions.create("coder", session_id="one")
+    loop = build_chat_loop(runtime)
+    adapter.loop, adapter.runtime = loop, runtime
+    run = await loop.start_run("coder", "Fix it", session_id="one")
+    await asyncio.wait_for(run.wait(), 10)
+
+    history = runtime.chat_sessions.get(session_address("coder", "one")).load()
+    steer = next(message for message in history if message.content == "Steer 1")
+    assert history[history.index(steer) - 1].content == (
+        f"{STEERING_SYSTEM_REMINDER} {STEERING_PLAN_SENTENCE}"
+        if open_steps
+        else STEERING_SYSTEM_REMINDER
+    )
 
 
 @pytest.mark.asyncio

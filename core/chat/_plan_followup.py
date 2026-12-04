@@ -2,9 +2,9 @@
 
 The plan is the arguments of the Session's last successful ``update_plan`` call
 in canonical Session history (``tools/update_plan.md``); it holds across Runs
-until the Agent replaces it. Chat reads it twice: when a Run ends with open
-steps, and when a Compaction summarizes the call away (``chat/run-execution.md``
--> Open plan steps).
+until the Agent replaces it. Chat reads it when a Run ends with open steps,
+when the user steers a Run that works on it, and when a Compaction summarizes
+the call away (``chat/run-execution.md`` -> Open plan steps, Steering).
 """
 
 from __future__ import annotations
@@ -23,6 +23,8 @@ OPEN_PLAN_STEPS_NOTE = (
     "needed, update the plan. The user has read your previous reply, so your next reply "
     "adds only what changed since then."
 )
+# Appended to a steering reminder while the plan has open steps.
+STEERING_PLAN_SENTENCE = "If it changes your plan, update the plan with update_plan."
 COMPACTED_PLAN_NOTE = (
     "Your plan from update_plan when the conversation above was summarized:\n{steps}\n"
     "Each update_plan call replaces the whole plan, so include every step."
@@ -38,18 +40,35 @@ def open_plan_note(
     (*continues_work*: background results, a goal turn), is reminded; a Run the
     user started for something else never revives an older plan.
     """
-    plan = _current_plan(messages)
-    if plan is None:
-        return None
-    plan_run_id, _message_id, steps = plan
-    if plan_run_id != run_id and not continues_work:
-        return None
     lines = [
         f"{index}. {step.step}" + (" (in_progress)" if step.status == "in_progress" else "")
-        for index, step in enumerate(steps, start=1)
-        if step.status != "completed"
+        for index, step in _open_steps(messages, run_id, continues_work=continues_work)
     ]
     return OPEN_PLAN_STEPS_NOTE.format(steps="\n".join(lines)) if lines else None
+
+
+def with_plan_sentence(
+    reminder: str, messages: Sequence[ChatMessage], run_id: str, *, continues_work: bool
+) -> str:
+    """Add the plan sentence to a steering reminder while Run *run_id* has open plan steps."""
+    if not _open_steps(messages, run_id, continues_work=continues_work):
+        return reminder
+    return f"{reminder} {STEERING_PLAN_SENTENCE}"
+
+
+def _open_steps(
+    messages: Sequence[ChatMessage], run_id: str, *, continues_work: bool
+) -> list[tuple[int, PlanStep]]:
+    """The open steps, numbered as in the plan, of the plan Run *run_id* works on."""
+    plan = _current_plan(messages)
+    if plan is None:
+        return []
+    plan_run_id, _message_id, steps = plan
+    if plan_run_id != run_id and not continues_work:
+        return []
+    return [
+        (index, step) for index, step in enumerate(steps, start=1) if step.status != "completed"
+    ]
 
 
 def retain_plan(checkpoint: ChatMessage, session_messages: Sequence[ChatMessage]) -> ChatMessage:
