@@ -124,6 +124,7 @@ Bundled `vbot-docs` Skill (`resources/skills/vbot-docs/`), the Agents' guide to 
 | `references/skills.md`: Librarian status/undo instructions, including exact start timestamps, foreign homes and historical details after undo | Gives Agents the whole-pass operation and the source of its identity; avoids the former single-home revision recipe and distinguishes recorded history from current effects. |
 | `references/cron.md`: `Chat destinations stay bound to the platform selected when they were saved` and the following selection/retry guidance; `automation retry-delivery` help and output name retained messages and the unchanged future destination | A numeric chat id can identify an unrelated destination after a Channel platform switch. The selected repair must be deliberate, including for completed jobs, and cannot silently redirect healthy snapshots or imply that an uncertain send was absent. |
 | Offline data refusal: `A vBot server still uses this data directory (port ...); stop it before changing the data` | The selected port can already be stopped while another server still uses the same files; the refusal identifies the remaining claim and prevents a destructive retry against live data. |
+| `Invalid server admission lock: ...` | The lock path must be a regular file so the server and the uninstall command can safely exclude each other during data removal. |
 | `vbot-docs` task row `Automations, schedules, events, program tasks, startup, Run results, unread alerts and delivery` | Makes the reference discoverable when the task is an external event rather than a timed schedule. |
 | `references/cron.md`: `For new Sessions of an Identity Agent, --working-project ...` through `Project ids come from vbot project list.` | Distinguishes a fixed Working Project or explicit Workspace from the one-time capture of the Agent default, and prevents conflicting Project selection for pinned Sessions or Project Agents. |
 | `references/cron.md`: `--model ... and --thinking-effort ... override only this automation's Runs ...` through `changing one leaves the other unchanged.` | Teaches Run scope, supported effort values, inheritance and per-field clearing without making an Agent alter the user's Session settings or resend unrelated overrides. |
@@ -562,6 +563,25 @@ The source `references/extension-index.md` is replaced by the runtime's generate
 | `The vBot tray exited.` / `The vBot tray is already stopped.` / `The vBot tray is already running.` | Local tray commands must expose the observed state to people and scripts, including no-ops. |
 | `The exit request was sent, but the vBot tray did not exit within ... seconds.` | The same request serves standalone exit and uninstall; a timeout proves neither a stopped tray nor an attempted removal. |
 | `The vBot tray requires Windows.` / `Use vbot server status to inspect the installed server.` | A Linux operator gets a supported inspection path before opening a native tray. |
+| `Invalid full uninstall receipt; data removal refused` | The receipt cannot establish whether this installation already removed its data. Repeating deletion could erase a newly created data directory. |
+| `Cannot identify the directory selected for data removal: ...` | The installer needs a stable directory identity to recognize the same tree after an interruption. |
+| `An interrupted data removal names a different directory.` | The current data path differs from the one the installation recorded for the unfinished operation. |
+| `Resume the original uninstall command.` | Directs the caller back to the data directory covered by the saved request. |
+| `Invalid installation data removal record` | Invalid saved state makes it unsafe to resume the recorded move or deletion. |
+| `Invalid installation data removal destination` | The recorded destination overlaps the data or installation tree. |
+| `Resume the interrupted removal with vbot uninstall --{saved_mode} --yes.` | Names the mode already authorized for the unfinished removal. |
+| `The selected data removal destination is already occupied` | A fresh quarantine needs an unused path before the installer records its intent. |
+| `The data removal destination is already occupied` | A collision during retirement must leave the directory at the destination intact. |
+| `The directory's removal mark is missing or invalid; cleanup refused: ...` | On filesystems that can reuse directory identities, the ownership mark is needed to recognize the original tree. |
+| `The selected data directory changed before removal` | A directory created at the same path after the request belongs to a different operation. |
+| `The quarantined directory has changed; data removal stopped` | On resume, the directory at the quarantine path must match the one the installer retired. |
+| `Application data removal could not retire the data: ...` | The failed retirement reports its cause so the operator can resolve a live server claim or filesystem failure. |
+| `Cannot clean up data before its retirement was recorded` | Cleanup requires durable confirmation that the selected data directory was moved. |
+| `The quarantined directory has changed; cleanup stopped` | Rechecking identity immediately before deletion protects a replacement at the quarantine path. |
+| `Data was retired but cleanup is incomplete.` | The original data has moved. Residual cleanup concerns the saved quarantine. |
+| `Retry vbot uninstall --{mode} --yes: ...` | Resumes cleanup of that quarantine and includes the filesystem error the caller may first need to resolve. |
+| `Application data was reset, but the server could not restart: ...` | Records that the reset succeeded even though the previously running server is still down. |
+| `Retry vbot uninstall --data-only --yes.` | Resumes the recorded restart and cleanup after a reset. |
 | `application dependencies install requires --requirements ...` / `application dependencies status only reads installed dependencies ...` | Rejects a missing replacement recipe or one passed to the read command before dispatch. |
 | `update status reads an operation; omit --yes and --detach` | Prevents ignoring update options on an inspection. |
 | `resume an interrupted operation by id from your own terminal`, `update resume uses the saved request`, and the server reference's `If an update worker exited ...` | Recovery by id can finish another Run's accepted work, including an operator-authorized data rollback. Direct the user to the recorded operation without substituting the current Run's authority, issuing a new request or changing the original settings. |
