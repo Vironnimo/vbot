@@ -42,7 +42,6 @@ from core.utils.workers import settle_before_cancelling
 from ._arguments import browse_normalizer, connection_display
 from ._background import BackgroundCalls
 from ._catalog import CatalogSummaries, catalog_summary, endpoint_key
-from ._connectors import ConnectorCatalog, load_connectors
 from ._definitions import (
     GUIDANCE_PREVIEW_CHARACTERS,
     MAX_FINISHED_JOBS,
@@ -160,8 +159,6 @@ class MCPService:
         self._runner_locks: dict[str, _ConnectionLock] = {}
         # Per connection, the server title and Tool names its description shows.
         self.catalogs = CatalogSummaries(api.logger)
-        # The hosted services the user can add in one step (``catalog.json``).
-        self.connectors = ConnectorCatalog(())
         self._closed = False
         self._closing = False
         self._changes: set[asyncio.Task[dict[str, Any]]] = set()
@@ -176,19 +173,11 @@ class MCPService:
         self.host = host
         self.store = ConnectionStore(host.state_dir)
         self.content = ContentStore(host, self.api.operations.tool_registry)
-        async with asyncio.TaskGroup() as loading:
-            catalog = loading.create_task(run_tool_worker(load_connectors))
-            try:
-                self.connections = await run_tool_worker(self.store.load)
-            except (ValueError, OSError) as error:
-                self._startup_error = str(error)
-                self.api.logger.warning("MCP configuration could not be loaded: %s", error)
-        self.connectors = catalog.result()
-        for issue in self.connectors.issues:
-            self.api.logger.warning(
-                "MCP catalog entry left out: %s", json.dumps(issue, ensure_ascii=True)
-            )
-        if self._startup_error is not None:
+        try:
+            self.connections = await run_tool_worker(self.store.load)
+        except (ValueError, OSError) as error:
+            self._startup_error = str(error)
+            self.api.logger.warning("MCP configuration could not be loaded: %s", error)
             return
         for issue in self.store.issues:
             self.api.logger.warning(

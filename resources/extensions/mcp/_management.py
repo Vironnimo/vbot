@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import json
 import uuid
 from collections.abc import Awaitable, Callable, Coroutine
 from pathlib import Path
@@ -19,10 +20,11 @@ from core.extensions import ExtensionAPI
 from core.extensions.operations import ExtensionHost, ExtensionOperations
 from core.projects.address import parse_agent_address
 from core.tools.availability import resolve_tool_access
-from core.tools.tools import ToolContext
+from core.tools.tools import ToolContext, run_tool_worker
 from core.utils.config import VBOT_ROOT
 from core.utils.ids import new_id
 
+from ._connectors import ConnectorCatalog, load_connectors
 from ._definitions import MAX_FINISHED_JOBS, MCP_OPERATIONS, MCP_PARAMETERS, SEARCH_PAGE_SIZE
 from ._discovery import (
     catalog_entries,
@@ -382,6 +384,19 @@ class ConnectionManagement:
 
     def __init__(self, service: MCPService) -> None:
         self._service = service
+        self._connectors: ConnectorCatalog | None = None
+        self._catalog_lock = asyncio.Lock()
+
+    async def _connector_catalog(self) -> ConnectorCatalog:
+        """Read and validate the shipped catalog once per Extension registration."""
+        async with self._catalog_lock:
+            if self._connectors is None:
+                self._connectors = await run_tool_worker(load_connectors)
+                for issue in self._connectors.issues:
+                    self._service.api.logger.warning(
+                        "MCP catalog entry left out: %s", json.dumps(issue, ensure_ascii=True)
+                    )
+            return self._connectors
 
     async def manage(self, operation: str, arguments: dict[str, Any]) -> dict[str, Any]:
         self._service._host()
@@ -413,7 +428,8 @@ class ConnectionManagement:
         if operation == "import":
             return await self._import(arguments)
         if operation == "catalog":
-            return {"entries": self._service.connectors.listing(self._service.connections)}
+            catalog = await self._connector_catalog()
+            return {"entries": catalog.listing(self._service.connections)}
         if operation == "add_from_catalog":
             return await self._add_from_catalog(arguments)
         identifier = arguments["id"]
@@ -665,7 +681,8 @@ class ConnectionManagement:
 
     async def _add_from_catalog(self, arguments: dict[str, Any]) -> dict[str, Any]:
         """Save a catalog entry as a new enabled connection; never replaces a saved one."""
-        connection = self._service.connectors.connection(
+        catalog = await self._connector_catalog()
+        connection = catalog.connection(
             arguments["entry"],
             read_only=arguments.get("read_only", False),
             taken=self._service._occupied_ids(),
