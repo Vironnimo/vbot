@@ -2,6 +2,12 @@
 
 How `subagent` `run` and `send` admit work: settings capture, the checks of each action, cancellation admission, the active limits and target authorization. The Tool side (definitions, call syntax, display) is `tools/subagent.md`.
 
+## Session creation
+
+`_open_subagent_session` creates the Session with its `auto_title`, `is_subagent_session: true` and `subagent_parent` `{id, agent_id, session_id, project_id, run_id, tool_call_id, tool_call_index}` (the Parent address plus the creating call) and Session Agent overrides (plus `ephemeral: true` when the Parent is an Ephemeral Session, so the child expires with it) in one transaction on the Session database's pool, so cancellation or a failed metadata write cannot leave an unlinked Session. Its first Run must admit that exact generation before success is reported; admission failure discards only that unused generation under a Run admission guard, preserving a replacement or used Session. The Session store projects the link into `subagent_parent_*` columns; two partial indexes back `ChatSessionManager.subagent_children(parent)` (live children, oldest first) and `subagent_session(id)` (the live Session with that public id). Forks strip the Sub-Agent marker, Parent link, reply target and historical takeover timestamp.
+
+Title: the whitespace-normalized `description`, at most 48 characters, set at creation and never changed by the coordinator; automatic title generation skips Sub-Agent Sessions (`core/sessions/titles.py`).
+
 ## Model and settings capture
 
 A new Sub-Agent captures its Model and thinking effort in Session metadata. Self-delegation inherits the running Parent's actual Model/effort, including a fallback route and explicit Provider default; later Parent/default changes cannot alter the child. An explicitly supplied child setting wins. Another Agent uses its own resolved settings (a Project profile with `model: inherit` still takes the caller's actual Model). Tool dispatch carries the Run settings in `ToolContext.agent_model` / `agent_thinking_effort`; callers without that context resolve the Parent Session. Working Project inheritance remains the existing Session-bound rule. Coverage: `test_new_subagent_captures_the_running_parent_or_its_other_agent` and `test_model_and_thinking_effort_belong_to_the_subagent_session`.
