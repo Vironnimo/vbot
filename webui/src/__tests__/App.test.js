@@ -1342,6 +1342,40 @@ describe('App Run events', () => {
   const streamedRuns = () =>
     subscribeRunEventsMock.mock.calls.map(([url]) => url);
 
+  it('only reloads pending Chat Secrets for relevant resource events', async () => {
+    const read = vi.fn(() => ({ requests: [] }));
+    await mountChat(
+      createAppRpcMock({
+        agents: ALPHA,
+        methods: { 'agent_secrets.list': read },
+      }),
+    );
+    await sendConnectionReady();
+    await waitForCondition(() => expect(read).toHaveBeenCalled());
+    const initial = read.mock.calls.length;
+    for (let sequence = 1; sequence <= 4; sequence++) {
+      await handlers.onEvent({
+        type: 'provider_usage_observed',
+        sequence,
+        payload: {
+          connection: 'fixture',
+          account: 'local',
+          windows: [{ used_percent: sequence }],
+        },
+      });
+      flushSync();
+    }
+    expect(read).toHaveBeenCalledTimes(initial);
+    await handlers.onEvent({
+      type: 'resource_changed',
+      sequence: 5,
+      payload: { kind: 'agent_secrets' },
+    });
+    await waitForCondition(() =>
+      expect(read).toHaveBeenCalledTimes(initial + 1),
+    );
+  });
+
   it('keeps a rapidly completed Run output across its timeline and History handoff', async () => {
     const finalHistory = assistantHistory(
       'run-follow-up',

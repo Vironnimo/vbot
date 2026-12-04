@@ -53,6 +53,7 @@ vi.mock('$lib/api.js', () =>
     debugSpeechClear: () => Promise.resolve({ cleared: 0 }),
     getServedWebuiBuild: (...args) => getServedWebuiBuildMock(...args),
     getLiveVoiceStatus: () => rpcMock('live.status'),
+    listAgentSecrets: () => rpcMock('agent_secrets.list'),
     listClients: (...args) => listClientsMock(...args),
     listQueue: (...args) => listQueueMock(...args),
     listSessions: (...args) => listSessionsMock(...args),

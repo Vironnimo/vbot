@@ -9,6 +9,7 @@
   // The list reloads on mount, when the Session changes and whenever
   // `refreshToken` bumps (`resource_changed(kind:"agent_secrets")`), so an
   // answered, declined or timed-out request goes away.
+  import { untrack } from 'svelte';
   import Banner from '../ui/Banner.svelte';
   import Button from '../ui/Button.svelte';
   import FormField from '../ui/FormField.svelte';
@@ -68,14 +69,18 @@
       : [],
   );
 
+  // The parent also forwards live quota and Run state through its props.
+  // Only the displayed address and a Secret invalidation require a fresh read.
+  const requestKey = $derived(
+    sessionId && JSON.stringify([agentId, projectId, sessionId, refreshToken]),
+  );
   $effect(() => {
-    void refreshToken;
-    const session = sessionId;
-    if (!session) {
+    if (!requestKey) {
+      loadGeneration += 1;
       requests = [];
       return;
     }
-    void load();
+    untrack(load);
   });
 
   // A request answered or gone elsewhere closes its dialog.

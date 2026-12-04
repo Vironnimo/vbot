@@ -182,6 +182,13 @@ describe('StatisticsView', () => {
     flushSync();
     await vi.advanceTimersByTimeAsync(20_000);
     expect(usageCalls()).toBe(4);
+
+    buttonNamed('statistics.subview.overview').click();
+    await waitForOverview();
+    await waitForCondition(() => usageCalls() === 5);
+
+    buttonNamed('common.refresh').click();
+    await waitForCondition(() => usageCalls() === 6);
   });
 
   it('pauses provider usage while the page is hidden and refreshes on return', async () => {
