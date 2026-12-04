@@ -160,9 +160,8 @@ class OllamaAdapter(ProviderAdapter):
         self._auth_config = auth_config or config.connections[0].auth
         self._local_context_resolver = local_context_resolver
         self._connection_mode = connection_mode or OLLAMA_LOCAL_MODE
-        super().__init__(
-            model_lookup=model_lookup, debug_recorder=debug_recorder, http_transport=http_transport
-        )
+        super().__init__(model_lookup=model_lookup, debug_recorder=debug_recorder)
+        self._http_compression_scope = http_transport
         self._base_url = base_url or config.base_url
         self._client = build_async_client(
             base_url=self._base_url,

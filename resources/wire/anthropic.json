@@ -17,7 +17,7 @@
     }
   },
   "connections": {
-    "api-key": {"request": {"body_encoding": "gzip"}}
+    "api-key": {"request": {"options": {"body_encoding": "gzip"}}}
   },
   "rules": [
     {

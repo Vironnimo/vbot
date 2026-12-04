@@ -19,7 +19,7 @@ from core.utils.tls import shared_ssl_context
 from core.utils.workers import cancel_and_wait, settle_before_cancelling
 
 if TYPE_CHECKING:
-    from core.providers.wire_profile import RequestBodyEncoding
+    from core.providers.http import RequestBodyEncoding
 
 
 class _DiscardCookies(CookieJar):

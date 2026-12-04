@@ -318,10 +318,6 @@ def thaw_json(value: Any) -> Any:
     return value
 
 
-RequestBodyEncoding = Literal["gzip", "zstd"]
-REQUEST_BODY_ENCODINGS: tuple[RequestBodyEncoding, ...] = ("gzip", "zstd")
-
-
 @dataclass(frozen=True)
 class RequestRules:
     """Request shaping that does not depend on reasoning.
@@ -337,8 +333,7 @@ class RequestRules:
     top level of the request body on every protocol); ``extra_headers`` are
     always added to the request's headers and replace any header of the same
     name the Adapter sets, auth included. Every chat request path of every
-    Adapter applies all three. ``body_encoding`` opts HTTP chat requests
-    on this wire into compression of the serialized JSON.
+    Adapter applies all three.
     ``output_limit_default`` is the allowance vBot chose to ask for when the
     caller sets none: it applies up to the Model ceiling, wins over that ceiling
     and a flat Provider default, and is not bound by the general allowance cap.
@@ -349,7 +344,6 @@ class RequestRules:
     """
 
     input_token_limit: int | None = field(default=None, kw_only=True)
-    body_encoding: RequestBodyEncoding | None = field(default=None, kw_only=True)
     output_limit_field: OutputLimitField | None = "max_tokens"
     output_limit_default: int | None = None
     output_limit_cap: int | None = None

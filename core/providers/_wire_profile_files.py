@@ -38,7 +38,6 @@ from core.providers.wire_profile import (
     PROMPT_CACHE_STYLES,
     PROTOCOLS,
     REASONING_DIALECTS,
-    REQUEST_BODY_ENCODINGS,
     SNAP_RULES,
     TOOL_CALL_ID_PROFILES,
     TOOL_SCHEMA_PROFILES,
@@ -226,7 +225,6 @@ PROFILE_SCHEMA: dict[str, Any] = {
     },
     "request": {
         "input_token_limit": _positive_int(),
-        "body_encoding": _enum(REQUEST_BODY_ENCODINGS, nullable=True),
         "output_limit_field": _enum(OUTPUT_LIMIT_FIELDS, nullable=True),
         "output_limit_default": _positive_int(),
         "output_limit_cap": _positive_int(),

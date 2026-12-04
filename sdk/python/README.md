@@ -222,9 +222,10 @@ its constructor with four positional arguments: `ProviderConfig`, `TokenGetter`,
 the Connection's optional base URL, and `AuthConfig`. It also passes keyword
 arguments `model_lookup`, `debug_recorder`, `connection_mode` and `http_transport`;
 accept them and forward the lookup/recorder to `super().__init__`.
-`TokenGetter` is an async callable returning the current credential; the supplied
-HTTP transport is the host's pooled `httpx.AsyncBaseTransport`, not an HTTP client.
-Use it when creating the adapter's HTTP client and close your client in `aclose`.
+`TokenGetter` is an async callable returning the current credential.
+The host supplies an opaque HTTP pool scope. Call `http_transport.borrow()` for
+the `httpx.AsyncBaseTransport` when creating an HTTP client and close that client
+in `aclose`.
 Normalize stream deltas and terminal
 outcomes using the exported helpers. Register it with
 `api.register_provider(definition, adapter_type=MyAdapter)`; omit `adapter_type`

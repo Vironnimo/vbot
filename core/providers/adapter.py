@@ -48,6 +48,7 @@ from core.providers._tool_result_text import (
 from core.providers.http import (
     ProviderHTTPTransports,
     RequestBodyCompression,
+    RequestBodyEncoding,
     classify_http_status,
 )
 from core.providers.providers import RequestInput, curated_output_limit
@@ -68,7 +69,6 @@ if TYPE_CHECKING:
     from core.debug import DebugContext, ProviderDebugRecorder
     from core.providers.http import ProviderHTTPTransportScope
     from core.providers.providers import ConnectionConfig, ProviderConfig
-    from core.providers.wire_profile import RequestBodyEncoding
     from core.sessions import SessionAddress
 
 __all__ = [
@@ -408,6 +408,7 @@ class ProviderAdapter(ABC):
     """Wire protocols this Adapter implements; the first is its default."""
 
     _wire_binding: WireBinding | None = None
+    _http_compression_scope: ProviderHTTPTransportScope | None = None
 
     local_endpoint: bool = False
     """Whether this Adapter's Connection reaches a local inference server.
@@ -428,13 +429,10 @@ class ProviderAdapter(ABC):
         self,
         model_lookup: ModelLookup | None = None,
         debug_recorder: ProviderDebugRecorder | None = None,
-        *,
-        http_transport: ProviderHTTPTransportScope | None = None,
     ) -> None:
         """Store the Model lookup and debug recorder."""
         self._model_lookup = model_lookup
         self._debug_recorder = debug_recorder
-        self._http_compression_scope = http_transport
 
     _availability_check: Callable[[], None] | None = None
 
@@ -509,7 +507,12 @@ class ProviderAdapter(ABC):
         retry_uncompressed_header: str | None = None,
     ) -> RequestBodyCompression | None:
         profile = self.wire_profile(model_id)
-        encoding = profile.request.body_encoding or default_encoding
+        configured = profile.request.options.get("body_encoding")
+        encoding = (
+            cast(RequestBodyEncoding, configured)
+            if configured in ("gzip", "zstd")
+            else default_encoding
+        )
         if encoding is None:
             return None
         scope = self._http_compression_scope

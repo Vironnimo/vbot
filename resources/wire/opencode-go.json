@@ -7,7 +7,7 @@
     "replay": {"scope": "full_history"}
   },
   "connections": {
-    "api-key": {"request": {"body_encoding": "gzip"}}
+    "api-key": {"request": {"options": {"body_encoding": "gzip"}}}
   },
   "protocols": {
     "chat_completions": {

@@ -191,9 +191,8 @@ class OpenAICompatibleAdapter(ProviderAdapter):
         )
         self._auth_config = auth_config or config.connections[0].auth
         self._connection_mode = connection_mode
-        super().__init__(
-            model_lookup=model_lookup, debug_recorder=debug_recorder, http_transport=http_transport
-        )
+        super().__init__(model_lookup=model_lookup, debug_recorder=debug_recorder)
+        self._http_compression_scope = http_transport
         self._owns_client = client is None
         self._client = client or build_async_client(
             base_url=base_url or config.base_url,

@@ -16,7 +16,7 @@ import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from compression import zstd
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, override
+from typing import TYPE_CHECKING, Any, Literal, override
 
 import httpx
 
@@ -51,7 +51,6 @@ from core.utils.workers import BoundedWorkerPool
 if TYPE_CHECKING:
     from core.debug import ProviderDebugRecorder
     from core.providers.token_getter import OAuthRequestRecovery
-    from core.providers.wire_profile import RequestBodyEncoding
 
 _LOGGER = get_logger("providers.http")
 
@@ -423,6 +422,7 @@ ZSTD_BODY_LEVEL = 3
 """The zstd level of a compressed request body; OpenAI's Codex client uses it too."""
 GZIP_BODY_LEVEL = 3
 COMPRESSED_BODY_MIN_BYTES = 32 * 1024
+type RequestBodyEncoding = Literal["gzip", "zstd"]
 
 
 @dataclass(frozen=True)
