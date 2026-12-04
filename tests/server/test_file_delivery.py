@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import gzip
 import json
 import os
 import re
 import threading
 from collections.abc import MutableMapping
+from compression import zstd
 from datetime import UTC, datetime
 from html import unescape
 from pathlib import Path
@@ -226,9 +228,13 @@ def test_website_preview_serves_the_site_under_an_opaque_origin_capability(
     site = tmp_path / "site"
     site.mkdir()
     entry = site / "index.html"
-    original = b'<!doctype html><link rel="stylesheet" href="style.css"><h1>Website</h1>'
+    original = (
+        b'<!doctype html><link rel="stylesheet" href="style.css"><h1>Website</h1>'
+        + b"<!-- Some preview content -->" * 100
+    )
     entry.write_bytes(original)
-    (site / "style.css").write_text("h1 { color: red; }")
+    stylesheet = b"h1 { color: red; }\n" * 256
+    (site / "style.css").write_bytes(stylesheet)
     (site / "main.mjs").write_text("export const value = 7;")
     (site / "sub").mkdir()
     (site / "sub" / "index.html").write_text("<h1>Subpage</h1>")
@@ -247,10 +253,13 @@ def test_website_preview_serves_the_site_under_an_opaque_origin_capability(
         base = preview["url"].rsplit("/", 1)[0]
         revision_url = f"{base}/.revision"
         redirect = client.get(url, follow_redirects=False)
-        external = client.get(url)
-        embedded = client.get(preview["url"])
-        css = client.get(f"{base}/style.css", headers=null_origin)
-        css_head = client.head(f"{base}/style.css", headers={**null_origin, "Range": "bytes=0-1"})
+        external = client.get(url, headers={"Accept-Encoding": "identity"})
+        embedded = client.get(preview["url"], headers={"Accept-Encoding": "gzip"})
+        css = client.get(f"{base}/style.css", headers={**null_origin, "Accept-Encoding": "gzip"})
+        css_head = client.head(
+            f"{base}/style.css",
+            headers={**null_origin, "Range": "bytes=0-1", "Accept-Encoding": "gzip, zstd"},
+        )
         module = client.get(f"{base}/main.mjs", headers=null_origin)
         subpage = client.get(f"{base}/sub/", headers=null_origin)
         subpage_redirect = client.get(f"{base}/sub", follow_redirects=False)
@@ -294,11 +303,16 @@ def test_website_preview_serves_the_site_under_an_opaque_origin_capability(
     assert f"http://testserver{base}/" in policy
     assert embedded.headers["cache-control"] == "no-store"
     assert embedded.headers["referrer-policy"] == "no-referrer"
+    assert embedded.headers["content-encoding"] == "gzip"
     assert css.status_code == module.status_code == subpage.status_code == 200
     assert css.headers["content-type"].startswith("text/css")
+    assert css.content == stylesheet
+    assert css.headers["content-encoding"] == "gzip"
+    assert css.headers["vary"] == css_head.headers["vary"] == "Accept-Encoding"
     assert css_head.status_code == 206
     assert css_head.headers["content-range"] == f"bytes 0-1/{len(css.content)}"
     assert css_head.headers["content-length"] == "2"
+    assert "content-encoding" not in css_head.headers
     assert css_head.content == b""
     assert module.headers["content-type"].startswith("text/javascript")
     assert css.headers["access-control-allow-origin"] == "null"
@@ -550,11 +564,51 @@ def test_file_url_serves_the_current_original_and_rechecks_its_type(tmp_path: Pa
     assert "live%20image.png" in first.headers["content-disposition"]
     assert first.headers["x-content-type-options"] == "nosniff"
     assert first.headers["cache-control"] == "no-store"
+    assert "content-encoding" not in first.headers
     assert second.content == b"\x89PNG\r\n\x1a\nsecond"
     assert tampered.status_code == missing.status_code == 404
     assert report_before.headers["content-type"].startswith("text/html")
     assert report_after.headers["content-type"] == "application/octet-stream"
     assert report_after.headers["content-disposition"].startswith("attachment;")
+
+
+def test_text_file_compression_preserves_the_original_and_its_byte_ranges(tmp_path: Path) -> None:
+    report = tmp_path / "notes.txt"
+    body = b"The file sends in more than one compression block.\n" * 12_000
+    report.write_bytes(body)
+    app = create_app(runtime=cast(Any, StubRuntime(tmp_path / "data", StubAdapter())))
+
+    with TestClient(app) as client:
+        delivery = cast(Any, client.app).state.file_delivery
+        url = _only_file_url(delivery.project_message(_assistant_payload(report))["content"])
+        with client.stream("GET", url, headers={"Accept-Encoding": "zstd"}) as compressed:
+            wire = b"".join(compressed.iter_raw())
+        original = client.get(url, headers={"Accept-Encoding": "identity"})
+        partial = client.get(
+            url,
+            headers={
+                "Accept-Encoding": "gzip, zstd",
+                "Range": "bytes=12-20",
+                "If-Range": original.headers["etag"],
+            },
+        )
+        refused = client.get(
+            url,
+            headers={"Accept-Encoding": "gzip, zstd, identity;q=0", "Range": "bytes=12-20"},
+        )
+
+    assert compressed.status_code == original.status_code == 200
+    assert compressed.headers["content-encoding"] == "zstd"
+    assert compressed.headers["content-disposition"] == original.headers["content-disposition"]
+    assert compressed.headers["etag"] != original.headers["etag"]
+    assert compressed.headers["cache-control"] == original.headers["cache-control"] == "no-store"
+    assert compressed.headers["vary"] == original.headers["vary"] == "Accept-Encoding"
+    assert len(wire) < len(body)
+    assert zstd.decompress(wire) == original.content == body
+    assert partial.status_code == 206 and partial.content == body[12:21]
+    assert partial.headers["content-range"] == f"bytes 12-20/{len(body)}"
+    assert "content-encoding" not in partial.headers
+    assert refused.status_code == 406 and refused.content == b""
 
 
 def _file_link_title(content: str) -> str:
@@ -1199,6 +1253,79 @@ def test_extension_page_capability_is_epoch_bound_and_scopes_assets(tmp_path: Pa
     ]
     assert "connect-src 'none'" in policy
     assert "https:" not in policy
+
+
+def test_extension_build_assets_use_private_gzip_variants_under_the_same_capability(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "web"
+    assets = root / "assets"
+    assets.mkdir(parents=True)
+    entry = root / "page.html"
+    script = assets / "page-a1b2c3d4.js"
+    stylesheet = assets / "page-b1c2d3e4.css"
+    entry.write_bytes(b"<!doctype html>")
+    script.write_bytes(b"export const value = 'stable';\n" * 90)
+    stylesheet.write_bytes(b"body { color: white; }")
+    raw = script.read_bytes()
+    wire = gzip.compress(raw)
+    script.with_name(script.name + ".gz").write_bytes(wire)
+    runtime = StubRuntime(tmp_path / "data", StubAdapter())
+    app = create_app(runtime=cast(Any, runtime))
+    identity = ExtensionRegistrationIdentity("fixture", "epoch")
+    live = True
+
+    with TestClient(app) as client:
+        delivery = cast(Any, client.app).state.file_delivery
+        page = delivery.open_extension_page(
+            extension=identity.name, page="main", epoch="epoch", entry=entry
+        )
+        base = page["url"].removesuffix(entry.name)
+        url = base + f"assets/{script.name}"
+        monkeypatch.setattr(
+            runtime,
+            "extensions",
+            SimpleNamespace(
+                current_page=lambda candidate, name: (None, entry) if name == "main" else None,
+                is_registration_current=lambda candidate: live and candidate == identity,
+            ),
+        )
+        accepts = {"Origin": "null", "Accept-Encoding": "gzip"}
+        compressed = client.get(url, headers=accepts)
+        unencoded = client.get(url, headers={"Origin": "null", "Accept-Encoding": "identity"})
+        head = client.head(url, headers=accepts)
+        partial = client.get(url, headers={**accepts, "Range": "bytes=0-5"})
+        refused = client.head(
+            url, headers={**accepts, "Range": "bytes=0-5", "Accept-Encoding": "gzip, identity;q=0"}
+        )
+        fallback = client.get(base + f"assets/{stylesheet.name}", headers=accepts)
+        document = client.get(page["url"], headers=accepts)
+        directly_requested = client.get(url + ".gz", headers=accepts)
+        live = False
+        retired = client.get(url, headers=accepts)
+
+    assert compressed.status_code == unencoded.status_code == head.status_code == 200
+    assert compressed.content == unencoded.content == raw
+    assert compressed.headers["content-type"].startswith("text/javascript")
+    assert compressed.headers["content-encoding"] == head.headers["content-encoding"] == "gzip"
+    assert compressed.headers["content-length"] == head.headers["content-length"] == str(len(wire))
+    assert "content-encoding" not in unencoded.headers and head.content == b""
+    assert compressed.headers["etag"] != unencoded.headers["etag"]
+    for variant in (compressed, unencoded, partial, fallback):
+        assert variant.headers["cache-control"] == "private, max-age=31536000, immutable"
+        assert variant.headers["vary"] == "Accept-Encoding"
+        assert variant.headers["access-control-allow-origin"] == "null"
+        assert (
+            variant.headers["content-security-policy"]
+            == document.headers["content-security-policy"]
+        )
+        assert variant.headers["referrer-policy"] == "no-referrer"
+    assert partial.status_code == 206 and partial.content == raw[:6]
+    assert "content-encoding" not in partial.headers
+    assert refused.status_code == 406 and refused.headers["vary"] == "Accept-Encoding"
+    assert fallback.status_code == 200 and "content-encoding" not in fallback.headers
+    assert document.headers["cache-control"] == "no-store"
+    assert directly_requested.status_code == retired.status_code == 404
 
 
 @pytest.mark.parametrize("timeline", [False, True])

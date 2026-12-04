@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { gunzipSync } from 'node:zlib';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -24,7 +25,7 @@ afterEach(() => {
 });
 
 describe('build-extension-pages', () => {
-  it('emits each fixture page with relative hashed JavaScript and CSS assets', () => {
+  it('emits each fixture with relative hashed assets and matching gzip variants', () => {
     execFileSync(process.execPath, ['scripts/build-extension-pages.mjs'], {
       cwd: webuiRoot,
       stdio: 'pipe',
@@ -45,8 +46,14 @@ describe('build-extension-pages', () => {
         ]),
       );
       expect(imports).toHaveLength(2);
-      for (const asset of imports)
-        expect(existsSync(resolve(build, 'assets', asset))).toBe(true);
+      for (const asset of imports) {
+        const path = resolve(build, 'assets', asset);
+        const bytes = readFileSync(path);
+        if (bytes.length >= 1024)
+          expect(gunzipSync(readFileSync(path + '.gz')).equals(bytes)).toBe(
+            true,
+          );
+      }
       expect(html).not.toMatch(/(?:src|href)="\/assets\//);
       const script = imports.find((asset) => asset.endsWith('.js'));
       expect(readFileSync(resolve(build, 'assets', script), 'utf8')).toContain(

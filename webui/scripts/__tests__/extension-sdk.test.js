@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
+import { gunzipSync } from 'node:zlib';
 import { build } from 'vite';
 import { expect, it } from 'vitest';
 import { buildExtensionSdk, packExtensionSdk } from '../extension-sdk.mjs';
@@ -119,7 +120,12 @@ it('builds an external Extension from the shipped SDK tarball', async () => {
       ],
     });
     const html = readFileSync(join(consumer, 'web/page.html'), 'utf8');
-    expect(html).toMatch(/src="\.\/assets\/[^"/]+\.js"/);
+    const script = html.match(/src="(\.\/assets\/[^"/]+\.js)"/);
+    expect(script).not.toBeNull();
+    const output = join(consumer, 'web', script[1]);
+    expect(
+      gunzipSync(readFileSync(output + '.gz')).equals(readFileSync(output)),
+    ).toBe(true);
     expect(html).toMatch(/href="\.\/assets\/[^"/]+\.css"/);
   } finally {
     rmSync(temporary, { recursive: true, force: true });

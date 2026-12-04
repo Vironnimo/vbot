@@ -66,7 +66,8 @@ def test_a_shown_widget_is_served_and_its_values_reach_the_agent_with_the_messag
         _rpc(client, "session.create", **session)
         _rpc(client, "chat.send", **session, content="Let me tune the spacing")
         [widget] = list(_widgets(_rpc(client, "chat.history", **session)["result"]))
-        served = client.get(widget["url"])
+        served = client.get(widget["url"], headers={"Accept-Encoding": "gzip"})
+        original = client.get(widget["url"], headers={"Accept-Encoding": "identity"})
         forged = client.get(widget["url"][:-4] + "AAAA")
         values = [{"widget_id": widget["id"], "state": {"line_height": 1.6}}]
         new_session = _rpc(
@@ -90,9 +91,13 @@ def test_a_shown_widget_is_served_and_its_values_reach_the_agent_with_the_messag
 
     assert widget["title"] == "Text spacing"
     assert served.status_code == 200
+    assert served.content == original.content
+    assert served.headers["content-encoding"] == "gzip"
+    assert served.headers["vary"] == original.headers["vary"] == "Accept-Encoding"
     document = served.text
     assert _CODE in document and "vbot-widget-hello" in document
     policy = served.headers["content-security-policy"]
+    assert policy == original.headers["content-security-policy"]
     assert "sandbox allow-scripts;" in policy and "allow-downloads" not in policy
     assert "frame-ancestors 'self'" in policy
     # Libraries load from the local build and the allowlisted CDNs only; data

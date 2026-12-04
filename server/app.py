@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import gzip
 import json
 import logging
 import os
@@ -30,7 +29,7 @@ from core.utils.server_control import (
 )
 from core.utils.surrogates import without_lone_surrogates
 from core.utils.version import is_packaged_app
-from core.utils.workers import BoundedWorkerPool, settle_before_cancelling
+from core.utils.workers import settle_before_cancelling
 from server._app_lifecycle import (
     _app_chat_runs,
     _fire_extension_startup,
@@ -84,6 +83,12 @@ from server._oauth_callback import callback_url as oauth_callback_url
 from server._oauth_callback import oauth_callback_response
 from server._origins import _BrowserOriginGuardMiddleware, _configured_browser_origins
 from server._request_bodies import _read_json_payload_with_limit, _require_json_media_type
+from server._response_encoding import (
+    EncodingPreference,
+    encoded_response,
+    encoding_refused,
+    negotiate_encoding,
+)
 from server._speech_routes import register_speech_routes
 from server._streams import (
     REPLAY_STATUS_RESUMED,
@@ -459,9 +464,9 @@ def create_app(
     @app.post("/api/rpc")
     async def rpc(request: Request) -> Response:
         _require_json_media_type(request)
-        compression = _gzip_policy(",".join(request.headers.getlist("accept-encoding")))
-        if compression is None:
-            return Response(status_code=406, headers={"Vary": "Accept-Encoding"})
+        encoding = negotiate_encoding(request)
+        if encoding is None:
+            return encoding_refused()
         try:
             payload = await _read_json_payload_with_limit(request)
         except ValueError:
@@ -474,7 +479,7 @@ def create_app(
                         "message": "RPC request body must be valid JSON",
                     },
                 },
-                compression=compression,
+                encoding=encoding,
             )
         try:
             # Only handlers of this request act for its principal, never tasks it starts.
@@ -483,7 +488,7 @@ def create_app(
             ):
                 result = await dispatch_rpc(request.app.state, payload)
                 return await _rpc_response(
-                    request, result, delivery=file_delivery, compression=compression
+                    request, result, delivery=file_delivery, encoding=encoding
                 )
         except Exception:
             # The dispatcher logged the original failure; never expose its details.
@@ -494,7 +499,7 @@ def create_app(
                     "error": {"code": RPC_ERROR_INTERNAL, "message": "Internal server error"},
                 },
                 status_code=500,
-                compression=compression,
+                encoding=encoding,
             )
 
     register_transfer_routes(app)
@@ -521,12 +526,12 @@ def create_app(
                 shutdown_event=request.app.state.shutdown_event,
                 file_delivery=request.app.state.file_delivery,
                 file_actor=_file_actor(request.scope),
+                compact_deltas=compact_deltas,
             ),
             media_type="text/event-stream",
             headers={
                 "Cache-Control": "no-cache",
                 # Prevent reverse proxies (e.g. nginx) from buffering the
-                compact_deltas=compact_deltas,
                 # incremental Run timeline into one late flush.
                 "X-Accel-Buffering": "no",
             },
@@ -787,7 +792,6 @@ def create_app(
 
 
 _RPC_ANSWER: Any = TypeAdapter(JsonObject) if TypeAdapter is not None else None
-_RPC_COMPRESSION_WORKERS = BoundedWorkerPool(name="rpc-compression", max_workers=2)
 
 
 def _rpc_json(answer: JsonObject) -> bytes:
@@ -808,7 +812,7 @@ async def _rpc_response(
     request: Request,
     answer: JsonObject,
     *,
-    compression: Literal["required", "preferred", "identity"],
+    encoding: EncodingPreference,
     status_code: int = 200,
     delivery: FileDelivery | None = None,
 ) -> Response:
@@ -817,15 +821,8 @@ async def _rpc_response(
         projected = delivery.bind_payload(answer, _file_actor(request.scope), encoded=body)
         if projected is not answer:
             body = _rpc_json(projected)
-    headers = {"Vary": "Accept-Encoding"}
-    if compression == "required" or (compression == "preferred" and len(body) >= 2048):
-        if len(body) >= 65_536:
-            body = await _RPC_COMPRESSION_WORKERS.run(gzip.compress, body, compresslevel=1)
-        else:
-            body = gzip.compress(body, compresslevel=1)
-        headers["Content-Encoding"] = "gzip"
-    return Response(
-        content=body, media_type="application/json", status_code=status_code, headers=headers
+    return await encoded_response(
+        body, encoding=encoding, media_type="application/json", status_code=status_code
     )
 
 
@@ -951,14 +948,10 @@ class _WebUIAssetFiles(StaticFiles):
         # Only content-addressed Vite assets can outlive a deployment.
         if not re.search(r"-[A-Za-z0-9_-]{8}\.[a-zA-Z0-9]+$", path):
             return await super().get_response(path, scope)
-        headers = Request(scope).headers
         media_type = {".js": "text/javascript", ".css": "text/css"}.get(Path(path).suffix)
         response = None
-        if (
-            media_type
-            and "range" not in headers
-            and _gzip_policy(headers.get("accept-encoding", "")) in {"required", "preferred"}
-        ):
+        encoding = negotiate_encoding(Request(scope), ("gzip",)) if media_type else None
+        if media_type and encoding is not None and encoding.coding == "gzip":
             try:
                 response = await super().get_response(path + ".gz", scope)
             except StaticFileError as error:
@@ -969,13 +962,15 @@ class _WebUIAssetFiles(StaticFiles):
                 response.headers["Content-Encoding"] = "gzip"
         if response is None:
             response = await super().get_response(path, scope)
+            if media_type and (encoding is None or not encoding.accepts_identity):
+                return encoding_refused()
         response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
         if path.replace(os.sep, "/").startswith("widgets/") and path.endswith(".woff2"):
             # Fonts load in CORS mode; an Agent widget's opaque origin sends Origin: null.
             # The typeface is a public build asset (`tools/show_widget.md`).
             response.headers["Access-Control-Allow-Origin"] = "*"
         if media_type:
-            response.headers["Vary"] = "Accept-Encoding"
+            response.headers.add_vary_header("Accept-Encoding")
         return response
 
     @override
@@ -984,31 +979,6 @@ class _WebUIAssetFiles(StaticFiles):
         if _webui_relative_parts(path.replace(os.sep, "/")) is None:
             return "", None
         return super().lookup_path(path)
-
-
-def _gzip_policy(header: str) -> Literal["required", "preferred", "identity"] | None:
-    weights: dict[str, float] = {}
-    for entry in header.lower().split(","):
-        encoding, separator, parameter = entry.strip().partition(";")
-        encoding = encoding.strip()
-        if encoding not in {"gzip", "*", "identity"}:
-            continue
-        quality = 1.0
-        if separator:
-            name, _, weight = parameter.partition("=")
-            if name.strip() == "q" and re.fullmatch(
-                r"(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)", weight.strip()
-            ):
-                quality = float(weight)
-            else:
-                quality = 0.0
-        weights[encoding] = quality
-    quality = weights.get("gzip", weights.get("*", 0.0))
-    if weights.get("identity", weights.get("*", 1.0)) == 0:
-        return "required" if quality > 0 else None
-    if quality > 0 and quality >= weights.get("identity", 0.0):
-        return "preferred"
-    return "identity"
 
 
 def _webui_relative_parts(requested_path: str) -> tuple[str, ...] | None:

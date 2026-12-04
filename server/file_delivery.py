@@ -53,6 +53,7 @@ _CAPABILITY_URL = re.compile(
 _SIGNED_TOKEN = re.compile(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}")
 # A literal base64url HMAC, or a Unicode escape that could encode part of it.
 _SIGNATURE_IN_JSON = re.compile(rb"\.[A-Za-z0-9_-]{43}")
+_HASHED_EXTENSION_ASSET = re.compile(r"assets/[^/]+-[A-Za-z0-9_-]{8}\.(?:js|css)")
 _ABSOLUTE_URL = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.-]*://|//)")
 _FORMATTED_REFERENCE = re.compile(
     # Match complete destinations/attributes, so an absolute URL's path or
@@ -166,6 +167,7 @@ class OpenedFile:
 
     presentation: DeliveredFile
     handle: VerifiedFile
+    precompressed: bool = False
 
     def close(self) -> None:
         self.handle.close()
@@ -464,8 +466,30 @@ class FileDelivery:
         finally:
             opened.close()
 
-    def open_extension_asset(self, token: str, relative_path: str) -> OpenedFile:
-        return self._open_extension_asset(self.extension_page_claims(token), relative_path)
+    @staticmethod
+    def is_hashed_extension_asset(relative_path: str) -> bool:
+        return _HASHED_EXTENSION_ASSET.fullmatch(relative_path) is not None
+
+    def open_extension_asset(
+        self, token: str, relative_path: str, prefer_gzip: bool = False
+    ) -> OpenedFile:
+        opened = self._open_extension_asset(self.extension_page_claims(token), relative_path)
+        if not (prefer_gzip and self.is_hashed_extension_asset(relative_path)):
+            return opened
+        path = opened.handle.path
+        try:
+            compressed = open_canonical_file(path.with_name(path.name + ".gz"))
+        except OSError, RuntimeError, ValueError:
+            return opened
+        except BaseException:
+            opened.close()
+            raise
+        try:
+            opened.close()
+        except BaseException:
+            compressed.close()
+            raise
+        return OpenedFile(opened.presentation, compressed, precompressed=True)
 
     def _open_extension_asset(self, claims: JsonObject, relative_path: str) -> OpenedFile:
         try:
