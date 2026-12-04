@@ -23,8 +23,9 @@ A root map holds at most 16,000 characters (about 4,000 tokens); `.vorch/PROJECT
 2. **Write it once.** Each fact has one canonical home; elsewhere use a pointer (`see sessions.md -> Interfaces`). When a supplementary file is created or its scope changes, add or sharpen its trigger in the root map's References.
 3. **Write only what you verified** from source, tests, an existing map or `.vorch/PROJECT.md`, or an explicit user decision, never from memory. Keep observations, requirements and proposals distinguishable (`AGENTS.md` -> Interpret documentation). Remove unsupported claims or mark them as unresolved; never turn an unverified claim into a rule to keep it.
 4. **Make the narrow update the work needs:** what changed in ownership, contracts, invariants, gotchas or documented behavior. A record of how the change was made belongs in the commit, not the map.
-5. **Check the size budget** (above).
-6. **Account for removals.** Before committing a change that moves or deletes content, compare old and new in the diff: every moved fact is present in its new home (read it there), and every deleted fact was stale, unsupported, duplicated elsewhere (read it at the owner), or mirrored source without decision value. When you move, rename or remove a heading or file, repoint every pointer to it: search for `-> <Heading>` and the file name in `.vorch/`, `AGENTS.md`, `.agents/skills/` and `scripts/README-*.md`.
+5. **Delete what does not belong.** In every section you edit, delete what fails What belongs where -> Cut, instead of shortening or moving it. Deleting is an ordinary outcome of map work, not a risk to avoid: text that no task needs costs every reader and stays forever when each agent only adds. A supplementary file is no storage for it either: move only what some task needs.
+6. **Check the size budget** (above).
+7. **Account for removals.** Before committing a change that moves or deletes content, compare old and new in the diff: every moved fact is present in its new home (read it there), and every deleted fact was stale, unsupported, duplicated elsewhere (read it at the owner), or one of the Cut kinds. The check guards contracts, invariants and gotchas against loss; it is no reason to keep noise. When you move, rename or remove a heading or file, repoint every pointer to it: search for `-> <Heading>` and the file name in `.vorch/`, `AGENTS.md`, `.agents/skills/` and `scripts/README-*.md`.
 
 For doc-only map work, run no application tests; verify by reading the source, adjacent maps and the diff.
 
@@ -45,6 +46,9 @@ For doc-only map work, run no application tests; verify by reading the source, a
 - Inventories of RPCs, methods, fields, settings keys, CLI commands or schemas that restate what callers read in the code or the artifact itself; field-by-field code mirroring; per-component UI inventories.
 - Rules already stated in `AGENTS.md` or `.vorch/PROJECT.md`.
 - Architecture prose that does not change how an agent works in the domain.
+- Change history: what was renamed, replaced, fixed or added and when ("now", "no longer", "previously", "after the fix"), unless older data or callers still depend on the old form. The commit records it.
+- Stories of fixed bugs whose fix left no trap to avoid. An earlier failure the code can still repeat is a gotcha and stays.
+- Restatements of what names, signatures or the code around them already say, hedges and filler ("note that", "it is important to"), and lists of tests that do not say which behavior each one guards.
 
 Semantics a caller must know before or without running an artifact (flag consequences, exit codes, security rules, offline behavior) are not mirroring: keep them in the map or a supplementary file, never delegate them to `--help`, probing or source diving, because the task may be repairing exactly that artifact.
 
@@ -107,7 +111,7 @@ Maps use ASCII punctuation: `->` for pointers, `-` for dashes, `...` for ellipse
 2. Verify the facts you keep against source and tests.
 3. For a substantial or judgment-heavy rewrite, briefly tell the user what stays, moves or goes before you write. Routine factual maintenance needs no planning round; ask only when an open choice would change meaning or scope.
 4. Update the Domain Maps index when a root map was created, renamed, split or removed.
-5. Account for every removed fact and repoint every pointer (Every map change, step 6), then run `python scripts/domain_maps.py` for routing defects.
+5. Account for every removed fact and repoint every pointer (Every map change, step 7), then run `python scripts/domain_maps.py` for routing defects.
 
 ## Template
 
