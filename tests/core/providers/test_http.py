@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import gzip
 import json
+import threading
 import zlib
 from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
@@ -17,6 +18,7 @@ import respx
 
 from core.debug.recorder import DebugContext, ProviderDebugRecorder
 from core.debug.store import DebugTraceStore
+from core.providers import http as provider_http
 from core.providers.errors import (
     NetworkError,
     ProviderAuthError,
@@ -369,11 +371,19 @@ async def test_establishment_retries_with_headers_rebuilt_for_every_attempt(
 )
 @pytest.mark.asyncio
 async def test_rejected_gzip_replays_exact_bytes_and_disables_encoding_for_the_connection(
-    establish: _Establish, status: int, detail: str
+    establish: _Establish, status: int, detail: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     owner = ProviderHTTPTransports()
     payload = {"model": "m", "text": "é" * COMPRESSED_BODY_MIN_BYTES}
     sent: list[httpx.Request] = []
+    compression_threads: list[str] = []
+    original_compress = provider_http._gzip_compress
+
+    def compress(body: bytes) -> bytes:
+        compression_threads.append(threading.current_thread().name)
+        return original_compress(body)
+
+    monkeypatch.setattr(provider_http, "_gzip_compress", compress)
 
     def handle(request: httpx.Request) -> httpx.Response:
         sent.append(request)
@@ -386,6 +396,7 @@ async def test_rejected_gzip_replays_exact_bytes_and_disables_encoding_for_the_c
 
     async with _mock_client(handle) as client:
         for connection, account in [("api", "a"), ("api", "b"), ("other-api", "a")]:
+            expected_compressions = len(compression_threads) + (account != "b")
             prepared = await prepare_request(
                 RequestPlan(
                     lambda: payload,
@@ -394,6 +405,7 @@ async def test_rejected_gzip_replays_exact_bytes_and_disables_encoding_for_the_c
                     ),
                 )
             )
+            assert len(compression_threads) == expected_compressions
             assert await establish(
                 client,
                 body=prepared,
@@ -401,6 +413,7 @@ async def test_rejected_gzip_replays_exact_bytes_and_disables_encoding_for_the_c
                 handle_error_status=_never_expected_error_status,
             ) == {"ok": True}
             prepared.confirm_encoding_rejection()
+            assert len(compression_threads) == expected_compressions
 
     rejected, plain, later, other = sent
     expected_body = httpx.Request("POST", "https://example.com", json=payload).content
@@ -411,6 +424,7 @@ async def test_rejected_gzip_replays_exact_bytes_and_disables_encoding_for_the_c
         "gzip",
     ]
     assert gzip.decompress(rejected.content) == gzip.decompress(other.content) == expected_body
+    assert all(name.startswith("vbot-provider-request-body") for name in compression_threads)
     assert plain.content == later.content == expected_body
     assert all(int(request.headers["content-length"]) == len(request.content) for request in sent)
     assert [request.headers["authorization"] for request in sent] == [

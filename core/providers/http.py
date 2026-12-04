@@ -506,7 +506,7 @@ class PreparedRequest:
         compressed = self._compressed_bodies.get(encoding)
         if compressed is None:
             body = await self.encode_body()
-            compress = _gzip_compress if encoding == "gzip" else _zstd_compress
+            compress = _body_compressor(encoding)
             compressed = await _REQUEST_BODY_WORKERS.run(compress, body)
             self._compressed_bodies[encoding] = compressed
         return compressed
@@ -540,6 +540,10 @@ def _gzip_compress(body: bytes) -> bytes:
 
 def _zstd_compress(body: bytes) -> bytes:
     return zstd.compress(body, level=ZSTD_BODY_LEVEL)
+
+
+def _body_compressor(encoding: RequestBodyEncoding) -> Callable[[bytes], bytes]:
+    return _gzip_compress if encoding == "gzip" else _zstd_compress
 
 
 type PayloadRevision = Callable[[dict[str, Any]], bool]
@@ -607,7 +611,20 @@ def _render_request(
         raise ProviderRequestTooLargeError(len(body), plan.body_limit)
     headers = context.run(plan.payload_headers, payload) if plan.payload_headers is not None else {}
     digest = plan.digest(payload) if plan.digest is not None else None
-    return PreparedRequest(payload, body, headers, digest, plan.compression)
+    compression = plan.compression
+    prepared = PreparedRequest(payload, body, headers, digest, compression)
+    if (
+        body is not None
+        and not plan.lazy_body
+        and revise is None
+        and compression is not None
+        and len(body) >= COMPRESSED_BODY_MIN_BYTES
+        and compression.scope.allows_request_encoding(compression.encoding)
+    ):
+        prepared._compressed_bodies[compression.encoding] = _body_compressor(compression.encoding)(
+            body
+        )
+    return prepared
 
 
 # Receives (status_code, error_body, response_headers) for every HTTP >= 400

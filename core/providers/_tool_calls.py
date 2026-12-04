@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import string
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -55,15 +56,21 @@ def normalize_tool_call_candidates(
     scheduling remains identical to native sibling Tool Calls.
     """
 
-    decoded_sequence = _decode_tool_argument_sequence(arguments)
-    if decoded_sequence is None:
+    decoded_sequence = _decode_tool_argument_values(arguments)
+    if decoded_sequence is None or len(decoded_sequence) == 1:
+        normalized = (
+            _normalize_tool_call_arguments(arguments)
+            if decoded_sequence is None
+            else _normalize_decoded_arguments(decoded_sequence[0])
+        )
         return [
-            normalize_tool_call_candidate(
+            _build_tool_call_candidate(
                 tool_call_id=tool_call_id,
                 name=name,
                 arguments=arguments,
                 fallback_id=fallback_id,
                 rejection=rejection,
+                normalized=normalized,
                 argument_sequence_index=argument_sequence_index,
                 argument_sequence_length=argument_sequence_length,
             )
@@ -82,12 +89,13 @@ def normalize_tool_call_candidates(
             else json.dumps(decoded_arguments, ensure_ascii=False, separators=(",", ":"))
         )
         candidates.append(
-            normalize_tool_call_candidate(
+            _build_tool_call_candidate(
                 tool_call_id=candidate_id,
                 name=name,
                 arguments=candidate_arguments,
                 fallback_id=fallback_id,
                 rejection=rejection,
+                normalized=_normalize_decoded_arguments(decoded_arguments),
                 argument_sequence_index=index,
                 argument_sequence_length=sequence_length,
             )
@@ -120,9 +128,32 @@ def normalize_tool_call_candidate(
     serializes the call identically, so Provider prompt caches see one prefix.
     """
 
+    return _build_tool_call_candidate(
+        tool_call_id=tool_call_id,
+        name=name,
+        arguments=arguments,
+        fallback_id=fallback_id,
+        rejection=rejection,
+        normalized=_normalize_tool_call_arguments(arguments),
+        argument_sequence_index=argument_sequence_index,
+        argument_sequence_length=argument_sequence_length,
+    )
+
+
+def _build_tool_call_candidate(
+    *,
+    tool_call_id: Any,
+    name: Any,
+    arguments: Any,
+    fallback_id: str,
+    rejection: Any,
+    normalized: tuple[JsonObject, str | None],
+    argument_sequence_index: Any,
+    argument_sequence_length: Any,
+) -> JsonObject:
     resolved_id = tool_call_id if isinstance(tool_call_id, str) and tool_call_id else fallback_id
     resolved_name = name if isinstance(name, str) and name else INVALID_TOOL_CALL_NAME
-    normalized_arguments, argument_error = _normalize_tool_call_arguments(arguments)
+    normalized_arguments, argument_error = normalized
 
     problems: list[str] = []
     if resolved_name == INVALID_TOOL_CALL_NAME and name != INVALID_TOOL_CALL_NAME:
@@ -169,7 +200,7 @@ def normalize_tool_call_candidate(
     return candidate
 
 
-def _decode_tool_argument_sequence(arguments: Any) -> list[Any] | None:
+def _decode_tool_argument_values(arguments: Any) -> list[Any] | None:
     if not isinstance(arguments, str) or not arguments:
         return None
 
@@ -186,7 +217,7 @@ def _decode_tool_argument_sequence(arguments: Any) -> list[Any] | None:
         except ValueError, RecursionError:
             return None
         values.append(value)
-    return values if len(values) > 1 else None
+    return values or None
 
 
 def _recovered_tool_call_id(base_id: str, fallback_id: str, index: int) -> str:
@@ -220,14 +251,36 @@ def _normalize_tool_call_arguments(arguments: Any) -> tuple[JsonObject, str | No
         decoded, problem = _decode_arguments_text(arguments)
         if problem is not None:
             return {}, problem
-        if not isinstance(decoded, Mapping):
-            return {}, f"its arguments are {_json_kind(decoded)}, not a JSON object."
-        normalized = dict(decoded)
+        return _normalize_decoded_arguments(decoded)
     else:
         return {}, f"its arguments arrived as {type(arguments).__name__}, not as a JSON object."
 
     if any(not isinstance(key, str) for key in normalized):
         return {}, "its arguments have a field name that is not text."
+    return _roundtrip_tool_arguments(normalized)
+
+
+def _normalize_decoded_arguments(decoded: Any) -> tuple[JsonObject, str | None]:
+    if not isinstance(decoded, dict):
+        return {}, f"its arguments are {_json_kind(decoded)}, not a JSON object."
+    try:
+        return _sort_json_values(decoded), None
+    except RecursionError, ValueError:
+        # Preserve the JSON encoder's depth limits and exact failure text.
+        return _roundtrip_tool_arguments(decoded)
+
+
+def _sort_json_values(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {key: _sort_json_values(value[key]) for key in sorted(value)}
+    if isinstance(value, list):
+        return [_sort_json_values(item) for item in value]
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError("Non-finite JSON number")
+    return value
+
+
+def _roundtrip_tool_arguments(normalized: JsonObject) -> tuple[JsonObject, str | None]:
     try:
         canonical_text = json.dumps(
             normalized,
