@@ -10,8 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from core.tools._line_diff import grouped_line_opcodes, line_change_counts
-from core.tools.arguments import split_text_lines
+from core.tools._line_diff import TextLineDiff, group_line_opcodes
 from core.tools.contracts import JsonObject
 
 MAX_DISPLAY_DIFF_LINES = 2000
@@ -29,6 +28,7 @@ def display_file_diff(
     destination: str | None = None,
     line_budget: int = MAX_DISPLAY_DIFF_LINES,
     mask: Callable[[str], str] | None = None,
+    line_diff: TextLineDiff | None = None,
 ) -> JsonObject:
     """Return one file's diff as display metadata.
 
@@ -53,17 +53,17 @@ def display_file_diff(
         return payload
 
     before, after = before or "", after or ""
-    old = split_text_lines(before, keepends=True)
-    new = split_text_lines(after, keepends=True)
+    raw = TextLineDiff(before, after) if line_diff is None else line_diff.for_text(before, after)
+    visible = raw
     raw_counts = None
     if mask is not None:
         masked_before, masked_after = mask(before), mask(after)
         if (masked_before, masked_after) != (before, after):
             # Preserve actual edit counts even when one reference covers several lines.
-            raw_counts = line_change_counts(old, new)
-            old = split_text_lines(masked_before, keepends=True)
-            new = split_text_lines(masked_after, keepends=True)
-    groups = grouped_line_opcodes(old, new, DISPLAY_DIFF_CONTEXT_LINES)
+            raw_counts = raw.counts
+            visible = raw.for_text(masked_before, masked_after)
+    old, new = visible.before.lines, visible.after.lines
+    groups = group_line_opcodes(visible.opcodes, DISPLAY_DIFF_CONTEXT_LINES)
     added = removed = shown = omitted = 0
     hunks: list[JsonObject] = []
     for group in groups:

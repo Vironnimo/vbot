@@ -54,7 +54,10 @@ belong to `tools/scratch.md`.
 - `record_write((session_address, run_id), resolved, before, after)` - from
   `_file_changes._commit` for each committed text write (a new file records
   `before=""`, a deletion `after=""`). Validation-only plans and verified no-ops
-  record nothing; a partial write records only completed paths.
+  record nothing. A partial write records only completed paths. Immediate
+  counting can reuse the write's line split. Completed file reports can supply
+  raw line counts for a retained segment when the Run, path and both texts
+  match exactly.
 - `peek_run_stats(run_key)` - current statistics without consuming them.
   Counts are cached per segment; only segments written since the last peek
   are diffed again.
