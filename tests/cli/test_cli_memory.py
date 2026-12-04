@@ -139,11 +139,48 @@ def test_large_revision_remains_readable_and_the_next_page_starts_after_it(
     assert [row["id"] for row in data["revisions"]] == [3, 2]
 
 
-def test_revision_history_refuses_repeated_ids_on_the_final_page(
-    rpc: FakeRpc, run_cli: RunCli
+def test_irregular_history_continues_by_row_for_text_json_and_all(
+    rpc: FakeRpc,
+    run_cli: RunCli,
 ) -> None:
-    rpc.reply("memory.history", {"revisions": [{"id": 3}], "next_before": 3})
-    rpc.reply("memory.history", {"revisions": [{"id": 3}], "next_before": None})
+    big = {
+        "id": 2,
+        "position": 4,
+        "ambiguous_id": True,
+        "changes": [{"op": "added", "text": "x" * 12_000}],
+    }
+    middle = {"id": 5, "position": 3}
+    older = [{"id": 2, "position": 2, "ambiguous_id": True}, {"id": 7, "position": 1}]
+    first = {"revisions": [big, middle], "total": 4, "next_before_position": 3}
+    last = {**first, "revisions": older, "next_before": None, "next_before_position": None}
+    method = "memory.history"
+    rpc.reply(method, first)
+    rpc.reply(method, {**first, "revisions": [big], "next_before_position": 4})
+    rpc.reply(method, first)
+    rpc.reply(method, last)
+    rpc.reply(method, {**first, "revisions": [middle]})
+    args = ("memory", "history", "assistant", "--scope", "agent")
+    code, out, _ = run_cli(*args, "--limit", "2")
+    assert code == 0 and "--before-position 5 --json" in out
+    assert "--limit 2 --before-position 4" in out.splitlines()[-1]
+    code, out, _ = run_cli(*args, "--limit", "1", "--before-position", "5", "--json")
+    assert code == 0 and json.loads(out)["result"]["revisions"] == [big]
+    code, out, _ = run_cli(*args, "--limit", "2", "--all", "--json")
+    assert code == 0 and json.loads(out)["result"]["revisions"] == [big, middle, *older]
+    code, out, _ = run_cli(*args, "--limit", "1", "--before-position", "4")
+    assert code == 0 and "--before-position 3" in out and "re-run with --limit" not in out
+    assert [params.get("before_position") for _, params in rpc.calls] == [None, 5, None, 3, 4]
+
+
+@pytest.mark.parametrize("positional", [False, True], ids=["revision", "history-row"])
+def test_revision_history_refuses_repeated_cursors_on_the_final_page(
+    rpc: FakeRpc, run_cli: RunCli, positional: bool
+) -> None:
+    # A duplicated revision number is valid only with a strictly descending row cursor.
+    row = {"id": 3, "position": 5} if positional else {"id": 3}
+    key = "next_before_position" if positional else "next_before"
+    rpc.reply("memory.history", {"revisions": [row], key: 5 if positional else 3})
+    rpc.reply("memory.history", {"revisions": [row], key: None})
     code, out, _ = run_cli("memory", "history", "assistant", "--limit", "1", "--all", "--json")
     result = json.loads(out)
     assert code == 1 and result["ok"] is False and "descending" in result["error"]["message"]

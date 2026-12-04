@@ -240,11 +240,18 @@ class MemoryService:
         )
 
     def resume_compensation(
-        self, workspace: Path, *, writer: MemoryWriter, related: Collection[int]
+        self,
+        workspace: Path,
+        *,
+        writer: MemoryWriter,
+        related: Collection[int],
+        check_only: bool = False,
     ) -> bool:
         """Finish a pending compensation whose original Run and lineage match."""
         backend = self._project_backend if writer.project_id is not None else self._backend
-        return backend.resume_compensation(workspace, writer=writer, related=related)
+        return backend.resume_compensation(
+            workspace, writer=writer, related=related, check_only=check_only
+        )
 
     def scope_usage(self, workspace: Path, scope: MemoryScope) -> tuple[int, int]:
         return self._scope_backend(scope).scope_usage(workspace, scope)

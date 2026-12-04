@@ -8,6 +8,7 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from functools import partial
+from itertools import pairwise
 from pathlib import Path
 from typing import Any, cast
 from weakref import WeakValueDictionary
@@ -21,6 +22,7 @@ from core.memory import (
     MemoryRevision,
     MemoryScope,
     MemoryWriter,
+    ambiguous_revision_ids,
 )
 from core.memory._file_backend import memory_source_path
 from core.utils.workers import BoundedWorkerPool, OwnerWorkerPools, settle_before_cancelling
@@ -242,27 +244,75 @@ async def _memory_history(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(params, rpc_request_fields("memory.history"), "memory.history")
     limit = _optional_positive_int(params, "limit")
     before = _optional_positive_int(params, "before")
+    before_position = _optional_positive_int(params, "before_position")
+    if before is not None and before_position is not None:
+        raise RpcError(RPC_ERROR_INVALID_REQUEST, "Choose either before or before_position.")
     async with _read_owner(state, params) as owner:
         scope = _memory_scope(params, owner) if params.get("scope") is not None else None
-        # History services may journal an external file edit while reading it.
-        revisions = await _MEMORY_READS.for_owner(owner.workspace).run(
-            _operate,
-            state,
-            owner,
-            partial(state.runtime.memory.history, owner.workspace, **owner.fields),
-        )
-    if scope is not None:
-        revisions = [revision for revision in revisions if revision.scope == scope]
-    total = len(revisions)
-    if before is not None:
-        revisions = [revision for revision in revisions if revision.id < before]
-    shown = revisions[-limit:] if limit is not None else revisions
-    return {
-        **owner.fields,
-        "total": total,
-        "next_before": shown[0].id if len(shown) < len(revisions) else None,
-        "revisions": [_revision_response(revision) for revision in reversed(shown)],
-    }
+
+        def page() -> JsonObject:
+            # History services may journal an external edit while reading the log.
+            revisions = state.runtime.memory.history(owner.workspace, **owner.fields)
+            return _history_page(revisions, scope, limit, before, before_position)
+
+        result = await _MEMORY_READS.for_owner(owner.workspace).run(_operate, state, owner, page)
+    return {**owner.fields, **result}
+
+
+def _history_page(
+    revisions: list[MemoryRevision],
+    scope: MemoryScope | None,
+    limit: int | None,
+    before: int | None,
+    before_position: int | None,
+) -> JsonObject:
+    # A row's position is stable across appends and scope filters. Numbered
+    # histories keep their original threshold semantics (including gaps).
+    positional = before_position is not None or any(
+        right.id <= left.id for left, right in pairwise(revisions)
+    )
+    duplicates = ambiguous_revision_ids(revisions) if positional else set()
+    if positional and before is not None:
+        if before in duplicates:
+            raise RpcError(
+                RPC_ERROR_INVALID_REQUEST,
+                f"Revision {before} occurs more than once. Read Memory history "
+                "from the newest page and use its position to continue.",
+            )
+        before_position = next((i for i, row in enumerate(revisions, 1) if row.id == before), None)
+        if before_position is None:
+            raise RpcError(
+                RPC_ERROR_INVALID_REQUEST,
+                f"Revision {before} is absent from this irregularly numbered Memory history. "
+                "Read from the newest page and use its position to continue.",
+            )
+    total = len(revisions) if scope is None else sum(row.scope == scope for row in revisions)
+    end = len(revisions) if before_position is None else min(before_position - 1, len(revisions))
+    items: list[JsonObject] = []
+    result: JsonObject = {"total": total, "revisions": items, "next_before": None}
+    if positional:
+        result["next_before_position"] = None
+    for position in range(end, 0, -1):
+        row = revisions[position - 1]
+        if scope is not None and row.scope != scope:
+            continue
+        if not positional and before is not None and row.id >= before:
+            continue
+        if limit is not None and len(items) == limit:
+            if positional:
+                # Older clients treat an explicit null revision cursor as the end.
+                del result["next_before"]
+                result["next_before_position"] = items[-1]["position"]
+            else:
+                result["next_before"] = items[-1]["id"]
+            break
+        item = _revision_response(row)
+        if positional:
+            item["position"] = position
+            if row.id in duplicates:
+                item["ambiguous_id"] = True
+        items.append(item)
+    return result
 
 
 async def _memory_show(state: Any, params: JsonObject) -> JsonObject:

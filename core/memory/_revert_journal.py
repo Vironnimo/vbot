@@ -50,6 +50,7 @@ class RevertIntent:
     # None means the scope writes may have started. A tuple is the set of
     # writes to record after the file update or its compensation has settled.
     recorded_scopes: tuple[MemoryScope, ...] | None = None
+    history_length: int | None = None
 
 
 def pending(path: Path) -> bool:
@@ -93,6 +94,9 @@ def read_intent(path: Path) -> RevertIntent | None:
             transaction=transaction,
             workspace=_workspace_identity(data["workspace"]),
             history_head=_number(data["history_head"]),
+            history_length=_number(data["history_length"])
+            if data.get("history_length") is not None
+            else None,
             revision_ids=revision_ids,
             writer=_read_writer(data["writer"]),
             scopes=scopes,

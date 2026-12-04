@@ -148,6 +148,67 @@ def test_changes_are_recorded_with_their_writer_and_replay_to_every_state(
     ]
 
 
+def test_reused_numbers_preserve_chronological_state_and_provable_reverts(
+    service: MemoryService, workspace: Path, agents_root: Path
+) -> None:
+    service.add_entry(workspace, "agent", "original", writer=_RPC)
+    service.remove_entry(workspace, "agent", 1, writer=_RPC)
+    service.revert(workspace, [2], writer=_RPC)
+    service.add_entry(workspace, "agent", "second", writer=_RPC)
+    service.add_entry(workspace, "agent", "third", writer=_RPC)
+    path = agents_root / "coder" / "memory-history.jsonl"
+    rows = [json.loads(line) for line in path.read_bytes().splitlines()]
+    # The old revert of 2 predates the later row numbered 2.
+    for row, number in zip(rows, (10, 2, 3, 2, 1), strict=True):
+        row["id"] = number
+    original = b"".join(json.dumps(row).encode() + b"\n" for row in rows)
+    path.write_bytes(original)
+    assert service.entries_at(workspace, "coder", 1)["agent"] == ["original", "second", "third"]
+    assert service.entries_at(workspace, "coder", 3)["agent"] == ["original"]
+    assert [c.text for c in service.compare(workspace, "coder", 3, 1)["agent"]] == [
+        "second",
+        "third",
+    ]
+    with pytest.raises(MemoryError):
+        service.entries_at(workspace, "coder", 2)
+    with pytest.raises(MemoryError):
+        service.compare(workspace, "coder", 1, 2)
+    with pytest.raises(MemoryError):
+        service.revert(workspace, [1, 2], writer=_RPC)
+    assert path.read_bytes() == original
+    # The occurrence restored by the old revert still belongs to the initial edit.
+    undo = service.revert(workspace, [10], writer=_RPC)
+    assert [r.id for r in undo.revisions] == [11]
+    assert path.read_bytes().startswith(original)
+    assert service.entries_at(workspace, "coder")["agent"] == ["second", "third"]
+
+
+def test_unresolved_revert_links_protect_their_scope_and_order(
+    service: MemoryService, workspace: Path, agents_root: Path
+) -> None:
+    service.add_entry(workspace, "user", "other scope", writer=_RPC)
+    service.add_entry(workspace, "agent", "x", writer=_RPC)
+    service.remove_entry(workspace, "agent", 1, writer=_RPC)
+    service.add_entry(workspace, "agent", "x", writer=_RPC)
+    service.add_entry(workspace, "agent", "original", writer=_RPC)
+    service.add_entry(workspace, "agent", "a", writer=_RPC)
+    service.add_entry(workspace, "agent", "b", writer=_RPC)
+    service.revert(workspace, [7], writer=_RPC)
+    service.add_entry(workspace, "agent", "new", writer=_RPC)
+    path = agents_root / "coder" / "memory-history.jsonl"
+    rows = [json.loads(line) for line in path.read_bytes().splitlines()]
+    rows[5]["id"] = 7
+    # The two additions of "a" are genuinely indistinguishable in the old
+    # revert. None of its possible parents touched "original" or "x".
+    rows[6]["changes"][0]["text"] = rows[7]["changes"][0]["text"] = "a"
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    with pytest.raises(MemoryError):
+        service.check_revert(workspace, [8], writer=_RPC)
+    assert not service.revert(workspace, [3], writer=_RPC).changed
+    assert service.revert(workspace, [1, 5, 9], writer=_RPC).changed
+    assert service.entries_at(workspace, "coder") == {"agent": ["x", "a"], "user": []}
+
+
 def test_edits_outside_the_service_are_recorded_when_next_noticed(
     service: MemoryService, workspace: Path
 ) -> None:

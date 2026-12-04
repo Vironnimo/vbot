@@ -65,6 +65,7 @@ from core.memory._history import (
     revert_revisions,
     state_at,
 )
+from core.memory._revision_links import MemoryRevisionLinks
 from core.tools.file_state import FileRead
 from core.utils.atomic import sync_directory
 from core.utils.ids import is_safe_id, new_id
@@ -482,7 +483,12 @@ class FilePinnedMemoryBackend:
             return self._finish_revert(history, agent_id, path, intent, workspace)
 
     def resume_compensation(
-        self, workspace: Path, *, writer: MemoryWriter, related: Collection[int]
+        self,
+        workspace: Path,
+        *,
+        writer: MemoryWriter,
+        related: Collection[int],
+        check_only: bool = False,
     ) -> bool:
         """Settle a journaled rollback of this Learning Run's earlier undo."""
         owner_id = self._writer_owner(writer)
@@ -494,10 +500,18 @@ class FilePinnedMemoryBackend:
             if (
                 pending is None
                 or pending.writer.run_id != writer.run_id
-                or not set(pending.revision_ids).issubset(related)
+                or (writer.project_id is not None and pending.writer.agent_id != writer.agent_id)
             ):
                 return False
+            if not set(pending.revision_ids).issubset(related):
+                # A duplicate compensation target cannot appear in the caller's
+                # uniquely addressable lineage. Check the journal's actual IDs
+                # before treating this Run's pending work as unrelated.
+                _require_revisions(history.revisions(owner_id), pending.revision_ids)
+                return False
             intent = self._require_pending_revert(history, owner_id, workspace, pending)
+            if check_only:
+                return True
             path = history.revert_journal(owner_id)
             assert path is not None
             self._finish_revert(history, owner_id, path, intent, workspace)
@@ -621,6 +635,8 @@ class FilePinnedMemoryBackend:
             history.sync(agent_id, scope, current[scope], path)
         revisions = history.revisions(agent_id)
         targets = _require_revisions(revisions, revision_ids)
+        links = MemoryRevisionLinks(revisions)
+        links.require(targets)
         baselines = [target.id for target in targets if target.kind == "baseline"]
         if baselines:
             raise MemoryError(
@@ -628,10 +644,13 @@ class FilePinnedMemoryBackend:
                 "entries that already existed and cannot be reverted"
             )
         if strict:
-            touched = later_touches(targets, revisions, exempt={*revision_ids, *related})
+            exempt = {target.position for target in targets}
+            if related:
+                exempt.update(links.related_positions(related))
+            touched = later_touches(targets, revisions, exempt_positions=exempt)
             if touched:
                 raise MemoryRevertError(touched)
-        reverted, conflicts = revert_revisions(current, targets, revisions)
+        reverted, conflicts = revert_revisions(current, targets, links)
         if conflicts:
             raise MemoryRevertError(conflicts)
         changed = [scope for scope in self._scopes if reverted[scope] != current[scope]]
@@ -643,6 +662,7 @@ class FilePinnedMemoryBackend:
             transaction=new_id("memrev"),
             workspace=workspace_id,
             history_head=revisions[-1].id,
+            history_length=len(revisions),
             revision_ids=tuple(dict.fromkeys(revision_ids)),
             writer=writer,
             scopes=tuple(
@@ -666,9 +686,16 @@ class FilePinnedMemoryBackend:
         if tuple(scope for scope in self._scopes if scope in pending_scopes) != pending_scopes:
             raise MemoryError("The pending Memory undo belongs to another scope.")
         revisions = history.revisions(owner_id)
-        if not any(item.id == pending.history_head for item in revisions) or any(
-            item.id > pending.history_head and item.revert_transaction != pending.transaction
-            for item in revisions
+        targets = _require_revisions(revisions, pending.revision_ids)
+        MemoryRevisionLinks(revisions).require(targets)
+        length = pending.history_length
+        if length is None:
+            (head,) = _require_revisions(revisions, [pending.history_head])
+            length = head.position + 1
+        if (
+            not 0 < length <= len(revisions)
+            or revisions[length - 1].id != pending.history_head
+            or any(item.revert_transaction != pending.transaction for item in revisions[length:])
         ):
             raise MemoryError("Memory history changed while an undo was pending.")
         if pending.recorded_scopes is None:
@@ -1001,10 +1028,19 @@ def _format_scope(
 def _require_revisions(
     revisions: Sequence[MemoryRevision], revision_ids: Sequence[int]
 ) -> list[MemoryRevision]:
-    by_id = {revision.id: revision for revision in revisions}
+    wanted = set(revision_ids)
+    by_id: dict[int, MemoryRevision] = {}
+    for revision in revisions:
+        if revision.id in wanted:
+            if revision.id in by_id:
+                raise MemoryError(
+                    f"Memory history contains multiple revisions numbered {revision.id}. "
+                    "This operation needs a unique revision."
+                )
+            by_id[revision.id] = revision
     missing = [revision_id for revision_id in revision_ids if revision_id not in by_id]
     if missing:
-        last = revisions[-1].id if revisions else 0
+        last = max((revision.id for revision in revisions), default=0)
         known = f"revisions run from 1 to {last}" if last else "the history is empty"
         raise MemoryError(f"revision {missing[0]} does not exist; {known}")
     return [by_id[revision_id] for revision_id in dict.fromkeys(revision_ids)]

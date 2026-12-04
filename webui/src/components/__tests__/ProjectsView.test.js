@@ -740,16 +740,25 @@ describe('ProjectsView Project settings', () => {
         if (method === 'memory.history')
           return {
             project_id: 'demo',
-            total: 1,
+            total: 3,
             revisions: [
               {
                 id: 2,
+                position: 3,
                 at: '2026-10-25T12:00:00Z',
                 kind: 'edit',
                 changes: [
                   { op: 'added', text: 'Keep rollout approval explicit.' },
                 ],
               },
+              ...['Earlier edit', 'First edit'].map((text, index) => ({
+                id: 1,
+                position: 2 - index,
+                at: '2026-10-24T12:00:00Z',
+                kind: 'edit',
+                ambiguous_id: true,
+                changes: [{ op: 'added', text }],
+              })),
             ],
           };
         return response();
@@ -841,6 +850,14 @@ describe('ProjectsView Project settings', () => {
       await waitForCondition(() =>
         document.querySelector('.memory-history__revisions'),
       );
+      const historyRows = document.querySelectorAll(
+        '.memory-history__revisions > li',
+      );
+      expect(historyRows).toHaveLength(3);
+      for (const row of Array.from(historyRows).slice(1)) {
+        expect(row.textContent).toContain(t('memory.history.ambiguousId'));
+        expect(row.querySelector('button')).toBeNull();
+      }
       buttonWithTextContent(t('memory.history.revert')).click();
       flushSync();
       confirmDialog(t('memory.history.revert'));

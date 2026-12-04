@@ -18,16 +18,24 @@ from cli._parser_common import (
 )
 
 
-def _add_history_paging(parser: argparse.ArgumentParser) -> None:
+def _add_history_paging(parser: argparse.ArgumentParser, *, positions: bool = False) -> None:
     parser.add_argument(
         "--limit", type=int, default=20, metavar="N", help="Revisions per page. Omit for 20."
     )
-    parser.add_argument(
+    cursors = parser.add_mutually_exclusive_group()
+    cursors.add_argument(
         "--before",
         type=int,
         metavar="REVISION",
         help="Continue before the revision from the previous page.",
     )
+    if positions:
+        cursors.add_argument(
+            "--before-position",
+            type=int,
+            metavar="ROW",
+            help="Continue before the row returned for an irregularly numbered Memory history.",
+        )
     parser.add_argument(
         "--all", action="store_true", help="Read every matching revision, including older pages."
     )
@@ -557,7 +565,7 @@ def _add_memory_parsers(subparsers: argparse._SubParsersAction[argparse.Argument
     history_parser.add_argument(
         "--scope", choices=("agent", "user", "project"), help="Only changes of this memory scope"
     )
-    _add_history_paging(history_parser)
+    _add_history_paging(history_parser, positions=True)
 
     show_parser = _add_command_parser(
         memory_subparsers, "show", MEMORY_HELP["show"], example="memory show assistant 12"

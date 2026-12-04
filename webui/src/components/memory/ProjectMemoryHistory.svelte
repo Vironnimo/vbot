@@ -98,7 +98,7 @@
       <p>{t('memory.history.empty')}</p>
     {:else}
       <ol class="memory-history__revisions">
-        {#each revisions as revision (revision.id)}
+        {#each revisions as revision (revision.position ?? revision.id)}
           <li>
             <div class="memory-history__heading">
               <span
@@ -112,7 +112,9 @@
                   })}</span
                 >
               {/if}
-              {#if revision.kind !== 'baseline' && revision.changes?.length}
+              {#if revision.ambiguous_id}
+                <span>{t('memory.history.ambiguousId')}</span>
+              {:else if revision.kind !== 'baseline' && revision.changes?.length}
                 <Button
                   variant="tertiary"
                   disabled={disabled || reverting}

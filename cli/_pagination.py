@@ -382,51 +382,75 @@ def grouped_list_result(
 
 def revision_pages(
     instance: ServerInstance,
-    fetch: Callable[[int | None], RpcPayload],
+    fetch: Callable[[dict[str, int]], RpcPayload],
     *,
     limit: int,
     before: int | None,
     all_pages: bool,
+    supports_positions: bool = False,
+    before_position: int | None = None,
 ) -> dict[str, Any] | CommandResult:
-    """Follow descending revision ids without dropping a page or looping on stale servers."""
+    """Follow strictly descending cursors, even when an old Memory log repeats revision ids."""
     from cli._server_target import CommandResult
 
     if limit < 1 or (before is not None and before < 1):
         return CommandResult(
             False, "--limit and --before need positive integers.", instance, refused=True
         )
+    if before_position is not None and (before_position < 1 or before is not None):
+        return CommandResult(
+            False, "--before-position needs a positive row and no --before.", instance, refused=True
+        )
+    cursor = {"before": before} if before is not None else {}
+    if before_position is not None:
+        cursor = {"before_position": before_position}
+    positional_expected = True if before_position is not None else None
     revisions: list[dict[str, Any]] = []
     while True:
-        payload = fetch(before)
+        payload = fetch(cursor)
         if not payload.ok:
             return payload.to_command_result()
         rows = payload.data.get("revisions")
-        following = payload.data.get("next_before")
-        if not isinstance(rows, list) or not all(
-            isinstance(row, dict) and type(row.get("id")) is int for row in rows
-        ):
-            return CommandResult(False, "The server returned no valid revision history.", instance)
-        previous = before
-        for row in rows:
-            revision_id = row["id"]
-            if revision_id <= 0 or (previous is not None and revision_id >= previous):
-                return CommandResult(
-                    False,
-                    "The server returned revision ids outside the requested descending page.",
-                    instance,
-                )
-            previous = revision_id
-        if following is not None and (
-            type(following) is not int
-            or following <= 0
-            or not rows
-            or following != rows[-1]["id"]
-            or (before is not None and following >= before)
+        positional = "next_before_position" in payload.data
+        if (
+            (positional_expected is not None and positional != positional_expected)
+            or (positional and not supports_positions)
+            or (positional and payload.data.get("next_before") is not None)
         ):
             return CommandResult(
                 False, "The server returned an invalid revision continuation.", instance
             )
-        if all_pages and "next_before" not in payload.data and len(rows) >= limit:
+        positional_expected = positional
+        next_key = "next_before_position" if positional else "next_before"
+        key = "position" if positional else "id"
+        following = payload.data.get(next_key)
+        if not isinstance(rows, list) or not all(
+            isinstance(row, dict) and type(row.get("id")) is int for row in rows
+        ):
+            return CommandResult(False, "The server returned no valid revision history.", instance)
+        cursor_key = "before_position" if positional else "before"
+        previous = cursor.get(cursor_key)
+        for row in rows:
+            value = row.get(key)
+            if (
+                row["id"] <= 0
+                or type(value) is not int
+                or value <= 0
+                or (previous is not None and value >= previous)
+            ):
+                return CommandResult(
+                    False,
+                    "The server returned revisions outside the requested descending page.",
+                    instance,
+                )
+            previous = value
+        if following is not None and (
+            type(following) is not int or following <= 0 or not rows or following != rows[-1][key]
+        ):
+            return CommandResult(
+                False, "The server returned an invalid revision continuation.", instance
+            )
+        if all_pages and next_key not in payload.data and len(rows) >= limit:
             return CommandResult(
                 False,
                 "This server does not report the end of the revision history. "
@@ -436,7 +460,7 @@ def revision_pages(
         revisions.extend(rows)
         if not all_pages or following is None:
             return {**payload.data, "revisions": revisions}
-        before = following
+        cursor = {cursor_key: following}
 
 
 def revision_result(
@@ -448,7 +472,7 @@ def revision_result(
     limit: int,
     all_pages: bool,
 ) -> CommandResult:
-    """Fit complete revisions to one text page and continue from its final visible id."""
+    """Fit complete revisions to one text page and continue from its final visible row."""
     from cli._output import json_requested
     from cli._recovery import format_command, target_options
     from cli._server_target import CommandResult
@@ -459,14 +483,19 @@ def revision_result(
     if all_pages or not rows:
         return CommandResult(True, render(rows), instance, data=data)
 
+    positional = "next_before_position" in data
+    key = "position" if positional else "id"
+    next_key = "next_before_position" if positional else "next_before"
+    flag = "--before-position" if positional else "--before"
+
     def continuation(anchor: int) -> str:
         return "\nNext: " + format_command(
-            (*command, "--limit", str(limit), "--before", str(anchor), *target_options(instance))
+            (*command, "--limit", str(limit), flag, str(anchor), *target_options(instance))
         )
 
     def render_page(count: int) -> tuple[str, int | None]:
         selected = rows[:count]
-        anchor = selected[-1]["id"] if count < len(rows) else data.get("next_before")
+        anchor = selected[-1][key] if count < len(rows) else data.get(next_key)
         message = render(selected)
         if anchor is not None:
             message += continuation(anchor)
@@ -484,8 +513,8 @@ def revision_result(
                     *command,
                     "--limit",
                     "1",
-                    "--before",
-                    str(revision + 1),
+                    flag,
+                    str(rows[0][key] + 1),
                     "--json",
                     *target_options(instance),
                 )
@@ -495,5 +524,7 @@ def revision_result(
                 message += continuation(anchor)
     page = {**data, "revisions": rows[:count]}
     if anchor is not None:
-        page["next_before"] = anchor
+        if positional:
+            page.pop("next_before", None)
+        page[next_key] = anchor
     return CommandResult(True, message, instance, data=page)

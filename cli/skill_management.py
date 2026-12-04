@@ -285,11 +285,7 @@ def skill_history(
         )
     data = revision_pages(
         instance,
-        lambda anchor: _rpc_call(
-            instance,
-            "skill.history",
-            {**params, **({"before": anchor} if anchor is not None else {})},
-        ),
+        lambda cursor: _rpc_call(instance, "skill.history", {**params, **cursor}),
         limit=limit,
         before=before,
         all_pages=all_pages,

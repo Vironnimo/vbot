@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import json
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -213,6 +214,67 @@ def test_the_changes_of_a_run_come_from_both_histories(agent: _Agent) -> None:
         OTHER: {"memory": 2, "skills": 2, "undone": False},
         "run-without-changes": {"memory": 0, "skills": 0, "undone": False},
     }
+
+
+def test_learning_follows_revert_chains_in_file_order(agent: _Agent) -> None:
+    agent.memory.add_entry(agent.workspace, "agent", "Run fact.", writer=REVIEW_MEMORY)
+    agent.memory.revert(agent.workspace, [2], writer=PERSON)
+    agent.memory.revert(agent.workspace, [3], writer=PERSON)
+    log = agent.workspace.parent / "memory-history.jsonl"
+    rows = [json.loads(line) for line in log.read_bytes().splitlines()]
+    rows[1]["id"] = 10
+    rows[2].update(id=7, reverts=[10])
+    rows[3].update(id=2, reverts=[7])
+    log.write_bytes(b"".join(json.dumps(row).encode() + b"\n" for row in rows))
+
+    assert agent.learning.of_run(AGENT_ID, REVIEW).summary.to_dict() == {
+        "memory": 1,
+        "skills": 0,
+        "undone": False,
+    }
+    result = agent.learning.undo(AGENT_ID, REVIEW, workspace=agent.workspace)
+    assert result.changes.summary.undone
+    assert agent.entries()["agent"] == ["Uses pytest."]
+    latest = agent.memory.recorded_revisions(AGENT_ID)[-1]
+    assert (latest.id, latest.reverts) == (11, (10,))
+
+
+def test_observed_reverter_can_share_a_number_with_an_unrelated_row(agent: _Agent) -> None:
+    agent.memory.add_entry(agent.workspace, "agent", "Run fact.", writer=REVIEW_MEMORY)
+    agent.memory.revert(agent.workspace, [2], writer=PERSON)
+    agent.memory.add_entry(agent.workspace, "user", "Other fact.", writer=OTHER_MEMORY)
+    agent.memory.revert(agent.workspace, [4], writer=PERSON)
+    log = agent.workspace.parent / "memory-history.jsonl"
+    rows = [json.loads(line) for line in log.read_bytes().splitlines()]
+    rows[1]["id"] = 10
+    rows[2].update(id=2, reverts=[10])
+    rows[3]["id"] = 2
+    rows[4]["reverts"] = [2]  # Refers only to the preceding user row.
+    prior = b"".join(json.dumps(row).encode() + b"\n" for row in rows)
+    log.write_bytes(prior)
+
+    assert agent.learning.of_run(AGENT_ID, REVIEW).summary.undone
+    assert set(agent.learning.summaries(AGENT_ID, [REVIEW, OTHER])) == {REVIEW}
+    result = agent.learning.undo(AGENT_ID, REVIEW, workspace=agent.workspace)
+    assert result.changes.summary.undone and not result.memory_changed
+    assert log.read_bytes() == prior
+
+
+def test_a_later_edit_with_a_reverters_number_still_conflicts(agent: _Agent) -> None:
+    agent.memory.add_entry(agent.workspace, "agent", "Run fact.", writer=REVIEW_MEMORY)
+    agent.memory.revert(agent.workspace, [2], writer=PERSON)
+    agent.memory.revert(agent.workspace, [3], writer=PERSON)
+    agent.memory.remove_matching(agent.workspace, "agent", "Run fact.", writer=OTHER_MEMORY)
+    log = agent.workspace.parent / "memory-history.jsonl"
+    rows = [json.loads(line) for line in log.read_bytes().splitlines()]
+    rows[-1]["id"] = 3
+    prior = b"".join(json.dumps(row).encode() + b"\n" for row in rows)
+    log.write_bytes(prior)
+    assert not agent.learning.of_run(AGENT_ID, REVIEW).summary.undone
+    with pytest.raises(LearningUndoConflictError) as failure:
+        agent.learning.undo(AGENT_ID, REVIEW, workspace=agent.workspace)
+    assert failure.value.later is None
+    assert log.read_bytes() == prior
 
 
 def test_the_changes_of_a_run_are_its_net_effect(agent: _Agent) -> None:
@@ -692,7 +754,7 @@ def test_undo_resumes_a_project_revert_and_an_interrupted_earlier_compensation(
     agent: _Agent, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     review(agent)
-    for project_id in ("first", "second"):
+    for project_id in ("first", "middle", "second"):
         agent.memory.add_entry(
             agent.project(project_id),
             "project",
@@ -727,9 +789,44 @@ def test_undo_resumes_a_project_revert_and_an_interrupted_earlier_compensation(
         run_active=agent.running.__contains__,
         project_memories=lambda: agent.projects,
     )
+    # An ambiguous target in another owner must refuse before even resuming
+    # the first owner's pending compensation.
+    second_log = agent.projects["second"] / "memory-history.jsonl"
+    original = second_log.read_bytes()
+    second_log.write_bytes(original + original)
+    first_journal = agent.projects["first"] / "memory-revert.json"
+    before = first_journal.read_bytes()
+    with pytest.raises(LearningError):
+        learning.of_run(AGENT_ID, REVIEW)
+    assert set(learning.summaries(AGENT_ID, [REVIEW, OTHER])) == {OTHER}
+    with pytest.raises(LearningUndoError):
+        learning.undo(AGENT_ID, REVIEW, workspace=agent.workspace)
+    assert first_journal.read_bytes() == before
+    assert second_log.read_bytes() == original + original
+    assert learning.of_run(AGENT_ID, OTHER).summary.memory == 1
+    second_log.write_bytes(original)
+    # The middle owner's old compensation named the last revert by number.
+    # The same number also exists on an unrelated earlier row. This journal
+    # cannot be skipped, or settled after the first owner has already written.
+    middle_log = agent.projects["middle"] / "memory-history.jsonl"
+    middle_journal = agent.projects["middle"] / "memory-revert.json"
+    prior_log, prior_journal = middle_log.read_bytes(), middle_journal.read_bytes()
+    earlier = json.loads(prior_log.splitlines()[0])
+    earlier.update(id=2, kind="baseline", entries=[], changes=[])
+    earlier.pop("run_id", None)
+    middle_log.write_bytes(json.dumps(earlier).encode() + b"\n" + prior_log)
+    legacy = json.loads(prior_journal)
+    del legacy["history_length"]
+    middle_journal.write_bytes(json.dumps(legacy).encode())
+    with pytest.raises(LearningUndoFailedError, match="multiple revisions numbered 2"):
+        learning.undo(AGENT_ID, REVIEW, workspace=agent.workspace)
+    assert first_journal.read_bytes() == before
+    assert middle_journal.exists() and second_log.read_bytes() == original
+    middle_log.write_bytes(prior_log)
+    middle_journal.write_bytes(prior_journal)
     result = learning.undo(AGENT_ID, REVIEW, workspace=agent.workspace, actor="extension")
     assert result.changes.summary.undone and result.memory_changed and result.skills_changed
-    assert [memory.list_entries(path, "project") for path in agent.projects.values()] == [[], []]
+    assert all(not memory.list_entries(path, "project") for path in agent.projects.values())
     assert not any((path / "memory-revert.json").exists() for path in agent.projects.values())
     first_history = memory.recorded_revisions(project_id="first")
     assert [(item.kind, item.reverts, item.actor) for item in first_history] == [
