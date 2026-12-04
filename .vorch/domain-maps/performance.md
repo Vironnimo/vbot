@@ -2,6 +2,8 @@
 
 Always-on, low-overhead measurement of the server process, History Windows that keep it across restarts, on-demand Recordings that produce Perfetto-compatible timelines, and on-demand Heap Censuses.
 
+Manual measurement outside the server, the test suites and CI (load test `scripts/perf_load.py`, hot-path microbenchmarks `scripts/perf_bench.py`; prove an optimization with `--compare` against a baseline from the same machine): read `scripts/README-perf.md` first.
+
 ## Overview
 
 `core/performance/` owns process-wide duration histograms, gauges and counters, the Event Loop monitor and stall watchdog, History Windows, Recordings and their files, and Heap Censuses. Instrumented code in any domain records through module-level functions into one process-wide sink, the same way it logs. The Runtime-owned `PerformanceService` runs the monitor, watchdog and History Windows and owns Recording start/stop, trace writing, retention and listing. Exposure is `performance.*` RPC (`server/rpc/performance_methods.py`) and the `vbot performance` CLI area (`cli/performance_management.py`, alias `perf`); there is no WebUI view. The WebUI measures itself (`webui/src/lib/clientMetrics.js`) and reports into the same sink through `performance.client_report`, under `webui.*` names.
