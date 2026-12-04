@@ -24,7 +24,7 @@ A live subscription also closes without replay when the terminal event is at or 
 
 `core/event_stream.py` owns the shared replay/live handoff, sequence de-duplication, bounded subscriber queues, and lag eviction used by Run timelines, the server event bus and Terminal streams. Its producers publish contiguous sequences. A subscription's first event may start beyond the requested cursor (replay head); after that, a sequence gap - events that left retention while a slow subscriber replayed or caught up - evicts the subscriber exactly like a live-queue overflow, so SSE/WebSocket clients reconnect instead of silently skipping events (`tests/core/test_event_stream.py`). Run remains the owner of event creation, Run-local sequencing, cancellation suppression, and terminal-event semantics; do not move those domain rules into the generic stream.
 
-The Run-event bridge excludes delta types from its live subscription. Historical replay and catch-up still check all sequence numbers. Once caught up, the queue receives each included event or closes on overflow. Terminal events always pass the filter.
+The Run-event bridge excludes deltas and complete Assistant and Reasoning events from its live queue (`server/events-and-reconnect.md` -> Run bridge). Historical replay and catch-up check all sequence numbers. Once caught up, the queue receives each included event or closes on overflow. Terminal events always pass the filter.
 
 ## RunTimeline
 

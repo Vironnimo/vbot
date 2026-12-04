@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
@@ -44,6 +45,7 @@ from core.runs import (
     Run,
     RunEvent,
     RunStatus,
+    tool_result_status,
 )
 from core.sessions import SessionAddress
 from core.subagents import (
@@ -455,9 +457,16 @@ async def _publish_run_events(
         previous_sequence = after_sequence
         latest_sequence = run.last_sequence
         async with aclosing(
-            run.subscribe(after_sequence=after_sequence, exclude_types=RUN_DELTA_EVENT_TYPES)
+            run.subscribe(after_sequence=after_sequence, exclude_types=_TIMELINE_ONLY_EVENTS)
         ) as events:
             async for event in events:
+                after_sequence = event.sequence
+                if (
+                    event.type == USER_MESSAGE_EVENT
+                    and not history_edit_pending
+                    and not event.payload.get("queue_item_id")
+                ):
+                    continue
                 summary = await _server_event_from_run_event(
                     event,
                     file_delivery=file_delivery,
@@ -472,7 +481,6 @@ async def _publish_run_events(
                     summary["payload"]["history"] = "replaced"
                     history_edit_pending = False
                 event_bus.publish(summary["type"], summary["payload"])
-                after_sequence = event.sequence
                 if not terminal:
                     continue
                 event_bus.publish(
@@ -492,7 +500,7 @@ async def _publish_run_events(
                     },
                 )
                 return
-        # File projection can lag behind deltas or terminal retention compaction.
+        # A retained summary can lag behind deltas or terminal retention compaction.
         # Resume at the retained replay head after eviction, just as SSE does,
         # so the terminal summary and its invalidations are never abandoned.
         if run.last_sequence <= after_sequence or (
@@ -524,7 +532,12 @@ async def _server_event_from_run_event(
         payload[RUN_SOURCE_SESSION_FIELD] = source_session_id
     if not event.contributes_to_agent_activity:
         payload[RUN_AGENT_ACTIVITY_FIELD] = False
-    if event.type in RUN_OUTPUT_EVENT_TYPES or event.type == RUN_STARTED_EVENT:
+    if event.type == USER_MESSAGE_EVENT:
+        if isinstance(queue_item_id := event.payload.get("queue_item_id"), str):
+            payload["output"] = {"queue_item_id": queue_item_id}
+    elif event.type in {TOOL_CALL_STARTED_EVENT, TOOL_CALL_RESULT_EVENT}:
+        payload["output"] = _tool_call_summary(event)
+    elif event.type in RUN_OUTPUT_EVENT_TYPES or event.type == RUN_STARTED_EVENT:
         payload["output"] = await remove_opaque_provider_metadata_async(
             event.payload,
             run_id=event.run_id,
@@ -538,6 +551,7 @@ async def _server_event_from_run_event(
             "notification_activity",
             "terminal_sequence",
             "completion_read",
+            "iteration_count",
         ):
             if field in event.payload:
                 payload[field] = event.payload[field]
@@ -560,16 +574,56 @@ async def _server_event_from_run_event(
     return {"type": SERVER_EVENT_TYPES.get(event.type, RUN_OUTPUT_SERVER_EVENT), "payload": payload}
 
 
+def _tool_call_summary(event: RunEvent) -> JsonObject:
+    call = event.payload.get("tool_call")
+    if not isinstance(call, dict):
+        return {}
+    summary: JsonObject = {
+        "tool_call": {
+            field: call[field] for field in ("id", "name") if isinstance(call.get(field), str)
+        }
+    }
+    if event.type != TOOL_CALL_RESULT_EVENT:
+        return summary
+    name = summary["tool_call"].get("name", "")
+    result = event.payload.get("result")
+    if name == "generate_speech":
+        if result is None and isinstance(message := event.payload.get("message"), dict):
+            result = message.get("content")
+        if isinstance(result, str):
+            try:
+                result = json.loads(result)
+            except ValueError:
+                result = None
+        if isinstance(result, dict) and result.get("ok") is True:
+            data = result.get("data")
+            artifact = data.get("artifact") if isinstance(data, dict) else None
+            if (
+                isinstance(artifact, dict)
+                and artifact.get("kind") == "speech"
+                and isinstance(url := artifact.get("url"), str)
+            ):
+                speech: JsonObject = {"kind": "speech", "url": url}
+                if artifact.get("autoplay") is False:
+                    speech["autoplay"] = False
+                summary["result"] = {"ok": True, "data": {"artifact": speech}}
+    if isinstance(status := event.payload.get("status"), str):
+        summary["status"] = status
+    elif isinstance(result, dict):
+        summary["status"] = tool_result_status(
+            result, name, event.payload.get("display"), event.payload.get("error")
+        )
+    return summary
+
+
 RUN_OUTPUT_EVENT_TYPES = {
     "speech_playback",
     "run_controls_changed",
     USER_MESSAGE_EVENT,
-    REASONING_EVENT,
     TOOL_CALL_STARTED_EVENT,
     TOOL_CALL_RESULT_EVENT,
     SUBAGENT_SESSION_STARTED_EVENT,
     SUBAGENT_STATUS_CHANGED_EVENT,
-    ASSISTANT_OUTPUT_EVENT,
     COMPACTION_STARTED_EVENT,
     COMPACTION_ABORTED_EVENT,
     COMPACTION_COMPLETED_EVENT,
@@ -592,6 +646,7 @@ RUN_DELTA_EVENT_TYPES = frozenset(
         TOOL_CALL_OUTPUT_EVENT,
     }
 )
+_TIMELINE_ONLY_EVENTS = RUN_DELTA_EVENT_TYPES | {ASSISTANT_OUTPUT_EVENT, REASONING_EVENT}
 RUN_TERMINAL_EVENT_TYPES = {
     RUN_COMPLETED_EVENT,
     RUN_CANCELLED_EVENT,
@@ -602,12 +657,10 @@ SERVER_EVENT_TYPES = {
     "speech_playback": RUN_OUTPUT_SERVER_EVENT,
     RUN_STARTED_EVENT: RUN_STARTED_SERVER_EVENT,
     USER_MESSAGE_EVENT: RUN_OUTPUT_SERVER_EVENT,
-    REASONING_EVENT: RUN_OUTPUT_SERVER_EVENT,
     TOOL_CALL_STARTED_EVENT: RUN_OUTPUT_SERVER_EVENT,
     TOOL_CALL_RESULT_EVENT: RUN_OUTPUT_SERVER_EVENT,
     SUBAGENT_SESSION_STARTED_EVENT: RUN_OUTPUT_SERVER_EVENT,
     SUBAGENT_STATUS_CHANGED_EVENT: RUN_OUTPUT_SERVER_EVENT,
-    ASSISTANT_OUTPUT_EVENT: RUN_OUTPUT_SERVER_EVENT,
     COMPACTION_STARTED_EVENT: RUN_OUTPUT_SERVER_EVENT,
     COMPACTION_ABORTED_EVENT: RUN_OUTPUT_SERVER_EVENT,
     COMPACTION_COMPLETED_EVENT: RUN_OUTPUT_SERVER_EVENT,

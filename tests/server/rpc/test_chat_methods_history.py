@@ -974,12 +974,20 @@ async def test_side_chat_pages_its_own_messages_and_defaults_to_the_full_convers
     side = await history.sessions.fork(parent.address, side_chat_note="Side chat")
     side.append_many([_user(2), _user(3)])
     full = await history.read(method=method, session_id=side.id)
-    assert [row["id"] for row in full["messages"]] == [
-        "message-001",
-        pending.id,
-        "message-002",
-        "message-003",
-    ]
+    expected = ["message-001", "message-002", "message-003"]
+    if method == "chat.timeline":
+        # The inherited Tool declaration is visible in the Run's semantic rows.
+        tools = [
+            child
+            for item in full["items"]
+            if item.get("run_id") == "source-run" and item["type"] == "assistant_run"
+            for child in item["items"]
+            if child["type"] == "tool_call"
+        ]
+        assert [tool["assistantMessageId"] for tool in tools] == [pending.id]
+    else:
+        expected.insert(1, pending.id)
+    assert [row["id"] for row in full["messages"]] == expected
     if method == "chat.timeline":
         inherited = next(row for row in full["items"] if row["type"] == "assistant_run")
         assert inherited["status"] == inherited["items"][0]["status"] == "interrupted"
@@ -1531,9 +1539,19 @@ async def test_history_never_pairs_an_earlier_page_with_a_later_idle_state(
     try:
         result = await history.read(method=method)
         assert injected
-        assert result.get("active_run", {}).get("run_id") == run.id or any(
-            message.get("content") == "Completed answer" for message in result["messages"]
-        )
+        if result.get("active_run", {}).get("run_id") != run.id:
+            outputs = result["messages"]
+            if method == "chat.timeline":
+                outputs = [
+                    child
+                    for item in result["items"]
+                    for child in (
+                        item["items"]
+                        if item["type"] == "assistant_run"
+                        else [item.get("message", {})]
+                    )
+                ]
+            assert any(output.get("content") == "Completed answer" for output in outputs)
     finally:
         release.set()
         await run.wait()

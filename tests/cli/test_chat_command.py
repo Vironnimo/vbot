@@ -44,6 +44,14 @@ def answer(sequence: int, text: str) -> dict[str, Any]:
     return event(sequence, "assistant_output", {"message": message})
 
 
+def text_delta(sequence: int, text: str) -> dict[str, Any]:
+    return {
+        "sequence": sequence,
+        "type": "assistant_output_delta",
+        "payload": {"content_delta": text},
+    }
+
+
 def completed(sequence: int) -> dict[str, Any]:
     return event(
         sequence, "run_completed", {"status": "completed", "timing": {"duration_ms": 1234}}
@@ -228,7 +236,7 @@ def test_chat_starts_a_session_and_prints_the_answer(
         ),
     ]
     # Events the chat.stream reply already carried are not requested again.
-    assert run_stream.queries == [{"after_sequence": 2}]
+    assert run_stream.queries == [{"after_sequence": 2, "compact_deltas": True}]
     kind = "Ephemeral Session" if "ephemeral" in project else "Session"
     assert f"completed in {kind} s-new (Agent main, Model {MODEL})" in err
     assert ("deleted permanently 24 hours after its last message" in err) is (
@@ -643,7 +651,12 @@ def test_chat_json_reports_the_run_as_one_object(
 ) -> None:
     reply_run(rpc, "s-new")
     run_stream.connection(
-        *TOOL_RUN[:-1], *([answer(9, " [SILENT] ")] if silent else []), completed(10)
+        *TOOL_RUN[:4],
+        text_delta(7, "The answer."),
+        answer(8, "The answer."),
+        {**TOOL_RUN[-2], "sequence": 9},
+        *([answer(10, " [SILENT] ")] if silent else []),
+        completed(11),
     )
 
     code, out, _err = run_cli("chat", "--json", "--model", MODEL, "What is vBot?")
@@ -895,13 +908,10 @@ def test_chat_streams_answer_text_on_a_terminal_without_repeating_it(
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
     reply_run(rpc, "s-new")
     run_stream.connection(
-        event(3, "assistant_output_delta", {"content_delta": "Let me "}),
-        event(4, "assistant_output_delta", {"content_delta": "check."}),
+        text_delta(3, "Let me "),
+        text_delta(4, "check."),
         answer(5, "Let me check."),
-        *(
-            event(6 + index, "assistant_output_delta", {"content_delta": fragment})
-            for index, fragment in enumerate(fragments)
-        ),
+        *(text_delta(6 + index, fragment) for index, fragment in enumerate(fragments)),
         answer(6 + len(fragments), text),
         completed(7 + len(fragments)),
     )
@@ -924,7 +934,10 @@ def test_chat_reconnects_to_the_run_after_the_stream_closes_early(
 
     assert code == 0
     assert out == "Whole answer.\n"
-    assert run_stream.queries == [{"after_sequence": 2}, {"after_sequence": 3}]
+    assert run_stream.queries == [
+        {"after_sequence": 2, "compact_deltas": True},
+        {"after_sequence": 3, "compact_deltas": True},
+    ]
 
 
 @pytest.mark.parametrize(
@@ -949,7 +962,7 @@ def test_chat_reports_a_lost_run_stream_without_resending(
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
     reply_run(rpc, "s-new")
     if prefix:
-        run_stream.connection(event(3, "assistant_output_delta", {"content_delta": prefix}))
+        run_stream.connection(text_delta(3, prefix))
     script(run_stream)
 
     code, out, err = run_cli("chat", "Hello")
@@ -958,8 +971,8 @@ def test_chat_reports_a_lost_run_stream_without_resending(
     assert out == ("[SI\n" if prefix == "[SI" else "")
     assert (
         run_stream.queries
-        == ([{"after_sequence": 2}] if prefix else [])
-        + [{"after_sequence": 3 if prefix else 2}] * connections
+        == ([{"after_sequence": 2, "compact_deltas": True}] if prefix else [])
+        + [{"after_sequence": 3 if prefix else 2, "compact_deltas": True}] * connections
     )
     assert rpc.methods == ["chat.stream"]
     assert f"lost the event stream of Run {RUN_ID}" in err

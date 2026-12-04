@@ -1,6 +1,7 @@
 """Runs domain public API."""
 
 from core.runs._timeline import SILENT_ANSWER, RunTimeline, is_silent_answer
+from core.runs._timeline_tools import tool_result_status
 from core.runs.run import (
     ASSISTANT_OUTPUT_DELTA_EVENT,
     ASSISTANT_OUTPUT_EVENT,
@@ -124,4 +125,5 @@ __all__ = [
     "USER_MESSAGE_EVENT",
     "is_silent_answer",
     "is_unattended_run_kind",
+    "tool_result_status",
 ]

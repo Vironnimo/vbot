@@ -39,7 +39,11 @@ export function runEventFromServerEvent(serverEvent) {
   if (typeof payload.error === 'string') {
     runPayload.error = payload.error;
   }
-  for (const key of ['notification_activity', 'terminal_sequence']) {
+  for (const key of [
+    'notification_activity',
+    'terminal_sequence',
+    'iteration_count',
+  ]) {
     if (Object.hasOwn(payload, key)) runPayload[key] = payload[key];
   }
 

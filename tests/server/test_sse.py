@@ -47,13 +47,19 @@ EXPECTED_SSE_EVENT_NAMES = [
 ]
 
 
-def test_chat_stream_returns_sse_url_and_endpoint_replays_visible_timeline(tmp_path: Path) -> None:
+@pytest.mark.parametrize("compact_deltas", [False, True])
+def test_chat_stream_returns_sse_url_and_endpoint_replays_visible_timeline(
+    tmp_path: Path, compact_deltas: bool
+) -> None:
     runtime, workspace = _read_tool_runtime(tmp_path)
     app = create_app(runtime=cast(Any, runtime))
     cast(_GatedStubAdapter, runtime.adapter).gate = lambda: _until_sse_follows(app)
 
     with TestClient(app) as client:
-        response = client.get(_stream_chat(client)["sse_url"])
+        response = client.get(
+            _stream_chat(client)["sse_url"],
+            params={"compact_deltas": True} if compact_deltas else None,
+        )
 
     assert response.headers["content-type"].startswith("text/event-stream")
     events = _parse_sse(response.text)
@@ -139,6 +145,17 @@ def test_chat_stream_returns_sse_url_and_endpoint_replays_visible_timeline(tmp_p
     assert "tool_call_failed" not in [event["event"] for event in events]
     assert "batch" not in response.text
     assert assistant_delta_data["payload"]["content_delta"] == "Done"
+    if compact_deltas:
+        assert (
+            set(assistant_delta_data)
+            == set(reasoning_delta_data)
+            == {"sequence", "type", "payload"}
+        )
+    else:
+        assert assistant_delta_data["run_id"] == assistant_data["run_id"]
+        assert "timestamp" in reasoning_delta_data
+    assert tool_delta_data["run_id"] == assistant_data["run_id"]
+    assert tool_result_data["run_id"] == assistant_data["run_id"]
     assert assistant_data["payload"]["message"]["content"] == "Done"
     assert "reasoning_meta" not in response.text
     assert "reasoning_scope" not in response.text

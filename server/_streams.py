@@ -390,12 +390,18 @@ def _replay_after_sequence(request: Request) -> int:
     return _parse_after_sequence(request.headers.get("last-event-id"))
 
 
-async def _public_run_event(event: RunEvent, file_delivery: FileDelivery | None) -> JsonObject:
-    data = event.to_dict()
-    # Only known, string-only shapes skip recursive private metadata filtering.
+async def _public_run_event(
+    event: RunEvent, file_delivery: FileDelivery | None, *, compact_deltas: bool = False
+) -> JsonObject:
+    # Keep one frame per event. A Run follower that knows the address can
+    # request the text and cursor without repeated routing metadata.
     field = _TEXT_DELTA_FIELDS.get(event.type)
     if field is not None and len(event.payload) == 1 and isinstance(event.payload.get(field), str):
-        return data
+        if compact_deltas:
+            return {"sequence": event.sequence, "type": event.type, "payload": event.payload}
+        return event.to_dict()
+    data = event.to_dict()
+    # Only known, string-only shapes skip recursive private metadata filtering.
     if (
         event.type == "tool_call_delta"
         and "tool_call_id" in event.payload
@@ -428,6 +434,7 @@ async def _sse_run_events(
     include_file_urls: bool = False,
     file_actor: str | None = None,
     file_expires_at: int | None = None,
+    compact_deltas: bool = False,
 ) -> AsyncGenerator[str]:
     async with aclosing(run.subscribe(after_sequence=after_sequence)) as events:
         event_iterator = events.__aiter__()
@@ -455,7 +462,7 @@ async def _sse_run_events(
                 except StopAsyncIteration:
                     break
                 event_task = None
-                data = await _public_run_event(event, file_delivery)
+                data = await _public_run_event(event, file_delivery, compact_deltas=compact_deltas)
                 if shutdown_event is not None and shutdown_event.is_set():
                     break
                 if include_file_urls:

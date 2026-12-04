@@ -306,6 +306,7 @@ def stream_run_events(
     """Yield one Run's timeline events after ``after_sequence`` from its SSE stream.
 
     ``sse_path`` is the server-relative ``sse_url`` a ``chat.stream`` result names.
+    Plain text deltas can carry only sequence, type and payload.
     Transport heartbeats are skipped. The iteration ends when the server closes the
     stream, normally right after the terminal event; a lagging subscriber can be
     closed earlier and reconnects with the last sequence it received.
@@ -330,7 +331,7 @@ def _read_run_events(
         with httpx.stream(
             "GET",
             url,
-            params={"after_sequence": after_sequence},
+            params={"after_sequence": after_sequence, "compact_deltas": True},
             timeout=httpx.Timeout(
                 min(RPC_TIMEOUT_SECONDS, remaining),
                 read=min(RUN_EVENTS_READ_TIMEOUT_SECONDS, remaining),

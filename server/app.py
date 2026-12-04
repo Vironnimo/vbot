@@ -505,7 +505,9 @@ def create_app(
     register_file_routes(app)
 
     @app.get("/api/runs/{run_id}/events")
-    async def run_events(request: Request, run_id: str) -> StreamingResponse:
+    async def run_events(
+        request: Request, run_id: str, compact_deltas: bool = False
+    ) -> StreamingResponse:
         chat_runs = _app_chat_runs(request.app.state)
         try:
             run = chat_runs.get(run_id)
@@ -524,6 +526,7 @@ def create_app(
             headers={
                 "Cache-Control": "no-cache",
                 # Prevent reverse proxies (e.g. nginx) from buffering the
+                compact_deltas=compact_deltas,
                 # incremental Run timeline into one late flush.
                 "X-Accel-Buffering": "no",
             },
