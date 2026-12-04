@@ -8,7 +8,7 @@ period passes only when the test lets it.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -137,6 +137,15 @@ class _SubAgents:
 
     async def parent_link(self, address: SessionAddress) -> SubAgentLink | None:
         return self.links.get(address)
+
+    async def parent_links(
+        self, addresses: Sequence[SessionAddress]
+    ) -> dict[SessionAddress, SubAgentLink]:
+        return {
+            address: link
+            for address in addresses
+            if (link := await self.parent_link(address)) is not None
+        }
 
     async def child_sessions(self, address: SessionAddress) -> list[SessionAddress]:
         return [link.session for link in self.links.values() if link.parent == address]
@@ -549,3 +558,57 @@ async def test_pending_wakes_ignores_unrelated_activity_and_propagates_unreadabl
     monkeypatch.setattr(world.subagents, "child_sessions", unavailable)
     with pytest.raises(PermissionError):
         await world.activity.pending_wakes(PARENT)
+
+
+@pytest.mark.parametrize("batch_available", [True, False])
+async def test_active_siblings_share_one_fresh_link_read(
+    world: _World, monkeypatch: pytest.MonkeyPatch, batch_available: bool
+) -> None:
+    world.subagents.link(CHILD, PARENT, "parent")
+    world.subagents.link(DIRECT, PARENT, "parent")
+    await world.start(CHILD)
+    await world.start(DIRECT)
+    parent_run = await world.start(PARENT)
+    batch_reads: list[tuple[SessionAddress, ...]] = []
+    point_reads: list[SessionAddress] = []
+    original = world.subagents.parent_link
+
+    async def batch(addresses: Sequence[SessionAddress]) -> dict[SessionAddress, SubAgentLink]:
+        batch_reads.append(tuple(addresses))
+        if not batch_available:
+            raise PermissionError("Batched Session link read is unavailable")
+        return {address: world.subagents.links[address] for address in addresses}
+
+    async def point(address: SessionAddress) -> SubAgentLink | None:
+        point_reads.append(address)
+        return await original(address)
+
+    monkeypatch.setattr(world.subagents, "parent_links", batch)
+    monkeypatch.setattr(world.subagents, "parent_link", point)
+    await world.finish(parent_run)
+    assert world.activity.state(PARENT).waiting_for == WaitingFor(subagents=2)
+    assert await world.activity.pending_wakes(PARENT) == WaitingFor(subagents=2)
+    assert batch_reads == [(CHILD, DIRECT), (CHILD, DIRECT)]
+    assert point_reads == ([] if batch_available else [CHILD, DIRECT, CHILD, DIRECT])
+
+
+async def test_fresh_wakes_see_a_later_sibling_redirect_during_an_answer_read(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.subagents.link(CHILD, PARENT, "user")
+    world.subagents.link(DIRECT, PARENT, "parent")
+    await world.start(DIRECT)
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def blocked_answer(address: SessionAddress) -> bool:
+        if address == CHILD:
+            entered.set()
+            await release.wait()
+        return False
+
+    monkeypatch.setattr(world.subagents, "parent_answer_pending", blocked_answer)
+    pending = asyncio.create_task(world.activity.pending_wakes(PARENT))
+    await entered.wait()
+    world.subagents.link(DIRECT, PARENT, "user")
+    release.set()
+    assert not await pending

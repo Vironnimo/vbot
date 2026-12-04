@@ -391,10 +391,12 @@ class SessionStore:
         )
 
     def subagent_links_metadata(
-        self, addresses: Sequence[SessionAddress]
+        self, addresses: Sequence[SessionAddress], *, strict: bool = False
     ) -> dict[SessionAddress, SubagentLinkSnapshot]:
         return self._read(
-            lambda connection: _store_queries.subagent_links_metadata(connection, addresses)
+            lambda connection: _store_queries.subagent_links_metadata(
+                connection, addresses, strict=strict
+            )
         )
 
     def subagent_session(self, subagent_id: str) -> SessionAddress | None:

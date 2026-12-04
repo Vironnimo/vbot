@@ -568,19 +568,14 @@ class RequestBuilder:
             )
         if pin is None:
             assert catalog is not None
-            pin = await _CHAT_TRANSFORM_WORKERS.run(
-                partial(
-                    ToolEpochPin.start,
-                    catalog,
-                    keep=inputs.keep_listed_tools,
-                    shell_name=inputs.ssh_directory.shell_name if inputs.ssh_directory else None,
-                )
+            started_pin, payload = await _CHAT_TRANSFORM_WORKERS.run(
+                self._start_tool_pin, catalog, inputs
             )
+            pin = started_pin
             proposed_epoch = pin.epoch
-            if not inputs.fresh_prompt_epoch:
+            if payload is not None:
                 candidates[PINNED_TOOL_DEFINITIONS_SLOT] = PromptPinCandidate(
-                    await _CHAT_TRANSFORM_WORKERS.run(pin.to_payload),
-                    lambda current: ToolEpochPin.from_payload(current) is not None,
+                    payload, lambda current: ToolEpochPin.from_payload(current) is not None
                 )
         if effort_pin is None:
             effort_pin = EffortPin.start(
@@ -731,6 +726,17 @@ class RequestBuilder:
             if catalog is not None and pin.epoch == proposed_epoch and not tool_epoch.changes
             else None,
         )
+
+    @staticmethod
+    def _start_tool_pin(
+        catalog: LiveToolCatalog, inputs: RequestBuildInputs
+    ) -> tuple[ToolEpochPin, JsonObject | None]:
+        pin = ToolEpochPin.start(
+            catalog,
+            keep=inputs.keep_listed_tools,
+            shell_name=inputs.ssh_directory.shell_name if inputs.ssh_directory else None,
+        )
+        return pin, None if inputs.fresh_prompt_epoch else pin.to_payload()
 
     async def rebuild_live_request_state(
         self,

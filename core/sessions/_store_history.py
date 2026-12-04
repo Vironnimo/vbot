@@ -442,6 +442,11 @@ def current_skill_activation_messages(
 
 # -- Read cursors ------------------------------------------------------------
 
+_CURSOR_COLUMNS = """
+    session_key, generation_id, history_revision, next_seq, last_entry_id,
+    cursor_floor_revision, cursor_floor_seq, fork_point_seq
+"""
+
 
 def _cursor_of(state: sqlite3.Row) -> SessionReadCursor:
     next_seq = int(state["next_seq"])
@@ -467,7 +472,7 @@ def cursor_is_current(
     connection: sqlite3.Connection, address: SessionAddress, cursor: SessionReadCursor
 ) -> bool:
     """Whether *cursor* still names the Session's newest entry, without reading history."""
-    state = _store_values._require_live(connection, address)
+    state = _store_values._require_live(connection, address, columns=_CURSOR_COLUMNS)
     return (
         _cursor_continues(state, cursor)
         and cursor.next_seq == int(state["next_seq"])
@@ -495,7 +500,7 @@ def message_rows_since(
     ``None`` means the cursor cannot be continued: another generation, an edit
     or takeover after it, or a different entry before it.
     """
-    state = _store_values._require_live(connection, address)
+    state = _store_values._require_live(connection, address, columns=_CURSOR_COLUMNS)
     current = _cursor_of(state)
     start = 0
     if cursor is not None:

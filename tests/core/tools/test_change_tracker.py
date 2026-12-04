@@ -87,10 +87,12 @@ def test_concurrent_runs_editing_one_file_count_only_their_own_lines() -> None:
     tracker.record_write(first, target, "1\n2\n3\n4\n", "1 first\n2\n3\n4\n")
     tracker.record_write(second, target, "1 first\n2\n3\n4\n", "1 first\n2\n3\n4 second\n")
     tracker.record_write(
-        first, target, "1 first\n2\n3\n4 second\n", "1 first\n2 first\n3\n4 second\n"
+        first, target, "1 first\n2\n3\n4 second\n", "1 first\n2 first\n3 first\n4 second\n"
     )
+    # Counts computed from the first report may arrive after the second write.
+    tracker.reuse_counts(first, target, "1\n2\n3\n4\n", "1 first\n2\n3\n4\n", (1, 1))
 
-    assert tracker.take_run_stats(first) == _stats(("shared.txt", 2, 2))
+    assert tracker.take_run_stats(first) == _stats(("shared.txt", 3, 3))
     assert tracker.take_run_stats(second) == _stats(("shared.txt", 1, 1))
 
 

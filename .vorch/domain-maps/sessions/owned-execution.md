@@ -34,6 +34,8 @@ Task-gated detail for `sessions.md` -> Extension-owned execution: owner bindings
 
 ## Ordinary Accessor inputs
 
+After the receipt check and Run admission guard, the input target read selects the live generation and its Extension binding together. A claimed generation is checked before any binding is decoded.
+
 `_store_accessor_inputs.py` owns ordinary Accessor acceptance beside the existing Extension receipts. Chat supplies a globally unique opaque input id, the original request fingerprint, a stable Queue id, explicit attachment ids, and an opaque versioned execution payload. Sessions commits acceptance before the caller acknowledges it. Exact retries return the existing receipt, even after a move or archive; a conflicting fingerprint raises `AccessorInputConflictError`. The original fingerprint stays fixed when queued execution content changes, and payload patches preserve unknown members.
 
 Unclaimed inputs of live generations enumerate in acceptance order for Chat's restart reconstruction. Admission claims one queued input with its Run atomically (`sessions/runs.md`); a steered append claims its inputs with their transcript carriers in one transaction. A complete same-Run steering replay appends nothing, while a mixed consumed/new batch is refused. Started inputs remain consumed when restart recovery interrupts their Runs; this is queued-input recovery, not execution replay.

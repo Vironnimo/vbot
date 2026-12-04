@@ -345,6 +345,19 @@ def test_tool_result_probe_reads_one_call_by_its_public_id(history) -> None:
     assert any("tool_calls_by_call_id" in detail for detail in _plans(connection, statements))
 
 
+def test_accessor_target_reads_the_live_generation_and_binding_together(history) -> None:
+    address, _anchor, connection = history
+    expected = _store_values._require_live(connection, address)["generation_id"]
+    recorder, statements = _recording(connection)
+    decode = _store_owned.input_target(recorder, address, expected_generation_id=expected)
+    assert decode() == (expected, None)
+    assert len(statements) == 1
+    _assert_indexed(connection, statements)
+    assert any("sessions_one_live_address" in detail for detail in _plans(connection, statements))
+    with pytest.raises(SessionNotFoundError, match="The original Session is no longer"):
+        _store_owned.input_target(connection, address, expected_generation_id="replaced")
+
+
 def test_existing_addresses_probe_the_live_address_index_in_one_statement(history) -> None:
     address, _anchor, connection = history
     other = SessionAddress("project", "agent", "one")
@@ -459,7 +472,8 @@ def test_current_delta_cursor_reads_only_the_session_row(history) -> None:
     current = _store_history.message_rows_since(recorder, address, full.cursor)
     assert current is not None
     assert (current.audit_rows, current.view_rows, current.cursor) == ([], [], full.cursor)
-    assert not [sql for sql, _params in statements if "entries" in sql]
+    ((sql, _params),) = statements
+    assert "entries" not in sql and "metadata_json" not in sql
 
 
 def test_unchanged_history_cursor_reads_only_the_session_row(history) -> None:

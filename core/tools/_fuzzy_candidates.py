@@ -36,16 +36,17 @@ def _candidate_normalize_line(line: str) -> str:
     return normalized[:_CANDIDATE_SCORE_LINE_MAX_CHARS]
 
 
-def _similarity_bound(counts: Counter[str], length: int, text: str) -> float:
-    """Return an upper bound of ``SequenceMatcher.ratio`` against ``text``.
+def _similarity_bound(left: Counter[str], right: Counter[str], total: int) -> float:
+    """Return an upper bound of ``SequenceMatcher.ratio`` for the two texts.
 
     Matching characters are at most the shared character multiset, so the bound
     rejects dissimilar text before the quadratic comparison runs.
     """
-    total = length + len(text)
     if not total:
         return 1.0
-    return 2.0 * sum((counts & Counter(text)).values()) / total
+    if len(left) > len(right):
+        left, right = right, left
+    return 2.0 * sum(min(count, right.get(char, 0)) for char, count in left.items()) / total
 
 
 def _exact_line_starts(
@@ -78,33 +79,46 @@ def _exact_line_starts(
 
 
 def _top_anchor_starts(
-    normalized_lines: list[str], line_count: int, anchor_index: int, anchor: str, window_size: int
-) -> list[int]:
-    """Return a bounded pool of block starts whose aligned line resembles an anchor."""
-    heap: list[tuple[float, int]] = []
-    matcher = SequenceMatcher(None, anchor)
-    anchor_counts = Counter(anchor)
-    scan_limit = min(line_count, _CANDIDATE_SCAN_LINE_LIMIT)
-    for content_index in range(scan_limit):
-        start = content_index - anchor_index
-        if start < 0 or start + window_size > line_count:
-            continue
+    normalized_lines: list[str],
+    line_count: int,
+    anchors: list[tuple[int, str]],
+    window_size: int,
+) -> set[int]:
+    """Keep the original top pool per anchor while sharing each line's work."""
+    pools: list[tuple[int, str, Counter[str], list[tuple[float, int]]]] = [
+        (index, anchor, Counter(anchor), []) for index, anchor in anchors
+    ]
+    matcher = SequenceMatcher()
+    for content_index in range(min(line_count, _CANDIDATE_SCAN_LINE_LIMIT)):
         candidate_line = normalized_lines[content_index]
         if not candidate_line:
             continue
-        # Starts ascend, so a line scoring no better than the pool's weakest
-        # entry can never displace it; skip its full comparison.
-        if len(heap) >= _CANDIDATE_ANCHOR_POOL_SIZE and (
-            _similarity_bound(anchor_counts, len(anchor), candidate_line) <= heap[0][0]
-        ):
-            continue
-        matcher.set_seq2(candidate_line)
-        item = (matcher.ratio(), -start)
-        if len(heap) < _CANDIDATE_ANCHOR_POOL_SIZE:
-            heappush(heap, item)
-        elif item > heap[0]:
-            heapreplace(heap, item)
-    return [-negative_start for _, negative_start in heap]
+        candidate_counts = None
+        length = len(candidate_line)
+        for anchor_index, anchor, anchor_counts, heap in pools:
+            start = content_index - anchor_index
+            if start < 0 or start + window_size > line_count:
+                continue
+            # Starts ascend, so a line tying the floor cannot displace it.
+            if len(heap) >= _CANDIDATE_ANCHOR_POOL_SIZE:
+                total = len(anchor) + length
+                floor = heap[0][0]
+                if 2.0 * min(len(anchor), length) / total <= floor:
+                    continue
+                if candidate_counts is None:
+                    candidate_counts = Counter(candidate_line)
+                if _similarity_bound(anchor_counts, candidate_counts, total) <= floor:
+                    continue
+            # Keep the candidate as sequence two. Its position index and the
+            # autojunk rules are shared without reversing the comparison.
+            matcher.set_seq2(candidate_line)
+            matcher.set_seq1(anchor)
+            item = (matcher.ratio(), -start)
+            if len(heap) < _CANDIDATE_ANCHOR_POOL_SIZE:
+                heappush(heap, item)
+            elif item > heap[0]:
+                heapreplace(heap, item)
+    return {-negative_start for _, _, _, heap in pools for _, negative_start in heap}
 
 
 def find_closest_candidates(content: str, pattern: str) -> list[ClosestFuzzyCandidate]:
@@ -149,11 +163,12 @@ def find_closest_candidates(content: str, pattern: str) -> list[ClosestFuzzyCand
         _candidate_normalize_line(line)
         for line in content_lines[: _CANDIDATE_SCAN_LINE_LIMIT + window_size]
     ]
-    possible_starts: set[int] = set()
-    for _, _, anchor_index, anchor in anchors:
-        possible_starts.update(
-            _top_anchor_starts(normalized_lines, line_count, anchor_index, anchor, window_size)
-        )
+    possible_starts = _top_anchor_starts(
+        normalized_lines,
+        line_count,
+        [(index, anchor) for _, _, index, anchor in anchors],
+        window_size,
+    )
     placed = _exact_line_starts(normalized_lines, line_count, normalized_pattern_lines, window_size)
     possible_starts.update(placed)
 
@@ -166,7 +181,11 @@ def find_closest_candidates(content: str, pattern: str) -> list[ClosestFuzzyCand
         ]
         # Two exact lines in place show the block even when new text lowers the similarity.
         if placed[start] < 2 and (
-            _similarity_bound(pattern_counts, len(pattern_score_text), candidate_score_text)
+            _similarity_bound(
+                pattern_counts,
+                Counter(candidate_score_text),
+                len(pattern_score_text) + len(candidate_score_text),
+            )
             < _CANDIDATE_MIN_SIMILARITY
         ):
             continue

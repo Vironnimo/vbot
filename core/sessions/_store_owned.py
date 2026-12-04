@@ -27,6 +27,7 @@ from core.sessions._types import (
     TemporarySessionBinding,
     ToolResultFacts,
 )
+from core.sessions.errors import SessionNotFoundError
 from core.utils.timestamps import utc_now_timestamp
 
 if TYPE_CHECKING:
@@ -98,13 +99,29 @@ def temporary_binding(
     connection: sqlite3.Connection, address: SessionAddress
 ) -> Callable[[], TemporarySessionBinding | None]:
     """Select the binding of one live Session; the decoder yields ``None`` for none."""
-    state = _store_values._require_live(connection, address)
+    target = input_target(connection, address, expected_generation_id=None)
+    return lambda: target()[1]
+
+
+def input_target(
+    connection: sqlite3.Connection,
+    address: SessionAddress,
+    *,
+    expected_generation_id: str | None,
+) -> Callable[[], tuple[str, TemporarySessionBinding | None]]:
+    """Select the live generation and its optional binding in one indexed read."""
     row = connection.execute(
-        f"SELECT {_BINDING_COLUMNS} FROM temporary_session_bindings AS b "
-        "JOIN sessions AS s ON s.session_key = b.session_key WHERE b.session_key = ?",
-        (state["session_key"],),
+        f"SELECT {_BINDING_COLUMNS} FROM sessions AS s "
+        "LEFT JOIN temporary_session_bindings AS b ON b.session_key = s.session_key "
+        f"WHERE {_store_values._LIVE_ADDRESS}",
+        _store_values._scope(address),
     ).fetchone()
-    return lambda: None if row is None else _temporary_binding(row)
+    if row is None:
+        raise SessionNotFoundError(f"session does not exist: {address.session_id}")
+    generation = str(row["generation_id"])
+    if expected_generation_id is not None and generation != expected_generation_id:
+        raise SessionNotFoundError("The original Session is no longer at this address.")
+    return lambda: (generation, None if row["owner_name"] is None else _temporary_binding(row))
 
 
 def temporary_agent_binding(

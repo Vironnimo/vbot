@@ -1221,6 +1221,12 @@ class ChatLoop:
             )
         except SessionNotFoundError:
             return None
+        return self._checked_input_binding(binding, allow_app_chat=allow_app_chat)
+
+    def _checked_input_binding(
+        self, binding: TemporarySessionBinding | None, *, allow_app_chat: bool
+    ) -> TemporarySessionBinding | None:
+        """Apply the current Extension grant to a stored binding."""
         if binding is not None:
             if allow_app_chat and binding.config.get("app_chat_profile"):
                 registry = self._dependencies.get_extension_registry()

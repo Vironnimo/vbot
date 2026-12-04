@@ -4,7 +4,7 @@ What a Tool records for the user's view of a call (`ToolDisplay`, `core/tools/_t
 
 ## Display metadata
 
-Chat renders declarative displays without path inspection inline. The host shell's audited read-only profile can also render small, plain JSON inline. Large shell displays and every filesystem path lookup run off the Event Loop. The host's read, edit and write rows use arguments, recorded facts and failure notices, so successful result bodies need no copying or masking for those rows.
+Chat renders declarative displays without path inspection inline. The host shell's audited read-only profile can also render small, plain JSON inline. Large shell displays and every filesystem path lookup run off the Event Loop. The host's read, edit and write rows use arguments, recorded facts and failure notices, so successful result bodies need no copying or masking for those rows. The `apply_patch`, `memory` and `web_search` profiles also omit successful results with a bounded, plain JSON structure from display projection. Their arguments stay detached on the display worker, and recorded details and failure notices still follow the ordinary workflow.
 
 All other computed displays receive detached arguments and results on an isolated worker (deadline and admission: `_tool_display_workers.py`). An Extension shares its four callback workers, with one optional display at a time. Worker callbacks start and publish only while the Tool and display are current and within their 250 ms budget. On failure or timeout Chat uses declarative visibility and recorded details. A late display never replaces delivered events or history. Rewording can preserve both identities. Withdrawal or replacement hides the arguments and retains only host-recorded details. A changed profile or an Extension registration always uses ordinary worker isolation.
 
@@ -22,6 +22,8 @@ A display declaring `details=True` or a `detail_builder` gets ordered user-facin
 - one `file_changes` block at the place of the first changed file, whose `files` are diffs recorded via `ToolContext.add_display_file_change()` (`core/tools/_display_diff.py`, over the minimal line diff `core/tools/_line_diff.py` that Run change statistics share, so both count alike; per file `path`, `change` (`created`/`updated`/`replaced`/`deleted`/`moved`), optional `destination`, `added`/`removed` over every changed line, `hunks` of `old_start`/`new_start` and `+`/`-`/space-prefixed `lines` with 3 context lines, `omitted_lines` beyond one 2000-line budget shared by the call, `binary` for non-text files).
 
 These parts are assembled into a versioned payload that never enters provider definitions or result envelopes. A primary part may carry `detail` (with `detail_kind`), the complete value a shorter part stands for (the command behind a Bash description), which the WebUI shows and copies in the part's value card. A call that used Agent Secrets carries `secrets_used` (`NAME.field (sink)` per use, recorded via `ToolContext.record_secret_uses()`, never a value), and Chat masks known Secret values in the whole payload (`secrets/agent-secrets.md` -> Masking). Every built-in registers an explicit display (an intentional no-summary row included); new growth belongs in the Tool-owned profile, not per-name branches in Svelte.
+
+File reports and displays share line boundaries and an edit script for identical text snapshots. Each applies its existing Secret masking. When masking changes the text, excerpts use the masked alignment and counts still use the raw files.
 
 ## Rich media
 

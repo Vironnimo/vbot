@@ -331,7 +331,7 @@ def test_late_provider_id_adoption_preserves_preview_row_and_dispatch_identity()
 def test_tool_argument_preview_only_exposes_completed_top_level_strings(chunk_size: int) -> None:
     timeline = RunTimeline("run")
     arguments = (
-        '{"nested":{"path":"hidden"},"array":["hidden"],"number":42,'
+        '{"nested":{"path":"' + "skip" * 250 + '\\"hidden"},"array":["hidden"],"number":42,'
         '"path":"C:\\\\notes\\u002emd","content":"unfinished'
     )
     for index in range(0, len(arguments), chunk_size):
@@ -360,14 +360,14 @@ def test_tool_argument_preview_bounds_long_values_and_skips_invalid_tokens() -> 
         "tool_call_delta",
         {
             "tool_call_id": "call",
-            "arguments_delta": '{"content":"' + "x" * 399 + "\\u0061" + "tail" * 1000,
+            "arguments_delta": '{"content":"' + "x" * 399 + "\\u0061" + "tail" * 1000 + "\\",
         },
     )
     assert block(timeline)["items"][0]["previewArguments"] is None
     emit(
         timeline,
         "tool_call_delta",
-        {"tool_call_id": "call", "arguments_delta": '","bad":"\\q","path":"good.md"}'},
+        {"tool_call_id": "call", "arguments_delta": '"escaped","bad":"\\q","path":"good.md"}'},
     )
     assert block(timeline)["items"][0]["previewArguments"] == {
         "content": "x" * 200 + "…",

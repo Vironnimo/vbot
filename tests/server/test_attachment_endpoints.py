@@ -26,6 +26,7 @@ from core.attachments import AttachmentRecord, AttachmentStore
 from server import _image_previews, _upload_routes
 from server._request_bodies import (
     MULTIPART_BODY_OVERHEAD_ALLOWANCE_BYTES,
+    UPLOAD_READ_CHUNK_SIZE_BYTES,
     _parse_upload_file_with_limit,
 )
 from server.app import create_app
@@ -170,6 +171,48 @@ def test_attachment_revalidates_current_blob_before_preparing_preview(
         assert missing.headers["cache-control"] == "no-store"
 
 
+@pytest.mark.asyncio
+async def test_cached_attachment_preview_can_serve_while_another_encodes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = AttachmentStore(tmp_path / "data")
+    image = Image.frombytes("L", (640, 320), Random(47).randbytes(640 * 320))
+    data = _encode(image, "PNG")
+    warm = await store.store_async("warm.png", data)
+    cold = await store.store_async("cold.png", data)
+    app = create_app(runtime=ServerStubRuntime(tmp_path / "data", attachment_store=store))
+    loop = asyncio.get_running_loop()
+    encoding, release = asyncio.Event(), threading.Event()
+    encode = _image_previews._encode_preview
+
+    def held_encode(*args: Any, **kwargs: Any) -> bytes | None:
+        loop.call_soon_threadsafe(encoding.set)
+        assert release.wait(5)
+        return encode(*args, **kwargs)
+
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://localhost"
+        ) as client,
+    ):
+        warm_url = f"/api/attachments/{warm.id}?w=320"
+        initial = await client.get(warm_url)
+        assert initial.status_code == 200 and initial.headers["content-type"] == "image/webp"
+        monkeypatch.setattr(_image_previews, "_encode_preview", held_encode)
+        pending = asyncio.create_task(client.get(f"/api/attachments/{cold.id}?w=320"))
+        try:
+            async with asyncio.timeout(2):
+                await encoding.wait()
+                served = await client.get(warm_url)
+                assert served.status_code == 200 and served.content == initial.content
+                assert not pending.done()
+        finally:
+            release.set()
+            generated = await pending
+        assert generated.status_code == 200 and generated.content == initial.content
+
+
 @pytest.mark.parametrize("width", ["1", "320.0", "999999999", "", ["320", "640"]])
 def test_attachment_preview_rejects_unsupported_or_repeated_widths(
     tmp_path: Path, width: str | list[str]
@@ -268,7 +311,8 @@ def test_upload_limit_rejects_before_storing(tmp_path: Path) -> None:
 async def test_blocked_rolled_upload_leaves_other_transfers_and_http_workers_available(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    store = AttachmentStore(tmp_path / "data", max_size_bytes=1024)
+    large = b"a" * (UPLOAD_READ_CHUNK_SIZE_BYTES + 1)
+    store = AttachmentStore(tmp_path / "data", max_size_bytes=len(large))
     app = create_app(runtime=ServerStubRuntime(tmp_path / "data", attachment_store=store))
     loop = asyncio.get_running_loop()
     reading, release = asyncio.Event(), threading.Event()
@@ -299,7 +343,7 @@ async def test_blocked_rolled_upload_leaves_other_transfers_and_http_workers_ava
             transport=httpx.ASGITransport(app=app), base_url="http://localhost"
         ) as client,
     ):
-        slow = asyncio.create_task(client.post("/api/upload", files={"file": ("a.txt", b"held")}))
+        slow = asyncio.create_task(client.post("/api/upload", files={"file": ("a.txt", large)}))
         try:
             async with asyncio.timeout(2):
                 await reading.wait()
@@ -311,7 +355,7 @@ async def test_blocked_rolled_upload_leaves_other_transfers_and_http_workers_ava
         finally:
             release.set()
             result = await slow
-        assert result.status_code == 200
+        assert result.status_code == 200 and result.json()["size_bytes"] == len(large)
 
 
 def test_attachment_ticket_can_only_publish_once_and_recovers_the_original_result(

@@ -322,6 +322,15 @@ class SessionExecutionStore:
             lambda connection: _store_owned.temporary_binding(connection, address)
         )
 
+    def input_target(
+        self, address: SessionAddress, expected_generation_id: str | None
+    ) -> tuple[str, TemporarySessionBinding | None]:
+        return self._store._read_decoded(
+            lambda connection: _store_owned.input_target(
+                connection, address, expected_generation_id=expected_generation_id
+            )
+        )
+
     def temporary_profile_references(self, name: str) -> list[str]:
         return self._store._read(
             lambda connection: [

@@ -548,7 +548,8 @@ class TerminalManager:
                 computer_id=computer.id,
             )
             return self._catalog.summary(session.info())
-        environment = await launch_workers.for_owner(object()).run(self.local_environment)
+        launch_pool = launch_workers.for_owner(object())
+        environment = await launch_pool.run(self.local_environment)
         shell_argv = default_terminal_argv(environment)
         workdir = cwd or Path.home()
         if command is None:
@@ -564,6 +565,7 @@ class TerminalManager:
                 origin_run_id=None,
                 group_id=group_id,
                 integrate_shell=True,
+                launch_pool=launch_pool,
             )
         else:
             start = shell_launch(
@@ -589,6 +591,7 @@ class TerminalManager:
                     group_id=group_id,
                     command_line=start.command_line,
                     cleanup=start.remove_scratch if start.scratch is not None else None,
+                    launch_pool=launch_pool,
                 )
             except BaseException:
                 start.remove_scratch()

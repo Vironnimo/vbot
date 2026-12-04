@@ -63,7 +63,7 @@
   const RANGE_STORAGE_KEY = 'vbot.statistics.range';
   const PERIOD_STORAGE_KEY = 'vbot.statistics.period';
 
-  let activeTab = $state('overview');
+  const activeTab = $derived(statisticsTabForPlace(navigation.place[0] ?? ''));
   let range = $state(readStoredRange());
   let periodStartedAt = $state(null);
   let periodLoaded = $state(false);
@@ -152,9 +152,8 @@
 
   $effect(() => {
     const requested = navigation.place[0] ?? '';
+    const tab = activeTab;
     untrack(() => {
-      const tab = statisticsTabForPlace(requested);
-      activeTab = tab;
       if (tab === 'limits') limitsOpened = true;
       if (requested !== tab) navigation.replace([tab]);
     });

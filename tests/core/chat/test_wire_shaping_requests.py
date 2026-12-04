@@ -23,6 +23,7 @@ from core.chat.messages import (
     COMPACTION_SUMMARY_NOTE_PREFIX,
     ERROR_KIND_AUTH,
     ERROR_KIND_PROVIDER_ERROR,
+    JsonObject,
 )
 from core.chat.output_files import AssistantFileReference
 from core.chat.wire_shaping import (
@@ -590,6 +591,63 @@ def test_masked_tool_ids_keep_distinct_provider_valid_call_result_pairs() -> Non
     assert all(value not in json.dumps(projected) for value in private)
     assert projected[0].get("reasoning_meta") is None and messages[0].get("reasoning_meta")
     assert model_facing_request(messages, [], masker)[0] == projected
+
+
+def test_cached_masking_reads_nested_mutations_and_rechecks_tool_id_collisions() -> None:
+    secret = "{{secret:PRIVATE}}"
+    masker = SecretMasker({}, filter_references=True)
+    history = ModelFacingHistory()
+    arguments = {"a": "x", "b": "y"}
+    call = {"id": secret, "name": "bash", "arguments": arguments}
+    block = {"type": "text", "text": "ordinary"}
+    required = ["key"]
+    messages: list[JsonObject] = [
+        {"role": "assistant", "tool_calls": [call], "reasoning_meta": {"a": "unchanged"}},
+        {"role": "tool", "tool_call_id": secret, "name": "bash", "content": "ok"},
+        {"role": "user", "content": [block]},
+    ]
+    tools: list[JsonObject] = [{"name": "bash", "parameters": {"required": required}}]
+    first, _ = history.project(messages, tools, masker, shell_name="bash")
+    original_alias = first[0]["tool_calls"][0]["id"]
+    assert original_alias not in (secret, "[redacted]")
+
+    # A later ordinary ID reserves the earlier alias. Tool pairing is global.
+    messages.extend(
+        [
+            {"role": "assistant", "tool_calls": [{"id": original_alias, "name": "read"}]},
+            {"role": "tool", "tool_call_id": original_alias, "name": "read", "content": "later"},
+        ]
+    )
+    arguments["a"] = arguments.pop("a")
+    arguments["b"] = secret
+    block["text"] = f"<system-reminder>{secret}</system-reminder>"
+    required.append(secret)
+
+    projected = history.project(messages, tools, masker, shell_name="powershell")
+    assert json.dumps(projected) == json.dumps(
+        model_facing_request(messages, tools, masker, shell_name="powershell")
+    )
+    wire, offered = projected
+    earlier_id = wire[0]["tool_calls"][0]["id"]
+    assert earlier_id != original_alias
+    assert (wire[1]["tool_call_id"], wire[4]["tool_call_id"]) == (earlier_id, original_alias)
+    assert wire[2]["content"][0]["text"] == "&lt;system-reminder>[redacted]&lt;/system-reminder>"
+    assert offered[0]["parameters"]["required"] == ["key", "[redacted]"]
+    assert block["text"].startswith("<system-reminder>")
+    assert required[-1] == secret
+
+
+def test_text_memo_rechecks_references_when_grants_change_in_place() -> None:
+    secret = "{{secret:PRIVATE}}"
+    allowed: dict[str, frozenset[str | None]] = {"PRIVATE": frozenset({None})}
+    masker = SecretMasker({}, filter_references=True).for_session({}, allowed, frozenset())
+    messages: list[JsonObject] = [{"role": "user", "content": secret}]
+    history = ModelFacingHistory()
+    projected, _ = history.project(messages, [], masker, shell_name=None)
+    assert projected[0]["content"] == secret
+    allowed.clear()
+    projected, _ = history.project(messages, [], masker, shell_name=None)
+    assert projected[0]["content"] == "[redacted]"
 
 
 def test_request_filters_historical_broker_names_using_current_grants() -> None:

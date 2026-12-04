@@ -810,6 +810,8 @@ describe('StatisticsView', () => {
 
   it('opens the tab a place names and corrects retired and empty places', async () => {
     rpcMock.mockImplementation(routedRpc());
+    const usageCalls = () =>
+      rpcMock.mock.calls.filter(([method]) => method === 'provider.usage');
     const navigation = createStandaloneNavigation(['compactions']);
     suite.mountedComponent = mount(StatisticsView, {
       target: document.body,
@@ -820,10 +822,12 @@ describe('StatisticsView', () => {
     );
     expect(navigation.place).toEqual(['diagnostics']);
     expect(reportCalls()[0].sections).toEqual(['diagnostics']);
+    expect(usageCalls()).toHaveLength(0);
 
     navigation.navigate([]);
     await waitForOverview();
     expect(navigation.place).toEqual(['overview']);
+    expect(usageCalls()).toHaveLength(1);
   });
 
   it('shows the Logs tab without the range report and leaves it for another tab', async () => {

@@ -19,6 +19,8 @@ _LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 
 def replace_lone_surrogates(text: str) -> str:
     """Return *text* with every lone surrogate replaced by U+FFFD."""
+    if type(text) is str and text.isascii():
+        return text
     if _LONE_SURROGATE.search(text) is None:
         return text
     return _LONE_SURROGATE.sub("\ufffd", text)

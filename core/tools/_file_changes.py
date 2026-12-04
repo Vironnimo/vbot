@@ -32,6 +32,7 @@ from core.tools._edit_engine import (
     line_ending,
     with_literal_readings,
 )
+from core.tools._line_diff import TextLineDiff
 from core.tools._patch_entries import (
     _ABSENT,
     _entry_path,
@@ -48,8 +49,9 @@ from core.tools._path_suggestions import missing_file_message
 from core.tools._read_text import add_line_numbers, plain_line_end
 from core.tools._ssh_files import FileTarget, SshFile, SshFiles
 from core.tools._swarm_references import wiki_page_call
-from core.tools._tool_context import _path_argument
+from core.tools._tool_context import _path_argument, uses_builtin_file_display
 from core.tools.arguments import split_text_lines
+from core.tools.change_tracker import ChangeTracker, uses_builtin_record_write
 from core.tools.file_state import (
     FileReadState,
     StaleReason,
@@ -267,6 +269,10 @@ class ChangeBatch:
     observed: dict[FileTarget, _Snapshot] = field(default_factory=dict)
     before: dict[FileTarget, _Snapshot] = field(default_factory=dict)
     after: dict[FileTarget, _Snapshot] = field(default_factory=dict)
+    # Keep one text pair for the common single-file report. Multi-entry calls
+    # do not retain line arrays for all the files they mutate.
+    last_text_write: tuple[FileTarget, _Snapshot, _Snapshot, TextLineDiff] | None = None
+    counts_tracker: ChangeTracker | None = None
     warnings: dict[FileTarget, list[str]] = field(default_factory=dict)
     blocked: set[FileTarget] = field(default_factory=set)
     failed_text: set[FileTarget] = field(default_factory=set)
@@ -451,15 +457,22 @@ def _commit(
             except _PatchError:
                 pass
             else:
-                context.change_tracker.record_write(
-                    (
-                        SessionAddress(context.project_id, context.agent_id, context.session_id),
-                        context.run_id,
-                    ),
-                    path,
-                    before=old,
-                    after=new,
+                tracker = context.change_tracker
+                record = tracker.record_write
+                run_key = (
+                    SessionAddress(context.project_id, context.agent_id, context.session_id),
+                    context.run_id,
                 )
+                if uses_builtin_record_write(tracker, record):
+                    diff = TextLineDiff(old, new)
+                    batch.last_text_write = (
+                        (path, before[path], target, diff) if len(batch.before) == 1 else None
+                    )
+                    ChangeTracker._record_write(tracker, run_key, path, old, new, line_diff=diff)
+                    batch.counts_tracker = tracker
+                else:
+                    batch.counts_tracker = None
+                    record(run_key, path, before=old, after=new)
         # Record the completed write before observing it: an observation failure must
         # not report that nothing happened or invite a blind replay.
         try:
@@ -1201,7 +1214,14 @@ def file_reports(
     reports: list[_FileReport] = []
     added = removed = 0
     for path, label, kind, before, after, destination in entries:
-        before_text, after_text = _text(before), _text(after)
+        cached = batch.last_text_write
+        if cached is not None and (path, before, after) == cached[:3]:
+            diff = cached[3]
+            before_text = diff.before.text if before.exists else None
+            after_text = diff.after.text if after.exists else None
+        else:
+            before_text, after_text = _text(before), _text(after)
+            diff = TextLineDiff(before_text or "", after_text or "")
         report = file_report(
             path,
             label,
@@ -1210,10 +1230,34 @@ def file_reports(
             after_text,
             destination=destination,
             mask=context._mask_output_text,
+            change=diff,
         )
-        change = context.add_display_file_change(
-            label, kind, before_text, after_text, destination=destination
-        )
+        display = context.add_display_file_change
+        if uses_builtin_file_display(context, display):
+            change = ToolContext._add_display_file_change(
+                context,
+                label,
+                kind,
+                before_text,
+                after_text,
+                destination=destination,
+                line_diff=diff,
+            )
+        else:
+            change = display(label, kind, before_text, after_text, destination=destination)
+        tracker = batch.counts_tracker
+        if tracker is not None and kind != "moved" and not change.get("binary"):
+            ChangeTracker.reuse_counts(
+                tracker,
+                (
+                    SessionAddress(context.project_id, context.agent_id, context.session_id),
+                    context.run_id,
+                ),
+                path,
+                diff.before.text,
+                diff.after.text,
+                diff.counts,
+            )
         added += change["added"]
         removed += change["removed"]
         if after.exists:

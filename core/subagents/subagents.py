@@ -12,7 +12,7 @@ through :meth:`SubAgentCoordinator.subagents`, ``running_work`` and
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import AsyncExitStack
 from typing import TYPE_CHECKING, Any, cast
 
@@ -132,6 +132,7 @@ from core.subagents.links import (
     descendants,
     find_link,
     read_link,
+    read_links,
 )
 from core.tools.background_tasks import BACKGROUND_TASKS_TOOL_NAME
 from core.tools.contracts import ToolContractError
@@ -505,6 +506,13 @@ class SubAgentCoordinator:
         """Read the indexed direct children, before resolving their current links."""
         sessions = self._runtime.chat_sessions
         return await sessions.run_async(sessions.subagent_children, address)
+
+    async def parent_links(
+        self, addresses: Sequence[SessionAddress]
+    ) -> dict[SessionAddress, SubAgentLink]:
+        """Read several live Parent links strictly on one Sessions worker."""
+        sessions = self._runtime.chat_sessions
+        return await sessions.run_async(read_links, sessions, addresses)
 
     async def ancestor_sessions(self, address: SessionAddress) -> list[SessionAddress]:
         """Read the live Parent chain, nearest first, for operator attention."""

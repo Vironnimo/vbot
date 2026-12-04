@@ -58,7 +58,7 @@ from ._terminal_updates import TerminalUpdate
 from ._terminal_waits import TerminalWaits
 from ._terminal_workers import TerminalWorkers, lifecycle_workers
 from ._terminal_writing import TerminalWriting
-from .process_tree import TREE_POLL_SECONDS, ProcessTree
+from .process_tree import TREE_POLL_SECONDS, ProcessTree, sample_process_tree
 
 _LOGGER = get_logger("tools.terminal_manager")
 _OPERATOR_READ_HISTORY_LINES = 30
@@ -933,7 +933,7 @@ class TerminalSession:
             return None
         key = (self.terminal_id, "process_sample")
         try:
-            facts = await self._workers.query(tree.facts)
+            sample = await self._workers.query(sample_process_tree, tree)
         except Exception:
             if _CONDITIONS.started(key):
                 _LOGGER.warning(
@@ -945,11 +945,7 @@ class TerminalSession:
             return None
         if _CONDITIONS.ended(key):
             _LOGGER.info("Terminal process sampling recovered (terminal=%s)", self.terminal_id)
-        return ProcessSample(
-            frozenset(process.pid for process in facts.running),
-            facts.cpu_seconds,
-            facts.started,
-        )
+        return ProcessSample(*sample)
 
     async def _running_before_input(self) -> frozenset[int] | None:
         """The processes that run before input starts a cycle: a process started

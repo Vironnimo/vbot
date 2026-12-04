@@ -462,9 +462,12 @@ class _PosixTerminalAdapter:
         self._lock = threading.Lock()
         self._users = 0
         self._closed = False
-        # Closes the master once, on close() or when the adapter is dropped
-        # without it, such as a naturally finished terminal leaving the catalog.
-        self._release = weakref.finalize(self, os.close, master_fd)
+        self._read_selector: selectors.BaseSelector | None = None
+        self._resources = contextlib.ExitStack()
+        self._resources.callback(os.close, master_fd)
+        # Release the master and its selector once, after the last operation,
+        # even when a naturally finished adapter is dropped without close().
+        self._release = weakref.finalize(self, self._resources.close)
         os.set_blocking(master_fd, False)
 
     @property
@@ -494,9 +497,24 @@ class _PosixTerminalAdapter:
             selector.register(fd, events)
             return bool(selector.select(TERMINAL_READ_TIMEOUT_SECONDS))
 
+    def _read_ready(self, fd: int) -> bool:
+        with self._lock:
+            selector = self._read_selector
+            if selector is None:
+                # The active master lease keeps the fd live through registration.
+                selector = selectors.DefaultSelector()
+                try:
+                    selector.register(fd, selectors.EVENT_READ)
+                except BaseException:
+                    selector.close()
+                    raise
+                self._resources.callback(selector.close)
+                self._read_selector = selector
+        return bool(selector.select(TERMINAL_READ_TIMEOUT_SECONDS))
+
     def read(self, size: int) -> str:
         with self._master() as fd:
-            if not self._ready(fd, selectors.EVENT_READ):
+            if not self._read_ready(fd):
                 raise TimeoutError
             try:
                 data = os.read(fd, size)

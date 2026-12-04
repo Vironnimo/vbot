@@ -371,8 +371,10 @@ Every parsed source and destination is preflighted together before the first ope
   decision 2026-10-12). Candidate windows come from the three longest
   copied lines and from distinctive copied lines (at most 3 occurrences) the file
   holds exactly; a window at least 2 such lines place is shown even below the
-  0.60 similarity floor (`find_closest_candidates`). The line-by-line comparison
-  (`_fuzzy_differences.first_difference`; Swarm Wiki edits name every differing line
+  0.60 similarity floor (`find_closest_candidates`). Each anchor keeps its own
+  ranking and earlier-line tie break while sharing a candidate line's character
+  counts and `SequenceMatcher` index with the other anchors. The line-by-line
+  comparison (`_fuzzy_differences.first_difference`; Swarm Wiki edits name every differing line
   with `line_differences`, which aligns the same way) starts at the
   first copied line with a word the file holds near the window, because a window starts wherever its best-matching lines
   put it, shifted by every line the copy added or dropped before them. Closing
@@ -554,9 +556,10 @@ Every parsed source and destination is preflighted together before the first ope
 - In a file with CRLF line breaks, the normalized step first searches the old
   text with CRLF breaks (`_found_with_crlf`) and takes those spans when the
   normalized file text, folded without a span map, holds no more matches;
-  otherwise it maps every character as before. Both give the same spans, so the
-  result and its `normalized` strategy (reindent, typography restore) are
-  unchanged. Replacements ask for the file's indentation unit only when they
+  otherwise it uses the original character offsets of normalized occurrences.
+  The strategies share the normalized file text within one `replace_fuzzy` call
+  and build its span map when a candidate needs original offsets.
+  Replacements ask for the file's indentation unit only when they
   convert indentation. Probe: an LF `old_string` on a 1 MB CRLF file matched in
   about 16 instead of 400 ms and the whole `edit` call took about 330 instead
   of 810 ms (4 MB: 60 instead of 2200 ms matching). Guard:

@@ -21,6 +21,8 @@ What `UsageRecorder.finish` and `update` store and which value wins when a call 
   (Failures); other producer metadata such as `context_usage` returns to the
   caller unpersisted. Chat captures the duration at the response boundary, then settles
   the outcome, completed counters, speed, cost and input calibration in a single write.
+  Small plain Usage payloads normalize immediately. Larger or nonstandard payloads
+  normalize on a database worker before the write.
 - `update(id, usage, *, input_estimate=None)` enriches the same call without
   changing its outcome. On either operation, with `input_estimate=(model, estimate)` a measured
   input in the merged Usage also teaches the calibration in the same write

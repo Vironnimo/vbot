@@ -620,10 +620,21 @@ class ToolRegistry:
             result = (
                 {"ok": False, "error": {"message": message}} if isinstance(message, str) else None
             )
+        elif (
+            mode == "arguments_only"
+            and display.fact_builder is None
+            and display.detail_builder is None
+            and type(result) is dict
+            and result.get("ok") is True
+            and small_projection_inputs(result, max_characters=None)
+        ):
+            # Only the fallback notice can read a result for this kind of display.
+            # A successful plain envelope has no notice to copy or mask here.
+            result = None
 
         def build(check: Callable[[], None]) -> JsonObject:
             profile = display.guarded(check) if dynamic else display
-            if mode is not None:
+            if mode in ("memory", "argument_paths"):
                 return self._display_payload(profile, arguments, context, result)
             # Arbitrary builders may outlive the call and mutate their inputs.
             detached_arguments, detached_result = copy.deepcopy((arguments, result))

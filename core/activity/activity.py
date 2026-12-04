@@ -38,7 +38,7 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Final, Literal, Protocol
@@ -164,6 +164,10 @@ class SubAgentSource(Protocol):
 
     async def parent_link(self, address: SessionAddress) -> SubAgentLink | None: ...
 
+    async def parent_links(
+        self, addresses: Sequence[SessionAddress]
+    ) -> dict[SessionAddress, SubAgentLink]: ...
+
     async def child_sessions(self, address: SessionAddress) -> list[SessionAddress]: ...
 
     async def parent_answer_pending(self, address: SessionAddress) -> bool: ...
@@ -277,13 +281,21 @@ class SessionActivity:
             pending = await self._waiting_for(
                 address, seen=frozenset({address}), revisions=revisions
             )
-            if all(
-                self._entries.get(followed) is entry
-                and (entry is None or entry.revision == revision)
-                for followed, (entry, revision) in revisions.items()
-            ):
+            if self._links_still_current(revisions):
                 return pending
         return WaitingFor()
+
+    def _entry_revision(self, address: SessionAddress) -> tuple[_Entry | None, int]:
+        entry = self._entries.get(address)
+        return entry, entry.revision if entry is not None else 0
+
+    def _links_still_current(
+        self, revisions: Mapping[SessionAddress, tuple[_Entry | None, int]]
+    ) -> bool:
+        return all(
+            self._entries.get(address) is entry and (entry is None or entry.revision == revision)
+            for address, (entry, revision) in revisions.items()
+        )
 
     def add_changed_callback(self, callback: SessionActivityCallback) -> Callable[[], None]:
         """Call *callback* with each published change of a Session's activity.
@@ -462,8 +474,7 @@ class SessionActivity:
         revisions: dict[SessionAddress, tuple[_Entry | None, int]] | None = None,
     ) -> WaitingFor:
         if revisions is not None:
-            entry = self._entries.get(address)
-            revisions.setdefault(address, (entry, entry.revision if entry is not None else 0))
+            revisions.setdefault(address, self._entry_revision(address))
         return WaitingFor(
             subagents=await self._pending_subagents(address, seen=seen, revisions=revisions),
             commands=self._commands.pending_wakes(address),
@@ -494,26 +505,27 @@ class SessionActivity:
         periods. Fresh queries read durable links and follow actual wake
         sources instead, even before activity workers have found the tree.
         """
+        batched: dict[SessionAddress, SubAgentLink] | None = None
         if revisions is None:
-            candidates = [
-                (child, await self._read_link(child, retry_for=address))
-                for child, parent in tuple(self._parents.items())
-                if parent == address
-                and child not in seen
-                and (
-                    self.state(child).state != "idle"
-                    or self._subagents.forwarding_pending(child)
-                    or self._working(child)
-                )
-            ]
+            candidates = await self._published_child_links(address, seen)
         else:
-            candidates = [(child, None) for child in await self._subagents.child_sessions(address)]
+            children = await self._subagents.child_sessions(address)
+            if len(children) > 1:
+                # Changes while the batch is in flight also invalidate children
+                # whose links would previously have been read later.
+                for child in children:
+                    revisions.setdefault(child, self._entry_revision(child))
+            batched = await self._try_parent_links(children)
+            candidates = [(child, None) for child in children]
         count = 0
         for child, link in candidates:
             if revisions is not None:
-                entry = self._entries.get(child)
-                revisions.setdefault(child, (entry, entry.revision if entry is not None else 0))
-                link = await self._subagents.parent_link(child)
+                revisions.setdefault(child, self._entry_revision(child))
+                link = (
+                    await self._subagents.parent_link(child)
+                    if batched is None
+                    else batched.get(child)
+                )
             if child in seen:
                 continue
             if isinstance(link, _Unreadable):
@@ -522,6 +534,9 @@ class SessionActivity:
             if link is None or link.parent != address:
                 continue
             if link.reply_target != "parent":
+                # Later siblings must see redirects committed during this
+                # await even when no activity event accompanied them.
+                batched = None
                 if await self._parent_answer_pending(
                     child, parent=address, strict=revisions is not None
                 ):
@@ -531,10 +546,57 @@ class SessionActivity:
                 revisions is None
                 or self._working(child)
                 or self._subagents.forwarding_pending(child)
-                or await self._waiting_for(child, seen=seen | {child}, revisions=revisions)
             ):
                 count += 1
+            else:
+                batched = None
+                if await self._waiting_for(child, seen=seen | {child}, revisions=revisions):
+                    count += 1
         return count
+
+    async def _try_parent_links(
+        self, children: Sequence[SessionAddress]
+    ) -> dict[SessionAddress, SubAgentLink] | None:
+        if len(children) < 2:
+            return None
+        try:
+            return await self._subagents.parent_links(children)
+        except Exception:
+            # Individual reads retain the caller's existing failure policy.
+            return None
+
+    async def _published_child_links(
+        self, address: SessionAddress, seen: frozenset[SessionAddress]
+    ) -> list[tuple[SessionAddress, SubAgentLink | None | _Unreadable]]:
+        known = [
+            child
+            for child, parent in self._parents.items()
+            if parent == address and child not in seen
+        ]
+
+        def needs_link(child: SessionAddress) -> bool:
+            return (
+                self.state(child).state != "idle"
+                or self._subagents.forwarding_pending(child)
+                or self._working(child)
+            )
+
+        active = [child for child in known if needs_link(child)]
+        if len(active) > 1:
+            revisions = {child: self._entry_revision(child) for child in known}
+            batched = await self._try_parent_links(active)
+            if batched is not None:
+                if not self._links_still_current(revisions):
+                    self._mark(address)
+                    return []
+                for child in active:
+                    self._link_read_ok(child)
+                return [(child, batched.get(child)) for child in active]
+        return [
+            (child, await self._read_link(child, retry_for=address))
+            for child in known
+            if needs_link(child)
+        ]
 
     async def _parent_answer_pending(
         self, child: SessionAddress, *, parent: SessionAddress, strict: bool
@@ -697,9 +759,12 @@ class SessionActivity:
                     exc_info=True,
                 )
             return _UNREADABLE
+        self._link_read_ok(address)
+        return link
+
+    def _link_read_ok(self, address: SessionAddress) -> None:
         if self._link_read_errors.ended(address):
             _LOGGER.info("Session activity reads Sub-Agent link again (session=%s)", address)
-        return link
 
 
 def _log_failure(task: asyncio.Task[None]) -> None:

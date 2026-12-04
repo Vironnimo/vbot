@@ -16,6 +16,8 @@ A `BoundedWorkerPool` in `core/utils/workers.py` owns a dedicated executor and a
 
 Resources with explicit lifetimes may own a pool directly. `OwnerWorkerPools.for_owner(key)` gives overlapping work on the same resource a common pool and retires its daemon workers once the last caller releases the pool. The owner key follows the physical resource (for example a connection, terminal or file root) and can be computed without I/O. Daemon workers allow a process to exit if a native operation never returns. The owner still has to settle durable writes and fence late results after close or replacement.
 
+Keep one pool reference across the stages of a single operation on the same owner when the stages need separate awaits. A Team file-picker request retains its Project pool across root resolution and both fresh Anchor rechecks. A History read holds the Session's projection pool across its enrichment steps, and an operator Terminal launch retains its launch worker from environment discovery through process setup. Dropping the operation's reference permits immediate retirement.
+
 `BoundedWorkerPool.run_guarded(guard, operation, ...)` awaits an async guard after pool admission and immediately before submitting the blocking operation. Cancellation or failure in the guard releases admission without starting a worker; once submitted, the operation settles as in `run`. A guard must never submit work to the same pool, or it can deadlock. Generated media uses it for the final output authorization (`model_tasks/image.md`).
 
 Both worker types wait for successful submission before executing the callable. A transient OS refusal to start a thread leaves a rejected mutation unapplied when the next submission succeeds.

@@ -9,6 +9,7 @@ MIME sniffing in `core/attachments/` (`AttachmentStore.store`, the public `sniff
 - Accepted raster originals are JPEG, PNG, GIF, WebP, BMP, TIFF, AVIF, and HEIC/HEIF. ISO-BMFF brands distinguish AVIF first, then HEIC/HEIF, before the video fallback.
 - Tagless MP3 uses the four-byte Layer III header for MPEG-1, MPEG-2 or MPEG-2.5, with or without CRC protection. Its bitrate, sample rate and emphasis must use non-reserved values. An ID3 tag requires the complete ten-byte header with valid flags for its version.
 - Signature matches: images, PDF, OOXML, Ogg/MP3/WAVE/FLAC/M4A, MP4/QuickTime/WebM/AVI; UTF-8-decodable input becomes `text/plain`; everything else `application/octet-stream` then allowlist-rejected. Known simplifications: Ogg always classifies audio, EBML always webm.
+- UTF-8 classification validates all bytes in bounded chunks and carries partial characters across chunk boundaries. It retains the upload bytes without building a full text copy.
 - Blobs always carry their type's canonical storage extension so filesystem consumers get typed paths even without source filenames, while meaningful original display suffixes survive.
 - The allowlist covers images, any `text/*`, any `audio/*`/`video/*`, PDF, and Office formats; because sniffing only ever produces `text/plain`, the wildcard allowances are wider than reachable.
 

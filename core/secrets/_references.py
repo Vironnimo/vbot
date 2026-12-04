@@ -24,6 +24,8 @@ from os.path import commonprefix
 from typing import TYPE_CHECKING, Any, Final, cast
 from urllib.parse import quote, quote_plus
 
+from core.utils.text_memo import TextMemo
+
 if TYPE_CHECKING:
     from core.secrets._agent_secret_model import AgentSecret
 
@@ -211,6 +213,8 @@ class SecretMasker:
         self._prepared_matches: Callable[[str, str | None, str], bool] | None = None
         self._catalog: Mapping[str, AgentSecret] = {}
         self._source_labels: Mapping[str, str] = {}
+        self._mask_text: TextMemo[str] | None = None
+        self._contains_text: TextMemo[bool] | None = None
         self._compile(variants)
 
     def _compile(self, variants: dict[str, str]) -> None:
@@ -272,6 +276,7 @@ class SecretMasker:
     ) -> SecretMasker:
         """Share the compiled global matcher; select only this Session's usable references."""
         masker = copy(self)
+        masker._mask_text = masker._contains_text = None
         masker._allowed = allowed
         masker._environment = environment
         masker._exact = values
@@ -325,7 +330,25 @@ class SecretMasker:
                 return start
         return end
 
+    def memoized_text(self, *, byte_limit: int) -> SecretMasker:
+        """Share this grant snapshot with a private cache for one serial request builder."""
+        if not self or self._mask_text is not None or type(self) is not SecretMasker:
+            return self
+
+        def independent_of_grants(text: str) -> bool:
+            return "{{" not in text
+
+        cacheable = independent_of_grants if self.filters_references else None
+        masker = copy(self)
+        masker._mask_text = TextMemo(self.mask, byte_limit=byte_limit // 2, cacheable=cacheable)
+        masker._contains_text = TextMemo(
+            self.contains, byte_limit=byte_limit // 2, cacheable=cacheable
+        )
+        return masker
+
     def mask(self, text: str) -> str:
+        if self._mask_text is not None:
+            return self._mask_text(text)
         if self._pattern is None or not text:
             return text
         if "{{" not in text:
@@ -644,6 +667,8 @@ class SecretMasker:
         )
 
     def contains(self, text: str) -> bool:
+        if self._contains_text is not None:
+            return self._contains_text(text)
         if self._pattern is None:
             return False
         if not self.filters_references or ("{{" not in text and REDACTED not in text):

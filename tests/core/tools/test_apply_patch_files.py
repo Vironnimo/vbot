@@ -1126,6 +1126,7 @@ def test_external_change_between_hunks_is_not_overwritten(tmp_path, monkeypatch)
 
     def racing_commit(*args, **kwargs):
         result = original(*args, **kwargs)
+        assert path.read_bytes() == b"one=new\ntwo=old\n"
         path.write_bytes(b"external\ntwo=old\n")
         return result
 

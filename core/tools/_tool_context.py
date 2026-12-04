@@ -10,6 +10,7 @@ import re
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath, PurePosixPath
+from types import MethodType
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from core.computers import normalize_execution
@@ -47,6 +48,7 @@ if TYPE_CHECKING:
     from core.chat.messages import ReplySurface
     from core.computers.ssh import SshDirectory
     from core.memory import MemoryPromptMode
+    from core.tools._line_diff import TextLineDiff
 
 _DISPLAY_MEDIA_KINDS = ("image", "video", "audio")
 # An allowlist entry that allows every Tool.
@@ -863,6 +865,18 @@ class ToolContext:
         share one diff line budget. Returns the recorded change, whose ``added``
         and ``removed`` count every changed line.
         """
+        return self._add_display_file_change(path, change, before, after, destination=destination)
+
+    def _add_display_file_change(
+        self,
+        path: str,
+        change: str,
+        before: str | None,
+        after: str | None,
+        *,
+        destination: str | None = None,
+        line_diff: TextLineDiff | None = None,
+    ) -> JsonObject:
         block = next(
             (item for item in self.presentation_details if item["type"] == "file_changes"), None
         )
@@ -878,6 +892,7 @@ class ToolContext:
             destination=destination,
             line_budget=max(0, MAX_DISPLAY_DIFF_LINES - shown),
             mask=self._mask_output_text,
+            line_diff=line_diff,
         )
         block["files"].append(recorded)
         return recorded
@@ -1142,6 +1157,18 @@ class ToolContext:
             "dispatch_allowed_tools",
             None if allowed_tools is None else tuple(allowed_tools),
         )
+
+
+_OWN_FILE_DISPLAY = ToolContext.add_display_file_change
+
+
+def uses_builtin_file_display(context: ToolContext, method: object) -> bool:
+    """Whether the public hook still uses this context's own implementation."""
+    return (
+        type(method) is MethodType
+        and method.__self__ is context
+        and method.__func__ is _OWN_FILE_DISPLAY
+    )
 
 
 @dataclass(frozen=True)

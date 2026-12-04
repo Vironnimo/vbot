@@ -118,6 +118,19 @@ def test_sniff_media_type_classifies_by_content(
 
 
 @pytest.mark.parametrize(
+    ("tail", "media_type"),
+    [
+        ("🧪".encode(), "text/plain"),
+        (b"\xf0\x9f\xa7", "application/octet-stream"),
+        (b"\xf0\x9f\xa7x", "application/octet-stream"),
+    ],
+    ids=["split-character", "incomplete-character", "bad-continuation"],
+)
+def test_text_sniffing_validates_utf8_across_chunks(tail: bytes, media_type: str) -> None:
+    assert sniff_media_type(b"x" * (64 * 1024 - 1) + tail, "notes.txt") == media_type
+
+
+@pytest.mark.parametrize(
     "damage",
     [
         "encrypted",

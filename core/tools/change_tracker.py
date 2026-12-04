@@ -25,6 +25,7 @@ from __future__ import annotations
 import threading
 from dataclasses import dataclass
 from pathlib import Path
+from types import MethodType
 from typing import TYPE_CHECKING
 
 from core.tools._line_diff import line_change_counts
@@ -33,6 +34,7 @@ from core.tools.arguments import split_text_lines
 
 if TYPE_CHECKING:
     from core.sessions import SessionAddress
+    from core.tools._line_diff import TextLineDiff
     from core.tools.contracts import JsonObject
 
 type RunKey = tuple[SessionAddress, str]
@@ -80,6 +82,17 @@ class ChangeTracker:
         (empty for a new file), ``after`` the content it wrote (empty for a
         deletion).
         """
+        self._record_write(run_key, resolved, before, after)
+
+    def _record_write(
+        self,
+        run_key: RunKey,
+        resolved: FileTarget,
+        before: str,
+        after: str,
+        *,
+        line_diff: TextLineDiff | None = None,
+    ) -> None:
         if (
             isinstance(resolved, Path)
             and self._scratch_root is not None
@@ -88,11 +101,7 @@ class ChangeTracker:
             return
         with self._lock:
             files = self._runs.setdefault(run_key, {})
-            key = (
-                f"ssh://{resolved.files.directory.host}{resolved}"
-                if isinstance(resolved, SshFile)
-                else str(resolved)
-            )
+            key = _path_key(resolved)
             segments = files.setdefault(key, [])
             last = segments[-1] if segments else None
             if last is not None and last.current is not None and last.current == before:
@@ -111,16 +120,41 @@ class ChangeTracker:
             due.extend(self._over_budget(exclude=due))
             pending = [(item, item.base, item.current, item.counts) for item in due]
         # Count outside the lock; a segment written or taken meanwhile is left as it is.
-        counted = [
-            (item, base, current, known if known is not None else _counts(base, current))
-            for item, base, current, known in pending
-        ]
+        counted = []
+        for item, base, current, counts in pending:
+            if counts is None:
+                if (
+                    item is segment
+                    and line_diff is not None
+                    and base is before
+                    and current is after
+                ):
+                    counts = line_diff.for_text(before, after).counts
+                else:
+                    counts = _counts(base, current)
+            counted.append((item, base, current, counts))
         with self._lock:
             for item, base, current, counts in counted:
                 if item.base is base and item.current is current:
                     self._retained -= item.retained
                     item.base = item.current = None
                     item.counts = counts
+
+    def reuse_counts(
+        self,
+        run_key: RunKey,
+        resolved: FileTarget,
+        before: str,
+        after: str,
+        counts: tuple[int, int],
+    ) -> None:
+        """Use a display's raw counts only for a matching retained Run segment."""
+        with self._lock:
+            segments = self._runs.get(run_key, {}).get(_path_key(resolved))
+            if segments:
+                last = segments[-1]
+                if last.base == before and last.current == after:
+                    last.counts = counts
 
     def peek_run_stats(self, run_key: RunKey) -> JsonObject | None:
         """Return the Run's current statistics without consuming them.
@@ -183,10 +217,29 @@ class ChangeTracker:
         return chosen
 
 
+_OWN_RECORD_WRITE = ChangeTracker.record_write
+
+
+def uses_builtin_record_write(tracker: ChangeTracker, method: object) -> bool:
+    """Whether the public hook still uses this tracker's own implementation."""
+    return (
+        isinstance(tracker, ChangeTracker)
+        and type(method) is MethodType
+        and method.__self__ is tracker
+        and method.__func__ is _OWN_RECORD_WRITE
+    )
+
+
 def _counts(before: str | None, after: str | None) -> tuple[int, int]:
     return line_change_counts(
         split_text_lines(before or "", keepends=True), split_text_lines(after or "", keepends=True)
     )
+
+
+def _path_key(resolved: FileTarget) -> str:
+    if isinstance(resolved, SshFile):
+        return f"ssh://{resolved.files.directory.host}{resolved}"
+    return str(resolved)
 
 
 type _SegmentState = tuple[_Segment, str | None, str | None, tuple[int, int] | None]

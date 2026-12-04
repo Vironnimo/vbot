@@ -26,7 +26,7 @@ from core.tools import (
     tool_failure,
     tool_success,
 )
-from core.tools.apply_patch import APPLY_PATCH_TOOL_PARAMETERS
+from core.tools.apply_patch import APPLY_PATCH_TOOL_PARAMETERS, register_apply_patch_tool
 from core.tools.calendar import CALENDAR_TOOL_PARAMETERS
 from core.tools.channel import CHANNEL_SEND_TOOL_PARAMETERS
 from core.tools.cron import CRON_TOOL_PARAMETERS
@@ -225,14 +225,21 @@ async def test_display_accepts_only_the_current_publication_and_builder(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("profile", ["shell", "large_shell", "read", "extension", "replaced"])
+@pytest.mark.parametrize(
+    "profile", ["shell", "large_shell", "read", "patch", "extension", "replaced"]
+)
 async def test_only_small_audited_memory_displays_render_inline(
     monkeypatch: pytest.MonkeyPatch, profile: str, tmp_path: Path
 ) -> None:
     registry = read_registry()
     register_shell_tool(registry, Mock())
-    name = "read" if profile == "read" else "bash"
-    arguments = {"path": "file.txt"} if name == "read" else {"command": "echo test"}
+    if profile == "patch":
+        register_apply_patch_tool(registry, file_state=FileReadState())
+        name = "apply_patch"
+        arguments = {"patch": "*** Begin Patch\n*** Add File: file.txt\n+hello\n*** End Patch"}
+    else:
+        name = "read" if profile == "read" else "bash"
+        arguments = {"path": "file.txt"} if name == "read" else {"command": "echo test"}
     result = tool_success({"output": "x" * (8192 if profile == "large_shell" else 1)})
     context = make_context(name, cwd=tmp_path)
     if profile in {"extension", "replaced"}:
@@ -260,6 +267,9 @@ async def test_only_small_audited_memory_displays_render_inline(
         if profile in {"extension", "replaced"}:
             received["changed"] = True
             kwargs["result"]["data"]["changed"] = True
+        if profile == "patch":
+            assert kwargs["result"] is None
+            received["changed"] = True
         return render(self, received, **kwargs)
 
     monkeypatch.setattr(ToolDisplay, "to_payload", observe)
@@ -268,7 +278,7 @@ async def test_only_small_audited_memory_displays_render_inline(
     assert len(threads) == 1
     assert (threads[0] == threading.get_ident()) is (profile == "shell")
     assert "changed" not in arguments and "changed" not in result["data"]
-    assert payload["summary"] == ("file.txt" if name == "read" else "echo test")
+    assert payload["summary"] == ("echo test" if name == "bash" else "file.txt")
     if name == "read":
         assert payload["primary"][0]["full_value"] == (tmp_path / "file.txt").as_posix()
 

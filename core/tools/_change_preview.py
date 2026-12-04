@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from bisect import bisect_right
 
-from core.tools.arguments import LINE_NUMBER_GUTTER_SEPARATOR, TEXT_LINE_BREAK, split_text_lines
+from core.tools._line_diff import TextLines
+from core.tools.arguments import LINE_NUMBER_GUTTER_SEPARATOR
 from core.tools.tools import JsonObject
 
 _PREVIEW_CONTEXT_LINES = 1
@@ -53,19 +54,16 @@ def _render_preview_side(
     indices, omitted = _bounded_preview_indices(start, end)
     return [
         render_preview_line(
-            lines[index], index + 1, focus_character if index == focus_line else None
+            lines[index].rstrip("\r\n"),
+            index + 1,
+            focus_character if index == focus_line else None,
         )
         for index in indices
     ], omitted
 
 
-def _line_starts(text: str) -> list[int]:
-    return [0, *(match.end() for match in TEXT_LINE_BREAK.finditer(text))]
-
-
-def _preview_span(text: str, span: tuple[int, int]) -> tuple[list[str], int, int, int, int]:
-    lines = split_text_lines(text)
-    starts = _line_starts(text)
+def _preview_span(text: TextLines, span: tuple[int, int]) -> tuple[list[str], int, int, int, int]:
+    lines, starts = text.lines, text.offsets
     span_start, span_end = span
     focus_line = bisect_right(starts, span_start) - 1
     last_offset = max(span_start, span_end - 1)
@@ -80,8 +78,8 @@ def _preview_span(text: str, span: tuple[int, int]) -> tuple[list[str], int, int
 
 
 def _change_preview(
-    before: str,
-    after: str,
+    before: TextLines,
+    after: TextLines,
     before_spans: tuple[tuple[int, int], ...],
     after_spans: tuple[tuple[int, int], ...],
 ) -> tuple[list[JsonObject], int]:

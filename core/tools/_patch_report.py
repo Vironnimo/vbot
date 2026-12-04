@@ -19,16 +19,16 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import PurePath
 from typing import Literal
 
 from core.tools._change_preview import _PREVIEW_CONTEXT_LINES, _change_preview
 from core.tools._edit_engine import DeviationNote
-from core.tools._line_diff import line_opcodes
+from core.tools._line_diff import TextLineDiff, line_opcodes
 from core.tools._patch_syntax import quoted
-from core.tools.arguments import LINE_NUMBER_GUTTER_SEPARATOR, split_text_lines
+from core.tools.arguments import LINE_NUMBER_GUTTER_SEPARATOR
 from core.tools.model_names import model_tool_name
 from core.tools.syntax_check import warning_for_edited_file, warning_for_written_file
 from core.tools.tools import JsonObject, ToolContext, tool_failure, tool_success
@@ -75,17 +75,12 @@ def _gutter(number: int | str, text: str) -> str:
     return f"{number}{LINE_NUMBER_GUTTER_SEPARATOR} {text}"
 
 
-def _after_preview(before: str, after: str) -> list[str]:
+def _after_preview(change: TextLineDiff) -> list[str]:
     """Return the changed regions of ``after`` with line numbers."""
-    old_lines = split_text_lines(before, keepends=True)
-    new_lines = split_text_lines(after, keepends=True)
-    old_starts, new_starts = [0], [0]
-    for line in old_lines:
-        old_starts.append(old_starts[-1] + len(line))
-    for line in new_lines:
-        new_starts.append(new_starts[-1] + len(line))
+    before, after = change.before.text, change.after.text
+    old_starts, new_starts = change.before.offsets, change.after.offsets
     changes: list[list[int]] = []
-    for tag, i1, i2, j1, j2 in line_opcodes(old_lines, new_lines):
+    for tag, i1, i2, j1, j2 in change.opcodes:
         if tag == "equal":
             continue
         # Changes whose shown surroundings would touch or overlap read as one region.
@@ -106,7 +101,7 @@ def _after_preview(before: str, after: str) -> list[str]:
         before_spans.append((a, b))
         after_spans.append((c, d))
     regions, omitted_regions = _change_preview(
-        before, after, tuple(before_spans), tuple(after_spans)
+        change.before, change.after, tuple(before_spans), tuple(after_spans)
     )
     lines: list[str] = []
     places = "place" if omitted_regions == 1 else "places"
@@ -126,20 +121,18 @@ def _after_preview(before: str, after: str) -> list[str]:
     return lines
 
 
-def _changed_places(before: str, after: str) -> tuple[str, bool]:
+def _changed_places(change: TextLineDiff) -> tuple[str, bool]:
     """Name the changed lines, such as ``lines 4, 12-13; removed line 7``.
 
     Changed and added lines carry their numbers in ``after``. Removed lines carry
     their numbers in ``before``, as the Agent last read them, since no line of
     ``after`` shows a removal. Also return whether any line was removed.
     """
-    old_lines = split_text_lines(before, keepends=True)
-    new_lines = split_text_lines(after, keepends=True)
-    if not new_lines:
+    if not change.after.lines:
         return "now empty", False
     changed: list[list[int]] = []
     removed: list[list[int]] = []
-    for tag, i1, i2, j1, j2 in line_opcodes(old_lines, new_lines):
+    for tag, i1, i2, j1, j2 in change.opcodes:
         if tag == "equal":
             continue
         spans, first, last = (removed, i1 + 1, i2) if tag == "delete" else (changed, j1 + 1, j2)
@@ -172,6 +165,7 @@ def file_report(
     *,
     destination: str | None = None,
     mask: Callable[[str], str],
+    change: TextLineDiff,
 ) -> _FileReport:
     """Describe one file's net effect; ``None`` text means absent or not text."""
     report = _FileReport(label, kind, destination)
@@ -179,36 +173,42 @@ def file_report(
         return report
     if kind in {"created", "replaced"}:
         text = after or ""
-        lines = split_text_lines(text)
+        lines = change.after.lines
         report.line_count = len(lines)
         warning = warning_for_written_file(path, text) if after is not None else None
         report.syntax_warning = warning
-        report.notes.extend(_escaped_breaks(path, list(enumerate(lines, 1))))
+        if _may_have_escaped_breaks(path, text):
+            report.notes.extend(_escaped_breaks(enumerate(lines, 1)))
         return report
     if before is None or after is None or before == after:
         return report
-    report.preview = _after_preview(mask(before), mask(after))
-    report.places, report.removed = _changed_places(before, after)
+    report.preview = _after_preview(change.for_text(mask(before), mask(after)))
+    report.places, report.removed = _changed_places(change)
     report.syntax_warning = warning_for_edited_file(path, before, after)
-    old_lines, new_lines = split_text_lines(before), split_text_lines(after)
-    written = [
-        (number + 1, new_lines[number])
-        for tag, _, _, first, last in line_opcodes(old_lines, new_lines)
-        if tag != "equal"
-        for number in range(first, last)
-    ]
-    report.notes.extend(_escaped_breaks(path, written))
+    if _may_have_escaped_breaks(path, after):
+        # Warnings concern changed text, not changes that only affected its ending.
+        old_lines = [line.rstrip("\r\n") for line in change.before.lines]
+        new_lines = [line.rstrip("\r\n") for line in change.after.lines]
+        written = [
+            (number + 1, new_lines[number])
+            for tag, _, _, first, last in line_opcodes(old_lines, new_lines)
+            if tag != "equal"
+            for number in range(first, last)
+        ]
+        report.notes.extend(_escaped_breaks(written))
     return report
 
 
-def _escaped_breaks(path: PurePath, lines: list[tuple[int, str]]) -> list[str]:
+def _may_have_escaped_breaks(path: PurePath, text: str) -> bool:
+    return "\\n" in text and path.suffix.casefold() not in _ESCAPED_BREAK_SUFFIXES
+
+
+def _escaped_breaks(lines: Iterable[tuple[int, str]]) -> list[str]:
     """Note written lines that hold many escaped line breaks outside a string.
 
     The text is written as sent; the note says that the text after the first
     escaped break stays on that line.
     """
-    if path.suffix.casefold() in _ESCAPED_BREAK_SUFFIXES:
-        return []
     found: list[tuple[int, int]] = []
     for number, line in lines:
         breaks = list(_ESCAPED_BREAK.finditer(line))

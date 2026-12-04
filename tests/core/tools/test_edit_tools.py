@@ -5,15 +5,21 @@ from __future__ import annotations
 import os
 import re
 from contextlib import contextmanager
-from dataclasses import replace
-from typing import Any
+from dataclasses import fields, replace
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, override
 
 import pytest
 
+from core.tools import ChangeTracker, ToolContext
 from core.tools import _copy_tokens as copy_tokens_module
 from core.tools import _file_changes as file_changes_module
 from core.tools._patch_report import edit_outcome
+from core.tools._ssh_files import FileTarget
 from core.tools.availability import ToolAccess, resolve_tool_access
+from core.tools.change_tracker import RunKey
+from core.tools.contracts import JsonObject
 from core.tools.edit import (
     EDIT_TOOL_PARAMETERS,
     WRITE_TOOL_PARAMETERS,
@@ -21,6 +27,68 @@ from core.tools.edit import (
 )
 from core.tools.file_state import FileReadState
 from tests.core.tools.apply_patch_test_support import call, context, registry, text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("subclass", [True, False], ids=["subclasses", "instance-callbacks"])
+async def test_edit_preserves_display_and_tracker_overrides(tmp_path: Path, subclass: bool) -> None:
+    target = tmp_path / "notes.txt"
+    target.write_bytes(b"first\n")
+    writes: list[tuple[FileTarget, str, str]] = []
+    displays: list[tuple[str, str | None, str | None]] = []
+    ctx: ToolContext
+
+    def record(_run_key: RunKey, resolved: FileTarget, before: str, after: str) -> None:
+        writes.append((resolved, before, after))
+
+    def display(
+        path: str,
+        change: str,
+        before: str | None,
+        after: str | None,
+        *,
+        destination: str | None = None,
+    ) -> JsonObject:
+        displays.append((path, before, after))
+        return ToolContext.add_display_file_change(
+            ctx, path, change, before, after, destination=destination
+        )
+
+    class Tracker(ChangeTracker):
+        @override
+        def record_write(
+            self, run_key: RunKey, resolved: FileTarget, before: str, after: str
+        ) -> None:
+            record(run_key, resolved, before, after)
+
+    class Context(ToolContext):
+        @override
+        def add_display_file_change(
+            self,
+            path: str,
+            change: str,
+            before: str | None,
+            after: str | None,
+            *,
+            destination: str | None = None,
+        ) -> JsonObject:
+            return display(path, change, before, after, destination=destination)
+
+    tracker = Tracker() if subclass else SimpleNamespace(record_write=record)
+    base = replace(context(tmp_path, change_tracker=tracker), tool_name="edit")
+    if subclass:
+        ctx = Context(**{item.name: getattr(base, item.name) for item in fields(base) if item.init})
+    else:
+        ctx = base
+        object.__setattr__(ctx, "add_display_file_change", display)
+
+    result = await registry().dispatch(
+        ctx, {"path": "notes.txt", "edits": [{"old_string": "first", "new_string": "second"}]}
+    )
+
+    assert result["ok"] and target.read_bytes() == b"second\n"
+    assert writes == [(target, "first\n", "second\n")]
+    assert displays == [("notes.txt", "first\n", "second\n")]
 
 
 def test_edit_and_write_are_available_exactly_when_apply_patch_is() -> None:

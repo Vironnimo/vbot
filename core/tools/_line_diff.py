@@ -20,7 +20,12 @@ from __future__ import annotations
 
 from array import array
 from collections.abc import Hashable, Sequence
+from dataclasses import dataclass
+from functools import cached_property
+from itertools import accumulate
 from typing import Literal
+
+from core.tools.arguments import split_text_lines
 
 type LineOpcodeTag = Literal["equal", "replace", "delete", "insert"]
 type LineOpcode = tuple[LineOpcodeTag, int, int, int, int]
@@ -48,7 +53,12 @@ def grouped_line_opcodes[T: Hashable](
     Matches ``SequenceMatcher.get_grouped_opcodes``: equal runs longer than
     twice the context split hunks. Equal sequences yield no hunk.
     """
-    codes = line_opcodes(old, new)
+    return group_line_opcodes(line_opcodes(old, new), context)
+
+
+def group_line_opcodes(opcodes: Sequence[LineOpcode], context: int) -> list[list[LineOpcode]]:
+    """Group an existing edit script without changing the caller's opcodes."""
+    codes = list(opcodes)
     if all(code[0] == "equal" for code in codes):
         return []
     if codes[0][0] == "equal":
@@ -79,6 +89,56 @@ def line_change_counts[T: Hashable](old: Sequence[T], new: Sequence[T]) -> tuple
     if found is not None:
         matched += (len(reduced.old_kept) + len(reduced.new_kept) - found) // 2
     return len(new) - matched, len(old) - matched
+
+
+@dataclass(frozen=True)
+class TextLines:
+    """One text with the Tool's LF, CRLF and CR boundaries calculated on demand."""
+
+    text: str
+
+    @cached_property
+    def lines(self) -> list[str]:
+        return split_text_lines(self.text, keepends=True)
+
+    @cached_property
+    def offsets(self) -> list[int]:
+        return list(accumulate(map(len, self.lines), initial=0))
+
+
+class TextLineDiff:
+    """Reuse a line view and exact edit script for one pair of text snapshots."""
+
+    def __init__(self, before: str, after: str) -> None:
+        self.before = TextLines(before)
+        self.after = TextLines(after)
+
+    @cached_property
+    def opcodes(self) -> list[LineOpcode]:
+        return line_opcodes(self.before.lines, self.after.lines)
+
+    @cached_property
+    def counts(self) -> tuple[int, int]:
+        if "opcodes" not in self.__dict__:
+            # The tracker can need counts before anybody needs an edit script.
+            return line_change_counts(self.before.lines, self.after.lines)
+        added = removed = 0
+        for tag, i1, i2, j1, j2 in self.opcodes:
+            if tag != "equal":
+                removed += i2 - i1
+                added += j2 - j1
+        return added, removed
+
+    def for_text(self, before: str, after: str) -> TextLineDiff:
+        """Reuse the diff when a projection did not change either text."""
+        if (
+            type(before) is str
+            and type(after) is str
+            and before == self.before.text
+            and after == self.after.text
+        ):
+            return self
+        return TextLineDiff(before, after)
 
 
 class _Reduced[T: Hashable]:

@@ -20,7 +20,7 @@ from core.chat.file_mentions import resolve_mention_root
 from core.chat.usage import with_context_window
 from core.compaction import COMPACTION_POLICY_META_KEY, effective_compaction_policy
 from core.computers.ssh import SshDirectory
-from core.projects import AgentResolutionError, ProjectNotFoundError, format_agent_address
+from core.projects import AgentResolutionError, Project, ProjectNotFoundError, format_agent_address
 from core.runs import ChatRunManager, Run, RunNotFoundError
 from core.sessions import (
     ChatSession,
@@ -36,12 +36,13 @@ from core.tools.shell import (
 )
 from core.utils.logging import get_logger
 from core.utils.ssh_authority import ssh_work_scope
-from core.utils.workers import OwnerWorkerPools
+from core.utils.workers import BoundedWorkerPool, OwnerWorkerPools
 from server.live._context import LIVE_OUTPUT_MASKER
 from server.rpc._session_execution import (
     FILE_ACCESS_WORKERS,
     checked_project,
     is_ssh_operator,
+    read_project_anchor,
     require_ssh_operator,
 )
 from server.rpc.error_mapping import _map_expected_error
@@ -87,31 +88,9 @@ async def _mention_root(
     """Bind Team reads to one checked Anchor, including the actual file operation."""
     operator = is_ssh_operator()
     with ssh_work_scope(operator):
-        project = await checked_project(state, project_id)
-        if project_id is not None and project is None and not operator:
-            raise ProjectNotFoundError(f"Project not found: {project_id}")
 
-        async def require_current() -> None:
-            if (
-                project_id is not None
-                and not operator
-                and await checked_project(state, project_id) != project
-            ):
-                raise RpcError(
-                    RPC_ERROR_INPUT_CONFLICT,
-                    "The Project changed during the file read. Retry the request.",
-                )
-
-        selected_ssh = ssh_directory or (project.ssh_directory if project is not None else None)
-        owner = ("agent", agent_id)
-        if selected_ssh is not None:
-            owner = ("ssh", selected_ssh.host)
-        elif project_id is not None:
-            owner = ("project", project_id)
-        elif isinstance(working_project_id, str):
-            owner = ("project", working_project_id)
-        root: Path | SshDirectory | None = await FILE_ACCESS_WORKERS.for_owner(owner).run(
-            lambda: resolve_mention_root(
+        def resolve_root(project: Project | None) -> Path | SshDirectory | None:
+            return resolve_mention_root(
                 state.runtime,
                 agent_id,
                 project_id,
@@ -120,7 +99,45 @@ async def _mention_root(
                 ssh_directory=ssh_directory,
                 project_snapshot=project,
             )
-        )
+
+        project: Project | None
+        team_workers = None
+        if project_id is not None and not operator:
+            team_workers = FILE_ACCESS_WORKERS.for_owner(("project", project_id))
+
+            def resolve_team(identifier: str) -> tuple[Project, Path | SshDirectory | None]:
+                project = read_project_anchor(state, identifier)
+                if project is None:
+                    raise ProjectNotFoundError(f"Project not found: {identifier}")
+                # The outer request refuses SSH without touching its repository.
+                return project, resolve_root(project) if project.ssh_directory is None else None
+
+            team_project, root = await team_workers.run(resolve_team, project_id)
+            if team_project.ssh_directory is not None:
+                require_ssh_operator()
+            project = team_project
+        else:
+            project = await checked_project(state, project_id)
+            selected_ssh = ssh_directory or (project.ssh_directory if project is not None else None)
+            owner = ("agent", agent_id)
+            if selected_ssh is not None:
+                owner = ("ssh", selected_ssh.host)
+            elif project_id is not None:
+                owner = ("project", project_id)
+            elif isinstance(working_project_id, str):
+                owner = ("project", working_project_id)
+            root = await FILE_ACCESS_WORKERS.for_owner(owner).run(resolve_root, project)
+
+        async def require_current() -> None:
+            if (
+                team_workers is not None
+                and await checked_project(state, project_id, workers=team_workers) != project
+            ):
+                raise RpcError(
+                    RPC_ERROR_INPUT_CONFLICT,
+                    "The Project changed during the file read. Retry the request.",
+                )
+
         if isinstance(root, SshDirectory):
             require_ssh_operator()
         await require_current()
@@ -330,11 +347,12 @@ async def _chat_history(state: Any, params: JsonObject, *, timeline: bool = Fals
         )
         history = read.history
         _name_automations(state, history.runs)
+        workers = _CHAT_RPC_WORKERS.for_owner(address)
 
         async def project() -> _ChatHistoryProjection | None:
             if history.unchanged and not timeline:
                 return None
-            return await _CHAT_RPC_WORKERS.for_owner(address).run(
+            return await workers.run(
                 _project_chat_history,
                 history,
                 file_delivery=state.file_delivery,
@@ -346,13 +364,15 @@ async def _chat_history(state: Any, params: JsonObject, *, timeline: bool = Fals
 
         async def agent_facts() -> _ChatHistoryRead:
             if before is None and not history.unchanged:
-                return await _with_session_agent(state, address, read)
+                return await _with_session_agent(state, address, read, workers)
             return read
 
         async def learning_outcomes() -> list[JsonObject] | None:
             if read.reflection_runs is None:
                 return None
-            return await _with_learning_outcomes(state, address, read.reflection_runs)
+            return await _with_learning_outcomes(
+                state, address, read.reflection_runs, workers=workers
+            )
 
         projection, read, reflection_runs = await asyncio.gather(
             project(), agent_facts(), learning_outcomes()
@@ -546,7 +566,7 @@ def _read_chat_history(
 
 
 async def _with_session_agent(
-    state: Any, address: SessionAddress, read: _ChatHistoryRead
+    state: Any, address: SessionAddress, read: _ChatHistoryRead, workers: BoundedWorkerPool
 ) -> _ChatHistoryRead:
     # A Team Agent can require repository or SSH I/O. Its resolver chooses the
     # workers for that Project without occupying the Session database's workers.
@@ -575,7 +595,7 @@ async def _with_session_agent(
             session_model=getattr(agent, "model", None),
         )
 
-    return await _CHAT_RPC_WORKERS.for_owner(address).run(project)
+    return await workers.run(project)
 
 
 def _subagent_sessions(state: Any, address: SessionAddress) -> dict[SessionAddress, str]:
@@ -668,7 +688,11 @@ def _read_reflection_runs(
 
 
 async def _with_learning_outcomes(
-    state: Any, address: SessionAddress, rows: list[JsonObject]
+    state: Any,
+    address: SessionAddress,
+    rows: list[JsonObject],
+    *,
+    workers: BoundedWorkerPool | None = None,
 ) -> list[JsonObject]:
     """Read changes from each review's original Identity Agent, including after a source move."""
     by_agent: dict[str, list[str]] = {}
@@ -676,11 +700,10 @@ async def _with_learning_outcomes(
         if row.get("status") != "running" and row.get("project_id") is None:
             by_agent.setdefault(str(row["agent_id"]), []).append(str(row["run_id"]))
     outcomes: dict[tuple[str, str], JsonObject] = {}
+    pool = workers if workers is not None else _CHAT_RPC_WORKERS.for_owner(address)
     for agent_id, run_ids in by_agent.items():
         try:
-            summaries = await _CHAT_RPC_WORKERS.for_owner(address).run(
-                state.runtime.learning_changes.summaries, agent_id, run_ids
-            )
+            summaries = await pool.run(state.runtime.learning_changes.summaries, agent_id, run_ids)
         except LearningError as exc:
             _LOGGER.warning(
                 "Review outcomes unavailable (agent=%s session=%s): %s",

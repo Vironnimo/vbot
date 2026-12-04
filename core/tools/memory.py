@@ -20,6 +20,7 @@ from core.memory import (
     MemoryWriter,
 )
 from core.projects import ProjectError, ProjectStore
+from core.tools._tool_display import _builtin_display
 from core.tools.availability import MEMORY_TOOL_NAME
 from core.tools.call_syntax import (
     SpellingAliases,
@@ -864,10 +865,13 @@ def register_memory_tool(
         # works within one message and text addressing never races a sibling change.
         parallel_safe=False,
         result_schema={"type": "object", "required": ["content"]},
-        display=ToolDisplay(
-            parts_builder=_memory_display_parts,
-            hidden_argument_keys=("content", "old_text"),
-            details=True,
+        display=_builtin_display(
+            ToolDisplay(
+                parts_builder=_memory_display_parts,
+                hidden_argument_keys=("content", "old_text"),
+                details=True,
+            ),
+            "arguments_only",
         ),
     )
 

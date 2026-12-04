@@ -225,7 +225,7 @@ def subagent_child_links(
 
 
 def subagent_links_metadata(
-    connection: sqlite3.Connection, addresses: Sequence[SessionAddress]
+    connection: sqlite3.Connection, addresses: Sequence[SessionAddress], *, strict: bool = False
 ) -> dict[SessionAddress, SubagentLinkSnapshot]:
     """Read the valid Sub-Agent links among a captured set of busy Session addresses."""
     result: dict[SessionAddress, SubagentLinkSnapshot] = {}
@@ -243,6 +243,8 @@ def subagent_links_metadata(
             try:
                 link = _subagent_link_snapshot(row)
             except Exception:
+                if strict:
+                    raise
                 # The limit lookup has always tolerated unavailable individual links.
                 continue
             result[_store_values._address(row)] = link

@@ -948,13 +948,27 @@ async def test_files_list_confines_ssh_navigation_before_and_after_setup(
 
 
 @pytest.mark.asyncio
-async def test_files_list_returns_project_repo_files(tmp_path) -> None:
+async def test_files_list_returns_project_repo_files(tmp_path, monkeypatch) -> None:
     repo = tmp_path / "repo"
     (repo / "src").mkdir(parents=True)
     (repo / "src" / "app.py").write_text("x", encoding="utf-8")
     state = _files_state(
         project_cwd=str(repo), workspace=str(tmp_path / "ws"), data_dir=str(tmp_path)
     )
+    read_project = state.runtime.projects.get
+    resolve_agent = state.runtime.agent_resolver.resolve_agent
+    checks: list[tuple[str, threading.Thread]] = []
+
+    def anchor(project_id):
+        checks.append(("anchor", threading.current_thread()))
+        return read_project(project_id)
+
+    def agent(*args, **kwargs):
+        checks.append(("agent", threading.current_thread()))
+        return resolve_agent(*args, **kwargs)
+
+    monkeypatch.setattr(state.runtime.projects, "get", anchor)
+    monkeypatch.setattr(state.runtime.agent_resolver, "resolve_agent", agent)
 
     result = await _list_files(state, {"agent_id": "builder@vbot"})
 
@@ -964,6 +978,8 @@ async def test_files_list_returns_project_repo_files(tmp_path) -> None:
         "directories": ["src"],
         "truncated": False,
     }
+    assert [kind for kind, _thread in checks] == ["anchor", "agent", "anchor", "anchor"]
+    assert checks[0][1] is checks[1][1]
 
 
 @pytest.mark.asyncio
