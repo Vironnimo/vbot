@@ -1111,6 +1111,16 @@ class ExtensionRegistry:
         """Whether a Context hook can read or rewrite the request."""
         return bool(self._handlers.get("context"))
 
+    @property
+    def has_tool_call_handlers(self) -> bool:
+        """Whether a Tool call has a decision pipeline to dispatch."""
+        return bool(self._handlers.get("tool_call"))
+
+    @property
+    def has_tool_result_handlers(self) -> bool:
+        """Whether a Tool result has a replacement pipeline to dispatch."""
+        return bool(self._handlers.get("tool_result"))
+
     async def dispatch_context(self, ctx: HookContext, *, messages: list) -> list:
         """Pipeline event: each handler may replace the running message list.
 

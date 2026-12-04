@@ -408,6 +408,32 @@ class ToolContract:
             data = {key: value for key, value in data.items() if key != CALL_NOTE_FIELD}
         _validate_instance(self.result_validator, data, label="data")
 
+    def matches_input_schema(self, schema: JsonObject) -> bool:
+        """Whether a Provider definition can use this already compiled contract."""
+        return _same_schema_content(self.input_schema, schema)
+
+
+def _same_schema_content(expected: Any, actual: Any) -> bool:
+    """Fast path for common JSON types, with no bool/number equality shortcut."""
+    if expected is actual:
+        return True
+    kind = type(expected)
+    if type(actual) is not kind:
+        return False
+    if kind is dict:
+        return (
+            expected.keys() == actual.keys()
+            and all(type(key) is str for key in actual)
+            and all(_same_schema_content(value, actual[key]) for key, value in expected.items())
+        )
+    if kind is list:
+        return len(expected) == len(actual) and all(
+            _same_schema_content(left, right) for left, right in zip(expected, actual, strict=True)
+        )
+    # Distinct floating-point objects use the underlying JSON cache key, which
+    # also distinguishes negative zero. Non-JSON types use the compiler.
+    return kind in (str, bool, int) and expected == actual
+
 
 def compile_tool_contract(
     *,

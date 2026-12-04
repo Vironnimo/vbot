@@ -56,6 +56,7 @@ class _FailingHookDispatch(ExtensionRegistry):
     def __init__(self, failing_hook: str) -> None:
         super().__init__()
         self._failing_hook = failing_hook
+        self.install_handler("observer", failing_hook, lambda _ctx, **_payload: None)
 
     @override
     async def dispatch_tool_call(self, ctx: HookContext, **payload: Any) -> Any:

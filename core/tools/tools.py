@@ -125,6 +125,7 @@ from core.tools._tool_workers import DEFAULT_TOOL_WORKER_LIMIT as DEFAULT_TOOL_W
 from core.tools._tool_workers import (
     _invoke_sync_tool_handler,
     _OffloadedToolHandler,
+    run_tool_worker_guarded,
 )
 from core.tools._tool_workers import offload_tool_handler as offload_tool_handler
 from core.tools._tool_workers import run_tool_worker as run_tool_worker
@@ -776,6 +777,8 @@ class ToolRegistry:
                 raise InvalidToolResultError(
                     f"Tool result violates its contract: {name}: {error}"
                 ) from None
+        if small_projection_inputs(result, max_characters=None):
+            return result
         try:
             json.dumps(
                 result,
@@ -979,6 +982,9 @@ class ToolRegistry:
             tool = self._tools.get(name)
             if tool is None:
                 continue
+            if tool.contract.matches_input_schema(parameters):
+                contracts[name] = tool.contract
+                continue
             contracts[name] = compile_tool_contract(
                 name=name,
                 input_schema=parameters,
@@ -1036,14 +1042,17 @@ class ToolRegistry:
         # not-ready tool. Re-evaluate live and return a clean failure envelope
         # instead of running the handler (no exception, so the model just gets a
         # normal failed result naming the cause).
-        if unavailable := await self._authorize_prepared(context, tool, arguments, allowed_tools):
-            return unavailable
+        if tool.ready is not None:
+            if not await tool_is_ready_async(tool, fresh=True):
+                return self._readiness_failure(tool, context)
+            self._require_current(context, tool, arguments, allowed_tools)
 
         def recheck_authority() -> None:
             self._require_current(context, tool, arguments, allowed_tools)
-            if not current_sync_readiness(tool):
-                raise ToolAuthorityUnavailableError(self._readiness_failure(tool, context))
-            self._require_current(context, tool, arguments, allowed_tools)
+            if tool.ready is not None:
+                if not current_sync_readiness(tool):
+                    raise ToolAuthorityUnavailableError(self._readiness_failure(tool, context))
+                self._require_current(context, tool, arguments, allowed_tools)
 
         async def recheck_authority_async() -> None:
             unavailable = await self._authorize_prepared(context, tool, arguments, allowed_tools)
@@ -1121,7 +1130,6 @@ class ToolRegistry:
         if isinstance(handler, _OffloadedToolHandler):
             handler = handler.__wrapped__
 
-        loop = asyncio.get_running_loop()
         worker_owner = (
             tool.extension if offloaded or not inspect.iscoroutinefunction(handler) else None
         )
@@ -1132,10 +1140,6 @@ class ToolRegistry:
             # Blocking handlers may wait for worker admission after preparation.
             # Check on that worker before entering their actual implementation.
             if offloaded or worker_owner is not None:
-                if worker_owner is None:
-                    asyncio.run_coroutine_threadsafe(
-                        context.revalidate_permissions(enforce_cancel=False), loop
-                    ).result()
                 self._require_current(context, tool, arguments, allowed_tools)
             entered = True
             with extension_task_context(tool.extension):
@@ -1171,7 +1175,9 @@ class ToolRegistry:
                             retryable=True,
                         )
                 elif offloaded:
-                    result = await run_tool_worker(invoke)
+                    result = await run_tool_worker_guarded(
+                        partial(context.revalidate_permissions, enforce_cancel=False), invoke
+                    )
                 else:
                     await context.revalidate_permissions(enforce_cancel=False)
                     result = invoke()
@@ -1210,6 +1216,8 @@ class ToolRegistry:
         allowed_tools: Sequence[str] | None,
     ) -> JsonObject | None:
         self._require_current(context, tool, arguments, allowed_tools)
+        if tool.ready is None:
+            return None
         if not await tool_is_ready_async(tool, fresh=True):
             return self._readiness_failure(tool, context)
         self._require_current(context, tool, arguments, allowed_tools)

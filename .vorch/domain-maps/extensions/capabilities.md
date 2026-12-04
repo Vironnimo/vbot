@@ -28,7 +28,7 @@ The hook set is closed: `run_start`, `context`, `tool_call`, `tool_result`, and 
 
 Chat owns exact fire-points, `Replace` validation, Tool lifecycle events, and how decisions become model-visible results. Tool authorization precedes both Tool hooks (`tools/registry-dispatch.md` -> Dispatch steps). Changes therefore require reading `chat/run-execution.md` and the relevant tests as well as this reference.
 
-`dispatch_context` passes a private copy of the current messages to each handler, including nested data. Completed handlers may change their copy in place or return a replacement list. Timed-out or failed handlers leave the previous messages intact. Tool result Hooks likewise receive private copies of the Tool input and result. A retained reference cannot change the published transformation. With no Context Hook, Chat's own request list passes through uncopied. The public `tool_call_started` lifecycle event is emitted after the `tool_call` decision pipeline so its arguments reflect any accepted `Modify`.
+`dispatch_context` passes a private copy of the current messages to each handler, including nested data. Completed handlers may change their copy in place or return a replacement list. Timed-out or failed handlers leave the previous messages intact. Tool result Hooks likewise receive private copies of the Tool input and result. A retained reference cannot change the published transformation. With no Context Hook, Chat's own request list passes through uncopied. Chat skips the dispatch and lock for a Tool hook event with no registered handlers. The public `tool_call_started` lifecycle event is emitted after the `tool_call` decision pipeline so its arguments reflect any accepted `Modify`.
 
 ## Prepared shell reviewers
 

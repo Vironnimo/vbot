@@ -485,6 +485,28 @@ async def test_exact_provider_contract_flows_to_dispatch_validation() -> None:
         contracts["read_file"].validate_arguments({"path": "SECRET.md"})
 
 
+def test_provider_contract_preserves_json_types_in_the_schema() -> None:
+    registry = ToolRegistry()
+    tool = registry.register(
+        "probe",
+        "Accept one value.",
+        {
+            "type": "object",
+            "properties": {"value": {"const": 1}},
+            "additionalProperties": False,
+        },
+        lambda _context, _arguments: tool_success({}),
+    )
+    definitions = registry.provider_definitions()
+    assert registry.contracts_for_provider_definitions(definitions)["probe"] is tool.contract
+
+    definitions[0]["parameters"]["properties"]["value"]["const"] = True
+    contract = registry.contracts_for_provider_definitions(definitions)["probe"]
+    contract.validate_arguments({"value": True})
+    with pytest.raises(ToolContractError):
+        contract.validate_arguments({"value": 1})
+
+
 # --- Handler outcomes -----------------------------------------------------------
 
 
@@ -685,6 +707,18 @@ async def test_failure_code_follows_the_phase_that_raised(
             None,
             "not JSON-serializable",
             id="not-serializable",
+        ),
+        pytest.param(
+            lambda _context, _arguments: tool_success({"number": float("nan")}),
+            None,
+            "not JSON-serializable",
+            id="not-finite",
+        ),
+        pytest.param(
+            lambda _context, _arguments: tool_success({"nested": {(1, 2): "value"}}),
+            None,
+            "not JSON-serializable",
+            id="tuple-key",
         ),
         pytest.param(
             lambda _context, _arguments: tool_success({"wrong": True}),
