@@ -223,6 +223,7 @@ class ChannelConversationEngine:
         *,
         raw_message: Any | None = None,
         observed_context: Sequence[tuple[ConversationFacts, str]] = (),
+        inbox_claim: Any | None = None,
     ) -> bool: ...
     async def handle_inbound_media(
         self,
@@ -233,12 +234,21 @@ class ChannelConversationEngine:
         companion_message_id: str | None = None,
         message_ids: tuple[str | None, ...] | None = None,
         observed_context: Sequence[tuple[ConversationFacts, str]] = (),
+        inbox_claim: Any | None = None,
     ) -> bool: ...
     async def trigger_internal_reply(
-        self, conversation: ConversationFacts, prompt: str
+        self,
+        conversation: ConversationFacts,
+        prompt: str,
+        *,
+        inbox_claim: Any | None = None,
     ) -> bool: ...
     async def trigger_interaction_reply(
-        self, conversation: ConversationFacts, event: InteractionEvent
+        self,
+        conversation: ConversationFacts,
+        event: InteractionEvent,
+        *,
+        inbox_claim: Any | None = None,
     ) -> Any: ...
     async def relay_run(self, run: Any, reply_plan: ReplyPlanFacts) -> None: ...
     async def stop(self) -> None: ...

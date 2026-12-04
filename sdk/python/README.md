@@ -237,6 +237,9 @@ and the context, and constructs the adapter without I/O. `start()` connects,
 reports `_report_connected()` and attaches its `ConversationTransport` to
 `context.engine`; inbound messages go through `handle_inbound_text` or
 `handle_inbound_media` so common authorization and routing remain active.
+The engine's optional `inbox_claim` keyword is an opaque handle for a delivery
+stored in the host's Channel inbox. Extension adapters omit it when submitting
+their own inbound messages and replies.
 `ensure_outbound_session()` delegates to `engine.ensure_channel_session()`.
 Implement `send()` and `stop()`; mark uncertain delivery with `ChannelError`
 and use `DeliveryProgress` for multipart writes. The public type declarations
