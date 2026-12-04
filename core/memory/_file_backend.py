@@ -134,17 +134,17 @@ class FilePinnedMemoryBackend:
         opened: list[os.stat_result] = []
         content = _read_file(path, on_status=opened.append)
         entries = _decode_entries(path, content)
-        head = 0
+        head: int | None = 0
         if self._history is not None:
             try:
-                head = self._history.latest_scope_revision(owner_id, scope)
+                head = self._history.latest_scope_mutation(owner_id, scope)
             except MemoryError as error:
                 _log_history_failure("unavailable to the Memory editor", error)
-                head = -1
+                head = None
         identity = _identity(opened[0]) if opened else None
-        digest = hashlib.sha256(f"{identity}:{head}:".encode("ascii"))
+        digest = hashlib.sha256(f"{identity}:".encode("ascii"))
         digest.update(content or b"")
-        return entries, digest.hexdigest()
+        return entries, f"{digest.hexdigest()}:{head if head is not None else '?'}"
 
     def add_entry(
         self,
@@ -851,7 +851,11 @@ class FilePinnedMemoryBackend:
             entries = _read_entries(path)
         else:
             entries, version = self._entry_snapshot(path, scope, owner_id)
-            if version != expected_scope_version:
+            current_file, _, current_head = version.partition(":")
+            observed_file, _, observed_head = expected_scope_version.partition(":")
+            if current_file != observed_file or (
+                "?" not in (observed_head, current_head) and observed_head != current_head
+            ):
                 raise MemoryError(
                     "Memory entries have changed. Reload the list and select the entry again."
                 )

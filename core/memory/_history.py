@@ -266,13 +266,20 @@ class MemoryHistory:
         path = self._owner_dir(owner_id)
         return path / _REVERT_FILE_NAME if path is not None else None
 
-    def latest_scope_revision(self, owner_id: str | None, scope: MemoryScope) -> int:
+    def latest_scope_mutation(self, owner_id: str | None, scope: MemoryScope) -> int:
         path = self._path(owner_id)
         if path is None:
             return 0
         with self._lock(path):
             revisions = self._load(path).revisions
-            return next((r.id for r in reversed(revisions) if r.scope == scope), 0)
+            return next(
+                (
+                    r.id
+                    for r in reversed(revisions)
+                    if r.scope == scope and r.kind not in {"baseline", "external"}
+                ),
+                0,
+            )
 
     @contextmanager
     def owner_lock(self, owner_id: str) -> Iterator[None]:
