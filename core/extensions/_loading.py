@@ -34,6 +34,7 @@ from core.extensions.contributions import EXTENSION_FEATURES
 from core.utils.file_status import is_dir_strict, is_file_strict
 from core.utils.ids import is_reserved_name
 from core.utils.logging import get_logger
+from core.utils.version import is_packaged_app
 
 _LOGGER = get_logger("extensions")
 _EXTENSION_PARENT_PACKAGE = "vbot_ext"
@@ -41,11 +42,7 @@ _EXTENSION_PARENT_PACKAGE = "vbot_ext"
 # Development checkouts and other Extension roots can change between reloads.
 _APP_ROOT = Path(__file__).resolve().parents[2]
 _PACKAGED_EXTENSIONS = (
-    _APP_ROOT / "resources" / "extensions"
-    if _APP_ROOT.name == "app"
-    and _APP_ROOT.parent.parent.name == "versions"
-    and is_file_strict(_APP_ROOT.parent / "release.json")
-    else None
+    _APP_ROOT / "resources" / "extensions" if is_packaged_app(_APP_ROOT) else None
 )
 _MANIFEST_FILENAME = "extension.json"
 _ASYNC_REGISTER_TIMEOUT_SECONDS = 10.0

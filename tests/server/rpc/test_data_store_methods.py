@@ -18,7 +18,7 @@ from core.database import (
     write_bootstrap_marker,
 )
 from core.database import snapshots as snapshots_module
-from core.database.recovery import write_incident
+from core.database.recovery import incident_path, write_incident
 from core.secrets import SecretStore
 from core.sessions import ChatSessionManager
 from server.events import ServerEventBus
@@ -123,6 +123,9 @@ async def test_status_snapshot_and_incident_acknowledgement_are_operator_safe(
     assert stale["code"] == "invalid_request"
     assert acknowledged["state"] == "healthy"
     assert acknowledged["incidents"] == []
+    incident_path(tmp_path, "sessions").write_text("{", encoding="utf-8")
+    partial = await rpc_result(state, "data_store.status", notices_only=True)
+    assert partial == {"secrets": status["secrets"]}
     assert resource_changes(state) == [_DATA_STORE_CHANGED, _DATA_STORE_CHANGED]
 
 

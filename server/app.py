@@ -29,6 +29,7 @@ from core.utils.server_control import (
     normalize_stop_initiator,
 )
 from core.utils.surrogates import without_lone_surrogates
+from core.utils.version import is_packaged_app
 from core.utils.workers import BoundedWorkerPool, settle_before_cancelling
 from server._app_lifecycle import (
     _app_chat_runs,
@@ -852,7 +853,7 @@ def _mount_webui(app: FastAPIType) -> None:
 
     # Packaged assets live in this process's immutable version directory.
     # A checkout can rebuild dist while serving, so its clients read build.json live.
-    if os.environ.get("VBOT_INSTALL_ROOT"):
+    if webui_dist_dir == webui_dist_dir.resolve() and is_packaged_app(webui_dist_dir.parent.parent):
         try:
             build = json.loads((webui_dist_dir / "build.json").read_text(encoding="utf-8"))
             if isinstance(build, dict) and isinstance(build.get("build_id"), str):

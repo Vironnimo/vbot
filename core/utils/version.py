@@ -85,9 +85,17 @@ def detect_build_identity(root: Path = _VBOT_ROOT) -> BuildIdentity:
     )
 
 
+def is_packaged_app(root: Path) -> bool:
+    """Whether the root belongs to a versioned application payload."""
+    return (
+        root.name == "app"
+        and root.parent.parent.name == "versions"
+        and (root.parent / "release.json").is_file()
+    )
+
+
 def _packaged_identity(root: Path, version: str) -> BuildIdentity | None:
-    # Payload layout: <install>/versions/<version-id>/app is the running code.
-    if root.name != "app" or root.parent.parent.name != "versions":
+    if not is_packaged_app(root):
         return None
     manifest = _read_json_object(root.parent / "release.json")
     if manifest is None:

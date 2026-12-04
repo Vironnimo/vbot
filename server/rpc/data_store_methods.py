@@ -6,10 +6,12 @@ Extension's database.
 
 from __future__ import annotations
 
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
 from core.database import (
+    DatabaseError,
     DatabaseUnavailableError,
     acknowledge_incident,
     active_incidents,
@@ -17,7 +19,7 @@ from core.database import (
     data_store_status,
 )
 from core.database.snapshots import read_snapshot_health, read_snapshot_summary
-from core.secrets import secret_store_health
+from core.secrets import SecretStoreError, secret_store_health
 from core.utils.workers import BoundedWorkerPool
 from server.events import RESOURCE_KIND_DATA_STORE
 from server.rpc.dispatcher import RpcMethodHandler
@@ -45,10 +47,13 @@ def _status(runtime: Any, data_dir: Path) -> JsonObject:
 
 
 def _notices(runtime: Any, data_dir: Path) -> JsonObject:
-    return {
-        "incidents": active_incidents(data_dir),
-        "secrets": secret_store_health(runtime.storage.secrets),
-    }
+    # Omit an unreadable projection so the shell can keep its last known warning.
+    notices: JsonObject = {}
+    with suppress(DatabaseError):
+        notices["incidents"] = active_incidents(data_dir)
+    with suppress(OSError, SecretStoreError):
+        notices["secrets"] = secret_store_health(runtime.storage.secrets)
+    return notices
 
 
 async def _data_store_status(state: Any, params: JsonObject) -> JsonObject:
