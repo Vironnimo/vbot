@@ -108,9 +108,9 @@ class PipeCommandProcess:
         self._error_events: dict[bool, int] = {}
         self._powershell_error: bool | None = None
         self._ssh_header: asyncio.Task[bytes] | None = None
+        self._ssh_banner: asyncio.Queue[bytes] | None = None
         self._ssh_outcome_prefix: bytes | None = None
         self._ssh_pending = b""
-        self._header_returned = False
         self._remote_refusal: int | None = None
 
     @property
@@ -125,9 +125,14 @@ class PipeCommandProcess:
         stdout = self._process.stdout
         if stdout is None:
             return b""
-        if self._ssh_header is not None and not self._header_returned:
+        if self._ssh_banner is not None:
+            try:
+                return await self._ssh_banner.get()
+            except asyncio.QueueShutDown:
+                pass
+            assert self._ssh_header is not None
             initial = await asyncio.shield(self._ssh_header)
-            self._header_returned = True
+            self._ssh_banner = None
             if initial:
                 return initial
         while self._ssh_outcome_prefix is not None:
@@ -176,30 +181,32 @@ class PipeCommandProcess:
                 return self._remote_refusal
         return code
 
-    async def _read_ssh_header(self, request: PowerShellRequest) -> bytes:
-        """Consume just the launcher's status frame, preserving unframed SSH diagnostics."""
+    async def _read_ssh_header(
+        self, request: PowerShellRequest, banner: asyncio.Queue[bytes]
+    ) -> bytes:
+        """Find the launch frame, streaming excess startup bytes under pipe backpressure."""
         reader = self._process.stdout
-        assert reader is not None and request.ssh_prefix is not None
+        prefix = request.ssh_prefix
+        assert reader is not None and prefix is not None
+        frames = tuple(prefix + status + b"\r\n" for status in (b"R", b"0", b"1", b"2"))
         try:
-            initial = await reader.readuntil(request.ssh_prefix)
-        except asyncio.IncompleteReadError as error:
-            return error.partial
-        except asyncio.LimitOverrunError:
-            # A peer emitted more than a stream buffer without the launcher.
-            # Preserve its diagnostic bytes and report its actual transport exit.
-            return await reader.read(_READ_BYTES)
-        try:
-            suffix = await reader.readexactly(3)
-        except asyncio.IncompleteReadError as error:
-            return initial + error.partial
-        if suffix == b"R\r\n":
-            self._ssh_outcome_prefix = b"\x1e" + request.ssh_prefix
-        else:
-            if suffix not in (b"0\r\n", b"1\r\n", b"2\r\n"):
-                return initial + suffix
-            self._remote_refusal = min(request.not_run_codes) + int(suffix[:1])
-        # Any SSH banner before the frame remains in the original output stream.
-        return initial[: -len(request.ssh_prefix)]
+            while True:
+                try:
+                    initial = await reader.readuntil(frames)
+                    break
+                except asyncio.LimitOverrunError as error:
+                    # consumed excludes any possible start of a frame.
+                    await banner.put(await reader.read(min(error.consumed, _READ_BYTES)))
+                except asyncio.IncompleteReadError as error:
+                    return error.partial
+            status = initial[-3:-2]
+            if status == b"R":
+                self._ssh_outcome_prefix = b"\x1e" + prefix
+            else:
+                self._remote_refusal = min(request.not_run_codes) + int(status)
+            return initial[: -len(frames[0])]
+        finally:
+            banner.shutdown()
 
     @property
     def request_received(self) -> bool | None:
@@ -248,6 +255,10 @@ class PipeCommandProcess:
 
     def close(self) -> None:
         self._close_writer()
+        if self._ssh_header is not None and not self._ssh_header.done():
+            loop = self._ssh_header.get_loop()
+            if not loop.is_closed():
+                loop.call_soon_threadsafe(self._ssh_header.cancel)
         if sys.platform == "win32" and self._receipt is not None:
             import _winapi
 
@@ -281,7 +292,10 @@ class PipeCommandProcess:
             raise RuntimeError("This process takes no request")
         try:
             if isinstance(request, PowerShellRequest) and request.ssh_prefix is not None:
-                self._ssh_header = asyncio.create_task(self._read_ssh_header(request))
+                self._ssh_banner = asyncio.Queue(maxsize=1)
+                self._ssh_header = asyncio.create_task(
+                    self._read_ssh_header(request, self._ssh_banner)
+                )
                 data = request.data
             elif isinstance(request, PowerShellRequest):
                 if sys.platform != "win32":

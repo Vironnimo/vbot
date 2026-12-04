@@ -140,15 +140,17 @@ async def test_an_ssh_request_uses_closed_stdin_and_keeps_program_exit_and_outpu
     base = powershell_request("x", "C:/repo", {})
     prefix = b"VBOT-SSH-token-"
     request = PowerShellRequest(b"x" * 100_000, base.not_run_codes, ssh_prefix=prefix)
-    banner = b"SSH banner\n"
-    response = banner + (reply if reply == b"disconnected" else prefix + reply)
+    banner_line = b"SSH banner\xff\n"
+    repetitions = 20_000
+    response = reply if reply == b"disconnected" else prefix + reply
     program = (
         "import sys; assert len(sys.stdin.buffer.read()) == 100000; "
+        f"sys.stdout.buffer.write({banner_line!r} * {repetitions}); "
         f"sys.stdout.buffer.write({response!r}); sys.exit(7)"
     )
     launcher = PipeLauncher(warm=False)
     process = await launcher.launch(
-        [sys.executable, "-c", program],
+        [getattr(sys, "_base_executable", None) or sys.executable, "-c", program],
         tmp_path,
         os.environ,
         track_process_tree,
@@ -156,11 +158,12 @@ async def test_an_ssh_request_uses_closed_stdin_and_keeps_program_exit_and_outpu
         warm=False,
     )
     try:
+        waiting = asyncio.create_task(process.wait())
         received = bytearray()
         while chunk := await process.read():
             received.extend(chunk)
-        code = await process.wait()
-        assert bytes(received) == banner + output
+        code = await waiting
+        assert bytes(received) == banner_line * repetitions + output
         assert base.not_run_codes.get(code) == reason
         assert code == 7 or reason is not None
         assert process.request_received is (reason is None)
@@ -184,9 +187,18 @@ async def test_ssh_host_outcome_is_separate_from_streamed_command_bytes(
     marker = b"\x1e" + prefix
     try:
         process.send(PowerShellRequest(b".\n", {}, ssh_prefix=prefix))
-        reader.feed_data(prefix + b"R\r\n")
-        reader.feed_data(b"\xff\rprogressV")
-        assert await process.read() == b"\xff\rprogressV"
+        banner = b"x" * 70_000 + prefix + b"?\r\n"
+        reader.feed_data(banner + prefix[:3])
+        first = await process.read()
+        assert first and banner.startswith(first)
+        reader.feed_data(prefix[3:] + b"R\r\n\xff\rprogressV")
+        received = bytearray(first)
+        expected = banner + b"\xff\rprogressV"
+        while len(received) < len(expected):
+            chunk = await process.read()
+            assert chunk
+            received.extend(chunk)
+        assert received == expected
         assert process.powershell_error is None
         # A final, incomplete candidate is ordinary output on disconnect. An
         # invalid candidate, including its record separator, is also output.
