@@ -54,8 +54,7 @@ Owner-managed temporary Agents resolve through `AgentResolver.resolve_temporary_
 - A store-local reentrant lock serializes complete lifecycle read-modify-write operations, current-Session repairs, and roster revisions across worker threads. Event Loop code takes it for reads, so no thread waits for a data snapshot while holding it: every mutation, and `lifecycle_guard`, admits its Agent document change before the lock (`_change`), and a read that must repair (a dangling current-Session pointer, a missing Workspace field, the roster order) while a snapshot is being taken gives the lock up, waits for the snapshot and repeats (`_repairing_read`; `database/snapshot-consistency.md` -> Freeze admission). A read that repairs nothing never waits, so Agent resolution goes on during a snapshot (`test_agents_mutations.py`). Writes use temp-file atomic replace; relative persisted Workspaces resolve only against the active data directory, never cwd.
 - The only seeded template is `SOUL.md`; USER.md/MEMORY.md belong to the memory system (`memory.md` -> Overview). How to write a SOUL: the `vbot-docs` Skill's `references/soul.md` (`cli.md`).
 - Run-local model fallback never mutates persisted model/fallback fields (Chat owns runtime eligibility, `chat/run-execution.md`).
-
-`normalize_agent_tools()` is the canonical normalizer for per-Tool Agent settings; Runtime Extension validation uses the same rules as Agent configuration.
+- `normalize_agent_tools()` is the canonical normalizer for per-Tool Agent settings; Runtime Extension validation uses the same rules as Agent configuration.
 
 ## Store Operations
 
