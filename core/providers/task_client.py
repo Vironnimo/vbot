@@ -43,7 +43,7 @@ from core.providers.token_getter import OAuthRequestRecovery, StaticTokenGetter,
 from core.utils.errors import FailureClass
 from core.utils.http_status import parse_retry_after
 from core.utils.retry import retry_async
-from core.utils.workers import BoundedWorkerPool
+from core.utils.workers import BoundedWorkerPool, settle_before_cancelling
 
 JsonObject = dict[str, Any]
 type TaskRequestRoute = tuple[str, str, ProviderHTTPTransportScope | None]
@@ -436,6 +436,17 @@ class ProviderTaskClient:
                 parsed: Any = None
                 status: Literal["completed", "failed", "cancelled"] = "completed"
                 failure: BaseException | None = None
+                interrupted: asyncio.CancelledError | None = None
+
+                async def decode_buffered_json(response: httpx.Response) -> _TaskJsonDocument:
+                    nonlocal usage
+                    document = await _TASK_RESPONSE_WORKERS.run(
+                        _TaskJsonDocument.decode, response, on_worker=True
+                    )
+                    if observer is not None:
+                        usage = self._observe_json_response_usage(document.payload)
+                    return document
+
                 try:
                     try:
                         if before_send is not None:
@@ -473,16 +484,21 @@ class ProviderTaskClient:
                                 large_document = (
                                     len(response.content) >= _TASK_RESPONSE_WORKER_MIN_BYTES
                                 )
-                                document = (
-                                    await _TASK_RESPONSE_WORKERS.run(
-                                        _TaskJsonDocument.decode, response, on_worker=True
+                                if large_document:
+                                    # The call has received the body's Usage even if
+                                    # cancellation arrives before the decode worker starts.
+                                    decoding = decode_buffered_json(response)
+                                    document = (
+                                        await settle_before_cancelling(decoding)
+                                        if observer is not None
+                                        else await decoding
                                     )
-                                    if large_document
-                                    else _TaskJsonDocument.decode(response)
-                                )
+                                else:
+                                    document = _TaskJsonDocument.decode(response)
                             if observer is not None:
                                 if document is not None:
-                                    usage = self._observe_json_response_usage(document.payload)
+                                    if not large_document:
+                                        usage = self._observe_json_response_usage(document.payload)
                                     usage_observed = True
                                 else:
                                     try:
@@ -550,8 +566,9 @@ class ProviderTaskClient:
                             retry_policy=retry_policy,
                             operation_key=operation_key,
                         ) from exc
-                except asyncio.CancelledError:
+                except asyncio.CancelledError as exc:
                     status = "cancelled"
+                    interrupted = exc
                     raise
                 except BaseException as exc:
                     status = "failed"
@@ -559,9 +576,16 @@ class ProviderTaskClient:
                     raise
                 finally:
                     if observer is not None:
-                        await observer.finish(
+                        finish = observer.finish(
                             call_id, usage=usage, result=parsed, status=status, failure=failure
                         )
+                        if interrupted is None:
+                            await finish
+                        else:
+                            try:
+                                await settle_before_cancelling(finish)
+                            except BaseException as cleanup_error:
+                                raise interrupted from cleanup_error
 
         return await auth_recovery.run(lambda: retry_async(_do_request))
 
