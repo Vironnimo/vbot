@@ -207,6 +207,14 @@ def test_estimate_structured_tokens_counts_items_with_array_framing():
     assert is_estimate is True
 
 
+def test_estimate_structured_tokens_accepts_deep_json():
+    value: Any = 1
+    for _ in range(550):
+        value = {"x": value}
+    compact = '{"x":' * 550 + "1" + "}" * 550
+    assert estimate_structured_tokens(value) == estimate_tokens(compact)
+
+
 @pytest.mark.parametrize("shape", ["responses", "gemini-audio", "gemini-video"])
 def test_estimate_structured_tokens_reserves_native_media_without_counting_base64(shape):
     """Encoded media uses the fixed semantic reserve, not transport-byte size."""

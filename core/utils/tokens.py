@@ -16,7 +16,7 @@ import logging
 import math
 import re
 from collections import OrderedDict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from functools import lru_cache
 from json.encoder import encode_basestring
 from threading import Lock, RLock, Thread
@@ -105,8 +105,18 @@ OPAQUE_REASONING_BLOB_KEYS = frozenset(
 REASONING_META_RESPONSE_OUTPUT_KEY = "response_output"
 REASONING_META_REASONING_ITEMS_KEY = "reasoning_items"
 REASONING_META_ENCRYPTED_CONTENT_KEY = "encrypted_content"
+# Compact JSON of a value that media or opaque-reasoning normalization would
+# change always contains one of these string starts: data URLs and ``data`` /
+# ``base64`` payload keys, image contexts, and opaque reasoning carriers. JSON
+# never escapes these characters, and a quote escaped inside string content is
+# preceded by a backslash rather than by structural ``{[,:``. The pattern starts
+# with the quote so the scan uses the regex engine's literal prefix search.
 _CANONICAL_JSON = json.JSONEncoder(ensure_ascii=False, separators=(",", ":"), sort_keys=True)
-_NORMALIZATION_KEYS = OPAQUE_REASONING_BLOB_KEYS.union(("data", "base64", "reasoning_details"))
+_NORMALIZATION_MARKERS = re.compile(
+    r'"(?<=[{\[,:]")(?:data|base64"|image|input_image"|reasoning_details"|'
+    + "|".join(f'{key}"' for key in sorted(OPAQUE_REASONING_BLOB_KEYS))
+    + ")"
+)
 
 
 def estimate_tokens(text: str) -> tuple[int, bool]:
@@ -436,30 +446,11 @@ def _render_without_normalization(value: Any) -> str | None:
                 + encode_basestring(role)
                 + "}"
             )
-    if _can_normalize(value):
-        return None
     try:
-        return _CANONICAL_JSON.encode(value)
+        rendered = _CANONICAL_JSON.encode(value)
     except TypeError, ValueError:
         return None
-
-
-def _can_normalize(value: Any) -> bool:
-    """Find potential media and opaque carriers before serializing their payloads."""
-    if isinstance(value, str):
-        return value.startswith(("data:", "image", "input_image"))
-    items: Iterable[Any]
-    if isinstance(value, dict):
-        if not _NORMALIZATION_KEYS.isdisjoint(value):
-            return True
-        items = value.values()
-    elif isinstance(value, (list, tuple)):
-        items = value
-    else:
-        # The JSON encoder only accepts dicts. Unsupported Mappings go through
-        # the normalization fallback when encoding them fails.
-        return False
-    return any(_can_normalize(item) for item in items)
+    return None if _NORMALIZATION_MARKERS.search(rendered) else rendered
 
 
 def _render_token_estimate_value(value: Any) -> str:
