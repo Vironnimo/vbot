@@ -18,7 +18,7 @@ from core.sessions import (
 )
 from core.subagents.links import read_link
 from core.tools.shell import check_ssh_workdir
-from core.utils.workers import OwnerWorkerPools, settle_before_cancelling
+from core.utils.workers import BoundedWorkerPool, OwnerWorkerPools, settle_before_cancelling
 from server.access import current_principal
 from server.extension_services import is_extension_service_call
 from server.rpc.error_mapping import _map_expected_error
@@ -57,21 +57,29 @@ def optional_ssh_directory(
         raise RpcError(RPC_ERROR_INVALID_REQUEST, str(error)) from error
 
 
-async def checked_project(state: Any, project_id: str | None) -> Project | None:
-    """Snapshot the addressed Project under the caller's current SSH authority."""
-    if project_id is None:
-        return None
+def read_project_anchor(state: Any, project_id: str) -> Project | None:
+    """Read the Anchor on a worker before checking authority to use its repository."""
     try:
-        project = await FILE_ACCESS_WORKERS.for_owner(("project", project_id)).run(
-            state.runtime.projects.get, project_id
-        )
+        return cast(Project, state.runtime.projects.get(project_id))
     except ProjectNotFoundError:
         # A Session remains readable after its Project was removed. Operations
         # requiring a repository resolve it again under the Run's SSH ceiling.
         return None
-    if project.ssh_directory is not None:
+
+
+async def checked_project(
+    state: Any, project_id: str | None, *, workers: BoundedWorkerPool | None = None
+) -> Project | None:
+    """Snapshot the addressed Project under the caller's current SSH authority."""
+    if project_id is None:
+        return None
+    pool = (
+        workers if workers is not None else FILE_ACCESS_WORKERS.for_owner(("project", project_id))
+    )
+    project = await pool.run(read_project_anchor, state, project_id)
+    if project is not None and project.ssh_directory is not None:
         require_ssh_operator()
-    return cast(Project, project)
+    return project
 
 
 async def check_project_ssh_selection(

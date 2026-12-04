@@ -295,11 +295,18 @@ def _index(root: Path) -> MentionIndex:
     for file in files:
         end = file.rfind("/")
         # Each file adds its directories up to the first one already known.
-        while end > 0 and file[:end] not in directories:
-            directories.add(file[:end])
+        while end > 0:
+            directory = file[:end]
+            if directory in directories:
+                break
+            directories.add(directory)
             end = file.rfind("/", 0, end)
+    # Stable case-fold sorting preserves the exact spelling as the tiebreaker
+    # without building a tuple for every path in a full index.
+    files.sort()
+    files.sort(key=str.casefold)
     return MentionIndex(
-        files=tuple(sorted(files, key=_name_order)),
+        files=tuple(files),
         directories=tuple(sorted(directories, key=_name_order)),
         truncated=truncated,
     )

@@ -99,12 +99,13 @@ class TerminalSessionFactory:
         integrate_shell: bool = False,
         remote: dict[str, Any] | None = None,
         ssh: bool = False,
+        launch_pool: BoundedWorkerPool | None = None,
     ) -> TerminalSession:
         """Start one process behind PTY/ConPTY and its Terminal Session.
 
         With *integrate_shell*, an interactive shell starts with shell integration.
         """
-        workers = launch_workers.for_owner(object())
+        workers = launch_pool if launch_pool is not None else launch_workers.for_owner(object())
         _validate_dimensions(columns, rows)
         cwd = Path(launch.cwd) if remote is None and not ssh else Path(".")
         if remote is None and not ssh and not await workers.run(cwd.is_dir):
