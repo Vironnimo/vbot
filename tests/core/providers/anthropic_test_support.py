@@ -17,6 +17,7 @@ from core.providers.anthropic import (
     AnthropicAdapter,
 )
 from core.providers.anthropic_compatible import AnthropicCompatibleAdapter
+from core.providers.http import COMPRESSED_BODY_MIN_BYTES
 from core.providers.providers import AuthConfig, ConnectionConfig, ProviderConfig
 
 MODEL_ID = "claude-sonnet-4-20250219"
@@ -94,6 +95,19 @@ SUCCESS_RESPONSE = {
 }
 
 SAMPLE_MESSAGES = [{"role": "user", "content": "Hello"}]
+
+COMPRESSIBLE_IMAGE_MESSAGES = [
+    {
+        "role": "user",
+        "content": [
+            {"type": "text", "text": "a" * COMPRESSED_BODY_MIN_BYTES},
+            {
+                "type": "image",
+                "source": {"type": "url", "url": "https://example.test/image.png"},
+            },
+        ],
+    }
+]
 
 SAMPLE_TOOLS = [
     {

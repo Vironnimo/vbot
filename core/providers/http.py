@@ -441,17 +441,19 @@ class PreparedRequest:
     Ordinary retries send the same bytes. A lazily planned request encodes
     its body on first use off the Event Loop. The prepared request retains
     the JSON bytes for an encoding fallback and the compressed variant for
-    retries. An
-    established stream never sends its request again, so the stream owner
+    retries. An established stream never sends its request again, so the stream owner
     calls :meth:`release` and the payload and bodies need not live as long as
     the stream; reading any of them afterwards is a programming error.
     ``digest`` is the plan's digest of the payload, if it has one; it is small
     and outlives :meth:`release`.
+    A pending encoding rejection also outlives the body until the plain reply
+    completes.
     """
 
     __slots__ = (
         "_body",
         "_compressed_bodies",
+        "_encoding_rejection",
         "_payload",
         "_released",
         "compression",
@@ -471,6 +473,7 @@ class PreparedRequest:
         self._body: bytes | None = body
         self._compressed_bodies: dict[RequestBodyEncoding, bytes] = {}
         self._released = False
+        self._encoding_rejection: int | None = None
         self.headers = headers
         self.digest = digest
         self.compression = compression
@@ -505,6 +508,21 @@ class PreparedRequest:
             compressed = await _REQUEST_BODY_WORKERS.run(compress, body)
             self._compressed_bodies[encoding] = compressed
         return compressed
+
+    def confirm_encoding_rejection(self) -> None:
+        """Publish the fallback's transport result once the Adapter accepts the reply."""
+        status = self._encoding_rejection
+        if status is None:
+            return
+        self._encoding_rejection = None
+        compression = self.compression
+        assert compression is not None
+        if compression.scope.reject_request_encoding(compression.encoding):
+            _LOGGER.warning(
+                "Provider rejected request encoding (encoding=%s status=%s)",
+                compression.encoding,
+                status,
+            )
 
     def release(self) -> None:
         """Drop the payload and bodies; the headers stay for diagnostics."""
@@ -633,7 +651,17 @@ def _attempt_body_headers(
     return prepared
 
 
-async def _send_request_body[T](
+def _plain_reply_can_confirm_encoding(reply: httpx.Response | dict[str, Any]) -> bool:
+    if isinstance(reply, httpx.Response):
+        return reply.is_success
+    return (
+        reply.get("error") is None
+        and reply.get("type") not in ("error", "response.failed")
+        and reply.get("status") not in ("failed", "cancelled")
+    )
+
+
+async def _send_request_body[T: httpx.Response | dict[str, Any]](
     request: bytes | PreparedRequest,
     send: Callable[[bytes, RequestBodyCompression | None], Awaitable[T]],
     auth_recovery: OAuthRequestRecovery | None,
@@ -665,13 +693,12 @@ async def _send_request_body[T](
             try:
                 return await attempt(encoded, compression)
             except _RequestEncodingRejectedError as rejected:
-                if compression.scope.reject_request_encoding(compression.encoding):
-                    _LOGGER.warning(
-                        "Provider rejected request encoding (encoding=%s status=%s)",
-                        compression.encoding,
-                        rejected.status_code,
-                    )
                 request_attempt_restarted()
+                response = await attempt(body, None)
+                if _plain_reply_can_confirm_encoding(response):
+                    # The Adapter confirms the rejection after the plain reply completes.
+                    request._encoding_rejection = rejected.status_code
+                return response
     return await attempt(body, None)
 
 

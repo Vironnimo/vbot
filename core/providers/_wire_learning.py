@@ -379,6 +379,7 @@ async def execute_learning_from_rejections[T](
                 request = await attempts.athrow(error)
             else:
                 await anext(attempts, None)
+                request.confirm_encoding_rejection()
                 return result
 
 
@@ -563,6 +564,7 @@ async def stream_learning_from_rejections(
         while True:
             last_usage: dict[str, Any] = {}
             accepted = False
+            successful_finish = False
             returned_reasoning = False
             combined = _failed_attempt_usage(failure_usage)
             profile = wire.profile(model_id)
@@ -575,6 +577,13 @@ async def stream_learning_from_rejections(
                 async with aclosing(open_stream(request)) as stream:
                     async for delta in stream:
                         kind = delta.get("type")
+                        if kind == "finish":
+                            successful_finish = delta.get("reason") in (
+                                "stop",
+                                "tool_calls",
+                                "output_truncated",
+                                "length",
+                            )
                         if kind == "usage" and not accepted:
                             last_usage.update(
                                 {
@@ -602,11 +611,7 @@ async def stream_learning_from_rejections(
                                     "tool_call_delta",
                                     "reasoning_meta",
                                 }
-                                or (
-                                    kind == "finish"
-                                    and delta.get("reason")
-                                    in {"stop", "tool_calls", "output_truncated", "length"}
-                                )
+                                or successful_finish
                             ):
                                 await anext(retries, None)
                             else:
@@ -619,6 +624,8 @@ async def stream_learning_from_rejections(
                             off_watch = None
                             wire.observe_off_ignored(model_id)
                         yield _include_failed_attempt_usage(delta, failure_usage, repaired=repaired)
+                if successful_finish:
+                    request.confirm_encoding_rejection()
                 return
             except ProviderError as error:
                 if accepted:

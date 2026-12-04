@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import json
 from collections.abc import AsyncIterator
 from dataclasses import replace
@@ -20,9 +21,11 @@ from core.providers.errors import (
     ProviderRateLimitError,
     ProviderTimeoutError,
 )
+from core.providers.http import ProviderHTTPTransports
 
 from .anthropic_test_support import (
     ANTHROPIC_URL,
+    COMPRESSIBLE_IMAGE_MESSAGES,
     CUSTOM_CONFIG,
     CUSTOM_URL,
     MODEL_ID,
@@ -408,6 +411,85 @@ async def test_in_band_error_event_is_classified_by_its_documented_type(
 
     assert type(exc_info.value) is expected_type
     assert exc_info.value.retryable is retryable
+
+
+@pytest.mark.parametrize(
+    ("error", "has_output", "revises", "expected_encodings"),
+    [
+        pytest.param(None, False, False, ["gzip", None, None], id="plain-stream-accepted"),
+        pytest.param(
+            "Unsupported input image",
+            False,
+            False,
+            ["gzip", None, "gzip"],
+            id="plain-stream-rejected",
+        ),
+        pytest.param(
+            "Unsupported input image",
+            True,
+            False,
+            ["gzip", None, "gzip"],
+            id="plain-stream-rejected-after-partial-output",
+        ),
+        pytest.param(
+            "temperature is not supported for this model",
+            False,
+            True,
+            ["gzip", None, "gzip", "gzip"],
+            id="plain-shape-rejected-and-revised",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_encoding_fallback_requires_the_same_plain_stream_to_be_accepted(
+    error: str | None, has_output: bool, revises: bool, expected_encodings: list[str | None]
+) -> None:
+    messages = COMPRESSIBLE_IMAGE_MESSAGES
+    fallback = (
+        sse_response(
+            sse(
+                {"type": "ping"},
+                *(TEXT_EVENTS[:3] if has_output else TEXT_EVENTS[:1]),
+                {"type": "error", "error": {"type": "invalid_request_error", "message": error}},
+                stop=False,
+            )
+        )
+        if error is not None
+        else sse_response(sse(*TEXT_EVENTS))
+    )
+    scheduled = [httpx.Response(415, text=error or "Unsupported Media Type"), fallback]
+    if revises:
+        scheduled.append(sse_response(sse(*TEXT_EVENTS)))
+    scheduled.append(sse_response(sse(*TEXT_EVENTS)))
+    owner = ProviderHTTPTransports()
+    try:
+        with respx.mock as router:
+            route = router.post(ANTHROPIC_URL).mock(side_effect=scheduled)
+            async with make_adapter(
+                http_transport=owner.scope("anthropic", "api-key", "a")
+            ) as first:
+                options = {"temperature": 0.5, "thinking_effort": "none"} if revises else {}
+                if error is not None and not revises:
+                    with pytest.raises(ProviderError, match=error):
+                        _ = [delta async for delta in first.stream(messages, model_id=MODEL_ID)]
+                else:
+                    assert {"type": "content_delta", "text": "Hello"} in [
+                        delta
+                        async for delta in first.stream(messages, model_id=MODEL_ID, **options)
+                    ]
+            async with make_adapter(
+                http_transport=owner.scope("anthropic", "api-key", "b")
+            ) as later:
+                _ = [delta async for delta in later.stream(messages, model_id=MODEL_ID)]
+    finally:
+        await owner.aclose()
+
+    sent = [call.request for call in route.calls]
+    assert [request.headers.get("content-encoding") for request in sent] == expected_encodings
+    assert gzip.decompress(sent[0].content) == sent[1].content
+    if revises:
+        assert json.loads(sent[1].content)["temperature"] == 0.5
+        assert "temperature" not in json.loads(gzip.decompress(sent[2].content))
 
 
 @pytest.mark.parametrize(

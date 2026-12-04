@@ -8,6 +8,7 @@ bytes, and an established stream releases them.
 from __future__ import annotations
 
 import asyncio
+import gzip
 import json
 import threading
 from typing import Any, override
@@ -29,6 +30,7 @@ from . import anthropic_test_support as anthropic
 from . import ollama_test_support as ollama
 from . import openai_test_support as openai
 from . import opencode_go_test_support as go
+from . import openrouter_test_support as router_support
 from . import wire_paths_test_support as paths
 from .openai_compatible_test_support import (
     MODEL_ID,
@@ -344,6 +346,86 @@ async def test_declared_body_limit_counts_the_exact_wire_bytes_before_io(
     assert route.call_count == 2
     assert (exc_info.value.size_bytes, exc_info.value.max_bytes) == (size, size - 1)
     assert exc_info.value.retryable is False
+
+
+@pytest.mark.parametrize(
+    ("path", "error_reply"),
+    [
+        pytest.param(paths.MESSAGES, None, id="messages-success"),
+        pytest.param(
+            paths.MESSAGES,
+            {
+                "type": "error",
+                "error": {"type": "invalid_request_error", "message": "Unsupported input image"},
+            },
+            id="messages-error",
+        ),
+        pytest.param(
+            paths.RequestPath(
+                router_support.openrouter_adapter,
+                router_support.CHAT_URL,
+                "openai/gpt-4o-mini",
+                lambda: httpx.Response(200, json=router_support.CHAT_SUCCESS),
+            ),
+            {"error": {"code": 400, "message": "Unsupported input image"}, "choices": []},
+            id="chat-error",
+        ),
+        pytest.param(paths.OPENROUTER, None, id="responses-success-with-null-error"),
+        pytest.param(
+            paths.OPENROUTER,
+            {"object": "response", "status": "failed", "error": None},
+            id="responses-failed",
+        ),
+        pytest.param(
+            paths.RequestPath(
+                go.go_adapter,
+                go.GEMINI_URL,
+                go.GEMINI_MODEL,
+                lambda: go.success_response("gemini", streaming=False),
+            ),
+            {
+                "error": {
+                    "code": 400,
+                    "status": "INVALID_ARGUMENT",
+                    "message": "Unsupported input image",
+                }
+            },
+            id="gemini-error",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_encoding_fallback_confirms_only_an_accepted_json_reply(
+    path: paths.RequestPath, error_reply: dict[str, Any] | None
+) -> None:
+    messages = (
+        anthropic.COMPRESSIBLE_IMAGE_MESSAGES
+        if path is paths.MESSAGES
+        else [{"role": "user", "content": "a" * http.COMPRESSED_BODY_MIN_BYTES}]
+    )
+    expected_reply = path.success().json() if error_reply is None else error_reply
+    if path is paths.OPENROUTER and error_reply is None:
+        expected_reply["error"] = None
+    async with path.adapter() as adapter:
+        with respx.mock as router:
+            route = router.post(path.url).mock(
+                side_effect=[
+                    httpx.Response(415, text="Unsupported input image"),
+                    httpx.Response(200, json=expected_reply),
+                    path.success(),
+                ]
+            )
+            reply = await adapter.send(messages, model_id=path.model_id)
+            assert reply == expected_reply
+            await adapter.send(messages, model_id=path.model_id)
+
+    sent = [call.request for call in route.calls]
+    assert [request.headers.get("content-encoding") for request in sent] == [
+        "gzip",
+        None,
+        None if error_reply is None else "gzip",
+    ]
+    assert gzip.decompress(sent[0].content) == sent[1].content
 
 
 class _CustomContentTypeAdapter(OpenAICompatibleAdapter):

@@ -400,6 +400,7 @@ async def test_rejected_gzip_replays_exact_bytes_and_disables_encoding_for_the_c
                 build_headers=build_headers,
                 handle_error_status=_never_expected_error_status,
             ) == {"ok": True}
+            prepared.confirm_encoding_rejection()
 
     rejected, plain, later, other = sent
     expected_body = httpx.Request("POST", "https://example.com", json=payload).content
@@ -415,6 +416,49 @@ async def test_rejected_gzip_replays_exact_bytes_and_disables_encoding_for_the_c
     assert [request.headers["authorization"] for request in sent] == [
         f"Bearer t{attempt}" for attempt in range(1, 5)
     ]
+
+
+@_ESTABLISHERS
+@pytest.mark.parametrize(
+    ("status", "detail"),
+    [(415, "Unsupported image format"), (400, "Invalid image label: gzip")],
+)
+@pytest.mark.asyncio
+async def test_rejection_in_both_forms_keeps_gzip_available_for_later_requests(
+    establish: _Establish, status: int, detail: str
+) -> None:
+    scope = ProviderHTTPTransports().scope("provider", "api")
+    sent: list[str | None] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        sent.append(request.headers.get("content-encoding"))
+        if len(sent) <= 2:
+            return httpx.Response(status, text=detail)
+        return httpx.Response(200, content=b'{"ok": true}')
+
+    def classify(status_code: int, error_body: str, headers: httpx.Headers) -> None:
+        classify_http_status(
+            status_code, idempotent=False, detail=error_body, response_headers=headers
+        )
+
+    async def request(client: httpx.AsyncClient, text: str) -> Any:
+        body = await prepare_request(
+            RequestPlan(
+                lambda: {"model": "m", "text": text * COMPRESSED_BODY_MIN_BYTES},
+                compression=RequestBodyCompression("gzip", scope),
+            )
+        )
+        return await establish(
+            client, body=body, build_headers=_no_headers, handle_error_status=classify
+        )
+
+    async with _mock_client(handle) as client:
+        with pytest.raises(ProviderError) as rejected:
+            await request(client, "a")
+        assert rejected.value.status_code == status
+        assert await request(client, "b") == {"ok": True}
+
+    assert sent == ["gzip", None, "gzip"]
 
 
 @_ESTABLISHERS
