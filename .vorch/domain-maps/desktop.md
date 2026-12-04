@@ -20,8 +20,6 @@ The running app can share locally declared native capabilities with its selected
 
 ## Terms
 
-Domain-specific vocabulary for the Desktop Accessor.
-
 ### Desktop Client
 The Windows install shape with the Desktop alone, without server, local WebUI build, server data directory or server autostart, meant to connect to a remote vBot server (shapes and installer: `cli/application.md`). Not a full install that includes the Desktop, and not the running window.
 
@@ -87,7 +85,6 @@ Native execution refusals can reach Tool results. Their reasons live in `desktop
 Read these only when your task matches - not by default.
 
 - Sharing this computer, adding a native capability, transport reconnects, local grants or app-owned execution cleanup -> `desktop/computer-sharing.md`
-
 - Launch target and wait, probing and its outcomes, the Connection screen, `ConnectionController`, remembered servers, server switches -> `desktop/connection.md`
 - Window startup order, single instance and launch request handoff, size, zoom, taskbar badge, DPI, native clipboard/browser actions, icons, settings store mechanics, the Desktop's log files -> `desktop/window.md`
 - Adding or changing a bridge method, capability, page-policy gate or confirmation, bridge error, or page push -> `desktop/bridge.md`

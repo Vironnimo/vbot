@@ -1,0 +1,13 @@
+# Development: harness scripts
+
+Ownership inside the developer scripts: Worktree tooling, the load suite, the Tool lab replay and the reasoning replay probe. Read before changing one of them; using them: `.vorch/PROJECT.md` -> Development, `scripts/README-worktree.md`, `scripts/README-perf.md`.
+
+## Ownership
+
+Worktree creation and listing stay in `scripts/worktree.py`; merge landing, rollback and repair belong to `_worktree_merge.py`, and service shutdown, data ownership and checkout cleanup to `_worktree_removal.py`. Both use an explicit `WorktreeContext` (`_worktree_context.py`) for repository and executing-checkout identity, subprocesses and port locking; helpers never import entrypoint globals. Port and merge locks use `core/utils/file_lock.py` for OS acquire/release; Worktree tooling keeps waits, holder records and repair leases. The push check uses the same private-checkout cleanup owner. Safety and recovery protocols remain documented in `scripts/README-worktree.md`.
+
+Load-scenario defaults, validation and result serialization belong to `scripts/perf_load_suite/config.py`; `runner.py` owns orchestration. Tool lab replay keeps recorded-history decoding in `_replay_evidence.py`, Session path identity and rewriting in `_replay_paths.py`, and forward simulation in `_replay_history.py`.
+
+The exact reasoning replay probe binds Adapter, Model, effort and sampling in `_reasoning_probe_wire.ReplayTarget`, which owns payload rendering and sending with common request settings. Scenario histories and replay-policy experiments stay in `probe_reasoning_replay_exact.py`; the Responses roundtrip keeps its fixed high effort and omitted temperature.
+
+Smaller Worktree helpers: `_worktree_args.py` (command grammar), `_worktree_lock.py` (merge locks and the repair-window keeper), `_worktree_ports.py` (server and fake-Provider port pairs), `_worktree_records.py` (marker values and read-only Git status), `_worktree_seed.py` (seeds a new checkout's ignored dependencies from another checkout). `scripts/tool_lab/_lab_runtime.py` builds the throwaway Runtime the Tool lab inspects; `probe_terminal_snapshot_modes.py` checks that terminal snapshots re-emit the alternate screen and terminal modes.

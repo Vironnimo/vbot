@@ -4,6 +4,8 @@ The Runtime side of the Extension host: `ExtensionHostFactory` and its temporary
 
 ## Host factory and execution groups
 
+Extension-created Identity Agents are managed per registration in `core/runtime/_extension_identities.py`.
+
 - The host's sampling, credential, attachment and Agent/cwd callables check their exact registration before admitting new work, including when a coroutine is first awaited. Cached hosts therefore fail after disable, registry retirement or Runtime shutdown. Already-admitted calls can finish; Extensions still own shutdown of their arbitrary Python tasks and threads.
 - Owner-bound Extension hosts receive temporary execution groups, safe editor catalogs and existing Statistics projections (over the Runtime's shared `statistics_index`) through injection. Whole-roster preflight uses ordinary Model, Tool/settings and Project-ceiling validators off the Event Loop, then rechecks the loaded registration before admission. `_extension_host.py::ExtensionHostFactory` owns these groups and projections with explicit services and live registry/Skill callbacks; it never receives the Runtime object. Source/tests: `_extension_host.py`, `tests/core/runtime/test_runtime_extension_host.py`.
 - Extension-owned temporary execution groups receive `chat_loop` through the existing host operations seam, so their Runs expose the same in-flight output and request diagnostics as interactive Chat (`test_runtime_extension_host.py`).

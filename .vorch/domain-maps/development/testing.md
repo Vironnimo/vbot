@@ -2,6 +2,10 @@
 
 How backend and WebUI tests are written so they stay deterministic and isolated: what to assert, how to wait, and what the shared test fixtures isolate. Read it before writing or changing a test. What to test at all: `AGENTS.md` -> Testing; running tests: `.vorch/PROJECT.md` -> Testing.
 
+## Test module layout
+
+Inside a test directory, backend test modules follow owners and behaviors, not source files: `test_<owner>.py` for an owner's public interface, split into `test_<owner>_<behavior>.py` beyond about 1,000 lines; WebUI tests likewise as `<Owner>.test.js` and `<Owner>.<behavior>.test.js` (Owner is the source file's basename, behavior kebab-case, one level; support modules: `webui/source-map.md`).
+
 ## Assertions and timing
 
 - **Text assertions:** exact strings only for stable contracts (protocol tokens, persisted formats, accessibility names, forbidden internal values) or test-owned transport sentinels. For editable prose, errors and help, assert exception types, codes, structured fields, DOM roles or security invariants instead. Evaluate wording in scenarios, not substring tests.

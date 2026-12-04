@@ -14,7 +14,7 @@ Domain vocabulary. The core Tool term lives in `.vorch/GLOSSARY.md`.
 Whether a Tool can run right now; a Tool that is not ready stays out of the Provider definitions, and dispatch refuses it instead of running it (`tools/access-policy.md` -> Readiness). Not a permission, which answers whether this Agent may use it, and not stored Extension state: the Extensions tab's waiting status is derived.
 
 ### Session Grant
-A capability Chat derives while building one Session's request state and carries through Provider definitions and dispatch, such as an Extension's private Tools in the Session its temporary binding grants them to (`extensions/host.md`) or `update_goal` while the Session's goal is open (`tools/update_goal.md`). Not a Run-local input, Agent or Project configuration, catalog choice, or permission to address another Session.
+A capability Chat derives while building one Session's request state and carries through Provider definitions and dispatch, such as an Extension's private Tools in the Session its temporary binding grants them to (`extensions/host.md`) or `update_goal` while the Session's goal is open (`tools/update_goal.md`). Not a Run-local input, Agent or Project configuration, catalog choice, or permission to address another Session, and not the permission Session Grant a user gives while approving a Tool call (`permissions.md` -> Terms).
 
 ### Definition Profile
 A Model-facing description and input schema selected for an Agent from stable persisted configuration, so unchanged configuration reproduces byte-identical Provider definitions and transient state never selects another profile. Not the canonical contract, a per-Run schema, readiness, or an execution-time fallback.

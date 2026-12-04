@@ -1,0 +1,13 @@
+# Model Usage: Session-history import
+
+How retained Usage from Session history enters the ledger and how retained requests regain their attribution. Read before changing the import, its cursor version or attribution recovery.
+
+## Import
+
+- `import_session_history(source)` imports own audit, including superseded and archived entries. Each batch commits its `session-history-v5` cursor and source database/restore identities. An identity change restarts even an empty source because keys may recur. Ledger restore rewinds calls and cursor together. Fork inheritance and materialized inherited prefixes are excluded.
+  Entries without counters, cost or a call id only advance the cursor. An embedded `usage_call_id` deduplicates and recovers missing counters and speed. Measured evidence replaces estimates, including estimated Provider charges (v2 replay). Prior measurements, actual charges, attribution and failed/cancelled outcomes prevail.
+  Timed Chat and native decode windows revisit v3 for a measured count and duration from one request (`historical_output_window`, `chat/usage.md` -> Output speed). Missing, interrupted, estimated and multi-request evidence cannot establish that pair.
+  V5 revisits v4 calls missing group attribution. A retained Run owner establishes the group, even across Sessions, when call id, Run, kind and any recorded generation match. The same entry can supply the missing generation. Group recovery retains the Session binding separately for historical Agent attribution. Legacy ids include the source database, generation, entry key and Message id to distinguish key and id reuse.
+  Runtime imports during synchronous bootstrap before lifecycle actions or accessors can delete history. Statistics catches up before reads.
+
+  `retained-request-attribution` pages by ledger revision independently of the history cursor. Even without an Assistant receipt it fills missing Chat provenance and the actual Session binding for grouped requests from their exact retained generation, live or archived. Archive purge imports first. Missing generations keep their original snapshots. An empty indexed attribution page for a known source needs no cursor write.

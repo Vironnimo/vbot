@@ -92,7 +92,7 @@ Write scope (v1 is data-dir only - vBot never writes the repo as runtime state):
 ## Constraints & Gotchas
 
 - Every declared `env` requirement doubles as an activation-time Bash grant (`environment_access`, `tools/skill.md`), separate from the permanent `tools.bash.allowed_env` (`tools/shell.md`).
-- Bundled scripts and the Playwright CLI run on the server host through that Run's `bash`, Python scripts on the host's `python`, not vBot's interpreter (PROJECT.md -> Development -> Python version). Outputs are server-side files the Agent reads or presents explicitly.
+- Bundled scripts and the Playwright CLI run on the server host through that Run's `bash`, Python scripts on the host's `python`, not vBot's interpreter: keep them to Python 3.9 syntax and standard library, which only the syntax lint checks (`development/python-version.md` -> Older interpreters). Outputs are server-side files the Agent reads or presents explicitly.
 
 ## Agent-facing text
 

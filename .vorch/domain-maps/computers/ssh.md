@@ -44,7 +44,7 @@ on the SSH host. vBot installs nothing there.
   directory and command from positional arguments, including embedded newlines,
   before starting the command in that directory.
   A missing directory ends a launch, including interactive Windows PowerShell.
-- A file operation uses one call-scoped SFTP subsystem connection. Paramiko supplies
+- A file operation uses one call-scoped SFTP subsystem connection (`_sftp.py`). Paramiko supplies
   the binary SFTP protocol over system SSH stdin/stdout, including seekable read
   handles, bounded listings with metadata, exclusive creates and OpenSSH POSIX rename
   for overwrite. Windows CRT pipe errors and SFTP connection-loss statuses are
@@ -57,7 +57,7 @@ on the SSH host. vBot installs nothing there.
   Further requests, including handle closes, never reach that connection. After a successful
   SFTP session, closing stdin lets OpenSSH exit on EOF. A stalled client is killed
   after a short grace period. Failed sessions skip this wait.
-  SSH stderr is drained independently, retains at most 4 KiB for classification,
+  SSH stderr is drained independently (`_ssh_process.py`), retains at most 4 KiB for classification,
   and can be released without waiting for EOF from a local SSH helper.
 - File Tools and the Project source reader own their path scopes, read limits,
   mutation conflict checks and read-only repository projections. Shell and Terminal

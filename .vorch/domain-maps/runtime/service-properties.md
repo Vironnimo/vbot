@@ -1,0 +1,11 @@
+# Runtime: service properties
+
+Non-obvious members of the started Runtime's service surface. Read before using or changing one of them. Access rules (when a property raises, `extensions`, `chat_runs`, `config`): `runtime.md` -> Service properties.
+
+## Members
+
+- `provider_credentials` - the central resolver behind `has_provider_credentials`/`get_provider_credentials`; `resolve_environment_credential(key)` resolves env-first without exposing values, `environment_credential_source(key)` reports provenance. The data-directory fallback folds Windows name case by the Secret Store's rule (`secrets.md`, `fold_credential_names`). Web Search, Web Fetch, Extensions and Channels share it, so live reloads reach them all. Confined shells withhold `environment_credential_names()` (`tools/shell.md` -> Environment layers).
+- `tools` - `analyze_image` registers but Chat gates its Model-facing visibility on route capability plus ImageService availability; `channel_send` registers dynamically while >=1 valid Agent owns an enabled Channel (adapter liveness irrelevant).
+- `file_read_state` - the shared read stamps and mutation locks behind read, the edit Tools and chat `@`-mention snapshots.
+- `build` - the `BuildIdentity` of the running code (`core/utils/version.py`: version, source commit, and release or branch), resolved once at startup because a checkout's HEAD moves on while the process keeps running its startup code. A packaged version reads its `release.json` (`cli/application.md`); a Git checkout, Worktree included, its HEAD files without running Git, where a detached HEAD counts as a release only when the tag `v<version>` points at it. The System Prompt's `{vbot_version}` and `settings.get` `general.build` read it.
+- `computers` - the shared `ComputerRegistry` for Computer discovery, Session-policy resolution and native capability requests (`computers.md`).

@@ -33,63 +33,30 @@ Without a proven generation the saved attribution stands; address or Run-id reus
 - `last_request_usage(usage)` selects the final physical request measurement when the optional snapshot is present, including an empty or partial snapshot; otherwise it returns the ordinary Usage. Chat Context, Reasoning replay, output speed, Compaction and Decision calibration use this shared Usage boundary.
 
 - `start(model, kind, ...scope)` durably allocates a `use_` id before dispatch. Chat overlaps it with message and Tool projection. Both must finish before Adapter dispatch. A failed or cancelled projection settles the intent.
-  Model identity is `provider/model`. Chat records the serving Connection (`connection_id`, `provider:connection`) since 2026-10-30. Earlier attempts lack it. `model list` ranks routes by Connection and `chat_origin`, derived from the Run kind, Sub-Agent Session and execution owner (`models/model-list.md`). Usage reporting is independent of this ranking.
-- `finish(id, usage, status=..., failure=..., input_estimate=None)` stores known canonical counters,
-  their per-field estimate provenance and a cost snapshot, returning Usage with
-  `usage_call_id`. Missing counters remain absent. Provider-reported cost takes
-  precedence over catalog valuation. Recording does not infer token quantities
-  for media. A physical request can report 0 through 1,000,000,000 tokens per
-  counter. A larger value is unreported; valid siblings and Provider charges
-  survive. Local costs are revalued with the saved rates. The same bound applies
-  to the speed token count; timing fields retain their signed SQLite integer range.
-  A verified sum across physical requests can exceed the bound: only that field
-  carries `request_token_parts`, whose bounded integers must sum to its exact
-  value. A final-attempt snapshot alone cannot establish the earlier parts.
-  Group and report totals sum the known counters without applying the request limit.
-  Besides counters, flags and cost it keeps only Chat's validated
-  output `speed` (`chat/usage.md` -> Output speed) and the request outcome
-  (Failures); other producer metadata such as `context_usage` returns to the
-  caller unpersisted. Chat captures the duration at the response boundary, then settles
-  the outcome, completed counters, speed, cost and input calibration in a single write.
+  Model identity is `provider/model`. Chat records the serving Connection (`connection_id`, `provider:connection`); calls before 2026-10-30 lack it. `model list` ranks routes by Connection and `chat_origin`, derived from the Run kind, Sub-Agent Session and execution owner (`_chat_origin.py`, `models/model-list.md`). Usage reporting is independent of this ranking.
+- `finish(id, usage, status=..., failure=..., input_estimate=None)` stores known
+  canonical counters with per-field estimate provenance and a cost snapshot,
+  returning Usage with `usage_call_id`. Missing counters remain absent, media
+  quantities are never inferred, and Provider-reported cost takes precedence over
+  catalog valuation. Besides counters, flags and cost it keeps only Chat's
+  validated output `speed` (`chat/usage.md` -> Output speed) and the request
+  outcome (Failures); other producer metadata such as `context_usage` returns to
+  the caller unpersisted. Chat settles outcome, counters, speed, cost and input
+  calibration in a single write. Counter bounds and `request_token_parts`:
+  `usage/recording.md`.
 - `update(id, usage, *, input_estimate=None)` enriches the same call without
-  changing its outcome. On either operation, with `input_estimate=(model, estimate)` a measured
-  input in the merged Usage also teaches the calibration in the same write
-  transaction. A physical request teaches at most one accepted sample, even if
-  its settlement or enrichment is retried after restart. When Usage carries `last_request_usage`,
-  only that final physical attempt's measured input teaches calibration; an
-  empty or partial snapshot never falls back to aggregate attempt counters.
-  Cumulative Live Voice reports replace counters instead of adding repeated
-  snapshots. Token-only or estimated-cost updates keep an existing
-  Provider-reported charge. A newer actual charge replaces it across scalar
-  and structured reports, including an estimate with the same amount.
-  Catalog-valued enrichment uses the first rates observed for that call, even
-  when its initial or intermediate counters leave the amount temporarily unknown.
-  Completion without new Usage retains earlier measurements.
-  A Decision request uses its endpoint price or a Provider charge; Chat catalog
-  prices never fill an unknown Decision price during enrichment.
+  changing its outcome; completion without new Usage retains earlier
+  measurements. With `input_estimate=(model, estimate)` either operation also
+  teaches the input calibration in the same write transaction. Charge precedence,
+  cumulative Live Voice reports and Decision prices on enrichment:
+  `usage/recording.md`.
 - `input_estimate_factor(model)` and `record_input_estimate(model, *, measured,
-  estimated)` are the input estimate calibration (`_calibration.py`). vBot counts
-  every Model with one local encoding (`providers/request-policy.md`), while
-  Providers tokenize privately, so local estimates miss by a stable per-Model
-  ratio. Chat's Context accounting records each step whose Provider measured its
-  input together with the uncorrected local estimate of exactly that request
-  (`chat/usage.md` -> One Context rule), through that step's `update`;
-  `record_input_estimate` writes
-  synchronously, so its callers run it on their workers (Chat on its transform
-  workers, Compaction on the Compaction workers); the
-  factor is the ratio of their exponentially decayed sums (decay 0.98 per
-  sample) with a 20,000-token prior at 1.0, clamped to 0.5-2.0. Samples below
-  1,000 estimated tokens or with a ratio beyond 4x either way are ignored. The
-  key is `provider/model`; a `::` Connection scope is ignored. One row per
-  Model in `input_estimate_calibration`, loaded once when the recorder opens;
-  reading the factor touches no database. It is an average over recent
-  requests: it also absorbs Provider framing and fixed estimator reserves, and
-  varies with the content mix (code, prose, languages). Each row records the
-  `ESTIMATOR_VERSION` it was learned against (`estimator_version`, NULL before
-  2026-10-19); rows of another version are ignored and the next sample starts
-  that Model afresh, because a factor learned against a different estimate
-  would distort the new one. The `web_fetch` view
-  bound applies it too (`tools/web_fetch.md`).
+  estimated)` are the input estimate calibration (`_calibration.py`): a per-Model
+  ratio between Provider-measured input and vBot's local estimate, learned from
+  measured requests and read without touching the database.
+  `record_input_estimate` writes synchronously, so callers run it on their
+  workers. Learning rule, limits, storage and estimator versions:
+  `usage/calibration.md`.
 - `read_since(revision, *, page_size=1000)` streams the current versions of
   changed calls as `UsagePage(revision, records)` pages in revision order, each
   from its own short read transaction (never one read held open while the
@@ -102,17 +69,13 @@ Without a proven generation the saved attribution stands; address or Run-id reus
   `database.md`). It is stable across restarts, so Statistics continues
   incrementally; a restore changes it, so a projection rebuilds even when newly
   recorded calls have already caught up to its previous revision.
-- `import_session_history(source)` imports own audit, including superseded and archived entries. Each batch commits its `session-history-v5` cursor and source database/restore identities. An identity change restarts even an empty source because keys may recur. Ledger restore rewinds calls and cursor together. Fork inheritance and materialized inherited prefixes are excluded.
-  Entries without counters, cost or a call id only advance the cursor. An embedded `usage_call_id` deduplicates and recovers missing counters and speed. Measured evidence replaces estimates, including estimated Provider charges (v2 replay). Prior measurements, actual charges, attribution and failed/cancelled outcomes prevail.
-  Timed Chat and native decode windows revisit v3 for a measured count and duration from one request (`historical_output_window`, `chat/usage.md` -> Output speed). Missing, interrupted, estimated and multi-request evidence cannot establish that pair.
-  V5 revisits v4 calls missing group attribution. A retained Run owner establishes the group, even across Sessions, when call id, Run, kind and any recorded generation match. The same entry can supply the missing generation. Group recovery retains the Session binding separately for historical Agent attribution. Legacy ids include the source database, generation, entry key and Message id to distinguish key and id reuse.
-  Runtime imports during synchronous bootstrap before lifecycle actions or accessors can delete history. Statistics catches up before reads.
+- `import_session_history(source)` imports retained Usage from Session own audit
+  (superseded and archived entries included, fork inheritance excluded) in
+  resumable batches; Runtime runs it during synchronous bootstrap and
+  Statistics catches up before reads. It never fabricates missing requests.
+  Cursor, revisits and retained-request attribution: `usage/history-import.md`.
 
-  `retained-request-attribution` pages by ledger revision independently of the history cursor. Even without an Assistant receipt it fills missing Chat provenance and the actual Session binding for grouped requests from their exact retained generation, live or archived. Archive purge imports first. Missing generations keep their original snapshots. An empty indexed attribution page for a known source needs no cursor write.
-
-`execution_totals(owner_name, group_id, run_ids=None)` reads settled requests for one owner/group, optionally exact Run ids, through an owner/group/Run index. It returns `calls`, `input_tokens`, `output_tokens`, `cost_usd`, `unreported_calls` and `unpriced_calls`; partial known costs remain visible, all-unpriced nonempty selections return null cost. It excludes in-flight requests, keeps failed/cancelled consumption, and sums stored USD snapshots in integer nano-USD without repricing. Whole-group reads use `usage_execution_totals`, maintained in the source mutation's transaction by additive triggers; exact Run selections retain the indexed call query. The named `owned_execution_totals` migration seeds existing groups once. Enrichment can decrease a sum; the projection subtracts the old settled contribution before adding the new one and preserves integer nano-USD. Triggers also cover history imports, restart interruption and older application writers. The canonical call ledger remains authoritative.
-
-`execution_changes(owner_name, after=0, *, ledger_id=None, limit=1000)` pages only changed group snapshots through the owner/revision index. Each group retains one current revision, so repeated calls do not add another journal. A different continuity token resets to zero; a final page returns its transactional high watermark. The registration-bound Extension host exposes only its caller's groups (`extensions/host.md` -> API 34).
+`execution_totals(owner_name, group_id, run_ids=None)` returns settled request totals of one Extension owner group, and `execution_changes(owner_name, after=0, *, ledger_id=None, limit=1000)` pages its changed group snapshots; both read a transactionally maintained projection (`_execution_totals.py`), and the canonical call ledger stays authoritative. Fields, triggers and paging: `usage/group-totals.md`.
 
 ## Persistence and failures
 
@@ -129,13 +92,6 @@ This includes Session or ledger Usage documents that cannot be decoded as object
 In either case the Session writer protects history from physical deletion
 until a successful import or shutdown; the next startup repeats the check.
 Update verification requires both the ledger and the import.
-
-On open, an indexed check finds previously recorded oversized token measurements,
-including those written after a downgrade. Corrected rows receive new Usage
-revisions, and the same transaction publishes corrected owned-group totals.
-A store predating group totals defers its first backfill when old measurements
-would enter it, then seeds it from the corrected ledger. Reopening clean data
-keeps the existing revisions.
 
 Request producers must finish in cleanup even on validation errors and
 cancellation. Response persistence settles before repeated cancellation
@@ -182,7 +138,11 @@ add a class rather than rename one, because stored rows and the Statistics
 cube keep the value. The error message is never stored: it can quote request
 content.
 
-Calibration rows are derived state, independent of call records. A loss or restore changes how quickly estimates correct themselves. A Model with unusable retained sums or an exhausted sample counter starts at the default factor. Its next valid sample reseeds calibration during Usage settlement.
+## References
 
-Evidence: `tests/core/usage/test_usage.py`, producer accounting tests in Chat,
-Compaction and Model Tasks, and `tests/core/statistics/test_statistics_accounting.py`.
+Read these only when your task matches - not by default.
+
+- Changing what `finish` and `update` store: counter bounds, `request_token_parts`, charge precedence, Live Voice reports, Decision prices, or the startup correction of oversized measurements -> `usage/recording.md`
+- Changing the input estimate calibration: learning rule, limits, storage, estimator versions -> `usage/calibration.md`
+- Changing the Session-history import, its cursor and revisits, or retained-request attribution -> `usage/history-import.md`
+- Changing owned-group totals or their change feed (`execution_totals`, `execution_changes`) -> `usage/group-totals.md`

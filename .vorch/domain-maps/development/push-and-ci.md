@@ -1,0 +1,19 @@
+# Development: push check and CI details
+
+Mechanics behind `development.md` -> Push check and CI that only a change to `scripts/push.py`, the WSL run or the workflows needs.
+
+## Push logs
+
+Rotation records closure order under its lock and keeps the last ten finished checks plus all active ones. An OS lease protects each writer and is released even if it crashes.
+
+## WSL test scope
+
+The WSL suite runs alongside WebUI in four sequential CI-style shards with two workers each, releasing retained state between groups. `push.py` puts extraction, setup and all test processes in one systemd user scope: memory reclamation above 2.5 GiB, a hard 3 GiB limit including file cache, and no swap. An OOM kills the whole scope and fails the step, rather than retrying an incomplete suite. This needs WSL 2 with systemd and a working user manager; there is no unbounded fallback. The limit belongs to this test run, not the whole WSL VM: Linux, existing cache and other workloads add to the Windows Task Manager total. CI keeps its own concurrency.
+
+## CI provisioning
+
+Before pytest, CI provisions the search engine and token estimation encodings. Linux x64 installs the PDF Skill's pinned Playwright Chromium headless shell, with an absolute runner-temp `PLAYWRIGHT_BROWSERS_PATH` visible from isolated test homes. Runners with `pwsh` warm the command parser before the parallel suite to keep cold starts and requests within their deadlines. Windows primes `clang-cl` because the first native host build takes 20-30 s. GitHub notifies the maintainer of a red run, and the release workflow checks the latest run on `main`. CI reports isolated diagnostic retries and keeps the original failure blocking publication even when a retry passes.
+
+## Pages publication
+
+`pages.yml` publishes the bundled MCP client metadata unchanged to the project's GitHub Pages site, with only a small index page alongside it (`extensions/mcp.md` -> OAuth sign-in). It runs on `main` when that document or workflow changes, or on manual dispatch; Pages must first be enabled with the GitHub Actions source. Its validation refuses a document whose client identity differs from the deployment URL. The workflow uses only the built-in token with Pages and OIDC permissions, and never publishes the rest of the repository.

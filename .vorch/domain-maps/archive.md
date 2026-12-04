@@ -4,7 +4,7 @@ Deleted Identity Agents, Projects and Sessions as restorable archive entries: ar
 
 ## Overview
 
-`core/archive/` (`ArchiveService`, Runtime accessor `runtime.archive`) owns the archive policies: the payload layout, the guards around each operation, restore checks, purges, the retention sweep, startup recovery and the owner log lines. Runtime bootstrap builds it from an `ArchiveServices` dataclass after `AutomationReferences` (`core/runtime/_bootstrap.py::_archive_services`), the same pattern as `AgentRenameServices`. It composes primitives of the existing owners and duplicates none:
+`core/archive/` (`ArchiveService`, Runtime accessor `runtime.archive`) owns the archive policies: the payload layout, the guards around each operation, restore checks, purges, the retention sweep, startup recovery and the owner log lines. Runtime bootstrap builds it from an `ArchiveServices` dataclass after `AutomationReferences` (`core/runtime/_bootstrap_services.py::_archive_services`), the same pattern as `AgentRenameServices`. It composes primitives of the existing owners and duplicates none:
 
 - Sessions keep the entry rows beside the Sessions they hold: `SessionArchiveLedger` (`ChatSessionManager.archive_ledger`, `core/sessions/archive_ledger.py`), so Session states and entry membership change in one transaction (`sessions.md`).
 - `AgentStore` and `ProjectStore` move their own files into a payload and back (`archive_files`, `restore_files`, `inspect_archived`, `restore_target_problem`; `agent.md`, `projects.md`).
@@ -60,9 +60,8 @@ How long an archived entry rests before the retention sweep purges it, counted f
 
 - Archives carry review members along: Agent and Project archives include every live review follower of their Sessions (`SessionArchiveLedger.scope_addresses`), and reviews keep their original owner on restore; a restore refuses the whole entry until every member's Agent/Project scope exists (`archive/operations.md` -> Review members).
 - Payload presence uses strict filesystem checks. An inaccessible payload stays visible with `payload_unavailable` (detail `files: unavailable`) and blocks restore until access returns; it is never reported as missing. A failed restore whose payload cannot be checked remains pending for recovery.
-- Locking: the caller holds the automation reference lock (`AutomationReferences.lock`) across an archive or restore, so the reference check and the change it admits are one step; the lock is not reentrant, so the service never takes it. `archive.restore` and the archive step of `agent.delete` also hold the Agent lifecycle mutation lock, because a restore creates an Agent, Project or Session id like Agent create and rename. A purge needs no reference lock: it only deletes, and the entry state admits it. The service takes the Run admission guards itself (`archive/operations.md` -> Locking helpers).
+- Locking: the caller holds the Agent reference lock (`AutomationReferences.lock`) across an archive or restore, so the reference check and the change it admits are one step; the lock is not reentrant, so the service never takes it. `archive.restore` and the archive step of `agent.delete` also hold the Agent lifecycle mutation lock, because a restore creates an Agent, Project or Session id like Agent create and rename. A purge needs no reference lock: it only deletes, and the entry state admits it. The service takes the Run admission guards itself (`archive/operations.md` -> Locking helpers).
 - Blocking work runs on the Session database's pool (`ChatSessionManager.run_async`); purges and the retention sweep's reads run on the one-worker `archive` pool (`core/archive/_purge.py::PURGE_WORKERS`), so two purges never overlap.
-- A successful Session, Agent or Project archive removes its root Scratch Areas after closing their commands and Terminals, then closes retained Provider transports and Portals while its admission guard is held. Scratch Areas never enter payloads (`tools/scratch.md` -> Retention and archive). The archive commit also reserves its exact member generations' addresses for durable Session Secret cleanup before restore, purge or address reuse (`archive/recovery.md`).
 - Snapshot barrier: Agent and Project archive and restore move snapshot documents and change the anchor, so they run inside `compound_mutation()`; the stores' `archive_files`/`restore_files` enter it too (nesting is allowed). A Session archive and the current-pointer re-aim share `compound_mutation_async()`. A purge holds none: each Session delete is its own transaction, the removed trees under `archive/` are outside snapshots, a `purging` entry repairs itself (`database/snapshot-consistency.md` -> Crash equivalence), and holding the barrier around a large tree removal would starve captures.
 - Archive and restore run in a fixed order whose failures leave a state recovery can settle (`archive/operations.md` -> Archive order, Restore order); purges delete member Sessions newest key first through `delete_session`, so descendants elsewhere receive materialized copies (`archive/purge-and-retention.md` -> Purge order).
 - Owner log lines (`vbot.archive`, INFO): one line per created, restored and purged entry, carrying ids, never titles or names; failures log once per entry and failure kind with an INFO once they stop (`LoggedConditions`).
@@ -75,24 +74,20 @@ Entries `archived` longer than the retention period (`archive.retention_days`: 1
 
 `recover()` runs after pending Agent renames and before Channels, Cron and Runs (`_recovery.py`, `runtime.md`). Update verification leaves payloads where they are. Failures are logged and retried next start without blocking startup; steps are idempotent. States and provenance: `archive/recovery.md`.
 
-A partly live Agent group finishes forward or stays pending; live files never move back (`archive/recovery.md` -> Interrupted restores).
+Recovery never moves live files back into a payload: a partly live Agent group finishes forward or stays pending (`archive/recovery.md` -> Interrupted restores).
 
 ## Constraints & Gotchas
 
 - Never replace, move or delete another entry's payload, and never claim a directory under `archive/` that no entry records except `archive/entries/arc_*`: a user's own folder there must survive every archive operation.
-- Startup recovery never moves live files back into a payload, and never strips or records grants while a live Agent holds the archived id. A payload, source or folder that cannot be checked is unavailable, never missing.
 - An archive must not leave Sessions archived without an entry: every path that archives Sessions does it through the ledger (`commit_scope`, `ChatSessionManager.archive`, `archive_temporary_group`).
 - Restore validates the payload document through its owner before moving it into a contract location; never move an archived `agent.json`/`project.json` back unread.
-- Do not take the automation reference lock inside the service, and do not start a purge inside a compound mutation: a long purge would starve data snapshot captures.
-
-Tests: `tests/core/archive/` and `tests/core/sessions/test_archive_ledger.py`; per-feature tests are named in the References files.
 
 ## References
 
 Read these only when your task matches - not by default.
 
-- Changing archive or restore operations, Permission Profile reference checks, entry facts, restore blockers, Workspace handling, review membership or list/show reads -> `archive/operations.md`
+- Changing archive or restore operations (order, Scratch Area and transport cleanup), Permission Profile reference checks, entry facts, restore blockers, Workspace handling, review membership or list/show reads -> `archive/operations.md`
 - Changing purge, permanent delete, the retention setting, due computation or the retention sweep -> `archive/purge-and-retention.md`
-- Changing startup recovery, interrupted archive or restore states, or restore provenance warnings -> `archive/recovery.md`
+- Changing startup recovery, interrupted archive or restore states, Session Secret cleanup, or restore provenance warnings -> `archive/recovery.md`
 - Changing the archive migration (`sessions.0001_archive_entries`), startup adoption, `backfill` entries or legacy layouts -> `archive/legacy-adoption.md`
 - Changing the archive RPCs (`archive.list`, `archive.show`, `archive.restore`, `archive.purge`), their error codes and `data`, or the archive fields of the `agent.delete`, `project.rm` and `session.delete` results -> `archive/rpcs.md`

@@ -4,7 +4,7 @@ The optional rules that confine what an Agent's Tools may read, change, run and 
 
 ## Overview
 
-`core/permissions/` (`permissions.py`, re-exported by `core.permissions`) owns the rule language (parse, normalize, validate, per-part resolution), placeholder expansion, path normalization, the `PermissionBoundary` and its decisions, the protected locations, the refusal type and its Agent-facing text, the presets and editor data, exact per-call access requirements/grants, and the command check (`_command_check.py::CommandChecker`). `commands/` holds the shell command analysis (References). Apart from the checker, which owns the analyzer, the package is a pure library: it keeps no mutable service state and learns every folder it protects or grants from the `BoundaryContext` its caller builds; at import it loads only the standard library and `core.utils.errors`.
+`core/permissions/` (`permissions.py`, re-exported by `core.permissions`) owns the rule language (parse, normalize, validate, per-part resolution), placeholder expansion, path normalization, the `PermissionBoundary` and its decisions, the protected locations, the refusal type and its Agent-facing text, the presets and editor data, exact per-call access requirements/grants, and the command check (`_command_check.py::CommandChecker`); Layers and ceilings live in `_layers.py`. `commands/` holds the shell command analysis (References). Apart from the checker, which owns the analyzer, the package is a pure library: it keeps no mutable service state and learns every folder it protects or grants from the `BoundaryContext` its caller builds; at import it loads only the standard library and `core.utils.errors`.
 
 Not owned here: storing `permission_rules` on Agents, Settings defaults, Project overrides, Sessions, Cron jobs and `TemporaryAgentConfig`, resolving them per part (`projects/resolution.md` -> Permission Rules), building the Run's boundary and carrying it to `ToolContext` (`chat/run-execution.md` -> Permission Boundary), the checks inside each Tool (Tools), persisting ceilings on Sub-Agent Sessions and Cron jobs (`subagents/delegation.md`, `automation/cron.md`), and every UI. `tool_failure_for_exception` maps `PermissionDenied` to `permission_denied` (`tools/registry-dispatch.md` -> Failure codes).
 
@@ -35,13 +35,13 @@ The folders a restricted Agent may write by default: its working directory and i
 The effective, placeholder-free rules of one Run: the Agent's own resolved rules expanded for this Run, plus inherited Permission Ceilings, plus the protected locations; every check asks it (Interfaces -> Boundary).
 
 ### Permission Ceiling
-A resolved, placeholder-free rule set a Run inherits from whoever caused it: the Session that started a Sub-Agent or created a Cron job, or an Extension; the Run may do only what every Layer permits (Interfaces -> Users). Not a Project's Tool or Skill Whitelist.
+A resolved, placeholder-free rule set a Run inherits from whoever caused it: the Session that started a Sub-Agent or created a Cron job, or an Extension; the Run may do only what every Layer permits (`permissions/wiring.md` -> Users, Ceilings). Not a Project's Tool or Skill Whitelist.
 
 ### Layer
 One placeholder-free rule set inside a Permission Boundary, tagged with its source: the Agent's own rules, a parent Session, a Cron job or an Extension.
 
 ### Session Grant
-Additional access the user allows while approving a Tool call for one Session (`permissions/approvals.md` -> Session Grants).
+Additional access the user allows while approving a Tool call for one Session (`permissions/approvals.md` -> Session Grants). Not the Tool Session Grant that makes a Tool available in a Session (`tools.md` -> Terms).
 
 ## Interfaces
 
@@ -56,19 +56,8 @@ Rule language, profiles, inline presets and editor data: `permissions/rule-langu
 
 **Refusal:** `PermissionRefusal` records the access, target, reason and source; `PermissionDenied` carries it through Tools as `permission_denied`. Exact fields, classification and approval use: `permissions/approvals.md` -> Decision inputs.
 
-**Users** (where the library is wired in):
-- Stored rule sets: `agent.json` `permission_rules` (`agent/configuration.md`), `defaults.agent.permission_rules` (`settings.md`), the Project override `overrides.<agent>.permission_rules` (`projects/configuration.md`), `AgentProfile.permission_rules` of a repository profile (`projects/scanning.md` -> Permission Rules translation) and `TemporaryAgentConfig.permission_rules` / `.permission_ceiling` (`agent/temporary-agents.md`). Each owner normalizes on write; a stored set that does not normalize, an unknown part included, makes its document invalid and unwritable, never unrestricted.
-- Resolution: `RuntimeAgent.permission_rules` (`None` or a set, which may restrict nothing) and `RuntimeAgent.permission_ceiling` (temporary Agents); provenance in `effective_config(...)["permission_rules"]` (`projects/resolution.md` -> Permission Rules).
-- Run: `core/chat/_run_permissions.py::session_permissions` composes every Session boundary (Run, `permissions.session`, Cron watch checks), rebuilt before a Tool round once a rule source changed; Tools read `ToolContext.permissions`. `ToolContext.resolve_path(..., access=)` checks `read`, `write` and `start_dir` and raises `PermissionDenied` (`tools/file_state.md` -> Path resolution).
-- Paths beyond the Tool target (listings, suggestions, search roots, instruction files, MCP roots, file references): `permissions/paths.md` -> Paths beyond the Tool target.
-- Shell: `bash`/`powershell` check every call before launch and run it in a confined environment (`tools/shell.md` -> Permission Rules).
-- Cron watch checks of a job with a ceiling: the command and URL at every check and when the `cron` Tool saves the watch (`automation/cron-watch.md`).
+**Users:** where each owner stores, resolves, builds and applies the rules (stored rule sets, resolution, Run composition, Shell, Terminal, Portal, Cron watch, ceilings, editors): `permissions/wiring.md`.
 - Web Tools: `web_fetch` and `web_search` follow only Tool access, without rules or approvals (`permissions/approvals.md` -> User decisions); Shell and `analyze_image` keep the rules.
-- Portal: `open` checks `http://localhost:<port>/` before any listener or probe (`tools/portal.md` -> Permission Rules).
-- Terminal: `start` (program, folder), lines submitted at an integrated shell prompt, and `attach`/`status` only for terminals started under the same or narrower rules (`tools/terminal.md` -> Permission Rules).
-- Restricted Session reads stay in the caller's Agent and, with inherited ceilings, its tree; peer sends are refused (`tools/session_search.md`, `tools/session.md`).
-- Ceilings: `AgentOverrides.permission_ceiling` of a Session, joined and never widened (`source` `parent` by delegation and `send`, `cron` for a fired Session), `CronJob.permission_ceiling` (`source` `cron`, `CronJob.ceiling()`), `TemporaryAgentConfig.permission_ceiling` (`source` `extension`).
-- Editors and summaries: Agent and Session permission RPCs (`server/session-agent-rpcs.md` -> Permission Rules), CLI permission flags (`cli/agent-commands.md`), WebUI editors, Session badge and refused Tool rows (`webui/settings.md`, `webui/projects.md`, `webui/chat.md`). `permissions_block_text(boundary)` gives the text every Agent reads.
 
 Runs own pending decisions, Tools prepare and revalidate access, and `_session_grants.py` suggests grants (`permissions/approvals.md`).
 
@@ -94,14 +83,11 @@ Hosts and commands: a deny rule of any layer refuses; under `listed` every such 
 
 This domain owns the refusal texts (`PermissionRefusal.message` and `watch_message` for Cron watch checks, `core/permissions/_refusal.py`), the command-check reasons and hints (`_command_check.py`), and the reasons for the `core:permissions` System Prompt block and the permission Run failures that Chat renders (`core/chat/_run_permissions.py`). Before you change, add or delete a sentence of them, read `permissions/agent-facing-text.md`: it records why each sentence exists. Update its row for every sentence you change and add one for every sentence you add.
 
-## Tests
-
-`tests/core/permissions/`: rule language, resolution and presets (`test_permission_rules.py`), boundary decisions, protected locations, ceilings, hosts and URLs (`test_permission_boundary.py`), paths (`test_permission_paths.py`), command checks (`test_command_check.py` over `command_check_support.FakeAnalyzer`, which the Tools' tests use too). The failure code: `tools/registry-dispatch.md`.
-
 ## References
 
 Read when the task matches.
 
+- Changing a Boundary, ceiling or checker interface, or finding where an owner or Tool stores, resolves or applies the rules -> `permissions/wiring.md`
 - SSH Full Access requirement -> `computers/ssh.md`
 - Changing pending approvals, per-call grants, Session Grants, rejection suppression, approval RPC/UI or a review requiring human consent -> `permissions/approvals.md`
 - Changing how shell command lines are analyzed or checked (CommandPlan, PowerShell helper, path tiers, cwd tracking, Shell(...) patterns, the checker's decision order) -> `permissions/commands.md`
