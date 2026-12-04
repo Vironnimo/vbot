@@ -1,6 +1,6 @@
 # Debug WebUI inspection
 
-How Settings -> Debug lists and inspects traces; the trace shape and redaction it reads stay in `debug.md`, its visual arrangement in `webui/design.md` -> Debug.
+How Settings -> Debug lists and inspects traces through the `debug.*` RPCs (`server/rpc/debug_methods.py`); the trace shape and redaction it reads stay in `debug.md`, its visual arrangement in `webui/design.md` -> Debug.
 
 `SettingsDebugPanel.svelte` owns the capture switch and independent Provider-trace and speech-recording limits, using shared autosave with conflict protection; both limits stay editable while capture is off. `webui/src/components/DebugView.svelte` renders the Traces section and owns selection, stale-request protection and event-driven list refresh. It receives Settings and the trace invalidation token through SettingsView, loads only while its section is active, and reads no trace list or body while capture is off. Status and clearing remain available. Trace selection is a Settings sub-page (`#settings/debug/<traceId>`) using the shared navigator; Back returns to the controls and list. `lib/debugView.js` retains the fetched detail while its id remains in the index; clearing or pruning invalidates pending detail loads. Missing index statuses/durations stay null, not zero. Index status filters describe HTTP/WS codes only: a successful status does not prove that a captured stream completed; full-trace errors remain visible in the detail header.
 

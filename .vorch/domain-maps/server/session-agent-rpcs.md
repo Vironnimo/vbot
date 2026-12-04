@@ -1,6 +1,6 @@
 # Server: Session, Agent and learning RPCs
 
-The server side of `session.*`, `agent.*`, `tool.list`, `permissions.*` and `learning.*` in `server/rpc/session_methods.py`, `agent_methods.py`, `agent_refs.py`, `permission_methods.py` and `learning_methods.py`. The reference lock and mutation ordering they share with other handlers: `server.md` -> Overview.
+The server side of `session.*`, `agent.*`, `tool.list`, `permissions.*` and `learning.*` in `server/rpc/session_methods.py`, `agent_methods.py`, `agent_refs.py`, `permission_methods.py` and `learning_methods.py`. The reference lock and mutation ordering they share with other handlers: `server/mutation-locks.md`. Named Permission Profile management: `_permission_profiles.py`.
 
 ## Session and Agent RPCs
 
