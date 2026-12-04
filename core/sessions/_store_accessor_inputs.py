@@ -333,13 +333,18 @@ def remove(
 
 def claim(
     connection: sqlite3.Connection,
-    address: SessionAddress,
+    session_key: int,
     input_id: str,
     run_key: int,
 ) -> None:
-    state = _store_values._require_live(connection, address)
-    row = lookup(connection, input_id)
-    if row is None or row["session_key"] != state["session_key"]:
+    """Claim the receipt in the live Session already checked by Run admission."""
+    _identifier(input_id, "Accessor input id")
+    row = connection.execute(
+        "SELECT input_key, state, run_key FROM session_accessor_inputs "
+        "WHERE input_id = ? AND session_key = ?",
+        (input_id, session_key),
+    ).fetchone()
+    if row is None:
         raise ChatSessionError("Accessor input does not belong to this Session generation")
     prior = connection.execute(
         "SELECT input_id FROM session_accessor_inputs WHERE run_key = ? AND state = 'started'",
@@ -347,9 +352,9 @@ def claim(
     ).fetchone()
     if prior is not None and prior["input_id"] != input_id:
         raise ChatSessionError("This Run already answers another Accessor input")
-    if row["input_state"] == "started" and row["run_key"] == run_key:
+    if row["state"] == "started" and row["run_key"] == run_key:
         return
-    if row["input_state"] != "queued":
+    if row["state"] != "queued":
         raise ChatSessionError("Accessor input was already consumed or removed")
     connection.execute(
         "UPDATE session_accessor_inputs SET state = 'started', run_key = ? WHERE input_key = ?",

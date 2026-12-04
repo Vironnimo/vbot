@@ -229,9 +229,9 @@ def test_fts_projection_uses_canonical_message_key_and_recall_text_only(tmp_path
     system = ChatMessage.system("internal system payload", model="model")
     note = ChatMessage.note("internal note payload")
     sessions = ChatSessionManager(tmp_path)
-    sessions.create(address.agent_id, session_id=address.session_id).append_many(
-        [visible, system, note]
-    )
+    session = sessions.create(address.agent_id, session_id=address.session_id)
+    session.append_many([visible, system])
+    session.append_many([note])
     try:
         with sqlite3.connect(tmp_path / "sessions.db") as connection:
             columns = {
@@ -271,7 +271,8 @@ def test_fts_projection_uses_canonical_message_key_and_recall_text_only(tmp_path
             metadata = dict(connection.execute("SELECT key, value FROM store_meta").fetchall())
         assert metadata[FTS_STORAGE_VERSION_KEY] == str(FTS_STORAGE_VERSION)
         assert metadata[FTS_GENERATION_KEY]
-        assert metadata[FTS_TARGET_HIGH_WATER_KEY] == metadata[FTS_COMPLETED_HIGH_WATER_KEY]
+        assert metadata[FTS_TARGET_HIGH_WATER_KEY] == str(rows[-1][0])
+        assert metadata[FTS_COMPLETED_HIGH_WATER_KEY] == str(rows[-1][0])
         assert metadata[FTS_DEGRADED_REASON_KEY] == ""
         assert sessions.is_fts_available()
         assert (
