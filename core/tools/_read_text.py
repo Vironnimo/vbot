@@ -757,7 +757,27 @@ def _render_path(
                     chunk = chunk[1:]
                     if not chunk:
                         continue
-            fragments, held_carriage_return = _split_stream_fragments(held_carriage_return + chunk)
+            chunk = held_carriage_return + chunk
+            if source_line < position.line:
+                # Count complete breaks in an entirely skipped chunk without
+                # materializing its line fragments. Carry a trailing CR so
+                # the next chunk can still complete a CRLF break.
+                ends_in_cr = chunk.endswith("\r")
+                complete = chunk[:-1] if ends_in_cr else chunk
+                breaks = complete.count("\n") + complete.count("\r") - complete.count("\r\n")
+                if source_line + breaks < position.line:
+                    completed_source_lines += breaks
+                    source_line += breaks
+                    if breaks:
+                        last_break = max(complete.rfind("\n"), complete.rfind("\r"))
+                        source_character = len(complete) - last_break
+                        current_source_line_has_content = source_character > 1
+                    elif complete:
+                        source_character += len(complete)
+                        current_source_line_has_content = True
+                    held_carriage_return = "\r" if ends_in_cr else ""
+                    continue
+            fragments, held_carriage_return = _split_stream_fragments(chunk)
             for fragment, ends_line in fragments:
                 if not process_fragment(fragment, ends_line=ends_line):
                     break

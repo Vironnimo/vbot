@@ -516,16 +516,18 @@ async def test_line_numbers_break_only_at_lf_crlf_and_cr(tmp_path: Path, separat
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("offset", [None, 2, -1, 4], ids=["whole", "prefix", "tail", "past-end"])
 async def test_streaming_text_matches_byte_renderer_across_chunked_line_endings(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, offset: int | None
 ) -> None:
     raw = b"\xef\xbb\xbf" + "alpha\r\nbeta\rgamma delta".encode()
     tmp_path.joinpath("line-endings.txt").write_bytes(raw)
     monkeypatch.setattr(read_text_module, "_TEXT_STREAM_CHUNK_CHARACTERS", 2)
 
-    result = await read(tmp_path, {"path": "line-endings.txt"})
+    window = {"offset": offset} if offset is not None else {}
+    result = await read(tmp_path, {"path": "line-endings.txt", **window})
 
-    assert content(result) == read_module.render_text_file(raw)
+    assert content(result) == read_module.render_text_file(raw, offset=offset)
 
 
 # wsl.exe -l on a German Windows, as it writes it to a pipe: UTF-16LE, no byte order mark.
