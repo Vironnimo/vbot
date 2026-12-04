@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from itertools import chain
 from typing import Any
 
 from core.providers._chat_completions_constants import (
@@ -29,6 +30,10 @@ from core.providers.errors import (
 from core.utils.tokens import (
     continues_reasoning_text_block,
 )
+
+_PLAIN_TEXT_KEYS = frozenset({"type", "text"})
+_PLAIN_THINKING_KEYS = frozenset({"type", "thinking"})
+_CLOSED_THINKING_KEYS = frozenset({"type", "thinking", "closed"})
 
 
 def _normalize_openai_stream_chunk(
@@ -71,12 +76,7 @@ def _normalize_openai_stream_chunk(
                     {
                         "type": "reasoning_meta",
                         "reasoning_meta": {
-                            "content_chunks": [
-                                {"type": "text", "text": item}
-                                if isinstance(item, str)
-                                else dict(item)
-                                for item in state["content_chunks"]
-                            ]
+                            "content_chunks": _replay_content_chunks(state["content_chunks"])
                         },
                     }
                 )
@@ -153,14 +153,15 @@ def _normalize_openai_message_delta(
         state.setdefault(_OPENAI_STREAM_REASONING_FIELD_SEEN_STATE_KEY, found[0])
         normalized_deltas.append({"type": "reasoning_delta", "text": found[1]})
 
-    reasoning_meta = _extract_openai_reasoning_meta(delta)
-    if reasoning_meta:
-        # Typed content is emitted as one complete replay payload at finish.
-        reasoning_meta.pop("content_chunks", None)
+    # Typed content is emitted as one complete replay payload at finish.
+    reasoning_meta = _extract_openai_reasoning_meta(delta, include_content_chunks=False)
     if reasoning_meta:
         normalized_deltas.append(_reasoning_meta_delta(reasoning_meta, normalization_state))
 
     if delta.get("tool_calls"):
+        chunks = state.get("content_chunks")
+        if chunks and chunks[-1] is not None:
+            chunks.append(None)
         normalized_deltas.extend(flush_reasoning_details(state))
 
     normalized_deltas.extend(
@@ -171,6 +172,64 @@ def _normalize_openai_message_delta(
         )
     )
     return normalized_deltas
+
+
+def _plain_text_fragment(chunk: Any) -> str | None:
+    if isinstance(chunk, dict) and chunk.get("type") == "text" and chunk.keys() == _PLAIN_TEXT_KEYS:
+        text = chunk["text"]
+        if isinstance(text, str):
+            return text
+    return None
+
+
+def _plain_content_fragment(chunk: dict[str, Any] | str | None) -> tuple[str, str] | None:
+    if isinstance(chunk, str):
+        return "text", chunk
+    if chunk is None:
+        return None
+    if chunk.get("type") == "thinking":
+        if chunk.keys() == _PLAIN_THINKING_KEYS:
+            kind = "thinking"
+        elif chunk.keys() == _CLOSED_THINKING_KEYS and chunk["closed"] is True:
+            # Mistral documents this as a prefix flag. Replay uses complete
+            # Assistant turns, and Zen also sends the flag on text fragments.
+            kind = "closed_thinking"
+        else:
+            return None
+        thinking = chunk["thinking"]
+        if isinstance(thinking, list) and len(thinking) == 1:
+            text = _plain_text_fragment(thinking[0])
+            if text is not None:
+                return kind, text
+        return None
+    text = _plain_text_fragment(chunk)
+    return ("text", text) if text is not None else None
+
+
+def _replay_content_chunks(chunks: list[dict[str, Any] | str | None]) -> list[dict[str, Any]]:
+    """Join adjacent plain fragments. ``None`` marks a separate Tool-call delta."""
+    replay: list[dict[str, Any]] = []
+    fragments: list[str] = []
+    previous_kind: str | None = None
+    for chunk in chain(chunks, (None,)):
+        fragment = _plain_content_fragment(chunk)
+        kind = fragment[0] if fragment is not None else None
+        if fragments and kind != previous_kind:
+            text = {"type": "text", "text": "".join(fragments)}
+            if previous_kind == "text":
+                replay.append(text)
+            else:
+                thinking: dict[str, Any] = {"type": "thinking", "thinking": [text]}
+                if previous_kind == "closed_thinking":
+                    thinking["closed"] = True
+                replay.append(thinking)
+            fragments.clear()
+        if fragment is not None:
+            fragments.append(fragment[1])
+        elif isinstance(chunk, dict):
+            replay.append(dict(chunk))
+        previous_kind = kind
+    return replay
 
 
 def _normalize_openai_tool_call_deltas(

@@ -422,6 +422,7 @@ def test_completed_response_separates_text_and_reasoning(
 CAPTURED_CHUNKS = [
     {"type": "thinking", "thinking": [{"type": "text", "text": "Step one."}], "closed": True},
     {"type": "text", "text": "Answer"},
+    {"type": "text", "text": "."},
 ]
 
 
@@ -631,3 +632,90 @@ async def test_stream_normalizes_string_and_typed_deltas(
     request = json.loads(route.calls.last.request.content)
     assert request["stream"] is True
     assert request["stream_options"] == {"include_usage": True}
+
+
+@respx.mock
+@pytest.mark.asyncio
+async def test_stream_joins_only_adjacent_unsigned_text_for_replay(
+    content_wire: tuple[OpenAICompatibleAdapter, str, str],
+) -> None:
+    adapter, url, model_id = content_wire
+
+    def text(fragment: str) -> dict[str, Any]:
+        return {"type": "text", "text": fragment}
+
+    def think(fragment: str) -> dict[str, Any]:
+        return {"type": "thinking", "thinking": [text(fragment)]}
+
+    signed = {**think("signed"), "signature": "opaque"}
+    nested_metadata = {"type": "thinking", "thinking": [{**text("nested"), "id": "opaque"}]}
+    open_thought = {**think("Open."), "closed": False}
+    refusal = {"type": "refusal", "refusal": "Cannot."}
+    deltas = [
+        {"content": [think("Check ")]},
+        {"content": [think("first."), signed, think("Second."), nested_metadata, think("Third.")]},
+        {"content": [{**think("Closed "), "closed": True}]},
+        {
+            "content": [
+                {**think("step."), "closed": True},
+                open_thought,
+                {**think("Next."), "closed": True},
+            ]
+        },
+        {"content": [{"type": "text", "text": "Partial "}]},
+        {"content": "answer."},
+        {"tool_calls": [{"index": 0, "id": "call_123", "function": {"name": "status"}}]},
+        {"content": [text("After call."), refusal, text("End.")]},
+    ]
+    respx.post(url).mock(
+        return_value=_sse(
+            *({"choices": [{"delta": delta}]} for delta in deltas),
+            {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
+        )
+    )
+
+    result = [delta async for delta in adapter.stream(HELLO, model_id=model_id)]
+
+    assert [delta["text"] for delta in result if delta["type"] == "reasoning_delta"] == [
+        "Check ",
+        "first.",
+        "signed",
+        "Second.",
+        "nested",
+        "Third.",
+        "Closed ",
+        "step.",
+        "Open.",
+        "Next.",
+    ]
+    assert [delta["text"] for delta in result if delta["type"] == "content_delta"] == [
+        "Partial ",
+        "answer.",
+        "After call.",
+        "Cannot.",
+        "End.",
+    ]
+    [call] = [delta for delta in result if delta["type"] == "tool_call_delta"]
+    assert (call["slot"], call["id"]) == (0, "call_123")
+    assert result[-2:] == [
+        {
+            "type": "reasoning_meta",
+            "reasoning_meta": {
+                "content_chunks": [
+                    think("Check first."),
+                    signed,
+                    think("Second."),
+                    nested_metadata,
+                    think("Third."),
+                    {**think("Closed step."), "closed": True},
+                    open_thought,
+                    {**think("Next."), "closed": True},
+                    text("Partial answer."),
+                    text("After call."),
+                    refusal,
+                    text("End."),
+                ]
+            },
+        },
+        {"type": "finish", "reason": "tool_calls"},
+    ]
