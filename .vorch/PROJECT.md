@@ -135,10 +135,10 @@ Use the current interpreter; do not assume a virtual environment for installs, c
 **Run:**
 ```bash
 python server/main.py                 # Server foreground
-python cli/main.py server start       # Server background (managed)
-python desktop/main.py                # Desktop shell
+python cli/main.py server restart     # Server background, current code
+python cli/main.py desktop            # Desktop "vBot dev" beside the installed one
 ```
-A git-ignored checkout marker selects `vBot-data/dev` and port `22333`; the installed CLI uses `~/.vbot` and `22332`; worktrees get `vBot-data/<name>` (`scripts/README-worktree.md`). To let the user try a change, start the server and run `python cli/main.py desktop` in the background: its window "vBot dev" runs beside the installed one. Never target the installed instance with development commands (except Local deploy below), including its runtime interpreter (`versions/<id>/runtime/python.exe`, `runtime/bin/python3` on Linux), which writes `__pycache__` into the verified version (`cli/application.md` -> Update operation).
+A git-ignored checkout marker selects `vBot-data/dev` and port `22333`; the installed CLI uses `~/.vbot` and `22332`; worktrees get `vBot-data/<name>` (`scripts/README-worktree.md`). When the user could try your task's result, offer to start this dev instance, never a Local deploy: by default the server and the Desktop (in the background), on request only the server with its URL. Build the WebUI first when it changed. Never target the installed instance with development commands (except Local deploy), nor run its runtime interpreter, which writes `__pycache__` into the verified version (`cli/application.md` -> Update operation).
 
 **Data store:** `python cli/main.py data-store status|snapshot|config-backup|incident|unregister` reports and manages every canonical database (`cli/data-store.md`). A data directory from before Generation 1 (vBot 0.4.4 and earlier) has no converter and is refused at startup (`database.md` -> Evolution contract, item 6).
 
@@ -146,7 +146,7 @@ A git-ignored checkout marker selects `vBot-data/dev` and port `22333`; the inst
 
 **Release:** Read `.vorch/workflows/release-workflow.md` when the user requests a release or a hotfix.
 
-**Local deploy:** Each update of the user's installed vBot requires their direct request for that revision. Commit, then run `python scripts/deploy_local.py`. It builds HEAD and installs it via the installation's own `update --package` (`cli/application.md` -> Installers and published packages).
+**Local deploy:** Only on the user's direct request for that revision; never offer it. Commit, then run `python scripts/deploy_local.py`: it builds HEAD and installs it via `update --package` (`cli/application.md` -> Installers and published packages).
 
 **Push:** Read `.vorch/workflows/push-workflow.md` when the user asks to push, and push only that way (`python scripts/push.py`, never a plain `git push`). A push is finished only when the `main-build` CI run it starts is green.
 
