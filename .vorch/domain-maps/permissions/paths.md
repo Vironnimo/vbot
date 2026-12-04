@@ -34,7 +34,3 @@ Listings, missing-path suggestions, diagnostics, search roots and exclusions, im
 
 - Hardlinks to files outside the permitted folders are not detected on read: a hardlink is an ordinary file name.
 - The library protects only the folders the caller names: which folders count as installation or as readable vBot artifacts (and whether a development checkout is an installation) is the caller's decision (`core/chat/_run_permissions.py`).
-
-## Tests
-
-`tests/core/permissions/test_permission_paths.py` (normalization, unsafe forms without filesystem access, links and junctions; Windows-only cases skip elsewhere) and the subtree, glob and listing cases of `test_permission_boundary.py`.

@@ -46,7 +46,3 @@ A named Permission Profile defines all six parts. Agents refer to its exact name
 - RPC `permissions.validate` (`server/session-agent-rpcs.md`): checks a candidate rule set without saving and returns what an editor needs, so no client re-implements the rule language: the normalized rules, notes and problems, the matching preset, the presets as changes, and `editor_bases`.
 - CLI: the permission flags of `agent create/update` and `project override set` (`cli/agent-commands.md`) apply presets with the core `apply_preset` and validate through the same normalizer.
 - Repository translation: Claude Code, OpenCode and Codex permission settings become rule sets with notes (`projects/scanning.md` -> Permission Rules translation), which only restrict the shared default (Resolution).
-
-## Tests
-
-`tests/core/permissions/test_permission_rules.py` (parsing, aliases, notes, validation, resolution, intersection, presets, descriptions); what editors receive, `editor_bases` included: `tests/server/rpc/test_permission_methods.py`.
