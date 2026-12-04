@@ -24,7 +24,7 @@ The older term for the Default Project (GLOSSARY -> Default Project). Code and s
 
 ## Data Model
 
-`agent.json` and `<data_dir>/agents/order.json` are Generation 1 JSON documents (`format_version` 1, unknown fields kept on every write, never overwritten after a failed load; contract in `json-documents.md`). Besides `format_version`, `id` is the only load-required field - every other field defaults when missing/null while present-but-malformed values invalidate that one Agent. Field semantics, Tool permission and the roster order -> `agent/configuration.md`. Fields every change in the domain must respect:
+`agent.json` and `<data_dir>/agents/order.json` are Generation 1 JSON documents (`json-documents.md`). Besides `format_version`, `id` is the only load-required field - every other field defaults when missing/null while present-but-malformed values invalidate that one Agent. Field semantics, Tool permission and the roster order -> `agent/configuration.md`. Fields every change in the domain must respect:
 
 - `id` doubles as directory name, changed only through coordinated rename.
 - Persisted empty models / null temperature/top_p/effort mean "no override": `AgentStore` bakes `defaults.agent` values into `get()`/`list()`/mutation results; raw disk stays unresolved (`get_raw` skips baking for the resolver's provenance seam).

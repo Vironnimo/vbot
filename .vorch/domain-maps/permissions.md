@@ -41,7 +41,7 @@ A resolved, placeholder-free rule set a Run inherits from whoever caused it: the
 One placeholder-free rule set inside a Permission Boundary, tagged with its source: the Agent's own rules, a parent Session, a Cron job or an Extension.
 
 ### Session Grant
-Additional access the user allows while approving a Tool call for one Session (`permissions/approvals.md` -> Session Grants).
+Additional access the user allows while approving a Tool call for one Session (`permissions/approvals.md` -> Session Grants). Not the Tool Session Grant that makes a Tool available in a Session (`tools.md` -> Terms).
 
 ## Interfaces
 
