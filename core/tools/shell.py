@@ -416,11 +416,15 @@ class ShellTool:
             # Home resolution can open SFTP after waiting for a worker slot.
             try:
                 call = await run_tool_worker_guarded(context.revalidate_permissions, parse)
-            except OSError as error:
-                failure = await run_tool_worker(
-                    _ssh_preparation_failure, target, error, resolving_home=True
-                )
+            except _NotStartedError as failure:
                 return failure.result
+            except OSError:
+                return tool_failure(
+                    "command_not_started",
+                    f"{shell_name} was not run: vBot could not finish checking the SSH command "
+                    f"for {target.host}. Try again. If the check fails again, tell the user.",
+                    retryable=True,
+                )
         credential_sources = {name: name for name in call.credential_names}
         for key in call.secret_keys:
             for name, labels in secret_targets[key.upper()].items():

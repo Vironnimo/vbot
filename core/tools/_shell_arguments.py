@@ -835,6 +835,12 @@ def _parse_call(
             raise _call_error("pass a directory on the selected SSH host as workdir.")
         try:
             workdir = PurePosixPath(context.ssh_directory.resolve_workdir(raw or "."))
+        except OSError as error:
+            from core.tools._shell_start_errors import _ssh_preparation_failure
+
+            raise _ssh_preparation_failure(
+                context.ssh_directory, error, resolving_home=True
+            ) from error
         except ValueError as error:
             raise _call_error(str(error)) from error
         context.record_worked_paths(workdir)
