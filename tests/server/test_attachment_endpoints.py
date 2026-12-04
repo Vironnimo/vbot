@@ -23,7 +23,7 @@ from PIL import Image
 from starlette.requests import ClientDisconnect
 
 from core.attachments import AttachmentRecord, AttachmentStore
-from server import _attachment_previews, _upload_routes
+from server import _image_previews, _upload_routes
 from server._request_bodies import (
     MULTIPART_BODY_OVERHEAD_ALLOWANCE_BYTES,
     _parse_upload_file_with_limit,
@@ -192,7 +192,7 @@ def test_unconvertible_attachment_previews_share_one_original_cache_entry(
             filename = "sample.gif"
             data = _encode(image, "GIF", save_all=True, append_images=[Image.new("L", image.size)])
         else:
-            monkeypatch.setattr(_attachment_previews, "_MAX_SOURCE_PIXELS", 100)
+            monkeypatch.setattr(_image_previews, "_MAX_SOURCE_PIXELS", 100)
             filename, data = "oversized.png", _encode(image, "PNG")
         assert len(data) >= 4096
 

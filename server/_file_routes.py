@@ -19,6 +19,7 @@ from server._http_dependencies import (
     Request,
     Response,
 )
+from server._image_previews import preview_width, requested_etags, signed_file_preview
 from server._response_encoding import (
     ContentCoding,
     encoded_chunks,
@@ -227,15 +228,42 @@ def _negotiated_file_response(
     return response
 
 
+async def _image_preview_response(
+    request: Request,
+    opened: OpenedFile,
+    workers: BoundedWorkerPool,
+    width: int,
+) -> Response:
+    headers = opened.presentation.response_headers
+    preview = None
+    if "range" not in request.headers:
+        preview = await workers.run(signed_file_preview, opened, width)
+    if preview is None:
+        original = request.url.remove_query_params("w")
+        location = original.path
+        if original.query:
+            location += f"?{original.query}"
+        return RedirectResponse(location, headers=headers)
+    headers.update({"Cache-Control": "private, no-cache", "ETag": preview.etag})
+    tags = requested_etags(request)
+    if preview.etag in tags or "*" in tags:
+        return Response(status_code=304, headers=headers)
+    headers["Content-Disposition"] = "inline"
+    return Response(preview.data, media_type="image/webp", headers=headers)
+
+
 def register_file_routes(app: FastAPIType) -> None:
     @app.get("/api/files/{token}")
     async def get_assistant_file(request: Request, token: str, download: bool = False) -> Response:
         delivery: FileDelivery = request.app.state.file_delivery
+        width = preview_width(request)
 
         async def prepare(resource: _CapabilityResponse) -> Response:
             opened = await resource.open_file(delivery.open_original, token)
             if opened is None:
-                raise HTTPException(status_code=404)
+                raise HTTPException(status_code=404, headers={"Cache-Control": "no-store"})
+            if width is not None and not download:
+                return await _image_preview_response(request, opened, resource.workers, width)
             delivered = opened.presentation
             if delivered.media_type == "text/html" and not download:
                 try:

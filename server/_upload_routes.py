@@ -14,7 +14,7 @@ from core.attachments.attachments import (
     AttachmentTypeNotAllowedError,
 )
 from core.skills import SKILL_ARCHIVE_MAX_BYTES
-from server._attachment_previews import attachment_preview
+from core.utils.file_status import file_revision
 from server._http_dependencies import (
     FastAPIType,
     FileResponse,
@@ -23,17 +23,16 @@ from server._http_dependencies import (
     Request,
     Response,
 )
+from server._image_previews import attachment_preview, preview_width, requested_etags
 from server._request_bodies import (
     _parse_upload_file_with_limit,
     _read_upload_file_with_limit,
     until_disconnect,
 )
-from server.file_delivery import _file_revision
 from server.rpc.errors import RpcError
 from server.rpc.skill_methods import install_skill_upload
 
 JsonObject = dict[str, Any]
-_PREVIEW_WIDTHS = {"320": 320, "640": 640}
 _REVALIDATE = "private, no-cache"
 _NO_STORE = {"Cache-Control": "no-store"}
 
@@ -111,15 +110,7 @@ def register_upload_routes(app: FastAPIType) -> None:
 
     @app.get("/api/attachments/{attachment_id}")
     async def get_attachment(request: Request, attachment_id: str) -> Response:
-        widths = request.query_params.getlist("w")
-        width = None
-        if widths:
-            if len(widths) != 1 or widths[0] not in _PREVIEW_WIDTHS:
-                raise HTTPException(
-                    status_code=422, detail="Invalid attachment preview width", headers=_NO_STORE
-                )
-            width = _PREVIEW_WIDTHS[widths[0]]
-
+        width = preview_width(request)
         attachment_store: AttachmentStore = request.app.state.runtime.attachment_store
         try:
             record, status = await attachment_store.get_for_download(attachment_id)
@@ -132,16 +123,12 @@ def register_upload_routes(app: FastAPIType) -> None:
                 record.stored_at,
                 record.filename,
                 record.media_type,
-                _file_revision(status),
+                file_revision(status),
                 variant,
             )
             etag = '"' + hashlib.sha256(repr(revision).encode()).hexdigest() + '"'
             headers = {"Cache-Control": _REVALIDATE, "ETag": etag}
-            requested_tags = {
-                tag.strip().removeprefix("W/")
-                for tags in request.headers.getlist("if-none-match")
-                for tag in tags.split(",")
-            }
+            requested_tags = requested_etags(request)
             if etag in requested_tags:
                 return Response(status_code=304, headers=headers)
             data = None
