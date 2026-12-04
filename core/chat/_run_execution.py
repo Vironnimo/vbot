@@ -212,13 +212,14 @@ class RunExecution:
                     await require_session_working_directory(self._dependencies, session_address)
                 except (ProjectError, PermissionError) as error:
                     raise ChatError(str(error)) from error
+            snapshot = await self._load_snapshot(run, session, request.edit_message_id)
             context = await create_run_execution_context(
                 self._dependencies,
                 self._requests,
                 run,
                 request,
                 session=session,
-                load_snapshot=partial(self._load_snapshot, run, session, request.edit_message_id),
+                session_snapshot=snapshot,
                 metadata=metadata,
                 metadata_revision=metadata_revision,
             )

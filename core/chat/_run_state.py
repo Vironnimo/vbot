@@ -1259,13 +1259,13 @@ async def create_run_execution_context(
     request: _RunRequest,
     *,
     session: ChatSession,
-    load_snapshot: Callable[[], Awaitable[_SessionSnapshot]] | None = None,
+    session_snapshot: _SessionSnapshot | None = None,
     metadata: JsonObject | None = None,
     metadata_revision: int | None = None,
 ) -> _RunExecutionContext:
     """Resolve all stable execution inputs once at the Run boundary."""
-    if load_snapshot is None:
-        load_snapshot = partial(_SessionSnapshot.load, session)
+    if session_snapshot is None:
+        session_snapshot = await _SessionSnapshot.load(session)
     project_id = run.project_id
     working_project_id = run.working_project_id
     temporary_binding = request.temporary_binding
@@ -1283,23 +1283,12 @@ async def create_run_execution_context(
             raise SessionCapabilityExpiredError("session capability expired")
     project_cwd: Path | None
     permission_revision = documents_written()
-
-    async def resolve_agent_inputs() -> tuple[PermissionInputs, Any]:
-        inputs = await PermissionInputs.read(dependencies, session.address, metadata=metadata)
-        agent = await resolve_run_agent(
-            dependencies, run, request, session_overrides=inputs.overrides
-        )
-        return inputs, agent
-
-    snapshot_result, agent_result = await asyncio.gather(
-        load_snapshot(), resolve_agent_inputs(), return_exceptions=True
+    permission_inputs = await PermissionInputs.read(
+        dependencies, session.address, metadata=metadata
     )
-    if isinstance(snapshot_result, BaseException):
-        raise snapshot_result
-    if isinstance(agent_result, BaseException):
-        raise agent_result
-    session_snapshot = snapshot_result
-    permission_inputs, agent = agent_result
+    agent = await resolve_run_agent(
+        dependencies, run, request, session_overrides=permission_inputs.overrides
+    )
     target, fallback_routes = await requests.targets.for_run_start(agent)
     try:
         run.add_cancel_callback(lambda: _close_adapter(target.adapter))
