@@ -12,8 +12,6 @@ Data snapshots, quarantine, restore, recovery incidents and the data-store marke
 
 `store.py` opens the database through the kernel, and private `_store_*` modules receive its connection (module map: `sessions/storage.md`). Helpers never open their own runtime connection or commit: entries, metadata, revisions, prompt state, Stream drafts, receipts and FTS effects share the caller's transaction. Helpers return typed records or summary dicts rather than raw rows, so `ChatSessionManager` does not decode storage columns.
 
-Notification policy, per-Run read marks and Schedule provenance belong to `ChatSessionManager.notifications` in this same database (`sessions/runs.md` -> Completion activity). Cron owns each Schedule's current rule; accessors use these persisted facts instead of separate read stores.
-
 ## Terms
 
 Core terms (Session, Agent, Run, Project, Working Project) live in `.vorch/GLOSSARY.md`.
@@ -58,9 +56,7 @@ Temporary Session bindings, delivery receipts, Run execution owners and group ti
 ## Storage Contract
 
 - `sessions` stores one row per generation, with exactly one live row per public address and any number of archived generations. Entries, Runs, lineage, prompt state and owned relations reference the immutable surrogate `session_key`, so Agent renames and Session moves update one row.
-- `finish_run` returns the committed Chat History cursor; only then does Run management publish a persistence acknowledgement. Startup settles started Runs as `interrupted` (`process_restart`) without replay and logs each one's terminal line, since the Run manager never sees these Runs; unstarted Accessor receipts remain recoverable (`sessions/runs.md`).
 - Missing live-address reads raise the typed `SessionNotFoundError` (a `ChatSessionError` subtype), allowing disposable consumers to distinguish a concurrent delete/archive race from storage failure.
-- Task input provenance (`input_source_id`) is created with its Session and stripped on every fork; it authorizes continuation only through that input (`automation/triggers.md`).
 - Channel conversation pointers, conversation kinds and group participants are Channel state in `channels.db`, not Session metadata (Channel metadata keys: `channels.md`).
 
 ## Interfaces
@@ -68,9 +64,7 @@ Temporary Session bindings, delivery receipts, Run execution owners and group ti
 - `ChatSessionManager` owns Session lifecycle operations and lookups (`sessions/lists-and-metadata.md`). `ChatSessionManager.run_async(function, ...)` runs any blocking work that reads or writes Sessions on the Session database's own worker pool (`database.md`); callers outside the domain use it instead of `asyncio.to_thread` or a private pool, keeping only non-database work on their own pools.
 - `ChatSession` is a path-free handle: `load` reads the own audit, `load_active` the current view, `load_since(cursor)` the delta after a cursor or `None` to force a rebuild (`sessions/history-api.md`). `get`/`get_async` capture the live generation in `ChatSession.generation_id` during the presence check; Chat carries it into generation-checked Run admission. Address-only handles have no generation expectation.
 - `write_lock(address)` protects ordered Chat boundaries and whole move/fork/archive operations; Provider latency and other unbounded work stay outside it. It is context-reentrant (lease rules: `sessions/history-api.md` -> Write lock).
-- `inspection_page` provides bounded operator transcripts and compact activity; `addresses_by_id` resolves live exact-id owners without selecting an ambiguous match (`sessions/history-api.md` -> Operator inspection).
 - `list_summaries_page` is the bounded accessor read model (one transaction, keyset cursor, total count); there is no full-metadata listing. Recall visibility is classified in SQL from the visibility mask, so callers never classify metadata in Python (`sessions/lists-and-metadata.md`).
-- `archive(address)` archives one live Session with its idle review forks as a `session` archive entry; Agent and Project archives, every restore and every purge go by entry through `archive_ledger` (`SessionArchiveLedger`), which only the archive service drives (`archive.md`; Session side: `sessions/ownership.md`). Its tables live in `sessions.db` (`archive.md` -> Data Model), so an entry's row, membership and member states change in one transaction.
 
 ## Cross-Domain Rules
 
@@ -84,11 +78,9 @@ Temporary Session bindings, delivery receipts, Run execution owners and group ti
 - Read history only through a view: `_store_lineage.view_ranges` plus `ordered_rows` or `view_query`, or the `_store_history` helpers built on them. Filtering `entries` by `session_key` alone misses inherited entries and includes superseded ones.
 - Delete a Session only through `_store_mutations.delete_session` (`delete`, `delete_temporary_group`). `session_lineage.ancestor_key` is `ON DELETE RESTRICT`, so a direct row delete fails while descendants inherit from it; `delete_session` materializes their copies first.
 - Search uses two disposable FTS5 indexes over the entries some current view contains; a derived-index failure never blocks a canonical write. Membership changes need the FTS rule: forget the affected entries (`fts_forget`/`fts_forget_keys`) before the change that can end their membership, and re-index the same candidates (`fts_index_keys`) after it. See `sessions/search.md`.
-- `search_content.py` owns canonical text eligibility and `LiteralSearchQuery`, the shared whitespace, literal-match, FTS quoting and trigram-length policy for Message and Passage search. Index tables, ranking and structural filters stay with their search owners.
 - Store timestamps only in the canonical form (PROJECT.md -> Conventions -> Time); the store compares and orders them as text.
 - Partial metadata changes use `mutate_metadata`/`mutate_metadata_with_previous`, never `get_metadata` followed by `set_metadata` (reserved for complete replacement and exact compensation snapshots), which loses concurrent fields: SQLite serializes writes, not a read-modify-write split across transactions. Mutation callbacks may run twice and must remain deterministic, side-effect free, and JSON-serializable. Never write prompt state through metadata (`sessions/lists-and-metadata.md` -> Metadata facade).
 - Never compare only public Session address plus history revision for derived freshness; archive/recreate can repeat the same revision. Key on generation plus revision, and reread when `history_id` changes after a restore (`sessions/lists-and-metadata.md` -> Lists and batched reads).
-- Stored Run membership is authoritative. Messages of a Run require that Run admitted, running and not inherited in this Session; a settled or inherited Run rejects new output and cannot be admitted again; duplicate completion is rejected.
 
 ## Agent-facing text
 
@@ -99,12 +91,12 @@ This domain owns the title System Prompt (`TITLE_SYSTEM_PROMPT` in `core/session
 Read these only when your task matches - not by default.
 
 - Forks, moves, history edits, deletion, review-fork lifecycle, which entries a view holds -> `sessions/lineage.md`
-- Message search, the FTS indexes, their upkeep, rebuild or status health -> `sessions/search.md`
+- Message search, the FTS indexes, their upkeep, rebuild or status health, canonical searchable text (`search_content.py`) -> `sessions/search.md`
 - Temporary bindings, owned Runs, group titles, delivery, Note, Extension Tool or command receipts -> `sessions/owned-execution.md`
 - Store modules, tables, indexes, named migrations, write budgets, snapshot facts, bootstrap, `vbot-docs` script -> `sessions/storage.md`
-- Run admission, settlement or restart recovery, Tool call storage, Stream drafts, change statistics or completion activity -> `sessions/runs.md`
+- Run admission, settlement (`finish_run`) or restart recovery, stored Run membership, Tool call storage, Stream drafts, change statistics, completion activity, read marks or notification policy -> `sessions/runs.md`
 - History appends and reads, operator inspection, cursors, Chat History snapshot, Compaction commit, reply targets, deferred Notes, Skill cache, write lock -> `sessions/history-api.md`
-- Session creation and lookup, lists, summaries, batched reads, metadata keys, prompt-state APIs, Recall visibility or Ephemeral Sessions -> `sessions/lists-and-metadata.md`
-- Working Project binding, rename retargeting, Sub-Agent links, archive scope membership, restore provenance or paired Agent/Project changes -> `sessions/ownership.md`
+- Session creation and lookup, lists, summaries, batched reads, metadata keys (including Task input provenance), prompt-state APIs, Recall visibility or Ephemeral Sessions -> `sessions/lists-and-metadata.md`
+- Working Project binding, rename retargeting, Sub-Agent links, Session archive and the archive ledger, archive scope membership, restore provenance or paired Agent/Project changes -> `sessions/ownership.md`
 - Session or group title generation, the title parser or title callbacks -> `sessions/titles.md`
 - Reading or importing another coding agent's conversation, imported-message provenance, and atomic initial history -> `external-history.md`

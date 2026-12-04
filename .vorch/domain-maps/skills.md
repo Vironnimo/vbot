@@ -12,8 +12,6 @@ Not owned here: the `skill` Tool's modes, activation payload, paging and path ru
 
 **Extension Skills.** Each loaded Extension's `skills/` folder (folders only, no code) joins the global scan roots, so its Skills are read-only **global** Skills without allowlist bypass (allowed per Agent, or by a Project's `skills_global_enabled`); the pool refreshes on Extension enable/disable/reload.
 
-The bundled `vbot-docs` package includes the Extension documentation index and manifest-declared guides (`skills/loading.md` -> Extension documentation). Access to this bundled package permits shell use of the vBot CLI under Permission Rules (`tools/shell.md` -> Permission Rules).
-
 **Scoped pool.** `runtime.skills_for(project_id, identity_agent_id=None)` merges the layers with first-found-wins precedence **own > project > shared > global > bundled**: private Skills are always allowed for their owner unless its Agent Skill Exclusions name them, the effective Project set is always allowed inside active Project Context, shared Skills insert between Project and global layers (each owner's resolved packages, never a whole home), and the Agent's `allowed_skills` minus its exclusions governs everything else. Project Agents receive the Project-derived set through their resolved allowlist. Live Runs, compaction, preview, activation and autocomplete share this policy. Shared Skills never enter the receiver's always-allowed set. Built-in app chat profiles select exact bundled packages. The App Agent reads the current bundled documentation generation on demand. Disabling it leaves that Skill unavailable to the App Agent even if another source offers the same name (`agent/builtin-agents.md`). Scans and caches: `skills/loading.md`.
 
 Skills are playbooks, not Tools: a script-backed bundled Skill registers no Tool; its required binary gates visibility, activation supplies the script path and contract, and the Agent runs it through `bash`.
@@ -93,7 +91,6 @@ Write scope (v1 is data-dir only - vBot never writes the repo as runtime state):
 
 ## Constraints & Gotchas
 
-- Server-owned requirements use an environment snapshot. SSH Project packages use bounded host presence checks (`skills/loading.md` -> vBot requirements metadata). Credential reload updates it in every cached registry at once, keeping held Run references and pinned catalogs; explicit Skill reload also refreshes environment and binary availability.
 - Every declared `env` requirement doubles as an activation-time Bash grant (`environment_access`, `tools/skill.md`), separate from the permanent `tools.bash.allowed_env` (`tools/shell.md`).
 - Bundled scripts and the Playwright CLI run on the server host through that Run's `bash`, Python scripts on the host's `python`, not vBot's interpreter (PROJECT.md -> Development -> Python version). Outputs are server-side files the Agent reads or presents explicitly.
 
@@ -108,7 +105,7 @@ Read these only when your task matches - not by default.
 - Changing `skill_manage` (targets, repair, patch matching, refusals, global writes, `publish`, merges, background guards, hints) or the bundled `skill-writing` Skill -> `skills/skill-manage.md`
 - Changing `SkillAuthoringService` write mechanics or the `skill.*` write RPCs -> `skills/authoring.md`
 - Changing `policy.json`, `skill.set_disabled`, `skill.share` or `vbot skill disable/enable` -> `skills/policy.md`
-- Changing scans, registry caches, the catalog text, SKILL.md parsing, requirements metadata or metadata diagnostics -> `skills/loading.md`
+- Changing scans, registry caches, the catalog text, SKILL.md parsing, requirements metadata and its environment snapshot, metadata diagnostics, or the bundled `vbot-docs` package -> `skills/loading.md`
 - Changing package installation, source resolution, limits or replacement -> `skills/installation.md`
 - Changing `skill.inventory` or `skill.inspect` payloads, manager availability, the Project scan preview's Skill pool, or a client that reads them -> `skills/manager.md`
 - Changing the bundled `pdf` Skill (commands, environment, browser discovery, templates, text) -> `skills/pdf-skill.md`

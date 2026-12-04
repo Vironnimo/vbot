@@ -64,11 +64,9 @@ Every emitted event, transient deltas included, increments the Run-local `sequen
 ## Constraints & Gotchas
 
 - Scheduling, reservations and replay are bounded and process-local. Sessions persists ordinary Accessor input; Chat restores unstarted receipts into this Queue before startup producers run. Other queued work is transient. Started Runs settle interrupted after restart without replay. See `runs/queue-and-admission.md`.
-- The manager alone settles terminal state. Executors emit domain events and return or raise (`RunInterruptedError` for an interruption); they do not call `mark_completed`, `mark_failed`, `mark_cancelled` or `mark_interrupted` unless they deliberately own lifecycle completion. Every executor exit settles terminal state before the Session is released. The one `mark_*` call writes the Run's one terminal log line (`vbot.runs`); executors fill its facts and never log the outcome (`runs/lifecycle.md` -> Terminal log line). A Run a previous process left running is settled and logged by Session restart recovery instead (`sessions.md`).
+- The manager alone settles terminal state. Executors emit domain events and return or raise (`RunInterruptedError` for an interruption); they do not call `mark_completed`, `mark_failed`, `mark_cancelled` or `mark_interrupted` unless they deliberately own lifecycle completion. Every executor exit settles terminal state before the Session is released. The one `mark_*` call writes the Run's one terminal log line (`vbot.runs`); executors fill its facts and never log the outcome (`runs/lifecycle.md` -> Terminal log line). A Run a previous process left running is settled and logged by Session restart recovery instead (`sessions/runs.md` -> Admission and settlement).
 
 ## Internal source routing
-
-`Run.watch_approvals` exposes live waits independently of event retention; `claim_approval_notice` permits one Channel notice per pending request. Details: `channels/reply-delivery.md`.
 
 `runs.py` owns `ChatRunManager`, admission guards and Queue lifecycle; `run.py` one Run's events, cancellation, terminal state and the shared records, errors and event constants; `_approvals.py` operator approvals; `_errors.py` exception snapshots of retained Runs; `_timeline*.py` `RunTimeline` (`chat/timeline.md`). Public imports go through `core.runs`.
 
@@ -76,6 +74,6 @@ Every emitted event, transient deltas included, increments the Run-local `sequen
 
 Read these only when your task matches - not by default.
 
-- Changing Run event constants, sequencing, replay retention, transient event types, the shared event stream (`core/event_stream.py`), `RunTimeline`, or how a Silent answer is hidden -> `runs/events.md`
+- Changing Run event constants, sequencing, replay retention, transient event types, approval watches (`watch_approvals`, `claim_approval_notice`), the shared event stream (`core/event_stream.py`), `RunTimeline`, or how a Silent answer is hidden -> `runs/events.md`
 - Changing Run or per-Tool cancellation, manager shutdown (`aclose`), terminal settlement, terminal payloads or the terminal log line -> `runs/lifecycle.md`
 - Changing Queue items, Queue edits or drain, steering selection, `RunAdmission`, waiting-work capacity or Extension execution ownership -> `runs/queue-and-admission.md`

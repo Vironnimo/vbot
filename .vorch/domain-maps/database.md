@@ -61,7 +61,6 @@ Stored timestamps are fixed-width UTC text `YYYY-MM-DDTHH:MM:SS.ffffffZ` from `c
 
 - Kernel tables in every database: `kernel_meta(key, value)` (identity and generation; keys: `database/schema-design.md`) and `kernel_migrations` (the Migration ledger), both STRICT. `PRAGMA application_id` comes from `APPLICATION_IDS` (one id per owner; Extensions share one).
 - Names: `lower_snake` for core owners, `ext.<owner>.<name>` for Extensions. Canonical paths are fixed by name (`canonical_database_path`): `provider_usage` -> `provider-usage.db` (`_` becomes `-`), `ext.<owner>.<name>` -> `extension-data/<owner>/<name>.db`.
-- Kernel files in the data directory: `data-store.json` (the marker: every registered database with its `database_id` and generation), `data-maintenance.json` (the maintenance guard, present while an offline operation is incomplete), `data-store.lock` (the operation lock), and the roots `snapshots/`, `incidents/`, `quarantine/` and `config-backups/` (formats and how they evolve: `database/snapshots-and-recovery.md` -> Files, `database/config-backups.md` -> Format).
 
 ## Interfaces
 
@@ -73,7 +72,6 @@ Stored timestamps are fixed-width UTC text `YYYY-MM-DDTHH:MM:SS.ffffffZ` from `c
 
 ## Conventions
 
-- Process-wide state, keyed by resolved path, because it describes what this process does to files, not an object graph. Tracked connections: every connection goes through `connect_tracked`, and quarantine, discard and restore refuse while `has_live_connection` reports one for the file. The member freeze, keyed by the resolved data directory, so standalone stores, offline tools and Extension databases no Runtime constructs pass it too (Snapshot consistency). The snapshot barrier, by contrast, is injected (Runtime composition).
 - Restore identity: a restore keeps `database_id` but brings back older content, so a projection or cursor that follows a canonical database keys on `database_id` and `Database.restore_id` and rebuilds when `restore_id` changes (`usage.md`; Statistics and Recall through `ChatSessionManager.history_id`; mechanics: `database/snapshots-and-recovery.md` -> Canonical open and automatic restore).
 - Transaction control: under legacy transaction control a statement outside an explicit transaction commits on its own, and `commit()` ends nothing unless a `BEGIN` is open. `write` and `read` own their transactions; `after_open(writer)` runs outside any, so a multi-statement hook step opens its own `BEGIN IMMEDIATE` and rolls back on failure (`database/connections.md` -> Transaction control).
 - Owners never open their own connections to a kernel database, never commit inside a helper that receives the kernel's connection, and keep domain decisions (e.g. FTS repair) in their `after_open`/`health` hooks.
@@ -95,9 +93,9 @@ This domain owns the data-format and data-store marker refusals Agents read thro
 
 Read these only when your task matches - not by default.
 
-- Changing snapshots, the marker, manifest or incident format, the operation lock, canonical open and automatic restore, incidents, quarantine, staging, unregister or retire, `remove_retired_document_copies`, `read_retained_snapshot_members`, the update rollback, status or the kernel's log lines -> `database/snapshots-and-recovery.md`
+- Changing the kernel files, snapshots, the marker, manifest or incident format, the operation lock, canonical open and automatic restore, incidents, quarantine, staging, unregister or retire, `remove_retired_document_copies`, `read_retained_snapshot_members`, the update rollback, status or the kernel's log lines -> `database/snapshots-and-recovery.md`
 - Adding a compound mutation or a snapshot-member write under an owner lock or on the Event Loop, or changing the barrier, freeze or capture order -> `database/snapshot-consistency.md`
 - Changing configuration backups or `purge_config_backup_files` -> `database/config-backups.md`
-- Changing the open sequence, connections, the reader pool, retry, closure, transaction control, the journal mode or `backup()` -> `database/connections.md`
+- Changing the open sequence, connections and their process-wide tracking, the reader pool, retry, closure, transaction control, the journal mode or `backup()` -> `database/connections.md`
 - Designing or changing a table, column, index or stored timestamp in any kernel database -> `database/schema-design.md`
 - Writing or changing a disposable owner or `DisposableDatabase` -> `database/disposable.md`

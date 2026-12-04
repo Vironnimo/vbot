@@ -71,7 +71,7 @@ If a task requires a new dependency, **check first** that no existing dependency
 Maintain affected documentation as part of the task with small, factual updates:
 
 - `.vorch/PROJECT.md` — architecture, conventions, dev/test setup, domain-maps index, strategic context. Every agent reads it, so a fact whose use is confined to one domain goes into that domain's map instead
-- `.vorch/domain-maps/<domain>.md` — a domain's ownership, contracts, or documented behavior changes, including affected supplementary files, or a new domain emerges (a new domain also gets added to the domain-maps index in PROJECT.md)
+- `.vorch/domain-maps/<domain>.md` — a domain's ownership, contracts, or documented behavior changes, including affected supplementary files, or a new domain emerges (a new domain also gets added to the domain-maps index in PROJECT.md). Per `.vorch/workflows/domain-map-workflow.md`, the root map gets only what other tasks in the domain need, the rest a supplementary file; delete what no task needs
 - `.vorch/GLOSSARY.md` — shared vocabulary under the Terminology rules below
 - `.vorch/FLAGGED.md` — git-ignored, never commit it; keep only confirmed, concrete, still-open concerns, with the evidence and affected behavior. During implementation, fix confirmed bugs with a clear, bounded, low-risk solution even outside the original task; defer them to this file only with a concrete reason. Investigate a suspicion before adding it; when reviewing an existing suspicion, check it before removing it. Do not add pending Evals, missing live checks, speculative future failures, or completion notes. Append at the bottom, or fold into a related entry when one fits; delete an entry once its concern is resolved or verified fixed instead of annotating it.
 

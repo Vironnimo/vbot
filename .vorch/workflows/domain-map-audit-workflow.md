@@ -11,7 +11,7 @@ The corpus is too large for one context, so subagents read the maps and write co
    - responsibility and boundary in two or three lines;
    - contracts it defines that other domains use, and contracts of other domains it relies on;
    - invariants, terms and References triggers, one line each;
-   - candidates, each with its section, size in characters and kind: task-gated (name the task that needs it; test every section of every root map, whatever its size), mirroring, duplicated (name the other map), misfiled (name the owner), stale (name the evidence), delegated documentation (callers need it but the map leaves it to `--help` or probing), term creep (a Terms entry describing mechanics), or spread term (a Terms entry other domains use; name them).
+   - candidates, each with its section, size in characters and kind: task-gated (name the task that needs it; test every section of every root map, whatever its size), mirroring, duplicated (name the other map), misfiled (name the owner), stale (name the evidence), delegated documentation (callers need it but the map leaves it to `--help` or probing), term creep (a Terms entry describing mechanics), spread term (a Terms entry other domains use; name them), or noise (a Cut kind of `domain-map-workflow.md` -> What belongs where, such as change history or a fixed-bug story; delete it, in roots and supplementary files alike).
 
    Subagents read a supplementary file only to check whether a candidate's content already lives there.
 3. **Compare across maps.** From the ledgers, record:
@@ -29,10 +29,10 @@ The corpus is too large for one context, so subagents read the maps and write co
 
    Then apply the handoffs in a second round, partitioned by target file so that no two subagents edit the same file; one of them takes `.vorch/PROJECT.md` and `.vorch/GLOSSARY.md`.
 6. **Verify with fresh subagents** that did not write the changes, one per group:
-   - check every removal-report entry against `git diff <base>..HEAD`: a moved fact is in its new home, a deleted one was stale, mirroring, or is stated by its owner;
+   - check every removal-report entry against `git diff <base>..HEAD`: a moved fact is in its new home, a deleted one was stale, mirroring, noise, or is stated by its owner;
    - pick about 10 decision-relevant facts per root map from its base version (`git show <base>:<path>`) and confirm each is still findable; this catches losses no report mentions.
 
-   Restore every loss in its proper home; when a restore pushes a root map above budget, move task-gated material of that map into a supplementary file instead of dropping the fact. Then run `python scripts/domain_maps.py`, resolve every finding, and sweep for pointers to moved, renamed or removed headings (`domain-map-workflow.md` -> Every map change, step 6).
+   Restore every loss in its proper home; when a restore pushes a root map above budget, move task-gated material of that map into a supplementary file instead of dropping the fact. Then run `python scripts/domain_maps.py`, resolve every finding, and sweep for pointers to moved, renamed or removed headings (`domain-map-workflow.md` -> Every map change, step 7).
 
 Do not keep a statement merely because it existed before the audit. The preservation target is decision-relevant signal; implementation detail with no routing or safety value stays discoverable in source.
 
