@@ -7,6 +7,7 @@ import re
 
 _VALUE_LIMIT = 200
 _TOKEN_LIMIT = _VALUE_LIMIT * 2
+_STRING_BOUNDARY = re.compile(r'["\\]')
 
 
 class ToolArgumentPreview:
@@ -34,10 +35,22 @@ class ToolArgumentPreview:
 
     def push(self, text: str) -> bool:
         changed = False
-        for character in text:
-            if self._finished:
-                break
+        index = 0
+        length = len(text)
+        while index < length and not self._finished:
+            character = text[index]
+            index += 1
             if self._in_string:
+                if (
+                    (self._truncated or self._role == "skip")
+                    and not self._escaped
+                    and character not in '"\\'
+                ):
+                    boundary = _STRING_BOUNDARY.search(text, index)
+                    if boundary is None:
+                        break
+                    index = boundary.start()
+                    continue
                 if self._escaped:
                     self._escaped = False
                 elif character == "\\":

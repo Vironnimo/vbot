@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import copy
 import json
+from bisect import insort
 from dataclasses import dataclass
 from typing import Any
 
@@ -26,6 +27,51 @@ _HISTORY_PREVIOUS_KEY = "id-None"
 class ToolOccurrence:
     position: int
     row: JsonObject
+
+
+class LiveToolRows:
+    """Find live occurrences by their current key, including provisional aliases."""
+
+    def __init__(self) -> None:
+        self._by_key: dict[str, list[ToolOccurrence]] = {}
+        self._by_identity: dict[int, ToolOccurrence] = {}
+
+    def find(
+        self, key: str, previous_key: str, assistant_id: str | None, *, unfinished: bool
+    ) -> JsonObject | None:
+        current = self._candidate(key, assistant_id, unfinished)
+        if previous_key != key:
+            current = _later(current, self._candidate(previous_key, assistant_id, unfinished))
+        return current.row if current is not None else None
+
+    def _candidate(
+        self, key: str, assistant_id: str | None, unfinished: bool
+    ) -> ToolOccurrence | None:
+        for occurrence in reversed(self._by_key.get(key, ())):
+            child = occurrence.row
+            owner = child.get("assistantMessageId")
+            if (not assistant_id or not owner or assistant_id == owner) and (
+                not unfinished or not child.get("finished")
+            ):
+                return occurrence
+        return None
+
+    def record(self, child: JsonObject, key: str) -> None:
+        """Index the row before its key changes, keeping its creation position."""
+        identity = id(child)
+        occurrence = self._by_identity.get(identity)
+        if occurrence is None:
+            occurrence = ToolOccurrence(len(self._by_identity), child)
+            self._by_identity[identity] = occurrence
+            self._by_key.setdefault(key, []).append(occurrence)
+            return
+        old_key = child["key"]
+        if old_key != key:
+            bucket = self._by_key[old_key]
+            bucket.remove(occurrence)
+            if not bucket:
+                del self._by_key[old_key]
+            insort(self._by_key.setdefault(key, []), occurrence, key=lambda row: row.position)
 
 
 class HistoryToolRows:

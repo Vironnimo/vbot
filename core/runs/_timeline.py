@@ -17,6 +17,7 @@ from typing import Any
 from core.runs._timeline_arguments import ToolArgumentPreview
 from core.runs._timeline_tools import (
     HistoryToolRows,
+    LiveToolRows,
     bounded_preview,
     merged_secrets_used,
     presented_display,
@@ -96,6 +97,8 @@ class RunTimeline:
         self._tool_previews: dict[str, ToolArgumentPreview] = {}
         self._dirty_children: set[str] = set()
         self._child_snapshots: dict[str, JsonObject] = {}
+        self._before_snapshot: list[JsonObject] | None = None
+        self._after_snapshot: list[JsonObject] | None = None
         self._text_parts: dict[str, list[str]] = {}
         self._argument_parts: dict[str, list[str]] = {}
         # The complete arguments and result of each Tool row, which the row
@@ -107,16 +110,15 @@ class RunTimeline:
         self._programmatic_parents: dict[str, str] = {}
         self._pending_programmatic: dict[str, list[str]] = {}
         self._parent_tools: dict[str, JsonObject] = {}
-        # Durable Tool records have stable identities and can index their
-        # last matching row. Live events can rekey or retire provisional rows.
         self._history_tools = HistoryToolRows() if history else None
+        self._live_tools = None if history else LiveToolRows()
         # These sets skip live row lookups for values no row has ever held.
         self._streaming_text = False
         self._active_text: dict[str, JsonObject] = {}
         self._append_child: JsonObject | None = None
         self._append_start = 0
+        self._tool_stream: tuple[JsonObject, str, int] | None = None
         self._message_deliveries: set[tuple[str, int | str | bytes]] = set()
-        self._tool_keys: set[str] = set()
         self._note_row_ids: set[str] = set()
         # Reasoning rows a delta streamed, which `_freeze_reasoning` may time.
         self._unfrozen_reasoning: dict[str, JsonObject] = {}
@@ -155,7 +157,11 @@ class RunTimeline:
             row["items"] = self._ordered_children(
                 [child for child in children if not _hidden(child)]
             )
-            self._snapshot = [*copy.deepcopy(self.before), row, *copy.deepcopy(self.after)]
+            if self._before_snapshot is None:
+                self._before_snapshot = copy.deepcopy(self.before)
+            if self._after_snapshot is None:
+                self._after_snapshot = copy.deepcopy(self.after)
+            self._snapshot = [*self._before_snapshot, row, *self._after_snapshot]
         return self._snapshot
 
     def _ordered_children(self, children: list[JsonObject]) -> list[JsonObject]:
@@ -233,6 +239,7 @@ class RunTimeline:
             self._append_child = child
         self.sequence = sequence
         self._snapshot = None
+        self._tool_stream = None
         self._dirty_children.add(child_id)
         self._text_parts.setdefault(child_id, []).append(text)
         return True
@@ -248,8 +255,24 @@ class RunTimeline:
             return None
         return child["id"], child["type"], "".join(parts[-count:])
 
+    def streamed_tool_since(self, sequence: int) -> tuple[str, str, str, JsonObject | None] | None:
+        """Return one established Tool row's argument suffix or latest output."""
+        interval = self._tool_stream
+        if interval is None or not interval[2] <= sequence < self.sequence:
+            return None
+        child, field, _start = interval
+        if field == "output":
+            return child["id"], field, child[field], None
+        parts = self._argument_parts.get(child["id"])
+        count = self.sequence - sequence
+        if parts is None or len(parts) < count:
+            return None
+        return child["id"], field, "".join(parts[-count:]), child["previewArguments"]
+
     def apply(self, event: JsonObject) -> None:
         """Apply one event. The Run supplies it once, in sequence order."""
+        previous_sequence = self.sequence
+        previous_tool_stream, self._tool_stream = self._tool_stream, None
         self.sequence = max(self.sequence, int(event.get("sequence") or 0))
         self._snapshot = None
         kind = event.get("type", "")
@@ -290,6 +313,13 @@ class RunTimeline:
             self.run["changeStats"] = copy.deepcopy(payload["change_stats"])
         if kind == "run_controls_changed":
             self.state.update(controls=copy.deepcopy(payload), controls_sequence=self.sequence)
+        can_stream_tool = kind in {"tool_call_delta", "tool_call_output"} and (
+            not self._unfrozen_reasoning
+            and (
+                kind == "tool_call_output"
+                or not (self.run["providerHeartbeat"] or self.run["providerRequestStatus"])
+            )
+        )
         if kind not in {"reasoning_delta", "provider_heartbeat", "provider_request_status"}:
             self._freeze_reasoning(timestamp)
         if kind in {
@@ -340,7 +370,17 @@ class RunTimeline:
             "subagent_session_started",
             "speech_playback",
         }:
-            self._tool(event)
+            tool_stream = self._tool(event, track_stream=can_stream_tool)
+            if tool_stream is not None:
+                child, field = tool_stream
+                start = previous_sequence
+                if (
+                    previous_tool_stream is not None
+                    and previous_tool_stream[0] is child
+                    and previous_tool_stream[1] == field
+                ):
+                    start = previous_tool_stream[2]
+                self._tool_stream = child, field, start
         elif kind == "stream_attempt_restarted":
             # An abandoned attempt has no durable output. Executed Tool rows
             # survive; the next attempt gets the same vacated text slots.
@@ -393,6 +433,10 @@ class RunTimeline:
         return True
 
     def _message(self, target: list[JsonObject], message: JsonObject) -> None:
+        if target is self.before:
+            self._before_snapshot = None
+        else:
+            self._after_snapshot = None
         target.append(
             {
                 "id": self._new_id("message"),
@@ -581,7 +625,9 @@ class RunTimeline:
                 preview=preview,
             )
 
-    def _tool(self, event: JsonObject, *, preview: bool = True) -> None:
+    def _tool(
+        self, event: JsonObject, *, preview: bool = True, track_stream: bool = False
+    ) -> tuple[JsonObject, str] | None:
         kind = event["type"]
         payload = event.get("payload") or {}
         call = payload.get("tool_call") or {}
@@ -596,24 +642,16 @@ class RunTimeline:
             occurrence = self._history_tools.find(key, assistant_id)
             child = occurrence.row if occurrence is not None else None
         else:
-            previous_key = f"id-{payload.get('previous_tool_call_id')}"
-            known = key in self._tool_keys or previous_key in self._tool_keys
-            child = next(
-                (
-                    item
-                    for item in (reversed(self.run["items"]) if known else ())
-                    if item["type"] == "tool_call"
-                    and item["key"] in {key, previous_key}
-                    and (
-                        not assistant_id
-                        or not item.get("assistantMessageId")
-                        or item["assistantMessageId"] == assistant_id
-                    )
-                    and not (kind == "tool_call_delta" and item.get("finished"))
-                ),
-                None,
+            assert self._live_tools is not None
+            child = self._live_tools.find(
+                key,
+                f"id-{payload.get('previous_tool_call_id')}",
+                assistant_id,
+                unfinished=kind == "tool_call_delta",
             )
-            self._tool_keys.add(key)
+        streamed_field = (
+            self._streamed_tool_field(child, kind, key, call_id, payload) if track_stream else None
+        )
         if child is None:
             child = {
                 # Programmatic ids are generated per call, unlike Provider
@@ -647,6 +685,9 @@ class RunTimeline:
             self.run["items"].append(child)
         if self._history_tools is not None:
             self._history_tools.record(child, occurrence, key, assistant_id)
+        else:
+            assert self._live_tools is not None
+            self._live_tools.record(child, key)
         child["toolCallId"] = call_id or child.get("toolCallId")
         self._dirty_children.add(child["id"])
         child["key"] = key
@@ -674,10 +715,13 @@ class RunTimeline:
             if isinstance(payload.get("preview_arguments"), dict):
                 child["previewArguments"] = copy.deepcopy(payload["preview_arguments"])
             else:
-                scanner = self._tool_previews.setdefault(child["id"], ToolArgumentPreview())
+                child_id = child["id"]
+                scanner = self._tool_previews.get(child_id)
+                if scanner is None:
+                    scanner = self._tool_previews[child_id] = ToolArgumentPreview()
                 if scanner.push(payload.get("arguments_delta", "")):
                     child["previewArguments"] = scanner.fields()
-            return
+            return (child, streamed_field) if streamed_field is not None else None
         raw = self._raw_calls.setdefault(child["id"], {"arguments": None, "result": None})
         if call:
             child["name"] = call.get("name") or child["name"]
@@ -721,6 +765,38 @@ class RunTimeline:
             child["speechPlayback"] = payload.get("url")
         if preview and (kind in {"tool_call_started", "tool_call_result"} or call):
             self._present_tool(child, raw)
+        return (child, streamed_field) if streamed_field is not None else None
+
+    def _streamed_tool_field(
+        self, child: JsonObject | None, kind: str, key: str, call_id: Any, payload: JsonObject
+    ) -> str | None:
+        """A narrow update is safe only while every other row fact stays the same."""
+        if (
+            child is None
+            or not isinstance(call_id, str)
+            or not call_id
+            or child.get("toolCallId") != call_id
+            or child["key"] != key
+            or child["finished"]
+            or child.get("programmatic")
+            or call_id in self._pending_programmatic
+        ):
+            return None
+        if (
+            kind == "tool_call_delta"
+            and payload.keys() == {"tool_call_id", "arguments_delta"}
+            and isinstance(payload["arguments_delta"], str)
+            and child.get("streaming")
+            and child["status"] == "preparing"
+        ):
+            return "partialArgumentsText"
+        if (
+            kind == "tool_call_output"
+            and payload.keys() == {"tool_call_id", "command_id", "output"}
+            and isinstance(payload["output"], str)
+        ):
+            return "output"
+        return None
 
     def _link_programmatic(self, child: JsonObject, parent_call_id: str) -> None:
         if child["id"] in self._programmatic_parents:
@@ -959,6 +1035,11 @@ class RunTimeline:
         self._forget_dropped_calls()
 
     def _forget_dropped_calls(self) -> None:
+        if self._live_tools is not None:
+            self._live_tools = LiveToolRows()
+            for child in self.run["items"]:
+                if child["type"] == "tool_call":
+                    self._live_tools.record(child, child["key"])
         retained = {item["id"] for item in self.run["items"]}
         self._raw_calls = {key: value for key, value in self._raw_calls.items() if key in retained}
         self._parent_tools = {

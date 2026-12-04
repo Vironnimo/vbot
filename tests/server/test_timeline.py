@@ -17,7 +17,7 @@ from starlette.requests import ClientDisconnect
 from core.chat import ChatMessage
 from core.chat.events import _emit_message_event, _emit_streaming_assistant_events
 from core.chat.output_files import AssistantFileReference
-from core.runs import Run
+from core.runs import Run, RunTimeline
 from core.sessions import SessionAddress
 from server import timeline
 from server.file_delivery import FileDelivery
@@ -436,6 +436,93 @@ async def test_timeline_delivers_after_idle_and_batches_a_burst(
         assert burst["child_updates"][0]["append"]["content"] == "bc"
         if reasoning_summary:
             assert burst["child_updates"][0]["set"]["reasoningSummary"] == ["ab", "c"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("child_limit", [0, 3])
+async def test_tool_stream_shortcuts_preserve_full_diff_frames(
+    child_limit: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    active = run()
+    delivery = FileDelivery()
+    state = SimpleNamespace(file_delivery=delivery)
+    widget = delivery.widget_url("payload")
+    active.emit("user_message_persisted", {"message": ChatMessage.user("Request").to_dict()})
+    active.emit(
+        "tool_call_delta",
+        {"tool_call_id": "draft", "name_delta": "write", "arguments_delta": '{"content":"'},
+    )
+    args: dict[str, Any] = {
+        "batch_interval_seconds": 0,
+        "child_limit": child_limit,
+        "file_actor": "device",
+    }
+    update = timeline._StreamSnapshot.update
+    direct_sequences: list[int] = []
+
+    def observe_update(cursor: timeline._StreamSnapshot, run: Run, projection: RunTimeline):
+        result = update(cursor, run, projection)
+        if result is not None:
+            direct_sequences.append(result[0]["sequence"])
+        return result
+
+    monkeypatch.setattr(timeline._StreamSnapshot, "update", observe_update)
+    async with (
+        aclosing(sse_timeline(state, active, **args)) as direct,
+        aclosing(sse_timeline(state, active, **args)) as full_diff,
+    ):
+        assert await anext(direct) == await anext(full_diff)
+
+        async def frames_match() -> dict[str, Any]:
+            frame = await anext(direct)
+            with monkeypatch.context() as patch:
+                patch.setattr(timeline._StreamSnapshot, "update", lambda *_args: None)
+                assert frame == await anext(full_diff)
+            return data(frame)
+
+        for fragment in ("x" * 36_000, "y" * 12_000):
+            active.emit("tool_call_delta", {"tool_call_id": "draft", "arguments_delta": fragment})
+        append = await frames_match()
+        assert append["sequence"] in direct_sequences
+        assert append["child_updates"][0]["append"]["partialArgumentsText"] == (
+            "x" * 36_000 + "y" * 12_000
+        )
+        active.emit(
+            "tool_call_delta",
+            {
+                "tool_call_id": "draft",
+                "arguments_delta": f'","reasoning_scope":"private","url":"{widget}"}}',
+            },
+        )
+        argument_patch = await frames_match()
+        assert argument_patch["sequence"] in direct_sequences
+        preview = argument_patch["child_updates"][0]["set"]["previewArguments"]
+        assert "reasoning_scope" not in preview
+        claims = delivery.access_claims(preview["url"])
+        assert claims is not None and claims["actor"] == "device"
+        active.emit("tool_call_delta", {"tool_call_id": "call", "previous_tool_call_id": "draft"})
+        await frames_match()
+        call = {"id": "call", "name": "write", "arguments": {"content": "complete"}}
+        active.emit("tool_call_started", {"tool_call": call})
+        await frames_match()
+        for text in ("fresh", "fresh", "last"):
+            active.emit(
+                "tool_call_output",
+                {"tool_call_id": "call", "command_id": "command", "output": text},
+            )
+            frame = await frames_match()
+            assert frame["sequence"] in direct_sequences
+            if text == "last":
+                assert frame["child_updates"][0]["set"] == {"output": "last"}
+        active.emit("tool_call_result", {"tool_call": call, "result": {"ok": True}})
+        await frames_match()
+        active.emit(
+            "tool_call_output", {"tool_call_id": "call", "command_id": "command", "output": "late"}
+        )
+        assert "child_updates" not in await frames_match()
+        active.request_cancel(reason="user")
+        active.mark_cancelled()
+        assert (await frames_match())["terminal"] is True
 
 
 @pytest.mark.asyncio

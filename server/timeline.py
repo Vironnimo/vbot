@@ -565,12 +565,12 @@ async def _public_frame(
     include_file_urls: bool,
     file_actor: str | None = None,
     file_expires_at: int | None = None,
-    text_append: bool = False,
+    text_only: bool = False,
 ) -> JsonObject:
-    # A pure text suffix has no nested records or private metadata. File
-    # capability verification and recipient binding still apply to its text.
+    # Text-only edits have no nested records or private metadata. File
+    # capability verification and recipient binding still apply to their text.
     result = data
-    if not text_append:
+    if not text_only:
         result = cast(
             JsonObject,
             await remove_opaque_provider_metadata_async(
@@ -696,55 +696,91 @@ async def _wait_for_batch(run: Run, remaining: float) -> None:
 
 
 class _StreamSnapshot:
-    """The reader's last full diff base plus text already sent since that base."""
+    """The reader's last full diff base plus narrow edits already sent since it."""
 
     def __init__(self, snapshot: JsonObject, known: set[str] | None) -> None:
         self.snapshot = snapshot
         self.sequence = snapshot["sequence"]
         self.run = next(row for row in snapshot["items"] if row["type"] == "assistant_run")
         self.known = known
-        self.text_child: JsonObject | None = None
+        self.updated_child: JsonObject | None = None
+        self.append_field: str | None = None
         self.sent: list[str] = []
+        self.set_fields: JsonObject = {}
 
-    def append(self, run: Run, projection: RunTimeline) -> JsonObject | None:
-        delta = projection.appended_text_since(self.sequence)
+    def update(self, run: Run, projection: RunTimeline) -> tuple[JsonObject, bool] | None:
         if (
-            delta is None
-            or run.status != RunStatus.RUNNING
+            run.status != RunStatus.RUNNING
             or run.cancel_requested
             or self.run.get("toolCallCount") != run.tool_call_count
             or self.snapshot["state"].get("model_reference") != run.model_reference
         ):
             return None
-        child_id, kind, suffix = delta
-        if self.text_child is None:
+        preview = None
+        if delta := projection.appended_text_since(self.sequence):
+            child_id, kind, value = delta
+            field = "content"
+        elif tool_change := projection.streamed_tool_since(self.sequence):
+            child_id, field, value, preview = tool_change
+            kind = "tool_call"
+        else:
+            return None
+        child = self.updated_child
+        if child is None:
             if self.known is not None and child_id not in self.known:
                 return None
             child = next((item for item in self.run["items"] if item["id"] == child_id), None)
-            # A visible whitespace-only answer can still become a hidden [SILENT].
-            if child is None or not child.get("streaming") or not child["content"].strip():
+            if child is None:
                 return None
-            self.text_child = child
-        if self.text_child["id"] != child_id:
+        if child["id"] != child_id:
             return None
+        if field == "content" and self.updated_child is None:
+            # A visible whitespace-only answer can still become a hidden [SILENT].
+            if not child.get("streaming") or not child["content"].strip():
+                return None
+        elif field == "partialArgumentsText" and not isinstance(child.get(field), str):
+            return None
+        self.updated_child = child
         base = self.sequence
         self.sequence = projection.sequence
-        self.sent.append(suffix)
-        return {
+
+        update: JsonObject = {"id": child_id, "type": kind}
+        text_only = True
+        fields: JsonObject = {}
+        if field == "output":
+            if self.set_fields.get(field, child.get(field)) != value:
+                fields[field] = value
+        else:
+            if value:
+                self.append_field = field
+                self.sent.append(value)
+                update["append"] = {field: value}
+            if field == "partialArgumentsText" and (
+                self.set_fields.get("previewArguments", child.get("previewArguments")) != preview
+            ):
+                fields["previewArguments"] = preview
+                text_only = False
+        if fields:
+            update["set"] = fields
+            self.set_fields.update(fields)
+        patch: JsonObject = {
             "run_id": run.id,
             "sequence": self.sequence,
             "base_sequence": base,
             "run": {"id": self.run["id"]},
-            "child_updates": [{"id": child_id, "type": kind, "append": {"content": suffix}}],
+            **({"child_updates": [update]} if "append" in update or fields else {}),
             **({"windowed": True} if self.known is not None else {}),
         }
+        return patch, text_only
 
     def diff_base(self) -> JsonObject:
-        child = self.text_child
+        child = self.updated_child
         if child is None:
             return self.snapshot
         # Only a structural change needs the complete text the client holds.
-        updated = {**child, "content": child["content"] + "".join(self.sent)}
+        updated = {**child, **self.set_fields}
+        if self.append_field is not None:
+            updated[self.append_field] = child[self.append_field] + "".join(self.sent)
         row = {
             **self.run,
             "items": [updated if item is child else item for item in self.run["items"]],
@@ -841,9 +877,8 @@ async def sse_timeline(
             remaining = next_frame_at - monotonic()
             if remaining > 0 and run.status == RunStatus.RUNNING:
                 await _wait_for_batch(run, remaining)
-            patch = cursor.append(run, projection)
-            text_append = patch is not None
-            if patch is None:
+            narrow_update = cursor.update(run, projection)
+            if narrow_update is None:
                 current = capture_run_timeline(run, projection)
                 assert current is not None
                 base = cursor.diff_base()
@@ -853,13 +888,16 @@ async def sse_timeline(
                     else timeline_update(base, current)
                 )
                 cursor = _StreamSnapshot(current, known_children if child_limit else None)
+                text_only = False
+            else:
+                patch, text_only = narrow_update
             public = await _public_frame(
                 state,
                 patch,
                 include_file_urls=include_file_urls,
                 file_actor=file_actor,
                 file_expires_at=file_expires_at,
-                text_append=text_append,
+                text_only=text_only,
             )
             if shutdown_event is not None and shutdown_event.is_set():
                 return
