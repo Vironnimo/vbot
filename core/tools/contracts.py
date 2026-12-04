@@ -6,6 +6,7 @@ import copy
 import difflib
 import hashlib
 import json
+import math
 import re
 import threading
 from collections import OrderedDict
@@ -421,17 +422,23 @@ def _same_schema_content(expected: Any, actual: Any) -> bool:
     if type(actual) is not kind:
         return False
     if kind is dict:
-        return (
-            expected.keys() == actual.keys()
-            and all(type(key) is str for key in actual)
-            and all(_same_schema_content(value, actual[key]) for key, value in expected.items())
-        )
+        if expected.keys() != actual.keys():
+            return False
+        for key, value in actual.items():
+            if type(key) is not str or not _same_schema_content(expected[key], value):
+                return False
+        return True
     if kind is list:
-        return len(expected) == len(actual) and all(
-            _same_schema_content(left, right) for left, right in zip(expected, actual, strict=True)
+        if len(expected) != len(actual):
+            return False
+        for left, right in zip(expected, actual, strict=True):
+            if not _same_schema_content(left, right):
+                return False
+        return True
+    if kind is float:
+        return expected == actual and (
+            expected != 0.0 or math.copysign(1.0, expected) == math.copysign(1.0, actual)
         )
-    # Distinct floating-point objects use the underlying JSON cache key, which
-    # also distinguishes negative zero. Non-JSON types use the compiler.
     return kind in (str, bool, int) and expected == actual
 
 

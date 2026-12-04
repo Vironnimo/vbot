@@ -1537,3 +1537,39 @@ async def test_tool_worker_admission_rechecks_authority_and_readiness(
         assert called == []
     finally:
         pool.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_offloaded_builtin_settles_when_cancelled_during_permission_revalidation() -> None:
+    revalidating = asyncio.Event()
+    release = asyncio.Event()
+    handled = threading.Event()
+
+    async def revalidate() -> None:
+        revalidating.set()
+        await release.wait()
+
+    async def preflight(context: ToolContext, _arguments: JsonObject) -> None:
+        context.add_permission_recheck(revalidate)
+
+    def handler(_context: ToolContext, _arguments: JsonObject) -> JsonObject:
+        handled.set()
+        return tool_success({})
+
+    registry = ToolRegistry()
+    registry.register(
+        "builtin",
+        "Apply a change.",
+        {"type": "object"},
+        offload_tool_handler(handler),
+        preflight=preflight,
+    )
+    pending = asyncio.create_task(registry.dispatch(make_context("builtin"), {}))
+    try:
+        await asyncio.wait_for(revalidating.wait(), 2)
+    finally:
+        pending.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+    assert handled.is_set()

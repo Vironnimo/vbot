@@ -125,7 +125,6 @@ from core.tools._tool_workers import DEFAULT_TOOL_WORKER_LIMIT as DEFAULT_TOOL_W
 from core.tools._tool_workers import (
     _invoke_sync_tool_handler,
     _OffloadedToolHandler,
-    run_tool_worker_guarded,
 )
 from core.tools._tool_workers import offload_tool_handler as offload_tool_handler
 from core.tools._tool_workers import run_tool_worker as run_tool_worker
@@ -1130,6 +1129,7 @@ class ToolRegistry:
         if isinstance(handler, _OffloadedToolHandler):
             handler = handler.__wrapped__
 
+        loop = asyncio.get_running_loop()
         worker_owner = (
             tool.extension if offloaded or not inspect.iscoroutinefunction(handler) else None
         )
@@ -1140,6 +1140,12 @@ class ToolRegistry:
             # Blocking handlers may wait for worker admission after preparation.
             # Check on that worker before entering their actual implementation.
             if offloaded or worker_owner is not None:
+                if worker_owner is None:
+                    # Once the built-in worker is admitted, settlement covers
+                    # revalidation as well as the handler itself.
+                    asyncio.run_coroutine_threadsafe(
+                        context.revalidate_permissions(enforce_cancel=False), loop
+                    ).result()
                 self._require_current(context, tool, arguments, allowed_tools)
             entered = True
             with extension_task_context(tool.extension):
@@ -1175,9 +1181,7 @@ class ToolRegistry:
                             retryable=True,
                         )
                 elif offloaded:
-                    result = await run_tool_worker_guarded(
-                        partial(context.revalidate_permissions, enforce_cancel=False), invoke
-                    )
+                    result = await run_tool_worker(invoke)
                 else:
                     await context.revalidate_permissions(enforce_cancel=False)
                     result = invoke()
