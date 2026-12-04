@@ -44,7 +44,7 @@ class HistoryToolRows:
 
     def find(self, key: str, assistant_id: str | None) -> ToolOccurrence | None:
         current = self._candidate(key, assistant_id)
-        if key == _HISTORY_PREVIOUS_KEY:
+        if key == _HISTORY_PREVIOUS_KEY or not self._alias_rows:
             return current
         return _later(current, self._candidate(_HISTORY_PREVIOUS_KEY, assistant_id))
 
