@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 
 from PIL import Image, ImageDraw
 
@@ -28,22 +28,55 @@ def mask(
     area: Area,
     windows: Sequence[WindowInfo],
     visible: Callable[[WindowInfo], bool],
-) -> tuple[Image.Image, list[str]]:
-    """Hide every window of *area* that is not *visible*; return the image and hidden apps.
+) -> Image.Image:
+    """Reveal only pixels whose topmost window is visible.
 
-    *image* shows the physical *area* at any size. Windows paint bottom to top:
-    a visible window reveals its frame, any other window covers it with a solid
-    fill, and pixels no window covers stay hidden. Edges round toward hiding.
-    The names are the apps that still have a hidden part, topmost first.
+    *image* shows the physical *area* at any size. Pixels no window covers stay hidden.
     """
-    left, top, right, bottom = area
-    scale_x = image.width / (right - left)
-    scale_y = image.height / (bottom - top)
     shown = Image.new("L", image.size, 0)
-    owners = Image.new("I", image.size, 0)
-    draw_shown = ImageDraw.Draw(shown)
-    draw_owners = ImageDraw.Draw(owners)
-    hidden: dict[int, str] = {}
+    draw = ImageDraw.Draw(shown)
+    for _, box, reveal in _window_rectangles(area, image.size, windows, visible):
+        draw.rectangle(box, fill=255 if reveal else 0)
+    if image.mode != "RGB":
+        image = image.convert("RGB")
+    covered = Image.new("RGB", image.size, MASK_FILL)
+    covered.paste(image, mask=shown)
+    return covered
+
+
+def hidden_apps(
+    size: tuple[int, int],
+    area: Area,
+    windows: Sequence[WindowInfo],
+    visible: Callable[[WindowInfo], bool],
+) -> list[str]:
+    """Name the apps with hidden pixels at the image size, topmost first."""
+    rectangles = list(_window_rectangles(area, size, windows, visible))
+    if all(reveal for _, _, reveal in rectangles):
+        return []
+    owners = Image.new("I", size, 0)
+    draw = ImageDraw.Draw(owners)
+    for index, box, _ in rectangles:
+        draw.rectangle(box, fill=index + 1)
+    present = {value for _, value in owners.getcolors(len(windows) + 1) or []}
+    names = (
+        windows[index].app.name
+        for index, _, reveal in reversed(rectangles)
+        if not reveal and index + 1 in present
+    )
+    return list(dict.fromkeys(names))
+
+
+def _window_rectangles(
+    area: Area,
+    size: tuple[int, int],
+    windows: Sequence[WindowInfo],
+    visible: Callable[[WindowInfo], bool],
+) -> Iterator[tuple[int, Area, bool]]:
+    """Yield inclusive rectangles bottom to top, rounding edges toward hiding."""
+    left, top, right, bottom = area
+    scale_x = size[0] / (right - left)
+    scale_y = size[1] / (bottom - top)
     for index in range(len(windows) - 1, -1, -1):
         window = windows[index]
         x0, y0 = max(window.left, left), max(window.top, top)
@@ -60,15 +93,7 @@ def mask(
         )
         if box[2] <= box[0] or box[3] <= box[1]:
             continue
-        corners = [box[0], box[1], box[2] - 1, box[3] - 1]
-        draw_shown.rectangle(corners, fill=255 if reveal else 0)
-        draw_owners.rectangle(corners, fill=index + 1)
-        if not reveal:
-            hidden[index + 1] = window.app.name
-    present = {value for _, value in owners.getcolors(len(windows) + 1) or []}
-    names = [hidden[label] for label in sorted(hidden) if label in present]
-    covered = Image.composite(image.convert("RGB"), Image.new("RGB", image.size, MASK_FILL), shown)
-    return covered, list(dict.fromkeys(names))
+        yield index, (box[0], box[1], box[2] - 1, box[3] - 1), reveal
 
 
 def resized(image: Image.Image, size: tuple[int, int]) -> Image.Image:

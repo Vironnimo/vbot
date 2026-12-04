@@ -46,5 +46,5 @@ def capture_region(
     if not observed.same_layout(target.snapshot([])):
         raise CaptureChangedError()
     handles = set(visible)
-    covered, _ = mask(capture, area, observed.windows, lambda window: window.handle in handles)
+    covered = mask(capture, area, observed.windows, lambda window: window.handle in handles)
     return resized(covered, size)

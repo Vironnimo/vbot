@@ -1,9 +1,8 @@
-"""Platform-neutral imaging: coordinate frames, display choice, masking and images.
+"""Platform-neutral coordinate frames, display choice and screenshot publishing.
 
 Each published screenshot carries its own pixel space and physical rectangle.
 Coordinates measured in screenshots are mapped here,
 without making the Agent reconstruct the scaling or the rectangle's origin.
-Masking hides every window whose application the Agent may not see.
 """
 
 from __future__ import annotations
@@ -25,7 +24,6 @@ from core.utils.ids import write_id_file
 from ._imaging import MASK_FILL, MAX_AREA, MAX_LONG_EDGE
 from ._imaging import Area as Area
 from ._imaging import fit as fit
-from ._imaging import mask as mask
 from ._imaging import resized as resized
 from .target import AppInfo, Display, WindowInfo
 
@@ -225,7 +223,6 @@ __all__ = [
     "display_of_window",
     "find_display",
     "fit",
-    "mask",
     "overlaps",
     "publish_image",
     "resized",
