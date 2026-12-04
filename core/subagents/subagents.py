@@ -100,7 +100,6 @@ from core.subagents._delegation import (
     _target_is_allowed,
     _validate_continued_session,
     _validate_target_agent,
-    _working_subagent_count,
 )
 from core.subagents._interpretation import (
     SUBAGENT_ID_PATTERN,
@@ -129,6 +128,7 @@ from core.subagents.links import (
     SubAgentLink,
     ancestors,
     children,
+    count_links,
     descendants,
     find_link,
     read_link,
@@ -150,7 +150,6 @@ if TYPE_CHECKING:
     from core.computers.ssh import SshDirectory
     from core.runtime.interfaces import RuntimeServices
     from core.secrets.agent_secrets import AgentSecrets
-    from core.sessions.session import ChatSession
 
 
 _LOGGER = get_logger("subagents")
@@ -245,7 +244,7 @@ class SubAgentCoordinator:
         }
         busy.update(address for address, _item in manager.all_queued())
         limit = settings["max_active_subagents_total"]
-        if await sessions.run_async(_working_subagent_count, runtime, busy) >= limit:
+        if await sessions.run_async(count_links, sessions, list(busy)) >= limit:
             template = (
                 SUBAGENT_APP_LIMIT_MESSAGE_TEMPLATE
                 if idle_id is None
@@ -646,13 +645,19 @@ class SubAgentCoordinator:
 
             # Chat leaves the Tool out of the Tool list of a Session at the nesting
             # limit (``subagent_tool_usable``); this refusal stays the safety net.
-            depth_limit = await sessions.run_async(_nesting_limit_reached, runtime, caller)
+            def current_limits() -> tuple[int | None, dict[str, int] | None]:
+                depth_limit = _nesting_limit_reached(runtime, caller)
+                if depth_limit is not None:
+                    return depth_limit, None
+                return None, _load_subagent_settings(runtime)
+
+            depth_limit, settings = await sessions.run_async(current_limits)
             if depth_limit is not None:
                 return tool_failure(
                     "subagent_depth_exceeded",
                     SUBAGENT_DEPTH_LIMIT_MESSAGE_TEMPLATE.format(limit=depth_limit),
                 )
-            settings = _load_subagent_settings(runtime)
+            assert settings is not None
             async with self._admission_lock:
                 refusal = await self._limit_refusal(
                     caller, settings, can_stop=context.can_call(BACKGROUND_TASKS_TOOL_NAME)
@@ -704,34 +709,31 @@ class SubAgentCoordinator:
         runtime = self._runtime
         sessions = runtime.chat_sessions
         new_subagent_id = new_id("sub")
-        async with AsyncExitStack() as lifecycle:
-            binding = await sessions.run_async(
-                _target_binding, runtime, context, target_agent_id, target_project_id
-            )
-            placement_guard = (
+
+        def requires_placement_guard() -> bool:
+            binding = _target_binding(runtime, context, target_agent_id, target_project_id)
+            requires_guard = (
                 context.project_id is None
                 and target_project_id is None
-                and await sessions.run_async(
-                    runtime.agents.placement_requires_guard, context.agent_id, target_agent_id
-                )
+                and runtime.agents.placement_requires_guard(context.agent_id, target_agent_id)
             )
-            if binding is not None or placement_guard:
+            return binding is not None or requires_guard
+
+        def recheck_placement() -> bool:
+            allowed = _target_is_allowed(runtime, context, target_agent_id, target_project_id)
+            binding = _target_binding(runtime, context, target_agent_id, target_project_id)
+            return allowed and (
+                binding is None
+                or runtime.agents.delegation_target_allowed(target_agent_id, binding)
+            )
+
+        async with AsyncExitStack() as lifecycle:
+            if await sessions.run_async(requires_placement_guard):
                 # Agent create/rename/archive/restore hold this same lock. Keep
                 # the identity check and Run admission together; afterwards an
                 # active Run itself prevents replacing its Agent.
                 await lifecycle.enter_async_context(runtime.automation_references.lock)
-                allowed = await sessions.run_async(
-                    _target_is_allowed, runtime, context, target_agent_id, target_project_id
-                )
-                binding = await sessions.run_async(
-                    _target_binding, runtime, context, target_agent_id, target_project_id
-                )
-                if not allowed or (
-                    binding is not None
-                    and not await sessions.run_async(
-                        runtime.agents.delegation_target_allowed, target_agent_id, binding
-                    )
-                ):
+                if not await sessions.run_async(recheck_placement):
                     choices = await sessions.run_async(target_choices, runtime, context)
                     return tool_failure(
                         "agent_not_allowed",
@@ -963,7 +965,7 @@ class SubAgentCoordinator:
                 if not is_working(runtime, address):
                     refusal = await self._limit_refusal(
                         caller,
-                        _load_subagent_settings(runtime),
+                        await sessions.run_async(_load_subagent_settings, runtime),
                         idle_id=link.id,
                         can_stop=context.can_call(BACKGROUND_TASKS_TOOL_NAME),
                     )
@@ -1015,16 +1017,10 @@ class SubAgentCoordinator:
         runtime = self._runtime
         sessions = runtime.chat_sessions
         manager = runtime.chat_run_manager
-        session: ChatSession | None
-        try:
-            session = await sessions.get_async(address)
-        except SessionNotFoundError:
-            session = None
         current_link = await sessions.run_async(read_link, sessions, address, strict=True)
         if (
-            session is None
-            or session.generation_id != generation_id
-            or current_link is None
+            current_link is None
+            or current_link.generation_id != generation_id
             or current_link.id != subagent_id
             or current_link.parent != _caller(context)
         ):
@@ -1055,6 +1051,7 @@ class SubAgentCoordinator:
                 expected_session_generation_id=generation_id,
             ),
         )
+
         try:
             if overrides:
                 await sessions.run_async(

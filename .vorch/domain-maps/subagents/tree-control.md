@@ -26,7 +26,7 @@ The retained root Queue resumes after resource cleanup and, for user commands an
 
 ## Strict link reads
 
-`read_link` and `ancestors` accept `strict=True`: a missing Session still ends the chain, but any other metadata-read failure propagates. Links use Sessions' generation-checked metadata projection: a known Parent generation that is no longer live ends the chain, so a replacement at the same address inherits neither children nor their answers. Scratch Areas use strict reads for placement and retention, so unavailable ancestry cannot turn a busy shared area into a deletion candidate (`tools/scratch.md`; `test_runtime_wiring.py`). The default remains tolerant for existing tree readers.
+`read_link` and `ancestors` accept `strict=True`: a missing Session still ends the chain, but any other metadata-read failure propagates. Links use Sessions' generation-checked metadata projection: a known Parent generation that is no longer live ends the chain, so a replacement at the same address inherits neither children nor their answers. Scratch Areas use strict reads for placement and retention, so unavailable ancestry cannot turn a busy shared area into a deletion candidate (`tools/scratch.md`; `test_runtime_wiring.py`). The default remains tolerant for existing tree readers. Direct child lookups and breadth-first tree walks select each level's children and their link metadata in indexed batches. Strict tree walks propagate per-link decode failures, while tolerant projections skip unreadable links and do not descend through them.
 
 ## inspect
 

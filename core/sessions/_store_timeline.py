@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Callable, Iterator, Sequence
+from contextlib import closing
 from typing import TYPE_CHECKING, Any
 
 from core.chat.errors import ChatSessionError
@@ -69,38 +70,41 @@ def _output_measurement_rows(
     payloads. The JSON predicates narrow candidates; Chat owns their public
     measurement projection.
     """
-    result = {}
-    for name, field, comparison in (
-        ("output_speed", "output_tokens_per_second", ">"),
-        ("output_latency", "first_token_ms", ">="),
-    ):
-        value = f"json_extract(a.usage_extra_json, '$.speed.{field}')"
-        tokens = "json_extract(a.usage_extra_json, '$.speed.tokens')"
-        valid_rate = (
-            "AND json_extract(a.usage_extra_json, '$.speed.basis') = 'effective' "
-            f"AND NOT (COALESCE(json_type(a.usage_extra_json, '$.speed.tokens'), '') "
-            f"IN ('integer','real') AND {tokens} > {MAX_REQUEST_TOKENS}) "
-            if name == "output_speed"
-            else ""
-        )
-        rows = _store_lineage.ordered_rows(
-            connection,
-            ranges,
-            columns=(
-                "e.seq, e.model, e.entry_id, (SELECT a.usage_extra_json FROM assistant_entries AS a "
-                "WHERE a.entry_key = e.entry_key) AS usage_extra_json"
-            ),
-            where=(
-                "e.role = 'assistant' AND EXISTS (SELECT 1 FROM assistant_entries AS a "
-                "WHERE a.entry_key = e.entry_key AND a.usage_present = 1 "
-                f"AND json_type(a.usage_extra_json, '$.speed.{field}') IN ('integer', 'real') "
-                f"{valid_rate}AND {value} {comparison} 0 AND abs({value}) < 1e999)"
-            ),
-            descending=True,
-            limit=1,
-        )
-        if rows:
-            result[name] = rows[0]
+    rate = "json_extract(a.usage_extra_json, '$.speed.output_tokens_per_second')"
+    latency = "json_extract(a.usage_extra_json, '$.speed.first_token_ms')"
+    speed_valid = (
+        "json_type(a.usage_extra_json, '$.speed.output_tokens_per_second') IN ('integer', 'real') "
+        "AND json_extract(a.usage_extra_json, '$.speed.basis') = 'effective' "
+        "AND NOT (COALESCE(json_type(a.usage_extra_json, '$.speed.tokens'), '') "
+        "IN ('integer','real') "
+        f"AND json_extract(a.usage_extra_json, '$.speed.tokens') > {MAX_REQUEST_TOKENS}) "
+        f"AND {rate} > 0 AND {rate} < 1e999"
+    )
+    latency_valid = (
+        "json_type(a.usage_extra_json, '$.speed.first_token_ms') IN ('integer', 'real') "
+        f"AND {latency} >= 0 AND {latency} < 1e999"
+    )
+    # Read each Assistant record at most once until both independent measurements
+    # have a source; other message roles never enter the scan.
+    sql = (
+        "SELECT e.seq, e.model, e.entry_id, a.usage_extra_json, "
+        f"({speed_valid}) AS has_speed, ({latency_valid}) AS has_latency "
+        "FROM entries AS e INDEXED BY entries_by_role "
+        "CROSS JOIN assistant_entries AS a ON a.entry_key = e.entry_key "
+        f"WHERE {_store_lineage.range_predicate()} AND e.role = 'assistant' "
+        f"AND a.usage_present = 1 AND (({speed_valid}) OR ({latency_valid})) "
+        "ORDER BY e.seq DESC"
+    )
+    result: dict[str, sqlite3.Row] = {}
+    for span in reversed(ranges):
+        with closing(connection.execute(sql, _store_lineage.range_params(span))) as rows:
+            for row in rows:
+                if row["has_speed"]:
+                    result.setdefault("output_speed", row)
+                if row["has_latency"]:
+                    result.setdefault("output_latency", row)
+                if len(result) == 2:
+                    return result
     return result
 
 

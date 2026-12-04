@@ -175,21 +175,24 @@ def ordered_rows(
     upper: int = MAX_SEQ,
     descending: bool = False,
     limit: int | None = None,
+    role_index: bool = False,
 ) -> list[sqlite3.Row]:
     """Read view entries in seq order, one index range scan per range.
 
     *columns* and *where* name the entry as ``e``; *params* bind *where*.
-    Reading stops once *limit* rows were found.
+    Reading stops once *limit* rows were found. A predicate fixing one role
+    can set *role_index* to avoid the planner's broader sequence scan.
     """
     selected = clip(ranges, lower, upper)
     ordered = reversed(selected) if descending else selected
     direction = "DESC" if descending else "ASC"
+    index = " INDEXED BY entries_by_role" if role_index else ""
     rows: list[sqlite3.Row] = []
     for view_range in ordered:
         remaining = None if limit is None else limit - len(rows)
         if remaining is not None and remaining <= 0:
             break
-        sql = f"SELECT {columns} FROM entries AS e WHERE {range_predicate()}"
+        sql = f"SELECT {columns} FROM entries AS e{index} WHERE {range_predicate()}"
         if where:
             sql += f" AND ({where})"
         sql += f" ORDER BY e.seq {direction}"

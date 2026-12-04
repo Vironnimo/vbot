@@ -326,8 +326,10 @@ def finish_run(
     # statistics it recorded while running.
     if summary.change_stats is not None:
         _write_change_stats(connection, run_key, summary.change_stats)
+    # Probe the ending Run's entries before checking whether each Call has a Result.
+    # Without unary + SQLite prefers the unique result index and visits NULLs of all Runs.
     connection.execute(
-        "UPDATE tool_calls SET status = ?, completed_at = ? WHERE result_entry_key IS NULL "
+        "UPDATE tool_calls SET status = ?, completed_at = ? WHERE +result_entry_key IS NULL "
         "AND status IN ('pending', 'running') AND entry_key IN "
         "(SELECT entry_key FROM entries WHERE run_key = ?)",
         (

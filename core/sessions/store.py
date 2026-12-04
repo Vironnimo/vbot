@@ -381,6 +381,22 @@ class SessionStore:
     def subagent_children(self, parent: SessionAddress) -> list[SessionAddress]:
         return self._read(lambda connection: _store_queries.subagent_children(connection, parent))
 
+    def subagent_child_links(
+        self, parents: Sequence[SessionAddress], *, strict: bool
+    ) -> dict[SessionAddress, dict[SessionAddress, SubagentLinkSnapshot]]:
+        return self._read(
+            lambda connection: _store_queries.subagent_child_links(
+                connection, parents, strict=strict
+            )
+        )
+
+    def subagent_links_metadata(
+        self, addresses: Sequence[SessionAddress]
+    ) -> dict[SessionAddress, SubagentLinkSnapshot]:
+        return self._read(
+            lambda connection: _store_queries.subagent_links_metadata(connection, addresses)
+        )
+
     def subagent_session(self, subagent_id: str) -> SessionAddress | None:
         return self._read(
             lambda connection: _store_queries.subagent_session(connection, subagent_id)

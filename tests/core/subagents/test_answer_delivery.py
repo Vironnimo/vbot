@@ -562,11 +562,11 @@ async def test_restart_delivers_a_committed_answer_once_without_restarting_its_r
             obsolete = replace(pending[0], run_kind="obsolete-kind", run_id="obsolete-run")
             return [obsolete, *pending]
 
-        def unavailable_children(_address: SessionAddress) -> list[SessionAddress]:
+        def unavailable_children(*_args: Any, **_kwargs: Any) -> Any:
             raise PermissionError("Activity metadata unavailable")
 
         monkeypatch.setattr(sessions, "pending_subagent_answers", mixed_handoffs)
-        monkeypatch.setattr(sessions, "subagent_children", unavailable_children)
+        monkeypatch.setattr(sessions, "subagent_child_links", unavailable_children)
         for restart in range(2):
             coordinator = SubAgentCoordinator(runtime, service)
             coordinator.start_answer_recovery()

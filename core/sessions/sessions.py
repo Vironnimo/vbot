@@ -353,6 +353,18 @@ class ChatSessionManager:
         """Return the live Sub-Agent Sessions linked to *parent*, oldest first."""
         return self._store.subagent_children(parent)
 
+    def subagent_child_links(
+        self, parents: Sequence[SessionAddress], *, strict: bool
+    ) -> dict[SessionAddress, dict[SessionAddress, SubagentLinkSnapshot]]:
+        """Read generation-checked link metadata for one or more Parents' live children."""
+        return self._store.subagent_child_links(parents, strict=strict)
+
+    def subagent_links_metadata(
+        self, addresses: Sequence[SessionAddress]
+    ) -> dict[SessionAddress, SubagentLinkSnapshot]:
+        """Read generation-checked metadata for the live links among these addresses."""
+        return self._store.subagent_links_metadata(addresses)
+
     def subagent_session(self, subagent_id: str) -> SessionAddress | None:
         """Return the live Sub-Agent Session with this public Sub-Agent id, if any."""
         return self._store.subagent_session(subagent_id)
