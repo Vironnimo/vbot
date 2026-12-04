@@ -175,6 +175,13 @@ class OpenedFile:
         self.handle.close()
 
 
+def may_contain_encoded_capability(encoded: bytes | str) -> bool:
+    """Conservatively check serialized JSON before walking its values."""
+    if isinstance(encoded, bytes):
+        return b"\\u" in encoded or _SIGNATURE_IN_JSON.search(encoded) is not None
+    return "\\u" in encoded or _SIGNATURE_IN_JSON_TEXT.search(encoded) is not None
+
+
 class FileDelivery:
     """Mint and verify filesystem capability URLs without storing file bytes or IDs."""
 
@@ -201,18 +208,7 @@ class FileDelivery:
         """
         if actor is None or actor == "open":
             return value
-        if (
-            isinstance(encoded, bytes)
-            and b"\\u" not in encoded
-            and _SIGNATURE_IN_JSON.search(encoded) is None
-        ):
-            return value
-
-        if (
-            isinstance(encoded, str)
-            and "\\u" not in encoded
-            and _SIGNATURE_IN_JSON_TEXT.search(encoded) is None
-        ):
+        if encoded is not None and not may_contain_encoded_capability(encoded):
             return value
 
         def bind(token: str, domain: bytes | None = None) -> str:

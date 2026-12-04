@@ -17,9 +17,12 @@ from core.activity import IDLE, FinishedWork, SessionActivityState, WaitingFor
 from core.runs import RunKind, RunStatus
 from core.sessions import SessionAddress
 from core.utils.timestamps import is_canonical_timestamp
+from server import events as server_events
+from server._streams import _shared_socket_frames, _stream_websocket_events
 from server.app import create_app
 from server.clients import ClientRegistry
 from server.events import APP_ERROR_EVENT, ServerEventBus
+from server.file_delivery import FileDelivery
 from tests.server.rpc_test_support import StubAdapter, StubRuntime
 
 
@@ -426,6 +429,62 @@ def test_websocket_hello_snapshots_running_runs_queues_and_session_activity(
             },
         },
     )
+
+
+@pytest.mark.asyncio
+async def test_shared_socket_reuses_replay_encoding_but_scopes_capabilities(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bus = ServerEventBus()
+    delivery = FileDelivery(secret=b"shared-socket-test")
+    widget = delivery.widget_url("payload")
+    bus.publish(APP_ERROR_EVENT, {"message": "Grüße" + chr(0xD800), "widget": widget})
+    rendered = server_events.encode_socket_json
+    encoded_sequences: list[int] = []
+
+    def encode(frame: dict[str, Any]) -> str:
+        if "sequence" in frame:
+            encoded_sequences.append(frame["sequence"])
+        return rendered(frame)
+
+    monkeypatch.setattr(server_events, "encode_socket_json", encode)
+
+    async def deliver(actor: str) -> dict[str, Any]:
+        sent = asyncio.Event()
+        observed: list[dict[str, Any]] = []
+
+        async def send_text(text: str) -> None:
+            frame = json.loads(text)
+            if frame["type"] == APP_ERROR_EVENT:
+                observed.append(frame)
+                sent.set()
+
+        async def receive() -> dict[str, Any]:
+            await sent.wait()
+            return {"type": "websocket.disconnect"}
+
+        socket = SimpleNamespace(send_text=send_text, receive=receive)
+        frames = _shared_socket_frames(bus, {"type": "connection_ready"}, after_sequence=0)
+        async with asyncio.timeout(2):
+            await _stream_websocket_events(
+                cast(Any, socket),
+                frames,
+                file_delivery=delivery,
+                file_actor=actor,
+                shared_bus=bus,
+            )
+        (frame,) = observed
+        assert bus.subscriber_count == 0
+        return frame
+
+    for actor in ("device-one", "device-two"):
+        frame = await deliver(actor)
+        assert frame["payload"]["message"] == "Grüße�"
+        claims = delivery.access_claims(frame["payload"]["widget"])
+        assert claims is not None and claims["actor"] == actor
+
+    assert encoded_sequences == [1]
+    assert bus.events[0]["payload"]["widget"] == widget
 
 
 @pytest.mark.asyncio

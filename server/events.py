@@ -3,20 +3,27 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import sys
 import uuid
+from collections import OrderedDict
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, overload
 
 from core.event_stream import ReplayEventStream, retained_event_size
 from core.performance import count
+from core.utils.surrogates import replace_lone_surrogates
+from server.file_delivery import may_contain_encoded_capability
 
 JsonObject = dict[str, Any]
 DEFAULT_SERVER_EVENT_RETENTION_LIMIT = 4096
 DEFAULT_SERVER_EVENT_SUBSCRIBER_QUEUE_LIMIT = 1024
 DEFAULT_SERVER_EVENT_BYTE_LIMIT = 32 * 1024 * 1024
+_ENCODED_EVENT_LIMIT = 256
+_ENCODED_EVENT_BYTE_LIMIT = 4 * 1024 * 1024
 _LOGGER = logging.getLogger("vbot.server.events")
 EVENTS_TRACK = "events"
 
@@ -169,6 +176,8 @@ class ServerEventBus:
             on_lagged=lambda: _LOGGER.warning("Evicted lagging server event subscriber"),
         )
         self._next_sequence = 1
+        self._encoded_events: OrderedDict[int, tuple[str, bool]] = OrderedDict()
+        self._encoded_event_bytes = 0
         # Generation identifier used by /ws clients to detect a server restart
         # (bus restarts at sequence 1, so a sequence regression on its own is
         # ambiguous — the epoch is the authoritative "new server" signal).
@@ -236,13 +245,52 @@ class ServerEventBus:
                 args={"subscribers": self._event_stream.subscriber_count},
             )
 
-    async def subscribe(self, *, after_sequence: int = 0) -> AsyncGenerator[JsonObject]:
-        """Replay existing events and stream new events until the client disconnects."""
+    @overload
+    def subscribe(self, *, after_sequence: int = 0) -> AsyncGenerator[JsonObject]: ...
+
+    @overload
+    def subscribe(
+        self, *, after_sequence: int = 0, idle_interval_seconds: float
+    ) -> AsyncGenerator[JsonObject | None]: ...
+
+    async def subscribe(
+        self, *, after_sequence: int = 0, idle_interval_seconds: float | None = None
+    ) -> AsyncGenerator[JsonObject | None]:
+        """Follow retained and live events, optionally yielding None during idle periods."""
         if self._loop is None:
             self._loop = asyncio.get_running_loop()
-        async with aclosing(self._event_stream.subscribe(after_sequence=after_sequence)) as events:
+        source = (
+            self._event_stream.subscribe(
+                after_sequence=after_sequence, idle_interval_seconds=idle_interval_seconds
+            )
+            if idle_interval_seconds is not None
+            else self._event_stream.subscribe(after_sequence=after_sequence)
+        )
+        async with aclosing(source) as events:
             async for event in events:
                 yield event
+
+    def encoded_event(self, event: JsonObject) -> tuple[str, bool]:
+        """Reuse only unbound encodings of events from this bus, never connection hellos."""
+        sequence = _event_sequence(event)
+        if sequence:
+            cached = self._encoded_events.get(sequence)
+            if cached is not None:
+                self._encoded_events.move_to_end(sequence)
+                return cached
+        text = encode_socket_json(event)
+        encoded = text, may_contain_encoded_capability(text)
+        size = sys.getsizeof(text)
+        if sequence and size <= _ENCODED_EVENT_BYTE_LIMIT:
+            self._encoded_events[sequence] = encoded
+            self._encoded_event_bytes += size
+            while (
+                len(self._encoded_events) > _ENCODED_EVENT_LIMIT
+                or self._encoded_event_bytes > _ENCODED_EVENT_BYTE_LIMIT
+            ):
+                _, (old_text, _) = self._encoded_events.popitem(last=False)
+                self._encoded_event_bytes -= sys.getsizeof(old_text)
+        return encoded
 
     @property
     def subscriber_count(self) -> int:
@@ -253,6 +301,11 @@ class ServerEventBus:
 def _event_sequence(event: JsonObject) -> int:
     sequence = event.get("sequence", 0)
     return sequence if isinstance(sequence, int) else 0
+
+
+def encode_socket_json(payload: Any) -> str:
+    """Keep Starlette's compact, non-ASCII JSON with UTF-8-safe surrogates."""
+    return replace_lone_surrogates(json.dumps(payload, separators=(",", ":"), ensure_ascii=False))
 
 
 def _running_loop() -> asyncio.AbstractEventLoop | None:

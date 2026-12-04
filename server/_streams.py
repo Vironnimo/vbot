@@ -22,7 +22,6 @@ from core.runs import (
     RunEvent,
     RunStatus,
 )
-from core.utils.surrogates import replace_lone_surrogates
 from core.utils.timestamps import format_canonical_timestamp
 from core.utils.workers import finish_despite_cancel
 from server._app_lifecycle import _app_chat_runs
@@ -31,6 +30,7 @@ from server.clients import ClientEntry, ClientRegistry
 from server.events import (
     RESOURCE_KIND_CLIENTS,
     ServerEventBus,
+    encode_socket_json,
 )
 from server.file_delivery import FileDelivery
 from server.rpc.event_bridge import (
@@ -57,14 +57,18 @@ class ServerReplayGapError(Exception):
 
 async def _shared_socket_frames(
     event_bus: ServerEventBus, hello: JsonObject, *, after_sequence: int
-) -> AsyncGenerator[JsonObject]:
+) -> AsyncGenerator[object]:
     """Send the hello, then reject a missing replay head before partial replay."""
     yield hello
     if _server_replay_gap(event_bus, after_sequence):
         raise ServerReplayGapError
-    async with aclosing(event_bus.subscribe(after_sequence=after_sequence)) as stream:
+    async with aclosing(
+        event_bus.subscribe(
+            after_sequence=after_sequence, idle_interval_seconds=WS_HEARTBEAT_INTERVAL_SECONDS
+        )
+    ) as stream:
         async for event in stream:
-            yield event
+            yield _WS_IDLE if event is None else event
 
 
 SSE_HEARTBEAT_INTERVAL_SECONDS = 10.0
@@ -79,6 +83,8 @@ _TEXT_DELTA_FIELDS = {
 _STREAM_CHUNK_TYPES = {*_TEXT_DELTA_FIELDS, TOOL_CALL_DELTA_EVENT, TOOL_CALL_OUTPUT_EVENT}
 
 WS_HEARTBEAT_INTERVAL_SECONDS = 25.0
+_WS_IDLE = object()
+_WS_BUFFERED_BURST = 32
 
 REPLAY_STATUS_FRESH = "fresh"
 
@@ -104,27 +110,33 @@ class _RunStreamingResponse(StreamingResponse):  # type: ignore[misc]
             await finish_despite_cancel(self._run_stream.aclose())
 
 
-async def _send_websocket_json(websocket: WebSocket, payload: Any) -> None:
-    """Send *payload* as one JSON text frame, lone surrogates replaced with U+FFFD.
-
-    Starlette's ``send_json`` keeps non-ASCII text unescaped, and the frame's
-    UTF-8 encoding fails on a lone surrogate (half an emoji from a Model, a file
-    name that is not UTF-8), which would end the connection.
-    """
-    text = json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
-    await websocket.send_text(replace_lone_surrogates(text))
-
-
-async def _wait_for_stream_read(
-    event_task: asyncio.Task[Any],
-    heartbeat_interval: float,
-) -> None:
-    """Keep a pending read alive across heartbeats and yield fairly on a buffered read."""
-    if event_task.done():
-        # Retained replay or a ready burst still yields to disconnects and other Runs.
-        await asyncio.sleep(0)
-    else:
-        await asyncio.wait((event_task,), timeout=heartbeat_interval)
+async def _websocket_heartbeat_frames(stream: Any) -> AsyncGenerator[Any]:
+    """Keep an arbitrary stream's blocking read alive across heartbeats."""
+    stream_iter = stream.__aiter__()
+    event_task: asyncio.Task[Any] | None = None
+    try:
+        while True:
+            if event_task is None:
+                event_task = asyncio.create_task(
+                    stream_iter.__anext__(), name="websocket-stream-next", eager_start=True
+                )
+            if event_task.done():
+                await asyncio.sleep(0)
+            else:
+                await asyncio.wait((event_task,), timeout=WS_HEARTBEAT_INTERVAL_SECONDS)
+            if not event_task.done():
+                yield _WS_IDLE
+                continue
+            completed_event_task, event_task = event_task, None
+            try:
+                event = completed_event_task.result()
+            except StopAsyncIteration:
+                return
+            yield event
+    finally:
+        if event_task is not None:
+            event_task.cancel()
+            await finish_despite_cancel(asyncio.gather(event_task, return_exceptions=True))
 
 
 async def _stream_websocket_events(
@@ -135,6 +147,7 @@ async def _stream_websocket_events(
     on_text: Callable[[str], None] | None = None,
     file_delivery: FileDelivery | None = None,
     file_actor: str | None = None,
+    shared_bus: ServerEventBus | None = None,
 ) -> bool:
     """Push *stream* items to the socket: ``bytes`` as binary frames, others as JSON.
 
@@ -143,6 +156,8 @@ async def _stream_websocket_events(
     ended and ``False`` when the client disconnected first. Receiving stays
     independent of sending, so a slow download cannot hold up microphone
     audio, playback reports, or the disconnect that ends a blocked send.
+    The shared bus already supplies idle notifications and can reuse its
+    unbound event encodings across connections.
     """
 
     async def receive() -> None:
@@ -158,38 +173,31 @@ async def _stream_websocket_events(
                 on_text(text)
 
     async def send() -> None:
-        stream_iter = stream.__aiter__()
-        event_task: asyncio.Task[Any] | None = None
-        try:
-            while True:
-                if event_task is None:
-                    event_task = asyncio.create_task(
-                        stream_iter.__anext__(), name="websocket-stream-next", eager_start=True
-                    )
-                # Keep the pending read through heartbeats; cancelling it would
-                # close an async generator and end server-push delivery.
-                await _wait_for_stream_read(event_task, WS_HEARTBEAT_INTERVAL_SECONDS)
-                if not event_task.done():
-                    await _send_websocket_json(
-                        websocket,
-                        {"type": "heartbeat", "timestamp": datetime.now(UTC).isoformat()},
-                    )
-                    continue
-                completed_event_task, event_task = event_task, None
-                try:
-                    event = completed_event_task.result()
-                except StopAsyncIteration:
-                    return
+        frames = stream if shared_bus is not None else _websocket_heartbeat_frames(stream)
+        buffered = 0
+        async with aclosing(frames):
+            async for event in frames:
+                if shared_bus is not None and buffered >= _WS_BUFFERED_BURST:
+                    await asyncio.sleep(0)
+                    buffered = 0
+                if event is _WS_IDLE:
+                    buffered = 0
+                    event = {"type": "heartbeat", "timestamp": datetime.now(UTC).isoformat()}
+                else:
+                    buffered += 1
                 if isinstance(event, bytes):
                     await websocket.send_bytes(event)
+                elif shared_bus is not None:
+                    text, possible_capability = shared_bus.encoded_event(event)
+                    if possible_capability and file_delivery is not None:
+                        bound = file_delivery.bind_payload(event, file_actor)
+                        if bound is not event:
+                            text = encode_socket_json(bound)
+                    await websocket.send_text(text)
                 else:
                     if file_delivery is not None:
                         event = file_delivery.bind_payload(event, file_actor)
-                    await _send_websocket_json(websocket, event)
-        finally:
-            if event_task is not None:
-                event_task.cancel()
-                await finish_despite_cancel(asyncio.gather(event_task, return_exceptions=True))
+                    await websocket.send_text(encode_socket_json(event))
 
     receiver = asyncio.create_task(receive(), name="websocket-receive")
     sender = asyncio.create_task(send(), name="websocket-send")
