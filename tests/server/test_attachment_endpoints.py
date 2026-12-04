@@ -122,6 +122,9 @@ def test_attachment_previews_preserve_shape_orientation_and_original(
         # Original downloads still support partial retrieval.
         partial = client.get(url, headers={"Range": "bytes=0-15"})
         assert partial.status_code == 206 and partial.content == original[:16]
+        bounded_range = client.get(f"{url}?w=320&fallback=false", headers={"Range": "bytes=0-15"})
+        assert bounded_range.status_code == 206 and bounded_range.content == original[:16]
+        assert bounded_range.history[0].headers["location"] == url
         validators = {full.headers["etag"]}
         for width in (320, 640):
             preview = client.get(url, params={"w": width})
@@ -178,7 +181,9 @@ def test_attachment_preview_rejects_unsupported_or_repeated_widths(
     assert response.status_code == 422
 
 
-@pytest.mark.parametrize("variant", ["text", "animated", "malformed", "too_many_pixels"])
+@pytest.mark.parametrize(
+    "variant", ["text", "animated", "malformed", "too_many_pixels", "too_many_bytes"]
+)
 def test_unconvertible_attachment_previews_share_one_original_cache_entry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, variant: str
 ) -> None:
@@ -192,7 +197,10 @@ def test_unconvertible_attachment_previews_share_one_original_cache_entry(
             filename = "sample.gif"
             data = _encode(image, "GIF", save_all=True, append_images=[Image.new("L", image.size)])
         else:
-            monkeypatch.setattr(_image_previews, "_MAX_SOURCE_PIXELS", 100)
+            if variant == "too_many_pixels":
+                monkeypatch.setattr(_image_previews, "_MAX_SOURCE_PIXELS", 100)
+            else:
+                monkeypatch.setattr(_image_previews, "_MAX_SOURCE_BYTES", 4096)
             filename, data = "oversized.png", _encode(image, "PNG")
         assert len(data) >= 4096
 
@@ -210,6 +218,17 @@ def test_unconvertible_attachment_previews_share_one_original_cache_entry(
             assert fallback.status_code == 307 and not fallback.content
             assert fallback.headers["location"] == original
             assert fallback.headers["cache-control"] == "no-store"
+            bounded = client.get(f"{original}?w={width}&fallback=false", follow_redirects=False)
+            assert "location" not in bounded.headers
+            if variant == "animated":
+                assert (
+                    bounded.status_code == 200 and bounded.headers["content-type"] == "image/webp"
+                )
+                with Image.open(io.BytesIO(bounded.content)) as preview:
+                    assert not getattr(preview, "is_animated", False)
+            else:
+                assert bounded.status_code == 204 and not bounded.content
+                assert bounded.headers["cache-control"] == "no-store"
         response = client.get(original)
         cached = client.get(original, headers={"If-None-Match": response.headers["etag"]})
     assert response.status_code == 200

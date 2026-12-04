@@ -109,15 +109,25 @@ def register_upload_routes(app: FastAPIType) -> None:
         return cast(JsonObject, await until_disconnect(request, transfer.result()))
 
     @app.get("/api/attachments/{attachment_id}")
-    async def get_attachment(request: Request, attachment_id: str) -> Response:
+    async def get_attachment(
+        request: Request, attachment_id: str, fallback: bool = True
+    ) -> Response:
         width = preview_width(request)
+        if not fallback and width is None:
+            raise HTTPException(
+                status_code=422, detail="A preview width is required", headers=_NO_STORE
+            )
         attachment_store: AttachmentStore = request.app.state.runtime.attachment_store
         try:
             record, status = await attachment_store.get_for_download(attachment_id)
+            if not fallback and "range" in request.headers:
+                return _attachment_original_redirect(request, record.id)
             # Also distinguishes a new blob at the same path and separates the
             # representations before any preview decoding. Bump the variant
             # version when its encoding policy changes.
             variant = "original" if width is None else f"webp-1:{width}"
+            if not fallback:
+                variant += ":bounded"
             revision = (
                 record.id,
                 record.stored_at,
@@ -133,11 +143,11 @@ def register_upload_routes(app: FastAPIType) -> None:
                 return Response(status_code=304, headers=headers)
             data = None
             if width is not None:
-                data = await attachment_preview(record, status, width)
+                data = await attachment_preview(record, status, width, bounded=not fallback)
                 if data is None:
-                    # Every fallback shares the original's browser cache entry.
-                    original = request.url_for("get_attachment", attachment_id=record.id)
-                    return RedirectResponse(original.path, headers=_NO_STORE)
+                    if not fallback:
+                        return Response(status_code=204, headers=_NO_STORE)
+                    return _attachment_original_redirect(request, record.id)
             if "*" in requested_tags:
                 return Response(status_code=304, headers=headers)
             if data is not None:
@@ -165,3 +175,8 @@ def register_upload_routes(app: FastAPIType) -> None:
             headers=headers,
             content_disposition_type="inline",
         )
+
+
+def _attachment_original_redirect(request: Request, attachment_id: str) -> Response:
+    original = request.url_for("get_attachment", attachment_id=attachment_id)
+    return RedirectResponse(original.path, headers=_NO_STORE)

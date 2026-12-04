@@ -235,15 +235,15 @@ async def _image_preview_response(
     width: int,
 ) -> Response:
     headers = opened.presentation.response_headers
-    preview = None
-    if "range" not in request.headers:
-        preview = await workers.run(signed_file_preview, opened, width)
-    if preview is None:
+    if "range" in request.headers:
         original = request.url.remove_query_params("w")
         location = original.path
         if original.query:
             location += f"?{original.query}"
         return RedirectResponse(location, headers=headers)
+    preview = await signed_file_preview(opened, workers, width)
+    if preview is None:
+        return Response(status_code=204, headers=headers)
     headers.update({"Cache-Control": "private, no-cache", "ETag": preview.etag})
     tags = requested_etags(request)
     if preview.etag in tags or "*" in tags:

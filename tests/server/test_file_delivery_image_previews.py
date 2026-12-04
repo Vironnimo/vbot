@@ -2,22 +2,33 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import os
+import threading
 import time
 from datetime import UTC, datetime
 from pathlib import Path
 from random import Random
+from types import SimpleNamespace
 from typing import Any, cast
 
+import httpx
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from PIL import Image
 
 from core.access.config import access_config
 from core.access.devices import DeviceStore, new_device
+from core.attachments import AttachmentStore
+from core.utils.workers import BoundedWorkerPool
+from server import _file_routes, _image_previews
+from server._capability_file import VerifiedFile
+from server._file_routes import register_file_routes
+from server._upload_routes import register_upload_routes
 from server.app import create_app
-from server.file_delivery import FileDelivery
+from server.file_delivery import FileDelivery, OpenedFile
 from tests.server.rpc_test_support import StubAdapter, StubRuntime
 
 
@@ -109,7 +120,7 @@ def test_preview_revalidates_current_bytes_even_with_a_reused_size_and_mtime(
         assert refused.status_code == 404 and refused.headers["cache-control"] == "no-store"
 
 
-def test_animated_preview_falls_back_to_the_same_original_for_both_widths(
+def test_animated_preview_serves_the_first_frame_and_keeps_the_animated_original(
     tmp_path: Path,
 ) -> None:
     gif = tmp_path / "clip.gif"
@@ -121,17 +132,204 @@ def test_animated_preview_falls_back_to_the_same_original_for_both_widths(
     with TestClient(app) as client:
         url = _file_url(app.state.file_delivery, gif)
         for width in (320, 640):
-            fallback = client.get(
-                f"{url}?w={width}&download=false",
-                headers={"If-None-Match": "*"},
-                follow_redirects=False,
-            )
-            assert fallback.status_code == 307 and not fallback.content
-            assert fallback.headers["location"] == f"{url}?download=false"
-            assert fallback.headers["cache-control"] == "no-store"
-        response = client.get(f"{url}?w=320")
+            preview = client.get(f"{url}?w={width}", follow_redirects=False)
+            assert preview.status_code == 200 and preview.headers["content-type"] == "image/webp"
+            assert len(preview.content) < len(original)
+            with Image.open(io.BytesIO(preview.content)) as decoded:
+                assert decoded.size == frame.size
+                assert not getattr(decoded, "is_animated", False)
+                assert max(decoded.convert("L").tobytes()) > 200
+        response = client.get(url)
         assert response.headers["content-type"] == "image/gif"
         assert response.content == original
+
+
+@pytest.mark.parametrize("kind", ["oversized", "cmyk", "would_grow"])
+def test_bounded_signed_previews_do_not_fetch_the_original_on_failure(
+    tmp_path: Path, kind: str
+) -> None:
+    if kind == "oversized":
+        image = tmp_path / "large.png"
+        Image.new("RGB", (40, 20), "red").save(image)
+        with image.open("r+b") as blob:
+            blob.truncate(20 * 1024 * 1024 + 1)
+    elif kind == "cmyk":
+        image = tmp_path / "color.jpg"
+        Image.new("CMYK", (640, 640), "red").save(image)
+    else:
+        image = tmp_path / "noise.jpg"
+        noise = Random(42).randbytes(640 * 640 * 3)
+        Image.frombytes("RGB", (640, 640), noise).save(image, quality=12)
+
+    app = create_app(runtime=cast(Any, StubRuntime(tmp_path / "data", StubAdapter())))
+    with TestClient(app) as client:
+        url = _file_url(app.state.file_delivery, image)
+        unavailable = client.get(f"{url}?w=640", headers={"If-None-Match": "*"})
+        assert unavailable.status_code == 204 and not unavailable.content
+        assert unavailable.headers["cache-control"] == "no-store"
+        assert "location" not in unavailable.headers and not unavailable.history
+        with image.open("rb") as blob:
+            part = client.get(url, headers={"Range": "bytes=0-63"})
+            assert part.status_code == 206 and part.content == blob.read(64)
+
+
+def test_bounded_signed_preview_renders_a_tiny_source(tmp_path: Path) -> None:
+    image = tmp_path / "tiny.png"
+    Image.new("RGBA", (660, 20), (40, 133, 220, 150)).save(image)
+    assert image.stat().st_size < 4096
+    app = create_app(runtime=cast(Any, StubRuntime(tmp_path / "data", StubAdapter())))
+    with TestClient(app) as client:
+        response = client.get(f"{_file_url(app.state.file_delivery, image)}?w=320")
+        assert response.status_code == 200 and response.headers["content-type"] == "image/webp"
+        assert len(response.content) <= 4096 and not response.history
+        with Image.open(io.BytesIO(response.content)) as decoded:
+            assert decoded.size == (320, 10)
+            assert decoded.getchannel("A").getextrema() == (150, 150)
+
+
+@pytest.mark.asyncio
+async def test_image_preview_limits_snapshots_and_encodes_across_directories(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = FastAPI()
+    delivery = app.state.file_delivery = FileDelivery()
+    register_file_routes(app)
+    urls: list[str] = []
+    for index in range(8):
+        directory = tmp_path / str(index)
+        directory.mkdir()
+        image = directory / "frame.bmp"
+        Image.new("RGB", (660, 200), (index, 40, 60)).save(image)
+        urls.append(f"{_file_url(delivery, image)}?w=320")
+
+    loop = asyncio.get_running_loop()
+    requests_queued = asyncio.Event()
+    encoded: asyncio.Queue[None] = asyncio.Queue()
+    snapshots: asyncio.Queue[None] = asyncio.Queue()
+    released = threading.Event()
+    queued = 0
+    active_encodes = peak_encodes = 0
+    active_snapshots = peak_snapshots = 0
+    observed = threading.Lock()
+    preview = _file_routes.signed_file_preview
+    read = VerifiedFile.read
+    encode = _image_previews._encode_preview
+
+    async def record_admission(
+        opened: OpenedFile, workers: BoundedWorkerPool, width: int
+    ) -> _image_previews.FilePreview | None:
+        nonlocal queued
+        queued += 1
+        if queued == len(urls):
+            requests_queued.set()
+        return await preview(opened, workers, width)
+
+    def observe_read(handle: VerifiedFile, offset: int, length: int) -> bytes:
+        nonlocal active_snapshots, peak_snapshots
+        if length == handle.status.st_size + 1:
+            with observed:
+                active_snapshots += 1
+                peak_snapshots = max(peak_snapshots, active_snapshots)
+            loop.call_soon_threadsafe(snapshots.put_nowait, None)
+        return read(handle, offset, length)
+
+    def hold_encoder(*args: Any, **kwargs: Any) -> bytes | None:
+        nonlocal active_encodes, peak_encodes, active_snapshots
+        with observed:
+            active_encodes += 1
+            peak_encodes = max(peak_encodes, active_encodes)
+        loop.call_soon_threadsafe(encoded.put_nowait, None)
+        try:
+            assert released.wait(5)
+            return encode(*args, **kwargs)
+        finally:
+            with observed:
+                active_encodes -= 1
+                active_snapshots -= 1
+
+    monkeypatch.setattr(_file_routes, "signed_file_preview", record_admission)
+    monkeypatch.setattr(VerifiedFile, "read", observe_read)
+    monkeypatch.setattr(_image_previews, "_encode_preview", hold_encoder)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        tasks = [asyncio.create_task(client.get(url)) for url in urls]
+        try:
+            async with asyncio.timeout(3):
+                await requests_queued.wait()
+                await encoded.get()
+                await encoded.get()
+                for _ in range(4):
+                    await snapshots.get()
+        finally:
+            released.set()
+            responses = await asyncio.gather(*tasks)
+    assert all(response.status_code == 200 for response in responses)
+    assert peak_encodes == 2
+    assert peak_snapshots == 4
+
+
+@pytest.mark.asyncio
+async def test_slow_signed_reads_leave_capacity_for_independent_preview_requests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = FastAPI()
+    delivery = app.state.file_delivery = FileDelivery()
+    register_file_routes(app)
+    attachments = AttachmentStore(tmp_path / "data")
+    app.state.runtime = SimpleNamespace(attachment_store=attachments)
+    register_upload_routes(app)
+    stalled_paths = []
+    for index in range(4):
+        directory = tmp_path / f"stalled_{index}"
+        directory.mkdir()
+        image = directory / "frame.bmp"
+        Image.new("RGB", (542, 150), (index, 0, 100)).save(image)
+        stalled_paths.append(image)
+    stalled_urls = [_file_url(delivery, image) for image in stalled_paths]
+    ready = tmp_path / "available.bmp"
+    Image.new("RGB", (542, 150), "olive").save(ready)
+    available_url = _file_url(delivery, ready)
+    record = attachments.store(ready.name, ready.read_bytes())
+
+    loop = asyncio.get_running_loop()
+    read_started: asyncio.Queue[Path] = asyncio.Queue()
+    released = threading.Event()
+    read = VerifiedFile.read
+
+    def stall_read(handle: VerifiedFile, offset: int, length: int) -> bytes:
+        if handle.path in stalled_paths and length == handle.status.st_size + 1:
+            loop.call_soon_threadsafe(read_started.put_nowait, handle.path)
+            assert released.wait(5)
+        return read(handle, offset, length)
+
+    monkeypatch.setattr(VerifiedFile, "read", stall_read)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        tasks = [asyncio.create_task(client.get(f"{url}?w=320")) for url in stalled_urls[:2]]
+        try:
+            async with asyncio.timeout(3):
+                assert {await read_started.get(), await read_started.get()} == set(
+                    stalled_paths[:2]
+                )
+                available = await client.get(f"{available_url}?w=320")
+                assert available.status_code == 200
+                tasks.extend(
+                    asyncio.create_task(client.get(f"{url}?w=320")) for url in stalled_urls[2:]
+                )
+                tasks.append(asyncio.create_task(client.get(f"{stalled_urls[0]}?w=640")))
+                assert {await read_started.get(), await read_started.get()} == set(
+                    stalled_paths[2:]
+                )
+                attachment = await client.get(f"/api/attachments/{record.id}?w=320")
+                assert attachment.status_code == 200
+                assert all(not task.done() for task in tasks)
+        finally:
+            released.set()
+            responses = await asyncio.gather(*tasks)
+    assert all(response.status_code == 200 for response in responses)
 
 
 def test_signed_preview_cache_hits_still_require_the_issuing_device(
