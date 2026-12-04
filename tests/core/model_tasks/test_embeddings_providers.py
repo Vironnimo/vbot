@@ -10,7 +10,9 @@ Retryable parse failures are retried like transient HTTP errors.
 
 from __future__ import annotations
 
+import base64
 import json
+import struct
 from typing import Any
 
 import httpx
@@ -32,9 +34,11 @@ OPENROUTER_EMBEDDINGS_URL = f"{OPENROUTER_BASE_URL}/embeddings"
 MODEL_ID = "google/gemini-embedding-2"
 
 
-def _client() -> ProviderEmbeddingClient:
+def _client(
+    *, provider_id: str = "openrouter", model_id: str = MODEL_ID
+) -> ProviderEmbeddingClient:
     provider = ProviderConfig(
-        id="openrouter",
+        id=provider_id,
         name="OpenRouter",
         adapter="openrouter",
         base_url=OPENROUTER_BASE_URL,
@@ -50,7 +54,7 @@ def _client() -> ProviderEmbeddingClient:
         ),
     )
     return ProviderEmbeddingClient(
-        provider=provider, connection=connection, credential="sk-test", model_id=MODEL_ID
+        provider=provider, connection=connection, credential="sk-test", model_id=model_id
     )
 
 
@@ -58,7 +62,11 @@ def _vectors_for(inputs: list[str]) -> dict[str, Any]:
     return {"data": [{"index": i, "embedding": [0.1 * (i + 1)]} for i in range(len(inputs))]}
 
 
-_BASE_BODY = {"model": MODEL_ID, "encoding_format": "float"}
+_BASE_BODY = {"model": MODEL_ID, "encoding_format": "base64"}
+
+
+def _encoded_vector(*values: float) -> str:
+    return base64.b64encode(struct.pack(f"<{len(values)}f", *values)).decode("ascii")
 
 
 @pytest.mark.parametrize(
@@ -98,6 +106,19 @@ async def test_embed_sends_the_expected_request(
     assert request.extensions["timeout"]["read"] == DEFAULT_EMBEDDING_TIMEOUT
 
 
+@pytest.mark.parametrize(("provider_id", "encoding"), [("openai", "base64"), ("proxy", "float")])
+@respx.mock
+@pytest.mark.asyncio
+async def test_default_embedding_encoding_is_specific_to_the_provider(
+    provider_id: str, encoding: str
+) -> None:
+    endpoint = respx.post(OPENROUTER_EMBEDDINGS_URL).mock(
+        return_value=httpx.Response(200, json=_vectors_for(["x"]))
+    )
+    await _client(provider_id=provider_id).embed(["x"], options={})
+    assert json.loads(endpoint.calls.last.request.content)["encoding_format"] == encoding
+
+
 @pytest.mark.parametrize(
     "detail",
     [
@@ -114,6 +135,7 @@ async def test_explicitly_rejected_encoding_uses_the_validated_default_across_cl
     route = respx.post(OPENROUTER_EMBEDDINGS_URL).mock(
         side_effect=[
             httpx.Response(422, json=detail),
+            httpx.Response(422, json=detail),
             httpx.Response(200, json=_vectors_for(["x"])),
             httpx.Response(200, json=_vectors_for(["x"])),
             httpx.Response(400, json={"error": {"message": "encoding_format is required"}}),
@@ -124,11 +146,38 @@ async def test_explicitly_rejected_encoding_uses_the_validated_default_across_cl
         answer = await _client().embed(["x"], options={}, encoding_preference=pref)
         assert answer.vectors == ([0.1],)
     assert [json.loads(call.request.content).get("encoding_format") for call in route.calls] == [
+        "base64",
         "float",
         None,
         None,
         None,
         "float",
+    ]
+
+
+@pytest.mark.parametrize("status", [400, 200])
+@respx.mock
+@pytest.mark.asyncio
+async def test_rejected_base64_value_falls_back_to_float_for_the_same_route(status: int) -> None:
+    refusal = {"error": {"code": 400, "message": "Unsupported encoding format: base64"}}
+    preference = EmbeddingEncodingPreference()
+    route = respx.post(OPENROUTER_EMBEDDINGS_URL).mock(
+        side_effect=[
+            httpx.Response(status, json=refusal),
+            httpx.Response(200, json=_vectors_for(["x"])),
+            httpx.Response(200, json=_vectors_for(["x"])),
+            httpx.Response(200, json=_vectors_for(["x"])),
+        ]
+    )
+    for _ in range(2):
+        response = await _client().embed(["x"], options={}, encoding_preference=preference)
+        assert response.vectors == ([0.1],)
+    await _client(model_id="next/model").embed(["x"], options={}, encoding_preference=preference)
+    assert [json.loads(call.request.content)["encoding_format"] for call in route.calls] == [
+        "base64",
+        "float",
+        "float",
+        "base64",
     ]
 
 
@@ -201,6 +250,25 @@ async def test_invalid_request_options_fail_before_any_request(options: dict[str
                 input_token_reports=1,
             ),
             id="out-of-order-indices-are-sorted",
+        ),
+        pytest.param(
+            {
+                "data": [
+                    {"index": 1, "embedding": _encoded_vector(-0.5, 0.125)},
+                    {"index": 0, "embedding": _encoded_vector(0.25, 1.5)},
+                ],
+                "usage": {"prompt_tokens": 2},
+            },
+            ([0.25, 1.5], [-0.5, 0.125]),
+            None,
+            EmbeddingUsage(
+                requests=1,
+                token_reports=1,
+                input_tokens=2,
+                total_tokens=2,
+                input_token_reports=1,
+            ),
+            id="out-of-order-little-endian-base64-float32",
         ),
         pytest.param(
             {"data": [{"embedding": [1, 2]}, {"embedding": [3, 4]}]},
@@ -342,6 +410,29 @@ def _entries(*embeddings: Any, indices: tuple[Any, ...] = (0, 1)) -> dict[str, A
             ProviderError,
             False,
             id="inconsistent-dimensions",
+        ),
+        *(
+            pytest.param(
+                httpx.Response(
+                    200,
+                    json={
+                        "data": [
+                            {"index": 0, "embedding": encoded},
+                            {"index": 1, "embedding": _encoded_vector(1)},
+                        ]
+                    },
+                ),
+                ProviderError,
+                False,
+                id=case,
+            )
+            for case, encoded in (
+                ("malformed-base64", "%%%"),
+                ("empty-base64", ""),
+                ("incomplete-float32", "AAA="),
+                ("non-finite-base64-component", _encoded_vector(float("nan"))),
+                ("inconsistent-base64-dimensions", _encoded_vector(1, 2)),
+            )
         ),
         pytest.param(
             httpx.Response(200, json=_entries([True], [False])),

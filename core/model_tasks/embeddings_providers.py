@@ -1,13 +1,9 @@
 """Provider HTTP client for the `text_embedding` task-model binding.
 
-OpenAI-compatible embeddings POST ``<base>/embeddings`` with a single
-``input`` string or an array of strings, return ``data[].embedding``
-floats in the same order as the request (using a complete ``index`` mapping
-when supplied), and let callers pin ``encoding_format="float"`` and (Matryoshka)
-``dimensions`` when the model supports it. The shape is verified
-against OpenRouter's :code:`/api/v1/embeddings` endpoint — the same
-shape the standard OpenAI platform endpoint returns — so the client
-is reusable for any provider that mirrors that contract.
+OpenAI-compatible embeddings POST ``<base>/embeddings`` with an array of
+strings and return ``data[].embedding`` as numeric arrays or Base64 float32
+vectors. The client preserves input order using the complete ``index`` mapping
+when supplied. OpenAI Platform and OpenRouter request Base64 to reduce transfer.
 
 Google's own Gemini API (Provider ``google``) has a native route instead:
 ``POST <base>/models/{model}:batchEmbedContents`` with one request per text,
@@ -24,14 +20,16 @@ owns only the embeddings payload shape and response parsing.
 
 from __future__ import annotations
 
+import base64
 import json
 import math
 import re
+import struct
 from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import partial
 from time import monotonic
-from typing import Any, cast, override
+from typing import Any, Literal, cast, override
 from urllib.parse import quote
 
 import httpx
@@ -48,6 +46,8 @@ JsonObject = dict[str, Any]
 EMBEDDINGS_ENDPOINT = "/embeddings"
 DEFAULT_EMBEDDING_TIMEOUT = 60.0
 _PAYLOAD_DETAIL_LIMIT = 500
+type _EmbeddingEncoding = Literal["base64", "float"] | None
+_BASE64_CONNECTIONS = frozenset({("openai", "api-key"), ("openrouter", "api-key")})
 
 # Google's batchEmbedContents refuses more than 100 requests ("at most 100
 # requests can be in one batch", HTTP 400, live 2026-11-17).
@@ -102,10 +102,11 @@ class ProviderEmbeddingResponse:
 
 @dataclass
 class EmbeddingEncodingPreference:
-    """Last endpoint and authenticated transport to accept its default vector encoding."""
+    """A fallback encoding accepted by the current authenticated Model route."""
 
     route: TaskRequestRoute | None = None
     expires: float = 0
+    encoding: _EmbeddingEncoding = None
 
 
 _ENCODING_REJECTION = re.compile(
@@ -115,12 +116,19 @@ _ENCODING_REJECTION = re.compile(
     r"""(?:not supported|unsupported|not allowed|not permitted)""",
     re.IGNORECASE,
 )
+_BASE64_REJECTION = re.compile(
+    r"""\bencoding_format\b.{0,64}\b(?:must be|only supports?|supports? only|expected)\b"""
+    r""".{0,32}\bfloat\b|\b(?:unsupported|invalid) (?:encoding(?: format)?|encoding_format)"""
+    r"""[ :=]+['"`]?base64\b|\bbase64\b['"`]? (?:is )?(?:not supported|unsupported)\b""",
+    re.IGNORECASE,
+)
 
 
-def _rejects_encoding_format(error: ProviderError, *, omitted: bool) -> bool:
-    if error.status_code not in (400, 415, 422):
+def _rejects_encoding_format(error: ProviderError, *, encoding: _EmbeddingEncoding) -> bool:
+    if error.status_code not in (400, 415, 422) and not error._in_band_request_rejection:
         return False
     message = str(error)
+    omitted = encoding is None
     if omitted:
         if re.search(
             r"""(?:missing|required) (?:parameter|field)[: ]+['"`]?encoding_format\b"""
@@ -129,7 +137,9 @@ def _rejects_encoding_format(error: ProviderError, *, omitted: bool) -> bool:
             re.IGNORECASE,
         ):
             return True
-    elif _ENCODING_REJECTION.search(message):
+    elif _ENCODING_REJECTION.search(message) or (
+        encoding == "base64" and _BASE64_REJECTION.search(message)
+    ):
         return True
     # FastAPI/Pydantic reports the field path and reason in one validation entry.
     detail = message[message.find("{") :]
@@ -137,10 +147,16 @@ def _rejects_encoding_format(error: ProviderError, *, omitted: bool) -> bool:
         body, _ = json.JSONDecoder().raw_decode(detail)
     except ValueError:
         return False
+    item = body.get("error") if isinstance(body, dict) else None
+    if not omitted and isinstance(item, dict) and item.get("param") == "encoding_format":
+        return True
     errors = body.get("detail") if isinstance(body, dict) else None
+    permitted_types: tuple[str, ...] = ("missing",) if omitted else ("extra_forbidden",)
+    if encoding == "base64":
+        permitted_types += ("literal_error", "enum")
     return isinstance(errors, list) and any(
         isinstance(entry, dict)
-        and entry.get("type") == ("missing" if omitted else "extra_forbidden")
+        and entry.get("type") in permitted_types
         and entry.get("loc") in (["body", "encoding_format"], ["encoding_format"])
         for entry in errors
     )
@@ -184,13 +200,17 @@ class ProviderEmbeddingClient(ProviderTaskClient):
             input_type=input_type,
         )
         route = self.request_route
-        omitted = (
+        default_encoding: _EmbeddingEncoding = (
+            "base64" if (self._provider.id, self._connection.id) in _BASE64_CONNECTIONS else "float"
+        )
+        encoding = default_encoding
+        if (
             encoding_preference is not None
             and encoding_preference.route == route
             and encoding_preference.expires > monotonic()
-        )
-        if omitted:
-            del payload["encoding_format"]
+        ):
+            encoding = encoding_preference.encoding
+        initial_encoding = encoding
 
         async def send() -> ProviderEmbeddingResponse:
             return await self.post_and_parse(
@@ -202,18 +222,25 @@ class ProviderEmbeddingClient(ProviderTaskClient):
                 json=payload,
             )
 
-        try:
-            return await send()
-        except ProviderError as error:
-            if not _rejects_encoding_format(error, omitted=omitted):
-                raise
-        if omitted:
-            payload["encoding_format"] = "float"
-        else:
-            del payload["encoding_format"]
-        result = await send()
-        if encoding_preference is not None:
-            encoding_preference.route = None if omitted else route
+        attempted: set[_EmbeddingEncoding] = set()
+        while True:
+            attempted.add(encoding)
+            if encoding is None:
+                payload.pop("encoding_format", None)
+            else:
+                payload["encoding_format"] = encoding
+            try:
+                result = await send()
+                break
+            except ProviderError as error:
+                if not _rejects_encoding_format(error, encoding=encoding):
+                    raise
+                encoding = None if encoding == "float" else "float"
+                if encoding in attempted:
+                    raise
+        if encoding_preference is not None and encoding != initial_encoding:
+            encoding_preference.route = None if encoding == default_encoding else route
+            encoding_preference.encoding = encoding
             encoding_preference.expires = monotonic() + 24 * 60 * 60
         return result
 
@@ -273,10 +300,8 @@ def _build_embeddings_payload(
     """Build the OpenAI-compatible ``/embeddings`` request payload.
 
     ``input`` is always an array — a single-element array is the
-    OpenAI-compatible way to request one embedding. ``encoding_format``
-    is pinned to ``"float"`` for this iteration (the catalog does not
-    surface a base64 mode, and decoding base64 floats would complicate
-    the recall store). ``dimensions`` is forwarded only when it carries
+    OpenAI-compatible way to request one embedding. The client selects
+    ``encoding_format`` for this route. ``dimensions`` is forwarded only when it carries
     a real value (Matryoshka models use it to truncate the embedding
     length; an absent/``None`` schema default is dropped so non-Matryoshka
     models never see the field).
@@ -383,18 +408,21 @@ def _parse_google_response(payload: Any, *, expected_count: int) -> ProviderEmbe
     metadata = payload.get("usageMetadata")
     if isinstance(metadata, dict):
         normalized["usage"] = {"input_tokens": metadata.get("promptTokenCount")}
-    return _parse_embeddings_response(normalized, expected_count=expected_count)
+    return _parse_embeddings_response(
+        normalized, expected_count=expected_count, base64_allowed=False
+    )
 
 
 def _parse_embeddings_response(
     payload: Any,
     *,
     expected_count: int,
+    base64_allowed: bool = True,
 ) -> ProviderEmbeddingResponse:
     """Normalize ``data[].embedding`` into vectors in input order.
 
     The OpenAI/OpenRouter response shape is
-    ``{"data": [{"index": <int>, "embedding": [<float>, ...]}, ...]}``
+    ``{"data": [{"index": <int>, "embedding": <vector>}, ...]}``
     where ``data`` follows the request order. We sort by ``index`` so
     out-of-order responses still return vectors in input order — the
     upstream behavior is documented as input-ordered, but the verified
@@ -415,11 +443,14 @@ def _parse_embeddings_response(
         # "no data", and treat a definitive ``error`` as non-retryable —
         # retrying returns the same error. A genuinely empty ``data: []``
         # with no error may be a transient blip, so that stays retryable.
-        has_error = bool(payload.get("error"))
-        raise ProviderError(
+        body_error = payload.get("error")
+        error = ProviderError(
             f"Embeddings response contains no data: {_describe_payload(payload)}",
-            retryable=not has_error,
+            retryable=not body_error,
         )
+        if isinstance(body_error, dict) and body_error.get("code") in (400, 415, 422):
+            error._in_band_request_rejection = True
+        raise error
 
     if expected_count <= 0:
         raise ProviderError("Expected embedding count must be positive", retryable=False)
@@ -439,7 +470,11 @@ def _parse_embeddings_response(
             )
         index = entry.get("index")
         embedding = entry.get("embedding")
-        if not isinstance(embedding, list) or not embedding:
+        if isinstance(embedding, list) and embedding:
+            normalized_vector = _coerce_vector(embedding)
+        elif base64_allowed and isinstance(embedding, str):
+            normalized_vector = _decode_base64_vector(embedding)
+        else:
             raise ProviderError(
                 "Embeddings response data entry is missing an embedding",
                 retryable=True,
@@ -449,7 +484,6 @@ def _parse_embeddings_response(
                 "Embeddings response data index must be an integer",
                 retryable=False,
             )
-        normalized_vector = _coerce_vector(embedding)
         if dimension is None:
             dimension = len(normalized_vector)
         elif len(normalized_vector) != dimension:
@@ -601,6 +635,26 @@ def _coerce_vector(raw: list[Any]) -> list[float]:
             continue
         raise ProviderError(
             "Embeddings response embedding contains a non-numeric value",
+            retryable=False,
+        )
+    return vector
+
+
+def _decode_base64_vector(raw: str) -> list[float]:
+    try:
+        packed = base64.b64decode(raw, validate=True)
+    except ValueError as exc:
+        raise ProviderError("Embeddings response contains invalid Base64", retryable=False) from exc
+    dimension, remainder = divmod(len(packed), 4)
+    if not dimension or remainder:
+        raise ProviderError(
+            "Embeddings response Base64 data must contain whole float32 values",
+            retryable=False,
+        )
+    vector = list(struct.unpack(f"<{dimension}f", packed))
+    if not all(map(math.isfinite, vector)):
+        raise ProviderError(
+            "Embeddings response embedding contains a non-finite value",
             retryable=False,
         )
     return vector
