@@ -16,6 +16,7 @@ import core.channels._conversation_replies as replies_module
 from core.agents import AgentReferencedError
 from core.automation.cron import CronDelivery
 from core.channels import ChannelConfig
+from core.channels._telegram_inbox import TelegramInput
 from core.channels.adapter import PendingReply, ReplyPlanFacts, RouteFacts
 from core.chat import ChatMessage
 from core.runtime.runtime import Runtime
@@ -493,6 +494,8 @@ async def _seed_owed_replies(runtime: Runtime) -> None:
     session = sessions.get(address)
     state = runtime.channel_service._state
     await state.run_async(state.adopt, {"tg-coder": "telegram"})
+    inbox = state.telegram_inbox("tg-coder", 12, runtime.agents.capture_creation_identity("coder"))
+    await state.run_async(inbox.receive, [TelegramInput(3, "held input", "12345")])
     await runtime.channel_service.create_channel(
         ChannelConfig(
             id="tg-previous",
@@ -537,6 +540,11 @@ async def _seed_owed_replies(runtime: Runtime) -> None:
 
 async def _assert_owed_replies(runtime: Runtime, agent_id: str) -> None:
     service = runtime.channel_service
+    inbox = service._state.telegram_inbox(
+        "tg-coder", 12, runtime.agents.capture_creation_identity(agent_id)
+    )
+    assert await service._state.run_async(inbox.pending) == [(3, "held input", False)]
+    assert not await service._state.run_async(inbox.replaced_owner_inputs)
     assert (await service.get_channel("tg-previous")).agent_id == "main"
     for channel_id, reply_id, expected in (
         ("tg-coder", "owned", agent_id),

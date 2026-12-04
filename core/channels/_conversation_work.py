@@ -83,6 +83,7 @@ class _PendingItem:
     created_at: str
     recorded: asyncio.Task[bool] = field(repr=False)
     taken: bool = False
+    recovery_bot_id: int | None = None
 
 
 # Ordinary queued work resolves its Session when the conversation worker processes

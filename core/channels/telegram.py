@@ -4,15 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import re
-import time
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from typing import Any, override
 
 from core.attachments import AttachmentStore
 from core.channels.adapter import (
-    TELEGRAM_UPDATE_OFFSET_TTL_SECONDS,
     ChannelAdapter,
     ConversationFacts,
     DeniedChatFacts,
@@ -45,6 +44,7 @@ from ._telegram_api import (
     _TelegramInteractionResponder,
 )
 from ._telegram_inbound import TelegramInboundBuffer
+from ._telegram_inbox import TelegramInbox, TelegramInboxClaim, TelegramInput
 from ._telegram_messages import (
     TELEGRAM_MESSAGE_LIMIT,
     _compile_display_name_pattern,
@@ -59,6 +59,7 @@ from ._telegram_messages import (
     _user_display_name,
     split_telegram_message,
 )
+from ._telegram_polling import TelegramPoller
 from ._telegram_transport import TELEGRAM_CAPTION_LIMIT, TelegramTransport
 
 _LOGGER = get_logger("channels.telegram")
@@ -87,9 +88,6 @@ _SEND_MAX_RETRIES = 3
 _CONNECT_RETRY_DELAYS = (1.0, 2.0, 4.0, 8.0, 15.0)
 # Retries of the webhook deletion polling starts with; initializing just reached Telegram.
 _BOOTSTRAP_RETRIES = 3
-# The update types the handlers consume. Telegram otherwise keeps the list the token
-# last asked for, which could leave out button taps.
-_ALLOWED_UPDATES = ("message", "callback_query")
 # Test seam: tests skip the connect retry waits.
 _sleep = asyncio.sleep
 
@@ -115,6 +113,7 @@ class TelegramChannelAdapter(ChannelAdapter):
             Callable[[InteractionEvent, InteractionResponder], Awaitable[bool]] | None
         ) = None,
         update_offset_store: UpdateOffsetStore | None = None,
+        capture_agent_identity: Callable[[str], str] | None = None,
     ) -> None:
         self._config = config
         self._retarget_keyboard = retarget_keyboard
@@ -135,13 +134,11 @@ class TelegramChannelAdapter(ChannelAdapter):
         # reload/disable needs no channel re-wiring — the next tap uses the current
         # registry. None means taps are always acknowledged but never dispatched.
         self._interaction_dispatcher = interaction_dispatcher
-        # Durable update-id watermark: Telegram redelivers unconfirmed updates
-        # after a restart; the store lets the adapter skip already-processed ones.
-        # None keeps dedup in-memory only (tests).
         self._update_offset_store = update_offset_store
-        self._last_update_id = -1
-        self._last_update_claimed_at = time.monotonic()
-        self._offset_save_tasks: set[asyncio.Task[None]] = set()
+        self._capture_agent_identity = capture_agent_identity
+        self._polling_task: asyncio.Task[None] | None = None
+        self._buffer_failure: BaseException | None = None
+        self._handlers: list[Any] = []
         self._engine = engine
 
         token = credential_resolver(config.token_env_var)
@@ -161,7 +158,10 @@ class TelegramChannelAdapter(ChannelAdapter):
         self._bot_username: str | None = None
         self._bot_address_patterns: tuple[re.Pattern[str], ...] = ()
         self._inbound = TelegramInboundBuffer(
-            config.id, self._engine.handle_inbound_text, self._engine.handle_inbound_media
+            config.id,
+            self._engine.handle_inbound_text,
+            self._engine.handle_inbound_media,
+            self._on_buffer_failure,
         )
 
     @override
@@ -176,11 +176,7 @@ class TelegramChannelAdapter(ChannelAdapter):
         polling_health = _PollingHealth(self._config.id, self._on_token_rejected)
         self._polling_health = polling_health
         application = self._build_application(telegram_ext, polling_health)
-        for handler in self._build_message_handlers(telegram_ext):
-            application.add_handler(handler)
-        # Without a registered handler PTB logs a failing update handler itself, with
-        # no Channel attribution.
-        application.add_error_handler(self._log_update_handler_error)
+        self._handlers = self._build_message_handlers(telegram_ext)
         self._application = application
         self._stop_event.clear()
 
@@ -189,29 +185,105 @@ class TelegramChannelAdapter(ChannelAdapter):
         # The identity feeds the addressing facts (@mention and visible-name detection,
         # reply-to-bot checks, /cmd@botname suffix parsing) for group gating.
         self._set_bot_identity(application.bot.bot)
-        self._last_update_id = await _STATE_IO_POOL.run(self._load_update_offset)
-        self._last_update_claimed_at = time.monotonic()
-        # A start failure reaches the supervisor's log; PTB's own text for a rejected
-        # token quotes the token, so its errors leave through the error boundary.
-        with _telegram_error_boundary(self._config.id):
-            await application.start()
-            updater = application.updater
-            if updater is None:
-                raise ChannelError("Telegram updater is unavailable")
-            # Polling first deletes any webhook, keeping pending updates. PTB then
-            # retries failed polls forever; the health reports outages instead of
-            # PTB's traceback on every attempt.
-            await updater.start_polling(
-                allowed_updates=list(_ALLOWED_UPDATES),
-                bootstrap_retries=_BOOTSTRAP_RETRIES,
-                error_callback=polling_health.failed,
+        store = self._update_offset_store
+        if self._bot_id is None or store is None or self._capture_agent_identity is None:
+            raise ChannelError(
+                "Telegram polling requires a bot identity and a durable Channel inbox"
             )
+        owner = await _STATE_IO_POOL.run(self._capture_agent_identity, self._config.agent_id)
+        inbox = store.telegram_inbox(self._config.id, self._bot_id, owner)
+        offset = await inbox.database.run_async(
+            store.load_update_offset, self._config.id, self._bot_id
+        )
+        for attempt in range(_BOOTSTRAP_RETRIES + 1):
+            try:
+                with _telegram_error_boundary(self._config.id):
+                    await application.bot.delete_webhook(drop_pending_updates=False)
+                break
+            except ChannelError as error:
+                if not error.retryable or attempt == _BOOTSTRAP_RETRIES:
+                    raise
+                await _sleep(max(2.0**attempt, error.retry_after or 0.0))
+        poller = TelegramPoller(
+            inbox,
+            application.bot,
+            polling_health,
+            self._inbox_payload,
+            self._dispatch_update,
+            self._inbound.wait_idle,
+        )
         self._report_connected()
+        await self._interrupt_reassigned_inputs(inbox)
+        task = asyncio.create_task(poller.run(offset), name=f"telegram:{self._config.id}:poll")
+        self._polling_task = task
+        task.add_done_callback(lambda _: self._stop_event.set())
         await self._stop_event.wait()
         if self._token_rejected:
             raise ChannelConfigError(
                 f"Telegram rejected the bot token while polling (channel={self._config.id})"
             )
+        if self._buffer_failure is not None:
+            raise self._buffer_failure
+        if task.done() and not task.cancelled():
+            await task
+
+    def _on_buffer_failure(self, error: BaseException) -> None:
+        self._buffer_failure = error
+        self._stop_event.set()
+
+    async def _interrupt_reassigned_inputs(self, inbox: TelegramInbox) -> None:
+        # Keep the old input away from the replacement Agent. Its allowed chat can
+        # receive an interruption notice without creating or touching a Session.
+        previous = await inbox.database.run_async(inbox.replaced_owner_inputs)
+        for (owner, target, thread), update_ids in previous.items():
+            claim = TelegramInboxClaim(replace(inbox, owner=owner), tuple(update_ids))
+            if target is None or not self._is_chat_allowed(target):
+                await claim.settle()
+                continue
+            conversation = replace(self._conversation_facts_for_target(target), thread_id=thread)
+            await self._engine.interrupt_inbound(
+                conversation,
+                claim,
+                "This chat now uses a different Agent. Please send your request again.",
+                bot_id=inbox.bot,
+            )
+
+    def _inbox_payload(self, update: Any) -> TelegramInput:
+        chat = getattr(update, "effective_chat", None)
+        if chat is None or not self._is_chat_allowed(str(chat.id)):
+            return TelegramInput(update.update_id, None)
+        raw: str = update.to_json()
+
+        def sensitive(value: Any) -> bool:
+            if isinstance(value, str):
+                return self._token in value or self._engine.is_sensitive_input_text(
+                    self._strip_bot_command_suffix(value.lstrip())
+                )
+            if isinstance(value, dict):
+                return any(sensitive(k) or sensitive(v) for k, v in value.items())
+            if isinstance(value, list):
+                return any(sensitive(v) for v in value)
+            return False
+
+        payload = None if sensitive(json.loads(raw)) else raw
+        conversation = self._conversation_facts(update)
+        if conversation is None:
+            return TelegramInput(update.update_id, payload)
+        message = update.effective_message
+        if not self._engine.should_respond(conversation, (message.text, message.caption)):
+            return TelegramInput(update.update_id, payload)
+        return TelegramInput(
+            update.update_id, payload, conversation.chat_id, conversation.thread_id
+        )
+
+    async def _dispatch_update(self, update: Any, claim: TelegramInboxClaim) -> None:
+        for handler in self._handlers:
+            if handler.check_update(update):
+                deferred = await handler.callback(update, claim)
+                if deferred:
+                    return
+                break
+        await claim.settle()
 
     async def _initialize(self, application: Any) -> None:
         """Initialize the application, riding out a network blip while connecting.
@@ -237,22 +309,9 @@ class TelegramChannelAdapter(ChannelAdapter):
                 await _sleep(wait)
 
     def _on_token_rejected(self) -> None:
-        # PTB ends polling on a rejected token and never retries; the adapter fails,
-        # so the supervisor reports the Channel and keeps retrying its start.
+        # Let the supervisor report the rejected credential and reconnect.
         self._token_rejected = True
         self._stop_event.set()
-
-    async def _log_update_handler_error(self, _update: object, context: Any) -> None:
-        # The update itself is never logged: it carries message text and platform ids.
-        error = getattr(context, "error", None)
-        _LOGGER.error(
-            "Telegram update handler failed (channel=%s error_type=%s)",
-            self._config.id,
-            type(error).__name__,
-            exc_info=(type(error), error, error.__traceback__)
-            if isinstance(error, BaseException)
-            else None,
-        )
 
     def _build_application(self, telegram_ext: Any, polling_health: _PollingHealth) -> Any:
         # AIORateLimiter paces outbound calls against Telegram's flood limits (~30 msg/s
@@ -332,25 +391,16 @@ class TelegramChannelAdapter(ChannelAdapter):
         self._stop_event.set()
         if self._polling_health is not None:
             self._polling_health.close()
-        application = self._application
-        if application is not None:
-            updater = application.updater
-            if updater is not None:
-                await self._run_lifecycle_step(updater.stop, "updater.stop")
-            # PTB drains pending updates here. Keep the bot available for their
-            # acknowledgements, then stop the workers those updates could create.
-            await self._run_lifecycle_step(application.stop, "application.stop")
+        task = self._polling_task
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            self._polling_task = None
         await self._stop_workers()
-        # Include saves scheduled by the final drained handlers.
-        try:
-            await self._await_offset_saves()
-        finally:
-            self._application = None
-            if application is not None:
-                await self._run_lifecycle_step(application.shutdown, "application.shutdown")
-                # Shutting down an application that never finished initializing
-                # leaves its bot's HTTP clients open; this closes them (else a no-op).
-                await self._run_lifecycle_step(application.bot.shutdown, "bot.shutdown")
+        application, self._application = self._application, None
+        if application is not None:
+            await self._run_lifecycle_step(application.shutdown, "application.shutdown")
+            await self._run_lifecycle_step(application.bot.shutdown, "bot.shutdown")
 
     @override
     async def send(
@@ -369,114 +419,28 @@ class TelegramChannelAdapter(ChannelAdapter):
 
     # -- Inbound handlers -----------------------------------------------------------------
 
-    def _load_update_offset(self) -> int:
-        # The watermark counts the update ids of one bot; without the bot's
-        # identity no stored watermark can be matched to it.
-        store = self._update_offset_store
-        bot_id = self._bot_id
-        if store is None or bot_id is None:
-            return -1
-        try:
-            return store.load_update_offset(self._config.id, bot_id)
-        except Exception as error:
-            _LOGGER.warning(
-                "Cannot load Telegram polling offset (channel=%s), starting empty: %s",
-                self._config.id,
-                error,
-            )
-            return -1
-
-    def _claim_update(self, update: Any) -> bool:
-        """Claim one delivered update; False means it was already processed.
-
-        Telegram redelivers every unconfirmed update after an adapter restart.
-        The in-memory watermark claims instantly (PTB processes updates
-        sequentially, so there is no concurrency to race); the durable save is
-        offloaded so the handler never awaits disk I/O. A crash between the
-        engine hand-off and the save can still redeliver that one message -
-        at-most-once here would instead drop user messages on the same crash.
-        """
-        update_id = getattr(update, "update_id", None)
-        if not isinstance(update_id, int) or isinstance(update_id, bool):
-            return True
-        now = time.monotonic()
-        if now - self._last_update_claimed_at >= TELEGRAM_UPDATE_OFFSET_TTL_SECONDS:
-            self._last_update_id = -1
-        if update_id <= self._last_update_id:
-            _LOGGER.debug(
-                "Skipping re-delivered Telegram update (channel=%s update_id=%s)",
-                self._config.id,
-                update_id,
-            )
-            return False
-        self._last_update_id = update_id
-        self._last_update_claimed_at = now
-        self._schedule_offset_save(update_id)
-        return True
-
-    def _schedule_offset_save(self, update_id: int) -> None:
-        store = self._update_offset_store
-        bot_id = self._bot_id
-        if store is None or bot_id is None:
-            return
-        task = asyncio.create_task(
-            _STATE_IO_POOL.run(store.save_update_offset, self._config.id, bot_id, update_id)
-        )
-        self._offset_save_tasks.add(task)
-        task.add_done_callback(self._on_offset_saved)
-
-    def _on_offset_saved(self, task: asyncio.Task[None]) -> None:
-        self._offset_save_tasks.discard(task)
-        if task.cancelled():
-            return
-        error = task.exception()
-        if error is not None:
-            _LOGGER.warning(
-                "Cannot persist Telegram polling offset (channel=%s): %s",
-                self._config.id,
-                error,
-            )
-
-    async def _await_offset_saves(self) -> None:
-        """Drain watermark saves before a replacement adapter can load its offset."""
-        if not self._offset_save_tasks:
-            return
-        saves = asyncio.gather(*self._offset_save_tasks, return_exceptions=True)
-        cancellation: asyncio.CancelledError | None = None
-        while not saves.done():
-            try:
-                await asyncio.shield(saves)
-            except asyncio.CancelledError as error:
-                # Shutdown cancellation must not cancel queued saves or detach a
-                # disk mutation that could race the replacement adapter's load.
-                cancellation = error
-        if cancellation is not None:
-            raise cancellation
-
     async def _handle_inbound_message(
         self,
         update: Any,
-        _context: Any,
-    ) -> None:
-        if not self._claim_update(update):
-            return
+        claim: TelegramInboxClaim | None,
+    ) -> bool:
 
         conversation = self._conversation_facts(update)
         if conversation is None:
-            return
+            return False
 
         if not self._is_chat_allowed(conversation.chat_id):
             self._record_denied_inbound(conversation, update)
-            return
+            return False
 
         message_text = _extract_message_text(update)
         if message_text is None:
-            return
+            return False
 
         message_text = self._strip_bot_command_suffix(message_text)
         message = getattr(update, "effective_message", None)
         if message is None:
-            return
+            return False
 
         # /start is Telegram's first-contact ritual in private chats; groups keep the
         # normal command/gating path (where an unknown /start is simply not addressed).
@@ -485,9 +449,9 @@ class TelegramChannelAdapter(ChannelAdapter):
             if start_payload is not None:
                 await self._inbound._flush_pending_forward_comment(conversation.chat_id)
                 await self._engine.trigger_internal_reply(
-                    conversation, _start_greeting_prompt(start_payload)
+                    conversation, _start_greeting_prompt(start_payload), inbox_claim=claim
                 )
-                return
+                return False
 
         # Commands must retain their immediate semantics. Normal text is held
         # for one short settle window because Telegram represents a comment entered in
@@ -499,10 +463,13 @@ class TelegramChannelAdapter(ChannelAdapter):
             and self._engine.is_command(message_text)
         ):
             await self._inbound._flush_pending_forward_comment(conversation.chat_id)
-            await self._engine.handle_inbound_text(conversation, message_text)
-            return
+            await self._engine.handle_inbound_text(conversation, message_text, inbox_claim=claim)
+            return False
 
-        await self._inbound._buffer_possible_forward_comment(conversation, message_text, message)
+        await self._inbound._buffer_possible_forward_comment(
+            conversation, message_text, message, claim
+        )
+        return True
 
     def _strip_bot_command_suffix(self, text: str) -> str:
         # Telegram group clients send commands as `/cmd@botusername`. Strip the suffix
@@ -518,21 +485,19 @@ class TelegramChannelAdapter(ChannelAdapter):
             return text
         return command + separator + remainder
 
-    async def _handle_inbound_media(self, update: Any, _context: Any) -> None:
-        if not self._claim_update(update):
-            return
+    async def _handle_inbound_media(self, update: Any, claim: TelegramInboxClaim | None) -> bool:
 
         conversation = self._conversation_facts(update)
         if conversation is None:
-            return
+            return False
 
         if not self._is_chat_allowed(conversation.chat_id):
             self._record_denied_inbound(conversation, update)
-            return
+            return False
 
         message = getattr(update, "effective_message", None)
         if message is None:
-            return
+            return False
 
         comment, conversation = await self._inbound._take_forward_comment_for_media(
             conversation, message
@@ -544,15 +509,19 @@ class TelegramChannelAdapter(ChannelAdapter):
                 conversation,
                 message,
                 comment=comment,
+                claim=claim,
             )
-            return
+            return True
 
-        await self._inbound.dispatch_media(conversation, (message,), comment)
+        await self._inbound.dispatch_media(
+            conversation, (message,), comment, [claim] if claim else []
+        )
+        return True
 
-    async def _handle_inbound_structured_message(self, update: Any, _context: Any) -> None:
+    async def _handle_inbound_structured_message(
+        self, update: Any, claim: TelegramInboxClaim | None
+    ) -> None:
         """Route a location/contact/poll message as rendered text into the engine."""
-        if not self._claim_update(update):
-            return
 
         conversation = self._conversation_facts(update)
         if conversation is None:
@@ -571,9 +540,9 @@ class TelegramChannelAdapter(ChannelAdapter):
             return
 
         await self._inbound._flush_pending_forward_comment(conversation.chat_id)
-        await self._engine.handle_inbound_text(conversation, rendered_text)
+        await self._engine.handle_inbound_text(conversation, rendered_text, inbox_claim=claim)
 
-    async def _handle_chat_migration(self, update: Any, _context: Any) -> None:
+    async def _handle_chat_migration(self, update: Any, claim: TelegramInboxClaim | None) -> None:
         """Adopt the new chat id when Telegram upgrades a group to a supergroup.
 
         The upgrade changes the chat id in place; without this the allowlist stops
@@ -602,7 +571,9 @@ class TelegramChannelAdapter(ChannelAdapter):
         else:
             return
 
-        if not await self._migration_is_current() or not await self._adopt_chat_migration(old, new):
+        if not await self._migration_is_current() or not await self._adopt_chat_migration(
+            old, new, require_persistence=claim is not None
+        ):
             return
         try:
             await self.send(_CHAT_MIGRATED_REPLY, str(new))
@@ -642,7 +613,9 @@ class TelegramChannelAdapter(ChannelAdapter):
             return True
         return False
 
-    async def _adopt_chat_migration(self, old: int, new: int) -> bool:
+    async def _adopt_chat_migration(
+        self, old: int, new: int, *, require_persistence: bool = False
+    ) -> bool:
         old_chat_id, new_chat_id = str(old), str(new)
         if old >= 0 or new >= 0 or old == new or old_chat_id not in self._allowed_chat_ids:
             return False
@@ -658,6 +631,8 @@ class TelegramChannelAdapter(ChannelAdapter):
         try:
             await self._engine.migrate_group_conversation(old_chat_id, new_chat_id)
         except Exception as error:
+            if require_persistence:
+                raise
             _LOGGER.error(
                 "Cannot bridge migrated chat conversation (channel=%s): %s",
                 self._config.id,
@@ -670,6 +645,8 @@ class TelegramChannelAdapter(ChannelAdapter):
             try:
                 await _STATE_IO_POOL.run(persister, old_chat_id, new_chat_id)
             except Exception as error:
+                if require_persistence:
+                    raise
                 _LOGGER.error(
                     "Cannot persist migrated chat id (channel=%s): %s",
                     self._config.id,
@@ -679,10 +656,10 @@ class TelegramChannelAdapter(ChannelAdapter):
 
         return True
 
-    async def _handle_unsupported_message_type(self, update: Any, _context: Any) -> None:
+    async def _handle_unsupported_message_type(
+        self, update: Any, claim: TelegramInboxClaim | None
+    ) -> None:
         """Reply to allowed chats that this message type cannot be processed yet."""
-        if not self._claim_update(update):
-            return
 
         conversation = self._conversation_facts(update)
         if conversation is None:
@@ -700,6 +677,8 @@ class TelegramChannelAdapter(ChannelAdapter):
         await self._inbound._flush_pending_forward_comment(conversation.chat_id)
         # Same reply semantics as engine replies: group replies reference the message
         # they answer, and the reply follows the message into its forum topic.
+        if claim and not await claim.settle():
+            return
         await self._transport.send_text(
             conversation.chat_id,
             _UNSUPPORTED_MESSAGE_TYPE_REPLY,
@@ -707,7 +686,7 @@ class TelegramChannelAdapter(ChannelAdapter):
             thread_id=conversation.thread_id,
         )
 
-    async def _handle_callback_query(self, update: Any, _context: Any) -> None:
+    async def _handle_callback_query(self, update: Any, claim: TelegramInboxClaim | None) -> None:
         """Turn a Telegram button tap (callback_query) into a dispatched interaction.
 
         Checklist item taps (reserved ``chk:``) flip their glyph in place and
@@ -718,10 +697,6 @@ class TelegramChannelAdapter(ChannelAdapter):
         exactly once — by the Run path, the checklist toggle, an extension handler,
         or the fallback here — so the tapper's spinner always stops.
         """
-        if not self._claim_update(update):
-            # A redelivered tap was answered before the restart; answering again
-            # would surface a stale toast for an already-consumed interaction.
-            return
 
         callback = getattr(update, "callback_query", None)
         if callback is None:
@@ -775,7 +750,9 @@ class TelegramChannelAdapter(ChannelAdapter):
             # legacy buttons keep the current Channel route. Only accepted or terminal
             # taps close the keyboard, while busy/denied taps remain retryable.
             try:
-                outcome = await self._engine.trigger_interaction_reply(conversation, event)
+                outcome = await self._engine.trigger_interaction_reply(
+                    conversation, event, inbox_claim=claim
+                )
             except Exception as error:
                 _LOGGER.error(
                     "Telegram Run-button handling failed (channel=%s): %s",
@@ -785,6 +762,8 @@ class TelegramChannelAdapter(ChannelAdapter):
                 )
                 with contextlib.suppress(ChannelError):
                     await responder.answer(_INTERACTION_UNAVAILABLE_REPLY, alert=True)
+                if claim is not None:
+                    raise
                 return
 
             answer_text = None
@@ -814,7 +793,12 @@ class TelegramChannelAdapter(ChannelAdapter):
             return
 
         if self._interaction_dispatcher is not None:
-            await self._interaction_dispatcher(event, responder)
+            async with self._engine.external_action(
+                conversation, claim, bot_id=self._bot_id
+            ) as admitted:
+                if not admitted:
+                    return
+                await self._interaction_dispatcher(event, responder)
         if not responder.answered:
             with contextlib.suppress(ChannelError):
                 await responder.answer()

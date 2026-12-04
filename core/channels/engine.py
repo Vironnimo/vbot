@@ -18,7 +18,8 @@ from __future__ import annotations
 import asyncio
 import time
 from collections import OrderedDict, deque
-from collections.abc import Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
@@ -28,6 +29,7 @@ from core.channels.adapter import (
     ChannelAccessRegistry,
     ConversationFacts,
     ConversationPointerStore,
+    InboundClaim,
     MessageFacts,
     PendingReplyStore,
     QuotedMessageFacts,
@@ -51,7 +53,7 @@ from core.runs import (
 )
 from core.secrets.detection import detect_api_keys
 from core.utils.logging import get_logger
-from core.utils.workers import settle_before_cancelling
+from core.utils.workers import finish_despite_cancel, settle_before_cancelling
 
 if TYPE_CHECKING:
     from core.attachments import AttachmentStore
@@ -157,7 +159,7 @@ class ChannelConversationEngine:
         # up; replies wait for a connected transport.
         self._observation_inbox = observation_inbox
         self._previous_observations = previous_observations
-        self._observation_recordings: set[asyncio.Task[None]] = set()
+        self._observation_recordings: set[asyncio.Task[bool]] = set()
         self._has_observations = False
         # Names this engine on the replies it records; the Channel's next engine
         # sends the ones it left.
@@ -237,6 +239,10 @@ class ChannelConversationEngine:
         """Return whether Chat recognizes text as a live Command without executing it."""
         return self._command_dispatcher.prepare(message_text) is not None
 
+    def is_sensitive_input_text(self, text: str) -> bool:
+        """Whether an adapter must keep this text out of its durable input buffer."""
+        return bool(detect_api_keys(text)) or self._text_carries_secret_argument(text)
+
     async def handle_inbound_text(
         self,
         conversation: ConversationFacts,
@@ -244,6 +250,7 @@ class ChannelConversationEngine:
         *,
         raw_message: Any | None = None,
         observed_context: Sequence[tuple[ConversationFacts, str]] = (),
+        inbox_claim: InboundClaim | None = None,
     ) -> bool:
         """Gate and admit text with optional bounded context; report admission."""
         conversation = await self._access._snapshot_group_sender(conversation)
@@ -281,6 +288,15 @@ class ChannelConversationEngine:
                 await self._send_command_unavailability(reply_plan, unavailable, removal)
                 return True
             if prepared_command.execution_mode == "immediate":
+                pending = None
+                if inbox_claim is not None:
+                    pending = self._replies.owe_admitted(
+                        _QueuedPreparedCommand(conversation, prepared_command),
+                        reply_plan,
+                        inbox_claim,
+                    )
+                    if not await finish_despite_cancel(pending.recorded):
+                        return True
                 route, reply_plan = await self._routing._prepare_inbound_route_async(conversation)
                 await self._execute_prepared_command(
                     prepared_command,
@@ -290,6 +306,7 @@ class ChannelConversationEngine:
                     self._routing._derive_session_id(conversation),
                     from_ingress=True,
                 )
+                await self._replies.settle_admitted(pending)
                 return True
             if not await self._enqueue_chat_work(
                 conversation.chat_id,
@@ -297,6 +314,7 @@ class ChannelConversationEngine:
                     conversation=conversation,
                     command=prepared_command,
                 ),
+                inbox_claim,
             ):
                 await self._reject_overflow(conversation)
                 return False
@@ -307,6 +325,7 @@ class ChannelConversationEngine:
                 return await self._enqueue_observed_message(
                     conversation,
                     _format_observed_message(conversation, message_text),
+                    inbox_claim=inbox_claim,
                 )
             return False
 
@@ -318,6 +337,7 @@ class ChannelConversationEngine:
                 raw_message=raw_message,
                 observed_context=await self._snapshot_observed_context(observed_context),
             ),
+            inbox_claim,
         ):
             await self._reject_overflow(conversation)
             return False
@@ -332,6 +352,7 @@ class ChannelConversationEngine:
         companion_message_id: str | None = None,
         message_ids: tuple[str | None, ...] | None = None,
         observed_context: Sequence[tuple[ConversationFacts, str]] = (),
+        inbox_claim: InboundClaim | None = None,
     ) -> bool:
         """Gate and admit media with optional bounded context; report admission."""
         conversation = await self._access._snapshot_group_sender(conversation)
@@ -376,7 +397,10 @@ class ChannelConversationEngine:
                     notes.append(_format_observed_message(conversation, body))
                 if notes:
                     return await self._enqueue_observed_message(
-                        conversation, notes[0], following_notes=tuple(notes[1:])
+                        conversation,
+                        notes[0],
+                        following_notes=tuple(notes[1:]),
+                        inbox_claim=inbox_claim,
                     )
             return False
 
@@ -389,6 +413,7 @@ class ChannelConversationEngine:
                 companion_text=normalized_companion,
                 observed_context=await self._snapshot_observed_context(observed_context),
             ),
+            inbox_claim,
         ):
             await self._reject_overflow(conversation)
             return False
@@ -450,7 +475,51 @@ class ChannelConversationEngine:
             )
         return tuple(observed)
 
-    async def trigger_internal_reply(self, conversation: ConversationFacts, prompt: str) -> bool:
+    async def interrupt_inbound(
+        self, conversation: ConversationFacts, claim: InboundClaim, message: str, *, bot_id: int
+    ) -> None:
+        """Consume an input and durably send its interruption notice to its source."""
+        plan = self._routing._reply_plan_for(conversation)
+        pending = self._replies.owe_admitted(
+            None, plan, claim, recovery_notice=message, recovery_bot_id=bot_id
+        )
+        if await finish_despite_cancel(pending.recorded):
+            self._replies.spawn(self._replies.answer_admitted(pending, plan, message))
+
+    @asynccontextmanager
+    async def external_action(
+        self, conversation: ConversationFacts, claim: InboundClaim | None, *, bot_id: int | None
+    ) -> AsyncIterator[bool]:
+        """Admit a button action once and report uncertainty if its handler is interrupted."""
+        if claim is None:
+            yield True
+            return
+        plan = self._routing._reply_plan_for(conversation)
+        notice = (
+            "vBot was interrupted while handling this button. "
+            "Check whether the action completed before trying it again."
+        )
+        pending = self._replies.owe_admitted(
+            None, plan, claim, recovery_notice=notice, recovery_bot_id=bot_id
+        )
+        if not await finish_despite_cancel(pending.recorded):
+            yield False
+            return
+        try:
+            yield True
+        except BaseException:
+            self._replies.spawn(self._replies.answer_admitted(pending, plan, notice))
+            raise
+        else:
+            await self._replies.settle_admitted(pending)
+
+    async def trigger_internal_reply(
+        self,
+        conversation: ConversationFacts,
+        prompt: str,
+        *,
+        inbox_claim: InboundClaim | None = None,
+    ) -> bool:
         """Queue an internal note-driven Run whose reply goes back to the conversation.
 
         Platform rituals such as Telegram's ``/start`` use this: the prompt is
@@ -461,6 +530,7 @@ class ChannelConversationEngine:
         if await self._enqueue_chat_work(
             conversation.chat_id,
             _QueuedInternalPrompt(conversation=conversation, prompt=prompt),
+            inbox_claim,
         ):
             return True
         await self._reject_overflow(conversation)
@@ -470,6 +540,8 @@ class ChannelConversationEngine:
         self,
         conversation: ConversationFacts,
         event: InteractionEvent,
+        *,
+        inbox_claim: InboundClaim | None = None,
     ) -> InteractionTriggerStatus:
         """Wake the agent from a run-triggering button tap (reserved ``run:`` prefix).
 
@@ -496,6 +568,7 @@ class ChannelConversationEngine:
                     prompt=_format_interaction_note(conversation, event),
                     retry_keyboard=_interaction_retry_keyboard(event),
                 ),
+                inbox_claim,
             ):
                 return "enqueued"
             await self._reject_overflow(conversation)
@@ -528,6 +601,7 @@ class ChannelConversationEngine:
                     binding_id,
                     platform_target=conversation.chat_id,
                     thread_id=conversation.thread_id,
+                    delivery_key=inbox_claim.key if inbox_claim is not None else None,
                 )
 
             def point_at_origin(origin_session_id: str) -> None:
@@ -586,9 +660,13 @@ class ChannelConversationEngine:
                         binding_id=claim.binding.id,
                         retry_keyboard=_interaction_retry_keyboard(event),
                     ),
+                    inbox_claim,
                 )
                 if admitted:
-                    self._retained_run_button_claims.add(binding_id)
+                    if self._stopped:
+                        registry.finish_run_button_claim(self._config.id, binding_id)
+                    else:
+                        self._retained_run_button_claims.add(binding_id)
                     return "enqueued"
             finally:
                 try:
@@ -609,13 +687,19 @@ class ChannelConversationEngine:
     # -- Queue / workers --------------------------------------------------------------
 
     async def _enqueue_observed_message(
-        self, conversation: ConversationFacts, note: str, *, following_notes: tuple[str, ...] = ()
+        self,
+        conversation: ConversationFacts,
+        note: str,
+        *,
+        following_notes: tuple[str, ...] = (),
+        inbox_claim: InboundClaim | None = None,
     ) -> bool:
         if await self._enqueue_chat_work(
             conversation.chat_id,
             _QueuedObservedMessage(
                 conversation=conversation, note=note, following_notes=following_notes
             ),
+            inbox_claim,
         ):
             return True
         _LOGGER.warning(
@@ -624,13 +708,17 @@ class ChannelConversationEngine:
         )
         return False
 
-    async def _enqueue_chat_work(self, platform_target: str, queued: _QueuedWork) -> bool:
+    async def _enqueue_chat_work(
+        self, platform_target: str, queued: _QueuedWork, inbox_claim: InboundClaim | None = None
+    ) -> bool:
         # Durable admission yields; retain arrival order across those worker hops.
         lock = self._ingress_locks.setdefault(platform_target, asyncio.Lock())
         async with lock:
-            return await self._admit_chat_work(platform_target, queued)
+            return await self._admit_chat_work(platform_target, queued, inbox_claim)
 
-    async def _admit_chat_work(self, platform_target: str, queued: _QueuedWork) -> bool:
+    async def _admit_chat_work(
+        self, platform_target: str, queued: _QueuedWork, inbox_claim: InboundClaim | None
+    ) -> bool:
         """Admit one channel item before it reaches the per-chat FIFO.
 
         The Run manager owns the bounded waiting-work accounting. This ingress
@@ -655,9 +743,18 @@ class ChannelConversationEngine:
             None
             if isinstance(queued, _QueuedObservedMessage)
             else self._replies.owe_admitted(
-                queued, self._routing._reply_plan_for(queued.conversation)
+                queued, self._routing._reply_plan_for(queued.conversation), inbox_claim
             )
         )
+        if pending is not None and inbox_claim is not None:
+            try:
+                claimed = await finish_despite_cancel(pending.recorded)
+            except BaseException:
+                self._trigger_service.release_waiting_work(admission)
+                raise
+            if not claimed or self._stopped:
+                self._trigger_service.release_waiting_work(admission)
+                return True
         observations = (
             (queued,)
             if isinstance(queued, _QueuedObservedMessage)
@@ -669,12 +766,16 @@ class ChannelConversationEngine:
             self._has_observations = True
             recording = asyncio.create_task(
                 self._observation_inbox.record(
-                    self._owner, self._config, self._routing, observations
+                    self._owner,
+                    self._config,
+                    self._routing,
+                    observations,
+                    inbox_claim if pending is None else None,
                 )
             )
             self._observation_recordings.add(recording)
             try:
-                await asyncio.shield(recording)
+                observed = await asyncio.shield(recording)
             except Exception:
                 self._trigger_service.release_waiting_work(admission)
                 await self._replies.settle_admitted(pending)
@@ -685,7 +786,7 @@ class ChannelConversationEngine:
             finally:
                 if recording.done():
                     self._observation_recordings.discard(recording)
-            if self._stopped:
+            if not observed or self._stopped:
                 self._trigger_service.release_waiting_work(admission)
                 return True
 

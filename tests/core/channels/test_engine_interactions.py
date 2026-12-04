@@ -36,6 +36,7 @@ from .engine_test_support import (
     make_conversation,
     make_engine,
     make_new_only_dispatcher,
+    stored_telegram_update,
 )
 
 _ANCHOR = SessionAddress(project_id=None, agent_id="assistant", session_id=SESSION_ID)
@@ -262,7 +263,19 @@ async def test_bound_tap_repoints_conversation_and_orders_followup_in_origin_ses
     )
     conversation = make_conversation(kind="direct", user_id=50)
 
-    outcome = await engine.trigger_interaction_reply(conversation, event)
+    receipt = stored_telegram_update(tmp_path)
+    # The previous process consumed the binding and stopped before FIFO admission.
+    prior = storage.claim_run_button_binding(
+        "tg-assistant",
+        "binding-1",
+        platform_target="12345",
+        thread_id=None,
+        delivery_key=receipt.key,
+    )
+    assert prior.status == "claimed"
+    storage.finish_run_button_claim("tg-assistant", "binding-1")
+    assert await engine.trigger_interaction_reply(conversation, event) == "already_handled"
+    outcome = await engine.trigger_interaction_reply(conversation, event, inbox_claim=receipt)
     await engine.handle_inbound_text(conversation, "den rest kannst du löschen")
     await drain(engine, 12345)
 
@@ -278,6 +291,10 @@ async def test_bound_tap_repoints_conversation_and_orders_followup_in_origin_ses
 
     assert await engine.trigger_interaction_reply(conversation, event) == "already_handled"
     assert len(trigger_mock.await_args_list) == 2
+    assert (
+        await engine.trigger_interaction_reply(conversation, event, inbox_claim=receipt)
+        == "already_handled"
+    )
     now += state_module.RUN_BUTTON_RETENTION
     assert storage.prune_run_button_bindings() == 1
     assert await engine.trigger_interaction_reply(conversation, event) == "unavailable"

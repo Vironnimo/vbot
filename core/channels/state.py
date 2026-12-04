@@ -45,9 +45,10 @@ from core.channels._access_state import (
 from core.channels._email_state import EmailMailState
 from core.channels._member_tools import DEFAULT_MEMBER_TOOLS, normalize_member_tools
 from core.channels._state_schema import DATABASE_NAME, channel_database_spec
+from core.channels._telegram_inbox import TelegramInbox, offset_cutoff, write_offset
 from core.channels._telegram_messages import telegram_binding_target
 from core.channels.adapter import (
-    TELEGRAM_UPDATE_OFFSET_TTL_SECONDS,
+    InboundClaim,
     PendingReply,
     ReplyPlanFacts,
     RouteFacts,
@@ -672,6 +673,7 @@ class ChannelStateStore:
         *,
         platform_target: str,
         thread_id: str | None,
+        delivery_key: str | None = None,
     ) -> RunButtonClaim:
         """Consume a binding once, when its original target and thread tap a Run button.
 
@@ -688,9 +690,10 @@ class ChannelStateStore:
             if binding.platform_target != platform_target or binding.thread_id != thread_id:
                 return RunButtonClaim(status="target_mismatch", binding=binding)
             claimed = connection.execute(
-                "UPDATE channel_run_buttons SET consumed_at = ? "
-                "WHERE channel_id = ? AND binding_id = ? AND consumed_at IS NULL",
-                (utc_now_timestamp(), normalized_id, binding_id),
+                "UPDATE channel_run_buttons SET consumed_at = ?, consumed_by_delivery = ? "
+                "WHERE channel_id = ? AND binding_id = ? "
+                "AND (consumed_at IS NULL OR consumed_by_delivery = ?)",
+                (utc_now_timestamp(), delivery_key, normalized_id, binding_id, delivery_key),
             ).rowcount
             if claimed != 1:
                 return RunButtonClaim(status="consumed", binding=binding)
@@ -764,7 +767,7 @@ class ChannelStateStore:
 
         def restore(connection: sqlite3.Connection) -> bool:
             restored = connection.execute(
-                "UPDATE channel_run_buttons SET consumed_at = NULL "
+                "UPDATE channel_run_buttons SET consumed_at = NULL, consumed_by_delivery = NULL "
                 "WHERE channel_id = ? AND binding_id = ?",
                 (normalized_id, binding_id),
             ).rowcount
@@ -859,26 +862,40 @@ class ChannelStateStore:
 
         return await self._database.read_async(read)
 
-    def owe_reply(self, channel_id: str, reply: PendingReply) -> None:
+    def owe_reply(
+        self, channel_id: str, reply: PendingReply, *, inbox_claim: InboundClaim | None = None
+    ) -> bool:
         """Record a reply the Channel owes, or replace the one recorded under its id."""
         normalized_id = _normalize_channel_id(channel_id)
         plan = reply.reply_plan
         route = reply.route
 
-        def owe(connection: sqlite3.Connection) -> None:
+        def owe(connection: sqlite3.Connection) -> bool:
             _registered_self_user_id(connection, normalized_id)
+            if inbox_claim is not None:
+                if not inbox_claim(connection):
+                    return False
+                if reply.binding_id is not None:
+                    connection.execute(
+                        "UPDATE channel_run_buttons SET consumed_by_delivery = NULL "
+                        "WHERE channel_id = ? AND binding_id = ? AND consumed_by_delivery = ?",
+                        (normalized_id, reply.binding_id, inbox_claim.key),
+                    )
             connection.execute(
                 "INSERT INTO channel_pending_replies (channel_id, reply_id, platform_target, "
                 "thread_id, reply_to_message_id, agent_id, session_id, run_id, binding_id, "
-                "owner, created_at, sending_at, retry_keyboard_json) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?) "
+                "owner, created_at, sending_at, retry_keyboard_json, "
+                "recovery_notice, recovery_bot_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?) "
                 "ON CONFLICT (channel_id, reply_id) DO UPDATE SET "
                 "platform_target = excluded.platform_target, thread_id = excluded.thread_id, "
                 "reply_to_message_id = excluded.reply_to_message_id, "
                 "agent_id = excluded.agent_id, session_id = excluded.session_id, "
                 "run_id = excluded.run_id, binding_id = "
                 "COALESCE(excluded.binding_id, channel_pending_replies.binding_id), "
-                "owner = excluded.owner, retry_keyboard_json = excluded.retry_keyboard_json",
+                "owner = excluded.owner, retry_keyboard_json = excluded.retry_keyboard_json, "
+                "recovery_notice = excluded.recovery_notice, "
+                "recovery_bot_id = excluded.recovery_bot_id",
                 (
                     normalized_id,
                     reply.id,
@@ -896,10 +913,14 @@ class ChannelStateStore:
                         if reply.retry_keyboard is not None
                         else None
                     ),
+                    reply.recovery_notice,
+                    reply.recovery_bot_id,
                 ),
             )
 
-        self._database.write(owe)
+            return True
+
+        return self._database.write(owe)
 
     def claim_reply(self, channel_id: str, reply_id: str) -> bool:
         """Mark a recorded reply as being sent; False when it is gone or already claimed."""
@@ -976,7 +997,8 @@ class ChannelStateStore:
             ).rowcount
             rows = connection.execute(
                 "SELECT reply_id, platform_target, thread_id, reply_to_message_id, agent_id, "
-                "session_id, run_id, binding_id, owner, created_at, retry_keyboard_json, retry_at "
+                "session_id, run_id, binding_id, owner, created_at, retry_keyboard_json, "
+                "retry_at, recovery_notice, recovery_bot_id "
                 "FROM channel_pending_replies "
                 "WHERE channel_id = ? AND owner != ? ORDER BY created_at, reply_id",
                 (normalized_id, owner),
@@ -986,6 +1008,14 @@ class ChannelStateStore:
         return self._database.write(take)
 
     # -- Telegram polling watermark ---------------------------------------------------
+
+    def telegram_inbox(self, channel_id: str, bot_id: int, owner: str) -> TelegramInbox:
+        return TelegramInbox(
+            self._database,
+            _normalize_channel_id(channel_id),
+            _telegram_id(bot_id, "Telegram bot id", minimum=1),
+            owner,
+        )
 
     def load_update_offset(self, channel_id: str, bot_id: int) -> int:
         """Return the bot's fresh update high-water mark; 0 if unknown, expired or another bot's."""
@@ -997,7 +1027,7 @@ class ChannelStateStore:
                 "WHERE channel_id = ?",
                 (normalized_id,),
             ).fetchone()
-        if row is None or row[0] != normalized_bot_id or row[2] <= _polling_expiry_cutoff():
+        if row is None or row[0] != normalized_bot_id or row[2] <= offset_cutoff():
             return 0
         return int(row[1])
 
@@ -1006,22 +1036,10 @@ class ChannelStateStore:
         normalized_id = _normalize_channel_id(channel_id)
         normalized_bot_id = _telegram_id(bot_id, "Telegram bot id", minimum=1)
         normalized_update_id = _telegram_id(update_id, "Telegram update id", minimum=0)
-        updated_at = utc_now_timestamp()
-        cutoff = _polling_expiry_cutoff()
 
         def save(connection: sqlite3.Connection) -> None:
             _registered_self_user_id(connection, normalized_id)
-            connection.execute(
-                "INSERT INTO channel_polling (channel_id, bot_id, last_update_id, updated_at) "
-                "VALUES (?, ?, ?, ?) "
-                "ON CONFLICT (channel_id) DO UPDATE SET "
-                "bot_id = excluded.bot_id, last_update_id = excluded.last_update_id, "
-                "updated_at = excluded.updated_at "
-                "WHERE channel_polling.bot_id IS NOT excluded.bot_id "
-                "OR excluded.last_update_id > channel_polling.last_update_id "
-                "OR channel_polling.updated_at <= ?",
-                (normalized_id, normalized_bot_id, normalized_update_id, updated_at, cutoff),
-            )
+            write_offset(connection, normalized_id, normalized_bot_id, normalized_update_id)
 
         self._database.write(save)
 
@@ -1040,6 +1058,8 @@ def _pending_reply(channel_id: str, row: tuple[Any, ...]) -> PendingReply:
         created_at,
         retry_keyboard_json,
         retry_at,
+        recovery_notice,
+        recovery_bot_id,
     ) = row
     return PendingReply(
         id=str(reply_id),
@@ -1059,13 +1079,9 @@ def _pending_reply(channel_id: str, row: tuple[Any, ...]) -> PendingReply:
         run_id=run_id,
         binding_id=binding_id,
         retry_at=retry_at,
+        recovery_notice=recovery_notice,
+        recovery_bot_id=recovery_bot_id,
         retry_keyboard=json.loads(retry_keyboard_json) if retry_keyboard_json is not None else None,
-    )
-
-
-def _polling_expiry_cutoff() -> str:
-    return format_canonical_timestamp(
-        datetime.now(UTC) - timedelta(seconds=TELEGRAM_UPDATE_OFFSET_TTL_SECONDS)
     )
 
 

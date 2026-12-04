@@ -17,6 +17,7 @@ from core.attachments import AttachmentStore
 from core.channels import ChannelConfig
 from core.channels._member_tools import DEFAULT_MEMBER_TOOLS
 from core.channels._observations import ChannelObservationInbox
+from core.channels._telegram_inbox import TelegramInboxClaim, TelegramInput
 from core.channels.adapter import (
     ChannelAccessRegistry,
     ChannelAdapter,
@@ -86,6 +87,13 @@ def make_sessions(data_dir: Path) -> ChatSessionManager:
     sessions = ChatSessionManager(data_dir)
     _STORE_CLEANUP.callback(sessions.close)
     return sessions
+
+
+def stored_telegram_update(data_dir: Path) -> TelegramInboxClaim:
+    """The same claim a Telegram handler carries from its persisted update."""
+    inbox = channel_state(data_dir).telegram_inbox("tg-assistant", 17, "original-owner")
+    inbox.receive([TelegramInput(42, "{}")])
+    return TelegramInboxClaim(inbox, (42,))
 
 
 def channel_state(data_dir: Path, *channel_ids: str) -> ChannelStateStore:

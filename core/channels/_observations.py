@@ -11,7 +11,7 @@ import json
 from dataclasses import asdict, dataclass, fields
 from typing import TYPE_CHECKING, Any
 
-from core.channels.adapter import ConversationFacts
+from core.channels.adapter import ConversationFacts, InboundClaim
 from core.channels.config import ChannelConfig, ChannelError
 from core.sessions.errors import SessionNotFoundError
 from core.utils.logging import get_logger
@@ -60,7 +60,8 @@ class ChannelObservationInbox:
         config: ChannelConfig,
         routing: ChannelSessionRouting,
         observations: Sequence[_QueuedObservedMessage],
-    ) -> None:
+        inbox_claim: InboundClaim | None = None,
+    ) -> bool:
         """Persist admission before the adapter may acknowledge any observed context."""
         rows = []
         for observed in observations:
@@ -90,7 +91,9 @@ class ChannelObservationInbox:
                 )
             )
 
-        def insert(connection: Any) -> None:
+        def insert(connection: Any) -> bool:
+            if inbox_claim is not None and not inbox_claim(connection):
+                return False
             latest = connection.execute(
                 "SELECT COALESCE(MAX(admission_order), 0) FROM channel_observation_inbox"
             ).fetchone()[0]
@@ -102,7 +105,9 @@ class ChannelObservationInbox:
                 [(*row, latest + index + 1) for index, row in enumerate(rows)],
             )
 
-        await self._state.database.write_async(insert)
+            return True
+
+        return await self._state.database.write_async(insert)
 
     async def _get(self, delivery_id: str) -> _Observation | None:
         rows = await self._state.database.read_async(

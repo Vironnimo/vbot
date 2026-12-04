@@ -29,6 +29,7 @@ from core.tools.availability import ToolAccess
 from .engine_test_support import (
     QUEUE_DRAIN_TIMEOUT_SECONDS,
     MemoryChannelAccessRegistry,
+    channel_state,
     connect,
     drain,
     ending_engine_on_stop,
@@ -379,7 +380,8 @@ def make_adapter(
         attachment_store=attachment_store,
         chat_migration_persister=chat_migration_persister,
         interaction_dispatcher=interaction_dispatcher,
-        update_offset_store=update_offset_store,
+        update_offset_store=update_offset_store or channel_state(tmp_path, config.id),
+        capture_agent_identity=lambda _id: "original-owner",
     )
     # The Channel service connects the engine once the adapter reports its connection.
     adapter.observe_connection(lambda: engine.set_connected(True))

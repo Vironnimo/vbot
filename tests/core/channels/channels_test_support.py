@@ -33,6 +33,9 @@ class AgentStoreStub:
     def __init__(self, *, known_agent_ids: set[str] | None = None) -> None:
         self._known_agent_ids = set(known_agent_ids or {"assistant"})
 
+    def capture_creation_identity(self, agent_id: str) -> str:
+        return str(self.get(agent_id).id)
+
     def get(self, agent_id: str) -> SimpleNamespace:
         if agent_id == "librarian":
             return SimpleNamespace(id=agent_id, name="Librarian", builtin="librarian")

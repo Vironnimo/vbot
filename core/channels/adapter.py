@@ -18,7 +18,10 @@ from core.tools.availability import ToolAccess
 from core.utils.retry import retry_async
 
 if TYPE_CHECKING:
+    import sqlite3
+
     from core.attachments import AttachmentRecord
+    from core.channels._telegram_inbox import TelegramInbox
     from core.channels.config import ChannelConfig
 
 # Denied inbound chats are kept for operator visibility only; the bound keeps the
@@ -67,6 +70,7 @@ class RunButtonBindingRegistry(Protocol):
         *,
         platform_target: str,
         thread_id: str | None,
+        delivery_key: str | None = None,
     ) -> RunButtonClaim: ...
 
     def restore_run_button_binding(self, channel_id: str, binding_id: str) -> bool: ...
@@ -91,20 +95,11 @@ TELEGRAM_UPDATE_OFFSET_TTL_SECONDS = 48 * 60 * 60
 
 
 class UpdateOffsetStore(Protocol):
-    """Durable polling-offset seam for long-polling adapters (Telegram).
+    """Bot-scoped durable inbox and last confirming polling offset."""
 
-    Long-polling platforms redeliver unconfirmed updates after an adapter
-    restart; without a persisted watermark every restart replays recent inbound
-    messages as duplicate Runs. The adapter claims each delivered update id and
-    skips ids at or below the persisted high-water mark while it is fresh.
-    Storage and live adapters expire idle watermarks so randomized ids remain usable.
-    Update ids count per bot, so a watermark applies only to the bot it names;
-    another bot's watermark reads as 0.
-    """
+    def telegram_inbox(self, channel_id: str, bot_id: int, owner: str) -> TelegramInbox: ...
 
     def load_update_offset(self, channel_id: str, bot_id: int) -> int: ...
-
-    def save_update_offset(self, channel_id: str, bot_id: int, update_id: int) -> None: ...
 
 
 class ChannelAccessRegistry(Protocol):
@@ -197,6 +192,21 @@ class PendingReply:
     # payload fields when this durable record is read and written again.
     retry_keyboard: dict[str, Any] | None = None
     retry_at: str | None = None
+    recovery_notice: str | None = None
+    recovery_bot_id: int | None = None
+
+
+class InboundClaim(Protocol):
+    """Transfer a stored delivery inside the transaction that admits its work."""
+
+    @property
+    def key(self) -> str:
+        """Stable identity of this delivery within its Channel."""
+        ...
+
+    def __call__(self, connection: sqlite3.Connection, /) -> bool:
+        """Consume every expected inbox row; return False if already consumed."""
+        ...
 
 
 class PendingReplyStore(Protocol):
@@ -208,7 +218,9 @@ class PendingReplyStore(Protocol):
     methods block; async callers run them through :meth:`run_async`.
     """
 
-    def owe_reply(self, channel_id: str, reply: PendingReply) -> None: ...
+    def owe_reply(
+        self, channel_id: str, reply: PendingReply, *, inbox_claim: InboundClaim | None = None
+    ) -> bool: ...
 
     def claim_reply(self, channel_id: str, reply_id: str) -> bool: ...
 

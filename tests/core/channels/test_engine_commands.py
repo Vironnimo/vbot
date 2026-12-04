@@ -33,6 +33,7 @@ from .engine_test_support import (
     make_conversation,
     make_engine,
     make_new_only_dispatcher,
+    stored_telegram_update,
 )
 
 
@@ -67,7 +68,11 @@ async def test_commands_execute_through_chat_and_reply_without_a_run(
         command_dispatcher=_workflow_dispatcher(handler, execution_mode=execution_mode),
     )
 
-    await engine.handle_inbound_text(make_conversation(), "/workflow keep the API design")
+    claim = stored_telegram_update(tmp_path)
+    for _ in range(2):
+        await engine.handle_inbound_text(
+            make_conversation(), "/workflow keep the API design", inbox_claim=claim
+        )
     await drain(engine, 12345)
 
     [context] = contexts
