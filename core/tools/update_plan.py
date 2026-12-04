@@ -52,8 +52,10 @@ UPDATE_PLAN_TOOL_PARAMETERS: Final[JsonObject] = {
 UPDATE_PLAN_PROMPT_BLOCK: Final = (
     "## Plans\n\n"
     "When a task takes several steps, call update_plan with all of them before you "
-    "start the first. Keep the step you work on in_progress and mark each step completed "
-    "as soon as it is done. Skip the plan for questions and one-step tasks."
+    "start the first. The user follows your progress in this plan, so mark each step "
+    "completed as soon as it is done and the next one in_progress, in the same response "
+    "as the first tool call of that next step. Skip the plan for questions and one-step "
+    "tasks."
 )
 
 _CONTRACT = compile_tool_contract(

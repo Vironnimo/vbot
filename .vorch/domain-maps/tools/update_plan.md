@@ -68,7 +68,7 @@ Composer and inputs -> Plan).
 
 ## Agent-facing text
 
-Approved by the user on 2026-12-04. The prompt block keeps when to plan; the
+Approved by the user on 2026-12-04; the block's second sentence was revised and approved after the eval of the same day. The prompt block keeps when to plan; the
 definition keeps what a call does.
 
 | Text | Reason |
@@ -78,7 +78,7 @@ definition keeps what a call does.
 | Summary `Track a step-by-step plan for the current task.` | Required for loadable Tools when an Agent's `always_loaded` list leaves it out (`tools/load_tools.md`). |
 | `plan` has no text | Its earlier text `Every step of the task in order, with its current status.` repeated the replace sentence above; the name, type and `required` list carry the rest (review 2026-12-04). |
 | Block `When a task takes several steps, call update_plan with all of them before you start the first.` | Users observed vBot Agents stopping after the first part of multi-step tasks (2026-12-03); a plan written up front makes the remaining work explicit for the Agent and for the end-of-Run check. |
-| Block `Keep the step you work on in_progress and mark each step completed as soon as it is done.` | Keeps the shown plan current; without it Agents mark everything completed at the end or never (Claude Code's TodoWrite guidance makes the same point). |
+| Block `The user follows your progress in this plan, so mark each step completed as soon as it is done and the next one in_progress, in the same response as the first tool call of that next step.` | Keeps the shown plan current. Its earlier form (`Keep the step you work on in_progress and mark each step completed as soon as it is done.`) left 3 of 4 planned eval runs ticking everything off only at the end (2026-12-04), and a stale plan then triggered the open-steps note. The reason (the user watches the plan) and the same-response call, which costs no extra round trip, follow the Claude desktop app's own task-list guidance. |
 | Block `Skip the plan for questions and one-step tasks.` | Without a scope the first sentence triggers plans for trivial turns, costing a round trip and display noise (F6). |
 | Results `Plan updated: ...` / `Plan cleared.` | Confirm the effect with the progress count, so the Agent need not reread or repeat the call (F4). |
 | `Left out as cancelled: "<step>".` | Reports the interpretation of a cancelled status, so the Agent knows the step is gone rather than open. |
