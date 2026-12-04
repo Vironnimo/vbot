@@ -56,7 +56,7 @@ class ComputerInfo:
 @dataclass(eq=False)
 class ComputerConnection:
     info: ComputerInfo
-    outgoing: asyncio.Queue[dict[str, Any] | None] = field(
+    outgoing: asyncio.Queue[tuple[str, str] | None] = field(
         default_factory=lambda: asyncio.Queue(maxsize=128)
     )
     pending: dict[str, asyncio.Future[dict[str, Any]]] = field(default_factory=dict)
@@ -65,6 +65,26 @@ class ComputerConnection:
     @property
     def closed(self) -> bool:
         return self.ended.is_set()
+
+
+def _call_frame_fits(frame: str, request: dict[str, Any]) -> bool:
+    """Keep the original limit on the spaced, ASCII-escaped form of a call."""
+    length = len(frame)
+    if length > MAX_FRAME_BYTES:
+        return False
+    # One non-BMP character can become two six-character escapes. Everything
+    # else, including separators with an added space, expands less.
+    if length <= MAX_FRAME_BYTES // 12:
+        return True
+    # DEL is ASCII but still escapes in the admission form.
+    if frame.isascii() and "\x7f" not in frame:
+        if length <= MAX_FRAME_BYTES // 2:
+            return True
+        # Count separators even inside strings for a cheap upper bound.
+        upper_bound = length + frame.count(",") + frame.count(":")
+        if upper_bound <= MAX_FRAME_BYTES:
+            return True
+    return len(json.dumps(request, ensure_ascii=True)) <= MAX_FRAME_BYTES
 
 
 class ComputerRegistry:
@@ -447,7 +467,8 @@ class ComputerRegistry:
             "operation": operation,
             "params": params,
         }
-        if len(json.dumps(request, ensure_ascii=True)) > MAX_FRAME_BYTES:
+        frame = json.dumps(request, separators=(",", ":"), ensure_ascii=False)
+        if not _call_frame_fits(frame, request):
             raise ComputerError(
                 "computer_request_too_large",
                 "The computer request is too large. Nothing was sent; split it into smaller calls.",
@@ -455,7 +476,7 @@ class ComputerRegistry:
         future: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
         connection.pending[request_id] = future
         try:
-            connection.outgoing.put_nowait(request)
+            connection.outgoing.put_nowait((request_id, frame))
             async with asyncio.timeout(timeout):
                 return await future
         except asyncio.QueueFull as error:

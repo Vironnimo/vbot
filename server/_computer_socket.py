@@ -147,10 +147,12 @@ async def _receive(websocket: Any, *, binary_results: bool = False) -> Any:
 
 async def _send(websocket: Any, connection: ComputerConnection) -> None:
     while not connection.closed:
-        message = await connection.outgoing.get()
-        if message is None:
+        outgoing = await connection.outgoing.get()
+        if outgoing is None:
             return
-        future = connection.pending.get(message["id"])
+        request_id, frame = outgoing
+        future = connection.pending.get(request_id)
         if future is None or future.cancelled():
             continue
-        await _write(websocket, message)
+        async with asyncio.timeout(_WRITE_TIMEOUT):
+            await websocket.send_text(frame)

@@ -22,6 +22,7 @@ from core.tools import _code_process
 from core.tools._code_process import MAX_OUTPUT_BYTES, MAX_STDERR_BYTES, run_python
 from core.tools._tool_results import tool_failure, tool_success
 from core.tools.contracts import JsonObject
+from core.tools.process_tree import ProcessTree
 from core.utils import python_process
 
 
@@ -363,7 +364,7 @@ async def test_python_bridge_limits_report_failures_without_replaying(
     result = await run_python(
         """from vbot_tools import tools, ToolError
 try:
-    tools.change()
+    tools.change(payload="x" * 65536)
 except ToolError as error:
     print(error.code)
 """,
@@ -550,19 +551,22 @@ print('This output cannot be saved')
 async def test_refused_termination_closes_the_job_before_waiting_for_pipes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: type[Exception]
 ) -> None:
-    original_worker = _code_process.run_tool_worker
+    track_process_tree = _code_process.track_process_tree
     processes: list[psutil.Process] = []
 
-    async def refuse_termination(function: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
-        if getattr(function, "__name__", "") == "terminate":
-            raise failure("Test-owned termination refusal")
-        return await original_worker(function, *args, **kwargs)
+    def refuse_termination() -> None:
+        raise failure("Test-owned termination refusal")
+
+    def track_tree(pid: int) -> ProcessTree:
+        tree = track_process_tree(pid)
+        monkeypatch.setattr(tree, "terminate", refuse_termination)
+        return tree
 
     async def invoke(_name: str, arguments: JsonObject, _positional: list[Any]) -> JsonObject:
         processes.append(psutil.Process(arguments["pid"]))
         return tool_success({})
 
-    monkeypatch.setattr(_code_process, "run_tool_worker", refuse_termination)
+    monkeypatch.setattr(_code_process, "track_process_tree", track_tree)
     result = await run_python(
         "import os\nfrom vbot_tools import tools\nprint('Captured before cleanup')\n"
         "tools.remember(pid=os.getpid())",

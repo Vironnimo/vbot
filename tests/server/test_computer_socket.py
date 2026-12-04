@@ -57,10 +57,13 @@ class _Socket:
         return await self.incoming.get()
 
     async def send_json(self, value: dict[str, Any]) -> None:
-        if value.get("type") == "call":
-            self.send_started.put_nowait(value)
+        await self.send_text(json.dumps(value, separators=(",", ":"), ensure_ascii=False))
+
+    async def send_text(self, text: str) -> None:
+        transmitted = json.loads(text)
+        if transmitted.get("type") == "call":
+            self.send_started.put_nowait(transmitted)
             await self.call_send_gate.wait()
-        transmitted = json.loads(json.dumps(value))
         self.sent.append(transmitted)
         self.outgoing.put_nowait(transmitted)
 

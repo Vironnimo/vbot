@@ -39,6 +39,7 @@ MAX_STDERR_BYTES = 16 * 1024
 MAX_LOG_BYTES = 8 * 1024 * 1024
 MAX_FAILURES = 20
 MAX_FAILURE_MESSAGE_CHARS = 300
+_INLINE_REQUEST_BYTES = 64 * 1024
 logger = logging.getLogger("vbot.tools.execute_code")
 _CREATE_SUSPENDED = 0x00000004
 type ToolInvoker = Callable[[str, JsonObject, list[Any]], Awaitable[JsonObject]]
@@ -93,26 +94,30 @@ class _Bridge:
                 line = await reader.readline()
             if len(line) > MAX_REQUEST_BYTES or not line.endswith(b"\n"):
                 return
-            request = await run_tool_worker(json.loads, line)
+            request = (
+                json.loads(line)
+                if len(line) <= _INLINE_REQUEST_BYTES
+                else await run_tool_worker(json.loads, line)
+            )
             if not isinstance(request, dict) or not isinstance(request.get("token"), str):
                 return
             if not secrets.compare_digest(request["token"], self.token):
                 return
-            if request.get("operation") == "start":
+            operation = request.get("operation")
+            encoded = _CONTROL_REPLY
+            if operation == "start":
                 self.started = True
                 # Once acknowledged, program effects are possible until a
                 # compile refusal proves otherwise.
                 self.ran = True
-                result = tool_success({})
-            elif request.get("operation") == "finish":
+            elif operation == "finish":
                 code = request.get("exit_code")
                 if isinstance(code, int) and not self.finished.done():
                     self.ran = request.get("ran") is not False
                     self.finished.set_result(code)
-                result = tool_success({})
             else:
                 result = await self._call(request)
-            encoded = await run_tool_worker(_encode, result)
+                encoded = await run_tool_worker(_encode, result)
             if len(encoded) > MAX_RESPONSE_BYTES:
                 name = str(request.get("name", "Tool"))
                 result = tool_failure(
@@ -205,6 +210,9 @@ def _encode(value: JsonObject) -> bytes:
         )
         + b"\n"
     )
+
+
+_CONTROL_REPLY = _encode(tool_success({}))
 
 
 def new_program_path(temporary_dir: Path | None = None) -> Path:
@@ -358,6 +366,19 @@ async def run_python(
             **options,
         )
 
+    def stop_tree(active_tree: ProcessTree) -> list[tuple[str, Exception]]:
+        errors: list[tuple[str, Exception]] = []
+        try:
+            active_tree.terminate()
+        except Exception as error:
+            errors.append(("Stopping the Python process tree failed", error))
+        # A Windows Job's kill-on-close is also needed when terminate fails.
+        try:
+            active_tree.close()
+        except Exception as error:
+            errors.append(("Closing the Python process tree failed", error))
+        return errors
+
     async def cleanup() -> None:
         if server is not None:
             server.close()
@@ -366,16 +387,17 @@ async def run_python(
         try:
             if tree is not None:
                 try:
-                    await run_tool_worker(tree.terminate)
-                except Exception as error:
-                    record_failure("Stopping the Python process tree failed", error)
-                    termination_failed = True
-                # A Windows Job's kill-on-close is also needed when terminate fails.
-                try:
-                    await run_tool_worker(tree.close)
-                except Exception as error:
-                    record_failure("Closing the Python process tree failed", error)
-                    termination_failed = True
+                    errors = await run_tool_worker(stop_tree, tree)
+                except Exception as submission_error:
+                    # A failed worker submission must still give the job a close attempt.
+                    errors = [("Stopping the Python process tree failed", submission_error)]
+                    try:
+                        await run_tool_worker(tree.close)
+                    except Exception as close_error:
+                        errors.append(("Closing the Python process tree failed", close_error))
+                for stage, error in errors:
+                    record_failure(stage, error)
+                termination_failed = bool(errors)
             await bridge.close()
             if server is not None:
                 await server.wait_closed()
