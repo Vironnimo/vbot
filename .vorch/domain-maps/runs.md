@@ -56,7 +56,7 @@ Every emitted event, transient deltas included, increments the Run-local `sequen
 - Run owns transient accessor controls: Compaction request state (consumed only by Chat's Compaction coordinator) and Tool-registered background callbacks. `run_controls_changed` carries the authoritative projection, also in Run responses and reconnect snapshots with a sequence so stale replies cannot restore retired actions; terminal Runs expose no actions.
 - `core/chat/` owns provider calls, tool execution, message persistence, retry/fallback behavior, and which Run events to emit. New chat execution paths should call the manager instead of constructing `Run` directly.
 - Sessions records the admitted Run with its `run_kind` and any Extension execution owner in one admission transaction (`ChatSessionManager.start_run`); `Run.wait_admitted()` returns once it committed and raises the Run's terminal error (or `RunCancelledError`) when the Run ends first.
-- `core/sessions/` owns durable history. Run timelines are process-local replay buffers and are not a substitute for canonical SQLite Session history. `session.delete` and Agent Takeover hold Run Admission Guards across their awaited archive/move and follow-up metadata writes; a Session `write_lock` alone cannot prevent a later Run from recreating a moved or archived address.
+- `core/sessions/` owns durable history. Run timelines are process-local replay buffers, never a substitute for it. `session.delete` and Agent Takeover hold Run Admission Guards across their awaited archive/move and follow-up metadata writes; a Session `write_lock` alone cannot prevent a later Run from recreating a moved or archived address.
 - `server/` exposes `Run.events` in RPC responses (for a finished Run only its settled ending), streams raw Run events over SSE, and bridges non-delta events to WebSocket lifecycle summaries; high-volume deltas are SSE-only, while the low-rate `provider_heartbeat` is also bridged so an observing Parent keeps child Run liveness. The bridge also de-duplicates recently bridged Runs; fix transport mapping in `server/rpc/event_bridge.py`, not in `core/runs/`.
 - `core/automation/`, `core/subagents/`, channels, tools, and slash commands share the same `ChatRunManager`; they must not create parallel per-domain busy-session queues. Channel ingress reservations are manager state, not a separate scheduler.
 - `webui/` treats queue state and Run lifecycle truth as server-owned projections.
@@ -70,7 +70,7 @@ Every emitted event, transient deltas included, increments the Run-local `sequen
 
 `Run.watch_approvals` exposes live waits independently of event retention; `claim_approval_notice` permits one Channel notice per pending request. Details: `channels/reply-delivery.md`.
 
-`runs.py` owns `ChatRunManager`, admission guards and Queue lifecycle; the package exports records and constants directly from `run.py`; `run.py` one Run's events, cancellation, terminal state and the shared execution records; `_timeline.py` `RunTimeline`. Public imports go through `core.runs`.
+`runs.py` owns `ChatRunManager`, admission guards and Queue lifecycle; `run.py` one Run's events, cancellation, terminal state and the shared records, errors and event constants; `_approvals.py` operator approvals; `_errors.py` exception snapshots of retained Runs; `_timeline*.py` `RunTimeline` (`chat/timeline.md`). Public imports go through `core.runs`.
 
 ## References
 
