@@ -11,6 +11,8 @@ import signal
 import socket
 import sys
 import time
+from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from time import perf_counter
@@ -172,7 +174,10 @@ def main(argv: list[str] | None = None) -> None:
     # Before containment, which nests this process in a Job of its own.
     enclosing_job = _enclosing_foreign_job()
     activate_process_containment()
-    with server_control_claim(config.data_dir, server_bind["listen_port"]) as previous:
+    with (
+        ExitStack() as after_server_exit,
+        server_control_claim(config.data_dir, server_bind["listen_port"]) as previous,
+    ):
         # An offline change may have completed after the preflight reads. Only
         # configuration loaded under our lifetime claim can govern this server.
         config = Config(data_dir=config.data_dir)
@@ -231,12 +236,15 @@ def main(argv: list[str] | None = None) -> None:
         certificate_watch: list[asyncio.Task[None]] = []
         try:
 
-            def request_shutdown(initiator: str = UNKNOWN_STOP_INITIATOR) -> None:
-                lifecycle.request_stop("control", initiator=initiator)
+            def begin_shutdown(reason: str, **details: str) -> None:
+                lifecycle.request_stop(reason, **details)
                 server = server_holder.get("server")
                 if server is not None:
                     shutdown_event.set()
                     server.should_exit = True
+
+            def request_shutdown(initiator: str = UNKNOWN_STOP_INITIATOR) -> None:
+                begin_shutdown("control", initiator=initiator)
 
             restart_scheduled = False
 
@@ -337,6 +345,20 @@ def main(argv: list[str] | None = None) -> None:
             uvicorn_handle_exit = server.handle_exit
 
             async def startup(sockets: list[socket.socket] | None = None) -> None:
+                loop = asyncio.get_running_loop()
+
+                def windows_shutdown() -> None:
+                    try:
+                        loop.call_soon_threadsafe(begin_shutdown, "windows_shutdown")
+                    except RuntimeError:
+                        # A stop by another caller can have closed the loop while
+                        # the process is still removing its control record.
+                        if not loop.is_closed():
+                            raise
+
+                close_listener = _listen_for_windows_shutdown(windows_shutdown)
+                if close_listener is not None:
+                    after_server_exit.callback(close_listener)
                 await uvicorn_startup(sockets=sockets)
                 # Lifespan readiness precedes binding; only a bound server serves.
                 if server.started:
@@ -592,6 +614,17 @@ def _tls_holder(access: AccessConfig) -> Any:
 
     assert access.tls_cert is not None and access.tls_key is not None
     return TlsContextHolder(access.tls_cert, access.tls_key)
+
+
+def _listen_for_windows_shutdown(on_shutdown: Callable[[], None]) -> Callable[[], None] | None:
+    if sys.platform == "win32":
+        try:
+            from server._windows_shutdown import start_windows_shutdown
+
+            return start_windows_shutdown(on_shutdown).close
+        except (ImportError, OSError) as exc:
+            _LOGGER.warning("Could not listen for Windows shutdown (error=%s)", exc)
+    return None
 
 
 def _enclosing_foreign_job() -> ForeignJob | OSError | None:

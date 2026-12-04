@@ -118,6 +118,7 @@ def _patch_serving(
         server_main, "uvicorn", SimpleNamespace(Config=FakeConfig, Server=FakeServer)
     )
     monkeypatch.setattr(server_main, "activate_process_containment", lambda: None)
+    monkeypatch.setattr(server_main, "_listen_for_windows_shutdown", lambda _notify: None)
     # The test process may run inside a coding agent's or CI runner's Windows Job.
     monkeypatch.setattr(server_main, "foreign_job", lambda: None)
     monkeypatch.setattr(server_main, "create_app", _fake_create_app)
@@ -399,6 +400,41 @@ def test_main_logs_one_start_line_and_one_stop_line_with_its_reason(
     enclosed = [line for line in lines if "owner=codex.exe owner_pid=4711" in line]
     assert len(enclosed) == (1 if job else 0)
     assert all("[WARN] vbot.server - " in line for line in enclosed)
+
+
+def test_windows_shutdown_wakes_server_and_releases_windows_after_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_dir = tmp_path / "data"
+    control = data_dir / "runtime" / "server-8765.json"
+    local_token = local_token_path(data_dir, 8765)
+    notifications: list[Callable[[], None]] = []
+    records_at_release: list[tuple[bool, bool]] = []
+
+    def listen(notify: Callable[[], None]) -> Callable[[], None]:
+        notifications.append(notify)
+        return lambda: records_at_release.append((control.exists(), local_token.exists()))
+
+    async def serve(server: Any) -> None:
+        await server.startup()
+        assert control.exists() and local_token.exists()
+        [notify] = notifications
+        # The native window delivers the notification from its own message thread.
+        sent = asyncio.create_task(asyncio.to_thread(notify))
+        async with asyncio.timeout(2):
+            await server.config.app["shutdown_event"].wait()
+            await sent
+        assert server.should_exit
+        server.config.app["on_stopped"](True)
+
+    _patch_serving(monkeypatch, lambda server: asyncio.run(serve(server), debug=True))
+    monkeypatch.setattr(server_main, "_listen_for_windows_shutdown", listen)
+
+    main(["--data-dir", str(data_dir), "--port", "8765"])
+
+    assert records_at_release == [(False, False)]
+    log = resolve_daily_log_path(data_dir).read_text(encoding="utf-8")
+    assert log.count("[INFO] vbot.server - Server stopped (reason=windows_shutdown ") == 1
 
 
 def test_main_names_a_previous_server_process_that_ended_without_shutting_down(
