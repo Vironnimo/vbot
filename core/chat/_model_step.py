@@ -17,6 +17,7 @@ from core.chat._step_outcomes import (
     _prepare_assistant_context,
     _prepare_completed_assistant,
     _terminal_outcome_error,
+    _with_assistant_output_files,
     _with_offered_tool_names,
 )
 from core.chat._workers import _CHAT_TRANSFORM_WORKERS
@@ -184,6 +185,7 @@ class ModelStepBoundary:
         call_id: str | None,
         status: str,
         failure: Exception | Literal["incomplete"],
+        streamed: bool,
         *,
         context: _RunExecutionContext,
         target: _ModelTarget,
@@ -219,10 +221,16 @@ class ModelStepBoundary:
                 _prepare_completed_assistant,
                 assistant_message,
                 messages_for_request,
-                output_scope,
                 int(request_context_usage["tokens"]),
                 self._dependencies.models.pricing_for(target.model_reference),
             )
+            if not streamed:
+                assistant_message = await _with_assistant_output_files(
+                    assistant_message,
+                    run=context.run,
+                    scope=output_scope,
+                    preserve_after_cancel=False,
+                )
         except BaseException:
             # Local preparation or cancellation cannot erase the Provider's outcome.
             if recorder is not None and call_id is not None:

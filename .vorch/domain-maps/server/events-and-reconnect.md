@@ -128,6 +128,8 @@ On process shutdown, the host's `shutdown_event` ends ordinary and Extension Run
 
 The raw Run SSE response explicitly closes its generator after send failure or cancellation, including while it is suspended at a heartbeat; its subscription and pending reads never wait for garbage collection.
 
+Raw SSE reads retained and ready events directly and yields to the Event Loop between bounded bursts. For streamed text, Tool Call deltas, and Tool output chunks, the transport uses the encoded frame to skip walking authenticated payloads when the JSON cannot contain a signed capability. Reasoning deltas with summary fields retain their full event envelope even with `compact_deltas=true`.
+
 Owner-scoped Extension Run streams additionally include `file_urls`: verified file capabilities found in the sanitized event, using the same public-payload projector as Extension History. The Event Loop scans each event for `/api/files/` URL candidates; only an event with a candidate verifies it on that Run's projection workers, while every other event (each text delta) carries `file_urls: []` without a pool hop. `extensions.page_run` returns the canonical `participant_id` with the stream capability so the host can keep those grants within its selected History scope; ordinary Run streams retain their existing payload shape.
 
 `/ws/logs` is separate from the shared bus. It subscribes to one log file using the cursor returned by `log.read`, preventing the read-to-subscribe gap, and emits file append/reset plus catalog updates. Log transport behavior belongs in `logs.md`; it has no bus epoch or Run semantics.

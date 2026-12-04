@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncGenerator, Callable
-from contextlib import aclosing, suppress
+from contextlib import aclosing
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast, override
 
@@ -16,6 +16,9 @@ from core.runs import (
     ASSISTANT_OUTPUT_DELTA_EVENT,
     REASONING_DELTA_EVENT,
     RUN_AGENT_ACTIVITY_FIELD,
+    TOOL_CALL_DELTA_EVENT,
+    TOOL_CALL_OUTPUT_EVENT,
+    Run,
     RunEvent,
     RunStatus,
 )
@@ -65,6 +68,7 @@ async def _shared_socket_frames(
 
 
 SSE_HEARTBEAT_INTERVAL_SECONDS = 10.0
+_SSE_BUFFERED_BURST = 32
 
 # Run events sent over SSE, all streams together; heartbeats are not counted.
 SSE_EVENTS_METRIC = "events.sse"
@@ -72,6 +76,7 @@ _TEXT_DELTA_FIELDS = {
     ASSISTANT_OUTPUT_DELTA_EVENT: "content_delta",
     REASONING_DELTA_EVENT: "reasoning_delta",
 }
+_STREAM_CHUNK_TYPES = {*_TEXT_DELTA_FIELDS, TOOL_CALL_DELTA_EVENT, TOOL_CALL_OUTPUT_EVENT}
 
 WS_HEARTBEAT_INTERVAL_SECONDS = 25.0
 
@@ -113,15 +118,13 @@ async def _send_websocket_json(websocket: WebSocket, payload: Any) -> None:
 async def _wait_for_stream_read(
     event_task: asyncio.Task[Any],
     heartbeat_interval: float,
-    shutdown: asyncio.Task[Any] | None = None,
 ) -> None:
     """Keep a pending read alive across heartbeats and yield fairly on a buffered read."""
     if event_task.done():
         # Retained replay or a ready burst still yields to disconnects and other Runs.
         await asyncio.sleep(0)
     else:
-        waiting = (event_task,) if shutdown is None else (event_task, shutdown)
-        await asyncio.wait(waiting, timeout=heartbeat_interval, return_when=asyncio.FIRST_COMPLETED)
+        await asyncio.wait((event_task,), timeout=heartbeat_interval)
 
 
 async def _stream_websocket_events(
@@ -396,14 +399,22 @@ async def _public_run_event(
     # Keep one frame per event. A Run follower that knows the address can
     # request the text and cursor without repeated routing metadata.
     field = _TEXT_DELTA_FIELDS.get(event.type)
-    if field is not None and len(event.payload) == 1 and isinstance(event.payload.get(field), str):
-        if compact_deltas:
-            return {"sequence": event.sequence, "type": event.type, "payload": event.payload}
-        return event.to_dict()
+    if field is not None and isinstance(event.payload.get(field), str):
+        if len(event.payload) == 1:
+            if compact_deltas:
+                return {"sequence": event.sequence, "type": event.type, "payload": event.payload}
+            return event.to_dict()
+        if (
+            event.type == REASONING_DELTA_EVENT
+            and event.payload.keys() == {field, "summary_index", "summary_text"}
+            and type(event.payload["summary_index"]) is int
+            and isinstance(event.payload["summary_text"], str)
+        ):
+            return event.to_dict()
     data = event.to_dict()
     # Only known, string-only shapes skip recursive private metadata filtering.
     if (
-        event.type == "tool_call_delta"
+        event.type == TOOL_CALL_DELTA_EVENT
         and "tool_call_id" in event.payload
         and event.payload.keys()
         <= {"tool_call_id", "previous_tool_call_id", "name_delta", "arguments_delta"}
@@ -411,7 +422,7 @@ async def _public_run_event(
     ):
         return data
     if (
-        event.type == "tool_call_output"
+        event.type == TOOL_CALL_OUTPUT_EVENT
         and event.payload.keys() == {"tool_call_id", "command_id", "output"}
         and all(isinstance(value, str) for value in event.payload.values())
     ):
@@ -425,7 +436,7 @@ async def _public_run_event(
 
 
 async def _sse_run_events(
-    run: Any,
+    run: Run,
     *,
     after_sequence: int = 0,
     shutdown_event: asyncio.Event | None = None,
@@ -436,61 +447,55 @@ async def _sse_run_events(
     file_expires_at: int | None = None,
     compact_deltas: bool = False,
 ) -> AsyncGenerator[str]:
-    async with aclosing(run.subscribe(after_sequence=after_sequence)) as events:
-        event_iterator = events.__aiter__()
-        event_task: asyncio.Task[Any] | None = None
-        shutdown_task = (
-            asyncio.create_task(shutdown_event.wait(), name=f"sse-shutdown:{run.id}")
-            if shutdown_event is not None
-            else None
+    if shutdown_event is not None and shutdown_event.is_set():
+        return
+    async with aclosing(
+        run.subscribe_with_heartbeats(
+            after_sequence=after_sequence,
+            idle_interval_seconds=heartbeat_interval_seconds,
+            stop_event=shutdown_event,
         )
-        try:
-            while shutdown_event is None or not shutdown_event.is_set():
-                if event_task is None:
-                    event_task = asyncio.create_task(
-                        anext(event_iterator), name=f"sse-next:{run.id}", eager_start=True
+    ) as events:
+        buffered = 0
+        async for event in events:
+            if buffered >= _SSE_BUFFERED_BURST:
+                # A ready burst must give disconnects and other Runs a turn.
+                await asyncio.sleep(0)
+                buffered = 0
+            if shutdown_event is not None and shutdown_event.is_set():
+                break
+            if event is None:
+                # A heartbeat has no sequence and never enters Run history.
+                buffered = 0
+                yield "event: heartbeat\ndata: {}\n\n"
+                continue
+            data = await _public_run_event(event, file_delivery, compact_deltas=compact_deltas)
+            if shutdown_event is not None and shutdown_event.is_set():
+                break
+            if include_file_urls:
+                # Only a candidate needs filesystem verification off the loop.
+                candidates = file_url_candidates(data)
+                data["file_urls"] = (
+                    await RUN_PROJECTION_WORKERS.for_owner(event.run_id).run(
+                        verified_file_urls, candidates, file_delivery
                     )
-                await _wait_for_stream_read(event_task, heartbeat_interval_seconds, shutdown_task)
-                if shutdown_event is not None and shutdown_event.is_set():
-                    break
-                if not event_task.done():
-                    # A heartbeat has no sequence and never enters Run history.
-                    yield "event: heartbeat\ndata: {}\n\n"
-                    continue
-                try:
-                    event = event_task.result()
-                except StopAsyncIteration:
-                    break
-                event_task = None
-                data = await _public_run_event(event, file_delivery, compact_deltas=compact_deltas)
-                if shutdown_event is not None and shutdown_event.is_set():
-                    break
-                if include_file_urls:
-                    # Most events (every text delta) carry no file URL; only a
-                    # candidate needs the filesystem verification off the loop.
-                    candidates = file_url_candidates(data)
-                    data["file_urls"] = (
-                        await RUN_PROJECTION_WORKERS.for_owner(event.run_id).run(
-                            verified_file_urls, candidates, file_delivery
-                        )
-                        if candidates
-                        else []
-                    )
-                    if shutdown_event is not None and shutdown_event.is_set():
-                        break
-                count(SSE_EVENTS_METRIC)
-                if file_delivery is not None:
-                    data = file_delivery.bind_payload(data, file_actor, expires_at=file_expires_at)
-                yield (
-                    f"id: {event.sequence}\n"
-                    f"event: {event.type}\n"
-                    f"data: {json.dumps(data, separators=(',', ':'))}\n\n"
+                    if candidates
+                    else []
                 )
-        finally:
-            tasks = [task for task in (event_task, shutdown_task) if task is not None]
-            for task in tasks:
-                if not task.done():
-                    task.cancel()
-            for task in tasks:
-                with suppress(asyncio.CancelledError, StopAsyncIteration):
-                    await task
+                if shutdown_event is not None and shutdown_event.is_set():
+                    break
+            is_chunk = event.type in _STREAM_CHUNK_TYPES
+            if file_delivery is not None and not is_chunk:
+                # Settled events may carry capabilities in large payloads.
+                # Sign before encoding to serialize those payloads only once.
+                data = file_delivery.bind_payload(data, file_actor, expires_at=file_expires_at)
+            encoded = json.dumps(data, separators=(",", ":"))
+            if file_delivery is not None and is_chunk:
+                bound = file_delivery.bind_payload(
+                    data, file_actor, expires_at=file_expires_at, encoded=encoded
+                )
+                if bound is not data:
+                    encoded = json.dumps(bound, separators=(",", ":"))
+            count(SSE_EVENTS_METRIC)
+            buffered += 1
+            yield f"id: {event.sequence}\nevent: {event.type}\ndata: {encoded}\n\n"

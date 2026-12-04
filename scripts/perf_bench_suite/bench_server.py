@@ -2,8 +2,8 @@
 
 A Run holding the benchmark's events, followed by its terminal event, is
 replayed through the real ``server._streams._sse_run_events`` generator, which
-the Run event SSE route streams: per event it awaits the Run subscription in a
-task, projects file and metadata payloads through ``FileDelivery``, and
+the Run event SSE route streams: per event it reads the Run subscription,
+projects file and metadata payloads through ``FileDelivery``, and
 serializes the frame. Plain text deltas need no projection. Replay keeps every operation
 identical; a live subscriber runs the same per-event code.
 

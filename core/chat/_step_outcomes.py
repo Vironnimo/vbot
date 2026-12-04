@@ -5,8 +5,9 @@ from __future__ import annotations
 import json
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field, replace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+from core.chat._boundaries import _finish_visible_boundary
 from core.chat._output_speed import complete_output_speed
 from core.chat.messages import (
     CONTEXT_ESTIMATION_FIELD,
@@ -38,6 +39,12 @@ from core.tools.arguments import invalid_unicode_arguments
 from core.tools.model_names import BASH_TOOL_NAME
 from core.tools.tool_loading import CALL_TOOL_NAME
 from core.utils.errors import ProviderError
+from core.utils.workers import OwnerWorkerPools
+
+if TYPE_CHECKING:
+    from core.runs import Run
+
+_OUTPUT_FILE_WORKERS = OwnerWorkerPools[str](name="chat-output-files", max_workers=1)
 
 MAX_IDENTICAL_FAILED_TOOL_CALLS = 8
 
@@ -100,11 +107,10 @@ OUTPUT_INTEGRITY_REASONING_SUFFIX = (
 def _prepare_completed_assistant(
     assistant_message: ChatMessage,
     request_messages: list[JsonObject],
-    output_scope: OutputFileScope,
     estimated_input_tokens: int,
     pricing: TokenPricing | None = None,
 ) -> ChatMessage:
-    """Fill estimated Usage and resolve output-file references off the Event Loop."""
+    """Fill estimated Usage off the Event Loop."""
     completed = _complete_usage_with_estimates(
         assistant_message,
         request_messages,
@@ -112,8 +118,7 @@ def _prepare_completed_assistant(
     )
     usage = dict(completed.usage or {})
     completed = replace(completed, usage={**usage, "cost": price_usage(usage, pricing)})
-    completed = complete_output_speed(completed)
-    return _with_assistant_output_files(completed, scope=output_scope)
+    return complete_output_speed(completed)
 
 
 def _prepare_assistant_context(
@@ -456,9 +461,10 @@ def _terminal_outcome_error(
     )
 
 
-def _combined_interrupted_result(
+async def _combined_interrupted_result(
     messages: list[ChatMessage],
     *,
+    run: Run,
     output_scope: OutputFileScope,
 ) -> ChatMessage:
     """Return one consumer-facing view of every visible recovery fragment."""
@@ -482,7 +488,9 @@ def _combined_interrupted_result(
         interrupted=True,
         interruption_cause=latest.interruption_cause,
     )
-    return _with_assistant_output_files(message, scope=output_scope)
+    return await _with_assistant_output_files(
+        message, run=run, scope=output_scope, preserve_after_cancel=True
+    )
 
 
 def _terminal_tool_failure(
@@ -503,22 +511,30 @@ def _terminal_tool_failure(
     )
 
 
-def _with_assistant_output_files(
+async def _with_assistant_output_files(
     message: ChatMessage,
     *,
+    run: Run,
     scope: OutputFileScope,
+    preserve_after_cancel: bool,
 ) -> ChatMessage:
     """Attach resolved output files once at the canonical Assistant boundary."""
     if (
         not scope.server_files
         or message.output_files is not None
         or not isinstance(message.content, str)
+        or "file:" not in message.content
     ):
         return message
-    output_files = resolve_assistant_file_references(
-        message.content,
-        cwd=scope.cwd,
-        permissions=scope.permissions,
+    output_files = await _finish_visible_boundary(
+        _OUTPUT_FILE_WORKERS.for_owner(run.id).run(
+            resolve_assistant_file_references,
+            message.content,
+            cwd=scope.cwd,
+            permissions=scope.permissions,
+        ),
+        run,
+        preserve_after_cancel,
     )
     return replace(message, output_files=output_files) if output_files is not None else message
 

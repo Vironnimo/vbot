@@ -741,8 +741,8 @@ class AgenticProgression:
                     continue
                 except RunInterruptedError as exc:
                     if exc.result is None and interruption_chain:
-                        exc.result = _combined_interrupted_result(
-                            interruption_chain, output_scope=output_scope
+                        exc.result = await _combined_interrupted_result(
+                            interruption_chain, run=run, output_scope=output_scope
                         )
                     raise
                 if (
@@ -892,8 +892,9 @@ class AgenticProgression:
                     if recovery == "interrupt":
                         raise RunInterruptedError(
                             assistant_message.interruption_cause or "internal",
-                            result=_combined_interrupted_result(
+                            result=await _combined_interrupted_result(
                                 interruption_chain,
+                                run=run,
                                 output_scope=output_scope,
                             ),
                         )
@@ -901,8 +902,9 @@ class AgenticProgression:
                         if not context.recovery.available(target.model_reference):
                             # The last failure rides along for the terminal log line.
                             raise context.recovery.exhausted(
-                                result=_combined_interrupted_result(
+                                result=await _combined_interrupted_result(
                                     interruption_chain,
+                                    run=run,
                                     output_scope=output_scope,
                                 ),
                             ) from context.recovery.last_error

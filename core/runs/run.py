@@ -908,6 +908,25 @@ class Run:
             async for event in events:
                 yield event
 
+    async def subscribe_with_heartbeats(
+        self,
+        *,
+        after_sequence: int = 0,
+        idle_interval_seconds: float,
+        stop_event: asyncio.Event | None = None,
+    ) -> AsyncGenerator[RunEvent | None]:
+        """Follow Run events, yielding None when the live subscription is idle."""
+        async with aclosing(
+            self._event_stream.subscribe(
+                after_sequence=after_sequence,
+                live=self.status == RunStatus.RUNNING,
+                idle_interval_seconds=idle_interval_seconds,
+                stop_event=stop_event,
+            )
+        ) as events:
+            async for event in events:
+                yield event
+
     async def wait_admitted(self) -> None:
         """Wait until the Run's Session admission committed.
 

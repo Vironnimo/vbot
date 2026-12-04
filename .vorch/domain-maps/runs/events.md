@@ -26,9 +26,13 @@ A live subscription also closes without replay when the terminal event is at or 
 
 The Run-event bridge excludes deltas and complete Assistant and Reasoning events from its live queue (`server/events-and-reconnect.md` -> Run bridge). Historical replay and catch-up check all sequence numbers. Once caught up, the queue receives each included event or closes on overflow. Terminal events always pass the filter.
 
+`Run.subscribe_with_heartbeats` adds idle notifications and a transport stop event to the same subscription. It times out only an empty live queue read, so a heartbeat does not close the subscription or advance the replay cursor. Buffered events need no per-event Task.
+
 ## RunTimeline
 
 `core/runs/_timeline.py::RunTimeline` folds visible events at emission, before the bounded raw replay window can discard them, and is released on settlement. Ownership, the semantic contract and the timeline protocol: `chat/timeline.md`.
+
+The established Reasoning row folds typed summary deltas directly. A section change requires a semantic patch that includes the updated summary as well as appended content.
 
 ## Silent answer
 

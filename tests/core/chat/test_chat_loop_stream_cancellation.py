@@ -7,6 +7,7 @@ import asyncio
 import logging
 import sqlite3
 from pathlib import Path
+from threading import get_ident
 from typing import Any, override
 
 import pytest
@@ -330,41 +331,59 @@ async def test_user_cancel_before_visible_output_does_not_persist_assistant(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "worker",
-    ["record_delivered", "prepare_with_current_capacity"],
-    ids=["first-preparation-step", "last-preparation-step"],
+    ["resolve_assistant_file_references", "record_delivered", "prepare_with_current_capacity"],
+    ids=["file-verification", "first-preparation-step", "last-preparation-step"],
 )
 async def test_cancel_during_completed_answer_preparation_preserves_visible_answer(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, worker: str
 ) -> None:
     from core.chat._agentic_progression import _CHAT_TRANSFORM_WORKERS
+    from core.chat._step_outcomes import _OUTPUT_FILE_WORKERS
 
-    adapter = CompletedStreamingStubAdapter()
+    file = tmp_path / "answer.txt"
+    file.write_text("answer", encoding="utf-8")
+    answer = f"Complete answer: file:{file}"
+    adapter = CompletedStreamingStubAdapter(deltas=[{"type": "content_delta", "text": answer}])
     runtime = stream_runtime(tmp_path, adapter)
     runtime.chat_sessions.create("coder", session_id="session-one")
     run = await build_chat_loop(runtime).start_run("coder", "Hi", session_id="session-one")
     await adapter.finish_emitted.wait()
     entered, release = asyncio.Event(), asyncio.Event()
-    original = _CHAT_TRANSFORM_WORKERS.run
+    checking_file = worker == "resolve_assistant_file_references"
+    workers = _OUTPUT_FILE_WORKERS.for_owner(run.id) if checking_file else _CHAT_TRANSFORM_WORKERS
+    original = workers.run
+    loop_thread = get_ident()
+    worker_threads: list[int] = []
 
     async def pause_worker(function, *args, **kwargs):
         if function.__name__ == worker:
             entered.set()
             await release.wait()
+            if checking_file:
+
+                def verify_file():
+                    worker_threads.append(get_ident())
+                    return function(*args, **kwargs)
+
+                return await original(verify_file)
         return await original(function, *args, **kwargs)
 
-    monkeypatch.setattr(_CHAT_TRANSFORM_WORKERS, "run", pause_worker)
+    monkeypatch.setattr(workers, "run", pause_worker)
     adapter.release_stream.set()
     await asyncio.wait_for(entered.wait(), 5)
-    assert any(event.type == "assistant_output" for event in run.events)
+    assert any(event.type == "assistant_output" for event in run.events) is not checking_file
     run.request_cancel(reason="user")
     await asyncio.sleep(0)
     release.set()
     with pytest.raises(RunCancelledError):
         await run.wait()
-    messages = history(runtime)
-    assert [message.content for message in messages if message.role == "assistant"] == [
-        "Complete answer"
-    ]
+    (message,) = [message for message in history(runtime) if message.role == "assistant"]
+    assert message.content == answer
+    assert message.output_files and message.output_files[0].path == str(file.resolve())
+    assert any(event.type == "assistant_output" for event in await runtime.timelines.events(run))
+    if checking_file:
+        assert len(worker_threads) == 1
+        assert worker_threads[0] != loop_thread
 
 
 @pytest.mark.asyncio
