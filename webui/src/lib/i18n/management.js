@@ -389,6 +389,7 @@ export default Object.freeze({
   'skills.revision.absorbed': 'Merged into {target}',
   'skills.followed': 'Planned moves: {items}. Individual moves can fail.',
   'skills.followed.shared': 'share with {name}',
+  'skills.followed.automation': 'automation “{name}”',
   'skills.followed.bootstrap': 'bootstrap job “{name}”',
   'skills.followed.cron': 'cron job “{name}”',
   'skills.followed.calendar': 'calendar event “{name}”',

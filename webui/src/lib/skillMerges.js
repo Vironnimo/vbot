@@ -10,6 +10,8 @@ function followedReferenceText(reference) {
   switch (reference.kind) {
     case 'shared':
       return t('skills.followed.shared', { name });
+    case 'automation':
+      return t('skills.followed.automation', { name });
     case 'bootstrap':
       return t('skills.followed.bootstrap', { name });
     case 'cron':
