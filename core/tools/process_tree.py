@@ -166,6 +166,14 @@ def observe_process_tree(root_pid: int) -> ProcessTree:
     return _PosixSessionTree(root_pid)
 
 
+def sample_process_tree(tree: ProcessTree) -> tuple[frozenset[int], float, int]:
+    """Return the running PIDs, accumulated CPU seconds and start count for activity."""
+    if isinstance(tree, _WindowsJobTree):
+        return tree.activity_sample()
+    facts = tree.facts()
+    return frozenset(process.pid for process in facts.running), facts.cpu_seconds, facts.started
+
+
 # POSIX
 
 
@@ -188,7 +196,8 @@ class _PosixSessionTree:
                 return []
         members = []
         getsid = cast(Any, os).getsid
-        for process in psutil.process_iter(["pid", "name"]):
+        # Membership needs only the PID. Gather names after the session check.
+        for process in psutil.process_iter():
             try:
                 if getsid(process.pid) == self._sid:
                     members.append(process)
@@ -625,23 +634,21 @@ class _WindowsJobTree:
         with self._use_job():
             return self._facts()
 
+    def activity_sample(self) -> tuple[frozenset[int], float, int]:
+        with self._use_job():
+            accounting = self._accounting()
+            pids = self._running_pids() if accounting.ActiveProcesses else ()
+            return frozenset(pids), _cpu_seconds(accounting), int(accounting.TotalProcesses)
+
     def _facts(self) -> ProcessTreeFacts:
-        accounting = _BasicAccounting()
-        if not self._k.QueryInformationJobObject(
-            self._job,
-            _JOB_BASIC_ACCOUNTING,
-            ctypes.byref(accounting),
-            ctypes.sizeof(accounting),
-            None,
-        ):
-            raise self._kernel.error()
+        accounting = self._accounting()
         running = self._running() if accounting.ActiveProcesses else ()
         with self._lock:
             exits = tuple(self._exits)
             jobs_ended = self._jobs_ended
         return ProcessTreeFacts(
             running=running,
-            cpu_seconds=(accounting.TotalUserTime + accounting.TotalKernelTime) / 10_000_000,
+            cpu_seconds=_cpu_seconds(accounting),
             started=int(accounting.TotalProcesses),
             nonzero_exits=exits,
             jobs_ended=jobs_ended,
@@ -651,7 +658,7 @@ class _WindowsJobTree:
         with self._lock:
             return len(self._exits)
 
-    def _running(self) -> tuple[RunningProcess, ...]:
+    def _running_pids(self) -> tuple[int, ...]:
         capacity = _MAX_LISTED_PROCESSES
         while True:
             listing = _job_pid_list_type(capacity)()
@@ -668,9 +675,14 @@ class _WindowsJobTree:
                 raise error
             # A partial list cannot prove that only disposable helpers remain.
             capacity = max(capacity * 2, int(listing.NumberOfAssignedProcesses))
+        return tuple(
+            int(listing.ProcessIdList[index])
+            for index in range(min(int(listing.NumberOfProcessIdsInList), capacity))
+        )
+
+    def _running(self) -> tuple[RunningProcess, ...]:
         processes = []
-        for index in range(min(int(listing.NumberOfProcessIdsInList), capacity)):
-            pid = int(listing.ProcessIdList[index])
+        for pid in self._running_pids():
             handle = self._k.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
             image = ""
             if handle:
@@ -704,7 +716,7 @@ class _WindowsJobTree:
         if active:
             raise KillNotConfirmedError("Processes of the command survived the job termination")
 
-    def _active(self) -> int:
+    def _accounting(self) -> _BasicAccounting:
         accounting = _BasicAccounting()
         if not self._k.QueryInformationJobObject(
             self._job,
@@ -714,7 +726,10 @@ class _WindowsJobTree:
             None,
         ):
             raise self._kernel.error()
-        return int(accounting.ActiveProcesses)
+        return accounting
+
+    def _active(self) -> int:
+        return int(self._accounting().ActiveProcesses)
 
     def close(self) -> None:
         with self._lock:
@@ -727,6 +742,10 @@ class _WindowsJobTree:
         self._notifications.unregister(self._key)
         for handle, *_identity in children.values():
             self._k.CloseHandle(handle)
+
+
+def _cpu_seconds(accounting: _BasicAccounting) -> float:
+    return float((accounting.TotalUserTime + accounting.TotalKernelTime) / 10_000_000)
 
 
 def _image_name(kernel32: Any, handle: Any) -> str:
@@ -965,5 +984,6 @@ __all__ = [
     "RunningProcess",
     "listening_pids",
     "observe_process_tree",
+    "sample_process_tree",
     "track_process_tree",
 ]

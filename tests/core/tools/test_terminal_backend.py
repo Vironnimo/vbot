@@ -371,6 +371,15 @@ def test_posix_adapter_read_is_bounded_and_preserves_split_unicode(monkeypatch):
         pytest.skip("POSIX descriptor readiness requires POSIX")
     # A read waits at most this long for output; zero proves it never blocks past it.
     monkeypatch.setattr(terminal_backend, "TERMINAL_READ_TIMEOUT_SECONDS", 0)
+    selectors = []
+    default_selector = terminal_backend.selectors.DefaultSelector
+
+    def new_selector():
+        selector = default_selector()
+        selectors.append(selector)
+        return selector
+
+    monkeypatch.setattr(terminal_backend.selectors, "DefaultSelector", new_selector)
     read_fd, write_fd = os.pipe()
     adapter = terminal_backend._PosixTerminalAdapter(EXITED_PROCESS, read_fd)
     try:
@@ -396,6 +405,8 @@ def test_posix_adapter_read_is_bounded_and_preserves_split_unicode(monkeypatch):
             os.close(write_fd)
     with pytest.raises(EOFError):
         adapter.read(4096)
+    assert len(selectors) == 1
+    assert selectors[0].get_map() is None
 
 
 class _FakeConPty:

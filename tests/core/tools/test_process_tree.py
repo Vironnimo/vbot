@@ -20,6 +20,7 @@ from core.tools.process_tree import (
     KillNotConfirmedError,
     ProcessTree,
     ProcessTreeFacts,
+    sample_process_tree,
     track_process_tree,
 )
 
@@ -188,6 +189,7 @@ def test_windows_facts_recognize_msvc_telemetry_without_hiding_other_processes()
 
 @pytest.mark.parametrize("query_fails", [False, True], ids=["complete", "unreadable"])
 def test_windows_facts_never_treat_a_partial_process_list_as_the_whole_tree(
+    monkeypatch: pytest.MonkeyPatch,
     query_fails: bool,
 ) -> None:
     helper = r"C:\VS\VC\Tools\MSVC\14.50.35717\bin\Hostx64\x64\vctip.exe"
@@ -200,11 +202,23 @@ def test_windows_facts_never_treat_a_partial_process_list_as_the_whole_tree(
     if query_fails:
         with pytest.raises(OSError):
             tree.facts()
+        with pytest.raises(OSError):
+            sample_process_tree(tree)
     else:
         facts = tree.facts()
         assert len(facts.running) == 129
         assert all(process.helper for process in facts.running[:-1])
         assert (facts.running[-1].name, facts.running[-1].helper) == ("worker.exe", False)
+        monkeypatch.setattr(
+            process_tree,
+            "_image_path",
+            lambda *_: pytest.fail("A PID/CPU sample does not need executable names"),
+        )
+        assert sample_process_tree(tree) == (
+            frozenset(range(1, 130)),
+            facts.cpu_seconds,
+            facts.started,
+        )
 
 
 class _Member:
