@@ -7,6 +7,7 @@ OpenAI-compatible gateway with per-Model protocol/request profiles across **four
 - Provider config: `resources/providers/opencode-go.json`
 - Adapter selector: `opencode_go`
 - Adapter class: `OpenCodeGoAdapter`
+- Shared with Zen: gateway session affinity `_opencode_session.py`, Console billing extension `_opencode_usage.py`, credentialed catalog availability `account_catalogs.py`
 - Gemini transport and codec: `core/providers/gemini_compatible.py` and `_gemini_wire.py`, shared with Zen
 - Gemini Tool JSON Schema transport and dated Go/Zen probe evidence: `opencode-zen.md` -> Limits, Sampling, Tools, and Media
 - Default runtime endpoint: OpenAI-compatible `POST /openai/v1/chat/completions`

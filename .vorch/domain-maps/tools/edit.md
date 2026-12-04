@@ -11,7 +11,7 @@ one dialect per prompt epoch, chosen by the primary route's Model family
 the dialect helpers; `_edit_arguments.py` owns both Tools' input contracts and
 argument interpretation, re-exported through the public owner. Replacement field
 aliases, conflict checks and operation construction come from
-`_replacement_requests.py`, shared with the patch dialect; batching and
+`_replacement_requests.py`, shared with the patch dialect, and `_decorated_insert.py` keeps decorators on their definition when lines are added before it; batching and
 partial-item failures stay Tool-owned. The shared change pipeline
 (`_file_changes.py`: locks, planning, read guard, atomic writes, reports) and the
 engine (`_edit_engine.py`, `copy_match.py`, `fuzzy_match.py`) are shared with

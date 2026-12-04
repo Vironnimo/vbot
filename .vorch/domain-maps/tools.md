@@ -62,9 +62,6 @@ This domain owns the shared dispatch texts (unknown-Tool, validation and executi
 
 Read these only when your task matches - not by default.
 
-- Project-scoped Session discovery, peer messages, bounded reads and waiting -> `tools/session.md`
-- The hidden App Agent's private `vbot` CLI Tool -> `tools/vbot.md`
-
 - Changing how a call is read: called-name resolution, unknown-Tool errors, argument and JSON quote repair, unknown fields, validation messages, `argument_normalizer`/`call_syntax.py`, `tool_lab` replay -> `tools/call-repair.md`
 - Recording or rendering Tool display: detail blocks, media, file diffs, the rich-media artifact -> `tools/display.md`
 - Changing policy resolution, followers, opt-in, `fixed`/`live_call`, readiness filtering, visibility flags or listing -> `tools/access-policy.md`
@@ -80,4 +77,6 @@ Read these only when your task matches - not by default.
 - Session Goal Tools (`create_goal`, `update_goal`): selection versus Session grant, results and texts -> `tools/update_goal.md`
 - Fixed proxy transport for listed-only Models (`call_tool`) -> `tools/call_tool.md`
 - On-demand Tools: the `load_tools` Tool, which Tools are on demand, loadable-Tool inputs, and the `summary` every loadable Tool must declare -> `tools/load_tools.md`
+- Project-scoped Session discovery, peer messages, bounded reads and waiting -> `tools/session.md`
+- The hidden App Agent's private `vbot` CLI Tool -> `tools/vbot.md`
 - Choosing how a Tool informs the Model beyond its own Result (notes, System Reminders, announcements) -> `model-communication.md`

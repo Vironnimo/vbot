@@ -8,6 +8,7 @@ OpenCode Zen is a hosted gateway whose one Model namespace spans OpenAI Response
 - Adapter selector and owner: `opencode_zen` / `core/providers/opencode_zen.py::OpenCodeZenAdapter`
 - Wire profile: `resources/wire/opencode-zen.json` (per-Model protocol and admission, reasoning, optional parameters, media, prompt cache)
 - Connections: `opencode-zen:api-key` and `opencode-zen:account`
+- Shared with Go: `_opencode_session.py`, `_opencode_usage.py`, `account_catalogs.py` (`opencode-go.md` -> Interfaces)
 - Discovery: public `GET https://opencode.ai/inference/v1/models`, normalized by `OpenCodeZenAdapter` and enriched from the models.dev `opencode` section, including the protocol hint `metadata.opencode_zen.npm`
 - Shared native Gemini transport/codec: `core/providers/gemini_compatible.py` and `_gemini_wire.py` (also used by Go)
 - Generated projection: `resources/models/opencode-zen.json`
