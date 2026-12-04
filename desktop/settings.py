@@ -128,12 +128,12 @@ def read_settings(path: Path | None = None) -> dict[str, Any]:
     resolved_path = _resolve_settings_path(path)
     with _settings_lock(resolved_path):
         try:
-            return _read_settings_unlocked(resolved_path, cached_read=True)
+            return _read_settings_unlocked(resolved_path)
         except OSError, ValueError:
             return {}
 
 
-def _read_settings_unlocked(resolved_path: Path, *, cached_read: bool = False) -> dict[str, Any]:
+def _read_settings_unlocked(resolved_path: Path) -> dict[str, Any]:
     """Read under the file lock, retaining read failures for mutation callers."""
 
     def signature(status: os.stat_result) -> tuple[int, ...]:
@@ -142,10 +142,7 @@ def _read_settings_unlocked(resolved_path: Path, *, cached_read: bool = False) -
     cached = _SETTINGS_CACHE.get(resolved_path)
     for attempt in range(_IO_RETRY_ATTEMPTS):
         try:
-            if cached_read and cached and cached[0] == signature(resolved_path.stat()):
-                return copy.deepcopy(cached[1])
-            # A mutation must establish that the document is still readable, including
-            # when an ACL or an exclusive Windows file lock changed since the last read.
+            # A lock or ACL can deny reads while leaving file metadata unchanged.
             with resolved_path.open(encoding="utf-8") as stream:
                 opened = signature(os.fstat(stream.fileno()))
                 if cached and cached[0] == opened:
@@ -248,7 +245,7 @@ def write_servers(
     resolved_path = _resolve_settings_path(path)
     with _settings_lock(resolved_path):
         full = _read_settings_unlocked(resolved_path)
-        changed = full.get(SERVERS_KEY) != servers
+        changed = not _same_json(full.get(SERVERS_KEY), servers)
         full[SERVERS_KEY] = servers
         removed = _normalize_target_reference(clear_last_used_for)
         if removed is not None and removed == _normalize_target_reference(full.get(LAST_USED_KEY)):
@@ -333,7 +330,7 @@ def update_section(
         updated = mutate(copy.deepcopy(current))
         if not isinstance(updated, dict):
             raise TypeError(f"Settings section {key!r} must be an object")
-        if updated != current:
+        if not _same_json(current, updated):
             full[key] = copy.deepcopy(updated)
             _write_settings_unlocked(full, resolved_path)
         return copy.deepcopy(updated)
@@ -362,12 +359,17 @@ def update_sections(
         updated = mutate(copy.deepcopy(current))
         if set(updated) != set(keys) or not all(isinstance(v, dict) for v in updated.values()):
             raise TypeError(f"Settings sections {keys!r} must all be returned as objects")
-        changed = [key for key in keys if updated[key] != current[key]]
+        changed = [key for key in keys if not _same_json(current[key], updated[key])]
         for key in changed:
             full[key] = copy.deepcopy(updated[key])
         if changed:
             _write_settings_unlocked(full, resolved_path)
         return copy.deepcopy(updated)
+
+
+def _same_json(stored: Any, updated: Any) -> bool:
+    """Compare the values as persisted, including integer, float and boolean types."""
+    return json.dumps(stored, sort_keys=True) == json.dumps(updated, sort_keys=True)
 
 
 def _write_section(key: str, value: Any, path: Path | None) -> None:
@@ -376,7 +378,7 @@ def _write_section(key: str, value: Any, path: Path | None) -> None:
     resolved_path = _resolve_settings_path(path)
     with _settings_lock(resolved_path):
         full = _read_settings_unlocked(resolved_path)
-        if full.get(key) != value:
+        if not _same_json(full.get(key), value):
             full[key] = value
             _write_settings_unlocked(full, resolved_path)
 

@@ -175,6 +175,7 @@ def test_a_section_write_preserves_an_unreadable_document(
     settings_file = tmp_path / "settings.json"
     original = b'{"servers": [{"host": "pi.lan", "port": 9000}]}'
     settings_file.write_bytes(original)
+    assert desktop_settings.read_settings(settings_file) == json.loads(original)
 
     def fail_read(_path: Path, *args: Any, **kwargs: Any) -> Any:
         raise error_type("test-owned read failure")
@@ -251,9 +252,10 @@ def test_each_section_writer_preserves_the_other_sections(
     tmp_path: Path, write: Callable[[Path], None], key: str, section: Any
 ) -> None:
     before = {
-        "servers": [{"host": "a.lan", "port": 8420}],
-        "last_used": {"host": "a.lan", "port": 8420},
-        "window": {"width": 1000, "height": 700},
+        # These malformed numbers compare equal to the valid values in Python.
+        "servers": [{"host": "b.lan", "port": True}],
+        "last_used": {"host": "b.lan", "port": 1.0},
+        "window": {"width": 1360.0, "height": 880},
         "live_voice": {"future": {"kept": True}},
         "wakeword": {"enabled": True, "model_sensitivities": {"builtin/okay_nabu": 0.7}},
     }
@@ -261,7 +263,13 @@ def test_each_section_writer_preserves_the_other_sections(
 
     write(settings_file)
 
-    assert _stored(settings_file) == {**before, key: section}
+    assert json.dumps(_stored(settings_file), sort_keys=True) == json.dumps(
+        {**before, key: section}, sort_keys=True
+    )
+    unchanged = settings_file.stat()
+    write(settings_file)
+    current = settings_file.stat()
+    assert (unchanged.st_ino, unchanged.st_mtime_ns) == (current.st_ino, current.st_mtime_ns)
 
 
 # -- Typed sections ------------------------------------------------------------------
