@@ -4,17 +4,22 @@ from __future__ import annotations
 
 import sqlite3
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from typing import NamedTuple
 
 from core.channels.adapter import TELEGRAM_UPDATE_OFFSET_TTL_SECONDS
 from core.database import Database
-from core.utils.timestamps import format_canonical_timestamp, utc_now_timestamp
+from core.utils.timestamps import (
+    format_canonical_timestamp,
+    parse_canonical_timestamp,
+    utc_now_timestamp,
+)
 
 
 def offset_cutoff() -> str:
     return format_canonical_timestamp(
-        datetime.now(UTC) - timedelta(seconds=TELEGRAM_UPDATE_OFFSET_TTL_SECONDS)
+        parse_canonical_timestamp(utc_now_timestamp())
+        - timedelta(seconds=TELEGRAM_UPDATE_OFFSET_TTL_SECONDS)
     )
 
 
@@ -43,6 +48,29 @@ class TelegramInbox:
     channel: str
     bot: int
     owner: str
+
+    def activate(self) -> None:
+        """Resume this verified bot and start the other bots' return window once."""
+
+        def activate(connection: sqlite3.Connection) -> None:
+            params = (self.channel, self.bot)
+            connection.execute(
+                "DELETE FROM channel_telegram_inbox WHERE channel_id = ? AND bot_id = ? "
+                "AND replaced_at <= ?",
+                (*params, offset_cutoff()),
+            )
+            connection.execute(
+                "UPDATE channel_telegram_inbox SET replaced_at = NULL "
+                "WHERE channel_id = ? AND bot_id = ? AND replaced_at IS NOT NULL",
+                params,
+            )
+            connection.execute(
+                "UPDATE channel_telegram_inbox SET replaced_at = ? "
+                "WHERE channel_id = ? AND bot_id != ? AND replaced_at IS NULL",
+                (utc_now_timestamp(), *params),
+            )
+
+        self.database.write(activate)
 
     def replaced_owner_inputs(self) -> dict[tuple[str, str | None, str | None], list[int]]:
         """Read only original routing and IDs; another Agent cannot receive the contents."""

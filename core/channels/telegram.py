@@ -192,6 +192,7 @@ class TelegramChannelAdapter(ChannelAdapter):
             )
         owner = await _STATE_IO_POOL.run(self._capture_agent_identity, self._config.agent_id)
         inbox = store.telegram_inbox(self._config.id, self._bot_id, owner)
+        await inbox.database.run_writer_async(inbox.activate)
         offset = await inbox.database.run_async(
             store.load_update_offset, self._config.id, self._bot_id
         )

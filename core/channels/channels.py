@@ -39,7 +39,7 @@ from core.channels.platforms import (
     ChannelAdapterFactory,
     ChannelPlatforms,
 )
-from core.channels.state import RUN_BUTTON_PRUNE_BATCH_SIZE, ChannelStateStore
+from core.channels.state import RETENTION_BATCH_SIZE, ChannelStateStore
 from core.channels.storage import ChannelStorage
 from core.chat.messages import ReplySurface
 from core.config_validation import (
@@ -61,7 +61,7 @@ if TYPE_CHECKING:
     from core.sessions import ChatSessionManager
 
 _LOGGER = get_logger("channels")
-_RUN_BUTTON_SWEEP_SECONDS = 60 * 60
+_RETENTION_SWEEP_SECONDS = 60 * 60
 _sleep = asyncio.sleep
 
 
@@ -208,32 +208,34 @@ class ChannelService:
         if loop is not None and not any(
             not task.done() and not task.cancelling() for task in self._retention_tasks
         ):
-            task = loop.create_task(self._retain_run_buttons(), name="channel-button-retention")
+            task = loop.create_task(self._prune_expired_state(), name="channel-retention")
             self._retention_tasks.add(task)
             task.add_done_callback(self._retention_tasks.discard)
 
-    async def _retain_run_buttons(self) -> None:
+    async def _prune_expired_state(self) -> None:
         """Prune at start and hourly, yielding between bounded database batches."""
         while True:
-            try:
-                while (
-                    await self._state.run_async(self._state.prune_run_button_bindings)
-                    == RUN_BUTTON_PRUNE_BATCH_SIZE
-                ):
-                    pass
-            except Exception as error:
-                if self._retention_conditions.started("run-buttons", type(error).__name__):
-                    expected = isinstance(error, (DatabaseError, OSError))
-                    _LOGGER.log(
-                        logging.WARNING if expected else logging.ERROR,
-                        "Run-button cleanup deferred (error_type=%s)",
-                        type(error).__name__,
-                        exc_info=not expected,
-                    )
-            else:
-                if self._retention_conditions.ended("run-buttons"):
-                    _LOGGER.info("Run-button cleanup recovered")
-            await _sleep(_RUN_BUTTON_SWEEP_SECONDS)
+            for label, prune in (
+                ("Run-button", self._state.prune_run_button_bindings),
+                ("Replaced Telegram bot inbox", self._state.prune_replaced_telegram_inputs),
+            ):
+                try:
+                    while await self._state.run_async(prune) == RETENTION_BATCH_SIZE:
+                        pass
+                except Exception as error:
+                    if self._retention_conditions.started(label, type(error).__name__):
+                        expected = isinstance(error, (DatabaseError, OSError))
+                        _LOGGER.log(
+                            logging.WARNING if expected else logging.ERROR,
+                            "%s cleanup deferred (error_type=%s)",
+                            label,
+                            type(error).__name__,
+                            exc_info=not expected,
+                        )
+                else:
+                    if self._retention_conditions.ended(label):
+                        _LOGGER.info("%s cleanup recovered", label)
+            await _sleep(_RETENTION_SWEEP_SECONDS)
 
     def stop(self) -> None:
         """Stop the adapters and observation recovery without awaiting them.

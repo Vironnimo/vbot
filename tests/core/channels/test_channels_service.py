@@ -14,6 +14,7 @@ from typing import Any, cast, override
 
 import pytest
 
+import core.channels._telegram_inbox as telegram_inbox
 import core.channels.channels as channels_module
 import core.channels.state as state_module
 from core.attachments import AttachmentStore
@@ -270,11 +271,14 @@ async def test_service_serves_running_channels_until_they_stop(
 
 
 @pytest.mark.asyncio
-async def test_service_collects_expired_run_buttons_at_start_and_periodically(
+async def test_service_collects_expired_run_buttons_and_replaced_bot_inputs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     now = datetime(2026, 9, 1, tzinfo=UTC)
     monkeypatch.setattr(state_module, "utc_now_timestamp", lambda: format_canonical_timestamp(now))
+    monkeypatch.setattr(
+        telegram_inbox, "utc_now_timestamp", lambda: format_canonical_timestamp(now)
+    )
     paused: asyncio.Queue[float] = asyncio.Queue()
     ticks: asyncio.Queue[None] = asyncio.Queue()
 
@@ -302,8 +306,14 @@ async def test_service_collects_expired_run_buttons_at_start_and_periodically(
             )
             if name == "old":
                 now += state_module.RUN_BUTTON_RETENTION
+        previous_bot = state.telegram_inbox("tg-assistant", 1, "owner")
+        current_bot = state.telegram_inbox("tg-assistant", 2, "owner")
+        for inbox in (previous_bot, current_bot):
+            inbox.receive([telegram_inbox.TelegramInput(1, "pending")])
+        current_bot.activate()
         service.start()
         assert await paused.get() == 3600
+        assert previous_bot.pending() and current_bot.pending()
         assert (
             state.claim_run_button_binding(
                 "tg-assistant", "old", platform_target="target", thread_id=None
@@ -319,6 +329,8 @@ async def test_service_collects_expired_run_buttons_at_start_and_periodically(
         now += state_module.RUN_BUTTON_RETENTION
         ticks.put_nowait(None)
         assert await paused.get() == 3600
+        assert previous_bot.pending() == []
+        assert current_bot.pending() == [(1, "pending", False)]
         assert (
             state.claim_run_button_binding(
                 "tg-assistant", "later", platform_target="target", thread_id=None

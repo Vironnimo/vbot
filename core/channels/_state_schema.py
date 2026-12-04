@@ -210,6 +210,7 @@ CREATE TABLE channel_telegram_inbox (
   admission_order INTEGER NOT NULL,
   owner TEXT NOT NULL,
   received_at TEXT NOT NULL,
+  replaced_at TEXT,
   reply_target TEXT,
   reply_thread TEXT,
   payload TEXT,
@@ -218,6 +219,10 @@ CREATE TABLE channel_telegram_inbox (
   PRIMARY KEY (channel_id, bot_id, update_id),
   FOREIGN KEY (channel_id) REFERENCES channels (channel_id) ON DELETE CASCADE
 ) STRICT, WITHOUT ROWID;
+
+-- Reader: hourly cleanup of inbox rows left by replaced Telegram bots.
+CREATE INDEX channel_telegram_inbox_by_replacement
+  ON channel_telegram_inbox (replaced_at) WHERE replaced_at IS NOT NULL;
 
 -- An email Channel's processed-mail watermark per folder: the last UID it
 -- handled within the folder's UIDVALIDITY, for the mail account it names

@@ -7,7 +7,7 @@ import contextlib
 import functools
 import logging
 import traceback
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -21,12 +21,14 @@ import telegram.ext as telegram_ext
 import telegram.request
 
 import core.channels._telegram_api as telegram_api
+import core.channels._telegram_inbox as telegram_inbox
 import core.channels.telegram as telegram_module
 from core.attachments import AttachmentStore
 from core.channels import ChannelConfigError, ChannelError
 from core.channels._telegram_inbox import TelegramInbox, TelegramInboxClaim, TelegramInput
 from core.channels.telegram import TelegramChannelAdapter
 from core.chat.content_blocks import TextBlock
+from core.utils.timestamps import format_canonical_timestamp
 from core.utils.tls import shared_ssl_context
 
 from .engine_test_support import (
@@ -631,6 +633,10 @@ async def test_each_update_kind_reaches_only_its_handler(
 async def test_polling_replays_unadmitted_album_parts_only_for_the_same_bot(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    now = datetime(2026, 9, 1, tzinfo=UTC)
+    monkeypatch.setattr(
+        telegram_inbox, "utc_now_timestamp", lambda: format_canonical_timestamp(now)
+    )
     store = channel_state(tmp_path)
     inbox = store.telegram_inbox("tg-assistant", _BOT, "original-owner")
     other = store.telegram_inbox("tg-assistant", _OTHER_BOT, "original-owner")
@@ -654,6 +660,14 @@ async def test_polling_replays_unadmitted_album_parts_only_for_the_same_bot(
     inbox.receive([TelegramInput(u.update_id, u.to_json()) for u in updates])
     inbox.checkpoint((40, 41))
     other.receive([TelegramInput(1, _text_update(1, "another account").to_json())])
+    # A brief switch away and back keeps this bot's album. A bot that already
+    # spent 48 hours away cannot reclaim its payload on a later activation.
+    expired = store.telegram_inbox("tg-assistant", 7003, "original-owner")
+    expired.receive([TelegramInput(2, "stale payload")])
+    inbox.activate()
+    now += timedelta(hours=47)
+    other.activate()
+    now += timedelta(hours=1)
     replaced = store.telegram_inbox("tg-assistant", _BOT, "retired-owner")
     replaced.receive(
         [
@@ -701,6 +715,16 @@ async def test_polling_replays_unadmitted_album_parts_only_for_the_same_bot(
     finally:
         await adapter.stop()
         await task
+    now += timedelta(hours=1)
+    expired.activate()
+    assert expired.pending() == []
+    # The 48 hours started when the adapter above verified its bot. A later
+    # replacement must not extend the previous bot's original deadline.
+    now += timedelta(hours=46, minutes=59)
+    assert store.prune_replaced_telegram_inputs() == 0
+    now += timedelta(minutes=1)
+    assert store.prune_replaced_telegram_inputs() == 1
+    assert other.pending() == []
 
 
 @pytest.mark.asyncio

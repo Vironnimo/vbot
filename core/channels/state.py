@@ -84,7 +84,7 @@ RECEIVED_MESSAGE_WINDOW = 4096
 PENDING_REPLY_RETENTION_SECONDS = 7 * 24 * 3600
 
 RUN_BUTTON_RETENTION = timedelta(days=30)
-RUN_BUTTON_PRUNE_BATCH_SIZE = 256
+RETENTION_BATCH_SIZE = 256
 
 _LOGGER = get_logger("channels.state")
 
@@ -759,7 +759,7 @@ class ChannelStateStore:
                 "SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') "
                 "FROM json_each(?)) "
                 "ORDER BY b.consumed_at, b.channel_id, b.binding_id LIMIT ?)",
-                (cutoff, active, RUN_BUTTON_PRUNE_BATCH_SIZE),
+                (cutoff, active, RETENTION_BATCH_SIZE),
             ).rowcount
 
         return self._database.write(prune)
@@ -1033,6 +1033,19 @@ class ChannelStateStore:
         return self._database.write(take)
 
     # -- Telegram polling watermark ---------------------------------------------------
+
+    def prune_replaced_telegram_inputs(self) -> int:
+        """Discard expired inbox rows even if the replacement bot is idle or disabled."""
+        return self._database.write(
+            lambda connection: (
+                connection.execute(
+                    "DELETE FROM channel_telegram_inbox WHERE (channel_id, bot_id, update_id) IN ("
+                    "SELECT channel_id, bot_id, update_id FROM channel_telegram_inbox "
+                    "WHERE replaced_at <= ? ORDER BY replaced_at LIMIT ?)",
+                    (offset_cutoff(), RETENTION_BATCH_SIZE),
+                ).rowcount
+            )
+        )
 
     def telegram_inbox(self, channel_id: str, bot_id: int, owner: str) -> TelegramInbox:
         return TelegramInbox(
