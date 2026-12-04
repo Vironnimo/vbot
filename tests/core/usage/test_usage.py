@@ -1027,19 +1027,20 @@ def test_legacy_import_counts_compaction_and_distinct_entries_with_same_message_
 @pytest.mark.asyncio
 @pytest.mark.parametrize("with_call", [False, True], ids=["record", "call_update"])
 async def test_input_estimate_calibration_learns_per_model_and_survives_restart(
-    recorder, with_call
+    recorder: UsageRecorder, with_call: bool
 ):
     model = "anthropic/claude::anthropic:api"
 
-    async def learn(measured: int, estimated: int, **flags: bool) -> None:
+    async def learn(measured: int, estimated: int, **flags: bool) -> str | None:
         if not with_call:
             recorder.record_input_estimate(model, measured=measured, estimated=estimated)
-            return
+            return None
         # A call's measured input teaches the calibration with its Usage update.
         call = await recorder.start(model=model, kind="chat")
         await recorder.update(
             call, {"input_tokens": measured, **flags}, input_estimate=(model, estimated)
         )
+        return call
 
     assert recorder.input_estimate_factor(model) == 1.0
     # Tiny requests and implausible ratios are not evidence.
@@ -1049,8 +1050,9 @@ async def test_input_estimate_calibration_learns_per_model_and_survives_restart(
         # Nor is an estimated input.
         await learn(125_000, 100_000, input_tokens_estimated=True)
     assert recorder.input_estimate_factor(model) == 1.0
+    last_call = None
     for _ in range(40):
-        await learn(125_000, 100_000)
+        last_call = await learn(125_000, 100_000)
     learned = recorder.input_estimate_factor(model)
     assert 1.2 < learned < 1.25
     # The Connection scope is not part of the calibrated identity; other Models are unaffected.
@@ -1062,9 +1064,9 @@ async def test_input_estimate_calibration_learns_per_model_and_survives_restart(
     try:
         assert reopened.input_estimate_factor(model) == learned
         if with_call:
-            last = read_ledger(reopened)[1][-1]
+            assert last_call is not None
             await reopened.update(
-                last.id, {"input_tokens": 125_000}, input_estimate=(model, 100_000)
+                last_call, {"input_tokens": 125_000}, input_estimate=(model, 100_000)
             )
             assert reopened.input_estimate_factor(model) == learned
     finally:
