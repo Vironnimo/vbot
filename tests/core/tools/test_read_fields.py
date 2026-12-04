@@ -168,8 +168,15 @@ async def test_counting_back_from_the_end_reads_the_last_lines(
 
 
 @pytest.mark.asyncio
-async def test_last_lines_of_a_crlf_file_without_a_final_break(project: Path) -> None:
-    (project / "notes.txt").write_bytes(b"one\r\ntwo\r\nthree")
+@pytest.mark.parametrize("endings", [b"\r\n", b"\r"])
+async def test_last_lines_of_a_file_without_a_final_break(
+    project: Path, endings: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from core.tools import _read_text
+
+    # Split the first CRLF across count chunks. Lone CR must count the same.
+    monkeypatch.setattr(_read_text, "_COUNT_CHUNK_BYTES", 4)
+    (project / "notes.txt").write_bytes(endings.join([b"one", b"two", b"three"]))
 
     result = await dispatch(project, {"path": "notes.txt", "offset": -2, "limit": 1})
 
@@ -461,12 +468,13 @@ async def test_a_limited_pattern_search_identifies_the_first_unchecked_line(
         page = await dispatch(project, {**arguments, "encoding": "utf-16-le"})
         assert page["data"].get("search_complete", True) is complete
 
-    path.write_bytes(b"hit\n")
-    # A real engine deadline, exercised deterministically on an ordinary word.
+    # A real engine deadline and the same deadline for an escaped literal.
     monkeypatch.setattr(_read_pattern, "_MATCH_SECONDS", 0)
-    page = await dispatch(project, arguments)
-    assert page["data"]["search_complete"] is False
-    assert "offset=1" in content(page) and "1| hit" not in content(page)
+    for raw, pattern in [(b"hit\n", "^hit$"), (b"hit.\n", r"hit\.")]:
+        path.write_bytes(raw)
+        page = await dispatch(project, {**arguments, "pattern": pattern})
+        assert page["data"]["search_complete"] is False
+        assert "offset=1" in content(page) and "1| hit" not in content(page)
 
 
 @pytest.mark.asyncio
@@ -510,6 +518,7 @@ async def test_pattern_pages_keep_context_after_a_match_on_an_earlier_page(proje
 @pytest.mark.asyncio
 async def test_pattern_that_is_not_a_regex_matches_as_text(project: Path) -> None:
     matched = await dispatch(project, {"path": "src/code.py", "pattern": "greet("})
+    escaped = await dispatch(project, {"path": "src/code.py", "pattern": r"greet\("})
     missing = await dispatch(project, {"path": "src/code.py", "pattern": "absent"})
 
     assert content(matched) == (
@@ -517,6 +526,7 @@ async def test_pattern_that_is_not_a_regex_matches_as_text(project: Path) -> Non
         "5|     def greet(self):\n--\n10|     Greeter().greet()\n"
     )
     assert content(missing) == 'No line of src/code.py matches "absent".'
+    assert content(escaped).splitlines()[1:] == content(matched).splitlines()[1:]
 
 
 @pytest.mark.asyncio

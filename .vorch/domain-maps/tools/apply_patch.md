@@ -845,7 +845,8 @@ Every parsed source and destination is preflighted together before the first ope
   changes only the named directory entry: other hard links keep the previous
   file and bytes.
   Preserving shared hard-link content would require in-place writes, contrary
-  to the unchanged-original-on-write-failure contract. Its `before_replace` callback rechecks all
+  to the unchanged-original-on-write-failure contract. A single-file write checks
+  the old bytes after planning and again before publication. Its `before_replace` callback rechecks all
   current operation paths before each bounded retry of Windows replacement
   errors 5/32/33; completed entries are never replayed. Exhausted failures report
   retry eligibility and the actual attempt count. A destination is written and checked before
