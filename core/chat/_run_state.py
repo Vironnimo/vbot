@@ -755,7 +755,6 @@ class _SessionSnapshot:
             self.cursor = replacement.cursor
             self.active_lineage = replacement.active_lineage
             self._weighed_messages = self._retained_bytes = 0
-            self._arrived_note_ids.clear()
             return
         for message in batch.messages:
             if message.role == "assistant" and message.usage is not None:

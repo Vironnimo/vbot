@@ -30,7 +30,7 @@ When Chat supplies the request state's read-only Tool definitions, accounting re
 
 Structured token estimation counts unchanged messages and Tools from a bounded cache of content digests. Batched lookups preserve per-item counts, including media and opaque reasoning normalization, and release the cache lock before tokenizing misses.
 
-The persisted request digest hashes canonical JSON, with large strings encoded and hashed in chunks. Structured estimation locates native media and opaque Reasoning before serializing their normalized carriers.
+The persisted request digest hashes canonical JSON, with large strings encoded and hashed in chunks.
 
 ## Output speed
 

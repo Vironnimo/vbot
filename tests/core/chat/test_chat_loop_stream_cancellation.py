@@ -387,6 +387,32 @@ async def test_cancel_during_completed_answer_preparation_preserves_visible_answ
 
 
 @pytest.mark.asyncio
+async def test_streamed_file_marker_resolves_when_file_appears_at_completion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from core.chat import _step_outcomes
+
+    target = tmp_path / "result.txt"
+    adapter = CompletedStreamingStubAdapter(
+        deltas=[{"type": "content_delta", "text": f"file:{target}"}]
+    )
+    runtime = stream_runtime(tmp_path, adapter)
+    resolve = _step_outcomes.resolve_assistant_file_references
+
+    def resolve_then_publish(*args: Any, **kwargs: Any) -> Any:
+        result = resolve(*args, **kwargs)
+        if result is None:
+            target.write_text("ready", encoding="utf-8")
+        return result
+
+    monkeypatch.setattr(_step_outcomes, "resolve_assistant_file_references", resolve_then_publish)
+    adapter.release_stream.set()
+    await build_chat_loop(runtime).send("coder", "Hi", session_id="session-one")
+    (assistant,) = [message for message in history(runtime) if message.role == "assistant"]
+    assert assistant.output_files and assistant.output_files[0].path == str(target.resolve())
+
+
+@pytest.mark.asyncio
 async def test_internal_cancellation_after_reasoning_leaves_only_its_summary(
     tmp_path: Path,
 ) -> None:

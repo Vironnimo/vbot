@@ -81,8 +81,7 @@ _PrepareAttempt = Callable[[], Awaitable[tuple[list[JsonObject], list[JsonObject
 
 
 _FinishResponse = Callable[
-    [ChatMessage, str | None, str, Exception | Literal["incomplete"], bool],
-    Awaitable[ChatMessage],
+    [ChatMessage, str | None, str, Exception | Literal["incomplete"]], Awaitable[ChatMessage]
 ]
 
 
@@ -432,7 +431,6 @@ class WireRequestRunner:
                         call_id,
                         status,
                         step.failure or step.recovery_error or "incomplete",
-                        use_streaming,
                     ),
                     run,
                     preserve_after_cancel,
