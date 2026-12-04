@@ -395,13 +395,17 @@ function spentText(spent) {
   if (cost === 0) {
     return '';
   }
-  return cost === null
-    ? t('settings.recall.status.spentTokens', {
-        tokens: tokenText(countOf(spent.input_tokens)),
-      })
-    : t('settings.recall.status.spent', {
-        cost: formatCost(cost, activeLocaleTag()),
-      });
+  if (cost !== null) {
+    return t('settings.recall.status.spent', {
+      cost: formatCost(cost, activeLocaleTag()),
+    });
+  }
+  // Older total-only reports leave the stored input counter at zero.
+  const tokens =
+    finiteOrNull(spent.input_tokens) || finiteOrNull(spent.total_tokens);
+  return tokens === null
+    ? t('settings.recall.status.spentUnknown')
+    : t('settings.recall.status.spentTokens', { tokens: tokenText(tokens) });
 }
 
 function problemText(status, state, nowMs) {

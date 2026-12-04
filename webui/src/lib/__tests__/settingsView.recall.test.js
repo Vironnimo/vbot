@@ -345,6 +345,40 @@ describe('recall index status line', () => {
       },
     ],
     [
+      'unknown historical spend with no usable token report',
+      status({
+        indexed: 1,
+        spent: {
+          requests: 1,
+          input_tokens: null,
+          total_tokens: null,
+          cost: null,
+        },
+      }),
+      {
+        state: 'idle',
+        summary: 'All passages indexed (1) · Indexing spend unknown',
+        problem: '',
+      },
+    ],
+    [
+      'a usable total when the historical input count is unknown',
+      status({
+        indexed: 1,
+        spent: {
+          requests: 1,
+          input_tokens: null,
+          total_tokens: 17,
+          cost: null,
+        },
+      }),
+      {
+        state: 'idle',
+        summary: 'All passages indexed (1) · 17 tokens spent',
+        problem: '',
+      },
+    ],
+    [
       'an empty index',
       status(),
       { state: 'idle', summary: 'No passages to index yet', problem: '' },
