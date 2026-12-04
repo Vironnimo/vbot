@@ -216,6 +216,7 @@ class RunTimeline:
         text = payload.get("content_delta" if assistant_output else "reasoning_delta")
         if not isinstance(text, str) or not text:
             return False
+        child_id = child["id"]
         if len(payload) != 1:
             if assistant_output or payload.keys() != {
                 "reasoning_delta",
@@ -224,6 +225,7 @@ class RunTimeline:
             }:
                 return False
             self._append_reasoning_summary(child, payload)
+            self._unfrozen_reasoning[child_id] = child
             # Readers requesting a pure content suffix also need the updated sections.
             self._append_child = None
         elif self._append_child is not child:
@@ -231,8 +233,8 @@ class RunTimeline:
             self._append_child = child
         self.sequence = sequence
         self._snapshot = None
-        self._dirty_children.add(child["id"])
-        self._text_parts.setdefault(child["id"], []).append(text)
+        self._dirty_children.add(child_id)
+        self._text_parts.setdefault(child_id, []).append(text)
         return True
 
     def appended_text_since(self, sequence: int) -> tuple[str, str, str] | None:
