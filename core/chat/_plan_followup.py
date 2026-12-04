@@ -18,9 +18,10 @@ from core.tools.update_plan import UPDATE_PLAN_TOOL_NAME, PlanStep, plan_steps
 
 # Reasons for each sentence: chat/agent-facing-text.md.
 OPEN_PLAN_STEPS_NOTE = (
-    "Your plan still has open steps:\n{steps}\nContinue with them now. If a step needs "
-    "the user's input or is no longer needed, update the plan and say in your reply why "
-    "it stays open."
+    "Your plan still has open steps:\n{steps}\nIf they are done, mark them completed. "
+    "Otherwise continue with them now; if a step needs the user's input or is no longer "
+    "needed, update the plan. The user has read your previous reply, so your next reply "
+    "adds only what changed since then."
 )
 COMPACTED_PLAN_NOTE = (
     "Your plan from update_plan when the conversation above was summarized:\n{steps}\n"
