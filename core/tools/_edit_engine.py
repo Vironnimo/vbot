@@ -83,7 +83,7 @@ def apply_hunks(
     written: list[tuple[str, int, int]] = []
     # The text each hunk that changed it saw, in order.
     seen: list[tuple[str, str]] = []
-    for hunk in hunks:
+    for number, hunk in enumerate(hunks, 1):
         if failures:
             hunk = replace(hunk, precise_only=True)
         try:
@@ -112,10 +112,12 @@ def apply_hunks(
         if span is None and unchanged is not None and hunk.replacement is not None:
             unchanged[hunk.label] = applied[0] if applied else ""
         if span is not None:
-            seen.append((hunk.label, content))
             end = max(span.start, span.new_end - 1)
             previous = text_line_start(edited, end)
-            written = _track_written(written, content, edited, span, hunk.label)
+            if number < len(hunks):
+                # Only a later failure in this step can report these ranges.
+                seen.append((hunk.label, content))
+                written = _track_written(written, content, edited, span, hunk.label)
         content = edited
         notes.extend(placed)
     return content, notes, previous
