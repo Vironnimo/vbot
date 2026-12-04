@@ -39,7 +39,7 @@ const sharedSources = new Map([
 const slash = (value) => value.split(sep).join('/');
 const cssResource = /(?:@import\s*|url\(\s*)(['"]?)([^'"\s);]+)\1/g;
 
-function imports(source, extension) {
+export function sourceImports(source, extension) {
   const references = [];
   function script(text, offset = 0) {
     function visit(node) {
@@ -77,10 +77,12 @@ function imports(source, extension) {
 }
 
 /** Only declared exports resolve in-tree, to keep test and app state identical. */
-export function extensionSdkSourceAliases() {
+export function extensionSdkAliases({ packaged = false } = {}) {
   return sourceExports.map(([name, target]) => ({
     find: `${manifest.name}/${name.slice(2)}`,
-    replacement: resolve(sourceRoot, target.slice('./dist/'.length)),
+    replacement: packaged
+      ? resolve(extensionSdkRoot, target)
+      : resolve(sourceRoot, target.slice('./dist/'.length)),
   }));
 }
 
@@ -128,9 +130,13 @@ export function buildExtensionSdk({ output = extensionSdkRoot } = {}) {
       return;
     }
     let source = readFileSync(absolute, 'utf8');
+    // Every SDK import, including a standalone control, can render the full
+    // core catalog synchronously without mounting the application's views.
+    if (absolute === resolve(sourceRoot, 'lib/i18n.js'))
+      source = "import './i18n/installViews.js';\n" + source;
     if (extension !== '.css') {
       const replacements = [];
-      for (const reference of imports(source, extension)) {
+      for (const reference of sourceImports(source, extension)) {
         const { specifier } = reference;
         let imported;
         let published = specifier;

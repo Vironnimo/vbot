@@ -1,8 +1,12 @@
+<script module>
+  const loadHtmlPreview = () => import('./chat/HtmlPreview.svelte');
+</script>
+
 <script>
   import { onMount, tick, untrack } from 'svelte';
   import { t } from '$lib/i18n.js';
   import ChatView from './ChatView.svelte';
-  import HtmlPreview from './chat/HtmlPreview.svelte';
+  import LazyContent from './ui/LazyContent.svelte';
   import Button from './ui/Button.svelte';
   import { tooltip } from '$lib/tooltip.js';
   import {
@@ -38,6 +42,7 @@
   let singlePane = $state(0);
   let focusedPane = $state(0);
   let kinds = $state(['chat', 'chat']);
+  let previewCreated = $state([false, false]);
   let previews = $state([null, null]);
   let sessions = $state([null, null]);
   let firstSessionFilters = $state(loadSessionListFilters(0));
@@ -210,6 +215,7 @@
   function changeContent(index, kind) {
     closeMenu();
     kinds[index] = kind;
+    if (kind === 'preview') previewCreated[index] = true;
     if (index === 1 && kind === 'chat') secondChatCreated = true;
     focusArea(index);
   }
@@ -342,6 +348,7 @@
     const target = 1 - index;
     createSecond();
     split = true;
+    previewCreated[target] = true;
     kinds[target] = 'preview';
     previews[target] = { source };
   }
@@ -779,13 +786,19 @@
           {/if}
         </div>
         <div class="chat-workspace__body" hidden={kinds[index] !== 'preview'}>
-          <HtmlPreview
-            active={active &&
-              kinds[index] === 'preview' &&
-              (split || singlePane === index)}
-            workspaceActions={previewActions}
-            request={previews[index]}
-          />
+          {#if previewCreated[index]}
+            <LazyContent load={loadHtmlPreview}>
+              {#snippet children(HtmlPreview)}
+                <HtmlPreview
+                  active={active &&
+                    kinds[index] === 'preview' &&
+                    (split || singlePane === index)}
+                  workspaceActions={previewActions}
+                  request={previews[index]}
+                />
+              {/snippet}
+            </LazyContent>
+          {/if}
         </div>
       </section>
     {/if}

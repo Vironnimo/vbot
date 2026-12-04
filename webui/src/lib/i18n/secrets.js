@@ -1,81 +1,11 @@
 export default Object.freeze({
   // Shared Agent Secret vocabulary (lib/agentSecrets.js, secrets/SecretFieldInput.svelte)
-  'secrets.kind.token': 'Token or key',
-  'secrets.kind.login': 'Login',
-  'secrets.kind.text': 'Text',
-  'secrets.field.value': 'Value',
-  'secrets.field.username': 'Username',
-  'secrets.field.password': 'Password',
-  'secrets.field.url': 'URL',
-  'secrets.field.totp': 'TOTP seed',
-  'secrets.field.optional': '{field} (optional)',
-  'secrets.field.required': 'Enter a value.',
-  'secrets.sink.environment': 'Command environment variables',
-  'secrets.sink.terminal': 'Terminal input',
-  'secrets.sink.files': 'File contents',
-  'secrets.sink.typing': 'Typed text (Computer Use)',
-  'secrets.sink.externalTools': 'External Tools (MCP, Extensions)',
-  'secrets.lifetime.permanent': 'Permanent',
-  'secrets.lifetime.session': 'This Session',
-  'secrets.lifetime.until': 'Until a time',
-  'secrets.lifetime.once': 'One use',
-  'secrets.lifetime.keep': 'As it is now',
-  'secrets.lifetime.keepOrSession': 'As it is now, or this Session if new',
-  'secrets.duration.1h': 'For 1 hour',
-  'secrets.duration.8h': 'For 8 hours',
-  'secrets.duration.1d': 'For 1 day',
-  'secrets.duration.7d': 'For 7 days',
-  'secrets.duration.30d': 'For 30 days',
-  'secrets.input.show': 'Show',
-  'secrets.input.hide': 'Hide',
-  'secrets.form.name': 'Name',
-  'secrets.form.nameHelp':
-    'Letters, digits and underscores, starting with a letter.',
-  'secrets.form.nameRequired': 'Enter a name.',
-  'secrets.form.nameInvalid': 'Start the name with a letter.',
-  'secrets.form.referencePreview': 'The Agent writes {reference}.',
-  'secrets.form.kind': 'Kind',
-  'secrets.form.lifetime': 'Keep it',
-  'secrets.form.descriptionOptional': 'Description (optional)',
-  'secrets.form.descriptionHelp':
-    'Tells the Agent what the Secret is for. The Agent sees it.',
-  'secrets.form.descriptionTooLong': 'Use at most {max} characters.',
 
   // Composer Secret form (chat/SecretGiveForm.svelte)
-  'chat.secretForm.title': 'Give the Agent a Secret',
-  'chat.secretForm.description':
-    'The Agent uses the value through its reference and never sees it.',
-  'chat.secretForm.give': 'Give Secret',
-  'chat.secretForm.stored': 'Stored {name}. The Agent sees only {reference}.',
-  'chat.secretForm.replaced': 'Replaced the value of {name}.',
-  'chat.secretForm.lifetimeChanged': 'Its lifetime is now: {lifetime}.',
-  'chat.secretForm.shortValue':
-    'The value has fewer than {min} characters, so vBot cannot recognize it if a program prints it.',
-  'chat.secretForm.storeError': 'The Secret could not be stored.',
-  'chat.secretForm.sendError':
-    'The Secret could not be sent. Check the message above the composer.',
-  'chat.secretForm.usernameSpace':
-    'In a new chat the username cannot contain spaces. Send a message first, then give the Secret.',
-  'chat.secretForm.descriptionQuote':
-    'In a new chat the description cannot contain ". Send a message first, then give the Secret.',
 
   // Pending Secret requests (chat/SecretRequests.svelte)
-  'chat.secretRequest.notice': 'The Agent asks for the Secret {name}.',
-  'chat.secretRequest.replaceNotice':
-    'The Agent asks for a new value of {name}.',
-  'chat.secretRequest.enter': 'Enter value',
-  'chat.secretRequest.decline': 'Decline',
-  'chat.secretRequest.store': 'Store',
-  'chat.secretRequest.title': 'Secret {name}',
-  'chat.secretRequest.lead':
-    '{kind}. The Agent uses it as {reference} and never sees the value.',
-  'chat.secretRequest.replaces': 'Storing replaces the current value.',
-  'chat.secretRequest.waits': 'The Agent waits until {time}.',
-  'chat.secretRequest.storeError': 'The Secret could not be stored.',
-  'chat.secretRequest.declineError': 'The request could not be declined.',
 
   // Tool rows (chat/ToolSecretsUsed.svelte)
-  'chat.secretsUsed.title': 'Secrets used',
 
   // Settings -> Secrets (settings/SettingsAgentSecretsPanel.svelte,
   // AgentSecretEditor.svelte, AgentSecretSources.svelte)

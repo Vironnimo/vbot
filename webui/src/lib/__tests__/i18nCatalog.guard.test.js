@@ -1,12 +1,14 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { dirname, join, relative, sep } from 'node:path';
+import { dirname, extname, join, posix, relative, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { parse as parseSvelte } from 'svelte/compiler';
 import { parseAst } from 'vite';
 import { describe, expect, it } from 'vitest';
 
-import { englishCatalog } from '../i18n.js';
+import { sourceImports } from '../../../scripts/extension-sdk.mjs';
+import boot from '../i18n/boot.js';
+import views from '../i18n/views.js';
 
 // Guard scan over every WebUI and Extension page source. The English catalogs
 // are the only source of UI text: every key a call names has non-empty text,
@@ -319,14 +321,21 @@ function catalogViolations({ catalogs, calls }) {
     unused: [],
     placeholders: [],
   };
-  const available = (scope) => ({ ...catalogs.core, ...catalogs[scope] });
+  const available = Object.fromEntries(
+    Object.keys(catalogs).map((scope) => [
+      scope,
+      scope === 'core'
+        ? catalogs.core
+        : { ...catalogs.core, ...catalogs[scope] },
+    ]),
+  );
   const used = new Map(
     Object.keys(catalogs).map((scope) => [scope, new Set()]),
   );
   const usedPatterns = new Map();
 
   for (const call of calls) {
-    const catalog = available(call.scope);
+    const catalog = available[call.scope];
     if (call.literal === undefined && call.pattern === undefined) {
       violations.keys.push(`${call.where}: key is not a literal`);
       continue;
@@ -381,7 +390,7 @@ function catalogViolations({ catalogs, calls }) {
       violations.keys.push(`COMPOSED_KEYS documents unused ${pattern}`);
     } else if (
       composed === 'tOr' &&
-      reachableKeys({ pattern }, available(usedPatterns.get(pattern)))
+      reachableKeys({ pattern }, available[usedPatterns.get(pattern)])
         .length === 0
     ) {
       violations.keys.push(`COMPOSED_KEYS ${pattern} matches no entry`);
@@ -398,7 +407,15 @@ function catalogViolations({ catalogs, calls }) {
 }
 
 async function loadCatalogs(roots) {
-  const catalogs = { core: englishCatalog };
+  const core = {};
+  for (const catalog of [...boot, ...views]) {
+    for (const [key, value] of Object.entries(catalog)) {
+      if (Object.hasOwn(core, key))
+        throw new Error(`Duplicate i18n key: ${key}`);
+      core[key] = value;
+    }
+  }
+  const catalogs = { core };
   for (const { dir, scope } of roots.slice(1)) {
     const file = join(dir, 'i18n.js');
     if (!existsSync(file)) continue;
@@ -410,15 +427,53 @@ async function loadCatalogs(roots) {
 
 const { roots, sources } = collectSources();
 const catalogs = await loadCatalogs(roots);
-const violations = catalogViolations({ catalogs, calls: scanCalls(sources) });
+const calls = scanCalls(sources);
+const violations = catalogViolations({ catalogs, calls });
+
+// Include on-demand Chat dialogs as well as static imports. A view that
+// explicitly installs the remaining catalogs owns everything below it.
+function shellSources() {
+  const files = new Map(sources.map((row) => [row.file, row.source]));
+  const seen = new Set();
+  const shell = new Set();
+  function visit(file) {
+    if (!files.has(file) || seen.has(file)) return;
+    seen.add(file);
+    const refs = sourceImports(files.get(file), extname(file)).map(
+      (ref) => ref.specifier,
+    );
+    if (refs.includes('$lib/i18n/installViews.js')) return;
+    shell.add(file);
+    for (const ref of refs) {
+      if (ref.startsWith('$lib/'))
+        visit(posix.join('webui/src/lib', ref.slice(5)));
+      else if (ref.startsWith('.')) visit(posix.join(posix.dirname(file), ref));
+    }
+  }
+  visit('webui/src/main.js');
+  return shell;
+}
 
 describe('i18n catalog guard', () => {
+  it('resolves every shell and Chat key before management text loads', () => {
+    const shell = shellSources();
+    const available = Object.assign({}, ...boot);
+    const missing = calls
+      .filter((call) => shell.has(call.where.split(':')[0]))
+      .flatMap((call) =>
+        reachableKeys(call, catalogs.core)
+          .filter((key) => !Object.hasOwn(available, key))
+          .map((key) => `${call.where}: ${key}`),
+      );
+    expect(missing).toEqual([]);
+  });
+
   it('keeps Extension catalog keys apart from the core catalog', () => {
     const shared = Object.entries(catalogs)
       .filter(([scope]) => scope !== 'core')
       .flatMap(([scope, entries]) =>
         Object.keys(entries)
-          .filter((key) => Object.hasOwn(englishCatalog, key))
+          .filter((key) => Object.hasOwn(catalogs.core, key))
           .map((key) => `${scope}: ${key}`),
       );
     expect(shared).toEqual([]);

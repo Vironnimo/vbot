@@ -137,6 +137,7 @@ describe('ChatWorkspace', () => {
         await waitForCondition(() => button(pane(1), 'Session list'));
       }
       action(index, 'Session list');
+      await vi.dynamicImportSettled();
       await waitForCondition(() =>
         pane(index).querySelector('.session-row__select'),
       );
@@ -167,6 +168,8 @@ describe('ChatWorkspace', () => {
         expect(testChatStateRefs).toHaveLength(1);
       }
       action(0, 'Session list');
+      await vi.dynamicImportSettled();
+      flushSync();
       const firstDrawer = pane(0).querySelector('.session-drawer');
       firstDrawer.querySelector('button[aria-label="All agents"]').click();
       flushSync();
@@ -733,6 +736,7 @@ describe('ChatWorkspace', () => {
 
     async function deleteFromDrawer(index, title) {
       action(index, 'Session list');
+      await vi.dynamicImportSettled();
       await waitForCondition(() =>
         Array.from(pane(index).querySelectorAll('.session-row')).some((row) =>
           row.textContent.includes(title),

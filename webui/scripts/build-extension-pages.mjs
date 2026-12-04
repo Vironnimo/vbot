@@ -4,7 +4,7 @@ import { build } from 'vite';
 import { extensionPageConfig } from '../extension-sdk/build.mjs';
 import {
   buildExtensionSdk,
-  extensionSdkSourceAliases,
+  extensionSdkAliases,
   packExtensionSdk,
 } from './extension-sdk.mjs';
 
@@ -30,7 +30,7 @@ for (const entry of pages) {
     ...extensionPageConfig({ entry, outDir: resolve(ui, '..', 'web') }),
     resolve: {
       alias: [
-        ...extensionSdkSourceAliases(),
+        ...extensionSdkAliases({ packaged: true }),
         { find: '$lib', replacement: resolve(root, 'webui', 'src', 'lib') },
         {
           find: 'svelte/internal/client',

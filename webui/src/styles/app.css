@@ -1,17 +1,7 @@
+/* Full presentation styles for standalone Extension pages. */
 @import './settings.css';
-@import './chat-timeline.css';
 @import './agents.css';
 @import './projects.css';
 @import './cron.css';
 @import './calendar.css';
-@import './app/foundation.css';
-@import './app/shell.css';
-@import './app/controls.css';
-@import './app/view-surfaces.css';
-@import './app/chat-content.css';
-@import './app/markdown.css';
-@import './app/content-primitives.css';
-@import './app/hints.css';
-@import './app/mobile.css';
-@import './app/management.css';
-@import './app/media-fallback.css';
+@import './shell.css';

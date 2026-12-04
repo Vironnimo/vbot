@@ -14,7 +14,6 @@ export function createAppChatNavigation({ navigator, selection, openChat }) {
   let pendingSessionNavigation = $state(null);
   let chatRestoreRequestId = 0;
   let lastChatLocation = null;
-  let initialChatProjectCatalogSettled = $state(false);
   let acceptedLink = null;
   const linkedSession = $derived.by(() => {
     const { view, place, origin } = navigator.location;
@@ -27,7 +26,7 @@ export function createAppChatNavigation({ navigator, selection, openChat }) {
   // known before deciding whether it selects a member or views a hidden owner.
   const chatLinkWaitingForProjects = (location) =>
     !selection.projectsLoaded &&
-    !initialChatProjectCatalogSettled &&
+    !selection.projectsSettled &&
     !location.extra?.selection &&
     Boolean(parseAgentAddress(location.place[0]).projectId);
 
@@ -219,10 +218,6 @@ export function createAppChatNavigation({ navigator, selection, openChat }) {
     );
   }
 
-  function settleInitialProjects() {
-    initialChatProjectCatalogSettled = true;
-  }
-
   return {
     get linkedSession() {
       return linkedSession;
@@ -242,6 +237,5 @@ export function createAppChatNavigation({ navigator, selection, openChat }) {
     openSessionLink,
     openAgentInSplit,
     remapIdentityAgentId,
-    settleInitialProjects,
   };
 }

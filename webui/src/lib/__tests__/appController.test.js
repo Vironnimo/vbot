@@ -417,6 +417,19 @@ describe('App controller', () => {
     expect(readBackgroundActivity).toHaveBeenCalledTimes(2);
     expect(state.backgroundActivity).toEqual(initial);
 
+    await controller.handleServerEvent({
+      type: 'connection_ready',
+      last_sequence: 12,
+      app: { activities: [] },
+    });
+    expect(readBackgroundActivity).toHaveBeenCalledTimes(2);
+    await controller.handleServerEvent({
+      type: 'activity_status',
+      sequence: 11,
+      payload: { activities: initial },
+    });
+    expect(state.backgroundActivity).toEqual([]);
+
     const oldRead = Promise.withResolvers();
     readBackgroundActivity.mockReturnValueOnce(oldRead.promise);
     const reconnect = controller.handleServerEvent({
@@ -459,6 +472,18 @@ describe('App controller', () => {
     expect(readDataStoreStatus).toHaveBeenCalledTimes(2);
     expect(state.dataStoreIncident).toEqual(status.incidents[0]);
     expect(state.secretStore).toEqual(status.secrets);
+
+    readDataStoreStatus.mockResolvedValueOnce({
+      secrets: { available: false },
+    });
+    await controller.handleServerEvent(resourceChanged('data_store'));
+    expect(state.dataStoreIncident).toEqual(status.incidents[0]);
+    expect(state.secretStore).toEqual({ available: false });
+
+    readDataStoreStatus.mockResolvedValueOnce({ incidents: [] });
+    await controller.handleServerEvent(resourceChanged('data_store'));
+    expect(state.dataStoreIncident).toBeNull();
+    expect(state.secretStore).toEqual({ available: false });
   });
 
   it('reads the update check on connect and when the application changes', async () => {

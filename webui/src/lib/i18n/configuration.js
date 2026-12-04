@@ -1,7 +1,5 @@
 export default Object.freeze({
   'extensions.pageUnavailable': 'This Extension page is unavailable.',
-  'extensions.page.attentionCount': '{count} waiting for you',
-  'extensions.page.open': 'Open',
   'extensions.page.returnToApp': 'Return to vBot',
   'extensions.page.invalidLink': 'This link cannot be opened.',
   'extensions.page.fileUnavailable': 'This local file is no longer available.',
@@ -18,66 +16,8 @@ export default Object.freeze({
     'The Extension page was reloaded before the request finished.',
   'extensions.page.disposed':
     'The Extension page was closed before the request finished.',
-  'extensions.inputWaiting': '{count} Extension requests need your response.',
-  'extensions.inputWaitingOne': 'An Extension request needs your response.',
-  'extensions.reviewInput': 'Review request',
-  'extensions.inputTitle': 'Request from {name}',
-  'extensions.signInHelp':
-    'Open the sign-in page and sign in. vBot completes the sign-in when the browser returns to it. If the browser shows an error page instead, paste its complete address below.',
-  'extensions.redirectUrl': 'Redirected address',
-  'extensions.sendResponse': 'Send response',
-  'extensions.declineInput': 'Decline',
-  'extensions.declineHelp': 'Refuse the request.',
-  'extensions.cancelInput': 'Cancel request',
-  'extensions.cancelHelp': 'End the request without an answer.',
-  'extensions.noChoice': 'No choice',
-  'extensions.inputTimeZone': 'Time in {zone}.',
-  'extensions.inputTimeOfDay': '{field}: time',
-  'extensions.inputExpires':
-    'Answer by {time} ({distance}); then the request ends unanswered.',
-  'extensions.inputRequired': 'Enter a value.',
-  'extensions.inputChoicesMin': 'Choose at least {count}.',
-  'extensions.inputChoicesMax': 'Choose at most {count}.',
-  'extensions.inputJson': 'Enter a valid JSON value.',
-  'extensions.inputNumber': 'Enter a number.',
-  'extensions.inputInteger': 'Enter a whole number.',
-  'extensions.inputMinimum': 'Enter {minimum} or more.',
-  'extensions.inputMaximum': 'Enter {maximum} or less.',
-  'extensions.inputMinLength': 'Enter at least {count} characters.',
-  'extensions.inputMaxLength': 'Enter at most {count} characters.',
-  'extensions.inputEmail': 'Enter an email address.',
-  'extensions.inputUri':
-    'Enter a complete address, such as https://example.com.',
-  'extensions.inputDate': 'Enter a valid date.',
-  'extensions.inputDateTime': 'Enter a valid date and time.',
-  'extensions.urlRequest':
-    '{name} asks you to open a page in your browser. Check where the address leads before you open it.',
-  'extensions.urlConsent':
-    'Opening the page accepts the request. Decline refuses it.',
-  'extensions.urlAddress': 'Full address',
-  'extensions.urlOpensOn': 'Opens on',
-  'extensions.urlInsecure':
-    'This address does not use HTTPS: others on the network can read or change the page.',
-  'extensions.urlInternational':
-    'This address contains international characters (xn--), which can imitate the name of another site.',
-  'extensions.urlCredentials':
-    'This address has text before an @ sign, which can look like a site name. The page opens on the site named under Opens on.',
-  'extensions.urlIpAddress':
-    'This address names a numeric IP address instead of a site name.',
-  'extensions.urlInvalid':
-    'The requested address is not a web address and cannot be opened.',
-  'extensions.openPage': 'Open page',
-  'extensions.openSignIn': 'Open sign-in page',
-  'extensions.openFailed':
-    'The page could not be opened. Copy the address into your browser instead.',
-  'settings.providers.opencode.sharedKey':
-    'This Account key is shared by OpenCode Go and Zen. Replacing or removing it affects both. Each connection can be enabled separately.',
   'settings.providers.opencode.sharedKeyShort':
     'Shared by OpenCode Go and Zen.',
-  'settings.providers.opencode.goHelp':
-    'Uses your OpenCode Go subscription. OpenCode may charge Zen credits if you enabled Use balance in your OpenCode account.',
-  'settings.providers.opencode.zenHelp':
-    'Paid Models use Zen credits. Free Models are restricted to the OpenCode app and cannot be used in vBot, even with another key.',
   'settings.providers.opencode.removeKey': 'Remove shared key',
   'settings.pages.general': 'General',
   'settings.pages.generalDescription':
@@ -160,8 +100,6 @@ export default Object.freeze({
   'settings.microphone.echoCancellationAria': 'Use echo cancellation',
   'settings.microphone.loadError':
     'The Desktop app did not return the microphone settings.',
-  'settings.microphone.error.configInvalid':
-    'The Desktop app rejected this microphone setting. Reload the settings and try again.',
   'settings.dictation.enabled': 'Dictation shortcut',
   'settings.dictation.enabledAria': 'Enable Desktop dictation',
   'settings.dictation.description': 'Types what you say into the app in front.',
@@ -179,8 +117,6 @@ export default Object.freeze({
     'The Desktop app did not return the dictation settings.',
   'settings.dictation.unsupported':
     'Desktop dictation is available in the vBot Desktop app on Windows.',
-  'settings.dictation.error.configInvalid':
-    'The Desktop app rejected this dictation setting. Reload the settings and try again.',
   'settings.dictation.lastResult': 'Last problem, {time}: {message}',
   'settings.dictation.result.clipboard':
     'The text could not be typed into the app in front and is on the clipboard instead.',
@@ -217,9 +153,6 @@ export default Object.freeze({
   'settings.title': 'Settings',
   'settings.loading': 'Loading settings…',
   'settings.loadError': 'Settings could not be loaded.',
-  'settings.saveError': 'Settings could not be saved.',
-  'settings.saveConflict':
-    'Some of these settings were changed elsewhere while you edited. The editor now shows the saved values.',
   'settings.sections': 'Settings sections',
   'settings.preferences.title': 'Region & setup',
   'settings.search.results': 'Search results',
@@ -257,10 +190,8 @@ export default Object.freeze({
   'settings.desktop.connection.addError': 'Server could not be saved.',
   'settings.desktop.connection.removeSuccess': 'Server removed.',
   'settings.desktop.connection.removeError': 'Server could not be removed.',
-  'settings.desktop.switchModalTitle': 'Switch server',
   'settings.sections.server': 'Server',
   'settings.general.version': 'Version',
-  'settings.general.versionRelease': 'Release',
   'settings.general.copyVersion': 'Copy version',
   'settings.general.serverHost': 'Server host',
   'settings.general.dataDirectory': 'Data directory',
@@ -403,7 +334,6 @@ export default Object.freeze({
   'settings.notifications.serverStopped': 'Server stopped',
   'settings.notifications.extensions': 'Extension notifications',
   'settings.compaction.title': 'Compaction',
-  'settings.compaction.summaryModelPlaceholder': 'Active agent model',
   'settings.toolLoading.description':
     'Only Tools marked Always loaded are sent with every request. Agents load the others when they need them, which saves context.',
   'settings.toolLoading.help':
@@ -890,8 +820,6 @@ export default Object.freeze({
   'settings.providers.title': 'Providers',
   'settings.providers.noneConnected':
     'No providers connected yet. Add one to make its models available.',
-  'settings.providers.modelCount': '{count} Models',
-  'settings.providers.modelCountOne': '1 Model',
   'settings.providers.billingInfoAria': 'Billing for {provider}',
   'settings.providers.unreachableHint':
     'Start the local server; its Models appear automatically.',
@@ -921,25 +849,6 @@ export default Object.freeze({
     'Install the program required by {provider} and sign in on the vBot server computer, under the same operating-system account. Then check the login here.',
   'settings.providers.external.installGuide': 'Installation guide',
   'settings.providers.external.checkLogin': 'Check login and connect',
-  'settings.providers.external.status.ready': '{provider} is ready.',
-  'settings.providers.external.status.loggedOut':
-    'Sign in on the server computer, then check {provider} again.',
-  'settings.providers.external.status.apiBilling':
-    '{provider} is using API or cloud billing. Sign in with a subscription and remove conflicting API or cloud credentials from the server environment.',
-  'settings.providers.external.status.subscriptionUnconfirmed':
-    '{provider} did not confirm a subscription for this login. Sign in with your subscription account on the vBot server and check again.',
-  'settings.providers.external.status.incompatible':
-    'Update the program required by {provider} on the server computer, then check again.',
-  'settings.providers.external.status.missing':
-    'The program required by {provider} was not found. Install it on the server computer, then check the login again.',
-  'settings.providers.external.status.busy':
-    '{provider} has no free process slots. Check again after an active Run finishes.',
-  'settings.providers.external.status.unavailable':
-    '{provider} could not be checked. Check the server installation and login, then try again.',
-  'settings.providers.external.status.notChecked':
-    '{provider} has not been checked yet.',
-  'settings.providers.external.status.disabled':
-    '{provider} is disabled in vBot. Its external login is unchanged.',
   'settings.providers.external.notCheckedChip': 'Not checked',
   'settings.providers.external.notCheckedHint':
     'Enabled; the external login has not been checked yet.',
@@ -1052,22 +961,7 @@ export default Object.freeze({
   'settings.providers.device_flow.error_toast':
     'Authorization failed or timed out',
   'settings.providers.replaceKey': 'Replace key…',
-  'settings.providers.accounts.defaultLabel': 'Default',
   'settings.providers.accounts.notUsable': 'Not usable',
-  'settings.providers.accounts.source.processEnv': 'Environment variable',
-  'settings.providers.accounts.source.dataDir': 'Secret Store',
-  'settings.providers.accounts.source.oauth': 'OAuth sign-in',
-  'settings.providers.accounts.variable': 'Variable',
-  'settings.providers.accounts.sourceHint.processEnv':
-    'Read from the environment of the vBot server process. Change or remove it where the server is started.',
-  'settings.providers.accounts.sourceHint.dataDir':
-    'Stored encrypted in vBot’s Secret Store on the server.',
-  'settings.providers.accounts.sourceHint.oauth':
-    'Signed in with the Provider; vBot stores and refreshes the token.',
-  'settings.providers.accounts.notUsableKey':
-    'Its credential variable is empty.',
-  'settings.providers.accounts.notUsableOAuth':
-    'Its saved sign-in is no longer valid.',
   'settings.providers.accounts.addButton': 'Add account…',
   'settings.providers.accounts.nameLabel': 'Account',
   'settings.providers.accounts.nameHint':
@@ -1446,25 +1340,11 @@ export default Object.freeze({
     'Rebuilds all extensions from disk — picks up code edits, new and removed extensions.',
   'settings.appearance.title': 'Appearance',
   'settings.appearance.language': 'Language',
-  'settings.appearance.chatWidth.label': 'Chat width',
-  'settings.appearance.chatWidth.description':
-    'How wide the conversation runs on large screens. Comfortable keeps short lines for easy reading; Wide and Full width let text, code and Tool activity use more of the screen.',
-  'settings.appearance.chatWidth.comfortable': 'Comfortable',
-  'settings.appearance.chatWidth.wide': 'Wide',
-  'settings.appearance.chatWidth.full': 'Full width',
-  'settings.appearance.chatWorkingMode.label': 'Work details',
-  'settings.appearance.chatWorkingMode.description':
-    'How Thinking and Tool activity appear in Chat.',
-  'settings.appearance.chatWorkingMode.help':
-    'Normal shows each Thinking block and Tool call in the Chat as it happens.\n\nCompact folds each stretch of Thinking and Tool calls between the Agent’s messages into one line that says whether the Agent is still working there, how many Tool calls it made, which Tools it used, any failures and how long it took. The Agent’s messages always stay visible, and the line opens to show every step.',
-  'settings.appearance.chatWorkingMode.normal': 'Normal',
-  'settings.appearance.chatWorkingMode.compact': 'Compact',
   'settings.appearance.zoom.label': 'Zoom',
   'settings.appearance.zoom.description':
     'Scales everything in this Desktop app on this computer. Ctrl + Plus, Ctrl + Minus and Ctrl + mouse wheel change it too; Ctrl + 0 resets it.',
   'settings.appearance.zoom.level': '{percent}%',
   'settings.appearance.zoom.defaultLevel': '{percent}% (default)',
-  'settings.language.en': 'English',
   'settings.voice.title': 'Voice',
   'settings.voice.aboutAria': 'About {name}',
   'settings.voice.transcriptionProfile': 'Transcription conversion profile',
@@ -1528,23 +1408,6 @@ export default Object.freeze({
   'settings.voice.echoUnavailableDetail':
     'Echo cancellation is not installed in this Desktop app, so the microphone signal is used unprocessed.',
   'settings.voice.calibrationHeading': 'Tune sensitivity for “{name}”',
-  'settings.voice.error.missingTarget':
-    'Choose an Agent for this phrase or a default Agent for this server.',
-  'settings.voice.error.targetUnavailable':
-    'The chosen Agent no longer exists on this server. Choose another Agent.',
-  'settings.voice.error.session':
-    'vBot could not open the target Agent Session. Check the server connection and retry.',
-  'settings.voice.error.configInvalid':
-    'The Desktop rejected this Voice setting. Reload Voice settings and try again.',
-  'settings.voice.error.modelActive':
-    'This wake phrase is active. Deactivate it before removing its model.',
-  'settings.voice.error.modelDeleteFailed':
-    'The Desktop could not remove this wakeword model. Check the Desktop log and try again.',
-  'settings.voice.error.calibrationUnavailable':
-    'Calibration needs Voice listening with this wake phrase active. Wait until Voice is listening, then try again.',
-  'settings.voice.error.calibrationInactive':
-    'No calibration is running anymore. Start the calibration again.',
-  'voice.state.idle': 'No active wakewords',
   'settings.voice.addWakeword': 'Add wakeword',
   'settings.voice.addWakewordShort': 'Add',
   'settings.voice.addAria': 'Add {name}',
@@ -1573,10 +1436,6 @@ export default Object.freeze({
   'settings.voice.sourceAria': 'Source and license for {name}',
   'settings.voice.sourceFailed': 'The source page could not be opened.',
   'settings.voice.deleteAria': 'Delete imported model {name}',
-  'settings.voice.error.modelSpace':
-    'There is not enough free space on this Desktop to download the wakeword.',
-  'settings.voice.error.modelDownloadFailed':
-    'The wakeword could not be downloaded or verified. Check your connection and try again. Your selection has not changed.',
   'settings.voice.models': 'Your wakewords',
   'settings.voice.modelsHelp':
     'Turn on the phrases to listen for. Each active phrase has its own sensitivity and action: send a spoken command to an Agent, or start or end Live voice.\n\nSensitivity tuning is optional. It suggests a setting for an existing phrase using a short background check and a few repetitions. It does not train a new phrase or learn to recognize only your voice.',
@@ -1664,42 +1523,7 @@ export default Object.freeze({
     'The Desktop bridge did not return Voice settings. Retrying automatically…',
   'settings.voice.mockWarning':
     'Voice is running in demo mode. State changes are simulated; no microphone is heard and no command is sent. Restart Desktop without --mock-wakeword for real detection.',
-  'settings.voice.error.serverUnreachable':
-    'Voice could not reach the active server. Check the Desktop connection and try again.',
-  'settings.voice.error.speechToTextUnconfigured':
-    'Configure a Speech-to-text Model under Settings → Voice to send voice commands.',
-  'settings.voice.error.speechToTextUnavailable':
-    'The configured Speech-to-text Model is not currently usable. Check its Provider connection or choose another Model under Settings → Voice.',
-  'settings.voice.error.speechToTextReadiness':
-    'Voice could not verify the Speech-to-text configuration. Check the Desktop log and try again.',
-  'settings.voice.error.pipeline':
-    'The Voice pipeline stopped unexpectedly. Retry listening or restart the Desktop app.',
-  'settings.voice.error.recordingInterrupted':
-    'The recording was interrupted. Say the wake phrase again.',
-  'settings.voice.error.unknown':
-    'Voice stopped unexpectedly. Retry listening or restart the Desktop app.',
-  'settings.voice.error.noServer':
-    'Voice has no active server. Connect the Desktop app to a server and try again.',
-  'settings.voice.error.engine':
-    'The on-device wakeword model could not start. Restart the Desktop app and try again.',
-  'settings.voice.error.modelUnavailable':
-    'The selected wakeword model is no longer available. Choose another model or import it again.',
-  'settings.voice.error.modelInvalid':
-    'The wakeword model is not a compatible pyopen-wakeword TFLite model.',
-  'settings.voice.error.microphone':
-    'No compatible microphone is available. Connect a microphone or choose another input device, then retry.',
-  'settings.voice.error.microphoneRead':
-    'The microphone stopped responding. Check the device connection and retry.',
-  'settings.voice.error.detection':
-    'Wakeword detection stopped unexpectedly. Retry listening.',
-  'settings.voice.error.send':
-    'The spoken command could not be sent. Check the server connection and retry.',
-  'settings.voice.error.wakewordResultUnknown':
-    'The Desktop received no result. Check the device state before repeating the command.',
-  'settings.voice.error.stackUnavailable':
-    'The Desktop Voice components are unavailable. Install the desktop Voice dependencies and restart vBot.',
   'settings.voice.microphoneDisconnectedTitle': 'Microphone disconnected',
-  'settings.voice.errorTitle': 'Voice needs attention',
   'settings.voice.retryFailed': 'Voice could not restart.',
   'settings.voice.enabledAria': 'Enable wakeword listening',
   'settings.voice.retry': 'Retry listening',

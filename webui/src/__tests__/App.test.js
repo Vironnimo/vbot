@@ -17,6 +17,7 @@ import {
   debugEnabledToggle,
   debugStatusMock,
   getServedWebuiBuildMock,
+  listSessionActivityMock,
   resetAppHarness,
   rpcMock,
   runServerEvent,
@@ -915,7 +916,57 @@ describe('App', () => {
     }
   });
 
-  it('keeps the newer App settings when a Contribution startup read answers late', async () => {
+  it('batches both rosters for activity and refreshes them on the second hello', async () => {
+    const projects = Promise.withResolvers();
+    const timeline = Promise.withResolvers();
+    rpcMock.mockImplementation(
+      createAppRpcMock({
+        agents: ALPHA,
+        history: () => {
+          timeline.resolve();
+          return {};
+        },
+        methods: { 'project.list': () => projects.promise },
+      }),
+    );
+    mountApp();
+    await timeline.promise;
+    expect(listSessionActivityMock).not.toHaveBeenCalled();
+    await sendConnectionReady();
+    projects.resolve({
+      projects: [
+        { project_id: 'repo', scan: { team: [{ agent_id: 'member' }] } },
+      ],
+    });
+    await waitForCondition(() =>
+      expect(listSessionActivityMock).toHaveBeenCalledOnce(),
+    );
+    expect(listSessionActivityMock.mock.calls[0][0]).toEqual(
+      expect.arrayContaining(['alpha', 'member@repo']),
+    );
+    await sendConnectionReady();
+    await waitForCondition(() =>
+      expect(listSessionActivityMock).toHaveBeenCalledTimes(2),
+    );
+  });
+
+  it('rereads completions if the first socket hello arrives after an offline read', async () => {
+    rpcMock.mockImplementation(createAppRpcMock({ agents: ALPHA }));
+    mountApp();
+    await waitForCondition(() =>
+      expect(listSessionActivityMock).toHaveBeenCalledOnce(),
+    );
+
+    // A completion or its acknowledgement may arrive in the gap. The hello's
+    // working/waiting snapshot cannot reconcile the earlier unread counts.
+    await sendConnectionReady();
+    await waitForCondition(() =>
+      expect(listSessionActivityMock).toHaveBeenCalledTimes(2),
+    );
+    expect(listSessionActivityMock.mock.calls[1][0]).toEqual(['alpha']);
+  });
+
+  it('shares the startup settings read and keeps a newer invalidation when it answers late', async () => {
     const oldestRead = Promise.withResolvers();
     const connected = createOnboardingRpcMock({ connected: true });
     const disconnected = createOnboardingRpcMock({ connected: false });
@@ -927,7 +978,15 @@ describe('App', () => {
       return connected(method, params);
     });
 
-    mountApp();
+    const connection = mountApp();
+    await waitForCondition(() => {
+      expect(document.querySelector('.chat-view')).toBeTruthy();
+      expect(settingsReads).toBe(1);
+    });
+    connection.onEvent({
+      type: 'resource_changed',
+      payload: { kind: 'settings' },
+    });
     const providerSetup = () =>
       document.querySelector('.chat-view__no-provider-action');
     await waitForCondition(() => {

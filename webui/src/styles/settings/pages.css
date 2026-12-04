@@ -161,7 +161,6 @@
     border-bottom: 1px solid var(--border);
     overflow: visible;
   }
-  .settings-nav-head,
   .settings-desktop-index {
     display: none;
   }
@@ -171,7 +170,6 @@
   }
   .settings-search {
     min-width: 0;
-    padding: 0;
   }
 }
 @media (max-width: 640px) {

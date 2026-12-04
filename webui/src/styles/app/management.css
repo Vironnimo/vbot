@@ -43,6 +43,9 @@
   color: var(--text-med);
   font-size: var(--fs-body-sm);
 }
+.agents-view .agent-list {
+  flex-direction: column;
+}
 @media (max-width: 960px) {
   :is(.agents-view, .projects-view) :is(.agents-layout, .projects-layout) {
     flex-direction: column;

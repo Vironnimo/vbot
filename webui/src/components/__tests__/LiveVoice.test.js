@@ -29,6 +29,8 @@ vi.mock('$lib/liveVoice.js', async (importOriginal) => {
   };
 });
 const { default: LiveVoice } = await import('../LiveVoice.svelte');
+const { default: LiveVoiceHost } =
+  await import('../voice/LiveVoiceHost.svelte');
 
 let component;
 let fake;
@@ -491,7 +493,20 @@ describe('Live voice in the Desktop app', () => {
   it('toggles the call from the global shortcut but leaves a closing call alone', async () => {
     simulateController();
     desktop.isDesktopAccessor.mockReturnValue(true);
-    render();
+    const onToast = vi.fn();
+    component = mount(LiveVoiceHost, {
+      target: document.body,
+      props: { configured: true, onToast },
+    });
+    flushSync();
+    expect(desktopRequest({ action: 'toggle', source: 'hotkey' })).toBe(false);
+    expect(onToast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: t('live.notice.loading'),
+      }),
+    );
+    await vi.waitFor(() => expect(factory).toHaveBeenCalledOnce());
+    expect(fake.start).not.toHaveBeenCalled();
 
     desktopRequest({ action: 'toggle', source: 'hotkey' });
     await settle();

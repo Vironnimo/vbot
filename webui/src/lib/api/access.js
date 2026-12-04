@@ -62,7 +62,8 @@ async function requestAccess(method, path, body, options = {}) {
       headers:
         body === undefined ? undefined : { 'content-type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
-      cache: 'no-store',
+      cache:
+        path === AUTH_STATUS_ENDPOINT && options.boot ? 'default' : 'no-store',
       signal: options.signal,
     });
   } catch (cause) {

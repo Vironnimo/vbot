@@ -1,3 +1,10 @@
+import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from '../providerAccount.js';
+export {
+  DEFAULT_ACCOUNT_ID,
+  normalizeAccountId,
+  providerAccountPayload as buildProviderConnectPayload,
+  providerAccountPayload as buildProviderDisconnectPayload,
+} from '../providerAccount.js';
 import { t } from '../i18n.js';
 
 const EXTERNAL_STATUS_LABELS = {
@@ -43,8 +50,6 @@ export function getCustomProviderItems(settings) {
     : [];
 }
 
-export const DEFAULT_ACCOUNT_ID = 'default';
-
 const ACCOUNT_ID_PATTERN = /^[a-z0-9][a-z0-9_]{0,31}$/;
 
 const ACCOUNT_SOURCE_PROCESS_ENV = 'process_env';
@@ -55,12 +60,6 @@ const ACCOUNT_SOURCE_OAUTH = 'oauth';
 
 export function isValidAccountId(value) {
   return typeof value === 'string' && ACCOUNT_ID_PATTERN.test(value);
-}
-
-export function normalizeAccountId(value) {
-  const trimmed = typeof value === 'string' ? value.trim() : '';
-
-  return trimmed.length > 0 ? trimmed : DEFAULT_ACCOUNT_ID;
 }
 
 export function getConnectionAccounts(connection) {
@@ -286,30 +285,6 @@ export function isOAuthDeviceFlowConnection(connection) {
 
 export function getPublicConnectionId(connection) {
   return typeof connection?.id === 'string' ? connection.id : '';
-}
-
-export function buildProviderConnectPayload(
-  providerId,
-  connectionId,
-  account = DEFAULT_ACCOUNT_ID,
-) {
-  return {
-    provider_id: providerId,
-    connection_id: connectionId,
-    account: normalizeAccountId(account),
-  };
-}
-
-export function buildProviderDisconnectPayload(
-  providerId,
-  connectionId,
-  account = DEFAULT_ACCOUNT_ID,
-) {
-  return {
-    provider_id: providerId,
-    connection_id: connectionId,
-    account: normalizeAccountId(account),
-  };
 }
 
 export function isSharedOpenCodeConnection(connection) {

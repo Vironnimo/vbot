@@ -1,4 +1,7 @@
 <script>
+  import '../styles/settings.css';
+  import '$lib/i18n/installViews.js';
+  import '../styles/agents.css';
   import { SvelteMap, SvelteSet } from 'svelte/reactivity';
   import { canDeleteAgent, privateAgents } from '$lib/agentPlacement.js';
   import { onDestroy, onMount, tick, untrack } from 'svelte';

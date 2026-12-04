@@ -78,7 +78,7 @@ export function createAccessGate({
     }
   }
 
-  function askServer() {
+  function askServer(reason) {
     return new Promise((resolve, reject) => {
       const controller =
         typeof AbortController === 'function' ? new AbortController() : null;
@@ -91,7 +91,12 @@ export function createAccessGate({
         );
       }, STATUS_TIMEOUT_MS);
       Promise.resolve()
-        .then(() => getAuthStatus({ signal: controller?.signal }))
+        .then(() =>
+          getAuthStatus({
+            signal: controller?.signal,
+            boot: reason === 'boot',
+          }),
+        )
         .then(resolve, reject)
         .finally(() => clearTimeoutFn(timer));
     });
@@ -108,7 +113,7 @@ export function createAccessGate({
     show({ screen: GATE_CHECKING });
     let status;
     try {
-      status = await askServer();
+      status = await askServer(reason);
     } catch (error) {
       if (current !== generation || destroyed) {
         return;
