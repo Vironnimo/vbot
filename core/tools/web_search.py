@@ -8,7 +8,7 @@ import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import urlsplit
 
 from core.search_config import (
@@ -52,6 +52,7 @@ from core.tools._web_search_providers import (
 )
 from core.tools._web_search_transport import (
     FALLBACK_AVAILABLE,
+    SEARCH_HTTP_POOLS,
     _ResponseTooLargeError,
 )
 from core.tools.arguments import optional_int
@@ -70,6 +71,9 @@ from core.tools.tools import (
 from core.tools.web_fetch import WEB_FETCH_TOOL_NAME
 from core.utils.http_status import HttpRequestFailure
 from core.utils.logging import get_logger
+
+if TYPE_CHECKING:
+    from core.providers.http import ProviderHTTPTransports
 
 _LOGGER = get_logger("tools.web_search")
 
@@ -720,19 +724,25 @@ def register_web_search_tool(
     registry: ToolRegistry,
     credential_resolver: Callable[[str], str],
     settings_resolver: Callable[[], Mapping[str, Any]] | None = None,
+    *,
+    http_pools: ProviderHTTPTransports | None = None,
 ) -> None:
     """Register the configurable web_search tool with a vBot tool registry."""
 
     cooldown = _SearchCooldown()
 
     async def _handler(context: ToolContext, arguments: JsonObject) -> JsonObject:
-        return await web_search_handler(
-            context,
-            arguments,
-            credential_resolver,
-            settings_resolver,
-            cooldown,
-        )
+        token = SEARCH_HTTP_POOLS.set(http_pools)
+        try:
+            return await web_search_handler(
+                context,
+                arguments,
+                credential_resolver,
+                settings_resolver,
+                cooldown,
+            )
+        finally:
+            SEARCH_HTTP_POOLS.reset(token)
 
     registry.register(
         WEB_SEARCH_TOOL_NAME,

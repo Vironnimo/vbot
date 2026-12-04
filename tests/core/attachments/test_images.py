@@ -110,11 +110,11 @@ def test_lossless_wire_webp_preserves_pixels_transparency_and_profile(mode):
     compact = converter.compact_png_for_webp(encoded)
 
     assert compact is not None
-    assert compact.media_type == "image/webp"
-    assert len(compact.data) <= len(png) * 9 // 10
-    assert compact.note is None and not compact.lossy
+    data = base64.b64decode(compact)
+    assert len(data) <= len(png) * 9 // 10
     assert converter.compact_png_for_webp(encoded) is compact
-    with Image.open(io.BytesIO(compact.data)) as actual, Image.open(stream) as original:
+    with Image.open(io.BytesIO(data)) as actual, Image.open(stream) as original:
+        assert actual.format == "WEBP"
         assert actual.info["icc_profile"] == profile
         assert actual.size == original.size
         assert actual.convert("RGBA").tobytes() == original.convert("RGBA").tobytes()
@@ -154,6 +154,21 @@ def test_wire_webp_leaves_pngs_with_extra_precision_or_metadata_in_their_native_
     assert converter.compact_png_for_webp(encoded) is None
     with patch.object(base64, "b64decode", side_effect=AssertionError("unexpected decode")):
         assert converter.compact_png_for_webp(encoded) is None
+
+
+@pytest.mark.parametrize("dimension", [8, 16], ids=["resize", "unchanged"])
+def test_inline_image_fitting_reuses_its_result_or_fit_decision(dimension):
+    encoded = base64.b64encode(raster("PNG")).decode("ascii")
+    target = ImageTarget(frozenset({"image/png"}), max_dimension=dimension)
+    converter = ImageConverter()
+    fitting = converter.prepare_inline(encoded, "image/png", target, only_oversized=True)
+    assert (fitting is None) == (dimension == 16)
+    if fitting is not None:
+        assert fitting.resized and fitting.note is not None
+    with patch.object(base64, "b64decode", side_effect=AssertionError("unexpected decode")):
+        assert (
+            converter.prepare_inline(encoded, "image/png", target, only_oversized=True) is fitting
+        )
 
 
 def test_inline_png_repacking_caches_trivial_savings_as_a_miss():

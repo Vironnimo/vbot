@@ -391,6 +391,7 @@ def append_messages(
     seq = int(state["next_seq"])
     floor = int(state["cursor_floor_seq"])
     keys: list[int] = []
+    searchable_keys: list[int] = []
     reply_target = _store_values.subagent_reply_target(state)
     for message in messages:
         for receipt in message.completion_receipts:
@@ -408,7 +409,7 @@ def append_messages(
         message, serialized = _store_codec.storable(
             replace(message, subagent_reply_target=reply_target)
         )
-        entry_key = _store_codec.insert_entry(
+        entry_key, searchable = _store_codec.insert_entry(
             connection, session_key, seq, message, serialized, run_key=run_key
         )
         if message.role == "tool":
@@ -424,6 +425,8 @@ def append_messages(
         elif message.role == "agent_takeover":
             floor = seq + 1
         keys.append(entry_key)
+        if searchable:
+            searchable_keys.append(entry_key)
         seq += 1
     if run_key is not None and any(
         message.role == "assistant" and not message.programmatic for message in messages
@@ -442,7 +445,7 @@ def append_messages(
             session_key,
         ),
     )
-    _store_fts.fts_index_keys(connection, keys)
+    _store_fts.fts_index_keys(connection, searchable_keys, appended=True)
     return keys
 
 

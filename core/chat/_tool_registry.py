@@ -352,7 +352,10 @@ class _EmittingToolRegistry(ToolRegistry):
                     result_contract = contract
                 return validated
 
-            if self._extension_registry is not None:
+            if (
+                self._extension_registry is not None
+                and self._extension_registry.has_tool_call_handlers
+            ):
                 async with self._extension_hook_lock:
                     decision = await self._extension_registry.dispatch_tool_call(
                         self._hook_context(),
@@ -362,7 +365,6 @@ class _EmittingToolRegistry(ToolRegistry):
                         validator=validate_replacement,
                     )
 
-            if self._extension_registry is not None:
                 effective_arguments = decision.effective_input
                 if decision.deny_reason is not None:
                     _LOGGER.warning(
@@ -401,7 +403,10 @@ class _EmittingToolRegistry(ToolRegistry):
                 )
                 result_contract = context.result_contract
 
-            if self._extension_registry is not None:
+            if (
+                self._extension_registry is not None
+                and self._extension_registry.has_tool_result_handlers
+            ):
                 result = await self._finish_result_hooks(
                     context, effective_arguments, result, result_contract
                 )

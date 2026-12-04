@@ -98,6 +98,37 @@ async def test_objects_opened_while_the_first_worker_starts_wait_for_it(
 
 
 @pytest.mark.asyncio
+async def test_ready_worker_serves_launches_while_another_starts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    starting = threading.Event()
+    release = threading.Event()
+    reclaimed = threading.Event()
+    start_worker = _interpreter_host._InterpreterWorker
+
+    def additional_worker(name: str, index: int, bootstrap: str) -> object:
+        if index == 0:
+            return start_worker(name, index, bootstrap)
+        starting.set()
+        assert release.wait(5)
+        return SimpleNamespace(stop=lambda: None, join=lambda _timeout: reclaimed.set())
+
+    monkeypatch.setattr(_interpreter_host, "_InterpreterWorker", additional_worker)
+    host = InterpreterHost((), name="extra worker", workers=2)
+    try:
+        await asyncio.to_thread(host.prepare)
+        preparation = asyncio.create_task(asyncio.to_thread(host.prepare))
+        assert await asyncio.to_thread(starting.wait, 2)
+        await asyncio.wait_for(preparation, timeout=1)
+        hosted = host.open(SimpleNamespace, thread=threading.get_ident)
+        assert await hosted.call("thread") != threading.get_ident()
+    finally:
+        await asyncio.to_thread(host.close)
+        release.set()
+    assert await asyncio.to_thread(reclaimed.wait, 2)
+
+
+@pytest.mark.asyncio
 async def test_a_worker_that_does_not_start_in_time_counts_as_failed(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

@@ -80,7 +80,12 @@ def tool_result_envelope(content: Any) -> Mapping[str, Any] | None:
     return value
 
 
-_CACHED_TEXT: ContextVar[Callable[[str], str] | None] = ContextVar("tool_result_text", default=None)
+type _RenderedResult = tuple[bool | None, str]
+"""Envelope success flag and text. A None flag means legacy/non-envelope content."""
+
+_CACHED_TEXT: ContextVar[Callable[[str], _RenderedResult] | None] = ContextVar(
+    "tool_result_text", default=None
+)
 
 
 @contextmanager
@@ -91,7 +96,7 @@ def cache_tool_result_text() -> Iterator[None]:
     small = lru_cache(maxsize=256)(_render_text)
     large = lru_cache(maxsize=16)(_render_text)
 
-    def render(content: str) -> str:
+    def render(content: str) -> _RenderedResult:
         if len(content) <= 16 * 1024:
             return small(content)
         if len(content) <= 256 * 1024:
@@ -106,10 +111,23 @@ def cache_tool_result_text() -> Iterator[None]:
         large.cache_clear()
 
 
-def _render_text(content: str) -> str:
+def _render_text(content: str) -> _RenderedResult:
     envelope = tool_result_envelope(content)
-    text = content if envelope is None else render_tool_result_envelope(envelope)
-    return neutralize_system_reminder_tags(text)
+    if envelope is None:
+        return None, neutralize_system_reminder_tags(content)
+    return envelope["ok"], neutralize_system_reminder_tags(render_tool_result_envelope(envelope))
+
+
+def canonical_tool_result_is_error(message: Mapping[str, Any]) -> bool:
+    """Return whether a canonical Tool message carries a failure envelope."""
+    content = message.get("content")
+    if message.get("role") != "tool" or not isinstance(content, str):
+        return False
+    render = _CACHED_TEXT.get()
+    if render is not None:
+        return render(content)[0] is False
+    envelope = tool_result_envelope(content)
+    return envelope is not None and envelope["ok"] is False
 
 
 def tool_result_text(content: Any, *, content_blocks: Sequence[Mapping[str, Any]] = ()) -> Any:
@@ -120,12 +138,13 @@ def tool_result_text(content: Any, *, content_blocks: Sequence[Mapping[str, Any]
     Look-alike System Reminder tags in the returned text are neutralized.
     """
 
-    if not content_blocks and isinstance(content, str):
+    if isinstance(content, str):
         render = _CACHED_TEXT.get() or _render_text
-        return render(content)
-    envelope = tool_result_envelope(content)
-    text = content if envelope is None else render_tool_result_envelope(envelope)
-    return _neutralized(_append_text(text, _supplemental_text(content_blocks)))
+        _, text = render(content)
+        if not content_blocks:
+            return text
+        content = text
+    return _neutralized(_append_text(content, _supplemental_text(content_blocks)))
 
 
 def tool_result_function_response(
@@ -139,15 +158,17 @@ def tool_result_function_response(
     included, are neutralized.
     """
 
-    envelope = tool_result_envelope(content)
     supplemental_text = _supplemental_text(content_blocks)
-    if envelope is not None:
-        key = "output" if envelope["ok"] else "error"
-        return {
-            key: _neutralized(
-                _append_text(render_tool_result_envelope(envelope), supplemental_text)
-            )
-        }
+    if isinstance(content, str):
+        render = _CACHED_TEXT.get() or _render_text
+        ok, text = render(content)
+        if ok is not None:
+            key = "output" if ok else "error"
+            return {
+                key: _neutralized(_append_text(text, supplemental_text))
+                if supplemental_text
+                else text
+            }
     if supplemental_text:
         return {"output": _neutralized(_append_text(content, supplemental_text))}
     if isinstance(content, str):

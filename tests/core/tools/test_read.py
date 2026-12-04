@@ -1025,8 +1025,9 @@ async def test_a_successful_read_stamps_the_file_for_the_write_guard(
 
 
 @pytest.mark.asyncio
-async def test_read_stamp_predates_bytes_so_a_concurrent_write_forces_reread(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("remove", [False, True], ids=["changed", "removed"])
+async def test_read_observes_concurrent_change_after_probing_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, remove: bool
 ) -> None:
     target = tmp_path / "notes.txt"
     target.write_bytes(b"before\n")
@@ -1036,15 +1037,24 @@ async def test_read_stamp_predates_bytes_so_a_concurrent_write_forces_reread(
     def render_after_external_write(
         resolved: Path, arguments: dict[str, Any], **options: Any
     ) -> read_text_module.ReadPage:
-        target.write_bytes(b"written during the read\n")
+        if remove:
+            target.unlink()
+        else:
+            target.write_bytes(b"written during the read\n")
         return render(resolved, arguments, **options)
 
     monkeypatch.setattr(read_module, "render_text_path", render_after_external_write)
 
     result = await read(tmp_path, {"path": "notes.txt"}, file_state=file_state)
 
-    assert result["ok"] is True
-    assert file_state.check_stale("session-1", target.resolve()) is StaleReason.MODIFIED
+    stale = file_state.check_stale("session-1", target.resolve())
+    if remove:
+        assert not target.exists()
+        assert failure(result, "file_read_error")
+        assert stale is StaleReason.NEVER_READ
+    else:
+        assert content(result) == "1| written during the read\n"
+        assert stale is StaleReason.MODIFIED
 
 
 _AUDIO = b"ID3\x04\x00\x00\x00\x00\x00\x0a" + b"x" * 20

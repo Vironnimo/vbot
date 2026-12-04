@@ -51,6 +51,7 @@ if TYPE_CHECKING:
 _LOGGER = get_logger("tools.public_http")
 
 MAX_RESPONSE_BYTES = 50 * 1024 * 1024
+_DECODE_WORKER_MIN_BYTES = 64 * 1024
 
 # Impersonate a recent real Chrome so the TLS/HTTP-2 fingerprint matches a
 # browser. Header-only spoofing does not fool fingerprint-based bot walls
@@ -385,11 +386,15 @@ async def _http_get(
                 break
             body.extend(chunk)
 
-        content = bytes(body)
+        content_type = headers.get("content-type", "")
+        if len(body) >= _DECODE_WORKER_MIN_BYTES:
+            content, text = await run_tool_worker(_decode_body, body, content_type)
+        else:
+            content, text = _decode_body(body, content_type)
         return PublicResponse(
             status_code=response.status_code,
             headers=headers,
-            text=_decoded(content, headers.get("content-type", "")),
+            text=text,
             url=str(response.url),
             content=content,
         )
@@ -418,6 +423,11 @@ _NOT_CHARSETS = frozenset(
         "oem",
     }
 )
+
+
+def _decode_body(body: bytearray, content_type: str) -> tuple[bytes, str]:
+    content = bytes(body)
+    return content, _decoded(content, content_type)
 
 
 def _decoded(content: bytes, content_type: str) -> str:

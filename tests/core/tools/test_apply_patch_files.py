@@ -1086,20 +1086,37 @@ def test_update_of_read_only_file_fails_clearly_without_retry_or_leftovers(tmp_p
 # and observation steps of core.tools._file_changes, which no public seam reaches.
 
 
-def test_external_change_during_planning_is_detected(tmp_path, monkeypatch):
-    original = file_changes_module._plan
-    path = tmp_path / "file.txt"
+@pytest.mark.parametrize(
+    "remove_before_staging", [False, True], ids=["during-plan", "before-staging"]
+)
+def test_external_change_before_staging_is_detected(tmp_path, monkeypatch, remove_before_staging):
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    path = folder / "file.txt"
     path.write_bytes(b"old\n")
+    plan = file_changes_module._plan
+    commit = file_changes_module._commit
 
     def racing_plan(*args, **kwargs):
-        plan = original(*args, **kwargs)
+        proposed = plan(*args, **kwargs)
         path.write_bytes(b"external\n")
-        return plan
+        return proposed
 
-    monkeypatch.setattr(file_changes_module, "_plan", racing_plan)
-    result = apply(tmp_path, update("@@\n-old\n+new"))
+    def racing_commit(*args, **kwargs):
+        path.unlink()
+        folder.rmdir()
+        return commit(*args, **kwargs)
+
+    if remove_before_staging:
+        monkeypatch.setattr(file_changes_module, "_commit", racing_commit)
+    else:
+        monkeypatch.setattr(file_changes_module, "_plan", racing_plan)
+    result = apply(tmp_path, update("@@\n-old\n+new", "folder/file.txt"))
     assert result["error"]["code"] == "file_changed"
-    assert path.read_bytes() == b"external\n"
+    if remove_before_staging:
+        assert not folder.exists()
+    else:
+        assert path.read_bytes() == b"external\n"
 
 
 def test_external_change_between_hunks_is_not_overwritten(tmp_path, monkeypatch):

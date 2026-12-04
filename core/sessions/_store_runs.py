@@ -139,7 +139,7 @@ def admit_run(
             raise ChatSessionError(_OWNER_MISMATCH_ERROR)
         if admission.accessor_input_id is not None:
             _store_accessor_inputs.claim(
-                connection, address, admission.accessor_input_id, int(existing["run_key"])
+                connection, session_key, admission.accessor_input_id, int(existing["run_key"])
             )
         return []
     if _store_lineage.inherited_run_key(connection, session_key, admission.run_id) is not None:
@@ -191,7 +191,7 @@ def admit_run(
             ),
         )
     if admission.accessor_input_id is not None:
-        _store_accessor_inputs.claim(connection, address, admission.accessor_input_id, run_key)
+        _store_accessor_inputs.claim(connection, session_key, admission.accessor_input_id, run_key)
     if owner is not None:
         try:
             connection.execute(
@@ -276,7 +276,7 @@ def finish_run(
             ),
         )
     seq = int(state["next_seq"])
-    entry_key = _store_codec.insert_entry(
+    entry_key, searchable = _store_codec.insert_entry(
         connection, session_key, seq, summary, serialized, run_key=run_key
     )
     connection.execute(
@@ -326,8 +326,10 @@ def finish_run(
     # statistics it recorded while running.
     if summary.change_stats is not None:
         _write_change_stats(connection, run_key, summary.change_stats)
+    # Probe the ending Run's entries before checking whether each Call has a Result.
+    # Without unary + SQLite prefers the unique result index and visits NULLs of all Runs.
     connection.execute(
-        "UPDATE tool_calls SET status = ?, completed_at = ? WHERE result_entry_key IS NULL "
+        "UPDATE tool_calls SET status = ?, completed_at = ? WHERE +result_entry_key IS NULL "
         "AND status IN ('pending', 'running') AND entry_key IN "
         "(SELECT entry_key FROM entries WHERE run_key = ?)",
         (
@@ -400,7 +402,7 @@ def finish_run(
         "state_revision = state_revision + 1 WHERE session_key = ?",
         (seq + 1, completed_at, summary.id, *latest, read, session_key),
     )
-    _store_fts.fts_index_keys(connection, [entry_key])
+    _store_fts.fts_index_keys(connection, [entry_key] if searchable else (), appended=True)
     generation_id = str(state["generation_id"])
     result: JsonObject = {
         "history_persisted": True,

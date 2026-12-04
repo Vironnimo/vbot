@@ -394,15 +394,27 @@ async def test_timeline_preserves_tool_data_resembling_an_assistant_node() -> No
 
 
 @pytest.mark.asyncio
-async def test_timeline_delivers_after_idle_and_batches_a_burst(monkeypatch) -> None:
+@pytest.mark.parametrize("reasoning_summary", [False, True])
+async def test_timeline_delivers_after_idle_and_batches_a_burst(
+    monkeypatch, reasoning_summary: bool
+) -> None:
     active = run()
     now = 0.0
     waits = []
 
+    def emit(text: str, section: int = 0) -> None:
+        if reasoning_summary:
+            active.emit(
+                "reasoning_delta",
+                {"reasoning_delta": text, "summary_index": section, "summary_text": text},
+            )
+        else:
+            active.emit("assistant_output_delta", {"content_delta": text})
+
     async def batch(_run: Run, delay: float) -> None:
         nonlocal now
         waits.append(delay)
-        active.emit("assistant_output_delta", {"content_delta": "c"})
+        emit("c", section=1)
         now += delay
 
     monkeypatch.setattr(timeline, "monotonic", lambda: now)
@@ -410,18 +422,20 @@ async def test_timeline_delivers_after_idle_and_batches_a_burst(monkeypatch) -> 
     async with aclosing(sse_timeline(SimpleNamespace(file_delivery=None), active)) as stream:
         initial = data(await anext(stream))
         now = 0.120
-        active.emit("assistant_output_delta", {"content_delta": "a"})
+        emit("a")
         first = data(await anext(stream))
         assert first["base_sequence"] == initial["sequence"]
         assert first["children"][0]["content"] == "a"
         assert waits == []
 
         now += 0.010
-        active.emit("assistant_output_delta", {"content_delta": "b"})
+        emit("b")
         burst = data(await anext(stream))
         assert waits == pytest.approx([0.040])
         assert burst["base_sequence"] == first["sequence"]
         assert burst["child_updates"][0]["append"]["content"] == "bc"
+        if reasoning_summary:
+            assert burst["child_updates"][0]["set"]["reasoningSummary"] == ["ab", "c"]
 
 
 @pytest.mark.asyncio

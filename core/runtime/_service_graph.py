@@ -52,6 +52,7 @@ from core.projects import (
 from core.prompts import (
     SystemPromptManager,
 )
+from core.providers.http import ProviderHTTPTransports
 from core.providers.providers import ProviderRegistry
 from core.providers.runtime import ProviderRuntime
 from core.providers.token_store import TokenStore
@@ -142,6 +143,7 @@ class RuntimeServiceGraph:
         self._attachment_store: AttachmentStore | None = None
         self._keep_awake: KeepAwakeController | None = None
         self._page_browser: PageBrowser | None = None
+        self._web_http_transports: ProviderHTTPTransports | None = None
         self._agents: AgentStore | None = None
         self._tools: ToolRegistry | None = None
         self._memory_service: MemoryService | None = None

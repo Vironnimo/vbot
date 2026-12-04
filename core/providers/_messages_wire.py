@@ -307,17 +307,26 @@ def _apply_anthropic_tools(
 def has_explicit_cache_control(payload: dict[str, Any]) -> bool:
     """Honor a caller-supplied cache plan, including its marker limit and TTLs."""
 
-    def marked(blocks: Any) -> bool:
-        return isinstance(blocks, list) and any(
-            isinstance(block, dict) and "cache_control" in block for block in blocks
-        )
-
-    if "cache_control" in payload or marked(payload.get("tools")) or marked(payload.get("system")):
+    if (
+        "cache_control" in payload
+        or _has_cache_control_block(payload.get("tools"))
+        or _has_cache_control_block(payload.get("system"))
+    ):
         return True
     messages = payload.get("messages")
-    return isinstance(messages, list) and any(
-        isinstance(message, dict) and marked(message.get("content")) for message in messages
-    )
+    if isinstance(messages, list):
+        for message in messages:
+            if isinstance(message, dict) and _has_cache_control_block(message.get("content")):
+                return True
+    return False
+
+
+def _has_cache_control_block(blocks: Any) -> bool:
+    if isinstance(blocks, list):
+        for block in blocks:
+            if isinstance(block, dict) and "cache_control" in block:
+                return True
+    return False
 
 
 def mark_recent_cache_turns(

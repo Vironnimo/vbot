@@ -33,6 +33,7 @@ from core.providers._responses_websocket import (
     RESPONSES_SOCKET_MAX_AGE_SECONDS,
     RESPONSES_WEBSOCKET_RETRY_AFTER_SECONDS,
     ResponsesRequestDigest,
+    ResponsesStringDigests,
     responses_conversation_id,
 )
 from core.providers.errors import (
@@ -1646,19 +1647,28 @@ async def test_codex_websocket_requests_never_build_the_http_body(
 
     encoded: list[None] = []
     digest_threads: list[str] = []
+    string_hashes: list[None] = []
     encode = http_module._encode_json_body
     digest = openai_module.responses_request_digest
+    string_digest = websocket_module._string_digest
 
     def counting_encode(payload: dict[str, Any]) -> bytes:
         encoded.append(None)
         return encode(payload)
 
-    def recording_digest(payload: dict[str, Any]) -> ResponsesRequestDigest:
+    def recording_digest(
+        payload: dict[str, Any], string_digests: ResponsesStringDigests | None = None
+    ) -> ResponsesRequestDigest:
         digest_threads.append(threading.current_thread().name)
-        return digest(payload)
+        return digest(payload, string_digests)
+
+    def counting_string_digest(value: str) -> bytes:
+        string_hashes.append(None)
+        return string_digest(value)
 
     monkeypatch.setattr(http_module, "_encode_json_body", counting_encode)
     monkeypatch.setattr(openai_module, "responses_request_digest", recording_digest)
+    monkeypatch.setattr(websocket_module, "_string_digest", counting_string_digest)
     lost = {"type": "error", "error": {"code": "previous_response_not_found", "message": "Gone."}}
     websocket = FakeCodexWebSocket([_tool_call_turn("resp_1"), [lost]])
     replacement = FakeCodexWebSocket([_final_turn("resp_2")])
@@ -1666,12 +1676,14 @@ async def test_codex_websocket_requests_never_build_the_http_body(
         responses_websocket_connect=FakeCodexWebSocketConnector([websocket, replacement])
     )
 
-    turn = await _send(adapter, tools=CODEX_TOOLS)
-    await _send(adapter, _messages_with_tool_result(turn), tools=CODEX_TOOLS)
+    history = _screenshot_history(screenshot="aGVsbG8K" * 800)
+    turn = await _send(adapter, history, tools=CODEX_TOOLS)
+    await _send(adapter, _messages_with_tool_result(turn, history), tools=CODEX_TOOLS)
 
     assert websocket.sent_payloads[1]["previous_response_id"] == "resp_1"
     assert _input_kinds(replacement.sent_payloads[0]) == _FULL_CONTEXT_INPUT_KINDS
     assert len(digest_threads) == 2
+    assert len(string_hashes) == 1
     assert all(name.startswith("vbot-provider-request-body") for name in digest_threads)
     assert encoded == []
     await adapter.aclose()

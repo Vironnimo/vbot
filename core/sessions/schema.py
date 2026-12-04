@@ -163,6 +163,13 @@ CREATE INDEX sessions_live_scope_visibility
   ON sessions (project_id, agent_id, list_visibility_mask)
   WHERE state = 'live';
 
+-- Match the existing text comparison of a Live voice id to a global backend link.
+CREATE INDEX sessions_live_backend_voice_order
+  ON sessions (CAST(json_extract(metadata_json, '$.live_voice_session_id') AS TEXT),
+               last_activity_at DESC, session_id)
+  WHERE state = 'live' AND project_id = '' AND agent_id = 'live-backend'
+    AND json_extract(metadata_json, '$.live_voice_session_id') IS NOT NULL;
+
 -- Forks of one Session (reflection Runs, fork provenance, the SET NULL action).
 CREATE INDEX sessions_by_fork_parent
   ON sessions (fork_parent_key)

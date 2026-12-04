@@ -323,9 +323,11 @@ def _replay_function_item(item: Mapping[str, Any], tool_call: Mapping[str, Any])
     if (
         item.get("call_id") == canonical["call_id"]
         and _function_call_name(item) == canonical["name"]
-        and _has_json_object_arguments(item.get("arguments"))
-        and json.dumps(json.loads(item["arguments"]), sort_keys=True)
-        == json.dumps(json.loads(canonical["arguments"]), sort_keys=True)
+        and _same_object_arguments(
+            item.get("arguments"),
+            canonical["arguments"],
+            canonical_is_object=type(_function_call_arguments(tool_call)) is dict,
+        )
     ):
         return dict(item)
     return {
@@ -334,13 +336,19 @@ def _replay_function_item(item: Mapping[str, Any], tool_call: Mapping[str, Any])
     }
 
 
-def _has_json_object_arguments(arguments: Any) -> bool:
+def _same_object_arguments(arguments: Any, canonical: str, *, canonical_is_object: bool) -> bool:
     if not isinstance(arguments, str):
         return False
+    if canonical_is_object and arguments == canonical:
+        return True
     try:
-        return isinstance(json.loads(arguments), dict)
+        parsed = json.loads(arguments)
     except ValueError, RecursionError:
         return False
+    return isinstance(parsed, dict) and (
+        arguments == canonical
+        or json.dumps(parsed, sort_keys=True) == json.dumps(json.loads(canonical), sort_keys=True)
+    )
 
 
 # The readable text blocks of replayed output items, by item type and field.

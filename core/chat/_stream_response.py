@@ -166,7 +166,6 @@ async def consume_stream_response(
     )
 
     last_model_delta_at = time.monotonic()
-    preserve_complete_after_cancel = False
     try:
         stream_failed = False
         try:
@@ -237,7 +236,7 @@ async def consume_stream_response(
         # the safe prefix and any started calls, then fail without replay,
         # continuation or a Model switch that could amplify the same output.
         delta_emitter.close()
-        step = _finalize_interrupted_partial(
+        step = await _finalize_interrupted_partial(
             public_model,
             response_model,
             accumulator,
@@ -324,7 +323,7 @@ async def consume_stream_response(
                 type(exc).__name__,
                 exc,
             )
-            step = _finalize_after_started_tools(
+            step = await _finalize_after_started_tools(
                 public_model,
                 response_model,
                 accumulator,
@@ -351,7 +350,7 @@ async def consume_stream_response(
                 interruption_cause,
                 exc,
             )
-            return _finalize_interrupted_partial(
+            return await _finalize_interrupted_partial(
                 public_model,
                 response_model,
                 accumulator,
@@ -374,7 +373,7 @@ async def consume_stream_response(
                 exc,
             )
             if accumulator.partial_reasoning is not None:
-                return _finalize_interrupted_partial(
+                return await _finalize_interrupted_partial(
                     public_model,
                     response_model,
                     accumulator,
@@ -390,7 +389,7 @@ async def consume_stream_response(
                 accumulator.partial_content is not None or accumulator.partial_reasoning is not None
             ):
                 return replace(
-                    _finalize_interrupted_partial(
+                    await _finalize_interrupted_partial(
                         public_model,
                         response_model,
                         accumulator,
@@ -414,7 +413,6 @@ async def consume_stream_response(
             # that answer through the ordinary integrity checks below;
             # cancellation still prevents any subsequent Model/Tool work.
             assistant_fields = accumulator.finalize_assistant_fields()
-            preserve_complete_after_cancel = True
         elif run.cancel_requested and (
             accumulator.partial_content is not None
             or accumulator.partial_reasoning is not None
@@ -422,7 +420,7 @@ async def consume_stream_response(
         ):
             # Preserve readable evidence of a genuinely unfinished step,
             # including the Tool Calls that already started.
-            return _finalize_interrupted_partial(
+            return await _finalize_interrupted_partial(
                 public_model,
                 response_model,
                 accumulator,
@@ -449,7 +447,7 @@ async def consume_stream_response(
             model_id,
             type(exc).__name__,
         )
-        step = _finalize_after_started_tools(
+        step = await _finalize_after_started_tools(
             public_model,
             response_model,
             accumulator,
@@ -477,7 +475,7 @@ async def consume_stream_response(
         tool_calls=assistant_message.tool_calls,
         ended_in_reasoning=accumulator.ends_with_reasoning,
     ):
-        return _finalize_interrupted_partial(
+        return await _finalize_interrupted_partial(
             public_model,
             response_model,
             accumulator,
@@ -497,7 +495,9 @@ async def consume_stream_response(
             message_id=message_id,
         )
     assistant_message = replace(assistant_message, thinking_effort=run.thinking_effort)
-    assistant_message = _with_assistant_output_files(assistant_message, scope=output_scope)
+    assistant_message = await _with_assistant_output_files(
+        assistant_message, run=run, scope=output_scope, preserve_after_cancel=True
+    )
     output_timing = accumulator.output_timing
     if output_timing is not None:
         # Only a complete response has a speed; the step's preparation turns
@@ -507,7 +507,14 @@ async def consume_stream_response(
             usage={**(assistant_message.usage or {}), STREAM_TIMING_FIELD: output_timing},
         )
     _emit_streaming_assistant_events(
-        run, assistant_message, allow_after_cancel=preserve_complete_after_cancel
+        run,
+        assistant_message,
+        allow_after_cancel=(
+            run.cancel_requested
+            and assistant_fields.finish_reason == TERMINAL_OUTCOME_STOP
+            and not accumulator.has_partial_tool_call
+            and bool((accumulator.partial_content or "").strip())
+        ),
     )
     return _AssistantStep(
         message=assistant_message,
@@ -515,7 +522,7 @@ async def consume_stream_response(
     )
 
 
-def _finalize_after_started_tools(
+async def _finalize_after_started_tools(
     public_model: str,
     response_model: str,
     accumulator: StreamingAccumulator,
@@ -541,7 +548,9 @@ def _finalize_after_started_tools(
         message_id=message_id,
     )
     assistant_message = replace(assistant_message, thinking_effort=run.thinking_effort)
-    assistant_message = _with_assistant_output_files(assistant_message, scope=output_scope)
+    assistant_message = await _with_assistant_output_files(
+        assistant_message, run=run, scope=output_scope, preserve_after_cancel=True
+    )
     _emit_streaming_assistant_events(run, assistant_message)
     return _AssistantStep(
         message=assistant_message,
@@ -549,7 +558,7 @@ def _finalize_after_started_tools(
     )
 
 
-def _finalize_interrupted_partial(
+async def _finalize_interrupted_partial(
     public_model: str,
     response_model: str,
     accumulator: StreamingAccumulator,
@@ -591,7 +600,9 @@ def _finalize_interrupted_partial(
         message_id=message_id,
     )
     assistant_message = replace(assistant_message, thinking_effort=run.thinking_effort)
-    assistant_message = _with_assistant_output_files(assistant_message, scope=output_scope)
+    assistant_message = await _with_assistant_output_files(
+        assistant_message, run=run, scope=output_scope, preserve_after_cancel=True
+    )
     _emit_streaming_assistant_events(run, assistant_message, allow_after_cancel=True)
     return _AssistantStep(
         message=assistant_message,

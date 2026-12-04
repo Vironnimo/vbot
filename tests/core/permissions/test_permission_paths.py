@@ -278,10 +278,11 @@ def test_windows_rules_keep_distinct_unicode_names_separate(tmp_path: Path) -> N
 def test_windows_expands_tilde_less_short_names_before_resolving_links(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    alias = {"C:/work/ALIAS": "C:/work/Long Name"}
     monkeypatch.setattr(
         _paths,
         "_long_path_name",
-        lambda path: "C:/work/Long Name" if path == "C:/work/ALIAS" else None,
+        alias.get,
     )
     monkeypatch.setattr(
         _paths.os.path,
@@ -295,3 +296,9 @@ def test_windows_expands_tilde_less_short_names_before_resolving_links(
 
     assert normalized.lexical == "C:/work/Long Name/new/file.txt"
     assert normalized.resolved == "C:/other/new/file.txt"
+
+    alias["C:/work/ALIAS"] = "C:/work/Other Name"
+    refreshed = _paths.normalize_access_path(
+        "ALIAS/new/file.txt", base="C:/work", home="C:/home", windows=True
+    )
+    assert refreshed.lexical == refreshed.resolved == "C:/work/Other Name/new/file.txt"

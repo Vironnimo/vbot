@@ -29,7 +29,7 @@ from core.utils.server_control import (
 )
 from core.utils.surrogates import without_lone_surrogates
 from core.utils.version import is_packaged_app
-from core.utils.workers import settle_before_cancelling
+from core.utils.workers import BoundedWorkerPool, settle_before_cancelling
 from server._app_lifecycle import (
     _app_chat_runs,
     _fire_extension_startup,
@@ -85,7 +85,8 @@ from server._origins import _BrowserOriginGuardMiddleware, _configured_browser_o
 from server._request_bodies import _read_json_payload_with_limit, _require_json_media_type
 from server._response_encoding import (
     EncodingPreference,
-    encoded_response,
+    build_encoded_response,
+    encode_body,
     encoding_refused,
     negotiate_encoding,
 )
@@ -707,6 +708,7 @@ def create_app(
                     frames,
                     file_delivery=file_delivery,
                     file_actor=_file_actor(websocket.scope),
+                    shared_bus=event_bus,
                 )
         except ServerReplayGapError:
             await websocket.close(code=1013, reason="Replay gap; reconnect")
@@ -792,6 +794,7 @@ def create_app(
 
 
 _RPC_ANSWER: Any = TypeAdapter(JsonObject) if TypeAdapter is not None else None
+_RPC_RESPONSE_WORKERS = BoundedWorkerPool(name="rpc-response", max_workers=4)
 
 
 def _rpc_json(answer: JsonObject) -> bytes:
@@ -816,13 +819,23 @@ async def _rpc_response(
     status_code: int = 200,
     delivery: FileDelivery | None = None,
 ) -> Response:
-    body = _rpc_json(answer)
+    return await _RPC_RESPONSE_WORKERS.run(
+        _render_rpc_response, answer, encoding, status_code, delivery, _file_actor(request.scope)
+    )
+
+
+def _render_rpc_response(
+    answer: JsonObject,
+    encoding: EncodingPreference,
+    status_code: int,
+    delivery: FileDelivery | None,
+    file_actor: str | None,
+) -> Response:
     if delivery is not None:
-        projected = delivery.bind_payload(answer, _file_actor(request.scope), encoded=body)
-        if projected is not answer:
-            body = _rpc_json(projected)
-    return await encoded_response(
-        body, encoding=encoding, media_type="application/json", status_code=status_code
+        answer = delivery.bind_payload(answer, file_actor)
+    body, coding = encode_body(_rpc_json(answer), encoding)
+    return build_encoded_response(
+        body, coding, media_type="application/json", status_code=status_code
     )
 
 

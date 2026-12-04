@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, cast
 
 from core.agents import is_builtin_agent
@@ -50,7 +49,6 @@ from core.subagents.links import (
     SubAgentLink,
     _link_metadata,
     ancestors,
-    read_link,
 )
 from core.tools.availability import subagent_allowed_agents
 from core.tools.tools import (
@@ -304,13 +302,6 @@ def _nesting_limit_reached(runtime: RuntimeServices, address: SessionAddress) ->
 def _counts_as_working(runtime: RuntimeServices, link: SubAgentLink) -> bool:
     """Whether *link* takes a place under the limits: working, whatever its answer destination."""
     return is_working(runtime, link.session)
-
-
-def _working_subagent_count(runtime: RuntimeServices, busy: Iterable[SessionAddress]) -> int:
-    """Count the Sub-Agent Sessions among *busy*."""
-    sessions = runtime.chat_sessions
-    links = (read_link(sessions, address) for address in busy)
-    return sum(1 for link in links if link is not None)
 
 
 def _positive_int(value: Any, default: int) -> int:

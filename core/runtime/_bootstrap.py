@@ -75,6 +75,7 @@ from core.prompts import (
 )
 from core.providers.account_catalogs import AccountCatalogs
 from core.providers.credentials import ProviderCredentialResolver
+from core.providers.http import ProviderHTTPTransports
 from core.providers.providers import ProviderRegistry
 from core.providers.runtime import ProviderRuntime
 from core.providers.token_store import TokenStore
@@ -507,6 +508,7 @@ def bootstrap(runtime: Runtime, *, defer_background: bool = False) -> None:
         )
         # The local browser starts with the first page that needs it.
         runtime._page_browser = PageBrowser(runtime._storage.layout.temporary / "browser")
+        runtime._web_http_transports = ProviderHTTPTransports(http2=False, max_connections=None)
         register_web_fetch_tool(
             runtime._tools,
             attachment_store=runtime._attachment_store,
@@ -515,11 +517,13 @@ def bootstrap(runtime: Runtime, *, defer_background: bool = False) -> None:
             settings_loader=runtime._storage.load_web_fetch_settings,
             browser=runtime._page_browser,
             input_estimate_factor=runtime._usage_recorder.input_estimate_factor,
+            http_pools=runtime._web_http_transports,
         )
         register_web_search_tool(
             runtime._tools,
             runtime.resolve_environment_credential,
             runtime._storage.load_web_search_settings,
+            http_pools=runtime._web_http_transports,
         )
         register_generate_speech_tool(runtime._tools, runtime._speech)
         register_classify_tool(runtime._tools, runtime._decisions)
@@ -1066,6 +1070,7 @@ def bootstrap(runtime: Runtime, *, defer_background: bool = False) -> None:
             command_checker=runtime._command_checker,
             subagents=runtime._subagent_coordinator,
             review_shell=runtime._review_shell,
+            has_shell_reviewers=runtime._has_shell_reviewers,
             shell_cli=runtime._shell_cli,
             protected_folders=partial(
                 _protected_folders,

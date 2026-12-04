@@ -70,6 +70,29 @@ async def test_a_denied_workdir_is_refused_before_its_status_is_probed(
 
 
 @pytest.mark.asyncio
+async def test_shell_review_checks_live_reviewer_availability_for_each_launch(
+    tmp_path: Path,
+) -> None:
+    has_reviewers = False
+    reviewer = AsyncMock(return_value=False)
+    async with started_shell(
+        tmp_path, review_shell=reviewer, has_shell_reviewers=lambda: has_reviewers
+    ) as shell:
+        first = shell.call({"command": "echo safe"})
+        (await shell.started()).exit(0)
+        assert data(await shell.returned(first))["exit_code"] == 0
+        reviewer.assert_not_awaited()
+
+        has_reviewers = True
+        refused = await shell.call({"command": "echo safe"})
+        assert refused["error"]["code"] == "command_not_approved"
+        reviewer.assert_awaited_once()
+        assert reviewer.await_args is not None
+        assert reviewer.await_args.kwargs["cwd"] == tmp_path.resolve()
+        assert len(shell.launcher.processes) == 1
+
+
+@pytest.mark.asyncio
 async def test_shell_review_waits_before_launch_and_hard_denials_skip_review(
     tmp_path: Path,
 ) -> None:

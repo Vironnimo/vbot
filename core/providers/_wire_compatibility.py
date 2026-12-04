@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import base64
-import binascii
 import copy
 import json
 import re
@@ -162,7 +160,7 @@ def rejected_shape(
             rf" :='\"]+{escaped}\b"
             rf"|{escaped}[`'\"]? (?:is )?(?:not supported|unsupported)\b",
             detail,
-        ) and any(source == kind for _, _, source, _ in _image_parts(payload, protocol)):
+        ) and any(source == kind for _, _, source, _, _ in _image_parts(payload, protocol)):
             return kind, 1
     if substituted_webp and _GENERIC_IMAGE_REJECTION.fullmatch(detail):
         # The request changed a PNG to WebP. A generic rejection proves
@@ -177,7 +175,7 @@ def _image_parts(
     *,
     data: bool = False,
     selected: Collection[str] | None = None,
-) -> Iterator[tuple[dict[str, Any], str, str, str]]:
+) -> Iterator[tuple[dict[str, Any], str, str, str, int]]:
     """Only inline input image carriers. Never visit Tool arguments or arbitrary JSON."""
     messages = payload.get({"responses": "input", "gemini": "contents"}.get(protocol, "messages"))
     if not isinstance(messages, list):
@@ -206,7 +204,7 @@ def _image_parts(
                     if end != -1:
                         mime = url[5:end]
                         if selected is None or mime in selected:
-                            yield carrier, field, mime, url[end + 8 :] if data else ""
+                            yield carrier, field, mime, url if data else "", end + 8
             elif kind == "image" or protocol == "gemini":
                 source = part.get("source") if kind == "image" else part.get("inlineData")
                 field = "media_type" if kind == "image" else "mimeType"
@@ -216,7 +214,7 @@ def _image_parts(
                     and isinstance(source.get(field), str)
                     and (selected is None or source[field] in selected)
                 ):
-                    yield source, field, source[field], source["data"] if data else ""
+                    yield source, field, source[field], source["data"] if data else "", 0
 
 
 @cache
@@ -267,26 +265,29 @@ def apply_shape(
 
     substituted_webp = False
     replacements: dict[int, dict[str, Any]] = {}
-    for carrier, field, mime, encoded in _image_parts(
+    converter = _converter()
+    png = ImageTarget(frozenset({"image/png"}))
+    for carrier, field, mime, encoded, start in _image_parts(
         payload, protocol, data=True, selected=transcode
     ):
         if mime == "image/png":
-            converted = _converter().compact_png_for_webp(encoded)
-            if converted is None:
+            data = converter.compact_png_for_webp(encoded, start=start)
+            if data is None:
                 continue
+            media_type = "image/webp"
         else:
             try:
-                raw = base64.b64decode(encoded, validate=True)
-                converted = _converter().prepare(raw, mime, ImageTarget(frozenset({"image/png"})))
-            except ImageConversionError, binascii.Error, ValueError:
+                converted = converter.prepare_inline(encoded, mime, png, start=start)
+            except ImageConversionError, ValueError:
                 return payload, False
-        if converted.lossy or converted.size != converted.original_size:
-            return payload, False
-        data = base64.b64encode(converted.data).decode("ascii")
+            assert converted is not None
+            if converted.lossy or converted.resized:
+                return payload, False
+            data, media_type = converted.data, converted.media_type
         if field in {"url", "image_url"}:
-            replacement = {**carrier, field: f"data:{converted.media_type};base64," + data}
+            replacement = {**carrier, field: data}
         else:
-            replacement = {**carrier, field: converted.media_type, "data": data}
+            replacement = {**carrier, field: media_type, "data": data}
         replacements[id(carrier)] = replacement
         substituted_webp |= mime == "image/png"
 

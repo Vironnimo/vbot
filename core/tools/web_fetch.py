@@ -9,8 +9,11 @@ import time
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
-from typing import Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import parse_qsl, unquote, urljoin, urlparse, urlsplit
+
+if TYPE_CHECKING:
+    from core.providers.http import ProviderHTTPTransports
 
 from core.attachments import (
     AttachmentError,
@@ -753,6 +756,7 @@ def make_web_fetch_handler(
     settings_loader: Callable[[], Mapping[str, Any]] | None = None,
     browser: PageBrowser | None = None,
     input_estimate_factor: Callable[[str], float] | None = None,
+    http_pools: ProviderHTTPTransports | None = None,
 ) -> ToolHandler:
     """Bind transport, optional services, and saved views to existing owners.
 
@@ -899,7 +903,7 @@ def make_web_fetch_handler(
                 "extraction_error", f"Recent service failure: {pause[1]}", retryable=False
             )
         try:
-            data = await fetch_service(provider, key, url, output)
+            data = await fetch_service(provider, key, url, output, pools=http_pools)
             final = urlparse(data["url"])
             if final.username or final.password:
                 raise ValueError("Service returned a URL containing credentials.")
@@ -1166,6 +1170,7 @@ def register_web_fetch_tool(
     settings_loader: Callable[[], Mapping[str, Any]] | None = None,
     browser: PageBrowser | None = None,
     input_estimate_factor: Callable[[str], float] | None = None,
+    http_pools: ProviderHTTPTransports | None = None,
 ) -> None:
     """Register the web_fetch tool with a vBot tool registry."""
     registry.register(
@@ -1179,6 +1184,7 @@ def register_web_fetch_tool(
             settings_loader=settings_loader,
             browser=browser,
             input_estimate_factor=input_estimate_factor,
+            http_pools=http_pools,
         ),
         summary="Read a web page or online file.",
         family="web",

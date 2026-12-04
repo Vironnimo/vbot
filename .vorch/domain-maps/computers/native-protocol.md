@@ -6,6 +6,8 @@ Socket-level bounds of `/ws/computers`, native capability ids and catalogs, and 
 
 Only the currently connected instance for an id receives requests. Both peers bound individual socket writes to 15 seconds. A stalled writer loses its connection, just as on disconnect: pending requests fail and late results belong only to the original connection. Replacing a connection cancels its I/O before closing it. Native capability events must name a capability that connection advertised; the registry supplies the trusted Computer and instance identity, and reserves `connected`/`disconnected`/`removed` for its own lifecycle.
 
+The registry queues a call's compact JSON text together with its request id. Admission still enforces the limit on the spaced, ASCII-escaped form. The socket uses the id to skip calls that are no longer pending before sending the queued text.
+
 ## Capability ids and updates
 
 Custom native capability ids are owner-qualified (`extension:<percent-encoded-owner>:<local-name>`); legacy builtin ids and stored Generation 1 registrations remain valid. `core/utils/native_capabilities.py` is the lightweight shared identity/transport contract. Capability catalogs are byte-bounded (256 KiB of serialized ids), not limited to 32 entries; the separate user-chosen 32-Computer registration limit still applies. Desktop's local reload preserves unchanged handlers and their incarnation; changed handlers retire within that scope, and capability owners must refuse stale resource ids themselves.

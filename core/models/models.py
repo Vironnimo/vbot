@@ -125,6 +125,7 @@ class ModelRegistry:
         self._cache_key: tuple[Path, Path | None] | None = None
         self._reload_lock = threading.Lock()
         self._reload_generation = 0
+        self._catalog_revision = 0
 
     def pricing_for(self, model_reference: str) -> TokenPricing | None:
         """Read exact catalog pricing without Connection/Account identifiers."""
@@ -283,6 +284,7 @@ class ModelRegistry:
                     if prior is not None and prior.registry is self:
                         del cls._cache[self._cache_key]
                 self._models = assembled.models
+                self._catalog_revision += 1
                 self._cache_key = assembled.cache_key
                 if assembled.cache_entry is not None:
                     assembled.cache_entry.registry = self
@@ -568,3 +570,8 @@ class ModelRegistry:
             for model in models.values()
             if model_query.matches(model)
         ]
+
+    @property
+    def catalog_revision(self) -> int:
+        """Identify the published registry for a projection spanning workers."""
+        return self._catalog_revision

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal
@@ -461,9 +462,16 @@ def builtin_display_mode(profile: ToolDisplay) -> _BuiltinDisplayMode | None:
 
 
 def small_projection_inputs(
-    value: object, result: JsonObject | None = None, context: ToolContext | None = None
+    value: object,
+    result: JsonObject | None = None,
+    context: ToolContext | None = None,
+    *,
+    max_characters: int | None = 4096,
 ) -> bool:
-    """Bound inline Tool output scanning and formatting by the plain JSON they can visit."""
+    """Recognize a bounded tree of JSON-serializable values without encoding it.
+
+    A caller inspecting only the structure can omit the string-size budget.
+    """
     pending: list[object] = [value, result]
     if context is not None:
         pending.extend(
@@ -478,18 +486,18 @@ def small_projection_inputs(
             )
         )
     nodes = 64
-    characters = 4096
     while pending:
         value = pending.pop()
         nodes -= 1
         if nodes < 0:
             return False
         if type(value) is str:
-            characters -= len(value)
-            if characters < 0:
-                return False
+            if max_characters is not None:
+                max_characters -= len(value)
+                if max_characters < 0:
+                    return False
         elif type(value) is dict:
-            if len(value) * 2 > nodes - len(pending):
+            if len(value) * 2 > nodes - len(pending) or any(type(key) is not str for key in value):
                 return False
             pending.extend(value.keys())
             pending.extend(value.values())
@@ -500,7 +508,10 @@ def small_projection_inputs(
         elif type(value) is int:
             if value.bit_length() > 128:
                 return False
-        elif value is not None and type(value) not in (bool, float):
+        elif type(value) is float:
+            if not math.isfinite(value):
+                return False
+        elif value is not None and type(value) is not bool:
             return False
     return True
 

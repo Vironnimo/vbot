@@ -5,24 +5,30 @@ from __future__ import annotations
 import re
 from collections.abc import Collection, Mapping
 from contextvars import ContextVar
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import httpx
 
 from core.tools._web_search_common import (
     _normalize_text,
 )
+from core.tools._web_vendor_http import open_vendor_client
 from core.tools.tools import run_tool_worker
 from core.utils.http_status import HttpRequestFailure, is_retryable_status, parse_retry_after
 from core.utils.logging import get_logger
 from core.utils.retry import MAX_RETRIES, sleep_for_retry
-from core.utils.tls import shared_ssl_context
+
+if TYPE_CHECKING:
+    from core.providers.http import ProviderHTTPTransports
 
 _LOGGER = get_logger("tools.web_search")
 
 
 # A compatible operator-selected fallback can serve this call before a long backoff.
 FALLBACK_AVAILABLE = ContextVar("web_search_fallback_available", default=False)
+SEARCH_HTTP_POOLS: ContextVar[ProviderHTTPTransports | None] = ContextVar(
+    "web_search_http_pools", default=None
+)
 
 _REQUEST_TIMEOUT = httpx.Timeout(30.0, connect=5.0)
 
@@ -178,10 +184,13 @@ async def _request_bounded(
     ``status_hints`` entry replaces the guidance for its status, and
     ``unreachable_hint`` replaces the guidance when no connection succeeds.
     """
-    async with httpx.AsyncClient(
+    async with open_vendor_client(
+        pools=SEARCH_HTTP_POOLS.get(),
+        service="web-search",
+        provider=provider_label,
+        request_headers=headers,
         headers=_BROWSER_HEADERS,
         timeout=_REQUEST_TIMEOUT,
-        verify=shared_ssl_context(),
     ) as client:
         for attempt in range(MAX_RETRIES + 1):
             try:

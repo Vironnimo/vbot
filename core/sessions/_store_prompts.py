@@ -112,9 +112,12 @@ def session_blob_keys(connection: sqlite3.Connection, session_key: int) -> list[
 
 
 def _set_pin(
-    connection: sqlite3.Connection, session_key: int, slot: str, value: JsonObject | None
+    connection: sqlite3.Connection,
+    session_key: int,
+    slot: str,
+    value: JsonObject | None,
+    previous: sqlite3.Row | None,
 ) -> None:
-    previous = _pin_row(connection, session_key, slot)
     if value is None:
         if previous is None:
             return
@@ -175,10 +178,11 @@ def _ensure_pin(
     accept: Callable[[JsonObject], bool],
 ) -> JsonObject:
     _require_slot(slot)
-    current = _pin_value(_pin_row(connection, session_key, slot))
+    previous = _pin_row(connection, session_key, slot)
+    current = _pin_value(previous)
     if current is not None and accept(current):
         return current
-    _set_pin(connection, session_key, slot, value)
+    _set_pin(connection, session_key, slot, value, previous)
     return value
 
 
@@ -188,7 +192,7 @@ def replace_pins(
     """Set every slot in *pins*; a ``None`` value removes that pin."""
     for slot, value in pins.items():
         _require_slot(slot)
-        _set_pin(connection, session_key, slot, value)
+        _set_pin(connection, session_key, slot, value, _pin_row(connection, session_key, slot))
 
 
 def seen_skills(connection: sqlite3.Connection, address: SessionAddress) -> frozenset[str] | None:
@@ -288,7 +292,8 @@ def prompt_directory_affinity(
     state = _store_values._require_live(connection, address)
     key = int(state["session_key"])
     slot = "pinned_ssh_directory"
-    if _pin_value(_pin_row(connection, key, slot)) == directory:
+    previous = _pin_row(connection, key, slot)
+    if _pin_value(previous) == directory:
         return affinity_of(state)
     if not update:
         return None
@@ -299,8 +304,8 @@ def prompt_directory_affinity(
         "pinned_tool_definitions",
         "pinned_dynamic_blocks",
     ):
-        _set_pin(connection, key, cached, None)
-    _set_pin(connection, key, slot, directory)
+        _set_pin(connection, key, cached, None, _pin_row(connection, key, cached))
+    _set_pin(connection, key, slot, directory, previous)
     affinity = _new_prompt_cache_affinity_id()
     connection.execute("DELETE FROM session_seen_skills WHERE session_key = ?", (key,))
     connection.execute(

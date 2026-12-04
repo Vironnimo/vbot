@@ -10,7 +10,8 @@ first message in the Session ends forwarding.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+import sqlite3
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -52,6 +53,7 @@ from core.sessions import (
     ChatSession,
     SessionAddress,
     SubagentLinkSnapshot,
+    _store_queries,
 )
 from core.sessions.errors import SessionNotFoundError
 from core.subagents._constants import (
@@ -1260,33 +1262,31 @@ async def test_cancel_stops_the_whole_tree_before_waiting_for_cleanup(
     # Keep the active Runs real, but project old children from memory instead
     # of creating a thousand persisted Sessions just to exercise traversal.
     old_sessions = [address("parent", f"old-child-{index}") for index in range(historical_children)]
-    old_addresses = set(old_sessions)
-    session_children = harness.sessions.subagent_children
-    session_metadata = harness.sessions.subagent_link_metadata
+    child_links = harness.sessions.subagent_child_links
 
-    def children_with_history(parent: SessionAddress) -> list[SessionAddress]:
-        if parent in old_addresses:
-            return []
-        children = session_children(parent)
-        return [*old_sessions, *children] if parent == outer_session else children
+    def children_with_history(
+        parents: Sequence[SessionAddress], *, strict: bool
+    ) -> dict[SessionAddress, dict[SessionAddress, SubagentLinkSnapshot]]:
+        children = child_links(parents, strict=strict)
+        if outer_session in parents:
+            old_links = {
+                target: SubagentLinkSnapshot(
+                    metadata={
+                        SUBAGENT_PARENT_META_KEY: {
+                            "id": f"sub_{target.session_id}",
+                            "agent_id": outer_session.agent_id,
+                            "session_id": outer_session.session_id,
+                            "project_id": outer_session.project_id,
+                        },
+                    },
+                    parent_generation_id=None,
+                )
+                for target in old_sessions
+            }
+            children[outer_session] = {**old_links, **children.get(outer_session, {})}
+        return children
 
-    def metadata_with_history(target: SessionAddress) -> SubagentLinkSnapshot | None:
-        if target not in old_addresses:
-            return session_metadata(target)
-        return SubagentLinkSnapshot(
-            metadata={
-                SUBAGENT_PARENT_META_KEY: {
-                    "id": f"sub_{target.session_id}",
-                    "agent_id": outer_session.agent_id,
-                    "session_id": outer_session.session_id,
-                    "project_id": outer_session.project_id,
-                },
-            },
-            parent_generation_id=None,
-        )
-
-    monkeypatch.setattr(harness.sessions, "subagent_children", children_with_history)
-    monkeypatch.setattr(harness.sessions, "subagent_link_metadata", metadata_with_history)
+    monkeypatch.setattr(harness.sessions, "subagent_child_links", children_with_history)
     cleanup_entered, release_cleanup = asyncio.Event(), asyncio.Event()
 
     async def cleanup() -> None:
@@ -1730,14 +1730,15 @@ async def test_work_snapshot_refuses_unreadable_tree_instead_of_reporting_idle(
     child = await harness.spawn("child")
     await harness.settle()
     child_session = harness.subagent_session(child["id"])
-    original = harness.sessions.subagent_link_metadata
+    original = _store_queries._subagent_link_snapshot
 
-    def read_metadata(target: SessionAddress) -> SubagentLinkSnapshot | None:
-        if target == child_session:
+    def read_metadata(row: sqlite3.Row) -> SubagentLinkSnapshot:
+        if row["session_id"] == child_session.session_id:
             raise DatabaseUnavailableError("injected busy read")
-        return original(target)
+        return original(row)
 
-    monkeypatch.setattr(harness.sessions, "subagent_link_metadata", read_metadata)
+    monkeypatch.setattr(_store_queries, "_subagent_link_snapshot", read_metadata)
+    assert await harness.coordinator.subagents(harness.parent) == []
     with pytest.raises(DatabaseUnavailableError):
         await harness.coordinator.work_snapshot(harness.parent)
 

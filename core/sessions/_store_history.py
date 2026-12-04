@@ -106,6 +106,7 @@ def view_seq(
     lower: int = 0,
     upper: int = _store_lineage.MAX_SEQ,
     newest: bool = True,
+    role_index: bool = False,
 ) -> int | None:
     """Return the newest (or oldest) current-view seq matching *where*."""
     rows = _store_lineage.ordered_rows(
@@ -118,6 +119,7 @@ def view_seq(
         upper=upper,
         descending=newest,
         limit=1,
+        role_index=role_index,
     )
     return None if not rows else int(rows[0][0])
 
@@ -221,22 +223,30 @@ def context_batch(
     with a post-Compaction size. A checkpoint anchor keeps the newest Assistant
     step with Usage before it, which records the window its Context fills.
     """
-    anchor = view_seq(connection, ranges, where=f"({_USAGE_ASSISTANT}) OR ({_CONTEXT_CHECKPOINT})")
+    # Each role can seek independently in entries_by_role. A combined OR
+    # walks unrelated entries to find the newest match.
+    assistant = view_seq(connection, ranges, where=_USAGE_ASSISTANT, role_index=True)
+    checkpoint = view_seq(
+        connection,
+        ranges,
+        where=_CONTEXT_CHECKPOINT,
+        lower=0 if assistant is None else assistant + 1,
+        role_index=True,
+    )
+    anchor = assistant if checkpoint is None else checkpoint
     if anchor is None:
         return _store_codec.EntryBatch([])
     rows = _store_lineage.ordered_rows(
         connection, ranges, columns=_store_codec.ENTRY_COLUMNS, lower=anchor
     )
-    if rows and str(rows[0]["role"]) == "compaction_checkpoint":
+    if checkpoint is not None and assistant is not None:
         rows = [
             *_store_lineage.ordered_rows(
                 connection,
                 ranges,
                 columns=_store_codec.ENTRY_COLUMNS,
-                where=_USAGE_ASSISTANT,
-                upper=anchor,
-                descending=True,
-                limit=1,
+                lower=assistant,
+                upper=assistant + 1,
             ),
             *rows,
         ]
@@ -289,6 +299,19 @@ def active_messages(
     """The current view, inherited history included."""
     _state, ranges = current_view(connection, address)
     return view_batch(connection, ranges).messages
+
+
+def run_history(
+    connection: sqlite3.Connection,
+    address: SessionAddress,
+    expected_generation_id: str | None,
+) -> Callable[[], tuple[list[ChatMessage], SessionReadCursor, JsonObject]]:
+    """Read the active lineage, its cursor and own-audit Usage from one snapshot."""
+    state, ranges = current_view(connection, address, expected_generation_id=expected_generation_id)
+    batch = view_batch(connection, ranges)
+    cursor = _cursor_of(state)
+    usage = session_usage(connection, state)
+    return lambda: (batch.messages(), cursor, usage)
 
 
 def active_user_message_count(
@@ -472,7 +495,7 @@ def message_rows_since(
     ``None`` means the cursor cannot be continued: another generation, an edit
     or takeover after it, or a different entry before it.
     """
-    state, ranges = current_view(connection, address)
+    state = _store_values._require_live(connection, address)
     current = _cursor_of(state)
     start = 0
     if cursor is not None:
@@ -485,6 +508,8 @@ def message_rows_since(
             # The Session row names its newest entry, so a current cursor needs no read.
             return HistoryDelta(_store_codec.EntryBatch([]), [], [], current, 0, ())
         start = cursor.next_seq
+    ranges = _store_lineage.view_ranges(connection, int(state["session_key"]))
+    if cursor is not None:
         anchor = None if start == 0 else _store_lineage.entry_id_at(connection, ranges, start - 1)
         if anchor != cursor.last_message_id:
             return None

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 from collections.abc import Iterator
 from typing import Any
 
@@ -10,12 +9,9 @@ from core.attachments.images import (
     ImageConversionError,
     ImageConverter,
     ImageTarget,
-    raster_dimensions,
 )
 from core.providers.errors import ProviderError
 from core.providers.wire_profile import MediaRules
-
-_HEADER_BYTES = 256 * 1024
 
 
 def prepare_message_images(messages: Any, converter: ImageConverter, rules: MediaRules) -> Any:
@@ -36,7 +32,10 @@ def prepare_message_images(messages: Any, converter: ImageConverter, rules: Medi
             else rules.many_images_max_dimension
         )
     if dimension is None:
-        return messages
+        return list(messages)
+    target = ImageTarget(
+        rules.types, max_output_bytes=rules.image_max_bytes, max_dimension=dimension
+    )
 
     def prepare_blocks(blocks: Any) -> Any:
         if not isinstance(blocks, list):
@@ -47,7 +46,9 @@ def prepare_message_images(messages: Any, converter: ImageConverter, rules: Medi
                 prepared_blocks.append(block)
                 continue
             if block.get("type") == "tool_result" and "content" in block:
-                prepared_blocks.append({**block, "content": prepare_blocks(block.get("content"))})
+                inner = block["content"]
+                fitted = prepare_blocks(inner)
+                prepared_blocks.append(block if fitted is inner else {**block, "content": fitted})
                 continue
             source = block.get("source")
             if (
@@ -58,29 +59,31 @@ def prepare_message_images(messages: Any, converter: ImageConverter, rules: Medi
                 prepared_blocks.append(block)
                 continue
             encoded = source.get("data")
-            size = _dimensions(encoded)
-            if not isinstance(encoded, str) or size is None or max(size) <= dimension:
+            media_type = source.get("media_type", "")
+            if not isinstance(encoded, str):
                 prepared_blocks.append(block)
                 continue
             try:
-                prepared = converter.prepare(
-                    base64.b64decode(encoded, validate=True),
-                    source.get("media_type", ""),
-                    ImageTarget(
-                        rules.types, max_output_bytes=rules.image_max_bytes, max_dimension=dimension
-                    ),
+                prepared = converter.prepare_inline(
+                    encoded,
+                    media_type if isinstance(media_type, str) else "",
+                    target,
+                    only_oversized=True,
                 )
             except (ImageConversionError, ValueError) as exc:
                 raise ProviderError(
                     f"Image cannot fit this request's limits: {exc}", retryable=False
                 ) from exc
+            if prepared is None:
+                prepared_blocks.append(block)
+                continue
             prepared_blocks.append(
                 {
                     **block,
                     "source": {
                         **source,
                         "media_type": prepared.media_type,
-                        "data": base64.b64encode(prepared.data).decode("ascii"),
+                        "data": prepared.data,
                     },
                 }
             )
@@ -88,14 +91,23 @@ def prepare_message_images(messages: Any, converter: ImageConverter, rules: Medi
                 prepared_blocks.append(
                     {"type": "text", "text": f"[For the current Model, {prepared.note}.]"}
                 )
-        return prepared_blocks
+        return (
+            blocks
+            if len(prepared_blocks) == len(blocks)
+            and all(
+                prepared is block for prepared, block in zip(prepared_blocks, blocks, strict=True)
+            )
+            else prepared_blocks
+        )
 
-    return [
-        {**message, "content": prepare_blocks(message["content"])}
-        if isinstance(message, dict) and "content" in message
-        else message
-        for message in messages
-    ]
+    updated = list(messages)
+    for index, message in enumerate(messages):
+        if isinstance(message, dict) and "content" in message:
+            content = message["content"]
+            prepared = prepare_blocks(content)
+            if prepared is not content:
+                updated[index] = {**message, "content": prepared}
+    return updated
 
 
 def _image_blocks(messages: list[Any]) -> Iterator[dict[str, Any]]:
@@ -112,18 +124,3 @@ def _image_blocks(messages: list[Any]) -> Iterator[dict[str, Any]]:
     for message in messages:
         if isinstance(message, dict):
             yield from blocks_in(message.get("content"))
-
-
-def _dimensions(encoded: Any) -> tuple[int, int] | None:
-    """Inspect a small prefix first, extending it for images with large metadata."""
-    if not isinstance(encoded, str):
-        return None
-    prefix = encoded[: (_HEADER_BYTES // 3) * 4]
-    for candidate in (prefix, encoded) if len(prefix) < len(encoded) else (encoded,):
-        try:
-            header = base64.b64decode(candidate, validate=True)
-        except ValueError:
-            continue
-        if size := raster_dimensions(header):
-            return size
-    return None

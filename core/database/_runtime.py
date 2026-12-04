@@ -43,7 +43,6 @@ READ_CONNECTION_LIMIT = 8
 # when every connection has read that many distinct pages.
 WRITER_CACHE_KIB = 64 * 1024
 READER_CACHE_KIB = 16 * 1024
-CHECKPOINT_EVERY_N_WRITES = 50
 READ_OPEN_RETRY_SECONDS = 60.0
 _WRITE_RETRY_MIN_S = 0.020
 _WRITE_RETRY_MAX_S = 0.150
@@ -98,7 +97,6 @@ class ConnectionRuntime:
         self._restore_query_only: int | None = None
         self._closed = False
         self._wal_active = False
-        self._write_count = 0
         self._readers: queue.LifoQueue[sqlite3.Connection] = queue.LifoQueue(
             maxsize=READ_CONNECTION_LIMIT
         )
@@ -235,10 +233,6 @@ class ConnectionRuntime:
                         finally:
                             if transaction_finished is not None:
                                 transaction_finished(committed)
-                    self._write_count += 1
-                    checkpoint = self._write_count % CHECKPOINT_EVERY_N_WRITES == 0
-                if checkpoint:
-                    self.checkpoint()
                 return result
             except DatabaseError:
                 raise

@@ -17,7 +17,7 @@ from core.providers.account_catalogs import ModelAccountRoutes, account_model_ro
 from core.providers.accounts import ConnectionRef
 from core.providers.wire_profile import WireProfile
 from core.statistics import ModelRouteUse
-from core.utils.errors import ConfigError
+from core.utils.errors import ConfigError, StorageError
 from core.utils.workers import BoundedWorkerPool
 from server.events import RESOURCE_KIND_MODEL_FAVORITES, RESOURCE_KIND_MODELS
 from server.rpc._mutations import serialized_mutation, state_read_lock
@@ -96,63 +96,17 @@ async def _list_models(state: Any, params: JsonObject) -> JsonObject:
     async with state_read_lock(state, "_settings_mutation_lock"):
         try:
             runtime = state.runtime
-            selected_models = runtime.models.query(model_query)
-            (
-                local_context_windows,
-                usable_connections_by_provider,
-                account_routes,
-            ) = await _MODEL_READ_WORKERS.run(
-                _model_access_snapshot, runtime, {provider_id for provider_id, _ in selected_models}
-            )
-
-            models: list[JsonObject] = []
-            bare_connections: dict[str, list[str]] = {}
-            for provider_id, model in selected_models:
-                allowed_connections = []
-                available_accounts = {}
-                for connection in usable_connections_by_provider[provider_id]:
-                    if not model.allows_connection(connection.id):
-                        continue
-                    ids = account_routes[provider_id, connection.id].allowed_accounts(
-                        model.model_id
-                    )
-                    if ids == []:
-                        continue
-                    allowed_connections.append(connection)
-                    if ids is not None:
-                        available_accounts[connection.id] = ids
-                if not allowed_connections:
-                    continue
-                response = _model_response(
-                    provider_id,
-                    model,
-                    provider_config=_provider_config_or_none(runtime, provider_id),
-                    local_context_windows=local_context_windows,
-                    compact=compact,
-                )
-                if available_accounts:
-                    response["available_accounts"] = available_accounts
-                if not _attach_model_wires(
-                    response,
-                    model,
+            while True:
+                revision = runtime.models.catalog_revision
+                models, bare_connections = await _MODEL_READ_WORKERS.run(
+                    _project_model_list,
                     runtime,
-                    provider_id,
-                    (conn.id for conn in allowed_connections),
-                    query=model_query,
+                    model_query,
                     compact=compact,
-                ):
-                    continue
-                if response["wire_profiles"][allowed_connections[0].id].get("fast_mode"):
-                    response["fast_mode"] = True
-                reachable = _model_reachability(runtime, provider_id, allowed_connections)
-                if reachable is not None:
-                    response["reachable"] = reachable
-                models.append(response)
-                if sort == "usage":
-                    bare_connections[response["id"]] = [
-                        connection.id for connection in allowed_connections
-                    ]
-            models.sort(key=lambda model: (model["provider_id"], model["model_id"]))
+                    usage_order=sort == "usage",
+                )
+                if runtime.models.catalog_revision == revision:
+                    break
         except Exception as exc:
             raise _map_expected_error(exc) from exc
     if sort == "name":
@@ -164,10 +118,67 @@ async def _list_models(state: Any, params: JsonObject) -> JsonObject:
         _LOGGER.warning("Model usage is unavailable for model.list: %s", exc)
         return {"models": models, "sort": "name", "usage_unavailable": True}
     return {
-        "models": _order_by_usage(models, bare_connections, routes, compact=compact),
+        "models": await _MODEL_READ_WORKERS.run(
+            _order_by_usage, models, bare_connections, routes, compact=compact
+        ),
         "sort": "usage",
         "usage_days": MODEL_USAGE_DAYS,
     }
+
+
+def _project_model_list(
+    runtime: Any, model_query: ModelQuery, *, compact: bool, usage_order: bool
+) -> tuple[list[JsonObject], dict[str, list[str]]]:
+    selected_models = runtime.models.query(model_query)
+    local_context_windows, usable_connections, account_routes = _model_access_snapshot(
+        runtime, {provider_id for provider_id, _ in selected_models}
+    )
+
+    models: list[JsonObject] = []
+    bare_connections: dict[str, list[str]] = {}
+    for provider_id, model in selected_models:
+        allowed_connections = []
+        available_accounts = {}
+        for connection in usable_connections[provider_id]:
+            if not model.allows_connection(connection.id):
+                continue
+            ids = account_routes[provider_id, connection.id].allowed_accounts(model.model_id)
+            if ids == []:
+                continue
+            allowed_connections.append(connection)
+            if ids is not None:
+                available_accounts[connection.id] = ids
+        if not allowed_connections:
+            continue
+        response = _model_response(
+            provider_id,
+            model,
+            provider_config=_provider_config_or_none(runtime, provider_id),
+            local_context_windows=local_context_windows,
+            compact=compact,
+        )
+        if available_accounts:
+            response["available_accounts"] = available_accounts
+        if not _attach_model_wires(
+            response,
+            model,
+            runtime,
+            provider_id,
+            (conn.id for conn in allowed_connections),
+            query=model_query,
+            compact=compact,
+        ):
+            continue
+        if response["wire_profiles"][allowed_connections[0].id].get("fast_mode"):
+            response["fast_mode"] = True
+        reachable = _model_reachability(runtime, provider_id, allowed_connections)
+        if reachable is not None:
+            response["reachable"] = reachable
+        models.append(response)
+        if usage_order:
+            bare_connections[response["id"]] = [connection.id for connection in allowed_connections]
+    models.sort(key=lambda model: (model["provider_id"], model["model_id"]))
+    return models, bare_connections
 
 
 def _order_by_usage(
@@ -244,17 +255,27 @@ def _model_access_snapshot(
 ) -> tuple[Any, dict[str, list[Any]], dict[tuple[str, str], ModelAccountRoutes]]:
     """Read credential/settings projections together, without loop-owned wire state."""
     windows = runtime.local_context_windows()
+    credentials = runtime.provider_credentials
+    if provider_ids:
+        try:
+            overrides = runtime.storage.load_providers_settings()["connections"]
+        except StorageError:
+            # Retain the live resolver's per-Connection retries when the
+            # Settings snapshot itself could not be read.
+            pass
+        else:
+            credentials = credentials.snapshot_connection_settings(overrides)
     usable: dict[str, list[Any]] = {}
     for provider_id in provider_ids:
         provider = _provider_config_or_none(runtime, provider_id)
         usable[provider_id] = [
             connection
             for connection in getattr(provider, "connections", ())
-            if runtime.provider_credentials.is_usable(provider_id, f"{provider_id}:{connection.id}")
+            if credentials.is_usable(provider_id, f"{provider_id}:{connection.id}")
         ]
     account_routes = {
         (provider_id, connection.id): account_model_routes(
-            runtime.provider_credentials, provider_id, f"{provider_id}:{connection.id}"
+            credentials, provider_id, f"{provider_id}:{connection.id}"
         )
         for provider_id, connections in usable.items()
         for connection in connections
@@ -522,7 +543,12 @@ async def _await_auto_catalog_refresh(runtime: Any) -> None:
     refresh_task = runtime.start_auto_catalog_refresh()
     # ``asyncio.wait`` (unlike ``wait_for``) does not cancel on timeout — the
     # sweep keeps running in the background and later calls see its result.
-    done, _pending = await asyncio.wait({refresh_task}, timeout=LOCAL_CATALOG_REFRESH_WAIT_SECONDS)
+    if refresh_task.done():
+        done = {refresh_task}
+    else:
+        done, _pending = await asyncio.wait(
+            {refresh_task}, timeout=LOCAL_CATALOG_REFRESH_WAIT_SECONDS
+        )
     for task in done:
         # The runtime method is designed never to raise; consume a defensive
         # surprise so it degrades to a logged stale-catalog listing.

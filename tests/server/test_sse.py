@@ -17,7 +17,12 @@ from core.chat import ChatMessage
 from core.chat.output_files import AssistantFileReference
 from core.performance import PerformanceService
 from core.performance.performance import reset_for_tests
-from core.runs import ASSISTANT_OUTPUT_DELTA_EVENT, ASSISTANT_OUTPUT_EVENT, Run
+from core.runs import (
+    ASSISTANT_OUTPUT_DELTA_EVENT,
+    ASSISTANT_OUTPUT_EVENT,
+    REASONING_DELTA_EVENT,
+    Run,
+)
 from core.sessions import SessionAddress
 from core.tools import FileReadState, register_read_tool
 from server import _streams
@@ -279,6 +284,7 @@ def test_sse_endpoint_replays_a_finished_run_ending_after_the_requested_sequence
         "projection_shutdown",
         "verification_shutdown",
         "shutdown",
+        "replay_shutdown",
         "already_stopping",
         "socket_error",
         "socket_cancel",
@@ -289,6 +295,19 @@ async def test_sse_stream_close_removes_run_subscriber(
 ) -> None:
     run = Run(run_id="run-one", agent_id="coder", session_id="session-one")
     shutdown = asyncio.Event()
+    if ending == "replay_shutdown":
+        for _ in range(256):
+            run.emit("visible", {"content": "hello"})
+        stream = _sse_run_events(run, shutdown_event=shutdown)
+        first = await anext(stream)
+        asyncio.get_running_loop().call_soon(shutdown.set)
+        frames = [first, *[frame async for frame in stream]]
+        assert len(frames) < 256
+        assert [int(_parse_sse(frame)[0]["id"]) for frame in frames] == list(
+            range(1, len(frames) + 1)
+        )
+        assert run.subscriber_count == 0
+        return
     if ending in {"socket_error", "socket_cancel"}:
         initial_tasks = asyncio.all_tasks()
         stream = _sse_run_events(run, shutdown_event=shutdown, heartbeat_interval_seconds=0)
@@ -322,9 +341,7 @@ async def test_sse_stream_close_removes_run_subscriber(
         return
     next_event = asyncio.create_task(_read_next_sse_event(stream))
 
-    # The heartbeat-capable stream owns the blocking event read in a child
-    # task, so allow the nested Run subscriber to enter before asserting its
-    # lifecycle rather than depending on one exact scheduler turn.
+    # Allow the Run subscriber to enter before asserting its lifecycle.
     for _ in range(10):
         if run.subscriber_count == 1:
             break
@@ -417,8 +434,12 @@ async def test_sse_projects_assistant_file_references_to_signed_urls(
             )
         ],
     )
+    delivery = FileDelivery(secret=b"sse-secret")
+    widget_url = delivery.widget_url("payload")
     run = Run(run_id="run-file", agent_id="coder", session_id="session-one")
-    run.emit(ASSISTANT_OUTPUT_DELTA_EVENT, {"content_delta": "Here is an image"})
+    summary = {"reasoning_delta": "Plan", "summary_index": 0, "summary_text": "Plan"}
+    run.emit(REASONING_DELTA_EVENT, summary)
+    run.emit(ASSISTANT_OUTPUT_DELTA_EVENT, {"content_delta": widget_url})
     run.emit(
         ASSISTANT_OUTPUT_DELTA_EVENT,
         {"content_delta": "continued", "private_data": {"reasoning_meta": {"opaque": "secret"}}},
@@ -430,7 +451,6 @@ async def test_sse_projects_assistant_file_references_to_signed_urls(
             "display": {"media_files": [{"path": str(image), "kind": "image"}]},
         },
     )
-    delivery = FileDelivery(secret=b"sse-secret")
     monkeypatch.setattr("server.file_delivery.time.time", lambda: 1000)
     run_grant = delivery.bind_payload(
         delivery.open_extension_run(
@@ -456,10 +476,16 @@ async def test_sse_projects_assistant_file_references_to_signed_urls(
         include_file_urls=include_file_urls,
         file_actor=admitted["actor"],
         file_expires_at=admitted["expires_at"],
+        compact_deltas=True,
     )
 
+    summary_data = _parse_sse(await anext(stream))[0]["data"]
+    assert summary_data["run_id"] == run.id and summary_data["payload"] == summary
     delta = await anext(stream)
     assert not projection_threads
+    content_delta = _parse_sse(delta)[0]["data"]["payload"]["content_delta"]
+    widget_claims = delivery.access_claims(content_delta)
+    assert widget_claims is not None and widget_claims["actor"] == "device-one"
     extended_delta = await anext(stream)
     assert _parse_sse(extended_delta)[0]["data"]["payload"] == {
         "content_delta": "continued",

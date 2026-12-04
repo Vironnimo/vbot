@@ -148,8 +148,35 @@ def _compile(pattern: str, ignore_case: bool) -> tuple[re.Pattern[str], str]:
         raise ValueError("This pattern cannot be searched. Use a simpler pattern.") from error
 
 
+def _literal_pattern(pattern: str) -> str | None:
+    """Extract a literal when the only regex syntax is escaped punctuation."""
+    if _REGEX_META.isdisjoint(pattern):
+        return pattern
+    if "\\" not in pattern:
+        return None
+    literal: list[str] = []
+    escaped = False
+    for character in pattern:
+        if escaped:
+            if character not in _REGEX_META:
+                return None
+            escaped = False
+        elif character == "\\":
+            escaped = True
+            continue
+        elif character in _REGEX_META:
+            return None
+        literal.append(character)
+    return None if escaped else "".join(literal)
+
+
 def _searched_lines(
-    compiled: re.Pattern[str], lines: Iterable[str], first: int, deadline: float
+    compiled: re.Pattern[str],
+    lines: Iterable[str],
+    first: int,
+    deadline: float,
+    *,
+    literal: str | None,
 ) -> Generator[tuple[int, str, bool]]:
     """Deliver confirmed matches and stop the matcher before returning on any exit."""
     numbered = enumerate(lines, start=1)
@@ -163,17 +190,29 @@ def _searched_lines(
     else:
         return
     selected = chain(((number, text),), numbered)
-    literal = compiled.pattern
-    ignore_case = compiled.flags == (re.UNICODE | re.IGNORECASE) and literal.isascii()
-    if (compiled.flags == re.UNICODE or ignore_case) and _REGEX_META.isdisjoint(literal):
+    ignore_case = compiled.flags == (re.UNICODE | re.IGNORECASE)
+    if literal is not None and (
+        compiled.flags == re.UNICODE or (ignore_case and literal.isascii())
+    ):
         needle = literal.lower() if ignore_case else literal
+        use_match_deadline = literal != compiled.pattern
         for number, text in selected:
-            if time.monotonic() >= deadline:
+            started = time.monotonic()
+            if started >= deadline:
                 raise _SearchLimitError("the search reached its time limit")
             value = text.replace(_INVALID_UTF8, "\ufffd")
             if ignore_case:
                 value = value.lower() if value.isascii() else value.translate(_ASCII_RE_FOLD)
-            yield number, text, needle in value
+            matched = needle in value
+            if use_match_deadline:
+                # Escaped patterns previously ran with both regex budgets. A
+                # bounded literal scan need not start a child to uphold them.
+                finished = time.monotonic()
+                if finished >= deadline:
+                    raise _SearchLimitError("the search reached its time limit")
+                if finished - started >= _MATCH_SECONDS:
+                    raise _SearchLimitError("the pattern reached its time limit")
+            yield number, text, matched
         return
 
     # This renderer is synchronous on the admitted Tool worker. A private loop
@@ -228,6 +267,7 @@ def _render_matches(
     """Show numbered matching lines with their filter, context and decoding notes."""
     pattern = arguments["pattern"]
     compiled, note = _compile(pattern, arguments.get("ignore_case") is True)
+    literal = pattern if note else _literal_pattern(pattern)
     context = optional_int(arguments.get("context"), field_name="context", minimum=0) or 0
     if context > _CONTEXT_LIMIT:
         raise ValueError(f"context exceeds {_CONTEXT_LIMIT} lines. Use a smaller context.")
@@ -284,7 +324,9 @@ def _render_matches(
     unsearched_line = 1
     incomplete = ""
     try:
-        with closing(_searched_lines(compiled, lines, context_start, deadline)) as searched:
+        with closing(
+            _searched_lines(compiled, lines, context_start, deadline, literal=literal)
+        ) as searched:
             for number, text, matched in searched:
                 unsearched_line = number + 1
                 if number < position.line:

@@ -30,6 +30,8 @@ Every kernel connection opens with `isolation_level=None` under Python's legacy 
 
 Journal policy is per SQLite build (`required_journal_mode()`): WAL unless the build carries the WAL-reset bug, in which case rollback-journal (DELETE) mode is used and an existing WAL file is never live-downgraded. The policy logs one INFO line per process (SQLite version, reason), not one per database; each existing WAL database kept on such a build logs a WARNING once per process. Packaged Windows runtimes pin a fixed WAL-safe SQLite, and the Linux package build refuses a runtime whose SQLite is not WAL-safe (`cli/application.md`); development interpreters must match them, which `scripts/push.py` and the performance scripts check (`development.md` -> Interpreter and SQLite).
 
+SQLite checkpoints by WAL size (1,000 pages). The runtime also attempts a passive checkpoint at writer close, and `Database.checkpoint()` remains available for an explicit attempt. These checkpoints do not change the connection's commit sync policy.
+
 ## Gotchas
 
 - The connection registry reserves the resolved database filename before SQLite opens it. Open failure releases the reservation. A live connection stays registered until close succeeds. SQLite opens and closes outside the registry lock, so an unavailable file leaves unrelated databases accessible. A read interrupted by shutdown reports `DatabaseUnavailableError` at its transaction boundary; its callback can finish its statements before the leased connection closes.

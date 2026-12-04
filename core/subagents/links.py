@@ -9,7 +9,7 @@ restarts and needs no in-memory registry. All functions here are blocking.
 
 from __future__ import annotations
 
-from collections import deque
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -22,7 +22,7 @@ from core.sessions import (
 from core.sessions.errors import SessionNotFoundError
 
 if TYPE_CHECKING:
-    from core.sessions import ChatSessionManager
+    from core.sessions import ChatSessionManager, SubagentLinkSnapshot
 
 # Ancestor lookup is used to enforce the configured nesting limit.
 _MAX_CHAIN_LENGTH = 64
@@ -60,12 +60,7 @@ def read_link(
         return None
     if snapshot is None:
         return None
-    return _link_from_metadata(
-        address,
-        snapshot.metadata,
-        parent_generation_id=snapshot.parent_generation_id,
-        generation_id=snapshot.generation_id,
-    )
+    return _link_from_snapshot(address, snapshot)
 
 
 def find_link(sessions: ChatSessionManager, subagent_id: str) -> SubAgentLink | None:
@@ -78,11 +73,32 @@ def children(
     sessions: ChatSessionManager, parent: SessionAddress, *, strict: bool = False
 ) -> list[SubAgentLink]:
     """Return the Sub-Agents linked directly to *parent*, oldest first."""
-    links = (
-        read_link(sessions, address, strict=strict)
-        for address in sessions.subagent_children(parent)
+    return _child_links(
+        sessions.subagent_child_links([parent], strict=strict).get(parent, {}), parent
     )
-    return [link for link in links if link is not None and link.parent == parent]
+
+
+def count_links(sessions: ChatSessionManager, addresses: Sequence[SessionAddress]) -> int:
+    """Count live links in a Run manager snapshot, tolerating unavailable metadata."""
+    try:
+        snapshots = sessions.subagent_links_metadata(addresses)
+    except Exception:
+        # Keep individual readable links counted when the batch read fails.
+        return sum(read_link(sessions, address) is not None for address in addresses)
+    return sum(
+        _link_from_snapshot(address, snapshot) is not None
+        for address, snapshot in snapshots.items()
+    )
+
+
+def _child_links(
+    snapshots: dict[SessionAddress, SubagentLinkSnapshot], parent: SessionAddress
+) -> list[SubAgentLink]:
+    return [
+        link
+        for address, snapshot in snapshots.items()
+        if (link := _link_from_snapshot(address, snapshot)) is not None and link.parent == parent
+    ]
 
 
 def descendants(
@@ -95,14 +111,18 @@ def descendants(
     """
     found: list[SubAgentLink] = []
     seen = {root}
-    pending = deque([root])
+    pending = [root]
     while pending:
-        for link in children(sessions, pending.popleft(), strict=strict):
-            if link.session in seen:
-                continue
-            seen.add(link.session)
-            found.append(link)
-            pending.append(link.session)
+        level = sessions.subagent_child_links(pending, strict=strict)
+        next_level: list[SessionAddress] = []
+        for parent in pending:
+            for link in _child_links(level.get(parent, {}), parent):
+                if link.session in seen:
+                    continue
+                seen.add(link.session)
+                found.append(link)
+                next_level.append(link.session)
+        pending = next_level
     return found
 
 
@@ -165,13 +185,10 @@ def _link_metadata(
     }
 
 
-def _link_from_metadata(
-    address: SessionAddress,
-    metadata: dict[str, Any],
-    *,
-    parent_generation_id: str | None = None,
-    generation_id: str | None = None,
+def _link_from_snapshot(
+    address: SessionAddress, snapshot: SubagentLinkSnapshot
 ) -> SubAgentLink | None:
+    metadata = snapshot.metadata
     raw = metadata.get(SUBAGENT_PARENT_META_KEY)
     if not isinstance(raw, dict):
         return None
@@ -197,8 +214,8 @@ def _link_from_metadata(
             "",
         ),
         reply_target="user" if metadata.get(SUBAGENT_REPLY_TARGET_META_KEY) == "user" else "parent",
-        parent_generation_id=parent_generation_id,
-        generation_id=generation_id,
+        parent_generation_id=snapshot.parent_generation_id,
+        generation_id=snapshot.generation_id,
     )
 
 
@@ -206,6 +223,7 @@ __all__ = [
     "SubAgentLink",
     "ancestors",
     "children",
+    "count_links",
     "descendants",
     "find_link",
     "link_session",

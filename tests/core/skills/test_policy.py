@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+import core.skills.policy as policy_module
 from core.database import older_format_hint
 from core.skills.policy import (
     POLICY_FORMAT_VERSION,
@@ -45,6 +46,42 @@ class TestLoad:
 
         assert service.load() == SkillPolicy()
         assert service.validation_diagnostics() == []
+
+    def test_warm_policy_reads_and_validates_changed_content(
+        self, storage: StorageManager, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        path = write_policy(
+            storage,
+            {"format_version": POLICY_FORMAT_VERSION, "shared": {"main": {"deploy": ["two"]}}},
+        )
+        service = SkillPolicyService(storage)
+        validate = policy_module._validate_policy_document
+        validations = []
+
+        def count_validation(data):
+            validations.append(data)
+            return validate(data)
+
+        monkeypatch.setattr(policy_module, "_validate_policy_document", count_validation)
+        shared = service.load().shared["main"]
+        assert isinstance(shared, dict)
+        shared.clear()
+        assert service.load().shared["main"] == {"deploy": frozenset({"two"})}
+        assert service.validation_diagnostics() == []
+        assert len(validations) == 1
+
+        with monkeypatch.context() as blocked:
+
+            def unavailable(_path: Path) -> str:
+                raise PermissionError("test-owned read violation")
+
+            blocked.setattr(policy_module, "read_replaced_text", unavailable)
+            assert service.load() == SkillPolicy()
+        path.write_text(
+            path.read_text(encoding="utf-8").replace('"two"', '"six"'), encoding="utf-8"
+        )
+        assert service.load().shared["main"] == {"deploy": frozenset({"six"})}
+        assert len(validations) == 2
 
     def test_loads_valid_document_as_written(self, storage: StorageManager) -> None:
         # The policy knows no roster: owners and Skills that no longer exist stay

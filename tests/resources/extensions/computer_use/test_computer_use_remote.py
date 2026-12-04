@@ -79,8 +79,9 @@ class NativeLink:
         )
 
     async def _pump(self, connection: ComputerConnection) -> None:
-        while (request := await connection.outgoing.get()) is not None:
-            task = asyncio.create_task(self._answer(connection, json.loads(json.dumps(request))))
+        while (outgoing := await connection.outgoing.get()) is not None:
+            _request_id, frame = outgoing
+            task = asyncio.create_task(self._answer(connection, json.loads(frame)))
             self.answers.add(task)
             task.add_done_callback(self.answers.discard)
 

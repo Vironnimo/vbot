@@ -633,10 +633,22 @@ def test_session_list_filters_execution_categories_in_sql(manager) -> None:
         run_kind=RunKind.LIVE,
         metadata={"live_voice_session_id": "call"},
     )
+    manager.create(
+        "live-backend",
+        "answers-z",
+        run_kind=RunKind.LIVE,
+        metadata={"live_voice_session_id": "call"},
+    )
+    manager.database.write(
+        lambda connection: connection.execute(
+            "UPDATE sessions SET last_activity_at = '2026-01-01T10:00:00.000000Z' "
+            "WHERE agent_id = 'live-backend'"
+        )
+    )
     live_sessions = manager.list_summaries_page(
         [(None, "live-voice"), (None, "live-backend")], limit=100, filters=hidden
     ).sessions
-    assert {summary["id"] for summary in live_sessions} == {"call", "answers"}
+    assert {summary["id"] for summary in live_sessions} == {"call", "answers", "answers-z"}
     voice = next(summary for summary in live_sessions if summary["id"] == "call")
     backend = next(summary for summary in live_sessions if summary["id"] == "answers")
     assert voice["live_backend_session_id"] == "answers"
@@ -735,7 +747,8 @@ def test_subagent_links_find_live_children_of_a_parent_and_a_session_by_its_id(m
     second = child("b-first", "sa_b", parent)
     first = child("a-second", "sa_a", parent)
     in_project = child("project-child", "sa_p", project_parent)
-    child("other-child", "sa_o", _address("parent", "other"))
+    other_parent = _address("parent", "other")
+    other_child = child("other-child", "sa_o", other_parent)
     gone = child("gone-child", "sa_gone", parent)
     unlinked = manager.create("worker", session_id="unlinked")
     manager.get(gone).delete()
@@ -748,6 +761,22 @@ def test_subagent_links_find_live_children_of_a_parent_and_a_session_by_its_id(m
     assert manager.subagent_session("sa_gone") is None
     assert manager.subagent_session("sa_missing") is None
     assert manager.subagent_link_metadata(unlinked.address) is None
+    expected = {
+        parent: [second, first],
+        project_parent: [in_project],
+        other_parent: [other_child],
+    }
+    child_links = manager.subagent_child_links(list(expected), strict=True)
+    assert {root: list(links) for root, links in child_links.items()} == expected
+    assert manager.subagent_links_metadata(
+        [first, second, other_child, unlinked.address, gone]
+    ) == {
+        first: child_links[parent][first],
+        second: child_links[parent][second],
+        other_child: child_links[other_parent][other_child],
+    }
+    assert child_links[other_parent][other_child].parent_generation_id is None
+
     original_metadata = manager.get_metadata(first)
     original_link = manager.subagent_link_metadata(first)
     assert original_link is not None
@@ -760,6 +789,8 @@ def test_subagent_links_find_live_children_of_a_parent_and_a_session_by_its_id(m
     manager.get_or_create(parent)
     assert manager.subagent_children(parent) == []
     assert manager.subagent_link_metadata(first) is None
+    assert manager.subagent_child_links([parent], strict=True) == {}
+    assert manager.subagent_links_metadata([first, second]) == {}
     assert manager.get_metadata(first) == original_metadata
 
     manager.archive_ledger.begin_restore(archived_parent.entry_id, {"target_id": "restored"})
@@ -770,6 +801,9 @@ def test_subagent_links_find_live_children_of_a_parent_and_a_session_by_its_id(m
     assert restored_metadata is not None
     assert restored_metadata.metadata[SUBAGENT_PARENT_META_KEY]["session_id"] == "restored"
     assert restored_metadata.parent_generation_id == original_link.parent_generation_id
+    assert manager.subagent_child_links([restored_parent], strict=True)[restored_parent][first] == (
+        restored_metadata
+    )
     assert manager.subagent_children(project_parent) == [in_project]
 
 

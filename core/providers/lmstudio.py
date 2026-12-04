@@ -359,6 +359,8 @@ class LMStudioAdapter(OpenAICompatibleAdapter):
 
 
 def _classify_lmstudio_response(response: httpx.Response, *, idempotent: bool) -> None:
+    if response.status_code < 400:
+        return
     detail = f"{response.status_code} {response.text}".strip()
     classify_http_status(
         response.status_code,

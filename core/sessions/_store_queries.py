@@ -15,6 +15,7 @@ from core.sessions._metadata import _completion_activity_from_state
 from core.sessions._types import (
     SESSION_GOAL_META_KEY,
     JsonObject,
+    SessionAddress,
     SessionHistoryRevision,
     SessionListCursor,
     SessionListPage,
@@ -25,7 +26,7 @@ from core.sessions._types import (
 from core.sessions.errors import SessionNotFoundError
 
 if TYPE_CHECKING:
-    from core.sessions._types import SessionAddress, SessionListFilters, SessionRecallVisibility
+    from core.sessions._types import SessionListFilters, SessionRecallVisibility
 
 _LIST_FROM = f"FROM sessions AS s {_store_values._SESSION_LIST_JOINS}"
 # Pinned Sessions one split list reads per group; pins are chosen by hand, so few exist.
@@ -112,6 +113,20 @@ def existing_addresses(
     return found
 
 
+_SUBAGENT_LINK_COLUMNS = (
+    f"{_store_values._SESSION_STATE_COLUMNS}, {_store_values._DERIVED_METADATA_COLUMNS}"
+)
+_SUBAGENT_LIVE_PARENT = """
+    (COALESCE(s.subagent_parent_generation_id, '') = ''
+     OR s.subagent_parent_generation_id = (
+        SELECT parent.generation_id FROM sessions AS parent
+        WHERE parent.state = 'live'
+          AND parent.project_id = COALESCE(s.subagent_parent_project_id, '')
+          AND parent.agent_id = s.subagent_parent_agent_id
+          AND parent.session_id = s.subagent_parent_session_id))
+"""
+
+
 def subagent_children(
     connection: sqlite3.Connection, parent: SessionAddress
 ) -> list[SessionAddress]:
@@ -144,30 +159,94 @@ def subagent_link_metadata(
     connection: sqlite3.Connection, address: SessionAddress
 ) -> SubagentLinkSnapshot | None:
     """Read a Parent link and its live generation in the same canonical snapshot."""
-    row = _store_values._live_metadata_row(connection, address)
-    if row["subagent_parent_session_id"] is None:
+    row = connection.execute(
+        f"SELECT {_SUBAGENT_LINK_COLUMNS}, {_SUBAGENT_LIVE_PARENT} AS parent_is_live "
+        f"FROM sessions AS s {_store_values._DERIVED_METADATA_JOIN} WHERE {_store_values._LIVE_ADDRESS}",
+        _store_values._scope(address),
+    ).fetchone()
+    if row is None:
+        raise SessionNotFoundError(f"session does not exist: {address.session_id}")
+    if row["subagent_parent_session_id"] is None or not row["parent_is_live"]:
         return None
+    return _subagent_link_snapshot(row)
+
+
+def _subagent_link_snapshot(row: sqlite3.Row) -> SubagentLinkSnapshot:
     generation = row["subagent_parent_generation_id"]
-    if (
-        generation
-        and connection.execute(
-            "SELECT 1 FROM sessions WHERE generation_id = ? AND state = 'live' "
-            "AND project_id = ? AND agent_id = ? AND session_id = ?",
-            (
-                generation,
-                row["subagent_parent_project_id"] or "",
-                row["subagent_parent_agent_id"],
-                row["subagent_parent_session_id"],
-            ),
-        ).fetchone()
-        is None
-    ):
-        return None
     return SubagentLinkSnapshot(
         metadata=_store_values._session_metadata_from_state(row),
         parent_generation_id=str(generation) if generation else None,
         generation_id=str(row["generation_id"]),
     )
+
+
+def subagent_child_links(
+    connection: sqlite3.Connection, parents: Sequence[SessionAddress], *, strict: bool
+) -> dict[SessionAddress, dict[SessionAddress, SubagentLinkSnapshot]]:
+    """Read one breadth-first level, keeping oldest-first order for each Parent."""
+    result: dict[SessionAddress, dict[SessionAddress, SubagentLinkSnapshot]] = {}
+    for batch in batched(dict.fromkeys(parents), _EXISTING_ADDRESS_BATCH_SIZE, strict=False):
+        rows = connection.execute(
+            "WITH wanted(project_id, agent_id, session_id) AS (VALUES "
+            + ", ".join("(?, ?, ?)" for _ in batch)
+            + "), parents AS MATERIALIZED ("
+            "SELECT wanted.project_id, wanted.agent_id, wanted.session_id, parent.generation_id "
+            "FROM wanted LEFT JOIN sessions AS parent "
+            "ON parent.state = 'live' AND parent.project_id = COALESCE(wanted.project_id, '') "
+            "AND parent.agent_id = wanted.agent_id AND parent.session_id = wanted.session_id) "
+            f"SELECT {_SUBAGENT_LINK_COLUMNS} FROM parents CROSS JOIN sessions AS s "
+            f"{_store_values._DERIVED_METADATA_JOIN} "
+            "WHERE s.state = 'live' AND s.subagent_parent_agent_id = parents.agent_id "
+            "AND s.subagent_parent_session_id = parents.session_id "
+            "AND s.subagent_parent_project_id IS parents.project_id "
+            "AND (COALESCE(s.subagent_parent_generation_id, '') = '' "
+            "OR s.subagent_parent_generation_id = parents.generation_id) "
+            "ORDER BY s.created_at, s.session_key",
+            [
+                value
+                for parent in batch
+                for value in (parent.project_id, parent.agent_id, parent.session_id)
+            ],
+        )
+        for row in rows:
+            try:
+                link = _subagent_link_snapshot(row)
+            except Exception:
+                if strict:
+                    raise
+                continue
+            parent = SessionAddress(
+                row["subagent_parent_project_id"],
+                row["subagent_parent_agent_id"],
+                row["subagent_parent_session_id"],
+            )
+            result.setdefault(parent, {})[_store_values._address(row)] = link
+    return result
+
+
+def subagent_links_metadata(
+    connection: sqlite3.Connection, addresses: Sequence[SessionAddress]
+) -> dict[SessionAddress, SubagentLinkSnapshot]:
+    """Read the valid Sub-Agent links among a captured set of busy Session addresses."""
+    result: dict[SessionAddress, SubagentLinkSnapshot] = {}
+    for batch in batched(dict.fromkeys(addresses), _EXISTING_ADDRESS_BATCH_SIZE, strict=False):
+        rows = connection.execute(
+            f"SELECT {_SUBAGENT_LINK_COLUMNS} FROM sessions AS s "
+            f"{_store_values._DERIVED_METADATA_JOIN} "
+            "WHERE s.state = 'live' AND s.subagent_parent_session_id IS NOT NULL "
+            "AND (s.project_id, s.agent_id, s.session_id) IN (VALUES "
+            + ", ".join("(?, ?, ?)" for _ in batch)
+            + f") AND {_SUBAGENT_LIVE_PARENT}",
+            [value for address in batch for value in _store_values._scope(address)],
+        )
+        for row in rows:
+            try:
+                link = _subagent_link_snapshot(row)
+            except Exception:
+                # The limit lookup has always tolerated unavailable individual links.
+                continue
+            result[_store_values._address(row)] = link
+    return result
 
 
 def live_addresses_with_metadata_field(
@@ -607,15 +686,16 @@ def _grouped_page_rows(
 ) -> list[sqlite3.Row]:
     """Read the first page and full count of each group for one Session selection."""
     return connection.execute(
-        f"WITH listed AS (SELECT s.session_key, s.{order_column} AS list_order, s.project_id, "
+        f"WITH listed AS MATERIALIZED (SELECT s.session_key, s.{order_column} AS list_order, s.project_id, "
         f"s.agent_id, s.session_id, {group_sql} AS list_group FROM sessions AS s "
         f"WHERE {where}), "
         "ranked AS (SELECT session_key, list_group, ROW_NUMBER() OVER ("
         "PARTITION BY list_group ORDER BY list_order DESC, project_id, agent_id, "
-        "session_id) AS list_position, COUNT(*) OVER (PARTITION BY list_group) "
-        "AS list_group_total FROM listed) "
-        f"SELECT {_store_values._SESSION_LIST_COLUMNS}, r.list_group, r.list_group_total "
-        "FROM ranked AS r JOIN sessions AS s ON s.session_key = r.session_key "
+        "session_id) AS list_position FROM listed), "
+        "totals AS (SELECT list_group, COUNT(*) AS list_group_total FROM listed GROUP BY list_group) "
+        f"SELECT {_store_values._SESSION_LIST_COLUMNS}, r.list_group, totals.list_group_total "
+        "FROM ranked AS r JOIN totals USING (list_group) "
+        "JOIN sessions AS s ON s.session_key = r.session_key "
         f"{_store_values._SESSION_LIST_JOINS} "
         "WHERE r.list_position <= ? ORDER BY r.list_group, r.list_position",
         (*params, limit),

@@ -17,7 +17,10 @@ import pytest
 from core.models import Capabilities, Model, ReasoningCapabilities
 from core.providers._wire_profile_files import parse_wire_profile_file
 from core.providers.account_catalogs import ModelAccountRoutes
+from core.providers.credentials import ProviderCredentialResolver
+from core.providers.providers import ProviderRegistry
 from core.statistics import ModelRouteUse, StatisticsUnavailableError
+from core.utils.errors import StorageError
 from server.rpc import model_methods
 from server.rpc.errors import RPC_ERROR_INVALID_REQUEST
 from tests.server.rpc_test_support import (
@@ -107,6 +110,77 @@ async def test_model_read_keeps_credential_state_until_its_projection_finishes(
         await asyncio.gather(
             read, *([remove] if remove is not None else []), return_exceptions=True
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("snapshot_failed", [False, True])
+async def test_model_list_uses_one_connection_settings_read_or_live_checks_on_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, snapshot_failed: bool
+) -> None:
+    state = make_state(tmp_path, StubAdapter())
+    reads = 0
+
+    def settings() -> dict[str, Any]:
+        nonlocal reads
+        reads += 1
+        if snapshot_failed and reads == 1:
+            raise StorageError("temporary failure")
+        return {"connections": {"openai:api-key": True}}
+
+    resources = Path(__file__).resolve().parents[3] / "resources"
+    providers = ProviderRegistry({"openai": ProviderRegistry.load(resources).get("openai")})
+    credentials = ProviderCredentialResolver(
+        providers,
+        process_env={"OPENAI_API_KEY": "test-key"},
+        enabled_overrides_loader=lambda: settings()["connections"],
+    )
+    monkeypatch.setattr(state.runtime, "providers", providers)
+    monkeypatch.setattr(
+        type(state.runtime), "provider_credentials", property(lambda _: credentials)
+    )
+    monkeypatch.setattr(state.runtime.storage, "load_providers_settings", settings)
+    result = await rpc_result(state, "model.list", provider_id="openai")
+
+    assert result["models"]
+    assert reads > 1 if snapshot_failed else reads == 1
+
+
+@pytest.mark.asyncio
+async def test_model_list_retries_projection_if_catalog_is_replaced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "openai-key")
+    state = make_state(tmp_path, StubAdapter())
+    project = model_methods._project_model_list
+    loop = asyncio.get_running_loop()
+    event_loop_thread = threading.get_ident()
+    projected = asyncio.Event()
+    release = threading.Event()
+    threads: list[int] = []
+
+    def pause_initial_projection(*args: Any, **kwargs: Any) -> Any:
+        threads.append(threading.get_ident())
+        result = project(*args, **kwargs)
+        if len(threads) == 1:
+            loop.call_soon_threadsafe(projected.set)
+            assert release.wait(2)
+        return result
+
+    monkeypatch.setattr(model_methods, "_project_model_list", pause_initial_projection)
+    read = asyncio.create_task(rpc_result(state, "model.list", provider_id="openai"))
+    try:
+        async with asyncio.timeout(2):
+            await projected.wait()
+            state.runtime.models._models["openai"] = [_local_model()]
+            state.runtime.models.catalog_revision += 1
+            release.set()
+            result = await read
+    finally:
+        release.set()
+        await asyncio.gather(read, return_exceptions=True)
+
+    assert [model["id"] for model in result["models"]] == ["openai/local-fresh"]
+    assert len(threads) == 2 and event_loop_thread not in threads
 
 
 @pytest.mark.asyncio

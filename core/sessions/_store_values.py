@@ -147,10 +147,11 @@ _SESSION_LIST_COLUMNS = f"""
     json_extract(s.metadata_json, '$.goal') AS goal_json,
     json_extract(s.metadata_json, '$.fast_mode') AS fast_mode,
     CASE WHEN s.agent_id = 'live-voice' AND s.project_id = '' THEN (
-      SELECT backend.session_id FROM sessions AS backend
-      WHERE backend.state = 'live' AND backend.project_id = s.project_id
+      SELECT backend.session_id FROM sessions AS backend INDEXED BY sessions_live_backend_voice_order
+      WHERE backend.state = 'live' AND backend.project_id = ''
         AND backend.agent_id = 'live-backend'
-        AND json_extract(backend.metadata_json, '$.live_voice_session_id') = s.session_id
+        AND json_extract(backend.metadata_json, '$.live_voice_session_id') IS NOT NULL
+        AND CAST(json_extract(backend.metadata_json, '$.live_voice_session_id') AS TEXT) = s.session_id
       ORDER BY backend.last_activity_at DESC, backend.session_id LIMIT 1
     ) END AS live_backend_session_id,
     {_COMPLETION_ACTIVITY_COLUMNS},
@@ -548,10 +549,11 @@ def _session_list_visibility_sql(
     ordinary = (
         "1"
         if not hidden_background_mask
-        else f"({_HAS_CHAT_RESULTS} OR CASE WHEN {_HAS_SCHEDULE_RUNS} THEN "
-        f"(({mixed} AND EXISTS (SELECT 1 FROM session_run_kinds AS k "
-        f"WHERE k.session_key = s.session_key AND k.run_kind NOT IN ({allowed}))) "
-        f"OR ({int(include_cron)} AND {background_visible})) ELSE ({mixed} OR {background_visible}) END)"
+        else f"(CASE WHEN {int(include_cron)} AND {background_visible} THEN 1 "
+        f"WHEN ({mixed} OR {background_visible}) AND NOT {_HAS_SCHEDULE_RUNS} THEN 1 "
+        f"WHEN {mixed} AND EXISTS (SELECT 1 FROM session_run_kinds AS k "
+        f"WHERE k.session_key = s.session_key AND k.run_kind NOT IN ({allowed})) THEN 1 "
+        f"ELSE {_HAS_CHAT_RESULTS} END)"
     )
     visible = (
         f"{_session_list_listable_sql()} AND "

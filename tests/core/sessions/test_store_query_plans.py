@@ -317,6 +317,24 @@ def test_fork_reads_see_the_inherited_view(history) -> None:
     assert run is not None and run[0] is not None and run[0].id == anchor
 
 
+def test_history_context_and_output_measurements_seek_by_role(history) -> None:
+    address, _anchor, connection = history
+    _, ranges = _store_history.current_view(connection, address)
+    recorder, statements = _recording(connection)
+    _store_history.context_batch(recorder, ranges)
+    _store_timeline._output_measurement_rows(recorder, ranges)
+
+    anchor_statements = [(sql, params) for sql, params in statements if "SELECT e.seq FROM" in sql]
+    assert any("e.role = 'assistant'" in sql for sql, _ in anchor_statements)
+    assert any("e.role = 'compaction_checkpoint'" in sql for sql, _ in anchor_statements)
+    measurement_statements = [
+        (sql, params) for sql, params in statements if "AS has_latency" in sql
+    ]
+    assert len(measurement_statements) == len(ranges)
+    for sql, params in [*anchor_statements, *measurement_statements]:
+        assert any("entries_by_role" in detail for detail in _plan(connection, sql, params))
+
+
 def test_tool_result_probe_reads_one_call_by_its_public_id(history) -> None:
     _address, _anchor, connection = history
     address = SessionAddress("project", "agent", "two")
@@ -351,6 +369,16 @@ def test_subagent_link_reads_probe_their_partial_indexes(history, project_id) ->
     )
     assert "sessions_by_subagent_parent" in children_plan, children_plan
     assert "sessions_by_subagent_id" in session_plan, session_plan
+
+    recorder, statements = _recording(connection)
+    addresses = [SessionAddress(project_id, "a", f"session-{index}") for index in range(32)]
+    assert _store_queries.subagent_child_links(recorder, addresses, strict=True) == {}
+    assert _store_queries.subagent_links_metadata(recorder, addresses) == {}
+    assert len(statements) == 2  # One statement per batch, not per Session.
+    _assert_indexed(connection, statements)
+    child_plan, busy_plan = (" ".join(_plan(connection, sql, args)) for sql, args in statements)
+    assert "sessions_by_subagent_parent" in child_plan, child_plan
+    assert "sessions_one_live_address" in busy_plan, busy_plan
 
 
 def test_ephemeral_expiry_reads_its_partial_index(history) -> None:
@@ -545,6 +573,7 @@ def test_session_list_reads_follow_the_declared_order_indexes(history) -> None:
     assert "sessions_live_scope_order" in scoped
     assert "sessions_live_scope_order" in scoped_page
     assert "sessions_live_global_order" in global_page
+    assert "sessions_live_backend_voice_order (<expr>=?)" in scoped_page
     assert "sessions_live_scope_visibility" in scoped_count
     assert "sessions_live_scope_visibility" in global_count
     for index in ("run_notifications_session_schedule", "run_notifications_session_chat_eligible"):

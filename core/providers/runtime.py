@@ -744,12 +744,16 @@ class ProviderRuntime:
         self._auto_catalog_started = now
 
         async def refresh() -> None:
-            account_task = self.start_account_catalog_refresh()
+            account_task = (
+                self.start_account_catalog_refresh()
+                if getattr(self._credentials, "account_catalogs", None) is not None
+                else None
+            )
             await self.maybe_refresh_local_catalogs()
             if account_task is not None:
                 await account_task
 
-        task = asyncio.create_task(refresh(), name="auto-catalog-refresh")
+        task = asyncio.create_task(refresh(), name="auto-catalog-refresh", eager_start=True)
         self._auto_catalog_task = task
         self._track_catalog_refresh(task)
         return task

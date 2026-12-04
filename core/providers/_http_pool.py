@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 import threading
 from collections import OrderedDict
 from collections.abc import AsyncIterator
@@ -11,15 +12,18 @@ from dataclasses import dataclass, field
 from http.cookiejar import Cookie, CookieJar
 from time import monotonic
 from typing import TYPE_CHECKING, Any, override
-from urllib.request import getproxies
+from urllib.request import getproxies, getproxies_environment
 
 import httpx
 
 from core.utils.tls import shared_ssl_context
-from core.utils.workers import cancel_and_wait, settle_before_cancelling
+from core.utils.workers import BoundedWorkerPool, cancel_and_wait, settle_before_cancelling
 
 if TYPE_CHECKING:
     from core.providers.http import RequestBodyEncoding
+
+_SYSTEM_PROXY_WORKERS = BoundedWorkerPool(name="provider-system-proxy", max_workers=2)
+_HAS_SYSTEM_PROXY_SETTINGS = sys.platform in {"win32", "darwin"}
 
 
 class _DiscardCookies(CookieJar):
@@ -65,21 +69,28 @@ class ProviderHTTPTransports:
         self,
         *,
         max_pools: int = 32,
-        max_connections: int = 100,
+        max_connections: int | None = 100,
         max_keepalive_connections: int = 20,
-        keepalive_expiry: float = 20.0,
+        keepalive_expiry: float = 120.0,
+        pool_idle_expiry: float = 300.0,
+        http2: bool = True,
     ) -> None:
-        if min(max_pools, max_connections, max_keepalive_connections) < 1:
+        if min(max_pools, max_keepalive_connections) < 1 or (
+            max_connections is not None and max_connections < 1
+        ):
             raise ValueError("Provider HTTP pool limits must be positive")
         if keepalive_expiry <= 0:
             raise ValueError("Provider HTTP keepalive expiry must be positive")
+        if pool_idle_expiry <= 0:
+            raise ValueError("Provider HTTP pool idle expiry must be positive")
         self._max_pools = max_pools
+        self._http2 = http2
         self._limits = httpx.Limits(
             max_connections=max_connections,
             max_keepalive_connections=max_keepalive_connections,
             keepalive_expiry=keepalive_expiry,
         )
-        self._keepalive_expiry = keepalive_expiry
+        self._pool_idle_expiry = pool_idle_expiry
         self._lock = threading.RLock()
         self._cache: OrderedDict[_PoolKey, _Entry] = OrderedDict()
         self._rejected_encodings: set[tuple[str, str, RequestBodyEncoding]] = set()
@@ -159,11 +170,14 @@ class ProviderHTTPTransports:
                 if (error := self._cleanup_error(future)) is not None:
                     raise error
 
-    def _acquire(self, scope: _ScopeKey, request: httpx.Request) -> _Entry:
+    async def _acquire(self, scope: _ScopeKey, request: httpx.Request) -> _Entry:
         loop = asyncio.get_running_loop()
         # Use the same public environment source as HTTPX. Including NO_PROXY
         # ensures a routing change cannot reuse a client with old proxy mounts.
-        proxy_environment = tuple(sorted(getproxies().items()))
+        proxies = getproxies_environment()
+        if not proxies and _HAS_SYSTEM_PROXY_SETTINGS:
+            proxies = await _SYSTEM_PROXY_WORKERS.run(getproxies)
+        proxy_environment = tuple(sorted(proxies.items()))
         origin = (request.url.scheme, request.url.host, request.url.port)
         key = (loop, scope, origin, proxy_environment)
         with self._lock:
@@ -171,7 +185,7 @@ class ProviderHTTPTransports:
                 raise RuntimeError("Provider HTTP transports are closed")
             now = monotonic()
             for old in tuple(self._cache.values()):
-                if old.active == 0 and now - old.last_used >= self._keepalive_expiry:
+                if old.active == 0 and now - old.last_used >= self._pool_idle_expiry:
                     self._retire(old)
             entry = self._cache.get(key)
             if entry is None:
@@ -186,8 +200,8 @@ class ProviderHTTPTransports:
                 entry = _Entry(
                     key=key,
                     client=httpx.AsyncClient(
-                        verify=shared_ssl_context(http2=True),
-                        http2=True,
+                        verify=shared_ssl_context(http2=self._http2),
+                        http2=self._http2,
                         limits=self._limits,
                         cookies=_DiscardCookies(),
                         headers={},
@@ -366,7 +380,7 @@ class _BorrowedTransport(httpx.AsyncBaseTransport):
             raise RuntimeError("Provider HTTP client is closed")
         task = asyncio.current_task()
         assert task is not None
-        entry = self._owner._acquire(self._scope, request)
+        entry = await self._owner._acquire(self._scope, request)
         entry.requests.add(task)
         try:
             try:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Sequence
+from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
@@ -484,10 +485,14 @@ class StatisticsService:
                 )
                 for root, children in trees
             ]
-            combined = session_tree_usage(
-                view.connection, None, [key for key in keys.values() if key is not None]
+            combined = (
+                deepcopy(rows[0]["total"])
+                if len(rows) == 1
+                else session_tree_usage(
+                    view.connection, None, [key for key in keys.values() if key is not None]
+                )["total"]
             )
-            return {"sessions": rows, "total": combined["total"], "session_count": len(addresses)}
+            return {"sessions": rows, "total": combined, "session_count": len(addresses)}
 
         return self._index.read(
             self._sessions,

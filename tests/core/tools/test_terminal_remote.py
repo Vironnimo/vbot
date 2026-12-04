@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import json
 import sys
 import threading
 from collections.abc import AsyncIterator
@@ -53,8 +54,9 @@ class Link:
         self.pumps.append(asyncio.create_task(self._pump(self.connection)))
 
     async def _pump(self, connection: Any) -> None:
-        while (request := await connection.outgoing.get()) is not None:
-            task = asyncio.create_task(self._answer(connection, request))
+        while (outgoing := await connection.outgoing.get()) is not None:
+            _request_id, frame = outgoing
+            task = asyncio.create_task(self._answer(connection, json.loads(frame)))
             self.operations.add(task)
             task.add_done_callback(self.operations.discard)
 

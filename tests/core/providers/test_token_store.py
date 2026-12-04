@@ -22,7 +22,7 @@ from core.providers.token_store import (
     OAuthTokenFileError,
     TokenStore,
 )
-from core.secrets import OAUTH_TOKENS, SecretStore, SecretTransaction
+from core.secrets import OAUTH_TOKENS, KeyFileProtection, SecretStore, SecretTransaction
 from tests.core.database.database_test_support import frozen_members
 
 
@@ -120,6 +120,9 @@ def test_token_round_trips_as_a_versioned_document_without_exposing_secrets(
 
     with caplog.at_level(logging.DEBUG):
         store.save(Account("github-copilot", "oauth"), token)
+        loaded = store.load(Account("github-copilot", "oauth"))
+        assert loaded == token
+        loaded.extra.clear()
         assert store.load(Account("github-copilot", "oauth")) == token
 
     stored = secrets.entry(OAUTH_TOKENS, "github-copilot-oauth")
@@ -152,6 +155,21 @@ def test_token_round_trips_as_a_versioned_document_without_exposing_secrets(
     assert store.load(Account("github-copilot", "oauth")) is None
 
 
+def test_removing_the_key_invalidates_a_warm_token_read(tmp_path: Path) -> None:
+    key_path = tmp_path / "store.key"
+    store = TokenStore(SecretStore(tmp_path, protections=(KeyFileProtection(path=key_path),)))
+    account = Account("openai", "subscription")
+    token = OAuthToken("fixture")
+    try:
+        store.save(account, token)
+        assert store.load(account) == token
+        key_path.unlink()
+        with pytest.raises(OAuthTokenFileError):
+            store.load(account)
+    finally:
+        store.close()
+
+
 @pytest.mark.parametrize("reconnect", [False, True], ids=["disconnect", "reconnect"])
 @pytest.mark.parametrize(
     "replacement",
@@ -171,6 +189,7 @@ def test_delayed_refresh_preserves_changes_from_another_store(
     original = OAuthToken(access_token="original")
     newer = OAuthToken(access_token="new-login") if reconnect else None
     store.save(account, original)
+    assert store.load(account) == original
     update = secrets.update
 
     def intervening_update[Result](change: Callable[[SecretTransaction], Result]) -> Result:
@@ -185,6 +204,7 @@ def test_delayed_refresh_preserves_changes_from_another_store(
     monkeypatch.setattr(secrets, "update", intervening_update)
 
     assert store.replace_if_current(account, original, replacement) is False
+    assert store.load(account) == newer
     assert other.load(account) == newer
 
 

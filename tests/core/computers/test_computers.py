@@ -11,6 +11,7 @@ from typing import Any, override
 import pytest
 
 from core.computers import ComputerError, ComputerRegistry, normalize_execution
+from core.computers import computers as computers_module
 from core.computers._store import COMPUTERS_PATH, MAX_COMPUTERS, validate_computers_file
 from core.computers.policy import working_directory_execution
 from core.computers.ssh import SshDirectory
@@ -385,19 +386,21 @@ async def test_calls_are_correlated_to_their_connection_and_never_replayed() -> 
     )
     sent = await connection.outgoing.get()
     assert sent is not None
+    request_id, frame = sent
+    assert json.loads(frame)["id"] == request_id
     registry.receive(
         connection,
         {"type": "capabilities", "capabilities": ["terminal", "extension:office:printer"]},
     )
     assert registry.get(connection.info.id).capabilities == ("terminal", "extension:office:printer")
     assert not connection.closed and registry.get(connection.info.id).instance_id == "inst_one"
-    assert sent["id"] in connection.pending
+    assert request_id in connection.pending
     registry.receive(
-        other, {"type": "result", "id": sent["id"], "ok": True, "result": {"forged": True}}
+        other, {"type": "result", "id": request_id, "ok": True, "result": {"forged": True}}
     )
     assert not call.done()
     registry.receive(
-        connection, {"type": "result", "id": sent["id"], "ok": True, "result": {"written": True}}
+        connection, {"type": "result", "id": request_id, "ok": True, "result": {"written": True}}
     )
     assert await call == {"written": True}
     pending = asyncio.create_task(
@@ -417,6 +420,43 @@ async def test_calls_are_correlated_to_their_connection_and_never_replayed() -> 
     assert refused.value.code == "computer_instance_changed"
     assert restarted.outgoing.empty()
     registry.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", ["commas, and colons:", "\x7f", "日本語😀"])
+async def test_call_size_limit_uses_the_ascii_escaped_request(
+    monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    registry = ComputerRegistry()
+    try:
+        connection = await registry.connect(hello(), actor="host")
+        request_id = "req_test_call"
+        params = {"text": text}
+        request = {
+            "type": "call",
+            "id": request_id,
+            "capability": "terminal",
+            "operation": "write",
+            "params": params,
+        }
+        monkeypatch.setattr(computers_module, "new_id", lambda _prefix: request_id)
+        limit = len(json.dumps(request, ensure_ascii=True))
+        monkeypatch.setattr(computers_module, "MAX_FRAME_BYTES", limit - 1)
+        with pytest.raises(ComputerError) as refused:
+            await registry.call(connection.info.id, "terminal", "write", params)
+        assert refused.value.code == "computer_request_too_large"
+        assert connection.outgoing.empty() and not connection.pending
+
+        monkeypatch.setattr(computers_module, "MAX_FRAME_BYTES", limit)
+        call = asyncio.create_task(registry.call(connection.info.id, "terminal", "write", params))
+        assert await asyncio.wait_for(connection.outgoing.get(), 1) == (
+            request_id,
+            json.dumps(request, ensure_ascii=False, separators=(",", ":")),
+        )
+        registry.receive(connection, {"type": "result", "id": request_id, "ok": True, "result": {}})
+        assert await call == {}
+    finally:
+        registry.close()
 
 
 @pytest.mark.asyncio

@@ -60,6 +60,9 @@ async def test_session_tree_usage_splits_own_and_subagent_runs_without_pruning(
     assert usage["subagents"]["input_tokens"] == 12
     assert usage["total"]["input_tokens"] == 22
     assert usage["total"]["calls"] == 3
+    single = await service.session_usages_async([(root, [child, owned])])
+    assert single["sessions"] == [usage]
+    assert single["total"] == usage["total"]
     batch = await service.session_usages_async([(root, [child, owned]), (child, [])])
     assert [row["total"]["input_tokens"] for row in batch["sessions"]] == [22, 5]
     assert batch["total"]["input_tokens"] == 22

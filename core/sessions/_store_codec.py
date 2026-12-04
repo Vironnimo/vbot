@@ -205,11 +205,12 @@ def insert_entry(
     *,
     run_key: int | None,
     superseded_at_seq: int | None = None,
-) -> int:
-    """Write one validated Message as an entry with its side rows; return its key.
+) -> tuple[int, bool]:
+    """Write one validated Message and return its entry key and search eligibility.
 
     Tool results are linked to their call separately (:func:`link_tool_result`).
     """
+    searchable = _store_fts._message_is_searchable(message)
     cursor = connection.execute(
         "INSERT INTO entries (session_key, seq, role, entry_id, created_at, run_key, model, "
         "searchable, superseded_at_seq, subagent_reply_target, skill_package_source, "
@@ -223,7 +224,7 @@ def insert_entry(
             _store_values._timestamp(message.timestamp, "Message timestamp"),
             run_key,
             message.model,
-            int(_store_fts._message_is_searchable(message)),
+            int(searchable),
             superseded_at_seq,
             message.subagent_reply_target,
             message.skill_package.source if message.skill_package else None,
@@ -319,7 +320,7 @@ def insert_entry(
             ],
         )
     _store_attachments.record(connection, entry_key, serialized)
-    return entry_key
+    return entry_key, searchable
 
 
 def _insert_user(connection: sqlite3.Connection, entry_key: int, message: ChatMessage) -> None:

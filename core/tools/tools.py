@@ -776,6 +776,8 @@ class ToolRegistry:
                 raise InvalidToolResultError(
                     f"Tool result violates its contract: {name}: {error}"
                 ) from None
+        if small_projection_inputs(result, max_characters=None):
+            return result
         try:
             json.dumps(
                 result,
@@ -1036,14 +1038,17 @@ class ToolRegistry:
         # not-ready tool. Re-evaluate live and return a clean failure envelope
         # instead of running the handler (no exception, so the model just gets a
         # normal failed result naming the cause).
-        if unavailable := await self._authorize_prepared(context, tool, arguments, allowed_tools):
-            return unavailable
+        if tool.ready is not None:
+            if not await tool_is_ready_async(tool, fresh=True):
+                return self._readiness_failure(tool, context)
+            self._require_current(context, tool, arguments, allowed_tools)
 
         def recheck_authority() -> None:
             self._require_current(context, tool, arguments, allowed_tools)
-            if not current_sync_readiness(tool):
-                raise ToolAuthorityUnavailableError(self._readiness_failure(tool, context))
-            self._require_current(context, tool, arguments, allowed_tools)
+            if tool.ready is not None:
+                if not current_sync_readiness(tool):
+                    raise ToolAuthorityUnavailableError(self._readiness_failure(tool, context))
+                self._require_current(context, tool, arguments, allowed_tools)
 
         async def recheck_authority_async() -> None:
             unavailable = await self._authorize_prepared(context, tool, arguments, allowed_tools)
@@ -1133,6 +1138,8 @@ class ToolRegistry:
             # Check on that worker before entering their actual implementation.
             if offloaded or worker_owner is not None:
                 if worker_owner is None:
+                    # Once the built-in worker is admitted, settlement covers
+                    # revalidation as well as the handler itself.
                     asyncio.run_coroutine_threadsafe(
                         context.revalidate_permissions(enforce_cancel=False), loop
                     ).result()
@@ -1210,6 +1217,8 @@ class ToolRegistry:
         allowed_tools: Sequence[str] | None,
     ) -> JsonObject | None:
         self._require_current(context, tool, arguments, allowed_tools)
+        if tool.ready is None:
+            return None
         if not await tool_is_ready_async(tool, fresh=True):
             return self._readiness_failure(tool, context)
         self._require_current(context, tool, arguments, allowed_tools)

@@ -7,6 +7,7 @@ import shutil
 import sys
 from collections.abc import Iterable
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -46,11 +47,8 @@ def powershell_executable(search_path: str | None) -> Path | None:
     """
     name = "pwsh.exe" if sys.platform == "win32" else "pwsh"
     unavailable: OSError | None = None
-    for entry in os.get_exec_path(None if search_path is None else {"PATH": search_path}):
-        directory = Path(entry)
-        if not directory.is_absolute():
-            continue
-        candidate = directory / name
+    entries = os.get_exec_path(None if search_path is None else {"PATH": search_path})
+    for candidate in _powershell_candidates(tuple(entries), name):
         try:
             if not is_file_strict(candidate):
                 continue
@@ -65,6 +63,13 @@ def powershell_executable(search_path: str | None) -> Path | None:
             f"vBot server account can find and run {name}."
         ) from unavailable
     return None
+
+
+@lru_cache(maxsize=32)
+def _powershell_candidates(entries: tuple[str, ...], name: str) -> tuple[Path, ...]:
+    """Parse PATH once, while testing every candidate against the live filesystem."""
+    directories = (Path(entry) for entry in entries)
+    return tuple(directory / name for directory in directories if directory.is_absolute())
 
 
 def host_shell_start(

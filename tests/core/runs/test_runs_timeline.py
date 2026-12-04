@@ -756,6 +756,36 @@ def test_nonvisual_progress_updates_metadata_and_never_adds_rows() -> None:
     assert timeline.state["output_latency"]["model"] == "provider/second"
 
 
+def test_summary_deltas_preserve_projection_and_append_boundaries() -> None:
+    run = Run(run_id="run", agent_id="agent", session_id="session")
+    timeline = run.timeline
+    assert timeline is not None
+    reference = RunTimeline(run.id, timestamp=run.created_at)
+    for kind, payload in (
+        (
+            "reasoning_delta",
+            {"reasoning_delta": "Plan", "summary_index": 0, "summary_text": "Plan"},
+        ),
+        ("assistant_output_delta", {"content_delta": "First"}),
+        ("assistant_output_delta", {"content_delta": " second"}),
+        (
+            "reasoning_delta",
+            {"reasoning_delta": "Check", "summary_index": 1, "summary_text": "Check"},
+        ),
+        ("assistant_output_delta", {"content_delta": " third"}),
+        ("assistant_output_delta", {"content_delta": " fourth"}),
+    ):
+        base = timeline.sequence
+        event = run.emit(kind, payload)
+        assert event is not None
+        if kind == "reasoning_delta" or not reference.append_text_delta(
+            kind, payload, event.sequence
+        ):
+            reference.apply(event.to_dict())
+        assert timeline.appended_text_since(base) == reference.appended_text_since(base)
+        assert timeline.snapshot() == reference.snapshot()
+
+
 def test_projection_retains_complete_text_beyond_raw_replay_and_releases_at_settlement() -> None:
     run = Run(run_id="run", agent_id="agent", session_id="session", event_retention_limit=8)
     timeline = run.timeline

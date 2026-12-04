@@ -53,6 +53,7 @@ _CAPABILITY_URL = re.compile(
 _SIGNED_TOKEN = re.compile(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}")
 # A literal base64url HMAC, or a Unicode escape that could encode part of it.
 _SIGNATURE_IN_JSON = re.compile(rb"\.[A-Za-z0-9_-]{43}")
+_SIGNATURE_IN_JSON_TEXT = re.compile(r"\.[A-Za-z0-9_-]{43}")
 _HASHED_EXTENSION_ASSET = re.compile(r"assets/[^/]+-[A-Za-z0-9_-]{8}\.(?:js|css)")
 _APP_ROOT = Path(__file__).resolve().parents[1]
 _ABSOLUTE_URL = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.-]*://|//)")
@@ -174,6 +175,13 @@ class OpenedFile:
         self.handle.close()
 
 
+def may_contain_encoded_capability(encoded: bytes | str) -> bool:
+    """Conservatively check serialized JSON before walking its values."""
+    if isinstance(encoded, bytes):
+        return b"\\u" in encoded or _SIGNATURE_IN_JSON.search(encoded) is not None
+    return "\\u" in encoded or _SIGNATURE_IN_JSON_TEXT.search(encoded) is not None
+
+
 class FileDelivery:
     """Mint and verify filesystem capability URLs without storing file bytes or IDs."""
 
@@ -188,7 +196,7 @@ class FileDelivery:
         actor: str | None,
         *,
         expires_at: int | None = None,
-        encoded: bytes | None = None,
+        encoded: bytes | str | None = None,
     ) -> Any:
         """Bind internal references to one recipient without changing shared data.
 
@@ -200,11 +208,7 @@ class FileDelivery:
         """
         if actor is None or actor == "open":
             return value
-        if (
-            encoded is not None
-            and b"\\u" not in encoded
-            and _SIGNATURE_IN_JSON.search(encoded) is None
-        ):
+        if encoded is not None and not may_contain_encoded_capability(encoded):
             return value
 
         def bind(token: str, domain: bytes | None = None) -> str:

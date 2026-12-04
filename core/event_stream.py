@@ -6,7 +6,9 @@ import asyncio
 import sys
 from collections import deque
 from collections.abc import AsyncGenerator, Callable
+from contextlib import suppress
 from dataclasses import dataclass
+from typing import overload
 
 
 def retained_event_size(value: object) -> int:
@@ -131,16 +133,39 @@ class ReplayEventStream[EventT]:
             _old, old_size = self._events.popleft()
             self._retained_bytes -= old_size
 
+    @overload
+    def subscribe(
+        self,
+        *,
+        after_sequence: int = 0,
+        live: bool = True,
+        include: Callable[[EventT], bool] | None = None,
+    ) -> AsyncGenerator[EventT]: ...
+
+    @overload
+    def subscribe(
+        self,
+        *,
+        after_sequence: int = 0,
+        live: bool = True,
+        include: Callable[[EventT], bool] | None = None,
+        idle_interval_seconds: float,
+        stop_event: asyncio.Event | None = None,
+    ) -> AsyncGenerator[EventT | None]: ...
+
     async def subscribe(
         self,
         *,
         after_sequence: int = 0,
         live: bool = True,
         include: Callable[[EventT], bool] | None = None,
-    ) -> AsyncGenerator[EventT]:
-        """Replay newer retained events, then optionally stream live events."""
+        idle_interval_seconds: float | None = None,
+        stop_event: asyncio.Event | None = None,
+    ) -> AsyncGenerator[EventT | None]:
+        """Replay then follow live events, yielding None during configured idle periods."""
 
         subscriber: _Subscriber[EventT] | None = None
+        stop_task: asyncio.Task[None] | None = None
         head_yielded = False
 
         def skips_events(sequence: int) -> bool:
@@ -215,10 +240,25 @@ class ReplayEventStream[EventT]:
                     break
 
             subscriber.catching_up = False
+            if stop_event is not None:
+                if stop_event.is_set():
+                    return
+                stop_task = asyncio.create_task(
+                    self._stop_live_subscription(subscriber, stop_event)
+                )
 
             while True:
                 try:
-                    event, size = await subscriber.queue.get()
+                    if idle_interval_seconds is not None and subscriber.queue.empty():
+                        # Expire only this queue read. The live subscription still
+                        # owns its place in the stream after a heartbeat.
+                        async with asyncio.timeout(idle_interval_seconds):
+                            event, size = await subscriber.queue.get()
+                    else:
+                        event, size = await subscriber.queue.get()
+                except TimeoutError:
+                    yield None
+                    continue
                 except asyncio.QueueShutDown:
                     return
                 subscriber.queued_bytes -= size
@@ -239,6 +279,18 @@ class ReplayEventStream[EventT]:
         finally:
             if subscriber is not None:
                 self._remove_subscriber(subscriber)
+            if stop_task is not None:
+                stop_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await stop_task
+
+    async def _stop_live_subscription(
+        self, subscriber: _Subscriber[EventT], stop_event: asyncio.Event
+    ) -> None:
+        await stop_event.wait()
+        if not subscriber.closed:
+            self._remove_subscriber(subscriber)
+            subscriber.queue.shutdown(immediate=True)
 
     async def _iter_retained(
         self,

@@ -9,6 +9,7 @@ import os
 from collections.abc import Callable
 from compression import zstd
 from pathlib import Path
+from threading import get_ident
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -286,15 +287,32 @@ def test_rpc_negotiates_response_encoding_and_respects_refusal_before_dispatch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     calls = 0
+    dispatch_threads: list[int] = []
+    render_threads: list[int] = []
+    encode = server_app._rpc_json
 
     async def dispatch(_state: Any, request: Any) -> Any:
         nonlocal calls
         calls += 1
-        return {"ok": True, "result": {"message": "大小" * request["params"]["size"]}}
+        dispatch_threads.append(get_ident())
+        return {
+            "ok": True,
+            "result": {"message": "大小" * request["params"]["size"], "widget": widget},
+        }
+
+    def render(answer: dict[str, Any]) -> bytes:
+        render_threads.append(get_ident())
+        return encode(answer)
 
     monkeypatch.setattr(server_app, "dispatch_rpc", dispatch)
+    monkeypatch.setattr(server_app, "_rpc_json", render)
+    monkeypatch.setattr(server_app, "_file_actor", lambda scope: "test-device")
     app = create_app(runtime=ServerStubRuntime(tmp_path))
     with TestClient(app) as client:
+        delivery = app.state.file_delivery
+        widget = delivery.widget_url("payload")
+        bound_widget = delivery.bind_payload(widget, "test-device")
+        assert delivery.access_claims(bound_widget)["actor"] == "test-device"
         for size in (1, 500, 20_000):
             request = {"method": "test.answer", "params": {"size": size}}
             for header, offered in (
@@ -325,7 +343,11 @@ def test_rpc_negotiates_response_encoding_and_respects_refusal_before_dispatch(
                     if coding
                     else raw
                 )
-                assert json.loads(decoded) == {"ok": True, "result": {"message": "大小" * size}}
+                assert decoded == json.dumps(
+                    {"ok": True, "result": {"message": "大小" * size, "widget": bound_widget}},
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                ).encode("utf-8")
                 if coding and size > 1:
                     assert len(raw) < len(decoded)
         before = calls
@@ -333,6 +355,8 @@ def test_rpc_negotiates_response_encoding_and_respects_refusal_before_dispatch(
             refused = client.post("/api/rpc", json=request, headers={"Accept-Encoding": header})
             assert (refused.status_code, refused.content, calls) == (406, b"", before)
             assert refused.headers["vary"] == "Accept-Encoding"
+        assert len(render_threads) == calls
+        assert set(render_threads).isdisjoint(dispatch_threads)
 
 
 def test_webui_build_serves_the_app_shell_without_shadowing_server_routes(

@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import threading
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import override
 
 import httpx
+import httpx._utils
 import pytest
 import pytest_asyncio
 
@@ -17,6 +19,7 @@ from core.debug.recorder import DebugContext, ProviderDebugRecorder
 from core.debug.store import DebugTraceStore
 from core.providers import _http_pool
 from core.providers.http import ProviderHTTPTransports, build_async_client
+from core.tools._web_vendor_http import open_vendor_client
 from core.utils.workers import cancel_and_wait
 
 
@@ -164,6 +167,51 @@ async def test_separate_clients_reuse_one_socket_with_fresh_credentials_cookies_
 
 
 @pytest.mark.asyncio
+async def test_web_vendor_connections_pool_by_service_and_account_with_per_call_cookies() -> None:
+    owner = ProviderHTTPTransports(http2=False, max_connections=None)
+    async with _server() as server:
+        try:
+            for service, key, requests in (
+                ("web-search", "first", 2),
+                ("web-search", "first", 1),
+                ("web-search", "other", 1),
+                ("web-fetch-service", "first", 1),
+            ):
+                credentials = {"Authorization": key}
+                async with open_vendor_client(
+                    pools=owner,
+                    service=service,
+                    provider="fixture",
+                    request_headers=credentials,
+                    timeout=httpx.Timeout(30, connect=5),
+                    headers={"Accept-Encoding": "identity"},
+                ) as client:
+                    for _ in range(requests):
+                        response = await client.get(server.url, headers=credentials)
+                        assert response.http_version == "HTTP/1.1"
+                        assert response.content == b"ok"
+            assert server.accepted == 3
+            assert [headers.get("cookie") for _, headers in server.requests] == [
+                None,
+                "run=old",
+                None,
+                None,
+                None,
+            ]
+            assert [headers["authorization"] for _, headers in server.requests] == [
+                "first",
+                "first",
+                "first",
+                "other",
+                "first",
+            ]
+            assert all(headers["accept-encoding"] == "identity" for _, headers in server.requests)
+        finally:
+            await owner.aclose()
+        await server.wait_closed(3)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("terminal", [False, True], ids=["client-close", "runtime-close"])
 async def test_closing_active_response_through_its_owner_finalizes_debug_capture(
     owner: ProviderHTTPTransports, tmp_path: Path, terminal: bool
@@ -293,19 +341,42 @@ async def test_environment_proxy_and_no_proxy_routing_match_with_debug(
 
 
 @pytest.mark.asyncio
-async def test_proxy_environment_changes_replace_routing_for_existing_client(
-    owner: ProviderHTTPTransports, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("source", ["environment", "system"])
+async def test_proxy_changes_replace_routing_for_existing_client(
+    owner: ProviderHTTPTransports, monkeypatch: pytest.MonkeyPatch, source: str
 ) -> None:
     async with _server(b"first") as first, _server(b"second") as second:
-        monkeypatch.setenv("HTTP_PROXY", first.url)
-        monkeypatch.setenv("NO_PROXY", "")
+        route = first.url
+        lookups: list[int] = []
+        loop_thread = threading.get_ident()
+
+        def system_proxies() -> dict[str, str]:
+            return {"http": route}
+
+        def observed_lookup() -> dict[str, str]:
+            lookups.append(threading.get_ident())
+            return system_proxies()
+
+        if source == "system":
+            monkeypatch.delenv("NO_PROXY")
+            monkeypatch.setattr(_http_pool, "_HAS_SYSTEM_PROXY_SETTINGS", True)
+            monkeypatch.setattr(_http_pool, "getproxies", observed_lookup)
+            monkeypatch.setattr(httpx._utils, "getproxies", system_proxies)
+        else:
+            monkeypatch.setenv("HTTP_PROXY", first.url)
+            monkeypatch.setenv("NO_PROXY", "")
         async with build_async_client(
             base_url="http://provider.invalid", http_transport=owner.scope("provider", "connection")
         ) as client:
             assert (await client.get("/")).content == b"first"
-            monkeypatch.setenv("HTTP_PROXY", second.url)
+            assert (await client.get("/")).content == b"first"
+            route = second.url
+            if source == "environment":
+                monkeypatch.setenv("HTTP_PROXY", second.url)
             assert (await client.get("/")).content == b"second"
         assert first.accepted == second.accepted == 1
+        if source == "system":
+            assert len(lookups) == 3 and all(thread != loop_thread for thread in lookups)
 
 
 @pytest.mark.asyncio
@@ -342,10 +413,10 @@ async def test_idle_expiry_replaces_socket_without_wall_clock_waits(
         ) as client,
     ):
         await client.get("/")
-        now += 19
+        now += 60
         await client.get("/")
         assert server.accepted == 1
-        now += 20
+        now += 300
         await client.get("/")
         assert server.accepted == 2
         await server.wait_closed(1)

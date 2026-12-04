@@ -32,7 +32,6 @@ from core.providers._tool_calls import (
     JsonObject,
     ToolCallIdProfile,
     build_tool_call_rejection,
-    canonical_tool_result_is_error,
     normalize_tool_call_candidate,
     normalize_tool_call_candidates,
     normalize_tool_call_ids,
@@ -41,6 +40,7 @@ from core.providers._tool_calls import (
 )
 from core.providers._tool_result_text import (
     cache_tool_result_text,
+    canonical_tool_result_is_error,
     neutralize_system_reminder_tags,
     tool_result_function_response,
     tool_result_text,

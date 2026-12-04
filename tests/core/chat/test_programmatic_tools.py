@@ -266,11 +266,10 @@ async def test_parallel_script_calls_apply_each_durable_history_delta_once(
     run = await build_chat_loop(runtime).start_run("coder", "go", session_id="session-one")
     await run.wait()
     snapshot = contexts[0].session_snapshot
-    assert len(snapshot.messages) == len({message.id for message in snapshot.messages})
     assert len(snapshot.active_lineage) == len({message.id for message in snapshot.active_lineage})
-    assert sum(message.programmatic for message in snapshot.messages) == 24
-    reloaded = runtime.chat_sessions.get(_ADDRESS).load()
-    snapshot_ids = [message.id for message in snapshot.messages]
+    assert sum(message.programmatic for message in snapshot.active_lineage) == 24
+    reloaded = runtime.chat_sessions.get(_ADDRESS).load_active()
+    snapshot_ids = [message.id for message in snapshot.active_lineage]
     assert [message.id for message in reloaded if message.role != "run_summary"] == snapshot_ids
 
 

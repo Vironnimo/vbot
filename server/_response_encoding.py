@@ -82,6 +82,30 @@ def _compress(coding: ContentCoding, body: bytes) -> bytes:
     return zstd.compress(body, level=_ZSTD_LEVEL)
 
 
+def encode_body(body: bytes, encoding: EncodingPreference) -> tuple[bytes, ContentCoding | None]:
+    coding = encoding.for_size(len(body))
+    if coding is not None:
+        compressed = _compress(coding, body)
+        if len(compressed) < len(body) or not encoding.accepts_identity:
+            return compressed, coding
+    return body, None
+
+
+def build_encoded_response(
+    body: bytes,
+    content_coding: ContentCoding | None,
+    *,
+    media_type: str,
+    headers: Mapping[str, str] | None = None,
+    status_code: int = 200,
+) -> Response:
+    response = Response(body, media_type=media_type, status_code=status_code, headers=headers)
+    response.headers.add_vary_header("Accept-Encoding")
+    if content_coding is not None:
+        response.headers["Content-Encoding"] = content_coding
+    return response
+
+
 async def encoded_response(
     body: bytes,
     *,
@@ -91,21 +115,13 @@ async def encoded_response(
     status_code: int = 200,
     workers: BoundedWorkerPool = _WORKERS,
 ) -> Response:
-    content_coding = None
-    coding = encoding.for_size(len(body))
-    if coding is not None:
-        if len(body) >= _WORKER_THRESHOLD:
-            compressed = await workers.run(_compress, coding, body)
-        else:
-            compressed = _compress(coding, body)
-        if len(compressed) < len(body) or not encoding.accepts_identity:
-            body = compressed
-            content_coding = coding
-    response = Response(body, media_type=media_type, status_code=status_code, headers=headers)
-    response.headers.add_vary_header("Accept-Encoding")
-    if content_coding is not None:
-        response.headers["Content-Encoding"] = content_coding
-    return response
+    if len(body) >= _WORKER_THRESHOLD and encoding.for_size(len(body)) is not None:
+        body, content_coding = await workers.run(encode_body, body, encoding)
+    else:
+        body, content_coding = encode_body(body, encoding)
+    return build_encoded_response(
+        body, content_coding, media_type=media_type, headers=headers, status_code=status_code
+    )
 
 
 async def encoded_chunks(

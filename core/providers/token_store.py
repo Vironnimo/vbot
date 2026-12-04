@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import asyncio
 import json
-from dataclasses import dataclass, field
+from collections import OrderedDict
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from threading import RLock
 from typing import Any
@@ -45,6 +46,8 @@ OAUTH_TOKEN_FORMAT_VERSION = 1
 # ``extra`` is keyed by data (Provider-specific metadata), so only the root has fields.
 OAUTH_TOKEN_SHAPE = json_document({"access_token", "refresh_token", "expires_at", "extra"})
 _RESET_HINT = "Disconnecting the Provider account removes the token; then connect it again."
+_PARSED_TOKEN_CACHE_SIZE = 32
+_PARSED_TOKEN_MAX_CHARS = 64 * 1024
 
 _LOGGER = get_logger("providers.token_store")
 
@@ -111,12 +114,18 @@ class TokenStore:
         # Protect only the refresh-lock catalog; SecretStore serializes writes
         # in its transaction after snapshot admission, without holding this lock.
         self._refresh_locks_lock = RLock()
+        self._parsed_lock = RLock()
+        self._parsed: OrderedDict[str, tuple[str, OAuthToken]] = OrderedDict()
+        self._closed = False
         self._unusable = LoggedConditions()
 
     def close(self) -> None:
         """Stop admitting token operations. Started writes retain their settlement guarantee."""
         self._read_worker.shutdown(wait=False)
         self._write_worker.shutdown(wait=False)
+        with self._parsed_lock:
+            self._closed = True
+            self._parsed.clear()
 
     def refresh_lock(
         self,
@@ -150,6 +159,7 @@ class TokenStore:
             self._secrets.update(lambda transaction: self._write(transaction, token_id, payload))
         except SecretStoreError as error:
             raise OAuthTokenFileError(f"{error} {_RESET_HINT}") from error
+        self._forget_token(token_id)
 
     async def save_async(
         self,
@@ -173,12 +183,36 @@ class TokenStore:
         try:
             text = self._secrets.entry(OAUTH_TOKENS, token_id)
         except SecretStoreError as error:
+            self._forget_token(token_id)
             raise OAuthTokenFileError(
                 f"OAuth token failed to load: {error}. {_RESET_HINT}"
             ) from error
         if text is None:
+            self._forget_token(token_id)
             return None
-        return _token_from_text(text)
+        return self._parsed_token(token_id, text)
+
+    def _parsed_token(self, token_id: str, text: str) -> OAuthToken:
+        if len(text) > _PARSED_TOKEN_MAX_CHARS:
+            self._forget_token(token_id)
+            return _token_from_text(text)
+        with self._parsed_lock:
+            cached = self._parsed.get(token_id)
+            if cached is not None and cached[0] == text:
+                self._parsed.move_to_end(token_id)
+                return replace(cached[1], extra=cached[1].extra.copy())
+            self._parsed.pop(token_id, None)
+            token = _token_from_text(text)
+            if self._closed:
+                return token
+            self._parsed[token_id] = (text, token)
+            if len(self._parsed) > _PARSED_TOKEN_CACHE_SIZE:
+                self._parsed.popitem(last=False)
+            return replace(token, extra=token.extra.copy())
+
+    def _forget_token(self, token_id: str) -> None:
+        with self._parsed_lock:
+            self._parsed.pop(token_id, None)
 
     def exists(
         self,
@@ -210,6 +244,7 @@ class TokenStore:
             self._secrets.remove_entry(OAUTH_TOKENS, token_id)
         except SecretStoreError as error:
             raise OAuthTokenFileError(str(error)) from error
+        self._forget_token(token_id)
 
     def replace_if_current(
         self,
@@ -236,9 +271,12 @@ class TokenStore:
             return True
 
         try:
-            return self._secrets.update(replace)
+            changed = self._secrets.update(replace)
         except SecretStoreError as error:
             raise OAuthTokenFileError(f"{error} {_RESET_HINT}") from error
+        if changed:
+            self._forget_token(token_id)
+        return changed
 
     async def replace_if_current_async(
         self,

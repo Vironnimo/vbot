@@ -157,7 +157,9 @@ def _on_fixed_stack(call: Callable[[], Any]) -> Any:
 @pytest.mark.parametrize(
     "arguments",
     [
-        pytest.param('{"zeta":1,"alpha":{"y":[{"b":2,"a":1}],"x":"\\u00e9"}}', id="encoded"),
+        pytest.param(
+            '{"zeta":99,"alpha":{"y":[{"b":2,"a":1}],"x":"\\u00e9"},"zeta":1}', id="encoded"
+        ),
         pytest.param({"zeta": 1, "alpha": {"y": [{"b": 2, "a": 1}], "x": "é"}}, id="object"),
     ],
 )
@@ -201,6 +203,14 @@ def test_valid_arguments_become_recursively_key_sorted_json_values(arguments: An
             {"id": "call_bad", "name": "read", "arguments": {}},
             "malformed_tool_arguments",
             id="ambiguous-suffix-is-not-a-sequence",
+        ),
+        pytest.param(
+            "call_bad",
+            "read",
+            '{"nested":[{"value":1e309}]}',
+            {"id": "call_bad", "name": "read", "arguments": {}},
+            "malformed_tool_arguments",
+            id="nonfinite-number-in-object",
         ),
         *(
             pytest.param(

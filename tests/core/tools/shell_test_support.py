@@ -86,6 +86,7 @@ class Shell:
         credential_resolver: Callable[[str], str] = lambda name: f"value-of-{name}",
         subagents: SubAgentTree | None = None,
         review_shell: Any = None,
+        has_shell_reviewers: Callable[[], bool] | None = None,
     ) -> None:
         self.commands = commands
         self.registry = ToolRegistry()
@@ -105,6 +106,7 @@ class Shell:
             shell_cli=shell_cli,
             subagents=subagents,
             review_shell=review_shell,
+            has_shell_reviewers=has_shell_reviewers,
         )
         self.cancel_callbacks: list[Callable[[], Any]] = []
         self.background_callbacks: list[Callable[[], bool]] = []

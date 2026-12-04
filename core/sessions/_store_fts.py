@@ -180,14 +180,17 @@ def fts_forget(connection: sqlite3.Connection, keys_sql: str, params: Sequence[A
         _project(connection, keys_sql, params, delete=True)
 
 
-def fts_index(connection: sqlite3.Connection, keys_sql: str, params: Sequence[Any]) -> None:
-    """Index the entries *keys_sql* selects that are members after a change."""
+def fts_index(connection: sqlite3.Connection, keys_sql: str | None, params: Sequence[Any]) -> None:
+    """Index selected members and mark the indexes current after a change."""
     if not _fts_writable(connection):
         return
-    _project(connection, keys_sql, params, delete=False)
+    if keys_sql is not None:
+        _project(connection, keys_sql, params, delete=False)
     high_water = str(_history_high_water(connection))
-    _set_fts_meta(connection, FTS_TARGET_HIGH_WATER_KEY, high_water)
-    _set_fts_meta(connection, FTS_COMPLETED_HIGH_WATER_KEY, high_water)
+    connection.execute(
+        "INSERT OR REPLACE INTO store_meta (key, value) VALUES (?, ?), (?, ?)",
+        (FTS_TARGET_HIGH_WATER_KEY, high_water, FTS_COMPLETED_HIGH_WATER_KEY, high_water),
+    )
 
 
 _KEY_LIST_SQL = "SELECT value FROM json_each(?)"
@@ -198,9 +201,14 @@ def fts_forget_keys(connection: sqlite3.Connection, keys: Sequence[int]) -> None
         fts_forget(connection, _KEY_LIST_SQL, (_store_values._key_list(keys),))
 
 
-def fts_index_keys(connection: sqlite3.Connection, keys: Sequence[int]) -> None:
+def fts_index_keys(
+    connection: sqlite3.Connection, keys: Sequence[int], *, appended: bool = False
+) -> None:
+    """An append advances coverage even when every new entry is unsearchable."""
     if keys:
         fts_index(connection, _KEY_LIST_SQL, (_store_values._key_list(keys),))
+    elif appended:
+        fts_index(connection, None, ())
 
 
 def _fts_coverage_ok(

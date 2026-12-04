@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections import OrderedDict
 from contextlib import AsyncExitStack
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -68,7 +69,7 @@ from core.chat.messages import (
 from core.chat.model_resolution import parse_bare_model
 from core.chat.recovery import RouteHealth, RoutePatience
 from core.chat.streaming import model_fallback_scope
-from core.chat.usage import terminal_session_usage
+from core.chat.usage import latest_session_context_usage
 from core.chat.wire_shaping import _strip_assistant_reasoning_fields, extend_request_with_notes
 from core.computers.policy import delegated_ssh_authority
 from core.extensions import HookContext, SessionRequestContext
@@ -112,6 +113,9 @@ if TYPE_CHECKING:
     from core.compaction import CompactionService
 
 _LOGGER = get_logger("chat")
+_HISTORY_CACHE_SESSIONS = 8
+_HISTORY_CACHE_MESSAGES = 4096
+_HISTORY_CACHE_BYTES = 32 * 1024 * 1024
 
 
 class RunExecution:
@@ -135,6 +139,8 @@ class RunExecution:
         self._compaction_service = compaction_service
         self._reflection_service = reflection_service
         self._session_title_service = session_title_service
+        self._history: OrderedDict[tuple[str, str], tuple[_SessionSnapshot, int]] = OrderedDict()
+        self._history_bytes = 0
 
     async def _execute_run(
         self,
@@ -206,17 +212,14 @@ class RunExecution:
                     await require_session_working_directory(self._dependencies, session_address)
                 except (ProjectError, PermissionError) as error:
                     raise ChatError(str(error)) from error
-            async with self._dependencies.sessions.write_lock(session_address):
-                session_snapshot = await _SessionSnapshot.load(session)
-                if request.edit_message_id is not None:
-                    session_snapshot.begin_edit(request.edit_message_id)
+            snapshot = await self._load_snapshot(run, session, request.edit_message_id)
             context = await create_run_execution_context(
                 self._dependencies,
                 self._requests,
                 run,
                 request,
                 session=session,
-                session_snapshot=session_snapshot,
+                session_snapshot=snapshot,
                 metadata=metadata,
                 metadata_revision=metadata_revision,
             )
@@ -243,6 +246,47 @@ class RunExecution:
                 except Exception:
                     _LOGGER.warning("Failed to persist error for run %s", run.id, exc_info=True)
             raise
+
+    async def _load_snapshot(
+        self, run: Run, session: ChatSession, edit_message_id: str | None
+    ) -> _SessionSnapshot:
+        """Lend a finished Run's snapshot exclusively to the next Run of its generation."""
+        sessions = self._dependencies.sessions
+        generation = session.generation_id
+        assert generation is not None
+        key = (sessions.history_id, generation)
+        async with sessions.write_lock(session.address):
+            entry = self._history.pop(key, None)
+            if entry is None:
+                snapshot = await _SessionSnapshot.load(session)
+            else:
+                snapshot, weight = entry
+                self._history_bytes -= weight
+                await snapshot.refresh(session)
+                snapshot.forget_arrived_notes()
+                snapshot.pending_edit_message_id = None
+            if edit_message_id is not None:
+                snapshot.begin_edit(edit_message_id)
+
+        async def cache_at_completion(_status: RunStatus) -> None:
+            # Run end finalizers and Tool tasks have settled. The next Run still
+            # validates this cursor; the terminal summary itself arrives as a delta.
+            if len(snapshot.active_lineage) > _HISTORY_CACHE_MESSAGES:
+                return
+            weight = await snapshot.cache_weight(_HISTORY_CACHE_BYTES)
+            if weight > _HISTORY_CACHE_BYTES:
+                return
+            self._history[key] = snapshot, weight
+            self._history_bytes += weight
+            while (
+                len(self._history) > _HISTORY_CACHE_SESSIONS
+                or self._history_bytes > _HISTORY_CACHE_BYTES
+            ):
+                _, (_, evicted_weight) = self._history.popitem(last=False)
+                self._history_bytes -= evicted_weight
+
+        run.add_completion_observer(cache_at_completion)
+        return snapshot
 
     async def _execute_run_impl(
         self,
@@ -574,12 +618,13 @@ class RunExecution:
             # re-fetching history. Diagnostics only — never mask the outcome.
             try:
                 await context.session_snapshot.refresh(session)
-                session_usage, terminal_context_usage = await _CHAT_TRANSFORM_WORKERS.run(
-                    terminal_session_usage,
-                    context.session_snapshot.messages.copy(),
+                terminal_context_usage = await _CHAT_TRANSFORM_WORKERS.run(
+                    latest_session_context_usage,
                     context.session_snapshot.active_messages.copy(),
                 )
-                run.terminal_payload_extras["session_usage"] = session_usage
+                run.terminal_payload_extras["session_usage"] = (
+                    context.session_snapshot.session_usage
+                )
                 # A first request can fail before it leaves a durable Context anchor.
                 # Clear its in-flight projection for reconnect and terminal events.
                 if (

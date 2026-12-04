@@ -875,7 +875,11 @@ def count_lines(
             size += len(chunk)
             if max_bytes is not None and size > max_bytes:
                 return None
-            count += chunk.count(b"\n") + chunk.count(b"\r") - chunk.count(b"\r\n")
+            lf = chunk.count(b"\n")
+            cr = chunk.count(b"\r")
+            count += lf + cr
+            if lf and cr:
+                count -= chunk.count(b"\r\n")
             if last == b"\r" and chunk.startswith(b"\n"):
                 count -= 1
             last = chunk[-1:]

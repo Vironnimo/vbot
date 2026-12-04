@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
+import threading
+from collections import OrderedDict
 from copy import copy
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -26,6 +29,8 @@ _LOGGER = get_logger("chat.block_resolver")
 _IMAGE_WORKERS = BoundedWorkerPool(name="chat-images", max_workers=1)
 # Attachment metadata, blob reads, and text renders for request building.
 _ATTACHMENT_WORKERS = BoundedWorkerPool(name="chat-attachments", max_workers=2)
+_PREPARED_ATTACHMENT_BYTES = 64 * 1024 * 1024
+_PREPARED_ATTACHMENT_ENTRIES = 512
 
 _VISION_UNAVAILABLE_REASON = (
     "this model has no vision capability, so the image itself cannot be shown"
@@ -61,6 +66,48 @@ class _ResolvedBlocks:
     blocks: list[JsonObject]
 
 
+@dataclass(frozen=True)
+class _PreparedAttachment:
+    data: str
+    media_type: str
+    note: str | None = None
+
+
+type _PreparedAttachmentKey = tuple[str, bytes, str, ImageTarget | None]
+
+
+class _PreparedAttachments:
+    """Prepared bytes only. Attachment lookup and delivery paths stay per request."""
+
+    def __init__(self) -> None:
+        self._entries: OrderedDict[_PreparedAttachmentKey, _PreparedAttachment] = OrderedDict()
+        self._bytes = 0
+        self._lock = threading.Lock()
+
+    def get(self, key: _PreparedAttachmentKey) -> _PreparedAttachment | None:
+        with self._lock:
+            if (value := self._entries.get(key)) is not None:
+                self._entries.move_to_end(key)
+            return value
+
+    def remember(self, key: _PreparedAttachmentKey, value: _PreparedAttachment) -> None:
+        size = len(value.data)
+        if size > _PREPARED_ATTACHMENT_BYTES:
+            return
+        with self._lock:
+            if key in self._entries:
+                self._entries.move_to_end(key)
+                return
+            while (
+                self._bytes + size > _PREPARED_ATTACHMENT_BYTES
+                or len(self._entries) >= _PREPARED_ATTACHMENT_ENTRIES
+            ):
+                _, removed = self._entries.popitem(last=False)
+                self._bytes -= len(removed.data)
+            self._entries[key] = value
+            self._bytes += size
+
+
 class ContentBlockResolver:
     """Resolve canonical content blocks into provider-facing request parts.
 
@@ -78,6 +125,7 @@ class ContentBlockResolver:
         self._attachment_store = attachment_store
         self._transcriber = transcriber
         self._image_converter = ImageConverter()
+        self._prepared_attachments = _PreparedAttachments()
         self._server_files = True
 
     @property
@@ -393,26 +441,32 @@ class ContentBlockResolver:
             # A turn stays in every later request, so a removed blob must degrade
             # to a note there instead of failing each later Run.
             return [self._record_path_note(image_label, record, filename, media_type)]
-        blob_data = await _IMAGE_WORKERS.run(self._read_attachment_bytes, record.id)
-        try:
-            prepared = await self._image_converter.convert(
-                blob_data,
-                media_type,
-                ImageTarget(
-                    wire_media_types,
-                    max_output_bytes=min(self.max_image_bytes, max_image_bytes)
-                    if max_image_bytes is not None
-                    else self.max_image_bytes,
-                ),
+        target = ImageTarget(
+            wire_media_types,
+            max_output_bytes=min(self.max_image_bytes, max_image_bytes)
+            if max_image_bytes is not None
+            else self.max_image_bytes,
+        )
+        blob_data, key = await _IMAGE_WORKERS.run(
+            self._read_attachment_for_preparation, record.id, media_type, target
+        )
+        prepared = self._prepared_attachments.get(key)
+        if prepared is None:
+            try:
+                image = await self._image_converter.convert(blob_data, media_type, target)
+            except ImageConversionError as exc:
+                return [
+                    self._record_path_note(
+                        image_label, record, filename, media_type, reason=str(exc)
+                    )
+                ]
+            prepared = await _IMAGE_WORKERS.run(
+                _encode_attachment, image.data, image.media_type, image.note
             )
-        except ImageConversionError as exc:
-            return [
-                self._record_path_note(image_label, record, filename, media_type, reason=str(exc))
-            ]
-        encoded = await _IMAGE_WORKERS.run(lambda: base64.b64encode(prepared.data).decode("ascii"))
+            self._prepared_attachments.remember(key, prepared)
         native_block = {
             "type": "media",
-            "base64": encoded,
+            "base64": prepared.data,
             "media_type": prepared.media_type,
         }
         # The native image rides with a path note so the agent also holds a handle to
@@ -658,7 +712,7 @@ class ContentBlockResolver:
         if native and record is not None:
             document_block = {
                 "type": "document",
-                "base64": self._read_attachment_base64(attachment_id),
+                "base64": self._read_prepared_document(attachment_id, media_type).data,
                 "media_type": media_type,
                 "filename": filename,
             }
@@ -753,6 +807,22 @@ class ContentBlockResolver:
     def _read_attachment_base64(self, attachment_id: str) -> str:
         return base64.b64encode(self._read_attachment_bytes(attachment_id)).decode("ascii")
 
+    def _read_attachment_for_preparation(
+        self, attachment_id: str, media_type: str, target: ImageTarget | None
+    ) -> tuple[bytes, _PreparedAttachmentKey]:
+        # Metadata checks alone cannot detect read failures. Read the original
+        # on every replay, including when a Windows byte-range lock is held.
+        data = self._read_attachment_bytes(attachment_id)
+        return data, (attachment_id, hashlib.sha256(data).digest(), media_type, target)
+
+    def _read_prepared_document(self, attachment_id: str, media_type: str) -> _PreparedAttachment:
+        data, key = self._read_attachment_for_preparation(attachment_id, media_type, None)
+        prepared = self._prepared_attachments.get(key)
+        if prepared is None:
+            prepared = _encode_attachment(data, media_type)
+            self._prepared_attachments.remember(key, prepared)
+        return prepared
+
     @staticmethod
     def _require_string(data: JsonObject, key: str) -> str:
         value = data.get(key)
@@ -781,3 +851,9 @@ class ContentBlockResolver:
 
 def _image_label(image_reference: int | None) -> str:
     return f"Image {image_reference}" if image_reference is not None else "Image"
+
+
+def _encode_attachment(
+    data: bytes, media_type: str, note: str | None = None
+) -> _PreparedAttachment:
+    return _PreparedAttachment(base64.b64encode(data).decode("ascii"), media_type, note)

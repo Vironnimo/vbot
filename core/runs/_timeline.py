@@ -208,26 +208,33 @@ class RunTimeline:
         }
 
     def append_text_delta(self, kind: str, payload: JsonObject, sequence: int) -> bool:
-        """Fold a plain append to an established text row without rebuilding an event."""
+        """Fold a known append to an established text row without rebuilding an event."""
         child = self._active_text.get(kind)
-        if (
-            child is None
-            or len(payload) != 1
-            or (kind == "assistant_output_delta" and self._unfrozen_reasoning)
-        ):
+        assistant_output = kind == "assistant_output_delta"
+        if child is None or (assistant_output and self._unfrozen_reasoning):
             return False
-        text = payload.get(
-            "content_delta" if kind == "assistant_output_delta" else "reasoning_delta"
-        )
+        text = payload.get("content_delta" if assistant_output else "reasoning_delta")
         if not isinstance(text, str) or not text:
             return False
-        if self._append_child is not child:
+        child_id = child["id"]
+        if len(payload) != 1:
+            if assistant_output or payload.keys() != {
+                "reasoning_delta",
+                "summary_index",
+                "summary_text",
+            }:
+                return False
+            self._append_reasoning_summary(child, payload)
+            self._unfrozen_reasoning[child_id] = child
+            # Readers requesting a pure content suffix also need the updated sections.
+            self._append_child = None
+        elif self._append_child is not child:
             self._append_start = self.sequence
             self._append_child = child
         self.sequence = sequence
         self._snapshot = None
-        self._dirty_children.add(child["id"])
-        self._text_parts.setdefault(child["id"], []).append(text)
+        self._dirty_children.add(child_id)
+        self._text_parts.setdefault(child_id, []).append(text)
         return True
 
     def appended_text_since(self, sequence: int) -> tuple[str, str, str] | None:
@@ -537,13 +544,16 @@ class RunTimeline:
                 child["durationMs"] = (message.get("reasoning_timing") or {}).get("duration_ms")
                 child["durationEstimateMs"] = None
             else:
-                payload = event.get("payload") or {}
-                index, text = payload.get("summary_index"), payload.get("summary_text")
-                sections = child.setdefault("reasoningSummary", [])
-                if isinstance(index, int) and isinstance(text, str) and 0 <= index <= len(sections):
-                    if index == len(sections):
-                        sections.append("")
-                    sections[index] += text
+                self._append_reasoning_summary(child, event.get("payload") or {})
+
+    @staticmethod
+    def _append_reasoning_summary(child: JsonObject, payload: JsonObject) -> None:
+        index, text = payload.get("summary_index"), payload.get("summary_text")
+        sections = child.setdefault("reasoningSummary", [])
+        if isinstance(index, int) and isinstance(text, str) and 0 <= index <= len(sections):
+            if index == len(sections):
+                sections.append("")
+            sections[index] += text
 
     def apply_history_tools(self, event: JsonObject) -> None:
         """Track durable Tool occurrences for raw lookup without building previews."""

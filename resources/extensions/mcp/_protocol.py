@@ -48,6 +48,8 @@ from ._tasks import (
 )
 
 if TYPE_CHECKING:
+    from jsonschema import Draft202012Validator
+
     from .client import ConnectionRunner
 
 _LOGGER = logging.getLogger("vbot.extensions.mcp")
@@ -119,6 +121,14 @@ def operation_schema(operation: str) -> dict[str, Any]:
         return schema
     properties = {"after": {"type": "integer", "minimum": 0}} if operation == "events" else {}
     return {"type": "object", "properties": properties, "additionalProperties": False}
+
+
+@functools.lru_cache(maxsize=32)
+def _operation_validator(operation: str) -> Draft202012Validator:
+    """Build the validator from a private copy of the static protocol schema."""
+    from jsonschema import Draft202012Validator
+
+    return Draft202012Validator(operation_schema(operation))
 
 
 def _recorded_elsewhere(message: types.ServerNotification) -> bool:
@@ -277,9 +287,7 @@ class ConnectionProtocol:
     async def _perform(
         self, operation: str, arguments: dict[str, Any], context: ToolContext | None
     ) -> dict[str, Any]:
-        from jsonschema import Draft202012Validator
-
-        errors = list(Draft202012Validator(operation_schema(operation)).iter_errors(arguments))
+        errors = list(_operation_validator(operation).iter_errors(arguments))
         if errors:
             paths = ["/".join(map(str, error.absolute_path)) or "arguments" for error in errors]
             raise ValueError(f"Invalid MCP operation arguments at: {', '.join(paths)}")

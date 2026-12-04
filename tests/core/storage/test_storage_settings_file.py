@@ -620,6 +620,18 @@ def test_unchanged_settings_are_served_from_memory_as_independent_copies(
 
     assert second == {"defaults": {"agent": {"temperature": 0.5}}, "keep_awake": True}
     assert len(reads) == 1
+    assert storage.load_defaults() == {"agent": {"temperature": 0.5}}
+
+    def reject_full_decode(*args: object, **kwargs: object) -> None:
+        pytest.fail("warm section reads must reuse the parsed Settings")
+
+    with monkeypatch.context() as section_reads:
+        section_reads.setattr(storage_module.json, "loads", reject_full_decode)
+        defaults = storage.load_defaults()
+        defaults["agent"]["temperature"] = 1.0
+        assert storage.load_defaults() == {"agent": {"temperature": 0.5}}
+    assert storage.load_settings() == second
+    assert len(reads) == 1
 
 
 def test_settings_changes_are_read_after_every_kind_of_write(tmp_path: Path) -> None:
