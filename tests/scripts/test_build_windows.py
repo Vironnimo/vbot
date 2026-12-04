@@ -140,7 +140,17 @@ def _runtime(tmp_path: Path) -> Path:
 def pip_commands(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
     """Record the builder's dependency installs instead of running pip."""
     commands: list[list[str]] = []
-    monkeypatch.setattr(build_windows, "run_tool", lambda command: commands.append(command))
+
+    def install(command: list[str], *, timeout: float | None = None) -> None:
+        del timeout
+        commands.append(command)
+        if "--no-binary=proxy-tools" in command:
+            site = Path(command[command.index("--target") + 1])
+            package = site / "proxy_tools"
+            package.mkdir()
+            (package / "__init__.py").touch()
+
+    monkeypatch.setattr(build_windows, "run_tool", install)
     return commands
 
 
@@ -189,6 +199,10 @@ def test_only_the_root_bootstraps_are_compiled_as_stable_hosts(
                 "desktop/windows.config",
                 "resources/extensions/computer_use/target.py",
                 "resources/extensions/computer_use/windows_target.py",
+                "resources/extensions/computer_use/_capture.py",
+                "resources/extensions/computer_use/_imaging.py",
+                "resources/extensions/computer_use/_win_accessibility.py",
+                "resources/extensions/computer_use/_uia_worker.py",
                 "resources/extensions/computer_use/_remote_wire.py",
                 "resources/extensions/computer_use/extension.json",
                 "resources/extensions/computer_use/desktop.py",
@@ -365,9 +379,10 @@ def test_runtime_provisioning_uses_shape_lock_with_hashes(
     runtime = _runtime(tmp_path)
 
     model_directory = tmp_path / "copy/Lib/site-packages/pyopen_wakeword/models"
+    record = build_windows.run_tool
 
     def install(command: list[str]) -> None:
-        pip_commands.append(command)
+        record(command)
         if "--target" in command:
             model_directory.mkdir(parents=True)
             for name in ("embedding_model", "melspectrogram", "hey_jarvis", "okay_nabu"):
@@ -386,6 +401,7 @@ def test_runtime_provisioning_uses_shape_lock_with_hashes(
     assert command[:5] == [sys.executable, "-B", "-m", "pip", "--python"]
     assert "--require-hashes" in command
     assert "--only-binary=:all:" in command
+    assert "--no-compile" in command
     assert "--no-build-isolation" in command
     assert command[-2:] == ["-r", str(lock)]
     if shape == "server":
@@ -435,6 +451,52 @@ def test_runtime_cache_reuses_a_runtime_only_for_the_same_inputs(
     build_lock.write_text(build_lock.read_text(encoding="utf-8") + "# changed\n", encoding="utf-8")
     prepare("fifth")
     assert len(pip_commands) == 4
+
+
+def test_desktop_runtime_cache_rejects_proxy_tools_without_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = _source(tmp_path)
+    runtime = _runtime(tmp_path)
+    cache = tmp_path / "cache"
+    module = Path("Lib/site-packages/proxy_tools/__init__.py")
+    complete_wheel = False
+    installs = 0
+
+    def install(command: list[str]) -> None:
+        nonlocal installs
+        if "--target" not in command:
+            return
+        installs += 1
+        site = Path(command[command.index("--target") + 1])
+        (site / "proxy_tools-0.1.0.dist-info").mkdir()
+        if complete_wheel:
+            package = site / "proxy_tools"
+            package.mkdir()
+            (package / "__init__.py").touch()
+
+    monkeypatch.setattr(build_windows, "run_tool", install)
+
+    def prepare(name: str) -> Path:
+        destination = tmp_path / name
+        build_windows.prepare_runtime(
+            runtime, destination, app_source=source, shape="desktop-client", cache=cache
+        )
+        return destination
+
+    with pytest.raises(build_windows.BuildError):
+        prepare("missing")
+    entry = cache / "desktop-client"
+    assert not (entry / "key").exists()
+
+    complete_wheel = True
+    assert (prepare("first") / module).is_file()
+    assert (prepare("reused") / module).is_file()
+    assert installs == 2
+
+    (entry / "runtime" / module).unlink()
+    assert (prepare("repaired") / module).is_file()
+    assert installs == 3
 
 
 def test_build_writes_complete_hashed_manifest_and_rooted_archive(

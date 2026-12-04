@@ -265,10 +265,19 @@ def _smoke(package: Path, payload: Path, *, speech: bool) -> None:
         )
         if shape != "server":
             _run(
-                [str(python), "-c", "import desktop.main, webview, pythoncom, win32api"],
+                [
+                    str(initial / "runtime" / "vBot.Desktop.exe"),
+                    "-c",
+                    "from desktop.main import load_webview\n"
+                    "load_webview()\n"
+                    "import pythoncom, win32api\n"
+                    "from resources.extensions.computer_use import windows_target, _uia_worker\n"
+                    "from webview.platforms import winforms",
+                ],
                 environment,
                 temporary,
                 transcript,
+                timeout=30,
             )
             _run(
                 [
