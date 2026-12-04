@@ -448,6 +448,11 @@ async def test_a_limited_pattern_search_identifies_the_first_unchecked_line(
     assert extracted["data"]["search_complete"] is False
     assert "Extracted text" in content(extracted)
 
+    # Python word characters include superscript digits and exclude combining marks.
+    path.write_text("e\u0301\nx\u00b2\n", encoding="utf-8")
+    words = await dispatch(project, {**arguments, "pattern": r"^\w+$"})
+    assert "2| x\u00b2" in content(words) and "1| " not in content(words)
+
     # Exact-size files finish, including lone CR; the next byte triggers an
     # incomplete result, even in an encoding with fewer characters than bytes.
     monkeypatch.setattr(_read_pattern, "_INPUT_LIMIT", 8)

@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import re
 import time
 from collections import deque
-from collections.abc import Buffer, Iterable, Iterator
-from typing import IO, TYPE_CHECKING, override
+from collections.abc import Buffer, Generator, Iterable, Iterator
+from contextlib import closing
+from itertools import chain
+from typing import IO, override
 
+from core.tools._read_regex import RegexWorker
 from core.tools._read_text import (
     _INVALID_UTF8,
     _TEXT_STREAM_CHUNK_CHARACTERS,
@@ -28,9 +32,6 @@ from core.tools._read_text import (
 from core.tools._ssh_files import FileTarget
 from core.tools.arguments import optional_int
 from core.tools.tools import JsonObject
-
-if TYPE_CHECKING:
-    from regex import Pattern
 
 # Limits on raw input and decoded characters also cover encodings that consume
 # many bytes per character or expand their input, and decoder diagnostic ranges.
@@ -128,24 +129,85 @@ def _complete_lines(chunks: Iterable[str], *, strip_bom: bool) -> Iterator[str]:
         yield "".join(parts)
 
 
-def _compile(pattern: str, ignore_case: bool) -> tuple[Pattern[str], str]:
-    # Validate with the Tool's Python syntax before using the timeout-capable
-    # engine, which would accept additional syntax that used to match literally.
-    import regex
-
+def _compile(pattern: str, ignore_case: bool) -> tuple[re.Pattern[str], str]:
     if len(pattern) > _PATTERN_LIMIT:
         raise ValueError(f"pattern exceeds {_PATTERN_LIMIT} characters. Use a shorter pattern.")
-    note = ""
+    flags = re.IGNORECASE if ignore_case else 0
     try:
         try:
-            re.compile(pattern, re.IGNORECASE if ignore_case else 0)
+            return re.compile(pattern, flags), ""
         except re.error:
-            pattern = re.escape(pattern)
-            note = " (as plain text: it is not a valid regex)"
-        flags = regex.VERSION0 | regex.IGNORECASE if ignore_case else regex.VERSION0
-        return regex.compile(pattern, flags), note
-    except (regex.error, OverflowError, RecursionError) as error:
+            return re.compile(
+                re.escape(pattern), flags
+            ), " (as plain text: it is not a valid regex)"
+    except (OverflowError, RecursionError) as error:
         raise ValueError("This pattern cannot be searched. Use a simpler pattern.") from error
+
+
+def _searched_lines(
+    compiled: re.Pattern[str], lines: Iterable[str], first: int, deadline: float
+) -> Generator[tuple[int, str, bool]]:
+    """Deliver confirmed matches and stop the matcher before returning on any exit."""
+    numbered = enumerate(lines, start=1)
+    # Skipped lines still consume the input and clock budgets, but never need a match.
+    for number, text in numbered:
+        if number >= first:
+            break
+        if time.monotonic() >= deadline:
+            raise _SearchLimitError("the search reached its time limit")
+        yield number, text, False
+    else:
+        return
+    selected = chain(((number, text),), numbered)
+    literal = compiled.pattern
+    if compiled.flags == re.UNICODE and re.escape(literal) == literal:
+        # A case-sensitive literal has exactly Python's substring semantics, and
+        # both operands are bounded. No backtracking engine or child is needed.
+        for number, text in selected:
+            if time.monotonic() >= deadline:
+                raise _SearchLimitError("the search reached its time limit")
+            yield number, text, literal in text.replace(_INVALID_UTF8, "\ufffd")
+        return
+
+    # This renderer is synchronous on the admitted Tool worker. A private loop
+    # gives its subprocess deadline-aware pipes on Windows as well as POSIX.
+    with asyncio.Runner() as runner:
+        worker = RegexWorker(compiled, deadline=deadline, match_seconds=_MATCH_SECONDS)
+
+        def search(batch: list[tuple[int, str]]) -> Iterator[tuple[int, str, bool]]:
+            values = [line.replace(_INVALID_UTF8, "\ufffd") for _, line in batch]
+            results, stopped = runner.run(worker.search(values))
+            for (number, line), matched in zip(batch, results, strict=False):
+                yield number, line, bool(matched)
+            if stopped:
+                raise _SearchLimitError(stopped)
+
+        try:
+            try:
+                runner.run(worker.start())
+            except OSError as error:
+                raise _SearchLimitError("the search worker could not start") from error
+            batch: list[tuple[int, str]] = []
+            characters = 0
+            while True:
+                try:
+                    number, text = next(selected)
+                except (StopIteration, _SearchLimitError) as end:
+                    if batch:
+                        yield from search(batch)
+                    if isinstance(end, _SearchLimitError):
+                        raise
+                    return
+                batch.append((number, text))
+                characters += len(text)
+                if len(batch) >= 512 or characters >= _TEXT_STREAM_CHUNK_CHARACTERS:
+                    yield from search(batch)
+                    batch.clear()
+                    characters = 0
+        except TimeoutError:
+            raise _SearchLimitError("the search reached its time limit") from None
+        finally:
+            runner.run(worker.close())
 
 
 def _render_matches(
@@ -215,40 +277,29 @@ def _render_matches(
     unsearched_line = 1
     incomplete = ""
     try:
-        for number, text in enumerate(lines, start=1):
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise _SearchLimitError("the search reached its time limit")
-            if number < context_start:
+        with closing(_searched_lines(compiled, lines, context_start, deadline)) as searched:
+            for number, text, matched in searched:
                 unsearched_line = number + 1
-                continue
-            try:
-                matched = compiled.search(
-                    text.replace(_INVALID_UTF8, "\ufffd"), timeout=min(_MATCH_SECONDS, remaining)
-                )
-            except TimeoutError:
-                raise _SearchLimitError("the pattern reached its time limit") from None
-            unsearched_line = number + 1
-            if number < position.line:
-                # A previous page can end in a match's trailing context. Recover the
-                # remaining window without counting the match or showing earlier lines.
+                if number < position.line:
+                    # A previous page can end in a match's trailing context. Recover the
+                    # remaining window without counting the match or showing earlier lines.
+                    if matched:
+                        after = number + context - position.line + 1
+                    continue
                 if matched:
-                    after = number + context - position.line + 1
-                continue
-            if matched:
-                matches += 1
-                if resume_at is None:
-                    for previous_number, previous in before:
-                        show(previous_number, previous)
-                before.clear()
-                show(number, text)
-                after = context
-            elif after:
-                show(number, text)
-                after -= 1
-            elif context and resume_at is None:
-                start = position.character - 1 if number == position.line else 0
-                before.append((number, text[: start + _MATCH_LINE_CHARACTERS + 1]))
+                    matches += 1
+                    if resume_at is None:
+                        for previous_number, previous in before:
+                            show(previous_number, previous)
+                    before.clear()
+                    show(number, text)
+                    after = context
+                elif after:
+                    show(number, text)
+                    after -= 1
+                elif context and resume_at is None:
+                    start = position.character - 1 if number == position.line else 0
+                    before.append((number, text[: start + _MATCH_LINE_CHARACTERS + 1]))
 
     except _SearchLimitError as error:
         incomplete = (
