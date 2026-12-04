@@ -11,8 +11,6 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Self
 
-from jsonschema import Draft202012Validator
-
 from core.memory import DEFAULT_MEMORY_PROMPT_MODE, MemoryPromptMode
 from core.secrets.agent_secrets import SINK_CLASSES
 from core.tools._tool_context import ToolContext, ToolHandler, ToolPreflight
@@ -25,6 +23,7 @@ from core.tools.availability import (
 )
 from core.tools.contracts import JsonObject, ToolContract, compile_tool_contract
 from core.utils.errors import VBotError
+from core.utils.json_schema import check_schema
 
 ToolReadinessPredicate = Callable[[], bool]
 # What a Tool's ``announce_changes`` can name: its description, any part of its
@@ -399,7 +398,7 @@ def _checked_unadvertised_parameters(
             raise ValueError("unadvertised_parameters must map parameter names to schemas")
         if name in advertised:
             raise ValueError(f"unadvertised parameter is also advertised: {name}")
-        Draft202012Validator.check_schema(schema)
+        check_schema(schema)
     return copy.deepcopy(parameters)
 
 

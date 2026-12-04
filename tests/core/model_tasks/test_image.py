@@ -370,7 +370,7 @@ async def test_generate_logs_provider_error_at_warning_without_traceback(
 
     with (
         patch(
-            "core.model_tasks.image.ProviderImageClient.from_runtime",
+            "core.model_tasks.image_providers.ProviderImageClient.from_runtime",
             return_value=failing_client,
             side_effect=ProviderError("rate limited") if phase == "preparation" else None,
         ),
@@ -399,7 +399,7 @@ async def test_generate_redacts_pinned_account_from_error_and_log(
 
     with (
         patch(
-            "core.model_tasks.image.ProviderImageClient.from_runtime",
+            "core.model_tasks.image_providers.ProviderImageClient.from_runtime",
             return_value=failing_client,
         ),
         caplog.at_level(logging.WARNING, logger="vbot.image"),
@@ -427,7 +427,7 @@ async def test_generate_preserves_unknown_provider_outcome(
 
     with (
         patch(
-            "core.model_tasks.image.ProviderImageClient.from_runtime",
+            "core.model_tasks.image_providers.ProviderImageClient.from_runtime",
             return_value=failing_client,
         ),
         caplog.at_level(logging.WARNING, logger="vbot.image"),
@@ -559,7 +559,9 @@ async def test_generate_applies_call_choices_over_settings(
     service = ImageService(model_tasks, cast(Any, object()))
     client = _RecordingImageClient()
 
-    with patch("core.model_tasks.image.ProviderImageClient.from_runtime", return_value=client):
+    with patch(
+        "core.model_tasks.image_providers.ProviderImageClient.from_runtime", return_value=client
+    ):
         await service.generate("a cat", call_options=call_options)
 
     assert (client.options, client.prompt) == (wire_options, "a cat")
@@ -571,7 +573,7 @@ async def test_generate_refuses_a_choice_the_model_lacks_before_any_request() ->
     service = ImageService(_RoutingModelTasks(model), cast(Any, object()))
 
     with (
-        patch("core.model_tasks.image.ProviderImageClient.from_runtime") as client,
+        patch("core.model_tasks.image_providers.ProviderImageClient.from_runtime") as client,
         pytest.raises(ImageOptionError, match="Pass one of 1:1, 16:9"),
     ):
         await service.generate("a cat", call_options={"aspect_ratio": "21:9"})
@@ -593,7 +595,9 @@ async def test_generate_reports_only_a_revision_that_changes_the_prompt(
     service = ImageService(_RoutingModelTasks(_image_model({})), cast(Any, object()))
     client = _RecordingImageClient(revised_prompt)
 
-    with patch("core.model_tasks.image.ProviderImageClient.from_runtime", return_value=client):
+    with patch(
+        "core.model_tasks.image_providers.ProviderImageClient.from_runtime", return_value=client
+    ):
         result = await service.generate("a cat")
 
     assert result.images[0].revised_prompt == reported
@@ -610,7 +614,9 @@ async def test_generate_loads_any_reachable_local_source_image(tmp_path: Path) -
     service = ImageService(model_tasks, cast(Any, object()))
     client = _RecordingImageClient()
 
-    with patch("core.model_tasks.image.ProviderImageClient.from_runtime", return_value=client):
+    with patch(
+        "core.model_tasks.image_providers.ProviderImageClient.from_runtime", return_value=client
+    ):
         await service.generate("make it rainy", source_paths=[source])
 
     assert len(client.input_images) == 1
@@ -628,7 +634,9 @@ async def test_generate_gives_extensionless_source_a_provider_filename(tmp_path:
     service = ImageService(model_tasks, cast(Any, object()))
     client = _RecordingImageClient()
 
-    with patch("core.model_tasks.image.ProviderImageClient.from_runtime", return_value=client):
+    with patch(
+        "core.model_tasks.image_providers.ProviderImageClient.from_runtime", return_value=client
+    ):
         await service.generate("make it rainy", source_paths=[source])
 
     assert client.input_images[0].filename == "attachment-blob.jpg"

@@ -1,4 +1,7 @@
 <script>
+  import '../styles/settings.css';
+  import '$lib/i18n/installViews.js';
+  import '../styles/projects.css';
   import SecondaryPane from './ui/SecondaryPane.svelte';
   import { t } from '$lib/i18n.js';
   import ContributionSurface from './extensions/ContributionSurface.svelte';

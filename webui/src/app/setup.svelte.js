@@ -11,6 +11,7 @@ export function createAppSetup(context) {
   let lastRefreshToken = null;
   let lastSetupToken = null;
   let settingsRequest = 0;
+  let pendingSettings = null;
   let setupRequest = 0;
   let disposed = false;
   let evaluated = false;
@@ -33,11 +34,22 @@ export function createAppSetup(context) {
     }
   }
 
-  async function readSettings() {
+  function readSettings() {
+    const token = context.modelsRefreshToken;
+    if (pendingSettings && pendingSettings.token === token)
+      return pendingSettings.read;
     const request = ++settingsRequest;
+    const read = fetchSettings(request).finally(() => {
+      if (request === settingsRequest) pendingSettings = null;
+    });
+    pendingSettings = { token, read };
+    return read;
+  }
+
+  async function fetchSettings(request) {
     const result = await getSettings();
     if (disposed) return null;
-    if (request !== settingsRequest) return settings ?? result;
+    if (request !== settingsRequest) return pendingSettings?.read ?? settings;
     settings = result;
     setApplicationTimeZone(result?.general?.timezone);
     applyAppearanceSettings(result?.appearance);
@@ -99,7 +111,12 @@ export function createAppSetup(context) {
       // still loading. Its earlier reply must not restore global preferences.
       if (disposed) return;
       settingsRequest += 1;
+      pendingSettings = null;
       settings = value;
+    },
+    refreshSettings() {
+      pendingSettings = null;
+      return readSettings().catch(() => {});
     },
     readSettings,
     get state() {

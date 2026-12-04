@@ -18,11 +18,13 @@ import json
 import unicodedata
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
-from jsonschema import Draft202012Validator
+if TYPE_CHECKING:
+    from jsonschema import Draft202012Validator
 
 from .config import CONNECTION_ID_PATTERN, validate_connection
 
@@ -53,7 +55,13 @@ ENTRY_SCHEMA: dict[str, Any] = {
     "required": ["id", "name", "description", "category", "url", "auth"],
     "additionalProperties": False,
 }
-_ENTRY_VALIDATOR = Draft202012Validator(ENTRY_SCHEMA)
+
+
+@cache
+def _validator() -> Draft202012Validator:
+    from jsonschema import Draft202012Validator
+
+    return Draft202012Validator(ENTRY_SCHEMA)
 
 
 @dataclass(frozen=True)
@@ -131,7 +139,7 @@ def load_connectors(path: Path = CATALOG_PATH) -> ConnectorCatalog:
 
 def _entry_problem(item: Any) -> str | None:
     """Why *item* is not a usable catalog entry, or ``None``."""
-    errors = list(_ENTRY_VALIDATOR.iter_errors(item))
+    errors = list(_validator().iter_errors(item))
     if errors:
         paths = ["/".join(map(str, error.absolute_path)) or "entry" for error in errors]
         return f"Invalid catalog entry at: {', '.join(paths)}"

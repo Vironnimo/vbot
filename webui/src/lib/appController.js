@@ -248,8 +248,9 @@ export function createAppController({
   }
 
   function applyDataStoreStatus(result) {
-    state.dataStoreIncident = result?.incidents?.[0] ?? null;
-    state.secretStore = result?.secrets ?? null;
+    if (Array.isArray(result?.incidents))
+      state.dataStoreIncident = result.incidents[0] ?? null;
+    if (result?.secrets) state.secretStore = result.secrets;
   }
 
   async function loadDataStoreStatus() {
@@ -259,7 +260,9 @@ export function createAppController({
     if (pendingAcknowledgement) await pendingAcknowledgement.catch(() => {});
     if (destroyed || revision !== dataStoreRevision) return;
     try {
-      const result = await readDataStoreStatus();
+      const result = await readDataStoreStatus({
+        noticesOnly: isPlainObject(state.connectionSnapshot?.app),
+      });
       if (destroyed || revision !== dataStoreRevision) return;
       applyDataStoreStatus(result);
     } catch {
@@ -392,16 +395,27 @@ export function createAppController({
       state.sessionActivity = sessionActivityFromSnapshot(
         event.session_activity,
       );
+      const shell = event.app;
+      if (Array.isArray(shell?.activities)) {
+        activityRevision += 1;
+        state.backgroundActivity = shell.activities;
+      }
+      if (isPlainObject(shell?.application_update)) {
+        applicationUpdateRevision += 1;
+        state.applicationUpdate = shell.application_update;
+      }
       const refreshOwners = [
         loadDataStoreStatus,
-        loadApplicationUpdate,
         loadModelFavorites,
-        loadBackgroundActivity,
         () => onReloadExtensionPages({ replacePending: true }),
-        onCheckWebuiBuild,
+        () => onCheckWebuiBuild(shell?.webui_build_id),
         () => onComputersChanged({ replacePending: true }),
         refreshPermissionProfiles,
       ];
+      if (!Array.isArray(shell?.activities))
+        refreshOwners.push(loadBackgroundActivity);
+      if (!isPlainObject(shell?.application_update))
+        refreshOwners.push(loadApplicationUpdate);
       if (
         event.replay_status === CONNECTION_REPLAY_STATUS_GAP ||
         event.replay_status === CONNECTION_REPLAY_STATUS_EPOCH_CHANGED
@@ -513,6 +527,12 @@ export function createAppController({
       return;
     }
     if (event.type === 'activity_status') {
+      const snapshot = state.connectionSnapshot;
+      if (
+        Array.isArray(snapshot?.app?.activities) &&
+        event.sequence <= snapshot.last_sequence
+      )
+        return;
       activityRevision += 1;
       const activities = event.payload?.activities;
       state.backgroundActivity = Array.isArray(activities) ? activities : [];

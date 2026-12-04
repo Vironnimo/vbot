@@ -1,4 +1,6 @@
 <script>
+  import '../styles/settings.css';
+  import '$lib/i18n/installViews.js';
   import { onMount, tick, untrack } from 'svelte';
   import brandMark from '../assets/vbot-mark.webp?inline';
 

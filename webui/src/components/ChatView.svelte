@@ -369,6 +369,9 @@
 
   // The composer footer's Project, Model and thinking effort.
   const sessionSettings = createSessionSettings({
+    get historyError() {
+      return chatState.historyError;
+    },
     get active() {
       return active && !boundSession;
     },
@@ -636,8 +639,8 @@
       await chatController.listFiles(agentId, { ...scope, ...request });
   });
   // The model catalog is global (not agent/session-scoped). The composer
-  // fetches it when `/model ` is typed, the footer when it first shows and
-  // whenever its Model picker opens.
+  // fetches it for `/model `. The footer reads it after the first timeline
+  // (or on a draft) and refreshes it when the Model picker opens.
   async function loadModelCatalog() {
     const [modelsResult, connectionsResult] = await Promise.all([
       listModels(),

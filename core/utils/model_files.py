@@ -26,8 +26,10 @@ from contextlib import nullcontext
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-import httpx
+if TYPE_CHECKING:
+    import httpx
 
 from core.utils.file_status import stat_or_none
 
@@ -79,6 +81,8 @@ class ModelFilesCancelledError(Exception):
 
 def open_client() -> httpx.Client:
     """The HTTP client downloads use; tests replace it with a fake transport."""
+    import httpx
+
     from core.utils.tls import shared_ssl_context
 
     return httpx.Client(
@@ -246,6 +250,8 @@ def _download(
     report: Callable[[int], None],
 ) -> None:
     """Download one file to ``<name>.part``, resuming it, then verify and rename."""
+    import httpx
+
     partial = target.with_name(target.name + ".part")
     url = item.url or f"{_HUB_URL}/{model.repo}/resolve/{model.revision}/{item.path}"
     last = _ATTEMPTS - 1

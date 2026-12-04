@@ -114,21 +114,20 @@ class PortalServer:
         self._tls = tls
         self.own_ports = frozenset({own_port})
         self._listeners: dict[str, _Listener] = {}
-        # Keep connection pooling without a client cookie jar. Only cookies
-        # carried by this browser and scoped to this Portal reach the app.
-        self._transport = (
-            transport
-            if transport is not None
-            else httpx.AsyncHTTPTransport(
-                trust_env=False,
-                # The app is always plain HTTP on this computer: a context without CA
-                # parsing, which a bare client would do on the Event Loop.
-                verify=ssl_context_for(_UPSTREAM_ORIGIN),
-            )
-        )
+        self._transport = transport
         # Per Portal, the kind of failure its requests last logged: a failing app
         # logs once, not once per request, and once more when it answers again.
         self._request_failures = LoggedConditions()
+
+    @property
+    def transport(self) -> httpx.AsyncBaseTransport:
+        # The first forwarded request opens the shared pool. Keep browser cookies
+        # scoped to their Portal rather than collecting them in an HTTP client.
+        if self._transport is None:
+            self._transport = httpx.AsyncHTTPTransport(
+                trust_env=False, verify=ssl_context_for(_UPSTREAM_ORIGIN)
+            )
+        return self._transport
 
     async def open(self, portal_id: str, target_port: int) -> int:
         app = _PortalApp(self, portal_id, target_port)
@@ -152,7 +151,8 @@ class PortalServer:
             _done, stuck = await asyncio.wait(tasks, timeout=_CLOSE_TIMEOUT_SECONDS)
             for task in stuck:
                 task.cancel()
-        await self._transport.aclose()
+        if self._transport is not None:
+            await self._transport.aclose()
 
 
 class _Listener:
@@ -445,7 +445,7 @@ class _PortalApp:
         return f"{scheme}://localhost:{self._target_port}{path}" + (f"?{query}" if query else "")
 
     async def _forward_http(self, scope: Scope, receive: Receive, send: Send, query: str) -> None:
-        transport = self._server._transport
+        transport = self._server.transport
         has_body = bool(_header_values(scope, b"transfer-encoding")) or any(
             value.strip() not in {b"", b"0"} for value in _header_values(scope, b"content-length")
         )

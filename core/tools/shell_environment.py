@@ -51,8 +51,10 @@ from __future__ import annotations
 
 import contextlib
 import importlib.resources
+import importlib.util
 import io
 import os
+import stat
 import struct
 import sys
 import sysconfig
@@ -394,6 +396,27 @@ def provide_instance_command(
     return CliLaunchers(instance=directory, reviewed=reviewed)
 
 
+def _write_cli_script(
+    path: Path, text: str, *, newline: str = "\n", executable: bool = False
+) -> None:
+    from core.utils.atomic import atomic_write_bytes
+
+    data = text.replace("\n", newline).encode("utf-8")
+    try:
+        with path.open("rb") as current:
+            if current.read(len(data) + 1) == data:
+                if (
+                    executable
+                    and os.name != "nt"
+                    and stat.S_IMODE(os.fstat(current.fileno()).st_mode) != 0o755
+                ):
+                    path.chmod(0o755)
+                return
+    except FileNotFoundError:
+        pass
+    atomic_write_bytes(path, data, mode=0o755 if executable else None)
+
+
 def _write_instance_cli(
     directory: Path, data_dir: Path, port: int, interpreter: str, cli: Path
 ) -> None:
@@ -402,24 +425,22 @@ def _write_instance_cli(
     if os.name == "nt":
         # PowerShell runs vbot.ps1 in preference to vbot.cmd and passes each argument
         # unchanged; cmd.exe and programs that start vbot through cmd use the .cmd.
-        (directory / "vbot.ps1").write_text(
-            _powershell_command(data, port, python, script), encoding="utf-8"
+        _write_cli_script(
+            directory / "vbot.ps1", _powershell_command(data, port, python, script), newline="\r\n"
         )
-        (directory / "vbot.cmd").write_text(
-            _cmd_command(data, port, python, script), encoding="utf-8", newline="\r\n"
+        _write_cli_script(
+            directory / "vbot.cmd", _cmd_command(data, port, python, script), newline="\r\n"
         )
         _write_launcher(directory / "vbot.exe", data, port, python, script)
         # Git Bash finds a file without extension before an installation's vbot.exe.
         python, script = Path(python).as_posix(), Path(script).as_posix()
-    sh = directory / "vbot"
-    sh.write_text(
+    _write_cli_script(
+        directory / "vbot",
         "#!/bin/sh\n"
         f"VBOT_DATA_DIR={_sh_quote(data)} VBOT_SERVER_PORT={port} "
         f'exec {_sh_quote(python)} {_sh_quote(script)} "$@"\n',
-        encoding="utf-8",
-        newline="\n",
+        executable=True,
     )
-    sh.chmod(0o755)
 
 
 def _ps_quote(value: str) -> str:
@@ -431,22 +452,21 @@ def _write_reviewed_cli(directory: Path, interpreter: str, cli: Path, *, install
     flags = "-I -B" if installed else "-E -B"
     if os.name == "nt":
         call = f"& {_ps_quote(interpreter)} {flags} {_ps_quote(str(cli))} @args"
-        (directory / "vbot.ps1").write_text(
+        _write_cli_script(
+            directory / "vbot.ps1",
             f'if (-not $env:{SHELL_CLI_ENV}) {{ throw "The CLI grant is missing." }}\n'
             f"if ($MyInvocation.ExpectingInput) {{ $input | {call} }} else {{ {call} }}\n"
             "exit $LASTEXITCODE\n",
-            encoding="utf-8",
+            newline="\r\n",
         )
     else:
-        command = directory / "vbot"
-        command.write_text(
+        _write_cli_script(
+            directory / "vbot",
             "#!/bin/sh\n"
             f': "${{{SHELL_CLI_ENV}:?The CLI grant is missing.}}"\n'
             f'exec {_sh_quote(interpreter)} {flags} {_sh_quote(str(cli))} "$@"\n',
-            encoding="utf-8",
-            newline="\n",
+            executable=True,
         )
-        command.chmod(0o755)
 
 
 def _powershell_command(data: str, port: int, python: str, script: str) -> str:
@@ -529,6 +549,13 @@ def _console_launcher() -> bytes | None:
     else:
         name = "t64.exe"
     try:
+        # Locate the installed launcher without importing pip's CLI or distlib.
+        # A non-filesystem package loader still supplies the resource API.
+        spec = importlib.util.find_spec("pip")
+        if spec is None:
+            return None
+        if spec.origin and Path(spec.origin).is_file():
+            return (Path(spec.origin).parent / "_vendor" / "distlib" / name).read_bytes()
         return importlib.resources.files("pip._vendor.distlib").joinpath(name).read_bytes()
     except ImportError, OSError:
         return None

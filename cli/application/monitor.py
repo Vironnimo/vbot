@@ -36,20 +36,13 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import urlencode
 
-import httpx
-from websockets.asyncio.client import ClientConnection, connect
-from websockets.exceptions import ConnectionClosed, InvalidHandshake
-
 from cli._server_target import HEALTH_PATH, HealthProbeResult, ServerInstance, health_result
-from cli.rpc_client import RPC_PATH
-from cli.server_client import (
-    WEBSOCKET_REFUSALS,
-    DeviceSignIn,
-    http_options,
-    websocket_target,
-)
 
 if TYPE_CHECKING:
+    import httpx
+    from websockets.asyncio.client import ClientConnection
+
+    from cli.server_client import DeviceSignIn
     from cli.server_management import ServerState
 
 _LOGGER = logging.getLogger("vbot.application.monitor")
@@ -197,6 +190,10 @@ class ServerMonitor:
     async def rpc(self, method: str, params: dict[str, Any]) -> dict[str, Any] | None:
         """Call one RPC on the monitored server; ``None`` for any failure."""
 
+        import httpx
+
+        from cli.rpc_client import RPC_PATH
+
         url, client, target = self._status.url, self._client, self._client_target
         if url is None or client is None or target is None or target.url != url:
             return None
@@ -236,6 +233,10 @@ class ServerMonitor:
     async def _use(self, target: ServerInstance) -> httpx.AsyncClient:
         """The HTTP client for ``target``, replacing the client of an earlier target."""
 
+        import httpx
+
+        from cli.server_client import http_options
+
         if self._client is None or self._client_target != target:
             if self._client is not None:
                 await self._client.aclose()
@@ -246,6 +247,10 @@ class ServerMonitor:
         return self._client
 
     async def _follow(self) -> None:
+        from websockets.asyncio.client import connect
+
+        from cli.server_client import websocket_target
+
         delay = 0.0
         cursor: tuple[str, int] | None = None
         lost_at = 0.0
@@ -324,6 +329,10 @@ class ServerMonitor:
     async def _hello(connection: ClientConnection) -> dict[str, Any] | None:
         """The server's ``connection_ready`` frame; ``_StreamRefusedError`` for 4401/4403/4503."""
 
+        from websockets.exceptions import ConnectionClosed
+
+        from cli.server_client import WEBSOCKET_REFUSALS
+
         try:
             hello = json.loads(await asyncio.wait_for(connection.recv(), timeout=10))
         except ConnectionClosed as closed:
@@ -340,6 +349,8 @@ class ServerMonitor:
     async def _stream(
         self, url: str, connection: ClientConnection, cursor: tuple[str, int] | None
     ) -> tuple[str, int] | None:
+        from websockets.exceptions import ConnectionClosed
+
         retarget = (
             None
             if self._local
@@ -376,6 +387,9 @@ class ServerMonitor:
                 return
 
     async def _classify_failure(self, url: str, error: Exception) -> None:
+        import httpx
+        from websockets.exceptions import InvalidHandshake
+
         if isinstance(error, ConnectionRefusedError):
             self._set_status(MonitorStatus(url=url, connection=self._classify_refusal(error)))
             return
@@ -412,6 +426,8 @@ class ServerMonitor:
 
     def _classify_silence(self, error: httpx.RequestError) -> str:
         """Tell a busy server from an unreachable target without probing it again."""
+
+        import httpx
 
         if self._classify is None:
             return "unreachable"

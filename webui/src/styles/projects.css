@@ -581,14 +581,6 @@
 }
 
 @media (max-width: 640px) {
-  .projects-view .projects-layout {
-    flex-direction: column;
-  }
-
-  .projects-view .project-list-pane {
-    max-height: min(220px, 32vh);
-  }
-
   .projects-view .projects-team-header,
   .projects-view .projects-finding,
   .projects-view .s-group > .projects-file-add {

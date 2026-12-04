@@ -1,4 +1,6 @@
 <script>
+  import '../../styles/settings.css';
+  import '$lib/i18n/installViews.js';
   // The Desktop app's saved servers. A server is a host and port reached over
   // HTTP, or an https:// address (its own port, 443 by default); the Desktop
   // keys both by scheme, host and port and hands https servers over with the

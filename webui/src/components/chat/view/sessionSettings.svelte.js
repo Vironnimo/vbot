@@ -369,17 +369,23 @@ export function createSessionSettings(context) {
     };
   }
 
-  // The Model catalog is read once the footer first shows, then again
-  // whenever the Model picker opens.
+  // Let the first timeline settle before loading footer capabilities. The
+  // Model picker can request its catalog immediately, including during recovery.
   $effect(() => {
     if (!context.active || !current || catalogRequested) {
       return;
     }
-    catalogRequested = true;
+    if (
+      current.kind === 'session' &&
+      !context.target.activeSessionState?.historyLoaded &&
+      !context.historyError
+    )
+      return;
     untrack(() => void loadCatalog().catch(() => {}));
   });
 
   async function loadCatalog() {
+    catalogRequested = true;
     const requestId = ++catalogRequestId;
     try {
       const result = await context.loadModelCatalog();

@@ -6,17 +6,20 @@ Extension's database.
 
 from __future__ import annotations
 
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
 from core.database import (
+    DatabaseError,
     DatabaseUnavailableError,
     acknowledge_incident,
+    active_incidents,
     create_data_snapshot,
     data_store_status,
 )
 from core.database.snapshots import read_snapshot_health, read_snapshot_summary
-from core.secrets import secret_store_health
+from core.secrets import SecretStoreError, secret_store_health
 from core.utils.workers import BoundedWorkerPool
 from server.events import RESOURCE_KIND_DATA_STORE
 from server.rpc.dispatcher import RpcMethodHandler
@@ -43,13 +46,31 @@ def _status(runtime: Any, data_dir: Path) -> JsonObject:
     )
 
 
+def _notices(runtime: Any, data_dir: Path) -> JsonObject:
+    # Omit an unreadable projection so the shell can keep its last known warning.
+    notices: JsonObject = {}
+    with suppress(DatabaseError):
+        notices["incidents"] = active_incidents(data_dir)
+    with suppress(OSError, SecretStoreError):
+        notices["secrets"] = secret_store_health(runtime.storage.secrets)
+    return notices
+
+
 async def _data_store_status(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(params, rpc_request_fields("data_store.status"), "data_store.status")
     verify_search = params.get("verify_search", False)
     if not isinstance(verify_search, bool):
         raise RpcError(RPC_ERROR_INVALID_REQUEST, "params.verify_search must be a boolean")
+    notices_only = params.get("notices_only", False)
+    if not isinstance(notices_only, bool) or (notices_only and verify_search):
+        raise RpcError(
+            RPC_ERROR_INVALID_REQUEST,
+            "notices_only must be boolean and cannot be combined with verify_search",
+        )
     try:
         runtime, data_dir = _runtime(state)
+        if notices_only:
+            return await _DATA_STORE_WORKERS.run(_notices, runtime, data_dir)
         if verify_search:
             await runtime.chat_sessions.run_async(runtime.chat_sessions.fts_health)
         return await _DATA_STORE_WORKERS.run(_status, runtime, data_dir)

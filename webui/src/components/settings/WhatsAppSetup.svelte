@@ -113,21 +113,17 @@
           <p role="status">{t('settings.channels.whatsapp.installing')}</p>
         {:else if !status.installed}
           <p>
-            {t(
-              enabled
-                ? 'settings.channels.whatsapp.disableForSetup'
-                : 'settings.channels.whatsapp.notInstalled',
-            )}
+            {enabled
+              ? t('settings.channels.whatsapp.disableForSetup')
+              : t('settings.channels.whatsapp.notInstalled')}
           </p>
         {:else if status.state === 'connected'}
           <p role="status">{t('settings.channels.whatsapp.connected')}</p>
         {:else if status.state === 'account_choice'}
           <p role="status">
-            {t(
-              status.legacy
-                ? 'settings.channels.whatsapp.legacyChoice'
-                : 'settings.channels.whatsapp.accountChoice',
-            )}
+            {status.legacy
+              ? t('settings.channels.whatsapp.legacyChoice')
+              : t('settings.channels.whatsapp.accountChoice')}
           </p>
         {:else if status.qr_image}
           <p>{t('settings.channels.whatsapp.scan')}</p>

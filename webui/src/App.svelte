@@ -3,6 +3,8 @@
     import('./components/extensions/ContributionPreferences.svelte');
   import { t } from '$lib/i18n.js';
 
+  const loadSessionPopup = () =>
+    import('./components/chat/SessionPopup.svelte');
   const loadChangelogDialog = () => import('./app/ChangelogDialog.svelte');
   const loadOnboardingView = () => import('./components/OnboardingView.svelte');
   const loadExtensionPage = () => import('./components/ExtensionPage.svelte');
@@ -90,9 +92,8 @@
   import Button from './components/ui/Button.svelte';
   import LazyContent from './components/ui/LazyContent.svelte';
   import ExtensionRequests from './components/ExtensionRequests.svelte';
-  import LiveVoice from './components/LiveVoice.svelte';
+  import LiveVoice from './components/voice/LiveVoiceHost.svelte';
   import ChatWorkspace from './components/ChatWorkspace.svelte';
-  import SessionPopup from './components/chat/SessionPopup.svelte';
   import { createAppChats, provideAppChats } from '$lib/appChats.svelte.js';
   import { qualifyAgentAddress } from '$lib/agentAddress.js';
   import { appearancePrefs } from '$lib/appearancePrefs.svelte.js';
@@ -156,7 +157,7 @@
   import { createAppAutosave } from './app/autosave.svelte.js';
   import AutosaveTransitionPrompt from './app/AutosaveTransitionPrompt.svelte';
   import { createAppChatNavigation } from './app/chatNavigation.svelte.js';
-  import './styles/app.css';
+  import './styles/shell.css';
 
   const navigationItems = NAVIGATION_ITEMS;
   setContext('pathServices', {
@@ -551,12 +552,14 @@
 
   let webuiBuildCheckRevision = 0;
   // Every (re)connection may follow an update that replaced the served WebUI.
-  const checkWebuiBuild = async () => {
+  const checkWebuiBuild = async (servedBuildId) => {
     const revision = ++webuiBuildCheckRevision;
     const version = appControllerState.connectionSnapshot?.server?.version;
     appNotices.connectionOpened();
     try {
-      const outdated = await isWebuiOutdated(getServedWebuiBuild);
+      const outdated = await isWebuiOutdated(
+        servedBuildId ? () => servedBuildId : getServedWebuiBuild,
+      );
       if (revision !== webuiBuildCheckRevision) return;
       appControllerState.webuiOutdated = outdated;
       if (!outdated && !desktop.restartOffered) {
@@ -657,7 +660,10 @@
     onRecoverInitialAgents: selection.recoverInitialAgents,
     onReloadExtensionPages: extensions.loadExtensionPages,
     onExtensionChange: extensions.publishChange,
-    onPublicResourceChange: extensions.publicChange,
+    onPublicResourceChange(kind) {
+      if (kind === 'settings') void setup.refreshSettings();
+      extensions.publicChange(kind);
+    },
     onScheduleSessionChange: schedules.sessionChanged,
     onExtensionResourceChange: extensions.publishResourceChange,
     onExtensionNotification: extensions.notify,
@@ -715,7 +721,7 @@
 
     // Load the project list for the chat dropdown (best-effort; the chat works
     // identity-only when this fails).
-    void selection.loadProjects().finally(chatNavigation.settleInitialProjects);
+    void selection.loadProjects();
     // Voice routing and other non-Chat views also consume the shared Agent
     // roster, so seed it at app mount instead of relying on ChatView having
     // mounted first.
@@ -1099,12 +1105,16 @@
     {/if}
   </ToastStack>
   {#each appChats.popups as popup (popup.instance)}
-    <SessionPopup
-      {popup}
-      active={popup === appChats.popup}
-      onClose={() => appChats.dismiss(popup.instance)}
-      onOpenFull={expandSessionPopup}
-    />
+    <LazyContent load={loadSessionPopup}>
+      {#snippet children(SessionPopup)}
+        <SessionPopup
+          {popup}
+          active={popup === appChats.popup}
+          onClose={() => appChats.dismiss(popup.instance)}
+          onOpenFull={expandSessionPopup}
+        />
+      {/snippet}
+    </LazyContent>
   {/each}
 </AppShell>
 
@@ -1123,13 +1133,11 @@
   >
     {#snippet body()}
       <div class="modal-body">
-        <div class="s-group">
-          <LazyContent load={loadContributionPreferences}>
-            {#snippet children(Component)}
-              <Component />
-            {/snippet}
-          </LazyContent>
-        </div>
+        <LazyContent load={loadContributionPreferences}>
+          {#snippet children(Component)}
+            <div class="s-group"><Component /></div>
+          {/snippet}
+        </LazyContent>
       </div>
     {/snippet}
   </Modal>

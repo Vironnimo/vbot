@@ -776,8 +776,12 @@ async def test_adding_from_the_catalog_creates_a_connection_and_never_replaces_o
             }
         )
     )
+    from unittest.mock import Mock
+
+    load = Mock(side_effect=lambda: load_connectors(path))
+    monkeypatch.setattr("resources.extensions.mcp._management.load_connectors", load)
     service, _registry = await start_service(host)
-    service.connectors = load_connectors(path)
+    load.assert_not_called()
     mine = {"id": "docs", "transport": "http", "url": "https://docs.example.com/mcp/"}
     try:
         await service.management.manage("save", {"connection": mine})
@@ -802,6 +806,7 @@ async def test_adding_from_the_catalog_creates_a_connection_and_never_replaces_o
         assert service.connections["docs"] == validate_connection(mine)
         assert read_only["configuration"]["url"] == "https://tracker.example.com/mcp/readonly"
         assert read_only["configuration"]["oauth"] is True
+        load.assert_called_once_with()
         assert read_only["configuration"]["oauth_redirect_host"] == "localhost"
         assert read_only["oauth"]["signed_in"] is False
         listing = {

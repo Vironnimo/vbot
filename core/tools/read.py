@@ -54,7 +54,7 @@ from core.tools.arguments import optional_int
 from core.tools.contracts import ToolContractError
 from core.tools.edit import offered_edit_tool
 from core.tools.file_state import FileReadState, os_error_reason
-from core.tools.model_names import BASH_TOOL_NAME
+from core.tools.model_names import BASH_TOOL_NAME, READ_TOOL_NAME
 from core.tools.read_extract import (
     ExtractionError,
     ExtractionLimitExceededError,
@@ -105,7 +105,6 @@ class _PreparedAudio:
     stamp: FileStamp | None = None
 
 
-READ_TOOL_NAME = "read"
 READ_TOOL_DESCRIPTION = (
     "Read a text file, list a directory, view an image, transcribe audio, "
     "or extract text from PDF, DOCX, XLSX or IPYNB files. "

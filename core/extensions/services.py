@@ -14,10 +14,8 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping
 from contextlib import AbstractContextManager, nullcontext, suppress
 from contextvars import Context, ContextVar
 from dataclasses import dataclass
+from functools import cached_property
 from typing import TYPE_CHECKING, Any, Literal
-
-from jsonschema import Draft202012Validator
-from jsonschema.exceptions import ValidationError
 
 from core.extensions._callbacks import (
     ExtensionHandlerTimeoutError,
@@ -33,10 +31,14 @@ from core.extensions._service_exports import (
     local_name,
     qualified_name,
 )
+from core.utils.json_schema import check_schema, validator_for_schema
 from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
 
 if TYPE_CHECKING:
+    from jsonschema import Draft202012Validator
+    from jsonschema.exceptions import ValidationError
+
     from core.extensions._declarations import ExtensionRegistrationIdentity
     from core.extensions.extensions import ExtensionRegistry
 
@@ -72,6 +74,10 @@ class ExtensionService:
     parameters: JsonObject
     handler: Callable[[JsonObject], Awaitable[JsonObject]]
     resources: tuple[str, ...] = ()
+
+    @cached_property
+    def validator(self) -> Draft202012Validator:
+        return validator_for_schema(self.parameters)
 
 
 def _parameter_error(error: ValidationError) -> ExtensionServiceError:
@@ -191,7 +197,7 @@ class ExtensionServiceCatalog:
     """Application-owned catalog with bounded, owner-bound observer dispatch."""
 
     def __init__(self) -> None:
-        self._services: dict[str, tuple[ExtensionService, Draft202012Validator]] = {}
+        self._services: dict[str, ExtensionService] = {}
         self._resources = _CORE_RESOURCES
         self._binding: object | None = None
         self._application_resources = _CORE_RESOURCES
@@ -245,7 +251,7 @@ class ExtensionServiceCatalog:
             ):
                 raise ValueError("Service names must be unique and kinds must be query or execute")
             if not static_application_schemas:
-                Draft202012Validator.check_schema(service.parameters)
+                check_schema(service.parameters)
             declared = ExtensionService(
                 service.name,
                 service.kind,
@@ -253,7 +259,7 @@ class ExtensionServiceCatalog:
                 service.handler,
                 tuple(service.resources),
             )
-            candidate[service.name] = (declared, Draft202012Validator(declared.parameters))
+            candidate[service.name] = declared
             resource_names.update(service.resources)
         if any(not isinstance(name, str) or not name for name in resource_names):
             raise ValueError("Resource names must be non-empty strings")
@@ -299,7 +305,7 @@ class ExtensionServiceCatalog:
                         "parameters": copy.deepcopy(service.parameters),
                         "resources": list(service.resources),
                     }
-                    for service, _ in services.values()
+                    for service in services.values()
                 ]
                 + [item.describe(name) for name, item in exports.items()],
                 key=lambda entry: entry["name"],
@@ -322,7 +328,7 @@ class ExtensionServiceCatalog:
             )
         if not isinstance(name, str) or name not in self._services:
             raise ExtensionServiceError("service_not_found", "Unknown application service")
-        service, validator = self._services[name]
+        service = self._services[name]
         if kind != service.kind:
             raise ExtensionServiceError(
                 "service_kind_mismatch", "Service invocation kind does not match"
@@ -335,7 +341,7 @@ class ExtensionServiceCatalog:
         except ValueError as exc:
             raise ExtensionServiceError("invalid_request", str(exc)) from exc
         errors = sorted(
-            validator.iter_errors(arguments),
+            service.validator.iter_errors(arguments),
             key=lambda error: (
                 tuple(str(part) for part in error.absolute_path),
                 tuple(str(part) for part in error.absolute_schema_path),
@@ -381,9 +387,6 @@ class ExtensionServiceCatalog:
                     resources[name] = ExportedResource(
                         owner,
                         resource,
-                        Draft202012Validator(resource.scope_schema)
-                        if resource.scope_schema is not None
-                        else None,
                         require_current,
                     )
                 for service in record.declarations.services:
@@ -392,7 +395,6 @@ class ExtensionServiceCatalog:
                         owner,
                         service,
                         tuple(qualified_name(owner.name, item) for item in service.resources),
-                        Draft202012Validator(service.parameters),
                         require_service_current,
                     )
         with self._lock:

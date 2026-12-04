@@ -40,8 +40,6 @@ import ssl
 import sys
 import threading
 
-import httpx
-
 _lock = threading.Lock()
 _context: ssl.SSLContext | None = None
 _plain_http_context: ssl.SSLContext | None = None
@@ -57,6 +55,8 @@ def shared_ssl_context() -> ssl.SSLContext:
         return context
     with _lock:
         if _context is None:
+            import httpx
+
             context = httpx.create_ssl_context()
             context.load_default_certs(ssl.Purpose.SERVER_AUTH)
             _context = context

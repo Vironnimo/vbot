@@ -116,9 +116,10 @@ def read_directory(root: Path, *, reject_excluded: bool = False) -> dict[str, Pa
                     if reject_excluded:
                         raise PackageError(f"Unexpected generated package path: {relative}")
                     continue
-                if is_redirect(path):
+                # On Windows DirEntry.stat() lacks the hard-link count.
+                info = path.lstat() if os.name == "nt" else entry.stat(follow_symlinks=False)
+                if is_link_status(info):
                     raise PackageError(f"Skill source contains a symlink or junction: {relative}")
-                info = path.stat()
                 if stat.S_ISDIR(info.st_mode):
                     collector.add(relative, 0, info.st_mode, None)
                     visit(path)

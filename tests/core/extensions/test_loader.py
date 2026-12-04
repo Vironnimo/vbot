@@ -10,9 +10,11 @@ marker, so behavior is observed through real dispatch.
 from __future__ import annotations
 
 import json
+import py_compile
 import sys
 import types
 from collections.abc import Callable
+from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
 import pytest
@@ -21,6 +23,7 @@ from core.extensions import (
     API_VERSION,
     ExtensionDocumentation,
     ExtensionRegistry,
+    _loading,
     purge_extension_modules,
 )
 from core.utils.file_status import is_file_strict
@@ -45,6 +48,26 @@ def _import_marker_source(name: str, marker: Path) -> str:
         "def register(api):\n"
         "    pass\n"
     )
+
+
+def test_packaged_extension_loads_precompiled_entry_and_helper(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bundled = tmp_path / "app" / "resources" / "extensions"
+    package = write_package(bundled, "prepared", "from .helper import register\n")
+    (package / "helper.py").write_text("def register(api): pass\n", encoding="utf-8")
+    for source in package.glob("*.py"):
+        py_compile.compile(
+            str(source),
+            doraise=True,
+            invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH,
+        )
+    monkeypatch.setattr(_loading, "_PACKAGED_EXTENSIONS", bundled)
+    monkeypatch.setattr(
+        SourceFileLoader, "source_to_code", lambda *args, **kwargs: pytest.fail("recompiled source")
+    )
+    registry = ExtensionRegistry.load(tmp_path / "extensions", bundled_dir=bundled)
+    assert record(registry, "prepared").status == "loaded"
 
 
 def test_entry_point_shapes_load_in_name_order_with_extra_roots_last(tmp_path: Path) -> None:

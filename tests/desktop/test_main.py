@@ -583,7 +583,7 @@ audio_modules = {
     'desktop.wakeword._speech_detection',
 }
 assert not audio_modules & sys.modules.keys(), audio_modules & sys.modules.keys()
-heavy = {'numpy', 'sounddevice', 'pyopen_wakeword', 'onnxruntime', 'soxr', 'livekit'}
+heavy = {'numpy', 'sounddevice', 'pyopen_wakeword', 'onnxruntime', 'soxr', 'livekit', 'httpx'}
 assert not heavy & sys.modules.keys(), heavy & sys.modules.keys()
 
 # The package still exposes Voice when a caller actually needs it.
@@ -911,7 +911,7 @@ def test_voice_starts_after_the_window_is_shown_and_follows_its_server(
 
     _launch(tmp_path, argv, webview=fake_webview, settings=saved)
 
-    assert warmups == [0]
+    assert warmups == [1]
     assert events == ["voice.start", "voice.close"]
     # Every successful in-window connect retargets Voice and dictation.
     assert voice.server_urls == ([server_url] if server_url else [])

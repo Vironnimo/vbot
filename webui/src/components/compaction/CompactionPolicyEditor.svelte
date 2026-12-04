@@ -1,4 +1,5 @@
 <script>
+  import '../../styles/settings.css';
   import Dropdown from '../Dropdown.svelte';
   import SearchableDropdown from '../SearchableDropdown.svelte';
   import FormField from '../ui/FormField.svelte';

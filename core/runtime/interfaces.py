@@ -72,6 +72,12 @@ class ConfigProtocol(Protocol):
 class ProviderCredentialResolverProtocol(Protocol):
     """Protocol for centralized provider credential access."""
 
+    def snapshot_connection_settings(
+        self, overrides: Mapping[str, bool] | None = None
+    ) -> ProviderCredentialResolverProtocol:
+        """Resolve a sweep of Connections against one read of their Settings."""
+        ...
+
     def reload_fallback_credentials(self, fallback_credentials: Mapping[str, str]) -> None:
         """Replace the data-dir credential snapshot while preserving resolver identity."""
         ...

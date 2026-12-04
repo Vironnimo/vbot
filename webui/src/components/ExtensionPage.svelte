@@ -3,6 +3,7 @@
 </script>
 
 <script>
+  import '$lib/i18n/installViews.js';
   import { onDestroy, onMount, tick } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
   import { t } from '$lib/i18n.js';

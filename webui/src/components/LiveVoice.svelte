@@ -21,6 +21,7 @@
 
   let {
     configured = false,
+    subscribeDesktopRequests = onDesktopLiveRequest,
     uiActions = {},
     serverUnavailable = false,
     // The Desktop Voice status snapshot, or null without Desktop Voice.
@@ -155,7 +156,7 @@
     });
     controller.reportContext(untrack(() => uiActions.context?.() ?? null));
     const stopDesktopRequests = desktop
-      ? onDesktopLiveRequest(handleDesktopRequest)
+      ? subscribeDesktopRequests(handleDesktopRequest)
       : () => {};
     const stopMicrophoneUse = onMicrophoneUse((inUse) => {
       recording = inUse;

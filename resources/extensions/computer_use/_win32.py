@@ -360,6 +360,21 @@ def enter_thread() -> None:
     _DPI.entered = True
 
 
+def readiness() -> str | None:
+    if sys.platform != "win32":
+        return "Computer Use requires a Windows desktop on the selected computer."
+    try:
+        if not interactive_window_station():
+            return (
+                "vBot has no interactive desktop on this computer (for example when "
+                "running as a Windows service). Run the vBot server or Desktop app "
+                "in the signed-in user's session."
+            )
+    except (TargetError, OSError, AttributeError) as error:  # AttributeError: old Windows
+        return f"The Windows desktop is unavailable ({error})."
+    return None
+
+
 def interactive_window_station() -> bool:
     """Whether this process's window station shows on screen (not a service session)."""
     bound = api()

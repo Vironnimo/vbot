@@ -20,11 +20,17 @@ def test_shared_context_keeps_verification_ignores_environment_and_builds_once(
     monkeypatch.setenv("SSL_CERT_DIR", "not-a-desktop-certificate-directory")
     monkeypatch.setattr(_http, "_context", None)
     create = Mock(wraps=httpx.create_ssl_context)
-    monkeypatch.setattr(_http.httpx, "create_ssl_context", create)
+    monkeypatch.setattr(httpx, "create_ssl_context", create)
+
+    plain = _http.ssl_context_for("http://127.0.0.1/")
+    assert plain.verify_mode == ssl.CERT_REQUIRED and plain.check_hostname
+    assert not plain.get_ca_certs()
+    create.assert_not_called()
 
     with ThreadPoolExecutor(max_workers=4) as workers:
         contexts = list(workers.map(lambda _: _http.shared_ssl_context(), range(8)))
 
+    assert _http.ssl_context_for("https://vbot.test/") is contexts[0]
     assert all(context is contexts[0] for context in contexts)
     assert contexts[0].verify_mode == ssl.CERT_REQUIRED
     assert contexts[0].check_hostname

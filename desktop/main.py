@@ -28,10 +28,12 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from desktop import _http, _windows, probe, restart
+from desktop import _http, _windows, restart
 from desktop import _logging as desktop_logging
 from desktop import window as desktop_window
 from desktop.server_address import (
+    DEFAULT_HOST,
+    DEFAULT_PORT,
     parse_server_address,
     validate_port,
 )
@@ -46,6 +48,7 @@ if TYPE_CHECKING:
     from desktop.access import ServerAccess
     from desktop.connection import ConnectionController
     from desktop.page_events import PageEventDispatcher
+    from desktop.probe import DesktopProbeResult, DesktopTarget
     from desktop.speech.cues import CuePlayer
     from desktop.speech.microphone import MicrophoneService
     from desktop.wakeword.controller import VoiceController
@@ -143,7 +146,7 @@ def launch_desktop(
     argv: list[str] | None = None,
     *,
     settings_file: Path | None = None,
-    probe: Callable[[probe.DesktopTarget], probe.DesktopProbeResult] = probe.probe_target,
+    probe: Callable[[DesktopTarget], DesktopProbeResult] | None = None,
     webview_module: desktop_window.WebviewModule | None = None,
     app_icon_path: Path | None = None,
 ) -> bool:
@@ -251,7 +254,7 @@ def _run_desktop(
     restart_request: restart.RestartRequest | None = None,
     desktop_config_directory: Path,
     settings_file: Path | None,
-    probe: Callable[[probe.DesktopTarget], probe.DesktopProbeResult],
+    probe: Callable[[DesktopTarget], DesktopProbeResult] | None,
     webview_module: desktop_window.WebviewModule | None,
     app_icon_path: Path | None,
 ) -> None:
@@ -274,7 +277,6 @@ def _run_desktop(
     from desktop.taskbar_badge import TaskbarBadge, bind_window_badge
     from desktop.zoom import DesktopZoom
 
-    _http.prewarm_outbound_http()
     if contract is not None:
         # Only a packaged Desktop has installed shortcuts to share a button with;
         # a development Desktop keeps a taskbar button of its own.
@@ -522,6 +524,7 @@ def _run_desktop(
         # optional ML/audio initialization. Connect first so Voice follows the
         # window's resolved target; Voice starts listening only when enabled.
         connection_entry()
+        _http.prewarm_outbound_http()
         computer_sharing.start()
         voice.start()
         live_hotkey.start()
@@ -709,7 +712,7 @@ def _resolve_launch_override(args: argparse.Namespace) -> tuple[str, int] | None
 
     A ``--host`` and/or ``--port`` is a *deliberate* target, not the silent
     localhost default the plan removed — so when either is given it must take
-    effect. A missing half is filled from ``probe.DEFAULT_HOST`` / ``probe.DEFAULT_PORT``
+    effect. A missing half is filled from ``DEFAULT_HOST`` / ``DEFAULT_PORT``
     (acceptable because the user explicitly asked to launch at a specific
     target). With neither flag given, returns ``None`` and the launcher falls
     back to last-used auto-connect.
@@ -717,8 +720,8 @@ def _resolve_launch_override(args: argparse.Namespace) -> tuple[str, int] | None
 
     if args.host is None and args.port is None:
         return None
-    host = args.host if args.host is not None else probe.DEFAULT_HOST
-    port = args.port if args.port is not None else probe.DEFAULT_PORT
+    host = args.host if args.host is not None else DEFAULT_HOST
+    port = args.port if args.port is not None else DEFAULT_PORT
     return (host, port)
 
 

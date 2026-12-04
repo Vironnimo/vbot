@@ -1,4 +1,5 @@
 <script>
+  import '$lib/i18n/installViews.js';
   import TerminalGroupDialogs from './terminals/TerminalGroupDialogs.svelte';
   import TerminalLauncher from './terminals/TerminalLauncher.svelte';
   import TerminalTile from './terminals/TerminalTile.svelte';

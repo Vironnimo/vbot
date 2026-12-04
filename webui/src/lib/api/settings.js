@@ -10,10 +10,7 @@ import {
   requirePositiveInteger,
   requireMemoryScope,
 } from './transport.js';
-import {
-  buildProviderConnectPayload,
-  buildProviderDisconnectPayload,
-} from '../settingsView/providers.js';
+import { providerAccountPayload } from '../providerAccount.js';
 import { trackSettingsResponse } from '../settingsResponseOrder.js';
 import { WEBUI_BUILD_FILE, servedWebuiBuild } from '../webuiBuild.js';
 
@@ -215,8 +212,12 @@ export function readExtensionPageToolCall(
   );
 }
 
-export function getDataStoreStatus(options = {}) {
-  return rpc('data_store.status', {}, options);
+export function getDataStoreStatus({ noticesOnly = false, ...options } = {}) {
+  return rpc(
+    'data_store.status',
+    noticesOnly ? { notices_only: true } : {},
+    options,
+  );
 }
 
 // Whether the server installation's update channel publishes a newer vBot:
@@ -854,7 +855,7 @@ export async function connectProvider(
 ) {
   return (options.rpc ?? rpc)(
     'provider.connect',
-    buildProviderConnectPayload(providerId, connectionId, account),
+    providerAccountPayload(providerId, connectionId, account),
     options,
   );
 }
@@ -867,7 +868,7 @@ export async function disconnectProvider(
 ) {
   return (options.rpc ?? rpc)(
     'provider.disconnect',
-    buildProviderDisconnectPayload(providerId, connectionId, account),
+    providerAccountPayload(providerId, connectionId, account),
     options,
   );
 }

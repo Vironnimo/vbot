@@ -48,7 +48,7 @@ class StartupImports(importlib.abc.MetaPathFinder):
         if fullname in {
             'cli._commands', 'cli.parser', 'cli.application.host',
             'cli.server_management', 'core.settings', 'core.tools',
-            'core.channels', 'core.model_tasks', 'server',
+            'core.channels', 'core.model_tasks', 'server', 'cli.application.operations', 'asyncio',
         }:
             raise AssertionError(f'Unexpected startup dependency: {fullname}')
 
@@ -99,7 +99,7 @@ import sys
 
 HEAVY = (
     'httpx', 'rich', 'sqlite3', 'core.database', 'core.json_documents', 'core.settings',
-    'core.sessions._types',
+    'core.sessions._types', 'core.runs',
 )
 
 class Boundaries(importlib.abc.MetaPathFinder):

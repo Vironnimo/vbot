@@ -20,16 +20,16 @@ from core.model_tasks.image_types import (
     JsonObject,
 )
 from core.providers._gemini_wire import _gemini_finish_reason, _normalize_gemini_usage
+from core.providers._openai_constants import (
+    CODEX_EXTRA_HEADERS,
+    CODEX_RESPONSES_ENDPOINT,
+    CODEX_RESPONSES_MODE,
+)
 from core.providers._opencode_catalog import opencode_api_base
 from core.providers._opencode_usage import opencode_usage
 from core.providers.adapter import TERMINAL_OUTCOME_CONTENT_FILTERED
 from core.providers.errors import ProviderAuthError, ProviderContentRefusedError, ProviderError
 from core.providers.http import parse_sse_json_data, split_stream_lines
-from core.providers.openai import (
-    CODEX_EXTRA_HEADERS,
-    CODEX_RESPONSES_ENDPOINT,
-    CODEX_RESPONSES_MODE,
-)
 from core.providers.openai_subscription_auth import extract_chatgpt_account_id
 from core.providers.task_client import (
     NON_IDEMPOTENT_TASK_REQUEST_RETRY_POLICY,

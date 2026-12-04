@@ -906,7 +906,7 @@ SERVICE_DEFINITIONS: tuple[ServiceDefinition, ...] = (
     service(
         "data_store.status",
         "query",
-        params({"verify_search": boolean()}),
+        params({"verify_search": boolean(), "notices_only": boolean()}),
         ("data_store",),
         "Read canonical database and snapshot health, optionally checking the search projection.",
     ),

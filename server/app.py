@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import gzip
+import json
 import logging
 import os
 import re
@@ -28,6 +29,7 @@ from core.utils.server_control import (
     normalize_stop_initiator,
 )
 from core.utils.surrogates import without_lone_surrogates
+from core.utils.version import is_packaged_app
 from core.utils.workers import BoundedWorkerPool, settle_before_cancelling
 from server._app_lifecycle import (
     _app_chat_runs,
@@ -243,7 +245,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPIType) -> AsyncIterator[None]:
-        app_runtime.start()
+        app_runtime.start(defer_background=True)
         from server._log_sources import build_log_viewer
 
         server_logger = logging.getLogger("vbot.server.app")
@@ -324,6 +326,7 @@ def create_app(
                 await start_services(app.state)
             if on_ready is not None:
                 on_ready(app_runtime)
+            app_runtime.start_background()
             yield
         finally:
             app.state.shutdown_event.set()
@@ -663,18 +666,24 @@ def create_app(
                 client_after_sequence=client_after_sequence,
                 last_sequence=last_sequence_at_hello,
             )
-            active_runs = _active_runs_snapshot(websocket.app.state)
+            state = websocket.app.state
+            active_runs = _active_runs_snapshot(state)
             hello_frame: JsonObject = {
                 "type": "connection_ready",
                 "epoch": _bus_epoch(event_bus),
                 "last_sequence": last_sequence_at_hello,
                 "replay_status": replay_status,
                 "active_runs": active_runs,
-                "permissions_approvals": _app_chat_runs(websocket.app.state).approvals_snapshot(),
-                "provider_usage": websocket.app.state.runtime.provider_usage.observations(),
-                "queues": _queues_snapshot(websocket.app.state),
-                "session_activity": _session_activity_snapshot(websocket.app.state),
-                "server": websocket.app.state.server_identity,
+                "permissions_approvals": _app_chat_runs(state).approvals_snapshot(),
+                "provider_usage": state.runtime.provider_usage.observations(),
+                "app": {
+                    "activities": state.activity.activities,
+                    "application_update": state.update_availability.status_without_io(),
+                    "webui_build_id": state.webui_build_id,
+                },
+                "queues": _queues_snapshot(state),
+                "session_activity": _session_activity_snapshot(state),
+                "server": state.server_identity,
             }
             if replay_status == REPLAY_STATUS_RESUMED:
                 subscribe_after_sequence = client_after_sequence
@@ -836,10 +845,21 @@ def _build_default_runtime(
 
 
 def _mount_webui(app: FastAPIType) -> None:
+    app.state.webui_build_id = None
     webui_dist_dir = WEBUI_DIST_DIR
     webui_index_file = webui_dist_dir / "index.html"
     if not webui_dist_dir.is_dir() or not webui_index_file.is_file():
         return
+
+    # Packaged assets live in this process's immutable version directory.
+    # A checkout can rebuild dist while serving, so its clients read build.json live.
+    if webui_dist_dir == webui_dist_dir.resolve() and is_packaged_app(webui_dist_dir.parent.parent):
+        try:
+            build = json.loads((webui_dist_dir / "build.json").read_text(encoding="utf-8"))
+            if isinstance(build, dict) and isinstance(build.get("build_id"), str):
+                app.state.webui_build_id = build["build_id"]
+        except OSError, ValueError:
+            pass  # The independent client-side build check remains available.
 
     webui_assets_dir = webui_dist_dir / "assets"
     if webui_assets_dir.is_dir():

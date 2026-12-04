@@ -5,10 +5,9 @@ from __future__ import annotations
 import copy
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol
-
-from jsonschema import Draft202012Validator
 
 from core.extensions._service_exports import detached_json
 from core.extensions.notifications import Notify
@@ -16,6 +15,7 @@ from core.extensions.oauth_redirects import OAuthRedirects
 from core.permissions import PermissionBoundary
 from core.tools.availability import activation_sources
 from core.tools.tools import Tool, ToolContext, ToolRegistry
+from core.utils.json_schema import check_schema, validator_for_schema
 from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
 from core.utils.surrogates import replace_lone_surrogates
@@ -23,6 +23,8 @@ from core.utils.surrogates import replace_lone_surrogates
 JsonObject = dict[str, Any]
 
 if TYPE_CHECKING:
+    from jsonschema import Draft202012Validator
+
     from core.computers.computers import ExtensionComputers
     from core.extensions.databases import ExtensionDataProtection
     from core.extensions.services import ExtensionServices
@@ -155,10 +157,10 @@ class ManagementOperation:
     parameters: JsonObject
     handler: Callable[[JsonObject], Awaitable[JsonObject]]
     secret: bool = False
-    validator: Draft202012Validator = field(init=False, repr=False, compare=False)
 
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "validator", Draft202012Validator(self.parameters))
+    @cached_property
+    def validator(self) -> Draft202012Validator:
+        return validator_for_schema(self.parameters)
 
 
 @dataclass
@@ -203,7 +205,7 @@ class ExtensionOperations:
             )
         name.encode("utf-8")
         schema = detached_json(parameters, limit=None)
-        Draft202012Validator.check_schema(schema)
+        check_schema(schema)
         self.operations[name] = ManagementOperation(
             name, replace_lone_surrogates(description), schema, handler, secret
         )

@@ -7,6 +7,7 @@ import ssl
 import threading
 from pathlib import Path
 
+import httpx
 import pytest
 
 from core.utils import tls
@@ -56,7 +57,7 @@ def test_plain_http_urls_get_a_fail_closed_context_without_ca_parsing(
         raise AssertionError("a plain-http client must not parse the CA bundle")
 
     _reset_shared_context(monkeypatch)
-    monkeypatch.setattr(tls.httpx, "create_ssl_context", no_bundle)
+    monkeypatch.setattr(httpx, "create_ssl_context", no_bundle)
 
     context = tls.ssl_context_for(url)
 
@@ -78,7 +79,7 @@ def test_concurrent_first_use_builds_the_context_once(monkeypatch: pytest.Monkey
         builds.append(context)
         return context
 
-    monkeypatch.setattr(tls.httpx, "create_ssl_context", slow_build)
+    monkeypatch.setattr(httpx, "create_ssl_context", slow_build)
     results: list[ssl.SSLContext] = []
     threads = [
         threading.Thread(target=lambda: results.append(tls.shared_ssl_context())) for _ in range(8)
@@ -110,7 +111,7 @@ def test_prewarm_builds_and_imports_off_the_calling_thread_once(
         if len(imports) == len(tls._LAZY_TRANSPORT_MODULES):  # noqa: SLF001 - the prewarm list.
             done.set()
 
-    monkeypatch.setattr(tls.httpx, "create_ssl_context", build)
+    monkeypatch.setattr(httpx, "create_ssl_context", build)
     monkeypatch.setattr(tls.importlib, "import_module", import_module)
 
     tls.prewarm_outbound_http()

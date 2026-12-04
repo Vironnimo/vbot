@@ -172,10 +172,14 @@ def migrate_wakeword_microphone(path: Path | None) -> bool:
 
     keys = (desktop_settings.MICROPHONE_KEY, desktop_settings.WAKEWORD_KEY)
 
+    migrated = False
+
     def mutate(sections: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        nonlocal migrated
         microphone, wakeword = sections[keys[0]], sections[keys[1]]
         if _WAKEWORD_MICROPHONE_KEY not in wakeword and _WAKEWORD_ECHO_KEY not in wakeword:
             return sections
+        migrated = True
         old_device = wakeword.pop(_WAKEWORD_MICROPHONE_KEY, None)
         old_echo = wakeword.pop(_WAKEWORD_ECHO_KEY, None)
         if not microphone:
@@ -186,12 +190,10 @@ def migrate_wakeword_microphone(path: Path | None) -> bool:
         return {keys[0]: microphone, keys[1]: wakeword}
 
     try:
-        before = desktop_settings.read_settings(path)
         desktop_settings.update_sections(keys, mutate, path)
     except (OSError, ValueError) as exc:
         logger.warning("Microphone settings could not be migrated: %s", exc)
         return False
-    migrated = before != desktop_settings.read_settings(path)
     if migrated:
         logger.info("Moved the microphone choice out of the wakeword settings")
     return migrated

@@ -1,4 +1,6 @@
 <script>
+  import '../../styles/settings.css';
+  import '$lib/i18n/installViews.js';
   import { useContributions } from '$lib/contributions.svelte.js';
   import {
     builtinContributionEntries,

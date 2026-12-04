@@ -1,4 +1,6 @@
 <script>
+  import '$lib/i18n/installViews.js';
+  import '../styles/settings.css';
   import SecondaryPane from './ui/SecondaryPane.svelte';
   import {
     settingsPages,

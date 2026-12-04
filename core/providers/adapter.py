@@ -18,8 +18,6 @@ from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, cast, runtime_c
 from typing import Protocol as TypingProtocol
 from urllib.parse import urlparse
 
-import httpx
-
 from core.models.models import Model
 from core.providers._tool_calls import (
     ANTHROPIC_MESSAGES_TOOL_CALL_ID_PROFILE,
@@ -61,6 +59,8 @@ from core.utils.errors import ProviderError
 from core.utils.logging import get_logger
 
 if TYPE_CHECKING:
+    import httpx
+
     from core.debug import DebugContext, ProviderDebugRecorder
     from core.providers.providers import ConnectionConfig, ProviderConfig
     from core.sessions import SessionAddress

@@ -11,11 +11,11 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
+from websockets.asyncio import client as ws_client
 from websockets.asyncio.server import ServerConnection, serve
 from websockets.http11 import Request, Response
 
 from cli._server_target import HealthProbeResult
-from cli.application import monitor as monitor_module
 from cli.application.monitor import MonitorStatus, ServerMonitor
 from cli.server_management import ServerInstance, ServerState
 from tests.cli.cli_test_support import make_instance, start_local_token
@@ -160,9 +160,9 @@ def test_monitor_classifies_a_target_without_an_event_stream(
         async def fail(*_args: object, **_kwargs: object) -> None:
             raise failure
 
-        monkeypatch.setattr(monitor_module, "connect", fail)
+        monkeypatch.setattr(ws_client, "connect", fail)
     if health is TimeoutError:
-        monkeypatch.setattr(monitor_module.httpx, "AsyncClient", _SilentClient)
+        monkeypatch.setattr(httpx, "AsyncClient", _SilentClient)
 
     def respond(connection: ServerConnection, request: Request) -> Response:
         if request.path.startswith("/ws"):

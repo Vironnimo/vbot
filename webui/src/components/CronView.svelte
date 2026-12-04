@@ -1,4 +1,7 @@
 <script>
+  import '../styles/settings.css';
+  import '$lib/i18n/installViews.js';
+  import '../styles/cron.css';
   import CronJobSettings from './cron/CronJobSettings.svelte';
   import CronDashboard from './cron/CronDashboard.svelte';
   import TabList from './ui/TabList.svelte';

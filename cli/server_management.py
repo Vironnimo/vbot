@@ -33,11 +33,11 @@ from cli._server_target import (
     is_local_target,
     probe_health,
     probe_health_patiently,
+    probe_startup_health,
     probe_webui,
     resolve_instance,
 )
 from core.access.config import AccessConfigError
-from core.access.server_record import read_server_access
 from core.storage.layout import initialize_data_directory
 from core.utils.config import DEFAULT_HOST
 from core.utils.logging import CONSOLE_LOGGING_ENV_VAR, LogManager
@@ -181,7 +181,7 @@ def start_server(
     instance: ServerInstance,
     *,
     startup_timeout_seconds: float = DEFAULT_STARTUP_TIMEOUT_SECONDS,
-    probe_interval_seconds: float = 0.1,
+    probe_interval_seconds: float = 0.05,
 ) -> CommandResult:
     """Start the server and wait until vBot health is reachable.
 
@@ -199,7 +199,7 @@ def start_server(
             return CommandResult(
                 ok=False, message=str(exc), instance=instance, log_path=instance.log_path
             )
-        initial_health = probe_health_patiently(instance)
+        initial_health = probe_startup_health(instance, patient=True)
         # Never spawn next to a server: a duplicate cannot claim the target, and the
         # readiness probe would then report the existing server as started.
         state = classify_server(instance, health=initial_health)
@@ -239,7 +239,7 @@ def start_server(
         health = initial_health
         result: CommandResult | None = None
         while time.monotonic() < deadline:
-            health = probe_health(instance)
+            health = probe_startup_health(instance)
             if process.poll() is not None:
                 logger.error(
                     "CLI-managed background server process %s exited before readiness at %s",
@@ -337,6 +337,8 @@ def _recorded_target(instance: ServerInstance) -> tuple[ServerInstance, tuple[st
     host counts as no choice; another requested host is reported as ignored.
     Raises ``AccessConfigError`` for a record the server would refuse to start with.
     """
+
+    from core.access.server_record import read_server_access
 
     recorded = read_server_access(instance.data_dir)
     if recorded is None or recorded.host == instance.host:

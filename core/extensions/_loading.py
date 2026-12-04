@@ -34,9 +34,16 @@ from core.extensions.contributions import EXTENSION_FEATURES
 from core.utils.file_status import is_dir_strict, is_file_strict
 from core.utils.ids import is_reserved_name
 from core.utils.logging import get_logger
+from core.utils.version import is_packaged_app
 
 _LOGGER = get_logger("extensions")
 _EXTENSION_PARENT_PACKAGE = "vbot_ext"
+# Only the signed application payload ships trusted, precompiled Extensions.
+# Development checkouts and other Extension roots can change between reloads.
+_APP_ROOT = Path(__file__).resolve().parents[2]
+_PACKAGED_EXTENSIONS = (
+    _APP_ROOT / "resources" / "extensions" if is_packaged_app(_APP_ROOT) else None
+)
 _MANIFEST_FILENAME = "extension.json"
 _ASYNC_REGISTER_TIMEOUT_SECONDS = 10.0
 _SYNC_REGISTER_TIMEOUT_SECONDS = 10.0
@@ -683,6 +690,16 @@ class _ExtensionSourceLoader(SourceFileLoader):
         return self.source_to_code(self.get_data(path), path)
 
 
+def _source_loader(fullname: str, path: str) -> SourceFileLoader:
+    if _PACKAGED_EXTENSIONS is not None:
+        source = Path(path)
+        # The cache path is derived from the spelling of the source. A user
+        # symlink into the signed tree would still have a mutable sibling cache.
+        if source.is_relative_to(_PACKAGED_EXTENSIONS) and source == source.resolve():
+            return SourceFileLoader(fullname, path)
+    return _ExtensionSourceLoader(fullname, path)
+
+
 class _ExtensionSourceFinder(MetaPathFinder):
     """Use the same fresh-source policy for package-local imports as for entry points."""
 
@@ -697,7 +714,7 @@ class _ExtensionSourceFinder(MetaPathFinder):
             return None
         spec = PathFinder.find_spec(fullname, path, target)
         if spec is not None and isinstance(spec.loader, SourceFileLoader):
-            spec.loader = _ExtensionSourceLoader(fullname, spec.loader.path)
+            spec.loader = _source_loader(fullname, spec.loader.path)
         return spec
 
 
@@ -751,7 +768,7 @@ def _import_extension_module(discovered: _DiscoveredExtension) -> types.ModuleTy
     spec = importlib.util.spec_from_file_location(
         module_name,
         entry_path,
-        loader=_ExtensionSourceLoader(module_name, str(entry_path)),
+        loader=_source_loader(module_name, str(entry_path)),
         submodule_search_locations=(
             [str(discovered.root_path)] if discovered.root_path != entry_path else None
         ),

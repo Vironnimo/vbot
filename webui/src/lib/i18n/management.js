@@ -1,5 +1,4 @@
 export default Object.freeze({
-  'agents.profile.edit': 'Edit Agent',
   'agents.profile.targetsUnavailable':
     'Could not load this team’s Agent targets.',
   'agents.profile.unavailable': 'This Agent profile is no longer available.',
@@ -387,12 +386,6 @@ export default Object.freeze({
   'skills.revision.external': 'Changed outside vBot',
   'skills.revision.deleted': 'Deleted',
   'skills.revision.absorbed': 'Merged into {target}',
-  'skills.followed': 'Planned moves: {items}. Individual moves can fail.',
-  'skills.followed.shared': 'share with {name}',
-  'skills.followed.automation': 'automation “{name}”',
-  'skills.followed.bootstrap': 'bootstrap job “{name}”',
-  'skills.followed.cron': 'cron job “{name}”',
-  'skills.followed.calendar': 'calendar event “{name}”',
   'skills.revision.inactive': 'Retired as unused',
   'skills.revision.published': 'Made a global skill',
   'skills.revision.restore': 'Restored',
@@ -435,8 +428,6 @@ export default Object.freeze({
   'skills.librarian.runningSince': 'Running since {time}',
   'skills.librarian.lastPass': 'Last pass',
   'skills.librarian.passValue': '{time} ({trigger})',
-  'skills.librarian.triggerSchedule': 'scheduled',
-  'skills.librarian.triggerManual': 'started by hand',
   'skills.librarian.result': 'Result',
   'skills.librarian.resultFailed':
     'Stopped early by an error; the next pass comes after the usual interval',
@@ -446,14 +437,6 @@ export default Object.freeze({
   'skills.librarian.merging': 'Merging',
   'skills.librarian.session': 'Session',
   'skills.librarian.openSession': 'Open session',
-  'skills.librarian.mergeRan':
-    '{merged} merged away, {changed} changed, {created} created',
-  'skills.librarian.mergeFailed':
-    'Did not finish: {merged} merged away, {changed} changed, {created} created',
-  'skills.librarian.mergeUnchanged':
-    'Skipped; no Skill changed since the last merge',
-  'skills.librarian.mergeTooFew': 'Skipped; fewer than two Skills to compare',
-  'skills.librarian.mergeOff': 'Off',
   'skills.librarian.never': 'No pass has run yet.',
   'skills.librarian.noChanges': 'The last pass changed no Skill.',
   'skills.librarian.changes': 'Changes of the last pass: {count}',
@@ -467,15 +450,6 @@ export default Object.freeze({
   'skills.librarian.alreadyRunning': 'A pass is running.',
   'skills.librarian.busy':
     'Skill maintenance starts only while no other pass runs and neither this Agent nor the Librarian is busy. Try again later.',
-  'librarian.name': 'Librarian',
-  'librarian.problem.agentIdTaken':
-    'One of your Agents uses the ID librarian. Give that Agent another ID on its page under Agents, then restart vBot.',
-  'librarian.problem.invalidConfig':
-    'Its file agents/librarian/agent.json cannot be loaded. vbot doctor config names the problem; fix the file and restart vBot.',
-  'librarian.problem.missing':
-    'It does not exist yet. Restart vBot to create it.',
-  'librarian.problem.unknown':
-    'Restart vBot; vbot doctor config names any problem.',
   'skills.librarian.started':
     'Skill maintenance of {name} started. Its result appears here when the pass ends.',
   'skills.librarian.runError': 'Skill maintenance could not start.',
@@ -516,7 +490,6 @@ export default Object.freeze({
   'agents.saveError': 'Agent could not be saved.',
   'agents.deleteError': 'Agent could not be deleted.',
   'agents.order.saveError': 'Agent order could not be saved.',
-  'agents.form.id': 'Agent ID',
   'agents.form.name': 'Name',
   'agents.soul.title': 'Soul',
   'agents.soul.help':
@@ -609,7 +582,6 @@ export default Object.freeze({
   'agents.details.fromSharedDefaults': 'from Shared defaults',
   'agents.details.modelNotConfigured':
     'Neither this Agent nor the global defaults set a Model.',
-  'agents.details.connection': 'Connection',
   'agents.details.anyConnection': 'Chosen when a Run starts',
   'agents.deleteTitle': 'Delete this Agent',
   'agents.deleteDescription':
@@ -681,25 +653,7 @@ export default Object.freeze({
   'agents.form.idCreateHelp':
     'Used to address this Agent. You can change it later.',
   'agents.form.fallbackModelPlaceholder': 'None',
-  'agents.form.modelUnavailableOption': 'Unavailable / custom: {model}',
-  'agents.form.modelUnavailableConnectionOption':
-    'Unavailable / custom: {model} ({connection})',
-  'models.filter.noTools': 'no tool calling',
-  'models.filter.unreachable': 'service not running',
-  'models.filter.belowMinContext': 'below 32k context',
-  'models.filter.contextUnknown': 'context unknown',
-  'models.filter.showAll': 'Show all models ({count} hidden)',
-  'models.filter.showSuitable': 'Show only suitable models',
-  'models.wire.verified': 'Wire profile verified',
-  'models.wire.verifiedOn': 'Wire profile verified on {date}',
   'agents.form.editAgentPrompt': "Edit this agent's prompt",
-  'agents.form.thinkingEffortOption.none': 'none',
-  'agents.form.thinkingEffortOption.minimal': 'minimal',
-  'agents.form.thinkingEffortOption.low': 'low',
-  'agents.form.thinkingEffortOption.medium': 'medium',
-  'agents.form.thinkingEffortOption.high': 'high',
-  'agents.form.thinkingEffortOption.xhigh': 'xhigh',
-  'agents.form.thinkingEffortOption.max': 'max',
   'agents.form.thinkingEffortUnsupported':
     'This model does not support reasoning.',
   'agents.form.memoryPromptModeOption.off': 'Off',
@@ -731,8 +685,6 @@ export default Object.freeze({
     'All eligible Chat Agents and all Agents on every registered Project, including ones added later. Helpers need an individual grant. Your own Agent and the Private Agents listed as always available need no grant. A default project does not narrow this.',
   'agents.form.agentAddressNote':
     'Additional Agents use bare Identity ids or agent@project ids. The calling Agent remains implicit. A default project does not change this list.',
-  'agents.form.modelSearchPlaceholder': 'Filter models…',
-  'agents.form.modelSearchEmpty': 'No models match',
   'agents.detail.newSubtitle': 'id assigned at creation',
   'agents.detail.idValue': 'id: {id}',
   'agents.detail.identity': 'Identity',
@@ -817,7 +769,6 @@ export default Object.freeze({
   'projects.title': 'Projects',
   'projects.loading': 'Loading projects…',
   'projects.loadError': 'Projects could not be loaded.',
-  'projects.order.saveError': 'Project order could not be saved.',
   'projects.emptyTitle': 'No projects yet',
   'projects.emptySubtitle':
     'Choose Add project (+) to connect your first repository.',
@@ -1240,18 +1191,6 @@ export default Object.freeze({
   'agents.rename.confirm': 'Change ID',
   'agents.renamed': 'Agent ID changed.',
   'agents.renameError': 'Could not change Agent ID.',
-  'archive.deletePermanently': 'Delete permanently',
-  'archive.deleteOption.permanent': 'Delete permanently instead',
-  'archive.deleteNotice.days':
-    'It stays in Settings › Archive for {days} days, then vBot deletes it automatically.',
-  'archive.deleteNotice.oneDay':
-    'It stays in Settings › Archive for one day, then vBot deletes it automatically.',
-  'archive.deleteNotice.off':
-    'It stays in Settings › Archive until you delete it there.',
-  'archive.deleteNotice.unknown':
-    'It stays in Settings › Archive for now: vBot cannot read the retention period from its settings file, so automatic deletion is paused.',
-  'archive.deleteNotice.kept':
-    'It stays in Settings › Archive for the retention period set there.',
   'archive.deletePending':
     'Deleted. vBot finishes removing its data in the background.',
   'archive.deleteGone':

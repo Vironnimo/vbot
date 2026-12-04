@@ -168,17 +168,42 @@ export function createChatViewLifecycle(context) {
     untrack(() => chatController.syncSessionWork(sessionState));
   });
 
+  let lastHello = null;
+  let activityConnectionRevision = 0;
+  let readBeforeHello = false;
+
   // Durable completion activity for the displayed Agent addresses. A reconnect
   // or a full Session refresh re-reads every address; an address joining the
   // set is read once. Scoped Session invalidations are applied separately.
   $effect(() => {
     if (context.boundSession) return;
+    const hello = context.connectionSnapshot;
+    if (hello && hello !== lastHello) {
+      // The hello has no durable completion counters. If a fallback read
+      // already ran, it can have missed events before this socket subscribed.
+      if (lastHello || readBeforeHello) activityConnectionRevision += 1;
+      lastHello = hello;
+    }
+    const roster = context.sharedRoster;
     const addresses = context.activity.pickerAgentAddresses;
-    const reconnectRevision = context.connectionSnapshot
-      ? `${context.connectionSnapshot.epoch ?? ''}:${context.connectionSnapshot.last_sequence ?? ''}`
-      : '';
-    const refreshKey = `${context.sessionsRefreshToken}:${reconnectRevision}`;
-    untrack(() => chatController.syncAgentActivity(addresses, refreshKey));
+    const refreshKey = `${context.sessionsRefreshToken}:${activityConnectionRevision}`;
+    const sync = () => {
+      if (!hello && addresses.length) readBeforeHello = true;
+      chatController.syncAgentActivity(addresses, refreshKey);
+    };
+    if (
+      addresses.length &&
+      roster &&
+      ((!hello && !readBeforeHello) ||
+        (!roster.agentsLoaded && !roster.agentsError) ||
+        roster.projectsSettled === false)
+    ) {
+      // Batch the initial rosters after the socket subscribes. A slow catalog
+      // or unavailable socket must not withhold activity for known addresses.
+      const timer = setTimeout(sync, 200);
+      return () => clearTimeout(timer);
+    }
+    untrack(sync);
   });
 
   $effect(() => {

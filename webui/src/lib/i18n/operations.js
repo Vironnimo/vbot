@@ -102,7 +102,6 @@ export default Object.freeze({
   'cron.runs.read': 'Mark all as read',
   'cron.runs.loading': 'Loading Runs…',
   'cron.runs.started': 'Started',
-  'cron.runs.unread': '{count} unread Automation results',
   'calendar.title': 'Calendar',
   'calendar.subtitle': 'Your appointments and reminders.',
   'calendar.view.month': 'Month',

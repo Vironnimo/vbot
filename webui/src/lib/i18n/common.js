@@ -46,6 +46,7 @@ export default Object.freeze({
   'live.state.listening': 'Listening…',
   'live.state.closing': 'Stopping…',
   'live.state.reconnecting': 'Connection interrupted; reconnecting…',
+  'live.notice.loading': 'Live voice is loading. Try again in a moment.',
   'live.notice.reconnected': 'Live voice reconnected.',
   'live.state.held': 'Paused for a voice command',
   'live.state.heldRecording': 'Paused while you record',

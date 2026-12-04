@@ -217,6 +217,22 @@ class TaskRequestObserver(Protocol):
     async def related(self, model_id: str, usage: Mapping[str, Any] | None) -> None: ...
 
 
+async def prepare_task_client[Client: ProviderTaskClient](
+    client_type: Callable[[], type[Client]],
+    runtime: TaskClientRuntime,
+    target_ref: TaskTargetRef,
+    *,
+    usage_observer: TaskRequestObserver | None = None,
+    debug_context: DebugContext | None = None,
+) -> Client:
+    """Resolve the wire implementation and its credentials on the preparation worker."""
+    return await _TASK_CLIENT_WORKERS.run(
+        lambda: client_type().from_runtime(
+            runtime, target_ref, usage_observer=usage_observer, debug_context=debug_context
+        )
+    )
+
+
 class ProviderTaskClient:
     """Base HTTP client bound to one resolved provider task target."""
 
@@ -304,8 +320,8 @@ class ProviderTaskClient:
         Construction owns no transport; HTTP clients are opened only by requests.
         A cancelled preparation therefore has no transport resource to retire.
         """
-        return await _TASK_CLIENT_WORKERS.run(
-            cls.from_runtime,
+        return await prepare_task_client(
+            lambda: cls,
             runtime,
             target_ref,
             usage_observer=usage_observer,

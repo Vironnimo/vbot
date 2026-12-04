@@ -158,7 +158,7 @@ class DesktopExtensionCatalog:
 
     capabilities: dict[str, NativeCapability] = field(default_factory=dict)
     records: list[dict[str, Any]] = field(default_factory=list)
-    _cache: dict[tuple[str, str], tuple[str, tuple[NativeCapability, ...] | None]] = field(
+    _cache: dict[tuple[str, str], tuple[str, tuple[NativeCapability, ...]]] = field(
         default_factory=dict
     )
 
@@ -238,6 +238,9 @@ def load_desktop_extensions(
                 record["status"] = "disabled"
                 continue
             try:
+                if _desktop_declaration(candidate) is None:
+                    record["status"] = "server_only"
+                    continue
                 source, revision, legacy = _source_identity(candidate)
                 packages.append((candidate, record, source, revision, legacy))
             except Exception as error:
@@ -274,9 +277,6 @@ def load_desktop_extensions(
             ):
                 raise ValueError("Desktop Extension package changed during registration")
             catalog._cache[cache_key] = (revision, declarations)
-            if declarations is None:
-                record["status"] = "server_only"
-                continue
             combined = {**catalog.capabilities}
             for capability in declarations:
                 if capability.id in combined:
@@ -457,20 +457,35 @@ class _SourceFinder(importlib.abc.MetaPathFinder):
         return spec
 
 
-def _load_declarations(
-    root: Path, source: str, revision: str, legacy: bool
-) -> tuple[NativeCapability, ...] | None:
+def _desktop_declaration(root: Path) -> dict[str, Any] | None:
+    manifest_path = root / "extension.json"
     try:
-        manifest = json.loads((root / "extension.json").read_text(encoding="utf-8"))
+        status = manifest_path.lstat()
     except FileNotFoundError:
         return None
+    if is_link_status(status) or not stat.S_ISREG(status.st_mode):
+        raise ValueError("An Extension manifest must be a regular file")
+    if status.st_size > _PACKAGE_MAX_BYTES:
+        raise ValueError("Desktop Extension package exceeds the content byte budget")
+    with manifest_path.open("rb") as stream:
+        content = stream.read(status.st_size + 1)
+    if len(content) != status.st_size:
+        raise ValueError("Desktop Extension manifest changed during discovery")
+    manifest = json.loads(content.decode("utf-8"))
     if not isinstance(manifest, dict):
         raise ValueError("An Extension manifest must be an object")
     declaration = manifest.get("desktop")
-    if declaration is None:
-        return None
-    if not isinstance(declaration, dict):
+    if declaration is not None and not isinstance(declaration, dict):
         raise ValueError("A Desktop declaration must be an object")
+    return declaration
+
+
+def _load_declarations(
+    root: Path, source: str, revision: str, legacy: bool
+) -> tuple[NativeCapability, ...]:
+    declaration = _desktop_declaration(root)
+    if declaration is None:
+        raise ValueError("Desktop Extension declaration disappeared during registration")
     version = declaration.get("api_version", 1)
     if type(version) is not int or version < 1 or version > DESKTOP_EXTENSION_API_VERSION:
         raise ValueError("The Desktop Extension API version is unsupported")

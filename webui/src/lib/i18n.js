@@ -1,46 +1,10 @@
-import common from './i18n/common.js';
-import chat from './i18n/chat.js';
-import configuration from './i18n/configuration.js';
-import management from './i18n/management.js';
-import operations from './i18n/operations.js';
-import insights from './i18n/insights.js';
-import access from './i18n/access.js';
-import secrets from './i18n/secrets.js';
-import permissions from './i18n/permissions.js';
-import computers from './i18n/computers.js';
-import contributions from './i18n/contributions.js';
+import { englishCatalog } from './i18n/core.js';
+
+export { englishCatalog } from './i18n/core.js';
 
 const DEFAULT_LOCALE = 'en';
-
-// Keep keys globally unique even though the English catalog is authored by domain.
-const mergedEnglish = {};
-for (const catalog of [
-  common,
-  chat,
-  configuration,
-  management,
-  operations,
-  insights,
-  access,
-  secrets,
-  permissions,
-  computers,
-  contributions,
-]) {
-  for (const [key, value] of Object.entries(catalog)) {
-    if (Object.hasOwn(mergedEnglish, key))
-      throw new Error(`Duplicate i18n key: ${key}`);
-    mergedEnglish[key] = value;
-  }
-}
-export const englishCatalog = Object.freeze(mergedEnglish);
-
-// The core catalog plus the catalogs Extension pages register at startup.
-const englishText = { ...englishCatalog };
-
-const catalogs = Object.freeze({
-  [DEFAULT_LOCALE]: englishText,
-});
+const extensionText = Object.create(null);
+const locales = new Set([DEFAULT_LOCALE]);
 
 let activeLocale = DEFAULT_LOCALE;
 
@@ -63,8 +27,7 @@ function interpolate(template, values) {
 }
 
 function lookup(key) {
-  const catalog = catalogs[activeLocale] ?? catalogs[DEFAULT_LOCALE];
-  const translation = catalog[key] ?? catalogs[DEFAULT_LOCALE][key];
+  const translation = englishCatalog[key] ?? extensionText[key];
   return hasText(translation) ? translation : null;
 }
 
@@ -84,17 +47,18 @@ export function tOr(key, fallback, values) {
 // earlier registration already defines are rejected, so a page cannot replace
 // existing text.
 export function registerCatalog(entries) {
-  const duplicates = Object.keys(entries).filter((key) =>
-    Object.hasOwn(englishText, key),
+  const duplicates = Object.keys(entries).filter(
+    (key) =>
+      Object.hasOwn(englishCatalog, key) || Object.hasOwn(extensionText, key),
   );
   if (duplicates.length > 0) {
     throw new Error(`Duplicate i18n keys: ${duplicates.join(', ')}`);
   }
-  Object.assign(englishText, entries);
+  Object.assign(extensionText, entries);
 }
 
 export function init(locale = DEFAULT_LOCALE) {
-  activeLocale = catalogs[locale] ? locale : DEFAULT_LOCALE;
+  activeLocale = locales.has(locale) ? locale : DEFAULT_LOCALE;
 
   return activeLocale;
 }

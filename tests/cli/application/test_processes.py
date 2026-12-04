@@ -104,7 +104,9 @@ def _spawned_server_becomes_ready(
 ) -> None:
     """No server runs until the test's spawn; the spawned one then answers as vBot."""
     _record_server(monkeypatch, root, recorded=lambda: bool(spawned))
-    monkeypatch.setattr(processes, "probe_health_patiently", lambda _instance: _CLOSED)
+    monkeypatch.setattr(
+        processes, "probe_startup_health", lambda _instance, **_kw: _VBOT if spawned else _CLOSED
+    )
     monkeypatch.setattr(processes, "probe_health", lambda _instance: _VBOT)
     monkeypatch.setattr(
         processes, "probe_webui", lambda _instance: WebUIProbeResult(available=True)
@@ -191,7 +193,7 @@ def test_server_start_never_spawns_next_to_an_existing_server(
 
     install = _install(tmp_path)
     _record_server(monkeypatch, tmp_path, **server)
-    monkeypatch.setattr(processes, "probe_health_patiently", lambda _instance: health)
+    monkeypatch.setattr(processes, "probe_startup_health", lambda _instance, **_kw: health)
     monkeypatch.setattr(processes, "probe_webui", lambda _: WebUIProbeResult(available=True))
     monkeypatch.setattr(processes.subprocess, "Popen", lambda *_a, **_k: pytest.fail("spawned"))
 
@@ -280,7 +282,7 @@ def test_systemd_server_start_timeout_reports_failed_cleanup(
     install = _install(tmp_path)
     commands: list[list[str]] = []
     _record_server(monkeypatch, tmp_path, recorded=lambda: False)
-    monkeypatch.setattr(processes, "probe_health_patiently", lambda _instance: _CLOSED)
+    monkeypatch.setattr(processes, "probe_startup_health", lambda _instance, **_kw: _CLOSED)
     monkeypatch.setattr(processes, "owned_unit", lambda _install: tmp_path / "vbot.service")
 
     def run(command: list[str]) -> SimpleNamespace:

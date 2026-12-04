@@ -14,7 +14,7 @@ import { isLiveAgentId, liveAgentName } from '$lib/liveAgents.js';
 import {
   projectTeam as normalizeProjectTeam,
   normalizeScanReport,
-} from '../../../lib/projectsView.js';
+} from '../../../lib/projectsView/scan.js';
 
 export function createChatViewTarget(context) {
   // --- Project Agent state -------------------------------------------------

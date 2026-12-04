@@ -45,11 +45,12 @@ import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
-import httpx
+if TYPE_CHECKING:
+    import httpx
 
-from desktop._http import retry_after_seconds, shared_ssl_context
+from desktop._http import retry_after_seconds, ssl_context_for
 from desktop.credentials import (
     DEVICE_TOKEN_PATTERN,
     CredentialStoreError,
@@ -76,7 +77,6 @@ RPC_PATH = "/api/rpc"
 LOCAL_TOKEN_DIRECTORY = "runtime"
 DEVICE_KIND = "desktop"
 DEVICE_NAME_MAX_CHARS = 80
-REQUEST_TIMEOUT = httpx.Timeout(10.0, connect=5.0)
 MAX_POLL_WAIT_SECONDS = 60.0
 _LOCAL_TOKEN_PATTERN = re.compile(r"vbl_[A-Za-z0-9_-]{43}")
 _LOCAL_TOKEN_MAX_BYTES = 1024
@@ -202,7 +202,13 @@ class ServerAccess:
 
     # -- Window sign-in ----------------------------------------------------------
 
-    def sign_in(self, address: ServerAddress, landing: str | None = None) -> SignIn:
+    def sign_in(
+        self,
+        address: ServerAddress,
+        landing: str | None = None,
+        *,
+        client: httpx.Client | None = None,
+    ) -> SignIn:
         """Get a login ticket for the window, trying each credential in turn.
 
         ``landing`` is the WebUI page (path and query) the ticket redirects to;
@@ -217,12 +223,14 @@ class ServerAccess:
             params["next"] = landing
         local = self._local_token(address)
         if local is not None:
-            answer = self._login_ticket(address, _Credential(local, _HOST_ACTOR), params)
+            answer = self._login_ticket(address, _Credential(local, _HOST_ACTOR), params, client)
             if not isinstance(answer, _Refused):
                 return answer
             fresh = self._local_token(address)
             if fresh is not None and fresh != local:
-                answer = self._login_ticket(address, _Credential(fresh, _HOST_ACTOR), params)
+                answer = self._login_ticket(
+                    address, _Credential(fresh, _HOST_ACTOR), params, client
+                )
                 if not isinstance(answer, _Refused):
                     return answer
             logger.warning("%s refused the local access token", address.origin)
@@ -231,7 +239,7 @@ class ServerAccess:
         stored = self._stored(address)
         if stored is not None and stored.token is not None and stored.device_id is not None:
             answer = self._login_ticket(
-                address, _Credential(stored.token, stored.device_id), params
+                address, _Credential(stored.token, stored.device_id), params, client
             )
             if not isinstance(answer, _Refused):
                 return answer
@@ -251,6 +259,8 @@ class ServerAccess:
             raise AccessFailure(
                 ERROR_HTTPS_REQUIRED, f"Pairing over plain http:// with {address.origin} refused"
             )
+        import httpx
+
         name = self.pairing_name(name)
         try:
             response = self._post(address, PAIR_START_PATH, {"kind": DEVICE_KIND, "name": name})
@@ -307,6 +317,8 @@ class ServerAccess:
         expires. An approval stores the device token before it returns, even
         when ``stop`` was set meanwhile.
         """
+        import httpx
+
         address = request.address
         interval = request.poll_interval
         while True:
@@ -446,14 +458,21 @@ class ServerAccess:
         return outcome
 
     def _login_ticket(
-        self, address: ServerAddress, credential: _Credential, params: dict[str, Any]
+        self,
+        address: ServerAddress,
+        credential: _Credential,
+        params: dict[str, Any],
+        client: httpx.Client | None,
     ) -> SignIn | _Refused:
+        import httpx
+
         try:
             response = self._post(
                 address,
                 RPC_PATH,
                 {"method": "auth.login_ticket", "params": params},
                 token=credential.token,
+                client=client,
             )
         except httpx.RequestError:
             return SignIn(error_code=ERROR_SERVER_UNREACHABLE)
@@ -483,6 +502,8 @@ class ServerAccess:
         self, address: ServerAddress, credential: _Credential, method: str, params: dict[str, Any]
     ) -> dict[str, Any] | None:
         """One best-effort RPC with ``credential``; its result, or ``None`` after logging."""
+        import httpx
+
         try:
             response = self._post(
                 address, RPC_PATH, {"method": method, "params": params}, token=credential.token
@@ -504,6 +525,18 @@ class ServerAccess:
             return None
         return result if isinstance(result, dict) else None
 
+    def client(self, address: ServerAddress) -> httpx.Client:
+        """One origin's client for a connection attempt or a standalone access request."""
+        import httpx
+
+        return httpx.Client(
+            transport=self._transport,
+            trust_env=False,
+            verify=ssl_context_for(address.url),
+            timeout=httpx.Timeout(10.0, connect=5.0),
+            follow_redirects=False,
+        )
+
     def _post(
         self,
         address: ServerAddress,
@@ -511,16 +544,16 @@ class ServerAccess:
         body: dict[str, Any],
         *,
         token: str | None = None,
+        client: httpx.Client | None = None,
     ) -> httpx.Response:
         headers = {"Authorization": f"Bearer {token}"} if token is not None else {}
-        with httpx.Client(
-            transport=self._transport,
-            trust_env=False,
-            verify=shared_ssl_context(),
-            timeout=REQUEST_TIMEOUT,
-            follow_redirects=False,
-        ) as client:
-            return client.post(f"{address.url.rstrip('/')}{path}", json=body, headers=headers)
+        url = f"{address.origin}{path}"
+        if client is not None:
+            # Probe cookies must never supply the principal for a native ticket.
+            client.cookies.clear()
+            return client.post(url, json=body, headers=headers)
+        with self.client(address) as standalone:
+            return standalone.post(url, json=body, headers=headers)
 
     def _credential(self, address: ServerAddress) -> _Credential | None:
         local = self._local_token(address)

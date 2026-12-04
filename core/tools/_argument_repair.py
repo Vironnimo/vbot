@@ -16,10 +16,13 @@ import math
 import re
 from decimal import Decimal, InvalidOperation
 from functools import partial
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from jsonschema import Draft202012Validator
-from jsonschema.exceptions import ValidationError
+from core.utils.json_schema import validator_for_schema
+
+if TYPE_CHECKING:
+    from jsonschema import Draft202012Validator
+    from jsonschema.exceptions import ValidationError
 
 from core.tools._contract_error import ToolContractError
 from core.utils.json_text import escape_inner_quotes
@@ -381,7 +384,7 @@ def decode_json_argument(text: str, schema: JsonObject) -> Any:
         return load_json_value(text)
     except json.JSONDecodeError as error:
         repaired = _repaired_json_text(
-            text, schema, root_schema=schema, root_validator=Draft202012Validator(schema)
+            text, schema, root_schema=schema, root_validator=validator_for_schema(schema)
         )
         if repaired is not _NOT_REPAIRED:
             return repaired

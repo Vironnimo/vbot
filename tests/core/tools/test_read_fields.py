@@ -481,6 +481,12 @@ async def test_pattern_with_case_and_context_fields(project: Path) -> None:
         "5|     def greet(self):\n--\n9| def main():\n10|     Greeter().greet()\n"
     )
 
+    (project / "unicode.txt").write_text("ſK-İı\nßK-İı\n", encoding="utf-8")
+    result = await dispatch(
+        project, {"path": "unicode.txt", "pattern": "sk-ii", "ignore_case": True}
+    )
+    assert "1| ſK-İı" in content(result) and "2| " not in content(result)
+
 
 @pytest.mark.asyncio
 async def test_pattern_pages_keep_context_after_a_match_on_an_earlier_page(project: Path) -> None:

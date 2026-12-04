@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import socket
+import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from ipaddress import ip_address
@@ -346,6 +347,26 @@ def probe_health(
             timed_out=isinstance(exc, httpx.TimeoutException),
         )
     return health_result(response)
+
+
+def probe_startup_health(instance: ServerInstance, *, patient: bool = False) -> HealthProbeResult:
+    """Skip Windows' refused-connect wait only for a verifiably closed loopback port."""
+    if sys.platform == "win32" and is_loopback_target(instance):
+        import psutil  # type: ignore[import-untyped]
+
+        # Match any address on the port. A dual-stack listener or forwarded
+        # connection still gets an HTTP probe, as does an unreadable table.
+        try:
+            listeners = psutil.net_connections(kind="tcp")
+        except OSError, psutil.Error:
+            pass
+        else:
+            if not any(
+                row.status == psutil.CONN_LISTEN and row.laddr.port == instance.port
+                for row in listeners
+            ):
+                return HealthProbeResult(reachable=False, is_vbot=False, error="ConnectError")
+    return probe_health_patiently(instance) if patient else probe_health(instance)
 
 
 def probe_health_patiently(instance: ServerInstance) -> HealthProbeResult:

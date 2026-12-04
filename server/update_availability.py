@@ -84,6 +84,12 @@ class UpdateAvailabilityWatch:
         with contextlib.suppress(asyncio.CancelledError):
             await task
 
+    def status_without_io(self) -> JsonObject | None:
+        """Only an unmanaged server knows its current answer without reading the tray record."""
+        if self._install is None:
+            return {"installed": False, "available": None, "checked_at": None, "channel": None}
+        return None
+
     async def status(self) -> JsonObject:
         """The stored answer, read fresh: the tray may have checked meanwhile.
 
@@ -91,9 +97,11 @@ class UpdateAvailabilityWatch:
         other fields then stay empty.
         """
 
+        known = self.status_without_io()
+        if known is not None:
+            return known
         install = self._install
-        if install is None:
-            return {"installed": False, "available": None, "checked_at": None, "channel": None}
+        assert install is not None
         stored = await _WORKERS.run(availability.read, install)
         if stored is None:
             return {"installed": True, "available": None, "checked_at": None, "channel": None}

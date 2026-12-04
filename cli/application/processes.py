@@ -25,6 +25,7 @@ from cli.server_management import (
     confined_server_warning,
     probe_health,
     probe_health_patiently,
+    probe_startup_health,
     probe_webui,
     resolve_instance,
     stop_server,
@@ -134,7 +135,7 @@ def start(
     breakaway: bool = True,
 ) -> CommandResult:
     instance = target(install)
-    current = probe_health_patiently(instance)
+    current = probe_startup_health(instance, patient=True)
     state = _classify(install, instance, current, version_id=version_id, verification=verification)
     if state != "absent":
         # Never spawn next to a server: a duplicate cannot claim the target, and the
@@ -214,7 +215,7 @@ def start(
         process = spawn()
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline and process.poll() is None:
-        health = probe_health(instance)
+        health = probe_startup_health(instance)
         if health.is_vbot and (
             _classify(install, instance, health, version_id=version_id, verification=verification)
             == "running"
@@ -232,7 +233,7 @@ def start(
                     else ()
                 ),
             )
-        time.sleep(0.25)
+        time.sleep(0.05)
     if process.poll() is None:
         process.terminate()
         try:

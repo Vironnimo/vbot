@@ -22,6 +22,7 @@ from collections.abc import Collection, Container
 from core.utils.edit_distance import edit_distance
 
 BASH_TOOL_NAME = "bash"
+READ_TOOL_NAME = "read"
 SUBAGENT_TOOL_NAME = "subagent"
 SHELL_MODEL_NAME = "powershell" if os.name == "nt" else BASH_TOOL_NAME
 

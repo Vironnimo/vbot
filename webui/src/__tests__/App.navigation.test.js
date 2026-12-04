@@ -188,11 +188,9 @@ describe('App navigation', () => {
   it('ignores an App startup settings reply overtaken by an editor commit', async () => {
     const startup = Promise.withResolvers();
     const backend = createSettingsRpcMock();
-    let sawSetupRead = false;
     let heldStartupSettings = false;
     rpcMock.mockImplementation(async (method, params) => {
-      if (method === 'setup.get') sawSetupRead = true;
-      if (method === 'settings.get' && sawSetupRead && !heldStartupSettings) {
+      if (method === 'settings.get' && !heldStartupSettings) {
         heldStartupSettings = true;
         return startup.promise;
       }

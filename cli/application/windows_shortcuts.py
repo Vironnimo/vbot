@@ -189,7 +189,11 @@ def _claim_shortcut(path: Path, root: Path) -> None:
         _query(link, _IID_PERSIST_FILE) as file,
         _query(link, _IID_PROPERTY_STORE) as store,
     ):
-        _method(file, _FILE_LOAD, wintypes.LPCWSTR, wintypes.DWORD)(str(path), _STGM_READWRITE)
+        load = _method(file, _FILE_LOAD, wintypes.LPCWSTR, wintypes.DWORD)
+        load(str(path), 0)
+        if not _starts_desktop(link, root) or _app_id(store) == DESKTOP_APP_ID:
+            return
+        load(str(path), _STGM_READWRITE)
         if not _starts_desktop(link, root) or _app_id(store) == DESKTOP_APP_ID:
             return
         _set_app_id(store, DESKTOP_APP_ID)

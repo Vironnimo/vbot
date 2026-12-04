@@ -42,6 +42,10 @@ _CONTEXT_LIMIT = 256
 _SEARCH_SECONDS = 3.0
 _MATCH_SECONDS = 0.1
 _MATCH_LINE_CHARACTERS = 2000
+_REGEX_META = frozenset(r".^$*+?{}[]\|()")
+# Python re.IGNORECASE matches four extra Unicode characters for [a-z].
+# Folding one character to one character never introduces a match across an expansion.
+_ASCII_RE_FOLD = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZİıſK", "abcdefghijklmnopqrstuvwxyziisk")
 
 
 class _SearchLimitError(Exception):
@@ -160,13 +164,16 @@ def _searched_lines(
         return
     selected = chain(((number, text),), numbered)
     literal = compiled.pattern
-    if compiled.flags == re.UNICODE and re.escape(literal) == literal:
-        # A case-sensitive literal has exactly Python's substring semantics, and
-        # both operands are bounded. No backtracking engine or child is needed.
+    ignore_case = compiled.flags == (re.UNICODE | re.IGNORECASE) and literal.isascii()
+    if (compiled.flags == re.UNICODE or ignore_case) and _REGEX_META.isdisjoint(literal):
+        needle = literal.lower() if ignore_case else literal
         for number, text in selected:
             if time.monotonic() >= deadline:
                 raise _SearchLimitError("the search reached its time limit")
-            yield number, text, literal in text.replace(_INVALID_UTF8, "\ufffd")
+            value = text.replace(_INVALID_UTF8, "\ufffd")
+            if ignore_case:
+                value = value.lower() if value.isascii() else value.translate(_ASCII_RE_FOLD)
+            yield number, text, needle in value
         return
 
     # This renderer is synchronous on the admitted Tool worker. A private loop

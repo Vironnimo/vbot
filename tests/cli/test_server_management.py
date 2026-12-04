@@ -35,7 +35,7 @@ from core.access.server_record import (
     write_server_access,
 )
 from core.database import DataStoreMarker, read_marker
-from core.utils import outside_job
+from core.utils import outside_job, process_flags
 from core.utils import processes as process_utils
 from core.utils.logging import CONSOLE_LOGGING_ENV_VAR
 from tests.cli.cli_test_support import make_instance
@@ -106,8 +106,8 @@ def answer_health(monkeypatch: pytest.MonkeyPatch, *answers: HealthProbeResult) 
     """Answer successive health probes in order, quick or patient."""
 
     remaining = iter(answers)
-    for probe in ("probe_health", "probe_health_patiently"):
-        monkeypatch.setattr(server_management, probe, lambda _instance: next(remaining))
+    for probe in ("probe_health", "probe_health_patiently", "probe_startup_health"):
+        monkeypatch.setattr(server_management, probe, lambda _instance, **_kw: next(remaining))
 
 
 def record_server(
@@ -176,7 +176,7 @@ def test_start_server_process_spawns_a_detached_quiet_server(
     monkeypatch.setattr(server_management.subprocess, "Popen", FakePopen)
     monkeypatch.setattr(server_management.sys, "executable", "python-test")
     monkeypatch.setattr(server_management.sys, "platform", platform)
-    monkeypatch.setattr(process_utils, "_windows_explicit_breakaway_allowed", lambda: True)
+    monkeypatch.setattr(process_flags, "_windows_explicit_breakaway_allowed", lambda: True)
     for name, value in [
         ("CREATE_NEW_PROCESS_GROUP", 0x00000200),
         ("CREATE_NO_WINDOW", 0x08000000),

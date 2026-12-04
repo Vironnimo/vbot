@@ -1,4 +1,6 @@
 <script>
+  import '$lib/i18n/installViews.js';
+  import '../styles/calendar.css';
   import { provideAutosaveContext, useAutosaveContext } from '$lib/autosave.js';
   import CalendarEventDialogs from './calendar/CalendarEventDialogs.svelte';
   import { t, activeLocaleTag } from '$lib/i18n.js';

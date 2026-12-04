@@ -82,6 +82,7 @@ export function createAppSelection() {
   // False until the first catalog read succeeds: an empty `projects` before
   // then says nothing about which Projects exist.
   let projectsLoaded = $state(false);
+  let projectsSettled = $state(false);
 
   let projectsLoadRequestId = 0;
   let projectOrderVersion = 0;
@@ -228,6 +229,8 @@ export function createAppSelection() {
       // Keep the last valid catalog during a transient RPC failure. A newer
       // request also owns any visible state change, so stale failures are inert.
       return false;
+    } finally {
+      if (requestId === projectsLoadRequestId) projectsSettled = true;
     }
   };
 
@@ -418,6 +421,9 @@ export function createAppSelection() {
     },
     get projects() {
       return projects;
+    },
+    get projectsSettled() {
+      return projectsSettled;
     },
     get projectsLoaded() {
       return projectsLoaded;

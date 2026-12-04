@@ -28,14 +28,10 @@ from core.automation._cron_delivery import _local
 from core.automation._cron_inbox import InboxBatch, InboxKind, InboxState
 from core.automation._cron_inbox import state_path as state_path
 from core.automation._cron_jobs import _parse_utc_timestamp
-
-#: The path of a job's webhook is this prefix and the job id.
-WEBHOOK_PATH_PREFIX = "/api/hooks/"
+from core.automation.webhook_limits import WEBHOOK_BODY_MAX_BYTES as WEBHOOK_BODY_MAX_BYTES
+from core.automation.webhook_limits import WEBHOOK_PATH_PREFIX as WEBHOOK_PATH_PREFIX
 
 WEBHOOK_STATE_DIR_NAME = "webhook-events"
-
-#: The largest request body a webhook accepts.
-WEBHOOK_BODY_MAX_BYTES = 256 * 1024
 
 #: How much of one request's rendered body its Run receives.
 WEBHOOK_BODY_MAX_CHARS = 16_000

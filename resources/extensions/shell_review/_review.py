@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from functools import cache
 from types import TracebackType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from jsonschema import Draft202012Validator
+if TYPE_CHECKING:
+    from jsonschema import Draft202012Validator
 
 from core.extensions.operations import ExtensionHost
 from core.model_tasks.decision_types import DecisionError, finite_number, json_copy
@@ -66,7 +68,13 @@ REVIEW_PARAMETERS: dict[str, Any] = {
     "required": ["platform", "shell", "cwd", "command", "user_requests"],
     "additionalProperties": False,
 }
-_VALIDATOR = Draft202012Validator(REVIEW_PARAMETERS)
+
+
+@cache
+def _validator() -> Draft202012Validator:
+    from jsonschema import Draft202012Validator
+
+    return Draft202012Validator(REVIEW_PARAMETERS)
 
 
 class ShellReview:
@@ -114,7 +122,7 @@ class ShellReview:
             or not finite_number(timeout, minimum=0.1, maximum=120)
         ):
             return _ask("invalid_settings")
-        if not _VALIDATOR.is_valid(request):
+        if not _validator().is_valid(request):
             return _ask("invalid_context")
         if not any(
             text.strip()

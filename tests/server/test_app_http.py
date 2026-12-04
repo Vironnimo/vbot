@@ -324,8 +324,13 @@ def test_rpc_negotiates_gzip_and_respects_refusal_before_dispatch(
 def test_webui_build_serves_the_app_shell_without_shadowing_server_routes(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    monkeypatch.setattr(server_app, "WEBUI_DIST_DIR", _write_webui_build(tmp_path))
+    checkout_dist = _write_webui_build(tmp_path)
+    build_record = '{"build_id":"build-123"}'
+    (checkout_dist / "build.json").write_text(build_record, encoding="utf-8")
+    monkeypatch.setenv("VBOT_INSTALL_ROOT", str(tmp_path))
+    monkeypatch.setattr(server_app, "WEBUI_DIST_DIR", checkout_dist)
     app = create_app(runtime=ServerStubRuntime(tmp_path / "data"))
+    assert app.state.webui_build_id is None
 
     with TestClient(app) as client:
         index, asset, fallback = [
@@ -377,6 +382,15 @@ def test_webui_build_serves_the_app_shell_without_shadowing_server_routes(
     assert [(response.status_code, response.json()) for response in reserved] == [
         (404, {"detail": "Not Found"})
     ] * 7
+
+    packaged = tmp_path / "versions" / "v1" / "app"
+    packaged_dist = _write_webui_build(packaged)
+    (packaged.parent / "release.json").write_text("{}", encoding="utf-8")
+    (packaged_dist / "build.json").write_text(build_record, encoding="utf-8")
+    monkeypatch.setattr(server_app, "WEBUI_DIST_DIR", packaged_dist)
+    assert (
+        create_app(runtime=ServerStubRuntime(tmp_path / "data")).state.webui_build_id == "build-123"
+    )
 
     monkeypatch.setattr(server_app, "WEBUI_DIST_DIR", tmp_path / "missing-dist")
     with TestClient(create_app(runtime=ServerStubRuntime(tmp_path / "data"))) as client:

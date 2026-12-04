@@ -317,8 +317,8 @@ def _require_loop_started_runtimes_closed(monkeypatch: pytest.MonkeyPatch) -> It
     original_start = runtime_class.start
     started: list[tuple[Any, Any, tuple[Any, ...]]] = []
 
-    def start(runtime: Any) -> None:
-        original_start(runtime)
+    def start(runtime: Any, *, defer_background: bool = False) -> None:
+        original_start(runtime, defer_background=defer_background)
         if _event_loop_running():
             started.append((runtime, runtime.performance, runtime.canonical_databases()))
 

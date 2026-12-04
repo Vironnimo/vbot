@@ -23,9 +23,9 @@ Runtime builds `ComputerRegistry` before TerminalManager, injects it into Termin
 - A pending Agent rename (Constraints) and interrupted archive operations settle before Channels and Cron start. Update verification defers archive recovery to the serving start (`archive.md` -> Recovery).
 - Cron and Channels start after CommandDispatcher and recovery install accepted Accessor inputs. Startup triggers activate at server readiness (`activate_bootstrap`).
 - Extension Tools are applied **last**, after built-in and Sub-Agent Tools; SystemPromptManager follows them.
-- The token estimation encoding starts loading only after startup: started earlier, it slowed startup by contending for the GIL.
+- The serving lifespan starts outbound HTTP and token estimation prewarms after the ready hook freezes the heap. Standalone Runtime startup starts them after constructing the graph.
 
-Once startup is complete the performance monitor starts in every mode (a passive observer); normal startup then starts, in this order, the Provider usage sampler, Recall indexing, the archive retention sweep (`archive.md` -> Retention), the Scratch sweep, the configuration backup schedule (`_config_backups.py`: a backup at start, a check every 5 minutes that backs up changed configuration files, one more at shutdown; `database.md` -> Configuration backup) and the Librarian's schedule (`automation/librarian.md`).
+The performance monitor starts in every mode. Normal startup starts the Provider usage sampler, Recall indexing, archive retention (`archive.md`), Scratch sweeping and the Librarian (`automation/librarian.md`). The configuration backup schedule starts with the prewarms, checks every five minutes and checks again at shutdown (`database.md` -> Configuration backup).
 
 `safe_startup_mode` is only `verification` or `test`. It constructs the core graph but suppresses Extension dependency activation and Extension loading, startup-trigger activation, the Channel and Cron starts, shell-command recovery, the release of `RETIRED_CANONICAL_DATABASES` (`database.md`) and every post-startup service above except the performance monitor (`tests/core/runtime/test_runtime_lifecycle.py`). Normal startup alone activates managed Extension dependencies before Extension discovery.
 

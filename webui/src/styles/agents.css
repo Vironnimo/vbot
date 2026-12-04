@@ -27,7 +27,6 @@
 
 .agents-view .agent-list {
   display: flex;
-  flex-direction: column;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -105,7 +104,6 @@
 
 .agents-view .agent-detail-footer {
   margin-top: 28px;
-  padding-bottom: 4px;
 }
 
 .agents-view .detail-top {
@@ -393,14 +391,6 @@
 }
 
 @media (max-width: 640px) {
-  .agents-view .agents-layout {
-    flex-direction: column;
-  }
-
-  .agents-view .agent-list-pane {
-    max-height: min(220px, 32vh);
-  }
-
   .agent-model-settings .agent-model-settings__fallback-add,
   .agents-view .agent-defaults-fallbacks .settings-view__fallback-add {
     align-self: flex-start;
@@ -450,10 +440,6 @@
 
 .agent-soul__markdown > :last-child {
   margin-bottom: 0;
-}
-
-.agent-soul__markdown {
-  font-size: var(--fs-body-sm);
 }
 
 .agent-soul__markdown > :first-child {

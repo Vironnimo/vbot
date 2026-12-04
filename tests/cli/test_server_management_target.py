@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import socket
 import ssl
+import sys
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -23,7 +24,6 @@ from cli.server_management import (
     WebUIProbeResult,
     get_status,
     probe_health,
-    probe_health_patiently,
     probe_webui,
     resolve_instance,
 )
@@ -459,6 +459,15 @@ BUSY_ABSENT = HealthProbeResult(reachable=False, is_vbot=False, error="ReadTimeo
             HealthProbeResult(reachable=False, is_vbot=False, error="ConnectError"),
             id="listener-closes-during-the-retry",
         ),
+        pytest.param(
+            [read_timeout],
+            None,
+            [] if sys.platform == "win32" else [0.5],
+            HealthProbeResult(reachable=False, is_vbot=False, error="ConnectError")
+            if sys.platform == "win32"
+            else BUSY_ABSENT,
+            id="empty-socket-table",
+        ),
         # Windows reports a refused connection to a closed port as a connect timeout
         # within the quick budget, so a timeout alone must not mean a listener.
         pytest.param(
@@ -470,7 +479,7 @@ def test_probe_health_patiently_tells_a_busy_listener_from_an_absent_server(
     instance: ServerInstance,
     monkeypatch: pytest.MonkeyPatch,
     answers: list[Callable[..., httpx.Response]],
-    listener: str,
+    listener: str | None,
     requested_timeouts: list[float],
     expected: HealthProbeResult,
 ) -> None:
@@ -482,9 +491,9 @@ def test_probe_health_patiently_tells_a_busy_listener_from_an_absent_server(
         return next(scripted)(url, **kwargs)
 
     monkeypatch.setattr(httpx, "get", get)
-    socket_table(monkeypatch, (listener, instance.port))
+    socket_table(monkeypatch, *((listener, instance.port),) if listener else ())
 
-    assert probe_health_patiently(instance) == expected
+    assert _server_target.probe_startup_health(instance, patient=True) == expected
     assert timeouts == requested_timeouts
 
 

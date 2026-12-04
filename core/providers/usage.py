@@ -28,6 +28,7 @@ from typing import Any
 import httpx
 
 from core.database import Database, DatabaseError, DatabaseUnavailableError
+from core.providers._openai_constants import CODEX_EXTRA_HEADERS
 from core.providers._usage_parsers import (
     _parse_copilot_usage,
     _parse_minimax_usage,
@@ -65,7 +66,6 @@ from core.providers._usage_types import (
 from core.providers.credentials import PROVIDER_ACCESS_WORKERS
 from core.providers.errors import ProviderAuthError
 from core.providers.http import classify_http_status
-from core.providers.openai import CODEX_EXTRA_HEADERS
 from core.providers.openai_subscription_auth import (
     CHATGPT_ACCOUNT_ID_EXTRA_KEY,
     extract_chatgpt_account_id,

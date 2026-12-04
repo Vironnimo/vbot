@@ -9,8 +9,6 @@ from collections.abc import Sequence
 from dataclasses import replace
 from typing import Any, override
 
-from jsonschema import Draft202012Validator
-
 from core.chat._skill_activation import _active_skill_env_keys
 from core.chat._step_outcomes import tool_result_facts
 from core.chat._tool_context import ToolDispatchContext
@@ -30,6 +28,7 @@ from core.tools import (
 )
 from core.tools.on_demand import CALL_TOOL_NAME
 from core.utils.ids import new_id
+from core.utils.json_schema import validator_for_schema
 from core.utils.workers import settle_before_cancelling
 
 
@@ -273,7 +272,7 @@ def _named_arguments(
         )
     named = dict(arguments)
     for parameter, value in zip(parameters, values, strict=False):
-        if parameter in named and not Draft202012Validator({"const": named[parameter]}).is_valid(
+        if parameter in named and not validator_for_schema({"const": named[parameter]}).is_valid(
             value
         ):
             raise ValueError(

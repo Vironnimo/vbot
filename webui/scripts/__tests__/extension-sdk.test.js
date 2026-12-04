@@ -54,6 +54,15 @@ it('builds an external Extension from the shipped SDK tarball', async () => {
     );
     expect(existsSync(join(installed, 'dist/fonts/OFL.txt'))).toBe(true);
     expect(existsSync(join(installed, 'LICENSE'))).toBe(true);
+    const { t, registerCatalog } = await import(
+      /* @vite-ignore */ pathToFileURL(join(installed, 'dist/lib/i18n.js')).href
+    );
+    expect(t('statistics.limits.resetsIn', { duration: '1h' })).toBe(
+      'Resets in 1h',
+    );
+    expect(() =>
+      registerCatalog({ 'statistics.limits.resetsIn': 'replaced' }),
+    ).toThrow('Duplicate i18n');
     expect(existsSync(join(installed, 'dist/lib/api.js'))).toBe(false);
     expect(existsSync(join(installed, 'dist/lib/api'))).toBe(false);
     const manifest = JSON.parse(

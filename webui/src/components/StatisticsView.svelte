@@ -1,4 +1,5 @@
 <script>
+  import '$lib/i18n/installViews.js';
   // The Statistics view: header, tabs and the range toolbar render at once;
   // each tab then requests only its own report sections. Answers stay cached
   // per (sections, range, time zone, measurement start) for the page's lifetime

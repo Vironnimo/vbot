@@ -5,9 +5,13 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterator
-from typing import Any, cast
+from functools import cache
+from typing import TYPE_CHECKING, Any, cast
 
-from jsonschema import Draft202012Validator
+from core.utils.json_schema import validator_for_schema
+
+if TYPE_CHECKING:
+    from jsonschema import Draft202012Validator
 
 from core.recall import RecallMatchMode, RecallSearchCapabilities
 from core.tools._argument_repair import load_json_value, normalize_schema_value, same_json_value
@@ -36,10 +40,14 @@ _ALIASES = {spelling(field): field for field in _FIELDS} | {
     "maxresults": "limit",
     "topk": "limit",
 }
-_COERCIONS = {
-    key: Draft202012Validator({"type": kind})
-    for key, kind in (("include_subagents", "boolean"), ("limit", "integer"))
-}
+_COERCIONS = {"include_subagents": "boolean", "limit": "integer"}
+
+
+@cache
+def _coercion(kind: str) -> Draft202012Validator:
+    return validator_for_schema({"type": kind})
+
+
 # Keep meaningful search conditions out of the shared inert-field path.
 _UNSUPPORTED = {
     **dict.fromkeys(
@@ -134,8 +142,9 @@ def normalize_search_arguments(arguments: Any) -> dict[str, Any]:
         if name in _UNSUPPORTED and value not in (None, "", [], {}):
             raise ToolContractError(f"Unsupported {key} {_shown(value)}. {_UNSUPPORTED[name]}")
         field = _ALIASES.get(name, key)
-        validator = _COERCIONS.get(field)
-        if validator is not None:
+        kind = _COERCIONS.get(field)
+        if kind is not None:
+            validator = _coercion(kind)
             schema = cast(dict[str, Any], validator.schema)
             value = normalize_schema_value(
                 value, schema, root_schema=schema, root_validator=validator

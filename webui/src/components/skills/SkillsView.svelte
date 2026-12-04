@@ -1,4 +1,6 @@
 <script>
+  import '../../styles/settings.css';
+  import '$lib/i18n/installViews.js';
   import SecondaryPane from '../ui/SecondaryPane.svelte';
   import { onMount, onDestroy, tick, untrack } from 'svelte';
   import { inspectSkill, skillInventory, skillUsage } from '$lib/api.js';

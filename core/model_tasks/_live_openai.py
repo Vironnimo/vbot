@@ -33,7 +33,6 @@ from typing import Any
 from uuid import uuid4
 
 import httpx
-from websockets.asyncio.client import connect as websocket_connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
 from core.model_tasks._live_wire import (
@@ -147,6 +146,8 @@ async def open_openai_live_wire(
     failure raises :class:`ControlJoinError`; the created call then ends when
     its media disconnects.
     """
+
+    from websockets.asyncio.client import connect as websocket_connect
 
     client = await _OpenAILiveClient.from_runtime_async(runtime, target_ref)
     call_id, answer_sdp, control_url, headers = await client.create_call(
