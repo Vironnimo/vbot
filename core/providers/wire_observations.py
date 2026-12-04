@@ -52,6 +52,7 @@ ROUTE_FACT_TTL = {
     "image/webp": timedelta(days=7),
     "image/gif": timedelta(days=7),
     "ollama_png": timedelta(days=7),
+    "webp_substitution": timedelta(days=7),
     "service_tier": timedelta(minutes=15),
     "stream": timedelta(minutes=15),
     "body_bytes": timedelta(minutes=15),

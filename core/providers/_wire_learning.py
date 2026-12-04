@@ -395,11 +395,12 @@ async def _wire_attempts(
     configured: int | None = None
     floor: int | None = None
     repacked_png = False
+    substituted_webp = False
 
     def build() -> dict[str, Any]:
-        nonlocal configured, floor, repacked_png
+        nonlocal configured, floor, repacked_png, substituted_webp
         original = original_build()
-        payload = apply_shape(
+        payload, substituted_webp = apply_shape(
             original, profile.protocol, changes, profile.media.types, repack_png=plan.repack_png
         )
         repacked_png = plan.repack_png and payload is not original
@@ -472,6 +473,7 @@ async def _wire_attempts(
                 profile.protocol,
                 plain_available=plan.plain_available,
                 repacked_png=repacked_png,
+                substituted_webp=substituted_webp,
             )
             if shape is not None:
                 name, value = shape
