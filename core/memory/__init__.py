@@ -44,6 +44,7 @@ if TYPE_CHECKING:
         MemoryRevision,
         memory_edits_by_run,
     )
+    from core.memory._revision_links import MemoryRevisionLinks, ambiguous_revision_ids
     from core.memory.memory import (
         MemoryService,
         memory_block_definition,
@@ -75,10 +76,12 @@ _EXPORT_MODULES = {
     "MemoryRevertIncompleteError": "core.memory._definitions",
     "MemoryRevertResult": "core.memory._definitions",
     "MemoryRevision": "core.memory._history",
+    "MemoryRevisionLinks": "core.memory._revision_links",
     "MemoryScope": "core.memory._definitions",
     "MemoryService": "core.memory.memory",
     "MemoryTextChange": "core.memory._definitions",
     "MemoryWriter": "core.memory._definitions",
+    "ambiguous_revision_ids": "core.memory._revision_links",
     "match_memory_entries": "core.memory._file_backend",
     "memory_block_definition": "core.memory.memory",
     "memory_edits_by_run": "core.memory._history",
@@ -122,10 +125,12 @@ __all__ = [
     "MemoryRevertIncompleteError",
     "MemoryRevertResult",
     "MemoryRevision",
+    "MemoryRevisionLinks",
     "MemoryScope",
     "MemoryService",
     "MemoryTextChange",
     "MemoryWriter",
+    "ambiguous_revision_ids",
     "match_memory_entries",
     "memory_block_definition",
     "memory_edits_by_run",

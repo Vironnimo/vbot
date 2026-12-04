@@ -32,6 +32,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
+from core.memory._revision_links import MemoryRevisionLinks
 from core.utils.logging import get_logger
 from core.utils.timestamps import format_canonical_timestamp, utc_now_timestamp
 
@@ -98,6 +99,8 @@ class MemoryRevision:
     reverts: tuple[int, ...] = ()
     agent_id: str | None = None
     revert_transaction: str | None = None
+    # Stable only within this in-memory replay of the owner's readable rows.
+    position: int = field(default=0, repr=False, compare=False)
 
     def to_dict(self) -> dict[str, Any]:
         data: dict[str, Any] = {
@@ -129,6 +132,7 @@ class _Log:
 
     signature: tuple[int, int, int, int] | None
     revisions: list[MemoryRevision] = field(default_factory=list)
+    highest_id: int = 0
     states: dict[str, list[str]] = field(default_factory=dict)
     hashes: dict[str, str] = field(default_factory=dict)
 
@@ -339,10 +343,11 @@ class MemoryHistory:
             for line in content.split(b"\n"):
                 if not line.strip():
                     continue
-                revision = _parse_revision(line)
+                revision = _parse_revision(line, len(log.revisions))
                 if revision is None:
                     skipped += 1
                     continue
+                log.highest_id = max(log.highest_id, revision.id)
                 log.revisions.append(revision)
                 _advance(log, revision)
             if skipped:
@@ -372,7 +377,8 @@ class MemoryHistory:
     ) -> MemoryRevision:
         after = list(entries if entries is not None else state or ())
         revision = MemoryRevision(
-            id=(log.revisions[-1].id + 1) if log.revisions else 1,
+            id=log.highest_id + 1,
+            position=len(log.revisions),
             at=at,
             scope=scope,
             kind=kind,
@@ -413,6 +419,7 @@ class MemoryHistory:
 
             raise MemoryError(f"failed to write Memory history {path}: {exc}") from exc
         log.revisions.append(revision)
+        log.highest_id = revision.id
         log.states[scope] = after
         log.hashes[scope] = revision.state
         log.signature = _signature(path)
@@ -425,9 +432,9 @@ def state_at(
     """Replay *revisions* up to and including *revision_id* (all when ``None``)."""
     log = _Log(signature=None)
     for revision in revisions:
-        if revision_id is not None and revision.id > revision_id:
-            break
         _advance(log, revision)
+        if revision.id == revision_id:
+            break
     return {scope: list(log.states.get(scope, [])) for scope in ("agent", "user", "project")}
 
 
@@ -520,7 +527,7 @@ def later_touches(
     targets: Sequence[MemoryRevision],
     revisions: Sequence[MemoryRevision],
     *,
-    exempt: Collection[int],
+    exempt_positions: Collection[int],
 ) -> list[MemoryRevertConflict]:
     """Return a conflict for each change of *targets* a later revision touched.
 
@@ -535,9 +542,9 @@ def later_touches(
             later = tuple(
                 revision.id
                 for revision in revisions
-                if revision.id > target.id
+                if revision.position > target.position
                 and revision.scope == target.scope
-                and revision.id not in exempt
+                and revision.position not in exempt_positions
                 and any(
                     item.text == change.text or item.previous == change.text
                     for item in revision.changes
@@ -559,6 +566,7 @@ class _TrackedEntry:
 
 @dataclass(frozen=True)
 class _RevisionEntries:
+    revision_id: int
     before: tuple[_TrackedEntry, ...]
     after: tuple[_TrackedEntry, ...]
 
@@ -587,7 +595,7 @@ def _apply_tracked_changes(
 
 
 def _replay_tracked_entries(
-    revisions: Sequence[MemoryRevision],
+    links: MemoryRevisionLinks,
 ) -> tuple[dict[MemoryScope, list[_TrackedEntry]], dict[int, _RevisionEntries]]:
     """Derive occurrence identities, including restores recorded by earlier reverts.
 
@@ -597,27 +605,24 @@ def _replay_tracked_entries(
     """
     states: dict[MemoryScope, list[_TrackedEntry]] = {}
     snapshots: dict[int, _RevisionEntries] = {}
-    known: dict[int, MemoryRevision] = {}
-    for revision in revisions:
+    for revision in links.rows:
         before = states.get(revision.scope, [])
         changes = revision.changes
         if revision.entries is not None:
             changes = diff_entries([entry.text for entry in before], revision.entries)
         after = _apply_tracked_changes(before, changes)
-        if revision.kind == "revert" and all(item in known for item in revision.reverts):
+        targets = links.parents.get(revision.position)
+        if targets is not None:
             restored = list(before)
             conflicts: list[MemoryRevertConflict] = []
-            for target_id in sorted(revision.reverts, reverse=True):
-                target = known[target_id]
-                if target.scope == revision.scope:
-                    conflicts.extend(_revert_entries(restored, target, snapshots))
+            for target in sorted(targets, key=lambda item: item.position, reverse=True):
+                conflicts.extend(_revert_entries(restored, target, snapshots))
             if not conflicts and [entry.text for entry in restored] == [
                 entry.text for entry in after
             ]:
                 after = restored
-        snapshots[revision.id] = _RevisionEntries(tuple(before), tuple(after))
+        snapshots[revision.position] = _RevisionEntries(revision.id, tuple(before), tuple(after))
         states[revision.scope] = after
-        known[revision.id] = revision
     return states, snapshots
 
 
@@ -644,7 +649,11 @@ class MemoryRunEdit:
 
 
 def memory_edits_by_run(
-    revisions: Sequence[MemoryRevision], wanted: Collection[str], *, agent_id: str | None = None
+    revisions: Sequence[MemoryRevision],
+    wanted: Collection[str],
+    *,
+    agent_id: str | None = None,
+    links: MemoryRevisionLinks | None = None,
 ) -> dict[str, list[MemoryRunEdit]]:
     """Group recorded edits by Run and entry occurrence, in first-edit order.
 
@@ -653,7 +662,7 @@ def memory_edits_by_run(
     touched that text in between.
     """
     runs = {
-        revision.id: revision.run_id
+        revision.position: revision.run_id
         for revision in revisions
         if revision.kind == "edit"
         and revision.run_id is not None
@@ -662,14 +671,14 @@ def memory_edits_by_run(
     }
     if not runs:
         return {}
-    _, snapshots = _replay_tracked_entries(revisions)
+    _, snapshots = _replay_tracked_entries(links or MemoryRevisionLinks(revisions))
     edits: dict[str, list[MemoryRunEdit]] = {}
     active: dict[object, tuple[str, MemoryRunEdit]] = {}
     removed: dict[tuple[MemoryScope, str], list[tuple[str, MemoryRunEdit]]] = {}
     for revision in revisions:
-        run_id = runs.get(revision.id)
+        run_id = runs.get(revision.position)
         scope = revision.scope
-        snapshot = snapshots[revision.id]
+        snapshot = snapshots[revision.position]
         before = {entry.identity: entry.text for entry in snapshot.before}
         after = {entry.identity: entry.text for entry in snapshot.after}
         for identity in dict.fromkeys((*before, *after)):
@@ -710,7 +719,7 @@ def _revert_entries(
 ) -> list[MemoryRevertConflict]:
     """Undo one revision against current occurrences, preserving unrelated edits."""
     conflicts: list[MemoryRevertConflict] = []
-    snapshot = snapshots[target.id]
+    snapshot = snapshots[target.position]
     # A recorded revert's text-only diff may describe a different moved copy
     # than its semantic undo restored. Its reconstructed identities resolve
     # that ambiguity when this revert is itself taken back.
@@ -750,7 +759,7 @@ def _revert_entries(
             or entries[position].text != change.text
             or (change.op == "replaced" and previous is None)
         ):
-            later = _later_changes(snapshots, target.id, expected)
+            later = _later_changes(snapshots, target.position, expected)
             if change.op == "replaced" or later.replaced:
                 conflicts.append(MemoryRevertConflict(target.id, change, change.text, later.ids))
             continue
@@ -813,7 +822,7 @@ def _revert_entries(
 def revert_revisions(
     states: dict[MemoryScope, list[str]],
     targets: Sequence[MemoryRevision],
-    revisions: Sequence[MemoryRevision],
+    links: MemoryRevisionLinks,
 ) -> tuple[dict[MemoryScope, list[str]], list[MemoryRevertConflict]]:
     """Take the *targets* back from the current *states*, newest first.
 
@@ -822,14 +831,14 @@ def revert_revisions(
     effect already gone needs nothing. Later edits of the same occurrence
     conflict; unrelated entries with identical text never stand in for it.
     """
-    tracked, snapshots = _replay_tracked_entries(revisions)
+    tracked, snapshots = _replay_tracked_entries(links)
     for scope, entries in states.items():
         before = tracked.get(scope, [])
         tracked[scope] = _apply_tracked_changes(
             before, diff_entries([entry.text for entry in before], entries)
         )
     conflicts: list[MemoryRevertConflict] = []
-    for target in sorted(targets, key=lambda revision: revision.id, reverse=True):
+    for target in sorted(targets, key=lambda revision: revision.position, reverse=True):
         conflicts.extend(_revert_entries(tracked.setdefault(target.scope, []), target, snapshots))
     return {
         scope: [entry.text for entry in entries] for scope, entries in tracked.items()
@@ -843,18 +852,18 @@ class _LaterChanges:
 
 
 def _later_changes(
-    snapshots: dict[int, _RevisionEntries], target_id: int, expected: _TrackedEntry | None
+    snapshots: dict[int, _RevisionEntries], target_position: int, expected: _TrackedEntry | None
 ) -> _LaterChanges:
     ids: list[int] = []
     replaced = False
     if expected is not None:
-        for revision_id, snapshot in snapshots.items():
+        for position, snapshot in snapshots.items():
             if (
-                revision_id > target_id
+                position > target_position
                 and expected in snapshot.before
                 and expected not in snapshot.after
             ):
-                ids.append(revision_id)
+                ids.append(snapshot.revision_id)
                 if any(entry.identity is expected.identity for entry in snapshot.after):
                     replaced = True
     return _LaterChanges(tuple(ids), replaced)
@@ -906,7 +915,7 @@ def _modified_at(file: Path) -> str:
     return format_canonical_timestamp(moment)
 
 
-def _parse_revision(line: bytes) -> MemoryRevision | None:
+def _parse_revision(line: bytes, position: int) -> MemoryRevision | None:
     """Return the revision one history line records, or ``None`` for any other line.
 
     Bytes that are not UTF-8, text that is not JSON, another format version and
@@ -919,6 +928,7 @@ def _parse_revision(line: bytes) -> MemoryRevision | None:
         entries = data.get("entries")
         return MemoryRevision(
             id=_integer(data["id"]),
+            position=position,
             at=_text(data["at"]),
             scope=_member(data["scope"], _SCOPES),
             kind=_member(data["kind"], _REVISION_KINDS),

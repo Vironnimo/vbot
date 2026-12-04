@@ -43,6 +43,7 @@ from core.recall.passages import PASSAGE_POLICY_VERSION, Passage, build_session_
 from core.runs import RunKind
 from core.secrets.agent_secrets import SecretMasker
 from core.sessions import ChatSession, ChatSessionManager
+from core.usage import MAX_REQUEST_TOKENS
 from tests.core.recall.recall_test_support import (
     HybridBackendFactory,
     connect_store,
@@ -462,7 +463,13 @@ async def test_spent_usage_accumulates_with_stored_vectors_by_what_was_reported(
     await index.mark_completed(AT)
 
     spent = await index.spent()
-    assert spent.usage == priced.combined(tokens_only).combined(unreported).combined(partial)
+    assert (spent.requests, spent.token_reports, spent.input_tokens, spent.total_tokens) == (
+        5,
+        2,
+        7,
+        10,
+    )
+    assert (spent.cost_reports, spent.cost) == (2, 0.75)
     assert spent.measure == SpentMeasure(
         requests=3,
         characters=29,
@@ -475,6 +482,25 @@ async def test_spent_usage_accumulates_with_stored_vectors_by_what_was_reported(
     assert spent.last_completed_at == "2026-05-01T12:00:00.000000Z"
     counts = await index.counts()
     assert (counts.indexed, counts.waiting, counts.waiting_characters) == (2, 0, 0)
+
+    # Each physical report stays within the remote cap. A cumulative sum can exceed it.
+    await _embed_waiting(
+        index,
+        usage=EmbeddingUsage(requests=2, token_reports=2, total_tokens=2 * MAX_REQUEST_TOKENS),
+    )
+    assert (await index.spent()).total_tokens == 10 + 2 * MAX_REQUEST_TOKENS
+    # A local tokenizer supplies its own counts. Its totals start with its own space.
+    local = replace(HEADER, provider_id="local")
+    await index.use_space(local)
+    local_tokens = MAX_REQUEST_TOKENS + 1
+    await index.store_vectors(
+        local,
+        {},
+        usage=EmbeddingUsage(
+            requests=1, token_reports=1, total_tokens=local_tokens, cost_reports=1
+        ),
+    )
+    assert (await index.spent()).total_tokens == local_tokens
     index.close()
 
 

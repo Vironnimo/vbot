@@ -473,6 +473,7 @@ export default Object.freeze({
     'about {tokens} tokens waiting (~{cost})',
   'settings.recall.status.skipped': '{count} skipped',
   'settings.recall.status.spent': '{cost} spent',
+  'settings.recall.status.spentUnknown': 'Indexing spend unknown',
   'settings.recall.status.spentTokens': '{tokens} tokens spent',
   'settings.recall.status.retrying': 'Retrying {when}.',
   'settings.recall.status.nextAttempt': 'Next attempt {when}.',

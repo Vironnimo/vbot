@@ -781,6 +781,8 @@ export default Object.freeze({
   'memory.history.revision': 'Revision {revision}',
   'memory.history.byAgent': 'Agent: {agent}',
   'memory.history.revert': 'Revert',
+  'memory.history.ambiguousId':
+    'This revision number occurs more than once. Individual revert is unavailable.',
   'memory.history.confirmTitle': 'Revert Memory revision {revision}?',
   'memory.history.confirmBody':
     'Undo this revision for every Agent using the Project. Later unrelated changes are kept.',

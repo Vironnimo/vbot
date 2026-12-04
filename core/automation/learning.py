@@ -20,6 +20,7 @@ import threading
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, replace
+from functools import cached_property
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
@@ -29,9 +30,11 @@ from core.memory import (
     MemoryRevertIncompleteError,
     MemoryRevertResult,
     MemoryRevision,
+    MemoryRevisionLinks,
     MemoryScope,
     MemoryService,
     MemoryWriter,
+    ambiguous_revision_ids,
     memory_edits_by_run,
 )
 from core.settings import is_valid_agent_id
@@ -287,21 +290,59 @@ class _Histories:
     skills: Mapping[str, tuple[Path, list[SkillRevision]]]
     projects: Mapping[str, tuple[Path, list[MemoryRevision]]]
 
+    @cached_property
+    def memory_links(self) -> dict[str | None, MemoryRevisionLinks]:
+        homes: dict[str | None, MemoryRevisionLinks] = {None: MemoryRevisionLinks(self.memory)}
+        homes.update({key: MemoryRevisionLinks(rows) for key, (_, rows) in self.projects.items()})
+        return homes
+
+    def check_memory_lineages(
+        self, agent_id: str, run_ids: set[str], *, partial: bool = False
+    ) -> set[str]:
+        """Check all participating owners before writes. Batch reads can omit unsafe Runs."""
+        valid = run_ids.copy()
+        for project_id, links in self.memory_links.items():
+            if not links.duplicates:
+                continue
+            for row in links.rows:
+                if (
+                    row.kind != "edit"
+                    or row.run_id is None
+                    or row.run_id not in valid
+                    or project_id is not None
+                    and row.agent_id != agent_id
+                ):
+                    continue
+                try:
+                    links.require([row])
+                except MemoryError as error:
+                    if partial:
+                        valid.remove(row.run_id)
+                    else:
+                        owner = (
+                            f"Project '{project_id}'"
+                            if project_id is not None
+                            else f"Agent '{agent_id}'"
+                        )
+                        raise LearningError(f"{owner}: {error}") from error
+        return valid
+
     def changes(self, agent_id: str, run_id: str) -> RunLearningChanges:
         return self.changes_for_runs(agent_id, {run_id})[run_id]
 
     def changes_for_runs(self, agent_id: str, wanted: set[str]) -> dict[str, RunLearningChanges]:
         changes: dict[str, list[LearningChange]] = {run_id: [] for run_id in wanted}
-        memory_homes: list[tuple[str | None, list[MemoryRevision]]] = [(None, self.memory)]
-        memory_homes.extend((key, revisions) for key, (_, revisions) in self.projects.items())
-        for project_id, revisions in memory_homes:
+        for project_id, links in self.memory_links.items():
             by_run = memory_edits_by_run(
-                revisions, wanted, agent_id=agent_id if project_id is not None else None
+                links.rows,
+                wanted,
+                agent_id=agent_id if project_id is not None else None,
+                links=links,
             )
             if not by_run:
                 continue
             # Reverts can belong to another Run, so resolve them over the whole home.
-            undone = _undone(revisions)
+            undone = links.undone
             for run_id, edits in by_run.items():
                 for entry in edits:
                     changes[run_id].append(
@@ -339,10 +380,11 @@ class _Histories:
         Memory revisions whose changes cancel out within the Run have nothing to
         take back and are left out.
         """
-        memory_undone = _undone(self.memory)
+        links = self.memory_links[None]
+        memory_undone = links.undone
         memory = {
             revision
-            for entry in memory_edits_by_run(self.memory, {run_id}).get(run_id, ())
+            for entry in memory_edits_by_run(self.memory, {run_id}, links=links).get(run_id, ())
             for revision in entry.revisions
             if revision not in memory_undone
         }
@@ -351,18 +393,19 @@ class _Histories:
     def memory_undos(self, agent_id: str, run_id: str, workspace: Path) -> list[_MemoryUndo]:
         personal = self.pending_memory(run_id)
         plans = (
-            [_MemoryUndo(None, workspace, personal, _lineage(self.memory, run_id))]
+            [_MemoryUndo(None, workspace, personal, self.memory_links[None].related_ids(run_id))]
             if personal
             else []
         )
         for project_id, (anchor, revisions) in self.projects.items():
-            undone = _undone(revisions)
+            links = self.memory_links[project_id]
+            undone = links.undone
             pending = sorted(
                 {
                     revision
-                    for entry in memory_edits_by_run(revisions, {run_id}, agent_id=agent_id).get(
-                        run_id, ()
-                    )
+                    for entry in memory_edits_by_run(
+                        revisions, {run_id}, agent_id=agent_id, links=links
+                    ).get(run_id, ())
                     for revision in entry.revisions
                     if revision not in undone
                 }
@@ -373,7 +416,7 @@ class _Histories:
                         project_id,
                         anchor,
                         pending,
-                        _lineage(revisions, run_id, agent_id=agent_id),
+                        links.related_ids(run_id, agent_id=agent_id),
                     )
                 )
         return plans
@@ -483,6 +526,7 @@ class LearningChanges:
         with self._agent_guard(), self._project_guard():
             histories = self._read(agent_id)
             self._check_skill_subjects(histories, agent_id, [run_id])
+            histories.check_memory_lineages(agent_id, {run_id})
             return histories.changes(agent_id, run_id)
 
     def summaries(self, agent_id: str, run_ids: Iterable[str]) -> dict[str, LearningSummary]:
@@ -494,8 +538,9 @@ class LearningChanges:
         with self._agent_guard(), self._project_guard():
             histories = self._read(agent_id)
             self._check_skill_subjects(histories, agent_id, wanted)
-            changes = histories.changes_for_runs(agent_id, set(wanted))
-            return {run_id: changes[run_id].summary for run_id in wanted}
+            requested = histories.check_memory_lineages(agent_id, set(wanted), partial=True)
+            changes = histories.changes_for_runs(agent_id, requested)
+            return {run_id: changes[run_id].summary for run_id in wanted if run_id in requested}
 
     def undo(
         self,
@@ -542,6 +587,10 @@ class LearningChanges:
             self._check_skill_subjects(
                 histories, agent_id, [run_id], validated=validate is not None
             )
+            try:
+                histories.check_memory_lineages(agent_id, {run_id})
+            except LearningError as error:
+                raise LearningUndoError(f"Nothing was undone: {error}") from error
             if self._resume_memory_compensations(histories, agent_id, run_id, workspace):
                 histories = self._read(agent_id)
             skill_plans = histories.skill_undos(run_id, skill_revisions or {})
@@ -730,32 +779,33 @@ class LearningChanges:
     ) -> bool:
         """Settle a prior compensation before deciding which owners remain undone."""
         owners = [
-            (None, workspace, _lineage(histories.memory, run_id)),
+            (None, workspace, histories.memory_links[None].related_ids(run_id)),
             *[
-                (project_id, anchor, _lineage(history, run_id, agent_id=agent_id))
-                for project_id, (anchor, history) in histories.projects.items()
+                (
+                    project_id,
+                    anchor,
+                    histories.memory_links[project_id].related_ids(run_id, agent_id=agent_id),
+                )
+                for project_id, (anchor, _) in histories.projects.items()
             ],
         ]
-        resumed = False
-        for project_id, path, related in owners:
-            if not related:
-                continue
-            try:
-                resumed = (
-                    self._memory.resume_compensation(
-                        path,
-                        writer=MemoryWriter(
-                            agent_id=agent_id, project_id=project_id, run_id=run_id
-                        ),
-                        related=related,
-                    )
-                    or resumed
-                )
-            except MemoryError as error:
-                raise LearningUndoFailedError(
-                    f"A prior Memory undo still needs recovery. {error}"
-                ) from error
-        return resumed
+        ready = []
+        try:
+            for project_id, path, related in owners:
+                if not related:
+                    continue
+                writer = MemoryWriter(agent_id=agent_id, project_id=project_id, run_id=run_id)
+                if self._memory.resume_compensation(
+                    path, writer=writer, related=related, check_only=True
+                ):
+                    ready.append((path, writer, related))
+            for path, writer, related in ready:
+                self._memory.resume_compensation(path, writer=writer, related=related)
+        except MemoryError as error:
+            raise LearningUndoFailedError(
+                f"A prior Memory undo still needs recovery. {error}"
+            ) from error
+        return bool(ready)
 
     @contextmanager
     def _refusals(
@@ -791,12 +841,11 @@ class LearningChanges:
     ) -> LearningUndoError:
         conflict = error.conflicts[0]
         try:
-            revisions = {
-                revision.id: revision
-                for revision in self._memory.recorded_revisions(
-                    None if project_id is not None else agent_id, project_id=project_id
-                )
-            }
+            rows = self._memory.recorded_revisions(
+                agent_id if project_id is None else None, project_id=project_id
+            )
+            ambiguous = ambiguous_revision_ids(rows)
+            revisions = {revision.id: revision for revision in rows if revision.id not in ambiguous}
         except MemoryError:
             revisions = {}
         target = revisions.get(conflict.revision)

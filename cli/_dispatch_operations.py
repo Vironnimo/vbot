@@ -385,6 +385,7 @@ def dispatch_memory_command(
             args.limit,
             project=project,
             before=args.before,
+            before_position=args.before_position,
             all_pages=args.all,
         )
     if args.command == "show":

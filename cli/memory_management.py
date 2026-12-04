@@ -325,6 +325,7 @@ def memory_history(
     project: bool = False,
     before: int | None = None,
     all_pages: bool = False,
+    before_position: int | None = None,
 ) -> CommandResult:
     """Return the newest Memory revisions from `memory.history` RPC."""
 
@@ -333,13 +334,11 @@ def memory_history(
         params["scope"] = scope
     data = revision_pages(
         instance,
-        lambda anchor: _rpc_call(
-            instance,
-            "memory.history",
-            {**params, **({"before": anchor} if anchor is not None else {})},
-        ),
+        lambda cursor: _rpc_call(instance, "memory.history", {**params, **cursor}),
         limit=limit,
         before=before,
+        before_position=before_position,
+        supports_positions=True,
         all_pages=all_pages,
     )
     if isinstance(data, CommandResult):
@@ -350,6 +349,8 @@ def memory_history(
     def render(revisions: list[dict[str, Any]]) -> str:
         if not revisions:
             scope_note = f" before revision {before}" if before is not None else ""
+            if before_position is not None:
+                scope_note = f" before history row {before_position}"
             return f"no Memory changes recorded for {agent_id}{scope_text}{scope_note}"
         lines = [
             f"Memory history of {agent_id}{scope_text}: {len(revisions)} of {total} revisions, "
@@ -359,6 +360,7 @@ def memory_history(
             lines.extend(_format_revision(revision))
         if (
             "next_before" not in data
+            and "next_before_position" not in data
             and len(revisions) == len(data["revisions"])
             and isinstance(total, int)
             and total > len(revisions)
@@ -508,6 +510,8 @@ def _format_revision(revision: Mapping[str, Any]) -> list[str]:
     actor = revision.get("actor")
     if kind in ("edit", "revert") and isinstance(actor, str):
         header += f" by {actor}"
+    if revision.get("ambiguous_id") is True:
+        header += " (duplicate revision number, unavailable for show, diff or revert)"
     origin = [
         f"{name} {revision[key]}"
         for name, key in (("session", "session_id"), ("run", "run_id"))

@@ -391,6 +391,7 @@ SERVICE_DEFINITIONS: tuple[ServiceDefinition, ...] = (
                 "scope": nullable(_MEMORY_SCOPE),
                 "limit": nullable(integer(1)),
                 "before": nullable(integer(1)),
+                "before_position": nullable(integer(1)),
             }
         ),
         ("memories",),

@@ -149,8 +149,8 @@ class IndexStatus:
     next_attempt_at: str | None = None
     last_completed_at: str | None = None
     spent_requests: int = 0
-    spent_input_tokens: int = 0
-    spent_total_tokens: int = 0
+    spent_input_tokens: int | None = 0
+    spent_total_tokens: int | None = 0
     spent_cost: float | None = 0.0
     estimate_characters: int = 0
     estimate_tokens: int = 0
@@ -432,9 +432,9 @@ class SemanticIndexer:
             last_error=self._last_error if self._enabled else None,
             next_attempt_at=self._next_attempt_at(),
             last_completed_at=spent.last_completed_at,
-            spent_requests=spent.usage.requests,
-            spent_input_tokens=spent.usage.input_tokens,
-            spent_total_tokens=spent.usage.total_tokens,
+            spent_requests=spent.requests,
+            spent_input_tokens=spent.input_tokens,
+            spent_total_tokens=spent.total_tokens,
             spent_cost=_spent_cost(spent, price, tokens_per_character),
             estimate_characters=counts.waiting_characters,
             estimate_tokens=tokens,
@@ -978,14 +978,14 @@ def _is_context_overflow(error: BaseException) -> bool:
 
 def _tokens_per_character(measure: SpentMeasure) -> Fraction:
     """Tokens per character the space's requests reported, else ``CHARS_PER_TOKEN``."""
-    if measure.characters > 0 and measure.tokens > 0:
+    if measure.characters > 0 and measure.tokens is not None and measure.tokens > 0:
         return Fraction(measure.tokens, measure.characters)
     return Fraction(1, CHARS_PER_TOKEN)
 
 
 def _token_price(measure: SpentMeasure, catalog_price: float | None) -> float | None:
     """USD per token the space's requests reported with their tokens, else *catalog_price*."""
-    if measure.priced_tokens > 0:
+    if measure.priced_tokens is not None and measure.priced_tokens > 0:
         return measure.priced_cost / measure.priced_tokens
     return catalog_price
 
@@ -998,20 +998,24 @@ def _spent_cost(
     A request without a cost counts the tokens it reported, else its texts'
     characters at *tokens_per_character*.
     """
-    usage, measure = spent.usage, spent.measure
-    if usage.cost_reports == usage.requests:
-        return usage.cost
+    measure = spent.measure
+    if spent.cost_reports == spent.requests:
+        return spent.cost
     if price is None:
         return None
-    if measure.requests == usage.requests:
+    if measure.requests == spent.requests and measure.unpriced_tokens is not None:
         tokens = measure.unpriced_tokens + math.ceil(
             measure.unpriced_characters * tokens_per_character
         )
-        return usage.cost + tokens * price
-    # Usage the measure does not classify (spent before it existed) is exact
-    # only when no request reported a cost and every one reported its tokens.
-    if usage.cost_reports == 0 and usage.token_reports == usage.requests:
-        return usage.total_tokens * price
+        return spent.cost + tokens * price
+    # Old unclassified requests can use a trusted total if every request reported
+    # tokens and none reported a cost.
+    if (
+        spent.cost_reports == 0
+        and spent.token_reports == spent.requests
+        and spent.total_tokens is not None
+    ):
+        return spent.total_tokens * price
     return None
 
 

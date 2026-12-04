@@ -34,6 +34,7 @@ from core.sessions import (
     SessionReadCursor,
     SessionStoreCorruptError,
 )
+from core.usage import MAX_REQUEST_TOKENS
 from core.utils.errors import ProviderError
 from core.utils.timestamps import format_canonical_timestamp
 from tests.core.recall.recall_test_support import (
@@ -330,6 +331,144 @@ async def test_status_estimates_waiting_texts_and_keeps_spent_usage_per_space(
     assert (moved.model, moved.indexed, moved.waiting) == ("other-embed", 2, 0)
     assert moved.spent_input_tokens == 29
     assert moved.spent_cost is None
+
+
+@pytest.mark.parametrize(
+    (
+        "input_tokens",
+        "total_tokens",
+        "reported_cost",
+        "expected_input",
+        "expected_total",
+        "expected_cost",
+    ),
+    [
+        # Older total-only report; after one good request the raw sum would pass the looser bound.
+        (0, MAX_REQUEST_TOKENS + 1, None, None, None, None),
+        # Invalid calibration input, but the independent total still prices this request.
+        (MAX_REQUEST_TOKENS + 1, 9, None, None, 9, 9 * PRICE_PER_MILLION / 1_000_000),
+        # Direct charges survive even at SQLite's integer limit.
+        (2**63 - 1, 2**63 - 1, 0.125, None, None, 0.125),
+    ],
+)
+async def test_historical_impossible_token_sums_preserve_independent_spend_and_vectors(
+    tmp_path: Path,
+    sessions: ChatSessionManager,
+    input_tokens: int,
+    total_tokens: int,
+    reported_cost: float | None,
+    expected_input: int | None,
+    expected_total: int | None,
+    expected_cost: float | None,
+) -> None:
+    _conversation(sessions, "one", "banana fruit", 1)
+    embeddings = _Embeddings()
+    original = PassageIndex(tmp_path)
+    try:
+        await _indexer(original, sessions, embeddings).run_pass()
+    finally:
+        original.close()
+    with closing(connect_store(original.path)) as connection, connection:
+        # An index written before aggregate validation, with one faulty remote report.
+        connection.execute("ALTER TABLE indexer_state DROP COLUMN invalid_token_sums")
+        measured = input_tokens or total_tokens
+        connection.execute(
+            "UPDATE indexer_state SET input_tokens=?, total_tokens=?, measured_tokens=?, "
+            "priced_tokens=?, unpriced_tokens=?, cost_reports=?, cost=?, priced_cost=?",
+            (
+                input_tokens,
+                total_tokens,
+                measured,
+                measured if reported_cost is not None else 0,
+                measured if reported_cost is None else 0,
+                int(reported_cost is not None),
+                reported_cost or 0.0,
+                reported_cost or 0.0,
+            ),
+        )
+    index = PassageIndex(tmp_path)
+    try:
+        indexer = _indexer(index, sessions, embeddings)
+        _conversation(sessions, "two", "new text", 2)
+        embeddings.reject = lambda _texts: _provider_failure(503, retryable=True)
+        await indexer.run_pass()
+        status = await indexer.status()
+        assert (status.indexed, status.waiting) == (1, 1)
+        assert status.to_dict()["spent"] == {
+            "requests": 1,
+            "input_tokens": expected_input,
+            "total_tokens": expected_total,
+            "cost": expected_cost,
+        }
+        # The estimate for new work uses the ordinary 4 characters/token and catalog price.
+        assert status.estimate_tokens == 2
+        assert status.estimate_cost == pytest.approx(2 * PRICE_PER_MILLION / 1_000_000)
+        embeddings.reject = None
+        # A healthy independent total can grow past one report's cap after discovery.
+        good_tokens = MAX_REQUEST_TOKENS if expected_total is not None else 8
+        embeddings.report = lambda _: EmbeddingUsage(
+            requests=1, token_reports=1, input_tokens=good_tokens, total_tokens=good_tokens
+        )
+        await indexer.run_pass()
+        assert embeddings.embed_calls == [["banana fruit"], ["new text"], ["new text"]]
+        after = await indexer.status()
+        assert after.indexed == 2
+        assert after.spent_input_tokens == (
+            None if expected_input is None else expected_input + good_tokens
+        )
+        assert after.spent_total_tokens == (
+            None if expected_total is None else expected_total + good_tokens
+        )
+        if expected_cost is None:
+            assert after.spent_cost is None
+    finally:
+        index.close()
+
+
+@pytest.mark.parametrize("bad_priced", [True, False], ids=["priced", "unpriced"])
+async def test_bad_cost_bucket_invalidates_combined_token_rate(
+    index: PassageIndex, sessions: ChatSessionManager, bad_priced: bool
+) -> None:
+    _conversation(sessions, "one", "banana", 1)
+    embeddings = _Embeddings()
+    indexer = _indexer(index, sessions, embeddings)
+    await indexer.run_pass()
+    # Two reports together satisfy the bound, but one cost bucket proves one bad.
+    oversized = MAX_REQUEST_TOKENS + 1
+    with closing(connect_store(index.path)) as connection, connection:
+        connection.execute(
+            "UPDATE indexer_state SET requests=2, token_reports=2, classified_requests=2, "
+            "input_tokens=0, total_tokens=?, measured_tokens=?, measured_characters=8, "
+            "priced_tokens=?, unpriced_tokens=?, cost_reports=1, cost=0.125, priced_cost=0.125",
+            (
+                oversized + 4,
+                oversized + 4,
+                oversized if bad_priced else 4,
+                4 if bad_priced else oversized,
+            ),
+        )
+    _conversation(sessions, "two", "new text", 2)
+    embeddings.reject = lambda _texts: _provider_failure(503, retryable=True)
+    await indexer.run_pass()
+    status = await indexer.status()
+    price = PRICE_PER_MILLION / 1_000_000 if bad_priced else 0.125 / 4
+    assert status.spent_total_tokens is None
+    assert (status.estimate_tokens, status.estimate_cost) == (2, 2 * price)
+    assert status.spent_cost == (0.125 + 4 * price if bad_priced else None)
+
+    # With an older unclassified request the two plausible raw sums need not
+    # reveal whether the bad unpriced request reported inputs or totals.
+    with closing(connect_store(index.path)) as connection, connection:
+        connection.execute(
+            "UPDATE indexer_state SET input_tokens=total_tokens, classified_requests=1, "
+            "measured_tokens=?, priced_tokens=0, unpriced_tokens=?, "
+            "cost_reports=0, cost=0, priced_cost=0",
+            (oversized, oversized),
+        )
+    ambiguous = await indexer.status()
+    assert ambiguous.spent_input_tokens is None
+    assert ambiguous.spent_total_tokens is None
+    assert ambiguous.spent_cost is None
 
 
 async def test_status_takes_rates_from_what_the_provider_reported_and_estimates_the_rest(

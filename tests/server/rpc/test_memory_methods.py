@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import json
 import threading
 from contextlib import nullcontext
 from pathlib import Path
@@ -217,6 +218,43 @@ async def test_memory_history_lists_compares_and_reverts_changes(
     assert 'no entry reads "New fact."' in conflict["message"]
     # Four mutations announced; the refused revert changed nothing.
     assert resource_changes(state) == [_CODER_MEMORIES] * 4
+
+
+@pytest.mark.asyncio
+async def test_irregular_memory_history_keeps_chronology_and_global_revision_ambiguity(
+    tmp_path: Path,
+) -> None:
+    state = make_state(tmp_path, StubAdapter())
+    owner = tmp_path / "agents" / "coder"
+    owner.mkdir(parents=True)
+    state.runtime.agents.update("coder", workspace=str(owner / "workspace"))
+    for i, scope in enumerate(("agent", "agent", "agent", "user", "agent")):
+        await rpc_result(state, "memory.add", agent_id="coder", scope=scope, content=str(i))
+    path = owner / "memory-history.jsonl"
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    for row, number in zip(rows, (7, 2, 5, 2, 4), strict=True):
+        row["id"] = number
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+
+    params = {"agent_id": "coder", "scope": "agent", "limit": 2}
+    newest = await rpc_result(state, "memory.history", **params)
+    assert newest["total"] == 4
+    assert [(r["id"], r["position"]) for r in newest["revisions"]] == [(4, 5), (5, 3)]
+    # Released clients detect an unsupported continuation through the missing key.
+    assert "next_before" not in newest and newest["next_before_position"] == 3
+    # A newer append must leave the stored cursor pointing at the same history row.
+    await rpc_result(state, "memory.add", agent_id="coder", scope="user", content="later")
+    older = await rpc_result(state, "memory.history", **params, before_position=3)
+    assert older == await rpc_result(state, "memory.history", **params, before=5)
+    assert [(r["id"], r["position"]) for r in older["revisions"]] == [(2, 2), (7, 1)]
+    assert older["revisions"][0]["ambiguous_id"] and "ambiguous_id" not in older["revisions"][1]
+    assert older["next_before"] is None and older["next_before_position"] is None
+    full = await rpc_result(state, "memory.history", agent_id="coder")
+    assert [r["id"] for r in full["revisions"]] == [8, 4, 2, 5, 2, 7]
+    assert [r["position"] for r in full["revisions"] if r.get("ambiguous_id")] == [4, 2]
+    for cursor in ({"before": 2}, {"before": 6}, {"before": 5, "before_position": 3}):
+        error = await rpc_error(state, "memory.history", **params, **cursor)
+        assert error["code"] == "invalid_request"
 
 
 @pytest.mark.asyncio
