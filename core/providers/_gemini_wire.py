@@ -109,9 +109,21 @@ def _replay_part(part: Mapping[str, Any]) -> dict[str, Any]:
     history keeps its prompt-cache prefix.
     """
 
-    replayed = copy.deepcopy(dict(part))
+    replayed = dict(part)
     text = replayed.get("text")
-    if isinstance(text, str) and not ({"thoughtSignature", "thought_signature"} & replayed.keys()):
+    # Historical text and thought chunks contain only immutable values. Other
+    # parts can carry future fields with nested data that must stay isolated.
+    if not (
+        type(text) is str
+        and (len(replayed) == 1 or (len(replayed) == 2 and type(replayed.get("thought")) is bool))
+    ):
+        replayed = copy.deepcopy(replayed)
+        text = replayed.get("text")
+    if (
+        isinstance(text, str)
+        and "thoughtSignature" not in replayed
+        and "thought_signature" not in replayed
+    ):
         replayed["text"] = neutralize_system_reminder_tags(text)
     return replayed
 
