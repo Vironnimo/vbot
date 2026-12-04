@@ -91,6 +91,7 @@ from core.runtime._bootstrap_services import (
     _cron_ssh_target,
     _goal_work_pending,
     _librarian_service,
+    _session_work_pending,
     _ssh_command_output_allowed,
     authorize_recovered_video,
 )
@@ -859,6 +860,7 @@ def bootstrap(runtime: Runtime, *, defer_background: bool = False) -> None:
                 runtime._subagent_coordinator is None
                 or runtime._subagent_coordinator.subagent_tool_usable(address)
             ),
+            work_pending=partial(_session_work_pending, runtime),
         )
         runtime._chat_loop = ChatLoop(
             chat_dependencies,

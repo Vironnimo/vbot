@@ -88,6 +88,12 @@ def _agent_default_project(agents: AgentStore, agent_id: str) -> str | None:
     return None if agent is None else agent.root_project_id
 
 
+async def _session_work_pending(runtime: Runtime, address: SessionAddress) -> bool:
+    """Whether Activity's live wake sources will still wake the Session by themselves."""
+    activity = runtime._session_activity
+    return activity is not None and bool(await activity.pending_wakes(address))
+
+
 async def _goal_work_pending(runtime: Runtime, address: SessionAddress) -> bool:
     """Wait for activity's live wake sources and the Goal policy's service commands."""
     if await runtime.session_activity.pending_wakes(address):

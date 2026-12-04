@@ -37,7 +37,6 @@ def _finalize_compaction_checkpoint(
     session_messages: list[ChatMessage],
     scratch_note_id: object,
     goal_open: bool,
-    run_id: str,
 ) -> ChatMessage:
     ordinal = sum(message.role == "compaction_checkpoint" for message in session_messages) + 1
     kept_note_ids = [scratch_note_id]
@@ -46,7 +45,7 @@ def _finalize_compaction_checkpoint(
     checkpoint = preserve_notes(
         finalize_checkpoint_guidance(checkpoint, ordinal=ordinal), session_messages, kept_note_ids
     )
-    return retain_plan(checkpoint, session_messages, run_id)
+    return retain_plan(checkpoint, session_messages)
 
 
 def _live_session_tool_grants(

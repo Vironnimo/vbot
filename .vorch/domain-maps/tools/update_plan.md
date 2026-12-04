@@ -1,9 +1,10 @@
 # update_plan
 
 `update_plan` lets an Agent keep a step list for its current task, shown to the
-user in the Tool call display. Chat reads the plan back when the Agent ends a
-Run with open steps and asks once for them to be finished or explained, and
-keeps an open plan visible after a Compaction inside the Run
+user in the Tool call display and above the composer. The plan holds across
+Runs until the Agent replaces it. Chat reads it back when a Run ends with open
+steps and asks once for them to be finished or explained, unless background
+work will wake the Agent, and keeps an open plan visible after a Compaction
 (`chat/run-execution.md` -> Open plan steps). The shape follows Codex's
 `update_plan`; Claude Code's `TodoWrite` dialect is accepted silently.
 
@@ -14,17 +15,25 @@ keeps an open plan visible after a Compaction inside the Run
   catalog-visible: Agents with Tool access `all` get it, Agents with a selected
   list need it added.
 - It is in the built-in always-loaded set (`tools/load_tools.md`), because it is
-  called before a task's first step, where a `load_tools` round trip would come
-  too late. Agents with their own `always_loaded` list keep that list.
+  called before a task's first step. Agents with their own `always_loaded` list
+  keep that list and load it on demand through its summary; the `## Plans`
+  block is shown either way, since the Tool stays allowlisted. On demand is
+  enough in principle (user decision 2026-12-05): a glm-5.4 Sub-Agent loaded it
+  unprompted with its first reads, while its Parent on the same Model and
+  configuration started work without a plan (2026-12-04).
 - `plan` is required: the whole plan, every step with `status` `pending`,
   `in_progress` or `completed`. Every call replaces the plan; there is no
   per-step update.
-- No storage of its own. The plan is the arguments of the last successful
-  `update_plan` call of the current Run in Session history; `plan_steps(arguments)`
-  re-normalizes persisted arguments for Chat. A plan does not carry over to the
-  next Run, and calls through the `call_tool` proxy are not read back. There is
-  no read action: after a Compaction Chat shows the open plan itself (user
-  decision 2026-12-04).
+- No storage of its own. The plan is the arguments of the Session's last
+  successful `update_plan` call in canonical Session history, across Runs, like
+  Codex's and Claude Code's plans (user decision 2026-12-05: Runs started by
+  background results, goal turns and the user's replies continue one task, and
+  a plan limited to one Run vanished while the Agent waited for a Sub-Agent).
+  `plan_steps(arguments)` re-normalizes persisted arguments for Chat. A call
+  through the `call_tool` proxy is persisted as its own `update_plan` call and
+  counts. There is no read action: after a Compaction Chat shows the open plan
+  itself (user decision 2026-12-04). A plan the user abandoned stays until the
+  Agent replaces or clears it.
 - The handler has no side effects, so the Tool is parallel-safe and needs no
   grant.
 
@@ -63,8 +72,8 @@ because a wrong guess decides whether Chat asks the Agent to continue.
 
 Display: summary `<done>/<n> done`; details are one `plan` block with the
 normalized steps (`tools/display.md`), which the WebUI shows as a checklist in
-the call and pins above the composer for the current Run (`webui/chat.md` ->
-Composer and inputs -> Plan).
+the call and pins above the composer (`webui/chat.md` -> Composer and inputs ->
+Plan).
 
 ## Agent-facing text
 
@@ -75,7 +84,7 @@ definition keeps what a call does.
 |---|---|
 | `Keep a step-by-step plan for the current task, shown to the user.` | Names the Tool's purpose and that the user sees it, so Agents write steps a user can follow (F1). |
 | `Each call replaces the whole plan.` | Agents trained on per-item updates otherwise send only the changed step and lose the rest (F3). |
-| Summary `Track a step-by-step plan for the current task.` | Required for loadable Tools when an Agent's `always_loaded` list leaves it out (`tools/load_tools.md`). |
+| Summary `Show the user your plan for a task with several steps.` | Agents whose `always_loaded` list leaves the Tool out decide from this line whether to load it (`tools/load_tools.md`). It names the trigger of the `## Plans` block (several steps) and that the user sees the plan; its earlier form `Track a step-by-step plan for the current task.` named neither, and a Coder Parent on glm-5.4 started a multi-step task without loading it (2026-12-04). |
 | `plan` has no text | Its earlier text `Every step of the task in order, with its current status.` repeated the replace sentence above; the name, type and `required` list carry the rest (review 2026-12-04). |
 | Block `When a task takes several steps, call update_plan with all of them before you start the first.` | Users observed vBot Agents stopping after the first part of multi-step tasks (2026-12-03); a plan written up front makes the remaining work explicit for the Agent and for the end-of-Run check. |
 | Block `The user follows your progress in this plan, so mark each step completed as soon as it is done and the next one in_progress, in the same response as the first tool call of that next step.` | Keeps the shown plan current. Its earlier form (`Keep the step you work on in_progress and mark each step completed as soon as it is done.`) left 3 of 4 planned eval runs ticking everything off only at the end (2026-12-04), and a stale plan then triggered the open-steps note. The reason (the user watches the plan) and the same-response call, which costs no extra round trip, follow the Claude desktop app's own task-list guidance. |
@@ -94,5 +103,5 @@ definition keeps what a call does.
 `_agentic_progression.py`; Compaction retention, called from `_request_epoch.py`).
 `tests/core/tools/test_update_plan.py` covers results, dialects, refusal and
 display; `tests/core/chat/test_chat_loop_tools.py::test_answer_with_open_plan_steps_gets_one_reminder_per_run`
-covers the once-per-Run reminder and `::test_compaction_inside_a_run_keeps_its_open_plan_visible` the Compaction note; `tests/core/runtime/test_runtime_wiring.py`
+covers the once-per-Run reminder, its wait for background work and the Runs it reaches, and `::test_compaction_inside_a_run_keeps_its_open_plan_visible` the Compaction note; `tests/core/runtime/test_runtime_wiring.py`
 owns registration.

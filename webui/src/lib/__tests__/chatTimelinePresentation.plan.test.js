@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { currentRunPlan } from '../chatTimelinePresentation.js';
+import { currentPlan } from '../chatTimelinePresentation.js';
 import {
   assistantRun,
   toolItem,
@@ -27,7 +27,7 @@ function planCall(id, steps, options = {}) {
   });
 }
 
-describe('currentRunPlan', () => {
+describe('currentPlan', () => {
   it.each([
     {
       name: 'the running Run shows its last successful plan',
@@ -69,9 +69,19 @@ describe('currentRunPlan', () => {
       expected: null,
     },
     {
-      name: 'a later Run without a plan shows none',
+      name: 'a later Run keeps the open plan of an earlier one',
       runs: [
         assistantRun('one', [planCall('call', [READ, FIX])], {
+          status: 'completed',
+        }),
+        assistantRun('two', []),
+      ],
+      expected: { done: 1, current: FIX, running: true },
+    },
+    {
+      name: 'a later Run hides a plan an earlier Run finished',
+      runs: [
+        assistantRun('one', [planCall('call', [READ, done(FIX)])], {
           status: 'completed',
         }),
         assistantRun('two', []),
@@ -89,7 +99,7 @@ describe('currentRunPlan', () => {
       expected: null,
     },
   ])('$name', ({ runs, expected }) => {
-    const plan = currentRunPlan(runs);
+    const plan = currentPlan(runs);
     if (expected === null) {
       expect(plan).toBeNull();
       return;

@@ -1,10 +1,10 @@
 """Chat's follow-up on the plan an Agent keeps with ``update_plan``.
 
-The plan is the arguments of the last successful ``update_plan`` call of the
-current Run in canonical Session history (``tools/update_plan.md``). Chat reads
-it twice: when the Agent ends the Run with open steps, and when a Compaction
-inside the Run summarizes the call away (``chat/run-execution.md`` -> Open plan
-steps).
+The plan is the arguments of the Session's last successful ``update_plan`` call
+in canonical Session history (``tools/update_plan.md``); it holds across Runs
+until the Agent replaces it. Chat reads it twice: when a Run ends with open
+steps, and when a Compaction summarizes the call away (``chat/run-execution.md``
+-> Open plan steps).
 """
 
 from __future__ import annotations
@@ -29,29 +29,37 @@ COMPACTED_PLAN_NOTE = (
 )
 
 
-def open_plan_note(messages: Sequence[ChatMessage], run_id: str) -> str | None:
-    """Remind of the open steps of the plan this Run set last, if any remain."""
-    plan = _current_plan(messages, run_id)
+def open_plan_note(
+    messages: Sequence[ChatMessage], run_id: str, *, continues_work: bool
+) -> str | None:
+    """Remind of the open steps of the Session's plan at the end of Run *run_id*.
+
+    Only a Run that set the plan, or one vBot started to continue work
+    (*continues_work*: background results, a goal turn), is reminded; a Run the
+    user started for something else never revives an older plan.
+    """
+    plan = _current_plan(messages)
     if plan is None:
+        return None
+    plan_run_id, _message_id, steps = plan
+    if plan_run_id != run_id and not continues_work:
         return None
     lines = [
         f"{index}. {step.step}" + (" (in_progress)" if step.status == "in_progress" else "")
-        for index, step in enumerate(plan[1], start=1)
+        for index, step in enumerate(steps, start=1)
         if step.status != "completed"
     ]
     return OPEN_PLAN_STEPS_NOTE.format(steps="\n".join(lines)) if lines else None
 
 
-def retain_plan(
-    checkpoint: ChatMessage, session_messages: Sequence[ChatMessage], run_id: str | None
-) -> ChatMessage:
-    """Keep the Run's open plan visible when a checkpoint summarizes its call away."""
-    if run_id is None or not checkpoint.projection:
+def retain_plan(checkpoint: ChatMessage, session_messages: Sequence[ChatMessage]) -> ChatMessage:
+    """Keep the Session's open plan visible when a checkpoint summarizes its call away."""
+    if not checkpoint.projection:
         return checkpoint
-    plan = _current_plan(session_messages, run_id)
+    plan = _current_plan(session_messages)
     if plan is None:
         return checkpoint
-    message_id, steps = plan
+    _run_id, message_id, steps = plan
     if all(step.status == "completed" for step in steps):
         return checkpoint
     if any(entry.get("id") == message_id for entry in checkpoint.projection):
@@ -66,22 +74,18 @@ def retain_plan(
 
 
 def _current_plan(
-    messages: Sequence[ChatMessage], run_id: str
-) -> tuple[str, list[PlanStep]] | None:
-    """The id of the message with this Run's last successful plan call, and its steps."""
+    messages: Sequence[ChatMessage],
+) -> tuple[str | None, str, list[PlanStep]] | None:
+    """The Run id and message id of the Session's last successful plan call, and its steps."""
     succeeded: set[str] = set()
     for message in reversed(messages):
-        if message.run_id is None:
-            continue
-        if message.run_id != run_id:
-            break
         if message.role == "tool" and message.tool_call_id is not None:
             if _succeeded(message):
                 succeeded.add(message.tool_call_id)
             continue
         for call in reversed(message.tool_calls or []):
             if call.name == UPDATE_PLAN_TOOL_NAME and call.id in succeeded:
-                return message.id, plan_steps(call.arguments) or []
+                return message.run_id, message.id, plan_steps(call.arguments) or []
     return None
 
 

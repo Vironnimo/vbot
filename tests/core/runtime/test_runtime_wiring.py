@@ -550,6 +550,10 @@ async def test_goals_use_live_activity_wakes_and_keep_the_service_command_policy
             )
             assert not await runtime.session_activity.pending_wakes(parent)
         assert await pending(parent) is (source != "reply-to-user")
+        # The open-plan reminder waits for the same wakes, but not for services.
+        chat_pending = runtime.chat_loop._dependencies.work_pending  # noqa: SLF001
+        assert chat_pending is not None
+        assert await chat_pending(parent) is (source in {"transitive-child", "held-result"})
     finally:
         await runtime.aclose()
 

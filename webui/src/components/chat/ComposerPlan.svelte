@@ -1,5 +1,5 @@
 <script>
-  // The current Run's plan above the composer (`currentRunPlan`): how many
+  // The Session's plan above the composer (`currentPlan`): how many
   // steps are done, the step in progress, and on request every step with its
   // status (`PlanSteps`).
   import { t } from '$lib/i18n.js';

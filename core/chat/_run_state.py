@@ -265,6 +265,10 @@ class ChatLoopDependencies:
     # ``None`` offers the Tool to every Session whose Agent allows it.
     subagent_tool_usable: Callable[[SessionAddress], bool] | None = None
     subagent_ancestors: Callable[[SessionAddress], Awaitable[list[SessionAddress]]] | None = None
+    # Whether background work (Sub-Agents, background commands, held results)
+    # will still wake the Session by itself; created after the Chat Loop.
+    # ``None`` counts nothing as pending.
+    work_pending: Callable[[SessionAddress], Awaitable[bool]] | None = None
 
     async def input_passed_only(self, address: SessionAddress) -> bool:
         return self.secrets is not None and isinstance(

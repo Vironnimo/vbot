@@ -1,7 +1,7 @@
 """The ``update_plan`` Tool: the Agent keeps a visible step list for its current task.
 
-The plan lives in the Session history as the arguments of the last successful
-call; Chat reads it back through :func:`plan_steps` when the Agent ends a Run
+The plan lives in the Session history as the arguments of the Session's last
+successful call; Chat reads it back through :func:`plan_steps` when a Run ends
 with open steps (``chat/run-execution.md`` -> Open plan steps).
 """
 
@@ -31,7 +31,7 @@ UPDATE_PLAN_TOOL_DESCRIPTION: Final = (
     "Keep a step-by-step plan for the current task, shown to the user. "
     "Each call replaces the whole plan."
 )
-UPDATE_PLAN_TOOL_SUMMARY: Final = "Track a step-by-step plan for the current task."
+UPDATE_PLAN_TOOL_SUMMARY: Final = "Show the user your plan for a task with several steps."
 UPDATE_PLAN_TOOL_PARAMETERS: Final[JsonObject] = {
     "type": "object",
     "properties": {

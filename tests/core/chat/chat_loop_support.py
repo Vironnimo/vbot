@@ -114,6 +114,7 @@ def build_chat_loop(runtime: Any, **kwargs: Any) -> ChatLoop:
         get_context_command_runner=lambda: getattr(runtime, "context_command_runner", None),
         subagent_reply_to_user=getattr(runtime, "subagent_reply_to_user", None),
         subagent_tool_usable=getattr(runtime, "subagent_tool_usable", None),
+        work_pending=getattr(runtime, "work_pending", None),
     )
     return ChatLoop(dependencies, **kwargs)
 

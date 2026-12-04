@@ -2,7 +2,7 @@
   // An Agent's plan as a checklist: each step with a marker for its status,
   // completed steps struck through and the step in progress highlighted.
   // Shared by the plan above the composer and the expanded `update_plan` call;
-  // steps come from `toolDetailBlocks` / `currentRunPlan`.
+  // steps come from `toolDetailBlocks` / `currentPlan`.
   import { t } from '$lib/i18n.js';
 
   let { steps, class: className = '' } = $props();
