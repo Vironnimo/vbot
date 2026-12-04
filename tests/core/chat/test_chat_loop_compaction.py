@@ -196,15 +196,14 @@ async def test_automatic_compaction_boundaries_never_reload_complete_history(
     session.append(ChatMessage.user("Earlier context"))
     service = _RecordingCompactionService()
     store = runtime.chat_sessions._store
-    reads = store.messages_since
-    complete_reads: list[None] = []
+    reads = store.run_history
+    complete_reads: list[Any] = []
 
-    def recording_messages_since(address: Any, cursor: Any) -> Any:
-        if cursor is None:
-            complete_reads.append(None)
-        return reads(address, cursor)
+    def recording_run_history(address: Any, generation: Any) -> Any:
+        complete_reads.append(address)
+        return reads(address, generation)
 
-    store.messages_since = recording_messages_since
+    store.run_history = recording_run_history
     affinity_before = runtime.chat_sessions.prompt_cache_affinity_id(session.address)
 
     loop = build_chat_loop(runtime, compaction_service=cast(Any, service))
@@ -213,7 +212,7 @@ async def test_automatic_compaction_boundaries_never_reload_complete_history(
     # Each needed Model request compacted, yet only the Run-start snapshot
     # read the complete history. The final answer triggers no further work.
     assert len(service.compacted_contents) == 2
-    assert complete_reads == [None]
+    assert complete_reads == [session.address]
     assert persisted_roles(session.load_active()).count("compaction_checkpoint") == 2
     # Every request carries the Session's one prompt-cache affinity across checkpoints.
     affinities = [

@@ -55,7 +55,6 @@ from core.chat.tool_dispatch import (
 )
 from core.chat.usage import (
     add_session_turn_usage,
-    aggregate_session_usage,
     projected_request_input,
 )
 from core.chat.wire_shaping import (
@@ -163,9 +162,7 @@ class AgenticProgression:
         if isinstance(previous_usage, dict):
             session_usage = previous_usage
         else:
-            session_usage = await _CHAT_TRANSFORM_WORKERS.run(
-                aggregate_session_usage, context.session_snapshot.messages.copy()
-            )
+            session_usage = context.session_snapshot.session_usage
             run.terminal_payload_extras["session_usage"] = session_usage
         interruption_chain = context.interruption_chain
         wire_history = ModelFacingHistory()

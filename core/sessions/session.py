@@ -643,5 +643,13 @@ class ChatSession:
     ) -> SessionReadBatch | None:
         return await self._store.run_async(self.load_since, cursor)
 
+    async def load_run_history_async(
+        self,
+    ) -> tuple[list[ChatMessage], SessionReadCursor, JsonObject]:
+        """Return active history and own-audit Usage for a cold Run snapshot."""
+        return await self._store.run_async(
+            self._store.run_history, self.address, self.generation_id
+        )
+
     def delete(self) -> None:
         self._store.delete(self.address)

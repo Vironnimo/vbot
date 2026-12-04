@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field, fields, is_dataclass, replace
 from functools import partial
 from pathlib import Path
+from sys import getsizeof
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from core.chat._effort_epoch import EffortState
@@ -34,7 +35,11 @@ from core.chat.messages import (
     ReplySurface,
 )
 from core.chat.recovery import RecoveryBudget
-from core.chat.usage import RequestContextUsage
+from core.chat.usage import (
+    RequestContextUsage,
+    add_session_turn_usage,
+    aggregate_session_usage,
+)
 from core.chat.wire_shaping import (
     RequestImageBudget,
     notes_missing_from_request,
@@ -535,11 +540,13 @@ class _SessionSnapshot:
     :meth:`missing_arrived_notes` checks them against the live request.
     """
 
-    messages: list[ChatMessage]
+    session_usage: JsonObject
     cursor: SessionReadCursor
     active_lineage: list[ChatMessage]
     pending_edit_message_id: str | None = None
     _arrived_note_ids: set[str] = field(default_factory=set, init=False, repr=False)
+    _weighed_messages: int = field(default=0, init=False, repr=False)
+    _retained_bytes: int = field(default=0, init=False, repr=False)
     # Session write ownership is scope-reentrant across a Run's child Tasks.
     # This mutex owns the mutable cursor and its in-memory delta application.
     _mutation_lock: asyncio.Lock = field(default_factory=asyncio.Lock, init=False, repr=False)
@@ -559,14 +566,8 @@ class _SessionSnapshot:
 
     @classmethod
     async def load(cls, session: ChatSession) -> _SessionSnapshot:
-        batch = await session.load_since_async()
-        if batch is None:
-            raise AssertionError("A full Session snapshot must always produce a cursor")
-        return cls(
-            messages=list(batch.messages),
-            cursor=batch.cursor,
-            active_lineage=list(batch.active_messages),
-        )
+        messages, cursor, usage = await session.load_run_history_async()
+        return cls(session_usage=usage, cursor=cursor, active_lineage=messages)
 
     async def refresh(self, session: ChatSession) -> list[ChatMessage] | None:
         """Advance to the Session's newest entry.
@@ -579,6 +580,16 @@ class _SessionSnapshot:
             batch = await session.load_since_async(self.cursor)
             await self._apply(session, batch)
             return None if batch is None else list(batch.active_messages)
+
+    async def cache_weight(self, limit: int) -> int:
+        """Bound payload retention without serializing history or revisiting its old prefix."""
+        self._retained_bytes += await _CHAT_TRANSFORM_WORKERS.run(
+            _retained_history_bytes,
+            self.active_lineage[self._weighed_messages :],
+            limit - self._retained_bytes,
+        )
+        self._weighed_messages = len(self.active_lineage)
+        return self._retained_bytes
 
     async def append(
         self,
@@ -634,8 +645,11 @@ class _SessionSnapshot:
                 subagent_reply_target=subagent_reply_target,
             )
             self.pending_edit_message_id = None
-            self.messages = list(batch.messages)
+            self.session_usage = await _CHAT_TRANSFORM_WORKERS.run(
+                aggregate_session_usage, batch.messages
+            )
             self.active_lineage = list(batch.active_messages)
+            self._weighed_messages = self._retained_bytes = 0
             self.cursor = batch.cursor
 
     async def commit_checkpoint(
@@ -685,6 +699,7 @@ class _SessionSnapshot:
         if notes:
             await self.append(session, notes)
         else:
+            # A different writer can add a durable Note without touching this buffer.
             await self.refresh(session)
 
     async def missing_arrived_notes(
@@ -736,11 +751,15 @@ class _SessionSnapshot:
     ) -> None:
         if batch is None:
             replacement = await self.load(session)
-            self.messages = replacement.messages
+            self.session_usage = replacement.session_usage
             self.cursor = replacement.cursor
             self.active_lineage = replacement.active_lineage
+            self._weighed_messages = self._retained_bytes = 0
+            self._arrived_note_ids.clear()
             return
-        self.messages.extend(batch.messages)
+        for message in batch.messages:
+            if message.role == "assistant" and message.usage is not None:
+                self.session_usage = add_session_turn_usage(self.session_usage, message.usage)
         self.active_lineage.extend(batch.active_messages)
         self.cursor = batch.cursor
         self._arrived_note_ids.update(
@@ -748,6 +767,35 @@ class _SessionSnapshot:
             for message in batch.active_messages
             if message.role == "note" and message.id not in written
         )
+
+
+def _retained_history_bytes(messages: Sequence[ChatMessage], limit: int) -> int:
+    """Conservatively size decoded records, with a cutoff for large histories."""
+    remaining = limit - getsizeof(messages)
+    pending: list[Iterator[Any]] = [iter(messages)]
+    while pending and remaining >= 0:
+        try:
+            value = next(pending[-1])
+        except StopIteration:
+            pending.pop()
+            continue
+        remaining -= getsizeof(value)
+        if remaining < 0:
+            break
+        if isinstance(value, dict):
+            # Keys also occupy memory, even when many records use the same one.
+            remaining -= sum(getsizeof(key) for key in value)
+            pending.append(iter(value.values()))
+        elif isinstance(value, (list, tuple)):
+            pending.append(iter(value))
+        elif is_dataclass(value):
+            attrs = getattr(value, "__dict__", None)
+            if attrs is not None:
+                remaining -= getsizeof(attrs)
+                pending.append(iter(attrs.values()))
+            else:
+                pending.append(iter(tuple(getattr(value, item.name) for item in fields(value))))
+    return limit - remaining
 
 
 def _missing_arrived_notes(
@@ -1211,13 +1259,13 @@ async def create_run_execution_context(
     request: _RunRequest,
     *,
     session: ChatSession,
-    session_snapshot: _SessionSnapshot | None = None,
+    load_snapshot: Callable[[], Awaitable[_SessionSnapshot]] | None = None,
     metadata: JsonObject | None = None,
     metadata_revision: int | None = None,
 ) -> _RunExecutionContext:
     """Resolve all stable execution inputs once at the Run boundary."""
-    if session_snapshot is None:
-        session_snapshot = await _SessionSnapshot.load(session)
+    if load_snapshot is None:
+        load_snapshot = partial(_SessionSnapshot.load, session)
     project_id = run.project_id
     working_project_id = run.working_project_id
     temporary_binding = request.temporary_binding
@@ -1235,12 +1283,23 @@ async def create_run_execution_context(
             raise SessionCapabilityExpiredError("session capability expired")
     project_cwd: Path | None
     permission_revision = documents_written()
-    permission_inputs = await PermissionInputs.read(
-        dependencies, session.address, metadata=metadata
+
+    async def resolve_agent_inputs() -> tuple[PermissionInputs, Any]:
+        inputs = await PermissionInputs.read(dependencies, session.address, metadata=metadata)
+        agent = await resolve_run_agent(
+            dependencies, run, request, session_overrides=inputs.overrides
+        )
+        return inputs, agent
+
+    snapshot_result, agent_result = await asyncio.gather(
+        load_snapshot(), resolve_agent_inputs(), return_exceptions=True
     )
-    agent = await resolve_run_agent(
-        dependencies, run, request, session_overrides=permission_inputs.overrides
-    )
+    if isinstance(snapshot_result, BaseException):
+        raise snapshot_result
+    if isinstance(agent_result, BaseException):
+        raise agent_result
+    session_snapshot = snapshot_result
+    permission_inputs, agent = agent_result
     target, fallback_routes = await requests.targets.for_run_start(agent)
     try:
         run.add_cancel_callback(lambda: _close_adapter(target.adapter))

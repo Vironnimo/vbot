@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import random
 import weakref
@@ -10,6 +11,7 @@ from typing import Any
 
 import pytest
 
+import core.chat.usage as chat_usage
 from core.chat.messages import ChatMessage
 from core.chat.usage import (
     ContextRoute,
@@ -581,6 +583,60 @@ _WIRES = {
     ),
     "generic": lambda: (object(), "model"),
 }
+
+
+def test_large_message_digest_matches_existing_canonical_digest() -> None:
+    payload = 'ab\n"€\ud800\\😀' * 20_000
+    message = {"role": "user", "content": [{"payload": payload, "tail": [1, False]}]}
+    expected = hashlib.sha256(
+        json.dumps(message, sort_keys=True, ensure_ascii=True, separators=(",", ":")).encode()
+    ).digest()
+    assert chat_usage._message_digest(message) == expected
+
+
+def test_new_run_counts_rebuilt_history_with_reordered_tool_arguments() -> None:
+    model = "gpt-6.2-sol"
+    prior_target = _route(platform_adapter(), model)
+    target = _route(platform_adapter(), model)
+    arguments = {"a": "foo", "aaaa": "", "x  ": " f", "y": "."}
+    messages: list[JsonObject] = [
+        {"role": "system", "content": "rules", "id": "s1"},
+        {"role": "user", "content": "work"},
+        {
+            "role": "assistant",
+            "tool_calls": [{"id": "call_x", "name": "lookup", "arguments": arguments}],
+        },
+        {"role": "tool", "tool_call_id": "call_x", "content": '{"ok":true}'},
+        {"role": "user", "content": "done, next"},
+    ]
+    prior = RequestContextUsage()
+    initial = prior.prepare(messages, target=prior_target, tools=_TOOLS, scope="epoch")
+    prior.observe_prepared({"input_tokens": initial.tokens}, initial)
+    history = [
+        _assistant(
+            {
+                "input_tokens": initial.tokens,
+                "output_tokens": 1,
+                "context_estimation": prior.estimation_record(prior_target),
+            }
+        )
+    ]
+
+    rebuilt = deepcopy(messages)
+    rebuilt[0]["id"] = "s2"
+    reordered = {"a": "foo", "aaaa": "", "y": ".", "x  ": " f"}
+    rebuilt[2]["tool_calls"][0]["arguments"] = reordered
+    rebuilt.extend(
+        [
+            {"role": "assistant", "content": "answer"},
+            {"role": "user", "content": "follow-up"},
+        ]
+    )
+    resumed = RequestContextUsage.resume(history, None)
+    estimate = resumed.prepare(rebuilt, target=target, tools=_TOOLS, scope="epoch")
+    assert estimate.tokens == estimate_wire_request_input_tokens(
+        target.adapter, rebuilt, model_id=model, tools=_TOOLS
+    )
 
 
 class _Conversation:

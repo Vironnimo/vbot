@@ -1021,6 +1021,15 @@ class SessionStore:
         )
         return None if delta is None else _store_history.read_batch(delta)
 
+    def run_history(
+        self, address: SessionAddress, expected_generation_id: str | None
+    ) -> tuple[list[ChatMessage], SessionReadCursor, JsonObject]:
+        return self._read_decoded(
+            lambda connection: _store_history.run_history(
+                connection, address, expected_generation_id
+            )
+        )
+
     def chat_history_snapshot(
         self,
         address: SessionAddress,

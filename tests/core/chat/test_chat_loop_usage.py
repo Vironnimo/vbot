@@ -11,6 +11,8 @@ from unittest.mock import Mock
 
 import pytest
 
+from core.chat import _run_execution
+from core.chat.messages import ChatMessage
 from core.extensions import ExtensionRegistry
 from core.models.pricing import TokenPricing
 from core.providers.errors import NetworkError, ProviderError
@@ -109,6 +111,72 @@ def _saved_answer(runtime: Any, session_id: str = "session-one") -> Any:
 def _hello_tokens() -> int:
     """The estimated size the saved "Hello" answer adds to the next request."""
     return estimate_request_input_tokens([{"role": "assistant", "content": "Hello"}])[0]
+
+
+@pytest.mark.asyncio
+async def test_warm_run_refreshes_lineage_and_preserves_own_audit_usage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    response = {"content": "Done", "tool_calls": None, "usage": MEASURED}
+    adapter = StubAdapter([response] * 5)
+    runtime = _runtime(tmp_path, adapter)
+    loop = build_chat_loop(runtime)
+    session = runtime.chat_sessions.create("coder", session_id=SESSION.session_id)
+    original = ChatMessage.user("Original question")
+    session.append(original)
+    store = runtime.chat_sessions._store
+    history_reads = Mock(wraps=store.run_history)
+    monkeypatch.setattr(store, "run_history", history_reads)
+
+    await loop.send("coder", "First Run", session_id=session.id)
+    session.append(ChatMessage.note("Independent note"))
+    await loop.send("coder", "Second Run", session_id=session.id)
+    assert history_reads.call_count == 1
+    assert any("Independent note" in str(message) for message in adapter.requests[-1]["messages"])
+
+    fork = await runtime.chat_sessions.fork(session.address)
+    await loop.send("coder", "Fork Run", session_id=fork.id)
+    assert _run_completed(runtime, fork.id)["session_usage"] == MEASURED
+
+    session.apply_edit(original.id, [ChatMessage.user("Replacement question")])
+    await loop.send("coder", "After edit", session_id=session.id)
+    assert history_reads.call_count == 3
+    sent = adapter.requests[-1]["messages"]
+    assert any(message.get("content") == "Replacement question" for message in sent)
+    assert all(message.get("content") != "Original question" for message in sent)
+    assert _run_completed(runtime)["session_usage"] == {
+        key: count * 3 for key, count in MEASURED.items()
+    }
+
+    await runtime.chat_sessions.archive(session.address)
+    replacement = runtime.chat_sessions.create("coder", session_id=session.id)
+    assert replacement.generation_id != session.generation_id
+    await loop.send("coder", "New Session", session_id=replacement.id)
+    assert history_reads.call_count == 4
+    assert _run_completed(runtime)["session_usage"] == MEASURED
+    assert all(
+        message.get("content") != "Replacement question"
+        for message in adapter.requests[-1]["messages"]
+    )
+
+
+@pytest.mark.asyncio
+async def test_history_cache_evicts_payloads_over_its_byte_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_run_execution, "_HISTORY_CACHE_BYTES", 32_000)
+    response = {"content": "Done", "tool_calls": None, "usage": MEASURED}
+    runtime = _runtime(tmp_path, StubAdapter([response, response]))
+    loop = build_chat_loop(runtime)
+    session = runtime.chat_sessions.create("coder", session_id=SESSION.session_id)
+    session.append(ChatMessage.user("Large history " * 4_000))
+    store = runtime.chat_sessions._store
+    reads = Mock(wraps=store.run_history)
+    monkeypatch.setattr(store, "run_history", reads)
+
+    await loop.send("coder", "First Run", session_id=session.id)
+    await loop.send("coder", "Second Run", session_id=session.id)
+    assert reads.call_count == 2
 
 
 @pytest.mark.asyncio

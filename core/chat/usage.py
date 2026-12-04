@@ -15,6 +15,7 @@ import json
 from collections import OrderedDict
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
+from json.encoder import encode_basestring_ascii
 from typing import Any, Protocol
 
 from core.chat.messages import (
@@ -32,6 +33,8 @@ JsonObject = dict[str, Any]
 # Whole-request counts by digest, for a request that is neither the newest
 # counted one nor a continuation of it (an earlier request counted again).
 _ESTIMATE_MEMO_SIZE = 4
+_DIGEST_STRING_CHUNK = 65536
+_DIGEST_JSON = json.JSONEncoder(sort_keys=True, ensure_ascii=True, separators=(",", ":"))
 
 
 class InputEstimateCalibration(Protocol):
@@ -588,22 +591,60 @@ def _fields(message: Mapping[str, Any]) -> tuple[Any, ...]:
 
 
 def _message_digest(message: Mapping[str, Any]) -> bytes:
-    return hashlib.sha256(
-        json.dumps(message, sort_keys=True, ensure_ascii=True, separators=(",", ":")).encode()
-    ).digest()
+    try:
+        if _has_large_string(message):
+            digest = hashlib.sha256()
+            for chunk in _digest_json_chunks(message):
+                digest.update(chunk)
+            return digest.digest()
+    except RecursionError:
+        # Deep JSON near the C encoder's limit can exceed the Python walk's limit.
+        pass
+    return hashlib.sha256(_DIGEST_JSON.encode(message).encode()).digest()
+
+
+def _has_large_string(value: Any) -> bool:
+    if isinstance(value, str):
+        return len(value) > _DIGEST_STRING_CHUNK
+    if isinstance(value, Mapping):
+        return any(_has_large_string(item) for item in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(_has_large_string(item) for item in value)
+    return False
+
+
+def _digest_json_chunks(value: Any) -> Iterator[bytes]:
+    """Produce canonical JSON without allocating an encoded copy of a large payload."""
+    if isinstance(value, str) and len(value) > _DIGEST_STRING_CHUNK:
+        yield b'"'
+        for start in range(0, len(value), _DIGEST_STRING_CHUNK):
+            part = value[start : start + _DIGEST_STRING_CHUNK]
+            yield encode_basestring_ascii(part)[1:-1].encode("ascii")
+        yield b'"'
+    elif isinstance(value, dict) and all(isinstance(key, str) for key in value):
+        yield b"{"
+        for index, key in enumerate(sorted(value)):
+            if index:
+                yield b","
+            yield encode_basestring_ascii(key).encode("ascii")
+            yield b":"
+            yield from _digest_json_chunks(value[key])
+        yield b"}"
+    elif isinstance(value, (list, tuple)):
+        yield b"["
+        for index, item in enumerate(value):
+            if index:
+                yield b","
+            yield from _digest_json_chunks(item)
+        yield b"]"
+    else:
+        yield _DIGEST_JSON.encode(value).encode("ascii")
 
 
 def _context_digest(value: Any) -> str:
     return hashlib.sha256(
         json.dumps(value, sort_keys=True, ensure_ascii=True, separators=(",", ":")).encode()
     ).hexdigest()
-
-
-def terminal_session_usage(
-    messages: list[ChatMessage], active_messages: list[ChatMessage]
-) -> tuple[JsonObject, JsonObject | None]:
-    """Project whole-Session totals and active Context together on a Chat worker."""
-    return aggregate_session_usage(messages), latest_session_context_usage(active_messages)
 
 
 def latest_session_context_usage(messages: list[ChatMessage]) -> JsonObject | None:
@@ -714,7 +755,7 @@ def latest_context_window(messages: Sequence[ChatMessage]) -> int | None:
     return None
 
 
-def aggregate_session_usage(messages: list[ChatMessage]) -> JsonObject:
+def aggregate_session_usage(messages: Sequence[ChatMessage]) -> JsonObject:
     """Sum token usage across a session's assistant turns.
 
     Returns the canonical ``session_usage`` payload carried by the
