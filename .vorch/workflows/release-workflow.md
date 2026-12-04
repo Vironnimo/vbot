@@ -108,6 +108,22 @@ gh release view --json tagName --jq .tagName             # the latest release
 
 Expect: the `main-build CI` gate and all Windows package, Linux package, publish and Public Distribution canary jobs succeed; `release_assets.py` prints nothing and exits 0, so the release carries, for each `server`, `server-desktop` and `desktop-client` shape, `vBot-X.Y.Z-windows-x86_64-<shape>.exe`, `vbot-windows-x86_64-<shape>.zip`, its `.zip.sig` and `vbot-windows-x86_64-<shape>-runtime-inventory.json`; for `linux-aarch64` and `linux-x86_64`, `vbot-<platform>-server.zip`, its `.zip.sig` and `vbot-<platform>-server-runtime-inventory.json`; the release-only `vbot-changelog.json`; and `vbot-release.json`, which records the SHA-256 digest of each of the others. The latest release resolves to `vX.Y.Z`.
 
+## Hotfix release
+
+A hotfix release brings a fix to every installation in about a quarter of an hour by skipping the test gates. Cut one only when the user asks for a hotfix. It releases `main` as it stands, including everything committed since the last release.
+
+1. Commit the fix on `main` and run the tests covering it, as for any commit.
+2. Follow steps 1 to 3 (version, changelog, usually only `## Fixes`, version bump) and commit as in step 5. Skip step 4.
+3. Push with `python scripts/push.py --hotfix`. It pushes `main` as a fast-forward without running any check; the commit hook has already checked the committed files statically.
+4. Dispatch the release with the hotfix input:
+
+   ```bash
+   gh workflow run release.yml --ref main -f version=X.Y.Z -f hotfix=true
+   ```
+
+   The workflow skips the `main-build CI` gate and the release-only Windows smokes (managed speech provisioning, compiled installer). Every package still builds, passes its package smoke and is signed; publish and the Public Distribution canary run as usual.
+5. Verify as in step 7; the `main-build CI` job shows as skipped. Follow the `main-build` run of the push to its end (`push-workflow.md` step 4). Fix a failure on `main`; when it affects users, release that fix as the next hotfix.
+
 ## Correcting published notes
 
 Correct the version's Markdown file on `main` and commit the correction. Regenerate the body using the previous stable tag and update the GitHub release:
@@ -129,4 +145,4 @@ The published asset and packages retain their original bytes and digests. The ne
 - **Tag = version**: `vX.Y.Z` must equal the `pyproject.toml` version, with a leading `v`.
 - **Remote state first**: fetch tags and confirm GitHub's latest release before choosing the version; a stale local tag set is not release evidence.
 - **Model DB is separate**: never refresh or stage `resources/models/` as part of a release.
-- **Publication is last**: never create the tag or GitHub Release manually. The workflow publishes both only after the full CI gate and the signed Windows and Linux packages succeed and the asset set is complete.
+- **Publication is last**: never create the tag or GitHub Release manually. The workflow publishes both only after the full CI gate (skipped for a hotfix) and the signed Windows and Linux packages succeed and the asset set is complete.

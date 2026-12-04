@@ -144,9 +144,9 @@ A git-ignored checkout marker selects `vBot-data/dev` and port `22333`; the inst
 
 **Frontend build:** `cd webui && npm ci && npm run build` builds the app, widget libraries (`dist/widget-libraries.json`, `dist/assets/widgets/`) and bundled Extension `ui/page.html` entries into relative `web/` assets. Format, lint and commit checks cover the Extension sources too.
 
-**Release:** Read `.vorch/workflows/release-workflow.md` when the user requests a release.
+**Release:** Read `.vorch/workflows/release-workflow.md` when the user requests a release or a hotfix.
 
-**Local deploy:** Each update of the user's installed vBot requires their direct request for that revision. Commit, then run `python scripts/deploy_local.py` (no push needed). It builds HEAD and installs it via the installation's own `update --package` (`cli/application.md` -> Installers and published packages).
+**Local deploy:** Each update of the user's installed vBot requires their direct request for that revision. Commit, then run `python scripts/deploy_local.py`. It builds HEAD and installs it via the installation's own `update --package` (`cli/application.md` -> Installers and published packages).
 
 **Push:** Read `.vorch/workflows/push-workflow.md` when the user asks to push, and push only that way (`python scripts/push.py`, never a plain `git push`). A push is finished only when the `main-build` CI run it starts is green.
 

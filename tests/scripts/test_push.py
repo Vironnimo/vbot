@@ -164,13 +164,34 @@ def test_push_sends_the_checked_commit_only_when_every_check_passes(
         assert "Not pushed" in output
 
 
-@pytest.mark.parametrize("when", ["before the checks", "during the checks"])
+def test_hotfix_push_sends_main_without_checking_it(
+    origin: Path, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checked = _fake_checks(monkeypatch, False)
+
+    assert push.main(["--hotfix"]) == 0
+
+    assert checked == []
+    assert _git(origin, "rev-parse", "main") == _git(repo, "rev-parse", "main")
+    assert not (repo / ".worktrees").exists()
+
+
+@pytest.mark.parametrize(
+    ("when", "arguments"),
+    [
+        ("before the checks", []),
+        ("during the checks", []),
+        ("before the checks", ["--hotfix"]),
+    ],
+    ids=["before the checks", "during the checks", "hotfix"],
+)
 def test_push_never_overwrites_a_moved_origin(
     origin: Path,
     repo: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     when: str,
+    arguments: list[str],
 ) -> None:
     other = _clone(origin, origin.parent / "other")
 
@@ -182,7 +203,7 @@ def test_push_never_overwrites_a_moved_origin(
         move_origin()
     checked = _fake_checks(monkeypatch, True, move_origin if when == "during the checks" else None)
 
-    result = push.main([])
+    result = push.main(arguments)
 
     assert result == 1
     assert _git(origin, "rev-parse", "main") == _git(other, "rev-parse", "HEAD")

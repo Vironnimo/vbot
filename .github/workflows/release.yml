@@ -7,6 +7,10 @@ name: Release
 # again. The release is created with all packages attached, so it is never
 # publicly visible without a package an installation needs. Built files stay
 # untracked.
+#
+# A hotfix release (input hotfix) skips the wait for the main-build CI and the
+# release-only Windows smokes, so a fix reaches every installation in about a
+# quarter of an hour; the main-build run of its push still runs the CI afterwards.
 on:
   workflow_dispatch:
     inputs:
@@ -14,6 +18,11 @@ on:
         description: SemVer version without the leading v (for example, 0.1.10)
         required: true
         type: string
+      hotfix:
+        description: Hotfix release - publish without waiting for the main-build CI and without the release-only smokes
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -35,6 +44,7 @@ jobs:
 
   ci:
     needs: changelog
+    if: ${{ !inputs.hotfix }}
     name: main-build CI
     runs-on: ubuntu-latest
     # A main-build run takes about ten minutes; its backend jobs may take 45.
@@ -55,6 +65,7 @@ jobs:
     uses: ./.github/workflows/windows-package.yml
     with:
       release_mode: true
+      release_smoke: ${{ !inputs.hotfix }}
     secrets: inherit
 
   linux:
@@ -66,6 +77,10 @@ jobs:
 
   publish:
     needs: [ci, windows, linux]
+    # A hotfix skips the CI gate; a skipped gate would otherwise skip publish too.
+    if: >-
+      ${{ !cancelled() && needs.windows.result == 'success' && needs.linux.result == 'success'
+      && (needs.ci.result == 'success' || (inputs.hotfix && needs.ci.result == 'skipped')) }}
     runs-on: ubuntu-latest
     env:
       RELEASE_VERSION: ${{ inputs.version }}

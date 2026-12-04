@@ -15,7 +15,9 @@ alone for diagnosis; a passing retry never clears the original failure.
 
 Only when every step passed is exactly the checked commit pushed to origin's main,
 as a fast-forward; the push never forces. When origin's main has commits the local
-main lacks, nothing is pushed. ``--no-push`` runs the checks only.
+main lacks, nothing is pushed. ``--no-push`` runs the checks only. ``--hotfix``
+pushes main without any check, for a hotfix release (release workflow -> Hotfix
+release); the commit hook checked its files, and its main-build CI runs the rest.
 
 The checkout gets its dependencies as ``scripts/worktree.py`` seeds a new worktree:
 the primary checkout's WebUI packages when they match the commit's lock (``npm ci``
@@ -548,15 +550,42 @@ def check_and_push(commit: str, *, push: bool) -> int:
         print(f"\nEvery check passed ({elapsed}); not pushed (--no-push).")
         return 0
 
-    pushed = _git(root, "push", REMOTE, f"{commit}:refs/heads/{BRANCH}")
-    if pushed.returncode != 0:
-        reason = _unpushable(root, commit) or f"git push failed: {pushed.stderr.strip()}"
+    reason = _push(root, commit)
+    if reason is not None:
         print(f"\nNot pushed ({elapsed}): every check passed, but {reason}.")
         return 1
     print(f"\nEvery check passed; pushed {commit[:12]} to origin's main ({elapsed}).")
     main = _git(root, "rev-parse", "-q", "--verify", f"refs/heads/{BRANCH}").stdout.strip()
     if main and main != commit:
         print(f"note: main moved on to {main[:12]} meanwhile; run again to push it.")
+    return 0
+
+
+def _push(root: Path, commit: str) -> str | None:
+    """Fast-forward origin's main to *commit*; return why it failed, or None."""
+    pushed = _git(root, "push", REMOTE, f"{commit}:refs/heads/{BRANCH}")
+    if pushed.returncode == 0:
+        return None
+    return _unpushable(root, commit) or f"git push failed: {pushed.stderr.strip()}"
+
+
+def push_hotfix(commit: str) -> int:
+    """Push *commit* to origin's main without checking it, for a hotfix release."""
+    root = _worktrees.context.project_root
+    subject = _git(root, "log", "-1", "--format=%s", commit).stdout.strip()
+    reason = _unpushable(root, commit)
+    if reason == "":
+        print(f"origin's main is already at {commit[:12]}; nothing to push.")
+        return 0
+    if reason is None:
+        reason = _push(root, commit)
+    if reason is not None:
+        print(f"Not pushed: {reason}.")
+        return 1
+    print(
+        f"Pushed {commit[:12]} ({subject}) to origin's main without checks (--hotfix). "
+        "Its main-build CI runs them now; watch it to the end."
+    )
     return 0
 
 
@@ -568,7 +597,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "it to origin's main only when every check passes."
         ),
     )
-    parser.add_argument("--no-push", action="store_true", help="run the checks only")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--no-push", action="store_true", help="run the checks only")
+    mode.add_argument(
+        "--hotfix",
+        action="store_true",
+        help="push without any check, for a hotfix release; its main-build CI checks it",
+    )
     return parser.parse_args(argv)
 
 
@@ -585,6 +620,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: the repository has no {BRANCH} branch")
         return 1
     try:
+        if args.hotfix:
+            return push_hotfix(commit.stdout.strip())
         return check_and_push(commit.stdout.strip(), push=not args.no_push)
     except KeyboardInterrupt:
         print("\ninterrupted: nothing was pushed")
