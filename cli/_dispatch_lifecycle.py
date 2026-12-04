@@ -125,8 +125,12 @@ def _desktop_launch_argv(args: argparse.Namespace) -> list[str]:
         launch_argv.extend(["--port", str(port)])
     launch_argv.extend(["--server-data-dir", str(data_dir)])
     if development:
+        from desktop.main import LABEL_MAX_LENGTH
+
         label = "dev" if data_dir.name.casefold() == "dev" else f"dev · {data_dir.name}"
-        launch_argv.extend(["--config-dir", str(data_dir / "desktop"), "--label", label])
+        launch_argv.extend(
+            ["--config-dir", str(data_dir / "desktop"), "--label", label[:LABEL_MAX_LENGTH]]
+        )
     return launch_argv
 
 

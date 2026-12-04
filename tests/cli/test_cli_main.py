@@ -165,6 +165,13 @@ def test_desktop_forwards_only_the_supplied_target_flags(
             "dev · my-task",
             id="worktree-explicit-target",
         ),
+        pytest.param(
+            "task-" + "x" * 60,
+            (),
+            ["--host", "127.0.0.1", "--port", "22399"],
+            "dev · task-" + "x" * 53,
+            id="long-worktree-name",
+        ),
     ],
 )
 def test_desktop_in_a_development_checkout_opens_its_own_server_beside_the_installed_one(
@@ -175,6 +182,8 @@ def test_desktop_in_a_development_checkout_opens_its_own_server_beside_the_insta
     target: list[str],
     label: str,
 ) -> None:
+    from desktop.main import parse_args as parse_desktop_args
+
     data_dir = tmp_path / name
     data_dir.mkdir()
     (data_dir / "settings.json").write_text(
@@ -190,6 +199,7 @@ def test_desktop_in_a_development_checkout_opens_its_own_server_beside_the_insta
     exit_code = cli_main.run(["desktop", *flags], launch_desktop_fn=launch)
 
     assert exit_code == 0
+    assert parse_desktop_args(launches[0]).label == label
     resolved = data_dir.resolve()
     assert launches == [
         [
