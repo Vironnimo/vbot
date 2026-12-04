@@ -218,7 +218,7 @@ def render_tool_result_envelope(envelope: Mapping[str, Any]) -> str:
             )
         )
         lines = [
-            _field(key, value)
+            _field(key, value, verbatim="terminal_id" in data and key in {"screen", "history"})
             for key, value in data.items()
             if key != body_key
             and value is not None
@@ -251,7 +251,7 @@ def _speech_artifact_already_shown(envelope: Mapping[str, Any]) -> bool:
     return artifacts == [player_record]
 
 
-def _field(key: str, value: Any) -> str:
+def _field(key: str, value: Any, *, verbatim: bool = False) -> str:
     if key == "resource_files" and isinstance(value, dict):
         files, guidance, directory = (
             value.get("files"),
@@ -269,6 +269,9 @@ def _field(key: str, value: Any) -> str:
     if isinstance(value, str):
         if not value:
             return f'{key}: ""'
+        if verbatim:
+            # A terminal's first visible column stays column one on the Model wire.
+            return f"{key}:\n{value}"
         if "\n" in value or "\r" in value:
             return f"{key}:\n{textwrap.indent(value, '  ')}"
         return f"{key}: {value}"

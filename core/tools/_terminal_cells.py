@@ -2,22 +2,13 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
 from typing import Any
 
 from pyte.screens import wcwidth
 
-from ._terminal_vt_types import (
-    _ANSI_COLOR_CODES,
-    _ANSI_PALETTE,
-    _UNDERLINE_STYLES,
-    HIGHLIGHT_END,
-    HIGHLIGHT_START,
-    SUGGESTION_END,
-    SUGGESTION_START,
-    TERMINAL_TITLE_MAX_CHARS,
-    VisualRun,
-)
+from ._terminal_vt_types import _ANSI_COLOR_CODES, _ANSI_PALETTE, TERMINAL_TITLE_MAX_CHARS
 
 
 def _sgr_parameters(groups: list[list[int]]) -> Iterator[tuple[int, list[int]]]:
@@ -91,44 +82,31 @@ def _render_buffer_line(line: Any, columns: int, *, strip: bool = True) -> str:
     return text.rstrip() if strip else text
 
 
-def _marked_row(line: Any, columns: int, *, suggestion_from: int | None) -> str:
-    """A row's text as the Agent reads it, with marks around what it cannot see as text.
-
-    Reverse-video runs stand between the highlight marks. From column
-    *suggestion_from* on (the visible cursor's, then zero on its wrapped rows), faint text
-    stands between the suggestion marks: a prediction or placeholder that
-    Enter does not submit. Blank cells at the end of the row are left out,
-    also inside a highlighted run, which keeps at least one.
-    """
-    # Runs of (suggestion, highlighted, text).
-    runs: list[tuple[bool, bool, str]] = []
-    for column, cell, text in _visible_cells(line, columns, conceal=True):
-        highlighted = bool(cell.reverse)
-        suggestion = suggestion_from is not None and column >= suggestion_from and cell.dim
-        if runs and runs[-1][:2] == (suggestion, highlighted):
-            runs[-1] = (suggestion, highlighted, runs[-1][2] + text)
-        else:
-            runs.append((suggestion, highlighted, text))
-    # Blank faint text shows nothing to mark.
-    runs = [
-        (suggestion and bool(text.strip()), highlighted, text)
-        for suggestion, highlighted, text in runs
-    ]
-    while runs and not runs[-1][1] and not runs[-1][2].strip():
-        runs.pop()
-    if not runs:
-        return ""
-    suggestion, highlighted, text = runs[-1]
-    runs[-1] = (suggestion, highlighted, text.rstrip() or " ")
+def _ansi_row(line: Any, columns: int, palette: dict[int, str], *, strip: bool = True) -> str:
+    """Render visible glyphs and styled spaces. Every row starts and ends in default SGR."""
+    if strip:
+        columns = min(columns, max(line.keys(), default=-1) + 1)
+    cells = _visible_cells(line, columns, conceal=True)
+    if strip:
+        while cells and cells[-1][2] == " " and not cells[-1][1].has_visible_style():
+            cells.pop()
     parts: list[str] = []
-    in_suggestion = False
-    for suggestion, highlighted, text in runs:
-        if suggestion != in_suggestion:
-            parts.append(SUGGESTION_START if suggestion else SUGGESTION_END)
-            in_suggestion = suggestion
-        parts.append(f"{HIGHLIGHT_START}{text}{HIGHLIGHT_END}" if highlighted else text)
-    if in_suggestion:
-        parts.append(SUGGESTION_END)
+    previous: dict[int, str] = {}
+    previous_style: tuple[Any, ...] | None = None
+    for _column, cell, text in cells:
+        if not previous and not cell.has_visible_style():
+            parts.append(text)
+            previous_style = None
+            continue
+        style = _cell_style(cell)
+        if style != previous_style:
+            current = _rendition(cell, palette)
+            if current != previous:
+                parts.append(_transition(previous, current))
+            previous, previous_style = current, style
+        parts.append(text)
+    if previous:
+        parts.append("\x1b[m")
     return "".join(parts)
 
 
@@ -168,94 +146,108 @@ def _visual_color(value: str) -> int | str | None:
     return "#" + value
 
 
-def _visual_row(line: Any, columns: int) -> tuple[VisualRun, ...]:
-    """Only styled ranges cross the renderer boundary, including colored trailing blanks."""
-    cells = _visible_cells(line, columns, conceal=True)
-    runs = []
-    index = 0
-    while index < len(cells):
-        start, cell, _ = cells[index]
-        index += 1
-        if not cell.has_visible_style():
-            continue
-        style = _cell_style(cell)
-        while index < len(cells) and _cell_style(cells[index][1]) == style:
-            index += 1
-        end = cells[index][0] if index < len(cells) else columns
-        attributes = tuple(
-            name
-            for name, enabled in (
-                ("bold", cell.bold),
-                ("dim", cell.dim),
-                ("italic", cell.italics),
-                ("underline", cell.underscore),
-                ("overline", cell.overline),
-                ("strikethrough", cell.strikethrough),
-                ("reverse", cell.reverse),
-                ("blink", cell.blink),
-                ("conceal", cell.conceal),
-            )
-            if enabled
-        )
-        runs.append(
-            VisualRun(
-                start + 1,
-                end - start,
-                _visual_color(cell.fg),
-                _visual_color(cell.bg),
-                attributes,
-                _UNDERLINE_STYLES[cell.underline_style] if cell.underscore else None,
-                _visual_color(cell.underline_color) if cell.underscore else None,
-            )
-        )
-    return tuple(runs)
+def _rgb_parameter(color: str, plane: int) -> str:
+    red, green, blue = bytes.fromhex(color[1:])
+    return f"{plane};2;{red};{green};{blue}"
+
+
+def _indexed_parameter(color: int, plane: int) -> str:
+    if color < 16 and plane != 58:
+        return str((30 if color < 8 else 90) + (10 if plane == 48 else 0) + color % 8)
+    return f"{plane};5;{color}"
+
+
+def _color_parameter(value: str, plane: int, palette: dict[int, str] | None) -> str | None:
+    color = _visual_color(value)
+    if color is None:
+        return None
+    if isinstance(color, int) and palette and color in palette:
+        color = palette[color]
+    if isinstance(color, str):
+        return _rgb_parameter(color, plane)
+    return _indexed_parameter(color, plane)
+
+
+# Stored rows contain only the SGR emitted by _ansi_row. Extended color parameters
+# are one attribute: their RGB components can themselves be numbers such as 31.
+_ROW_SGR = re.compile(r"\x1b\[([0-9:;]*)m")
+_SGR_ATTRIBUTE = re.compile(r"(?:38|48|58);(?:2(?:;\d+){3}|5;\d+)|\d+(?::\d+)*")
+
+
+def _without_sgr(row: str) -> str:
+    return _ROW_SGR.sub("", row)
+
+
+def _palette_replacements(palette: dict[int, str]) -> dict[str, str]:
+    return {
+        _indexed_parameter(index, plane): _rgb_parameter(color, plane)
+        for index, color in palette.items()
+        for plane in (38, 48, 58)
+    }
+
+
+def _recolor_row(row: str, replacements: dict[str, str]) -> str:
+    if not replacements or "\x1b" not in row:
+        return row
+
+    def recolor(sgr: re.Match[str]) -> str:
+        attributes = _SGR_ATTRIBUTE.sub(lambda item: replacements.get(item[0], item[0]), sgr[1])
+        return f"\x1b[{attributes}m"
+
+    return _ROW_SGR.sub(recolor, row)
+
+
+def _rendition(cell: Any, palette: dict[int, str] | None = None) -> dict[int, str]:
+    """Map each attribute's reset code to its active SGR parameters."""
+    style: dict[int, str] = {}
+    for reset, plane, color in ((39, 38, cell.fg), (49, 48, cell.bg)):
+        if code := _color_parameter(color, plane, palette):
+            style[reset] = code
+    # A viewer must also restore an inactive underline color for future output.
+    if (cell.underscore or palette is None) and (
+        code := _color_parameter(cell.underline_color, 58, palette)
+    ):
+        style[59] = code
+    if cell.bold:
+        style[22] = "1;2" if cell.dim else "1"
+    elif cell.dim:
+        style[22] = "2"
+    if cell.italics:
+        style[23] = "3"
+    if cell.underscore:
+        style[24] = "4" if cell.underline_style <= 1 else f"4:{cell.underline_style}"
+    if cell.blink:
+        style[25] = "5"
+    if cell.reverse:
+        style[27] = "7"
+    if cell.conceal:
+        style[28] = "8"
+    if cell.strikethrough:
+        style[29] = "9"
+    if cell.overline:
+        style[55] = "53"
+    return style
+
+
+def _transition(previous: dict[int, str], current: dict[int, str]) -> str:
+    if not current:
+        return "\x1b[m"
+    codes = ";".join(current.values())
+    if previous:
+        # Color changes replace their old value directly. Bold and faint share
+        # a reset, so removing one of them must also reapply the other.
+        changes = [str(off) for off in previous if off not in current]
+        for off, on in current.items():
+            old = previous.get(off)
+            if old != on:
+                if off == 22 and old and not set(old.split(";")) <= set(on.split(";")):
+                    changes.append("22")
+                changes.append(on)
+        codes = min((";".join(changes), "0;" + codes), key=len)
+    return f"\x1b[{codes}m"
 
 
 def _style_sequence(cell: Any) -> str:
-    codes: list[int | str] = [0]
-    codes.extend(_ansi_color(cell.fg, background=False))
-    codes.extend(_ansi_color(cell.bg, background=True))
-    if cell.bold:
-        codes.append(1)
-    if getattr(cell, "dim", False):
-        codes.append(2)
-    if cell.italics:
-        codes.append(3)
-    if cell.underscore:
-        codes.append(4 if cell.underline_style <= 1 else f"4:{cell.underline_style}")
-    underline_color = _visual_color(cell.underline_color)
-    if isinstance(underline_color, int):
-        codes.extend((58, 5, underline_color))
-    elif isinstance(underline_color, str):
-        codes.extend((58, 2, *bytes.fromhex(underline_color[1:])))
-    if cell.blink:
-        codes.append(5)
-    if cell.reverse:
-        codes.append(7)
-    if getattr(cell, "conceal", False):
-        codes.append(8)
-    if cell.strikethrough:
-        codes.append(9)
-    if cell.overline:
-        codes.append(53)
-    return f"\x1b[{';'.join(str(code) for code in codes)}m"
-
-
-def _ansi_color(value: Any, *, background: bool) -> list[int]:
-    if not isinstance(value, str) or value == "default":
-        return [49 if background else 39]
-    named = _ANSI_COLOR_CODES.get(value)
-    if named is not None:
-        return [named + 10 if background else named]
-    if value.startswith("index:"):
-        return [48 if background else 38, 5, int(value[6:])]
-    if len(value) == 6:
-        try:
-            red = int(value[0:2], 16)
-            green = int(value[2:4], 16)
-            blue = int(value[4:6], 16)
-        except ValueError:
-            pass
-        else:
-            return [48 if background else 38, 2, red, green, blue]
-    return [49 if background else 39]
+    """Recreate a complete rendition on an arbitrary prior WebUI pen."""
+    style = _rendition(cell)
+    return f"\x1b[0;{';'.join(style.values())}m" if style else "\x1b[m"

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -10,6 +11,7 @@ from typing import Any
 import pytest
 
 from core.permissions import PermissionBoundary
+from core.providers._tool_result_text import tool_result_text
 from core.tools.terminal_manager import TerminalManager
 from core.tools.tools import JsonObject
 from tests.core.permissions.command_check_support import restricted
@@ -28,15 +30,8 @@ async def test_terminal_reports_a_menu_selection_drawn_only_in_color(
     context = make_context(tmp_path)
     columns, rows = 40, 10
 
-    def menu(selected_row: int) -> str:
-        # Include styled spaces after the label; both labels and cursor stay put.
-        labels = [
-            f"\x1b[48;2;22;91;156m{label}   \x1b[0m" if i == selected_row else label + "   "
-            for i, label in enumerate(("Alpha", "Bravo"), start=1)
-        ]
-        return "\x1b[?25l\x1b[H" + "\r\n".join(labels)
-
-    factory.initial_output = menu(1)
+    background = "\x1b[48;2;22;91;156m"
+    factory.initial_output = f"\x1b[?25l{background}Alpha   \x1b[m\r\nBravo\r\nTab to switch"
     start = await call(
         terminal,
         context,
@@ -50,7 +45,8 @@ async def test_terminal_reports_a_menu_selection_drawn_only_in_color(
     def menu_input(text: str) -> None:
         original_write(text)
         if text == "\t":
-            adapter.emit(menu(2))
+            # Only the two changed rows repaint. The instruction on row 3 stays put.
+            adapter.emit(f"\x1b[1;1HAlpha   \x1b[2;1H{background}Bravo   \x1b[m")
         elif text == "\x1b":
             adapter.emit("\x1b[2J\x1b[HPlain text")
 
@@ -64,11 +60,13 @@ async def test_terminal_reports_a_menu_selection_drawn_only_in_color(
             )
             assert adapter.writes == ["\t"]
         status = await call(terminal, context, request)
+        expected_rows = ["Alpha", "Bravo", "Tab to switch"]
+        expected_rows[selection - 1] = background + expected_rows[selection - 1] + "   \x1b[m"
         for result in (interaction, status):
             assert result["ok"], result["error"]
-            assert result["data"]["screen"] == "Alpha\nBravo"
-            assert result["data"]["styles"]["cells"] == {"bg=#165b9c": [f"r{selection} c1-8"]}
-        assert not interaction["artifacts"] and not status["artifacts"]
+            assert result["data"]["screen"] == "\n".join(expected_rows)
+            assert "styles" not in result["data"] and not result["artifacts"]
+            assert expected_rows[selection - 1] in tool_result_text(json.dumps(result))
 
     plain = await call(
         terminal, context, {"action": "input", "terminal_id": terminal_id, "key": "escape"}
@@ -77,41 +75,50 @@ async def test_terminal_reports_a_menu_selection_drawn_only_in_color(
 
 
 @pytest.mark.asyncio
-async def test_style_pages_cover_dense_viewport_rows_and_reject_out_of_range_requests(
-    manager: tuple[TerminalManager, AdapterFactory], tmp_path: Path
+@pytest.mark.parametrize("alternate", [False, True])
+async def test_dense_ansi_reuses_status_line_pages_without_losing_rows(
+    manager: tuple[TerminalManager, AdapterFactory], tmp_path: Path, alternate: bool
 ) -> None:
     terminal, factory = manager
-    context = make_context(tmp_path)
-    # A color chart with 2,000 separate spans across 10 rows.
-    pairs = "\x1b[31mx\x1b[32mx" * 100
-    factory.initial_output = "\r\n".join([pairs] * 10)
+    # Each whole row fits, but all the color changes together exceed one Tool result.
+    colors = "\x1b[38;2;127;37;211mR\x1b[38;2;13;211;223mG" * 90 + "\x1b[m"
+    lines = [f"{i:02d}: {colors}" for i in range(32)]
+    height = 16
+    factory.initial_output = "\x1b[?25l" + ("\x1b[?1049h" if alternate else "") + "\r\n".join(lines)
+    callbacks: list[Callable[[], None]] = []
+    context = make_context(tmp_path, result_persisted_hook=callbacks.append)
     start = await call(
-        terminal, context, {"action": "start", "command": "fake-tui", "columns": 210, "rows": 10}
+        terminal,
+        context,
+        {"action": "start", "command": "fake-tui", "columns": 200, "rows": height},
     )
-    request = {"action": "status", "terminal_id": start["data"]["terminal_id"]}
-    odd = ",".join(str(column) for column in range(1, 201, 2))
-    even = ",".join(str(column) for column in range(2, 201, 2))
-    first_row = 1
-    result = start
-    while True:
-        assert result["ok"], result["error"]
-        page = result["data"]["styles"]
-        next_request = page.get("next_request")
-        last_row = next_request["row"] - 1 if next_request else 10
-        assert first_row <= last_row <= 10
-        [red] = [cells for style, cells in page["cells"].items() if style.startswith("fg=red[")]
-        [green] = [cells for style, cells in page["cells"].items() if style.startswith("fg=green[")]
-        assert red == [f"r{row} c{odd}" for row in range(first_row, last_row + 1)]
-        assert green == [f"r{row} c{even}" for row in range(first_row, last_row + 1)]
-        if next_request is None:
-            assert first_row > 1
-            break
-        first_row = last_row + 1
-        assert next_request == {**request, "row": first_row}
-        result = await call(terminal, context, next_request)
+    assert start["ok"], start["error"]
+    data = start["data"]
+    assert not callbacks, "a preview must not mark the whole screen as delivered"
+    seen = data["screen"].split("\n")
+    assert 0 < len(seen) < height and seen == lines[-height:][: len(seen)]
+    request = data["next_screen_request"]
+    while request:
+        assert request["action"] == "status" and "start_line" in request
+        page = (await call(terminal, context, request))["data"]
+        seen.extend(page["history"].split("\n"))
+        request = page["scrollback"].get("newer_request")
+    assert seen == lines[-height:]
 
-    invalid = await call(terminal, context, {**request, "row": 11})
-    assert invalid["error"]["code"] == "invalid_arguments" and not invalid["artifacts"]
+    if not alternate:
+        # A default status keeps the newest history, an addressed page reads forward.
+        status = (
+            await call(terminal, context, {"action": "status", "terminal_id": data["terminal_id"]})
+        )["data"]
+        history = status["history"].split("\n")
+        assert 0 < len(history) < height and history == lines[height - len(history) : height]
+        scrollback = status["scrollback"]
+        assert scrollback["end_line"] == height and scrollback["start_line"] == height - len(
+            history
+        )
+        prior = (await call(terminal, context, scrollback["older_request"]))["data"]
+        assert prior["history"].split("\n") == lines[: prior["scrollback"]["end_line"]]
+        assert prior["scrollback"]["newer_request"]["start_line"] == prior["scrollback"]["end_line"]
 
 
 @pytest.mark.asyncio
@@ -135,7 +142,7 @@ async def test_revocation_during_a_styled_read_withholds_screen_styles_and_ackno
     async def revoke_after_read(*args: Any, **kwargs: Any) -> JsonObject:
         nonlocal boundary
         snapshot = await read(*args, **kwargs)
-        assert snapshot["screen"] == "PRIVATE-SCREEN" and snapshot["styles"]
+        assert snapshot["screen"] == "\x1b[35mPRIVATE-SCREEN\x1b[m"
         boundary = revoked
         return snapshot
 

@@ -428,77 +428,75 @@ class SecretMasker:
         *,
         growing: bool,
         capture_keys: bool = False,
-    ) -> str:
-        """Keep Terminal row layout and styles except where they break protected text."""
+        cursor_row: int | None = None,
+    ) -> tuple[str, bool]:
+        """Keep ANSI on safe rows; project sensitive rows from the logical plain text.
+
+        Intact values can be handled by the receiving Session's broker. A clipped
+        value or a new key interrupted by styling must not reach it in fragments.
+        The second result says whether the 1-based cursor row needs hiding.
+        """
         from core.secrets.detection import complete_output_prefix, detect_api_keys
 
-        rows = display.split("\n")
         detected = detect_api_keys(source)
-        safe_end = self.growing_boundary(source) if growing else len(source)
-        if growing and not (detected and detected[-1].end == len(source)):
-            safe_end = min(safe_end, len(complete_output_prefix(source)))
-        project = self.slice_projector(source, preserve_whole=True)
-        # A wrapped or highlighted key can no longer be recognized by the final
-        # text filter. Resolve its fragments against the unmarked source first.
-        unknown = iter(key for key in detected if self.mask(key.value) == key.value)
-        key = next(unknown, None)
-        for index, (left, right) in enumerate(spans):
-            raw = source[left:right]
-            end = min(right, safe_end)
-            while key is not None and key.end <= left:
-                key = next(unknown, None)
-            parts: list[str] = []
-            pos = left
-            while key is not None and key.start < end:
-                # Keep an intact value in a Tool result for the recipient's
-                # capture broker, including when surrounding text is marked.
-                intact = (
-                    capture_keys
-                    and left <= key.start
-                    and key.end <= end
-                    and rows[index].count(key.value) == raw.count(key.value)
-                )
-                parts.extend((project(pos, max(pos, key.start)), key.value if intact else REDACTED))
-                pos = min(end, key.end)
-                if key.end > end:
-                    break
-                key = next(unknown, None)
-            guarded = "".join(parts) + project(pos, end)
-            if guarded != raw or (rows[index] != raw and next(self._spans(raw), None) is not None):
-                rows[index] = guarded
-        return "\n".join(rows)
-
-    def protected_rows(
-        self, source: str, spans: list[tuple[int, int]], *, growing: bool
-    ) -> tuple[int, ...]:
-        """Rows to obscure before publishing their terminal cell ranges."""
-        from core.secrets.detection import complete_output_prefix, detect_api_keys
-
         safe_end = len(source)
         if growing:
-            safe_end = min(
-                self.growing_boundary(source),
-                _reference_boundary(source, len(source)),
-                len(complete_output_prefix(source)),
-            )
-        # Cell ranges cannot be masked later for a different
-        # recipient. Cover even usable references, plus keys not yet in the store.
-        matches = merge(
-            ((left, right) for left, right, _ in self._spans(source)),
-            (
-                match.span()
-                for match in (() if self.filters_references else REFERENCE_PATTERN.finditer(source))
-            ),
-            ((key.start, key.end) for key in detect_api_keys(source)),
-        )
-        match = next(matches, None)
-        hidden = []
-        for index, (left, right) in enumerate(spans):
-            while match is not None and match[1] <= left:
-                match = next(matches, None)
-            if right > safe_end or (match is not None and match[0] < right):
-                hidden.append(index)
-        return tuple(hidden)
+            safe_end = self.growing_boundary(source)
+            if not self.filters_references:
+                safe_end = min(safe_end, _reference_boundary(source, len(source)))
+            if not (detected and detected[-1].end == len(source)):
+                safe_end = min(safe_end, len(complete_output_prefix(source)))
+
+        known = {(left, right) for left, right, _ in self._spans(source)}
+        if not self.filters_references and "{{" in source:
+            known.update(match.span() for match in REFERENCE_PATTERN.finditer(source))
+        keys = {(key.start, key.end) for key in detected}
+        if not known and not keys and safe_end == len(source):
+            return display, False
+
+        # If protected ranges overlap, guard the union before cutting it into
+        # terminal rows. Neither of their unmatched ends may be published.
+        ranges: list[tuple[int, int]] = []
+        for left, right in sorted(known | keys):
+            if ranges and left < ranges[-1][1]:
+                ranges[-1] = (ranges[-1][0], max(ranges[-1][1], right))
+            else:
+                ranges.append((left, right))
+
+        rows = display.split("\n")
+        hidden_cursor = False
+        index = 0
+        for row, (left, right) in enumerate(spans):
+            while index < len(ranges) and ranges[index][1] <= left:
+                index += 1
+            if right <= safe_end and (index == len(ranges) or ranges[index][0] >= right):
+                continue
+            hidden_cursor |= row + 1 == cursor_row
+            end = min(right, safe_end)
+            parts: list[str] = []
+            pos = left
+            match = index
+            while match < len(ranges) and ranges[match][0] < end:
+                start, stop = ranges[match]
+                parts.append(source[pos : max(pos, start)])
+                value = source[start:stop]
+                whole = left <= start and stop <= end
+                if whole and (
+                    (start, stop) in known
+                    or (
+                        capture_keys
+                        and (start, stop) in keys
+                        and rows[row].count(value) == source[left:right].count(value)
+                    )
+                ):
+                    parts.append(value)
+                elif min(stop, end) - max(start, left) >= len(REDACTED) or (start, stop) in keys:
+                    parts.append(REDACTED)
+                pos = min(stop, end)
+                match += 1
+            parts.append(source[pos:end])
+            rows[row] = "".join(parts)
+        return "\n".join(rows), hidden_cursor
 
     def guard_layout(self, text: str) -> str:
         """Preserve matches except those whitespace folding or quoting would split."""

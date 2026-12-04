@@ -15,6 +15,7 @@ from core.tools._terminal_vt_types import (
 from core.utils.logging import get_logger
 
 from ._terminal_notices import (
+    MISSING_OUTPUT_NOTE,
     _attention_body,
     _seen_through,
     revoked_computer_notice,
@@ -76,6 +77,7 @@ class TerminalNotices:
         details: dict[str, Any],
         deliver: bool = True,
         observation: ScreenObservation | None,
+        incomplete_output: bool = False,
     ) -> None:
         """Record attention, with the message that brings it and the screen it shows."""
         self.cancel()
@@ -97,6 +99,8 @@ class TerminalNotices:
                 log,
                 complete=not self._output.log.failed,
             )
+        if incomplete_output:
+            behind = f"{behind}\n{MISSING_OUTPUT_NOTE}" if behind else MISSING_OUTPUT_NOTE
         unseen = None
         if observation is not None:
             unseen = unseen_lines_note(
@@ -109,7 +113,7 @@ class TerminalNotices:
                 log_end_line=self._output.log.end_line,
                 seen=True,
             )
-        self.body = _attention_body(
+        self.body, screen_complete = _attention_body(
             self.terminal_id,
             self._notice_label(),
             attention,
@@ -121,8 +125,8 @@ class TerminalNotices:
         )
         self.seen_line = (
             _seen_through(observation, alternate=self._info().alternate_screen)
-            if observation is not None
-            else 0
+            if observation is not None and screen_complete
+            else self._output.seen_line or 0
         )
         self.clears = self._output.clear_count
         if kind in {"exited", "error"} and self.exit_acknowledged:

@@ -195,7 +195,7 @@ _ACCEPTED_FIELDS = {
     "list": frozenset(),
     "attach": frozenset({"terminal_id"}),
     "detach": frozenset({"terminal_id"}),
-    "status": frozenset({"terminal_id", "lines", "start_line", "row"}),
+    "status": frozenset({"terminal_id", "lines", "start_line"}),
     "wait": frozenset({"terminal_id", "after_revision", "timeout_ms", "timeout", "pattern"}),
     # A timeout makes input wait for the reply, as wait does.
     "input": frozenset(
@@ -260,7 +260,6 @@ def normalize_terminal_arguments(arguments: Any) -> Any:
             "name",
             "group",
             "key",
-            "row",
         ),
     )
     if not isinstance(normalized, dict):
@@ -295,12 +294,6 @@ def normalize_terminal_arguments(arguments: Any) -> Any:
         raise ValueError(_not_run(_ambiguous_stop_problem(action, normalized)))
     if not isinstance(action, str) or action not in _ACCEPTED_FIELDS:
         return normalized
-    if "row" in normalized and (action != "status" or "start_line" in normalized):
-        retry = _call("status", normalized, row=normalized["row"])
-        named = "" if "terminal_id" in normalized else " with the terminal's terminal_id"
-        raise ValueError(
-            _not_run(f"row pages the current screen's styles. Call terminal {retry}{named}.")
-        )
     if action == "start":
         if _placeholder_word(normalized.get("terminal_id")):
             normalized.pop("terminal_id", None)

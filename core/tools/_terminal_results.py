@@ -190,7 +190,10 @@ def _reply_pending_text(terminal_id: str) -> str:
 
 
 # Explicit Agent projection: a new internal snapshot field is private by default.
-_SCREEN_FIELDS = ("screen", "scrollback", "launch_pending", "note")
+_SCREEN_FIELDS = ("scrollback", "launch_pending", "note")
+# A normal 100-line history page and even the largest plain viewport fit.
+# Limit dense ANSI on whole rows so a style or grapheme never gets split.
+_TERMINAL_PAGE_CHARS = 30_000
 _ALTERNATE_SCREEN_NOTE = (
     "The program shows a full-screen view (alternate screen), which keeps no terminal "
     "history; to see earlier content, use the program's own scrolling or paging."
@@ -242,6 +245,36 @@ def _log_text(path: str, *, complete: bool, end_line: int | None = None) -> str:
         f"Everything the program printed is written live to {path}, exactly as the terminal "
         "received it, with its control sequences."
     )
+
+
+def _bounded_rows(text: str, *, newest: bool = False, prefix: str = "") -> tuple[str, int]:
+    """Keep contiguous rows under the display budget, admitting at least one whole row."""
+    if len(text) + len(prefix) <= _TERMINAL_PAGE_CHARS:
+        return prefix + text, 0
+    rows = text.split("\n")
+    used = len(prefix)
+    kept = 0
+    for row in reversed(rows) if newest else rows:
+        size = len(row) + int(kept > 0)
+        if kept and used + size > _TERMINAL_PAGE_CHARS:
+            break
+        used += size
+        kept += 1
+    return prefix + "\n".join(rows[-kept:] if newest else rows[:kept]), len(rows) - kept
+
+
+def _set_screen(data: JsonObject, snapshot: Mapping[str, Any]) -> None:
+    screen = snapshot.get("screen") or ""
+    data["screen"], omitted = _bounded_rows(screen)
+    if omitted:
+        # Explicit status pages include visible rows at these same line numbers.
+        first = snapshot["scrollback"]["screen_start_line"]
+        data["next_screen_request"] = {
+            "action": "status",
+            "terminal_id": snapshot["terminal_id"],
+            "start_line": first + screen.count("\n") + 1 - omitted,
+            "lines": omitted,
+        }
 
 
 def _screen_result(
@@ -297,9 +330,9 @@ def _screen_result(
             projected[key] = value
     if change := snapshot.get("size_change"):
         projected["size_change"] = change["notice"]
-    screen = projected.pop("screen", None)
     page = dict(projected.pop("scrollback", None) or {})
-    history = page.pop("text", "")
+    prefix = page.pop("ansi_prefix", "")
+    history = page.pop("text", "").removeprefix(prefix)
     shown_from = page.get("start_line")
     following = view in _FOLLOWING_VIEWS
     if following and history and isinstance(shown_from, int) and unseen_from is not None:
@@ -307,6 +340,15 @@ def _screen_result(
         seen = max(0, min(len(rows), unseen_from - shown_from))
         history = "\n".join(rows[seen:])
         shown_from += seen
+    if history and isinstance(shown_from, int):
+        history, omitted = _bounded_rows(history, newest=requested_start is None, prefix=prefix)
+        if omitted and requested_start is None:
+            page["previous_start_line"] = shown_from
+            shown_from += omitted
+            page["start_line"] = shown_from
+        elif omitted:
+            page["end_line"] -= omitted
+            page["next_start_line"] = page["end_line"]
     scrollback: JsonObject = {
         key: page[key]
         for key in ("first_line", "start_line", "end_line", "total_lines", "screen_start_line")
@@ -325,13 +367,11 @@ def _screen_result(
     if history:
         projected["history"] = history
     if include_screen:
-        projected["screen"] = screen if isinstance(screen, str) else ""
-        if snapshot.get("styles"):
-            projected["styles"] = snapshot["styles"]
+        _set_screen(projected, snapshot)
         cursor = snapshot.get("cursor")
         if (
             projected["state"] == "running"
-            and (projected["screen"] or projected.get("styles"))
+            and projected["screen"]
             and isinstance(cursor, tuple | list)
             and cursor
         ):

@@ -12,13 +12,15 @@ import pyte
 from pyte import charsets
 
 from ._terminal_cells import (
+    _ansi_row,
     _cell_style,
-    _marked_row,
     _normalize_terminal_title,
+    _palette_replacements,
+    _recolor_row,
     _render_buffer_line,
     _style_sequence,
     _visible_cells,
-    _visual_row,
+    _without_sgr,
 )
 from ._terminal_control import SignalScanner as SignalScanner
 from ._terminal_control import _EmulatorStream, _GuardedScreen
@@ -27,18 +29,12 @@ from ._terminal_vt_types import (
     _ALTERNATE_SCREEN_MODES,
     _APPLICATION_CURSOR_MODE,
     _BRACKETED_PASTE_MODE,
-    _CURSOR_SHAPES,
     _FOCUS_REPORTING_MODE,
     VisualColors,
-    VisualScreen,
     _Cell,
 )
 from ._terminal_vt_types import FOCUS_IN_REPORT as FOCUS_IN_REPORT
 from ._terminal_vt_types import FOCUS_OUT_REPORT as FOCUS_OUT_REPORT
-from ._terminal_vt_types import HIGHLIGHT_END as HIGHLIGHT_END
-from ._terminal_vt_types import HIGHLIGHT_START as HIGHLIGHT_START
-from ._terminal_vt_types import SUGGESTION_END as SUGGESTION_END
-from ._terminal_vt_types import SUGGESTION_START as SUGGESTION_START
 from ._terminal_vt_types import TERMINAL_TITLE_MAX_CHARS as TERMINAL_TITLE_MAX_CHARS
 from ._terminal_vt_types import EmulatorUpdate as EmulatorUpdate
 from ._terminal_vt_types import ScreenObservation as ScreenObservation
@@ -47,9 +43,17 @@ from ._terminal_vt_types import ViewChange as ViewChange
 
 class _HistoryLine(NamedTuple):
     number: int
+    # Canonical row-local SGR retains ANSI slots for later palette changes.
+    content: str
     # A wrapped row keeps its trailing spaces: its text continues on the next row.
-    text: str
     wrapped: bool = False
+
+    @property
+    def text(self) -> str:
+        if "\x1b" not in self.content:
+            return self.content
+        plain = _without_sgr(self.content)
+        return plain if self.wrapped else plain.rstrip()
 
 
 class TerminalEmulator:
@@ -194,18 +198,15 @@ class TerminalEmulator:
         """Return the screen as the Agent is shown it, with its change signature."""
         screen = self._screen
         cursor = screen.cursor
-        suggestion_from = None
-        lines = []
-        for y in range(screen.lines):
-            line = screen.buffer[y]
-            if not cursor.hidden and y == cursor.y:
-                suggestion_from = cursor.x
-            lines.append(_marked_row(line, screen.columns, suggestion_from=suggestion_from))
-            if suggestion_from is not None:
-                suggestion_from = 0 if getattr(line, "wrapped", False) else None
-        while lines and not lines[-1]:
-            lines.pop()
+        colors = screen.colors
+        lines = self._screen_lines(ansi=True)
         position = None if cursor.hidden else (cursor.y + 1, min(cursor.x + 1, screen.columns))
+        cursor_ansi = ""
+        if position is not None:
+            if colors.cursor:
+                cursor_ansi = f"\x1b]12;{colors.cursor}\x1b\\"
+            if screen.cursor_style:
+                cursor_ansi += f"\x1b[{screen.cursor_style} q"
         signature, has_styles = self._signature()
         return ScreenObservation(
             signature,
@@ -215,30 +216,23 @@ class TerminalEmulator:
             self._history[0].number if self._history else self._next_line,
             self._next_line + screen.primary_cursor_row,
             has_styles,
+            self._screen_prefix(),
+            cursor_ansi,
         )
 
-    def visual(self, hidden_rows: tuple[int, ...] = ()) -> VisualScreen:
+    def _screen_prefix(self) -> str:
         screen = self._screen
-        cursor = screen.cursor
-        hidden = frozenset(hidden_rows)
-        return VisualScreen(
-            screen.columns,
-            screen.lines,
-            None
-            if cursor.hidden or cursor.y in hidden
-            else (cursor.y + 1, min(cursor.x + 1, screen.columns)),
-            pyte.modes.DECSCNM in screen.mode,
-            tuple(
-                () if y in hidden else _visual_row(screen.buffer[y], screen.columns)
-                for y in range(screen.lines)
-            ),
-            colors=screen.colors,
-            cursor_shape=_CURSOR_SHAPES[screen.cursor_style],
-            cursor_blink=bool(screen.cursor_style % 2) if screen.cursor_style else None,
+        colors = screen.colors
+        # Defaults and reverse-screen affect even the untouched space beyond the
+        # text. One terminal-wide control expresses that without padding the frame.
+        prefix = "".join(
+            f"\x1b]{slot};{rgb}\x1b\\"
+            for slot, rgb in ((10, colors.foreground), (11, colors.background))
+            if rgb
         )
-
-    def visual_window(self, padding: int) -> tuple[str, list[tuple[int, int]], bool]:
-        return self.model_window(self._next_line, self.rows, padding)
+        if pyte.modes.DECSCNM in screen.mode:
+            prefix += "\x1b[?5h"
+        return prefix
 
     def _signature(self) -> tuple[str, bool]:
         """Compare visible cells, collecting whether any need a styled observation."""
@@ -315,7 +309,7 @@ class TerminalEmulator:
                 offset += 1
         return "".join(parts), spans, open_end
 
-    def page(self, *, start_line: int | None, limit: int) -> dict[str, Any]:
+    def page(self, *, start_line: int | None, limit: int, ansi: bool = False) -> dict[str, Any]:
         """Return a page of history and screen lines by stable line number.
 
         Without ``start_line`` the page is the history right above the screen.
@@ -323,21 +317,31 @@ class TerminalEmulator:
         older and newer pages; the default page has no newer one because the
         screen follows it.
         """
-        screen_lines = self._screen_lines()
+        palette = dict(self._screen.colors.palette) if ansi else None
+        # The usual history page ends before the viewport. Only its extent is
+        # needed; serializing all its cells again can cost more than the page.
+        visible = self.rows
+        while visible and not self._screen_row(visible - 1, palette):
+            visible -= 1
         first = self._history[0].number if self._history else self._next_line
         screen_start = self._next_line
-        total = screen_start + len(screen_lines)
+        total = screen_start + visible
         if start_line is None:
             end = screen_start
             start = max(first, end - limit)
         else:
             start = min(max(start_line, first), total)
             end = min(start + limit, total)
-        selected = [
-            self._history[number - first].text for number in range(start, min(end, screen_start))
-        ]
-        selected.extend(screen_lines[max(0, start - screen_start) : max(0, end - screen_start)])
-        return {
+        selected = []
+        replacements = _palette_replacements(palette) if palette and start < screen_start else {}
+        for number in range(start, min(end, screen_start)):
+            saved = self._history[number - first]
+            selected.append(_recolor_row(saved.content, replacements) if ansi else saved.text)
+        selected.extend(
+            self._screen_row(number - screen_start, palette)
+            for number in range(max(start, screen_start), end)
+        )
+        page = {
             "text": "\n".join(selected),
             "first_line": first,
             "start_line": start,
@@ -347,6 +351,9 @@ class TerminalEmulator:
             "previous_start_line": max(first, start - limit) if start > first else None,
             "next_start_line": end if start_line is not None and end < total else None,
         }
+        if ansi and selected and (prefix := self._screen_prefix()):
+            page["ansi_prefix"] = prefix
+        return page
 
     def mark_input(self) -> None:
         """The Agent types now: a wait's pattern matches only lines below the cursor's line.
@@ -438,7 +445,7 @@ class TerminalEmulator:
             if color is not None:
                 parts.append(f"\x1b]{code};{color}\x1b\\")
         if self._history:
-            parts.append("\r\n".join(line.text for line in self._history))
+            parts.append("\r\n".join(line.content for line in self._history))
             parts.append("\r\n")
         if screen.alternate_active:
             if self._history:
@@ -485,9 +492,16 @@ class TerminalEmulator:
             parts.append("\x0e")
         return "".join(parts)
 
-    def _screen_lines(self) -> list[str]:
+    def _screen_row(self, number: int, palette: dict[int, str] | None) -> str:
         screen = self._screen
-        lines = [_render_buffer_line(screen.buffer[y], screen.columns) for y in range(screen.lines)]
+        line = screen.buffer[number]
+        if palette is not None:
+            return _ansi_row(line, screen.columns, palette)
+        return _render_buffer_line(line, screen.columns)
+
+    def _screen_lines(self, *, ansi: bool = False) -> list[str]:
+        palette = dict(self._screen.colors.palette) if ansi else None
+        lines = [self._screen_row(y, palette) for y in range(self.rows)]
         while lines and not lines[-1]:
             lines.pop()
         return lines
@@ -506,13 +520,12 @@ class TerminalEmulator:
 
     def _remember_line(self, line: Any) -> None:
         continues = bool(getattr(line, "wrapped", False))
-        self._history.append(
-            _HistoryLine(
-                self._next_line,
-                _render_buffer_line(line, self._screen.columns, strip=not continues),
-                continues,
-            )
-        )
+        screen = self._screen
+        if any(cell.has_visible_style() for cell in line.values()):
+            content = _ansi_row(line, screen.columns, {}, strip=not continues)
+        else:
+            content = _render_buffer_line(line, screen.columns, strip=not continues)
+        self._history.append(_HistoryLine(self._next_line, content, continues))
         # Cells are immutable, but the screen can still mutate their row.
         self._history_cells.append(copy.copy(line))
         self._next_line += 1
@@ -537,7 +550,7 @@ class TerminalEmulator:
         # Otherwise a token drawn on the fresh screen can appear glued to old text.
         if self._history and self._history[-1].wrapped:
             last = self._history[-1]
-            self._history[-1] = last._replace(text=last.text.rstrip(), wrapped=False)
+            self._history[-1] = last._replace(content=last.content.rstrip(), wrapped=False)
             if self._history_cells:
                 self._history_cells[-1].wrapped = False
         # Everything drawn on a cleared screen is new: after input, the
