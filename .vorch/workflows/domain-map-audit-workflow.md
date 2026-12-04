@@ -1,17 +1,17 @@
 # Domain Map Audit Workflow
 
-A corpus-wide pass that brings the root maps, `.vorch/PROJECT.md` and `.vorch/GLOSSARY.md` back within their size budgets and repairs routing, duplication and boundaries across maps, without losing decision-relevant signal. Run it when `python scripts/domain_maps.py` reports `Corpus audit due` or when the user asks. It applies the rules of `domain-map-workflow.md` and adds the cross-map view a single-map change cannot provide.
+A corpus-wide pass that keeps each root map, `.vorch/PROJECT.md` and `.vorch/GLOSSARY.md` to what their readers need in most tasks, moves the rest behind task triggers, and repairs routing, duplication and boundaries across maps, without losing decision-relevant signal. Run it when `python scripts/domain_maps.py` reports `Corpus audit due` or when the user asks. It applies the rules of `domain-map-workflow.md` and adds the cross-map view a single-map change cannot provide.
 
 The corpus is too large for one context, so subagents read the maps and write compact ledgers, and the auditing agent compares the ledgers. Where your environment offers no subagents, process the groups one after another and write each group's ledger to a scratch file before you read the next group. Work in a worktree (`AGENTS.md` -> Git) and commit at the end of each phase, so verification can diff against the commit the audit started from (the base).
 
 ## Procedure
 
-1. **Measure.** Run `python scripts/domain_maps.py`. Its sizes and findings are the baseline. The target: every root map, `.vorch/PROJECT.md` and `.vorch/GLOSSARY.md` within budget, or a recorded reason why content every agent of that domain needs exceeds it; no routing or punctuation findings.
+1. **Measure.** Run `python scripts/domain_maps.py`. Its sizes and findings are the baseline. The target: every sentence of a root map passes the placement question (`domain-map-workflow.md` -> Every map change, step 1), every root map, `.vorch/PROJECT.md` and `.vorch/GLOSSARY.md` within budget, or a recorded reason why content every agent of that domain needs exceeds it; no routing or punctuation findings. The budget is a ceiling, not the goal: a map well under budget still sheds material only one feature's tasks need.
 2. **Build ledgers.** Split the root maps into groups of at most 120,000 characters, keeping adjacent domains together, and give each group to a subagent. For each root map it writes a ledger of at most 3,000 characters:
    - responsibility and boundary in two or three lines;
    - contracts it defines that other domains use, and contracts of other domains it relies on;
    - invariants, terms and References triggers, one line each;
-   - candidates, each with its section, size in characters and kind: task-gated (name the task that needs it), mirroring, duplicated (name the other map), misfiled (name the owner), stale (name the evidence), delegated documentation (callers need it but the map leaves it to `--help` or probing), term creep (a Terms entry describing mechanics), or spread term (a Terms entry other domains use; name them).
+   - candidates, each with its section, size in characters and kind: task-gated (name the task that needs it; test every section of every root map, whatever its size), mirroring, duplicated (name the other map), misfiled (name the owner), stale (name the evidence), delegated documentation (callers need it but the map leaves it to `--help` or probing), term creep (a Terms entry describing mechanics), or spread term (a Terms entry other domains use; name them).
 
    Subagents read a supplementary file only to check whether a candidate's content already lives there.
 3. **Compare across maps.** From the ledgers, record:

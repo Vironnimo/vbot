@@ -119,7 +119,7 @@ Runtime passes one `LocalSpeechExecutor`
 and its target registry to SpeechService and TaskModelService. Built-in STT targets are
 `local/qwen3-asr-1.7b` and `local/qwen3-asr-0.6b` (language/context options),
 `local/parakeet` (NVIDIA TDT v3), and `local/nemotron3.5-asr` (NVIDIA Nemotron 3.5
-ASR Streaming 0.6B, automatic or explicit language). The Qwen and Nemotron `language`
+ASR Streaming 0.6B, automatic or explicit language). The former ids `local/qwen3-asr` and `local/qwen3-tts` are retired without conversion: a stored binding naming one is an unknown local target (not usable) until the user chooses a target again. The Qwen and Nemotron `language`
 option is a select: `""` (Automatic) plus the codes that engine's processor accepts,
 labelled with English names from `_LANGUAGE_NAMES` (Qwen: the codes of its forced-language
 prompt; Nemotron: prompt dictionary keys of the locales it emits, a bare code where the

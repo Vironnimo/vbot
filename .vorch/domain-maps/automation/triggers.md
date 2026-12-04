@@ -20,6 +20,11 @@ Before starting a once job, the catalog saves its private `last_work_id`. Sessio
 
 When a once startup job fails, its terminal checkpoint includes the configured chat alert, including when admission failed. Recovery also alerts when it discovers the failure. Editing a failed startup job to rearm it replenishes an exhausted Run budget just as explicit activation does.
 
+## Queued triggers
+
+- Only busy Sessions queue triggers. Guarded or invalidated triggers fail at admission. The Queue shares the 32-item system limit and loses queued triggers on restart. Removing an item raises `RunCancelledError` for its producer. Producer-task cancellation still propagates. Recurring Cron jobs keep scheduling. A removed one-shot fails and releases its fire claim.
+- Queue transfer consumes a trigger's Waiting-Work Admission. Immediate starts, including fresh Sessions, failures and cancellations release it (`test_automation.py`).
+
 Coverage: `tests/core/automation/test_inputs.py`, `test_bootstrap.py`, `tests/server/test_direct_inputs.py`, `tests/server/rpc/test_application_methods.py`, and the durable recovery tests under Chat and Sessions.
 
 ## Agent-facing text

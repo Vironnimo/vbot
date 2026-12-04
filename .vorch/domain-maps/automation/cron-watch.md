@@ -2,7 +2,7 @@
 
 Read when changing Cron jobs with a `watch`: the field and its runtime fields, what a due time of a watching job does, the first check, the baseline file, the change note, check failures and their alerts, and the check runner `core/tools/watch_checks.py`. Delivery, the failure stop, catch-up and edit ordering shared with every Cron job are in `cron.md`; the `cron` Tool side in `../tools/cron.md`.
 
-User decision 2026-10-20 (`.vorch/plans/cron-proactive-automation.md`, decision 6; after Hermes' hash-and-diff gate and OpenClaw's condition watchers, `.vorch/plans/feature-ideas-openclaw-hermes.md` item 1): a repeating job can check a command or a URL before each Run, without a Model, and starts the Run only when the output changed. vBot has no script gate of its own: the job always runs its prompt.
+User decision 2026-10-20 (after Hermes' hash-and-diff gate and OpenClaw's condition watchers): a repeating job can check a command or a URL before each Run, without a Model, and starts the Run only when the output changed. vBot has no script gate of its own: the job always runs its prompt.
 
 ## The watch field
 

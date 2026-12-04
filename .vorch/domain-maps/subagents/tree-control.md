@@ -4,7 +4,7 @@ How Sub-Agents are listed, checked, inspected and stopped: `background_tasks` li
 
 ## `background_tasks` list, status and stop
 
-List shows every Sub-Agent in tree order, then commands of the caller and every descendant; a descendant's command names it in `subagent`. It never repeats answers. A note against polling appears for the caller's running commands or direct working/queued children whose reply target is Parent. Status adds `project_id`, non-empty `running` and actionable `next` text. A user-directed child keeps its ordinary status and adds `reply_to: "user"`; its next text names sending a message to restore Parent replies (only for a direct child with `subagent` available), and stopping it. A `ses_` id identifying exactly one descendant is read as that Sub-Agent with a note. Coverage: `test_background_tasks_lists_and_checks_the_whole_tree`, `test_user_input_keeps_the_complete_subagent_tree_controllable`, and `tests/core/tools/test_background_tasks.py`.
+List shows every Sub-Agent in tree order, then commands of the caller and every descendant; a descendant's command names it in `subagent`. It never repeats answers. A note against polling appears for the caller's running commands or direct working/queued children whose reply target is Parent. Status adds `project_id`, non-empty `running` and actionable `next` text. A user-directed child keeps its ordinary status and adds `reply_to: "user"`; its next text names sending a message to restore Parent replies (only for a direct child with `subagent` available), and stopping it. A `ses_` id identifying exactly one descendant is read as that Sub-Agent with a note. Coverage: `test_background_tasks_lists_and_checks_the_whole_tree`, `test_user_input_keeps_the_complete_subagent_tree_controllable`, and `tests/core/tools/test_background_tasks.py`. List shows at most 1000 Sub-Agent rows.
 
 Stop (`stop_subagent`) stops any descendant with its whole subtree: queued items removed (including input being steered), active Runs cancelled with reason `parent_agent` and initiator `parent_run:<run_id>`, terminals and background commands closed. A direct child's outcome is silenced because the Tool reports it; a deeper child's cancellation can forward to its own Parent if addressed there. Descendants of the stopped target are silenced. The result is success with `status: "stopped"` or `"idle"` when nothing needed stopping. Sessions and history remain; the result names continuing with `send` while the caller can call `subagent`, or names the intermediate Parent for a deeper child. User input changes none of this.
 
@@ -20,7 +20,13 @@ The retained root Queue resumes after resource cleanup and, for user commands an
 
 ## Live work entries
 
+`work_snapshot(address, include_entries=False)` is the live control projection served by `chat.work`: `run_active` for the root and `background_work_running` for stoppable commands, Terminal ownership/attachments and descendant Runs/Queues. It reads durable links on the Sessions worker independently of loaded History, includes pending resource launches, and excludes the root Queue that Stop all retains. Tree reads for this projection and stopping are strict: an unavailable descendant cannot be mistaken for an idle or complete subtree.
+
 `chat.work` treats unfinished descendant forwarding and pending completion wakes anywhere in scope as stoppable background work, even after the last Run ended. It requests `include_entries=True` to add a neutral `running` list from the same strict descendant snapshot, independent of loaded conversation History. Each Sub-Agent, command and Terminal entry carries its exact Agent/Project/Session address and identity; Sub-Agents include parent/reply-target/active-Run facts, commands include `still_running`. Existing boolean-only callers keep the cheaper default projection.
+
+## Strict link reads
+
+`read_link` and `ancestors` accept `strict=True`: a missing Session still ends the chain, but any other metadata-read failure propagates. Links use Sessions' generation-checked metadata projection: a known Parent generation that is no longer live ends the chain, so a replacement at the same address inherits neither children nor their answers. Scratch Areas use strict reads for placement and retention, so unavailable ancestry cannot turn a busy shared area into a deletion candidate (`tools/scratch.md`; `test_runtime_wiring.py`). The default remains tolerant for existing tree readers.
 
 ## inspect
 

@@ -1,6 +1,6 @@
 # Cron webhook jobs
 
-Read when changing Cron jobs of schedule type `webhook`: the route `POST /api/hooks/<job id>` and how a request proves the job's secret, the secrets in the Secret Store, the URL vBot hands out, the requests waiting for a Run and how they coalesce, the webhook part of the Run's context note, and the surfaces that create such jobs. User decision 2026-10-20 (`.vorch/plans/cron-proactive-automation.md`, phase 3). Rules every Cron job shares (execution health, delivery, failure alerts): `cron.md`.
+Read when changing Cron jobs of schedule type `webhook`: the route `POST /api/hooks/<job id>` and how a request proves the job's secret, the secrets in the Secret Store, the URL vBot hands out, the requests waiting for a Run and how they coalesce, the webhook part of the Run's context note, and the surfaces that create such jobs. User decision 2026-10-20. Rules every Cron job shares (execution health, delivery, failure alerts): `cron.md`.
 
 ## Modules
 

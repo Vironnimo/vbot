@@ -3,8 +3,7 @@
 Goals started with the user's `/goal` or the Agent's configurable `create_goal`,
 and the automatic Runs that pursue them, owned by
 `core/automation/goals.py::GoalService`. The Session-granted `update_goal`
-stops continuation (`tools/update_goal.md`). Design record and research: the git-ignored plan
-`.vorch/plans/session-goals.md` (2026-10-15).
+stops continuation (`tools/update_goal.md`).
 
 ## State
 
