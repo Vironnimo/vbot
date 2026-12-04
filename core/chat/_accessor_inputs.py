@@ -36,7 +36,7 @@ from core.sessions import (
     SessionAddress,
     WorkingProjectChoice,
 )
-from core.sessions.errors import AccessorInputConflictError, SessionNotFoundError
+from core.sessions.errors import AccessorInputConflictError
 from core.utils.ids import new_id
 from core.utils.workers import settle_before_cancelling
 
@@ -233,16 +233,12 @@ class AccessorInputs:
                     raise ChatError("Computer selection can accompany only a new Session.")
                 if session_id is None:
                     raise ChatError("ordinary input requires an existing or explicitly new Session")
-                session = await self.loop._get_session_async(
-                    agent_id, session_id, project_id=project_id
+                session, binding = await sessions.get_input_target_async(
+                    SessionAddress(project_id, agent_id, session_id),
+                    expected_generation_id=expected_generation_id,
                 )
-                if (
-                    expected_generation_id is not None
-                    and session.generation_id != expected_generation_id
-                ):
-                    raise SessionNotFoundError("The original Session is no longer at this address.")
-                app_chat_binding = await self.loop._input_binding(
-                    session.address,
+                app_chat_binding = self.loop._checked_input_binding(
+                    binding,
                     allow_app_chat=sender is None
                     and input_source_id is None
                     and run_overrides is None,

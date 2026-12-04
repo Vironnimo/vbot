@@ -760,16 +760,26 @@ def _reject_owner_managed_scope_mutation(
 _LIVE_ADDRESS = "s.project_id = ? AND s.agent_id = ? AND s.session_id = ? AND s.state = 'live'"
 
 
-def _require_live(connection: sqlite3.Connection, address: SessionAddress) -> sqlite3.Row:
-    row = _find_live(connection, address)
+def _require_live(
+    connection: sqlite3.Connection,
+    address: SessionAddress,
+    *,
+    columns: str = _SESSION_STATE_COLUMNS,
+) -> sqlite3.Row:
+    row = _find_live(connection, address, columns=columns)
     if row is None:
         raise SessionNotFoundError(f"session does not exist: {address.session_id}")
     return row
 
 
-def _find_live(connection: sqlite3.Connection, address: SessionAddress) -> sqlite3.Row | None:
+def _find_live(
+    connection: sqlite3.Connection,
+    address: SessionAddress,
+    *,
+    columns: str = _SESSION_STATE_COLUMNS,
+) -> sqlite3.Row | None:
     row = connection.execute(
-        f"SELECT {_SESSION_STATE_COLUMNS} FROM sessions AS s WHERE {_LIVE_ADDRESS}",
+        f"SELECT {columns} FROM sessions AS s WHERE {_LIVE_ADDRESS}",
         _scope(address),
     ).fetchone()
     return cast(sqlite3.Row | None, row)

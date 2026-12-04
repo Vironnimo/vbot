@@ -69,6 +69,17 @@ def find_link(sessions: ChatSessionManager, subagent_id: str) -> SubAgentLink | 
     return read_link(sessions, address) if address is not None else None
 
 
+def read_links(
+    sessions: ChatSessionManager, addresses: Sequence[SessionAddress]
+) -> dict[SessionAddress, SubAgentLink]:
+    """Read live Parent links strictly from one Session snapshot."""
+    return {
+        address: link
+        for address, snapshot in sessions.subagent_links_metadata(addresses, strict=True).items()
+        if (link := _link_from_snapshot(address, snapshot)) is not None
+    }
+
+
 def children(
     sessions: ChatSessionManager, parent: SessionAddress, *, strict: bool = False
 ) -> list[SubAgentLink]:
@@ -228,4 +239,5 @@ __all__ = [
     "find_link",
     "link_session",
     "read_link",
+    "read_links",
 ]

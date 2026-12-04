@@ -360,10 +360,10 @@ class ChatSessionManager:
         return self._store.subagent_child_links(parents, strict=strict)
 
     def subagent_links_metadata(
-        self, addresses: Sequence[SessionAddress]
+        self, addresses: Sequence[SessionAddress], *, strict: bool = False
     ) -> dict[SessionAddress, SubagentLinkSnapshot]:
         """Read generation-checked metadata for the live links among these addresses."""
-        return self._store.subagent_links_metadata(addresses)
+        return self._store.subagent_links_metadata(addresses, strict=strict)
 
     def subagent_session(self, subagent_id: str) -> SessionAddress | None:
         """Return the live Sub-Agent Session with this public Sub-Agent id, if any."""
@@ -390,6 +390,16 @@ class ChatSessionManager:
 
     async def get_async(self, address: SessionAddress) -> ChatSession:
         return await self._store.run_async(self.get, address)
+
+    async def get_input_target_async(
+        self, address: SessionAddress, *, expected_generation_id: str | None = None
+    ) -> tuple[ChatSession, TemporarySessionBinding | None]:
+        """Read the exact live Session a new Accessor input may address and its binding."""
+        _validate_session_id(address.session_id)
+        generation, binding = await self._store.run_async(
+            self._store.execution.input_target, address, expected_generation_id
+        )
+        return ChatSession(self._store, address, generation_id=generation), binding
 
     async def get_with_metadata_async(
         self, address: SessionAddress, *, expected_generation_id: str | None = None
