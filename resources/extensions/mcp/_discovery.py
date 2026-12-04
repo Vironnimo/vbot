@@ -151,14 +151,15 @@ def catalog_entries(
     """
     from .client import operation_schema, unsupported_operations
 
+    allowed_names = frozenset(allowed) if allowed is not None else None
     entries = []
     for kind, field in _CATALOG_LISTS:
         for definition in catalog.get(field, []):
             name = definition.get("name") or definition.get("uri") or definition.get("uriTemplate")
             if (
                 kind == "tool"
-                and allowed is not None
-                and remote_tool_name(connection, name) not in allowed
+                and allowed_names is not None
+                and remote_tool_name(connection, name) not in allowed_names
             ):
                 continue
             entries.append(
