@@ -2,9 +2,10 @@
 
 The plan is the arguments of the Session's last successful ``update_plan`` call
 in canonical Session history (``tools/update_plan.md``); it holds across Runs
-until the Agent replaces it. Chat reads it when a Run ends with open steps,
-when the user steers a Run that works on it, and when a Compaction summarizes
-the call away (``chat/run-execution.md`` -> Open plan steps, Steering).
+until the Agent replaces it or stops working on it (``_current_plan``). Chat
+reads it when a Run ends with open steps, when the user steers a Run that works
+on it, and when a Compaction summarizes the call away (``chat/run-execution.md``
+-> Open plan steps, Steering).
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ OPEN_PLAN_STEPS_NOTE = (
     "needed, update the plan. The user has read your previous reply, so your next reply "
     "adds only what changed since then."
 )
+_PLAN_REMINDER_START = OPEN_PLAN_STEPS_NOTE.split("{steps}", 1)[0]
 # Appended to a steering reminder while the plan has open steps.
 STEERING_PLAN_SENTENCE = "If it changes your plan, update the plan with update_plan."
 COMPACTED_PLAN_NOTE = (
@@ -95,17 +97,47 @@ def retain_plan(checkpoint: ChatMessage, session_messages: Sequence[ChatMessage]
 def _current_plan(
     messages: Sequence[ChatMessage],
 ) -> tuple[str | None, str, list[PlanStep]] | None:
-    """The Run id and message id of the Session's last successful plan call, and its steps."""
+    """The Run id and message id of the Session's plan, and its steps; None once it closed.
+
+    The plan is the last successful plan call. It closes once Chat reminded of
+    its open steps (in the Run that made the call or later) or a Run after the
+    call ended early (cancelled, failed, interrupted): the Agent stopped working
+    on it, so nothing revives it until the Agent calls ``update_plan`` again.
+    """
     succeeded: set[str] = set()
-    for message in reversed(messages):
+    closed = False
+    for index in range(len(messages) - 1, -1, -1):
+        message = messages[index]
+        if _closes_plan(message):
+            closed = True
+            continue
         if message.role == "tool" and message.tool_call_id is not None:
             if _succeeded(message):
                 succeeded.add(message.tool_call_id)
             continue
         for call in reversed(message.tool_calls or []):
             if call.name == UPDATE_PLAN_TOOL_NAME and call.id in succeeded:
+                if closed or any(
+                    earlier.run_id == message.run_id and _is_plan_reminder(earlier)
+                    for earlier in messages[:index]
+                ):
+                    return None
                 return message.run_id, message.id, plan_steps(call.arguments) or []
     return None
+
+
+def _closes_plan(message: ChatMessage) -> bool:
+    if message.role == "run_summary":
+        return message.status != "completed"
+    return _is_plan_reminder(message)
+
+
+def _is_plan_reminder(message: ChatMessage) -> bool:
+    return (
+        message.role == "note"
+        and isinstance(message.content, str)
+        and message.content.startswith(_PLAN_REMINDER_START)
+    )
 
 
 def _succeeded(message: ChatMessage) -> bool:

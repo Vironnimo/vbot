@@ -789,13 +789,15 @@ async def test_tool_requested_completion_waits_for_the_full_batch(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("open_steps", "waiting", "later_run", "reminded"),
+    ("open_steps", "first_end", "later_run", "reminders", "answer"),
     [
-        (True, False, None, True),
-        (False, False, None, False),
-        (True, True, None, False),
-        (True, False, RunKind.USER, False),
-        (True, False, RunKind.SYSTEM, True),
+        (True, "answer", None, 1, "The tests need the user's database."),
+        (False, "answer", None, 0, "Fixed the bug."),
+        (True, "waiting", None, 0, "Waiting for the build."),
+        (True, "waiting", RunKind.USER, 0, "Fixed the bug."),
+        (True, "waiting", RunKind.SYSTEM, 1, "The tests need the user's database."),
+        (True, "answer", RunKind.SYSTEM, 1, "Fixed the bug."),
+        (True, "cancelled", RunKind.SYSTEM, 0, "Fixed the bug."),
     ],
     ids=[
         "open-steps",
@@ -803,35 +805,62 @@ async def test_tool_requested_completion_waits_for_the_full_batch(
         "waiting-for-background-work",
         "later-user-run",
         "later-run-continuing-work",
+        "later-run-after-reminder",
+        "later-run-after-cancelled-run",
     ],
 )
 async def test_answer_with_open_plan_steps_gets_one_reminder_per_run(
     tmp_path: Path,
     open_steps: bool,
-    waiting: bool,
+    first_end: str,
     later_run: RunKind | None,
-    reminded: bool,
+    reminders: int,
+    answer: str,
 ) -> None:
+    hold_started = asyncio.Event()
+
+    async def hold(_context: Any, _args: Any) -> Any:
+        hold_started.set()
+        await asyncio.Event().wait()
+
     tools = ToolRegistry()
     register_update_plan_tool(tools)
+    tools.register("hold", "Run until cancelled.", {"type": "object"}, hold)
     plan = [
         {"step": "Fix the bug", "status": "completed"},
         {"step": "Run the tests", "status": "pending" if open_steps else "completed"},
     ]
-    responses = [tool_turn(("call_plan", "update_plan", {"plan": plan}))]
-    if later_run is not None:
+    calls: list[tuple[str, str] | tuple[str, str, Any]] = [
+        ("call_plan", "update_plan", {"plan": plan})
+    ]
+    if first_end == "cancelled":
+        calls.append(("call_hold", "hold"))
+    responses = [tool_turn(*calls)]
+    if first_end == "answer":
+        responses.append(final("Fixed the bug."))
+        if open_steps:
+            responses.append(final("The tests need the user's database."))
+    elif first_end == "waiting":
         # The plan's Run ends while background work it waits for is running.
         responses.append(final("Waiting for the build."))
     responses += [final("Fixed the bug."), final("The tests need the user's database.")]
     runtime = tool_runtime(tmp_path, tools, responses)
-    pending = {"value": waiting or later_run is not None}
+    pending = {"value": first_end == "waiting"}
 
     async def work_pending(_address: SessionAddress) -> bool:
         return pending["value"]
 
     runtime.work_pending = work_pending
     loop = build_chat_loop(runtime)
-    assistant = await loop.send("coder", "Fix it", session_id="session-one")
+    runtime.chat_sessions.create("coder", session_id="session-one")
+    run = await loop.start_run("coder", "Fix it", session_id="session-one")
+    if first_end == "cancelled":
+        await asyncio.wait_for(hold_started.wait(), WAIT_SECONDS)
+        run.request_cancel(reason="user")
+        with pytest.raises(RunCancelledError):
+            await run.wait()
+    else:
+        assistant = await run.wait()
     if later_run is not None:
         pending["value"] = False
         run = await loop.start_run(
@@ -839,19 +868,16 @@ async def test_answer_with_open_plan_steps_gets_one_reminder_per_run(
         )
         assistant = await run.wait()
 
-    requests = runtime.adapter.requests
-    # The second answer leaves the step open too; the Run still ends.
-    assert assistant.content == (
-        "The tests need the user's database." if reminded else "Fixed the bug."
-    )
-    reminders = [
-        json.dumps(request["messages"][-1])
-        for request in requests
+    # A second answer that leaves the step open still ends the Run, and a plan
+    # whose open steps were already reminded of, or whose Run was cancelled,
+    # never comes back.
+    assert assistant.content == answer
+    assert [
+        "2. Run the tests" in json.dumps(request["messages"][-1])
+        and "Fix the bug" not in json.dumps(request["messages"][-1])
+        for request in runtime.adapter.requests
         if "open steps" in json.dumps(request["messages"][-1])
-    ]
-    assert len(reminders) == (1 if reminded else 0)
-    if reminded:
-        assert "2. Run the tests" in reminders[0] and "Fix the bug" not in reminders[0]
+    ] == [True] * reminders
 
 
 @pytest.mark.asyncio

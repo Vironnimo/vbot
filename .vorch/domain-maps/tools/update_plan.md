@@ -2,7 +2,7 @@
 
 `update_plan` lets an Agent keep a step list for its current task, shown to the
 user in the Tool call display and above the composer. The plan holds across
-Runs until the Agent replaces it. Chat reads it back when a Run ends with open
+Runs until the Agent replaces it or stops working on it. Chat reads it back when a Run ends with open
 steps and asks once for them to be finished or explained, unless background
 work will wake the Agent, and keeps an open plan visible after a Compaction
 (`chat/run-execution.md` -> Open plan steps). The shape follows Codex's
@@ -32,8 +32,18 @@ work will wake the Agent, and keeps an open plan visible after a Compaction
   `plan_steps(arguments)` re-normalizes persisted arguments for Chat. A call
   through the `call_tool` proxy is persisted as its own `update_plan` call and
   counts. There is no read action: after a Compaction Chat shows the open plan
-  itself (user decision 2026-12-04). A plan the user abandoned stays until the
-  Agent replaces or clears it.
+  itself (user decision 2026-12-04).
+- The plan closes once Chat reminded of its open steps (`OPEN_PLAN_STEPS_NOTE`,
+  in the Run that made the call or later) or a Run after the call ended early
+  (`run_summary` status cancelled, failed or interrupted); the next successful
+  call opens a new one (`_plan_followup.py::_current_plan`, user decision
+  2026-12-05). A closed plan gets no reminder, steering sentence or
+  post-Compaction note, so a task the user stopped or left waiting for an
+  answer is not revived in later chat; the Agent gets no notice of the
+  closure, since a notice would set off re-planning and any update reopens
+  the plan. The WebUI mirrors early ends but cannot see the reminder: a
+  `system` Run directly after a reminded Run (a goal turn) still shows that
+  plan (`webui/chat.md` -> Plan).
 - The handler has no side effects, so the Tool is parallel-safe and needs no
   grant.
 

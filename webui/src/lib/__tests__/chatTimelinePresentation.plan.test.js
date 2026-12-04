@@ -91,6 +91,53 @@ describe('currentPlan', () => {
       expected: { done: 1, current: FIX, running: true },
     },
     {
+      name: 'a Run vBot started keeps open steps while the Session waits again',
+      runs: [
+        assistantRun('one', [planCall('call', [READ, FIX])], {
+          status: 'completed',
+        }),
+        assistantRun('two', [], { status: 'completed' }),
+      ],
+      options: {
+        currentRun: { runId: 'two', runKind: 'system' },
+        waiting: true,
+      },
+      expected: { done: 1, current: FIX, running: false },
+    },
+    {
+      name: 'a waiting Session hides the plan of a Run that ended early',
+      runs: [
+        assistantRun('one', [planCall('call', [READ, FIX])], {
+          status: 'cancelled',
+        }),
+      ],
+      options: { waiting: true },
+      expected: null,
+    },
+    {
+      name: 'a Run vBot started after a Run that ended early shows no plan',
+      runs: [
+        assistantRun('one', [planCall('call', [READ, FIX])], {
+          status: 'cancelled',
+        }),
+        assistantRun('two', []),
+      ],
+      options: { currentRun: { runId: 'two', runKind: 'system' } },
+      expected: null,
+    },
+    {
+      name: 'a Run vBot started after another Run shows no earlier plan',
+      runs: [
+        assistantRun('one', [planCall('call', [READ, FIX])], {
+          status: 'completed',
+        }),
+        assistantRun('two', [], { status: 'completed' }),
+        assistantRun('three', []),
+      ],
+      options: { currentRun: { runId: 'three', runKind: 'system' } },
+      expected: null,
+    },
+    {
       name: 'a Run started otherwise shows no earlier plan',
       runs: [
         assistantRun('one', [planCall('call', [READ, FIX])], {
