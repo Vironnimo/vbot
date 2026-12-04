@@ -121,6 +121,28 @@
   line-height: 1.5;
 }
 
+/* Loading feedback that most reads never show: it stays invisible for the
+   first 300 ms and then fades in, so a view whose data arrives quickly goes
+   straight from its frame to its content without a flash of "Loading...". The
+   element stays in the accessibility tree from the start. Put it on the
+   loading element itself (a Banner's `class`, a status paragraph). */
+.loading-delayed {
+  opacity: 0;
+  animation: loading-delayed-in 160ms ease-out 300ms forwards;
+}
+
+@keyframes loading-delayed-in {
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .loading-delayed {
+    animation-duration: 1ms;
+  }
+}
+
 .banner > :where(p) {
   margin: 0;
 }

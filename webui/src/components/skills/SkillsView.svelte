@@ -45,6 +45,7 @@
     skillCollectionText,
     skillCollections,
   } from './skillsView.js';
+  import { useViewMemory } from '$lib/viewMemory.svelte.js';
   import './skills.css';
 
   // The Skills manager: collection navigation (library filters, archived
@@ -73,16 +74,20 @@
     projectsRefreshToken = 0,
   } = $props();
 
-  let inventory = $state([]);
-  let archived = $state([]);
-  let agents = $state([]);
-  let projects = $state([]);
-  let staleShared = $state([]);
-  let policyDiagnostics = $state([]);
+  // The last inventory this view showed, so a revisit starts from it and
+  // refreshes silently (lib/viewMemory.svelte.js).
+  const memory = useViewMemory('skills');
+  const remembered = memory.read();
+  let inventory = $state(remembered?.inventory ?? []);
+  let archived = $state(remembered?.archived ?? []);
+  let agents = $state(remembered?.agents ?? []);
+  let projects = $state(remembered?.projects ?? []);
+  let staleShared = $state(remembered?.staleShared ?? []);
+  let policyDiagnostics = $state(remembered?.policyDiagnostics ?? []);
   let loading = $state(true);
-  let loaded = $state(false);
+  let loaded = $state(Boolean(remembered));
   let loadError = $state('');
-  let usage = $state(null);
+  let usage = $state(remembered?.usage ?? null);
   let usageError = $state(false);
 
   let scope = $state('all');
@@ -429,9 +434,11 @@
     const version = ++inventoryVersion;
     loading = true;
     loadError = '';
-    usage = null;
     usageError = false;
     usageVersion++;
+    // Usage only annotates a package page, so it reads alongside the
+    // inventory and keeps its previous values until the new ones arrive.
+    void loadUsage(version);
     try {
       const result = await skillInventory();
       if (disposed || version !== inventoryVersion) return;
@@ -442,7 +449,7 @@
       staleShared = result?.stale_shared ?? [];
       policyDiagnostics = result?.policy_diagnostics ?? [];
       loaded = true;
-      void loadUsage(version);
+      remember();
       if (scope !== 'directories' && !collection) navigation.replace(['all']);
       const installedEntry =
         pendingInstallSelection &&
@@ -483,10 +490,23 @@
       if (!Array.isArray(result?.usage))
         throw new Error('Invalid Skill usage response');
       usage = result.usage;
+      if (loaded) remember();
     } catch {
       if (!disposed && version === inventoryVersion && request === usageVersion)
         usageError = true;
     }
+  }
+
+  function remember() {
+    memory.write({
+      inventory,
+      archived,
+      agents,
+      projects,
+      staleShared,
+      policyDiagnostics,
+      usage,
+    });
   }
 
   function ownScope() {
@@ -631,17 +651,23 @@
     <div class="secondary-pane__header">
       <span class="secondary-pane__title">{t('skills.title')}</span>
     </div>
-    <SkillCollectionNav {collections} {scope} onSelect={selectCollection} />
+    <!-- Collections and their counts appear with the first inventory, never
+      as a column of zeros that then jumps. -->
+    {#if loaded}
+      <SkillCollectionNav {collections} {scope} onSelect={selectCollection} />
+    {/if}
   </SecondaryPane>
 
   <div class="skills-main">
     <div class="skills-mobile-nav">
-      <SkillCollectionNav
-        variant="dropdown"
-        {collections}
-        {scope}
-        onSelect={selectCollection}
-      />
+      {#if loaded}
+        <SkillCollectionNav
+          variant="dropdown"
+          {collections}
+          {scope}
+          onSelect={selectCollection}
+        />
+      {/if}
     </div>
 
     {#if loadError}

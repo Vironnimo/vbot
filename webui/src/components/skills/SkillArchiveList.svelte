@@ -44,12 +44,12 @@
 </script>
 
 <div class="s-group-toolbar skills-results-meta" aria-live="polite">
-  <span class="s-group-toolbar__meta"
-    >{items.length === 1
-      ? t('skills.resultCountOne')
-      : t('skills.resultCount', { count: items.length })}</span
-  >
-  {#if loading}<span class="s-group-toolbar__meta"
+  {#if loaded}<span class="s-group-toolbar__meta"
+      >{items.length === 1
+        ? t('skills.resultCountOne')
+        : t('skills.resultCount', { count: items.length })}</span
+    >{/if}
+  {#if loading && loaded}<span class="s-group-toolbar__meta loading-delayed"
       >{t('skills.refreshing')}</span
     >{/if}
   {#if filtersActive}
@@ -60,7 +60,9 @@
 </div>
 <div class="skills-list">
   {#if loading && !loaded}
-    <Banner variant="neutral">{t('skills.loading')}</Banner>
+    <Banner variant="neutral" class="loading-delayed"
+      >{t('skills.loading')}</Banner
+    >
   {:else if !items.length}
     <EmptyState
       title={filtersActive ? t('skills.noMatches') : emptyTitle}

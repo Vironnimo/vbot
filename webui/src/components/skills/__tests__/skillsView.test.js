@@ -20,6 +20,9 @@ vi.mock(
 );
 vi.mock('$lib/api.js', () => rpcBackedApiMock(rpcMock));
 const { default: SkillsView } = await import('../SkillsView.svelte');
+const { default: ViewMemoryHost } =
+  await import('../../__tests__/ViewMemoryHost.support.svelte');
+const { createViewMemory } = await import('../../../lib/viewMemory.svelte.js');
 
 const entry = (id, name, extra = {}) => ({
   id,
@@ -1762,6 +1765,41 @@ describe('Skills manager', () => {
     expect(document.querySelector('[data-fact="used"]').textContent).toContain(
       '3 sessions',
     );
+  });
+  it('shows a revisited view its last inventory at once and replaces it with the fresh read', async () => {
+    const memory = createViewMemory();
+    const revisit = () => {
+      component = mount(ViewMemoryHost, {
+        target: document.body,
+        props: {
+          component: SkillsView,
+          memory,
+          componentProps: { settings: {}, onToast, skillsRefreshToken: 0 },
+        },
+      });
+      flushSync();
+    };
+    revisit();
+    await settle();
+    expect(rows()).toHaveLength(4);
+    await unmount(component);
+
+    const pending = [];
+    rpcMock.mockImplementation(async (method, params) =>
+      method === 'skill.inventory'
+        ? new Promise((resolve) => pending.push(resolve))
+        : defaultRpc(method, params),
+    );
+    revisit();
+    expect(rows()).toHaveLength(4);
+    expect(texts('.skills-collection-name')).toContain('Main');
+    expect(document.querySelector('.banner')).toBeNull();
+    await settle();
+    expect(pending).toHaveLength(1);
+    inventory = [...inventory, entry('arrived', 'new-skill')];
+    pending[0](snapshot());
+    await settle();
+    expect(rows()).toHaveLength(5);
   });
   it('keeps the inventory visible after refresh failure and supports retry', async () => {
     await render();

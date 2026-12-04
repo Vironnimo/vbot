@@ -47,6 +47,7 @@
   import ArchiveDeleteOption from './archive/ArchiveDeleteOption.svelte';
   import AgentListPane from './agents/AgentListPane.svelte';
   import LazyContent from './ui/LazyContent.svelte';
+  import { useViewMemory } from '$lib/viewMemory.svelte.js';
 
   const noop = () => {};
   // The shared defaults place. Agent ids are letters, digits, hyphens and
@@ -194,13 +195,18 @@
     return onNavigateToSettingsPanel(panelId);
   }
 
-  let agents = $state([]);
+  // The Agents view starts a revisit from the roster and catalogs it showed
+  // last and refreshes them silently (lib/viewMemory.svelte.js). A bound
+  // profile editor reads its own Agent and keeps nothing.
+  const memory = useViewMemory('agents');
+  const remembered = boundProfile ? undefined : memory.read();
+  let agents = $state(remembered?.agents ?? []);
   let selectedAgentId = $state('');
   // The first roster arrived / a roster read is in flight. A read in flight
   // decides the shown Agent from the place when it lands.
-  let agentsLoaded = $state(false);
+  let agentsLoaded = $state(Boolean(remembered));
   let rosterLoading = $state(false);
-  let agentOrderRevision = $state(0);
+  let agentOrderRevision = $state(remembered?.agentOrderRevision ?? 0);
   let isReordering = $state(false);
   let reorderInteractionActive = $state(false);
   let pendingAgentReload = false;
@@ -213,15 +219,17 @@
   let createPlacement = $state({ kind: 'chat' });
   let isLoading = $state(false);
   let loadError = $state('');
-  let availableModels = $state([]);
-  let availableConnections = $state([]);
-  let availableTools = $state([]);
+  let availableModels = $state(remembered?.availableModels ?? []);
+  let availableConnections = $state(remembered?.availableConnections ?? []);
+  let availableTools = $state(remembered?.availableTools ?? []);
   // skill.inventory: packages plus each Agent's and Project's Skill access.
-  let skillCatalog = $state({ skills: [], agents: [], projects: [] });
+  let skillCatalog = $state(
+    remembered?.skillCatalog ?? { skills: [], agents: [], projects: [] },
+  );
   let skillCatalogRequestId = 0;
   let lastSkillTokens = null;
-  let availableProjects = $state([]);
-  let projectTargetProjects = $state([]);
+  let availableProjects = $state(remembered?.availableProjects ?? []);
+  let projectTargetProjects = $state(remembered?.projectTargetProjects ?? []);
   let projectCatalogError = $state('');
   let agentTargetCatalogError = $state('');
   // The global agent defaults, fetched once when the create modal opens so it can
@@ -343,7 +351,21 @@
   onMount(() => {
     void loadCatalogs();
     void loadProjectCatalog();
-    void loadAgents();
+    void loadAgents({ showLoading: !agentsLoaded });
+  });
+
+  $effect(() => {
+    if (boundProfile || !agentsLoaded) return;
+    memory.write({
+      agents,
+      agentOrderRevision,
+      availableModels,
+      availableConnections,
+      availableTools,
+      skillCatalog,
+      availableProjects,
+      projectTargetProjects,
+    });
   });
 
   // A rename from anywhere (this editor, another window, the CLI) keeps the
@@ -794,7 +816,15 @@
       />
     {/if}
     <div class="agent-editor-host" hidden={pinnedPaneOpen}>
-      {#if boundProfile && !selectedAgent}
+      {#if !boundProfile && !agentsLoaded}
+        <!-- Without a roster the editor would show the create form for a
+          moment before the selected Agent replaces it. -->
+        {#if loadError}
+          <Banner variant="error" role="alert">{loadError}</Banner>
+        {:else}<p class="agents-view__list-state loading-delayed" role="status">
+            {t('common.loading')}
+          </p>{/if}
+      {:else if boundProfile && !selectedAgent}
         {#if loadError}
           <Banner variant="error" role="alert">{loadError}</Banner>
         {:else}<p class="agents-view__list-state" role="status">

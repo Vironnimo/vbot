@@ -248,7 +248,7 @@
 
   <div class="agent-list-scroll secondary-pane__scroll secondary-list">
     {#if isLoading}
-      <p class="agents-view__list-state">
+      <p class="agents-view__list-state loading-delayed" role="status">
         {t('agents.loading')}
       </p>
     {:else if agents.length === 0}
