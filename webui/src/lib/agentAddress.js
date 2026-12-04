@@ -1,7 +1,7 @@
-// The one client-side parse/format seam for the `agent@projekt` address form.
+// The one client-side parse/format seam for the `agent@project` address form.
 //
 // This mirrors `core/projects/address.py` (the single server-side seam): the
-// outside spelling of a project agent is `agent@projekt`; a bare `agent` (no
+// outside spelling of a project agent is `agent@project`; a bare `agent` (no
 // `@`) is an identity agent. Chat, Cron, Statistics, and target pickers
 // consume this shared grammar.
 
@@ -9,9 +9,9 @@
 // form. Mirrors `core/projects/address.py` `_ADDRESS_SEPARATOR`.
 export const AGENT_ADDRESS_SEPARATOR = '@';
 
-// Build the outside `agent@projekt` address from a bare agent id and an optional
+// Build the outside `agent@project` address from a bare agent id and an optional
 // project id. A null/empty project id yields the bare agent id (identity
-// spelling — unchanged from today); a set project id yields `agent@projekt`.
+// spelling — unchanged from today); a set project id yields `agent@project`.
 // Inverse of `parseAgentAddress`.
 export function formatAgentAddress(agentId, projectId) {
   const bareId = typeof agentId === 'string' ? agentId : '';
@@ -23,9 +23,9 @@ export function formatAgentAddress(agentId, projectId) {
 }
 
 // Return the outside address for an agent reference that may already be
-// qualified. A value that already carries `@projekt` stays unchanged, so it is
+// qualified. A value that already carries `@project` stays unchanged, so it is
 // never qualified twice; a bare id is qualified with `projectId` when one is
-// set. Current Sub-Agent Tool results carry `agent@projekt` beside
+// set. Current Sub-Agent Tool results carry `agent@project` beside
 // `project_id`, while historical results carry the bare id beside it; both
 // resolve to the same address. Agent ids never contain `@`.
 export function qualifyAgentAddress(agentId, projectId) {
@@ -36,7 +36,7 @@ export function qualifyAgentAddress(agentId, projectId) {
   return formatAgentAddress(value, projectId);
 }
 
-// Parse an outside `agent@projekt` address into `{ agentId, projectId }`.
+// Parse an outside `agent@project` address into `{ agentId, projectId }`.
 //
 // - No `@` → `{ agentId: address, projectId: null }` (identity address,
 //   unchanged behavior — a bare `builder` keeps `projectId` null).

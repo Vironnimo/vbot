@@ -703,7 +703,7 @@ def _build_agent_directory(
     """List the move targets: personal agents plus every project's team.
 
     Bare ids are personal agents; team agents are shown project-qualified as
-    ``name@projekt`` through the one address seam, so the card itself teaches
+    ``name@project`` through the one address seam, so the card itself teaches
     the addressing the move expects. A project whose scan fails is skipped
     rather than failing the whole card.
     """

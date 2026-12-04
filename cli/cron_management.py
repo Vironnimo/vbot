@@ -862,7 +862,7 @@ def _format_job_row(job: object) -> str:
     job_id = _string_or_default(job.get("id"), "?")
     name = _string_or_default(job.get("name"), _prompt_preview(job.get("prompt")))
     # Prefer the server-provided address form so a project target shows as
-    # ``builder@projekt`` and a bare identity target stays ``builder``; fall back
+    # ``builder@project`` and a bare identity target stays ``builder``; fall back
     # to the raw agent id for older payloads without ``target``.
     agent_id = _string_or_default(job.get("target"), _string_or_default(job.get("agent_id"), "?"))
     status = _string_or_default(job.get("status"), "?")

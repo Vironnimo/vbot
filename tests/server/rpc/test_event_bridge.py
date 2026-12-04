@@ -118,7 +118,7 @@ async def test_queued_item_bridge_logs_only_a_failed_run_start(
     [
         pytest.param({}, "", {"project_id": None, "run_kind": "user"}, id="identity-run"),
         # The project rides beside the bare agent id so the client can rebuild the
-        # ``agent@projekt`` address it keys a project Session by.
+        # ``agent@project`` address it keys a project Session by.
         pytest.param(
             {"project_id": "vbot"}, "", {"project_id": "vbot", "run_kind": "user"}, id="project-run"
         ),

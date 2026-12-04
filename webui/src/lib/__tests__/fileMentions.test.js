@@ -17,7 +17,7 @@ describe('extractMentionTokens', () => {
     ['@README.md', ['README.md']],
     // A mid-word @ such as an email address is no mention.
     ['mail user@example.com now', []],
-    ['agent@projekt is not a file', []],
+    ['agent@project is not a file', []],
     ['mail jürgen@exämple.de now', []],
     ['mail x@"quoted" now', []],
     // Bare tokens read in any script.

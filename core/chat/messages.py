@@ -604,7 +604,7 @@ class ChatMessage:
         """Create a persisted takeover divider marking a session move between agents.
 
         Both endpoints are stored as a compact JSON object in ``content``
-        (``{"from": ..., "to": ...}``) using the raw ``agent@projekt`` addresses;
+        (``{"from": ..., "to": ...}``) using the raw ``agent@project`` addresses;
         the accessor composes the localized label from them. Like ``run_summary``
         it is skipped from provider requests, but it stays visible in loaded
         history so the WebUI renders it as a timeline divider.

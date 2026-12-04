@@ -70,7 +70,7 @@ SEEN_SKILLS_META_KEY = "seen_skills"
 
 # A private agent skill has no scope-wide origin tag of its own (it belongs to one
 # agent), so the inventory qualifies it with the owning agent's id — mirroring the
-# ``agent@projekt`` display-key spirit, so a row's ``origins`` says which agent a
+# ``agent@project`` display-key spirit, so a row's ``origins`` says which agent a
 # private skill came from.
 AGENT_SKILL_ORIGIN_TEMPLATE = "agent:{agent_id}"
 

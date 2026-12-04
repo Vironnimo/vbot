@@ -555,7 +555,7 @@ export function createChatViewActions(context) {
   };
 
   // Load a session's history by its outside agent spelling (bare id for an
-  // identity session, `agent@projekt` for a project-agent session) — one path
+  // identity session, `agent@project` for a project-agent session) — one path
   // for both worlds, since `chat.history` parses the address (trap 2).
   //
   // Stale-response discipline: the displayed session can change while

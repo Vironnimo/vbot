@@ -270,7 +270,7 @@ async def test_a_librarian_session_suggests_the_skills_it_maintains() -> None:
 
 @pytest.mark.asyncio
 async def test_project_agent_address_uses_project_registry() -> None:
-    # An ``agent@projekt`` address resolves against the project's own registry, so
+    # An ``agent@project`` address resolves against the project's own registry, so
     # the suggestions are the project skills (not the global pool).
     state = _state(
         global_names=["bundled-only"],

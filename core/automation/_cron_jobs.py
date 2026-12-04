@@ -766,7 +766,7 @@ class CronJob:
     ``project_id`` is the project dimension the job fires into: ``None`` is a
     global/identity-agent target (today's behavior, byte-identical), a set value
     scopes the fired Session and Run to that project's anchor. It is the
-    structured half of the outside ``agent@projekt`` address form (parsed once at
+    structured half of the outside ``agent@project`` address form (parsed once at
     the RPC edge), never an ``@`` string stored in ``agent_id``.
 
     ``covered_until`` marks the instant through which no fire is owed even

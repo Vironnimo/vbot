@@ -518,7 +518,7 @@ function transientCardAnchorIndex(items, createdAt) {
 
 // Compose the label for an `agent_takeover` divider. The persisted message's
 // `content` is a JSON string `{"from":"<address>","to":"<address>"}` where each
-// address is a bare id (identity agent) or `agent@projekt` (team agent). The
+// address is a bare id (identity agent) or `agent@project` (team agent). The
 // addresses are raw data, not translatable strings — only the surrounding
 // phrase is localized, with the two addresses woven in. Falls back to a plain
 // label when either address is missing so a malformed entry still renders.

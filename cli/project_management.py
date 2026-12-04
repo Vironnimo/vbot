@@ -4,7 +4,7 @@ The CLI is an accessor, not a second control plane: these commands call the
 ``project.*`` server RPC and render its deterministic, agent-facing output. They
 never read or mutate project files directly. The project rides the explicit
 ``project_id`` dimension (Option 1) — there is no ``--project`` flag and no
-``agent@projekt`` parsing here; the ``agent@projekt`` outer spelling belongs to
+``agent@project`` parsing here; the ``agent@project`` outer spelling belongs to
 the positional agent argument of session/cron commands, parsed server-side.
 
 ``project add`` and ``project show`` render the **scan preview** the server

@@ -137,7 +137,7 @@ def _project_skill_catalog(registry: Any) -> JsonObject:
 
 
 async def _list_commands(state: Any, params: JsonObject) -> JsonObject:
-    # The optional ``agent_id`` (a bare id or an ``agent@projekt`` address) scopes
+    # The optional ``agent_id`` (a bare id or an ``agent@project`` address) scopes
     # the skill suggestions to that agent's effective skills; without it the call
     # returns the global skill list (today's behavior). The optional ``session_id``
     # names that Agent's Session, whose Skills may be another Agent's (a Librarian

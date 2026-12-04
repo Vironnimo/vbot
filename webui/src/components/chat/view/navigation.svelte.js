@@ -349,7 +349,7 @@ export function createChatViewNavigation(context) {
   // active agent's own sessions is a same-agent past-session view (or a
   // return to its current session); picking while a cross-agent override is
   // displayed keeps that agent's framing. The address form serves both
-  // worlds — a project agent's sessions go through `agent@projekt`.
+  // worlds — a project agent's sessions go through `agent@project`.
   const setViewedSession = (agentAddress, sessionId, isSubAgentSession) => {
     const isOwnAgent = agentAddress === context.target.activeOwnAgentAddress();
     const ownCurrentSessionId = isOwnAgent ? ownCurrentSession() : '';
@@ -891,7 +891,7 @@ export function createChatViewNavigation(context) {
 
   // Spawn-row "view session" links carry the child's BARE agent id from the
   // persisted descriptor. A project run's child lives under the same project
-  // anchor, so the navigation address must be qualified as `child@projekt`
+  // anchor, so the navigation address must be qualified as `child@project`
   // before it reaches the App-level navigation (identity children pass
   // through unchanged).
   const handleNavigateToSubAgentLink = (target) => {

@@ -266,7 +266,7 @@ async def _preview_prompt(state: Any, params: JsonObject) -> JsonObject:
     # An Agent prompt scope is identity-only: its ``agent_id`` names a store agent
     # with custom prompts enabled, never a project/config agent (those have no
     # Agent scope), so that path forces ``project_id`` to ``None``. Otherwise the
-    # ``agent_id`` param is an ``agent@projekt`` address — a bare value stays
+    # ``agent_id`` param is an ``agent@project`` address — a bare value stays
     # identity (unchanged), a qualified one previews that project's config agent
     # so the Working Project block and imported body render like a real run.
     if prompt_scope is not None and prompt_scope.type == "agent":
