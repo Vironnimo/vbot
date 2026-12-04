@@ -1,4 +1,4 @@
-"""Process-wide TLS verification context for outbound HTTP clients.
+"""Process-wide TLS verification contexts for outbound HTTP clients.
 
 Constructing an ``httpx`` client without an explicit ``verify`` context builds
 a fresh ``ssl.SSLContext`` and parses the complete CA bundle: 150-250 ms of
@@ -17,9 +17,9 @@ trusts verify too. It is built once per process; the system store adds about
 default) is not used: it switches the shared context to unverified for the
 duration of each handshake, which races across threads.
 
-``ssl.SSLContext`` is safe to share between clients and threads;
-httpcore and httpcore2 only (re)set the HTTP/1.1 ALPN list on it before each
-handshake, which is idempotent while no client enables HTTP/2.
+httpcore and httpcore2 set the ALPN list on the context before every
+handshake. HTTP/2-capable clients share a separate context so concurrent
+handshakes always advertise the protocols their own clients enabled.
 
 httpx also imports its connection stack lazily: the first client imports
 httpcore, h11 and anyio, and the first request anyio's asyncio backend. On a
@@ -41,26 +41,26 @@ import sys
 import threading
 
 _lock = threading.Lock()
-_context: ssl.SSLContext | None = None
+_contexts: dict[bool, ssl.SSLContext] = {}
 _plain_http_context: ssl.SSLContext | None = None
 # What httpx imports on its first client and first request.
-_LAZY_TRANSPORT_MODULES = ("httpcore", "anyio._backends._asyncio")
+_LAZY_TRANSPORT_MODULES = ("httpcore", "anyio._backends._asyncio", "h2.connection")
 
 
-def shared_ssl_context() -> ssl.SSLContext:
-    """Return the process-wide verified client context, building it on first use."""
-    global _context
-    context = _context
+def shared_ssl_context(*, http2: bool = False) -> ssl.SSLContext:
+    """Return the shared verified context for one HTTP protocol configuration."""
+    context = _contexts.get(http2)
     if context is not None:
         return context
     with _lock:
-        if _context is None:
+        context = _contexts.get(http2)
+        if context is None:
             import httpx
 
             context = httpx.create_ssl_context()
             context.load_default_certs(ssl.Purpose.SERVER_AUTH)
-            _context = context
-        return _context
+            _contexts[http2] = context
+        return context
 
 
 def ssl_context_for(url: str) -> ssl.SSLContext:
@@ -88,7 +88,7 @@ def prewarm_outbound_http() -> None:
     keeps the first outbound client and request from paying either on the Event
     Loop. A client created while the thread still runs waits only for the rest.
     """
-    if _context is not None and all(module in sys.modules for module in _LAZY_TRANSPORT_MODULES):
+    if len(_contexts) == 2 and all(module in sys.modules for module in _LAZY_TRANSPORT_MODULES):
         return
     threading.Thread(
         target=_prewarm,
@@ -99,5 +99,6 @@ def prewarm_outbound_http() -> None:
 
 def _prewarm() -> None:
     shared_ssl_context()
+    shared_ssl_context(http2=True)
     for module in _LAZY_TRANSPORT_MODULES:
         importlib.import_module(module)

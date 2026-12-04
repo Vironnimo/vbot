@@ -33,13 +33,17 @@ def _server_modules(marker: str) -> list[tuple[str, ast.Module]]:
 def _reset_shared_context(monkeypatch: pytest.MonkeyPatch) -> None:
     # Wait out any prewarm thread a bootstrapped Runtime left building in this process.
     tls.shared_ssl_context()
-    monkeypatch.setattr(tls, "_context", None)
+    tls.shared_ssl_context(http2=True)
+    monkeypatch.setattr(tls, "_contexts", {})
 
 
 def test_shared_context_is_one_verifying_context() -> None:
     context = tls.shared_ssl_context()
+    http2_context = tls.shared_ssl_context(http2=True)
 
     assert tls.shared_ssl_context() is context
+    assert tls.shared_ssl_context(http2=True) is http2_context
+    assert http2_context is not context
     assert tls.ssl_context_for("https://api.example.com/v1") is context
     assert context.verify_mode == ssl.CERT_REQUIRED
     assert context.check_hostname is True
@@ -47,6 +51,9 @@ def test_shared_context_is_one_verifying_context() -> None:
     system = ssl.create_default_context()
     trusted = context.get_ca_certs(binary_form=True)
     assert all(ca in trusted for ca in system.get_ca_certs(binary_form=True))
+    assert http2_context.verify_mode == ssl.CERT_REQUIRED
+    assert http2_context.check_hostname is True
+    assert http2_context.get_ca_certs(binary_form=True) == trusted
 
 
 @pytest.mark.parametrize("url", ["http://127.0.0.1:8420/api/rpc", "HTTP://[::1]:8420/health"])
@@ -118,10 +125,11 @@ def test_prewarm_builds_and_imports_off_the_calling_thread_once(
     assert done.wait(timeout=5)
     context = tls.shared_ssl_context()
 
-    assert build_threads == ["vbot-http-prewarm"]
+    assert build_threads == ["vbot-http-prewarm", "vbot-http-prewarm"]
     assert imports == [
         ("vbot-http-prewarm", "httpcore"),
         ("vbot-http-prewarm", "anyio._backends._asyncio"),
+        ("vbot-http-prewarm", "h2.connection"),
     ]
     assert tls.shared_ssl_context() is context
 

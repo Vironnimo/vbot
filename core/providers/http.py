@@ -127,7 +127,8 @@ def build_async_client(
     return httpx.AsyncClient(
         base_url=base_url,
         timeout=effective_timeout,
-        verify=shared_ssl_context(),
+        verify=shared_ssl_context(http2=True),
+        http2=True,
         transport=transport,
     )
 

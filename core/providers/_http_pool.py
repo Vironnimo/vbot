@@ -182,7 +182,8 @@ class ProviderHTTPTransports:
                 entry = _Entry(
                     key=key,
                     client=httpx.AsyncClient(
-                        verify=shared_ssl_context(),
+                        verify=shared_ssl_context(http2=True),
+                        http2=True,
                         limits=self._limits,
                         cookies=_DiscardCookies(),
                         headers={},

@@ -151,7 +151,9 @@ async def test_separate_clients_reuse_one_socket_with_fresh_credentials_cookies_
             async with build_async_client(
                 base_url=server.url, http_transport=scope, debug_recorder=recorder
             ) as client:
-                assert (await client.get("/", headers={"Authorization": secret})).content == b"ok"
+                response = await client.get("/", headers={"Authorization": secret})
+                assert response.content == b"ok"
+                assert response.http_version == "HTTP/1.1"
         assert server.accepted == 1
         assert [headers["authorization"] for _, headers in server.requests] == ["first", "second"]
         assert all("cookie" not in headers for _, headers in server.requests)
