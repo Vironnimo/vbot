@@ -240,6 +240,13 @@ class Runtime(RuntimeServiceGraph):
         """The explicit application operations offered to loaded Extensions."""
         return self._host_operations().services
 
+    def _has_shell_reviewers(self) -> bool:
+        registry = self._extensions
+        return registry is not None and any(
+            record.status == "loaded" and record.declarations.shell_reviewer is not None
+            for record in registry.records()
+        )
+
     async def _review_shell(
         self,
         context: ToolContext,
@@ -251,10 +258,7 @@ class Runtime(RuntimeServiceGraph):
         environment: Mapping[str, str],
     ) -> bool | Literal["no_reviewers"]:
         registry = self._extensions
-        if registry is None or not any(
-            record.status == "loaded" and record.declarations.shell_reviewer is not None
-            for record in registry.records()
-        ):
+        if registry is None or not self._has_shell_reviewers():
             return "no_reviewers"
         return await registry.review_shell(
             context, arguments, command=command, shell=shell, cwd=cwd, environment=environment

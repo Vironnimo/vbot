@@ -156,6 +156,12 @@ def lexical_text(text: str, *, windows: bool) -> str:
     return split_lexical(text, windows=windows).text
 
 
+@functools.lru_cache(maxsize=256)
+def _lexical_base(base: str, windows: bool) -> LexicalPath:
+    """Reuse the base syntax without reusing any filesystem observation."""
+    return split_lexical(base, windows=windows)
+
+
 def normalize_access_path(
     path: str | os.PathLike[str],
     *,
@@ -179,26 +185,26 @@ def normalize_access_path(
         return NormalizedPath(text, text, DEVICE_PATH)
     if text == "~" or text.startswith(("~/", "~\\" if windows else "~/")):
         text = home + text[1:]
-    base_path = split_lexical(base, windows=windows)
-    lexical = join_lexical(base_path, split_lexical(text, windows=windows))
+    lexical = join_lexical(_lexical_base(base, windows), split_lexical(text, windows=windows))
     if lexical.unsafe is not None:
+        lexical_text = lexical.text
         return NormalizedPath(
-            lexical.text, lexical.text, lexical.unsafe, lexical.stream_file(windows=windows)
+            lexical_text, lexical_text, lexical.unsafe, lexical.stream_file(windows=windows)
         )
     if windows:
         lexical = _expand_short_names(lexical)
+    lexical_text = lexical.text
+    if windows or text[:5].lower() == "file:":
         # Win32 applies ``..`` lexically before the filesystem sees the path.
-        resolved_input = lexical.text
-    elif text[:5].lower() == "file:":
-        resolved_input = lexical.text
+        resolved_input = lexical_text
     else:
         # POSIX follows a link before ``..`` climbs out of it.
         resolved_input = text if text.startswith("/") else base.rstrip("/") + "/" + text
     if not follow_missing and not os.path.lexists(resolved_input):
-        return NormalizedPath(lexical.text, lexical.text)
+        return NormalizedPath(lexical_text, lexical_text)
     resolved = resolve_path(resolved_input, windows=windows)
     return NormalizedPath(
-        lexical.text, resolved.text, resolved.unsafe, resolved.stream_file(windows=windows)
+        lexical_text, resolved.text, resolved.unsafe, resolved.stream_file(windows=windows)
     )
 
 

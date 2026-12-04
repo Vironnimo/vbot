@@ -199,8 +199,7 @@ class TerminalRenderHost:
         return TerminalScreen(emulator, columns, rows)
 
     def prepare(self) -> None:
-        """Start a renderer worker for the next screen, or wait for the one
-        starting; blocks briefly.
+        """Ensure a renderer can open a screen and start more capacity as needed.
 
         When no subinterpreter can start, the host renders inline.
         """

@@ -8,8 +8,8 @@ thread that owns a subinterpreter with its own GIL, loaded with only the
 host's modules, and runs the calls to the objects assigned to it in the order
 they were made. An object stays on one worker, so its calls stay ordered;
 objects are assigned to the workers in turn. Workers start as objects need
-them, up to the host's limit; an object opened while the first worker is still
-starting waits for it.
+them, up to the host's limit. An object waits for the first worker when needed.
+Later workers start while ready workers serve objects.
 
 Hosts share no workers: the objects of one host never wait behind another's.
 
@@ -120,15 +120,13 @@ class InterpreterHost:
         return _WorkerObject(worker, key, self._name)
 
     def prepare(self) -> None:
-        """Start one more worker unless the limit is reached; blocks briefly.
+        """Start one more worker unless the limit is reached.
 
         It returns once a worker runs, the host runs its objects inline or it
-        closed, so the next ``open`` never waits: while no worker runs yet and
-        starts are in flight, its own included, it waits until one started or
-        every start failed. A subinterpreter that cannot start, or does not
-        start within ``_WORKER_START_SECONDS``, stops the host from adding
-        more workers; once none started and none is starting, the host runs
-        its objects inline.
+        is closed, so the next ``open`` never waits. Before the first worker,
+        prepare may block. Once a worker runs, added capacity starts in the
+        background. A failed or timed-out start stops the host from adding
+        workers; if none can start, the host runs its objects inline.
         """
         with self._changed:
             if not self._await_room():
@@ -136,30 +134,25 @@ class InterpreterHost:
             self._starting += 1
             index = self._started
             self._started += 1
+            ready = bool(self._workers)
+        if ready:
+            try:
+                threading.Thread(
+                    target=self._start_worker,
+                    args=(index,),
+                    name=f"vbot-{self._name.replace(' ', '-')}-start-{index}",
+                    daemon=True,
+                ).start()
+            except BaseException as error:
+                self._start_failed(error)
+            return
+        self._start_worker(index)
+
+    def _start_worker(self, index: int) -> None:
         try:
             worker = _InterpreterWorker(self._name, index, _bootstrap_source(self._modules))
         except BaseException as error:
-            with self._changed:
-                self._starting -= 1
-                # The starts in progress decide whether any worker runs.
-                self._limit = len(self._workers) + self._starting
-                fallback = self._limit == 0
-                if fallback:
-                    self._inline = True
-                self._changed.notify_all()
-            if not isinstance(error, Exception):
-                raise
-            _LOGGER.warning(
-                "%s subinterpreters are unavailable; %s",
-                self._name,
-                "running on the Event Loop" if fallback else "starting no more workers",
-                exc_info=True,
-            )
-            # Another start may still give a worker: wait for it here, off the
-            # Event Loop, so that ``open`` does not. The lowered limit leaves
-            # no room for another start of this call.
-            with self._changed:
-                self._await_room()
+            self._start_failed(error)
             return
         with self._changed:
             self._starting -= 1
@@ -169,6 +162,29 @@ class InterpreterHost:
                 return
         worker.stop()
         worker.join(_WORKER_JOIN_SECONDS)
+
+    def _start_failed(self, error: BaseException) -> None:
+        with self._changed:
+            self._starting -= 1
+            # The starts in progress decide whether any worker runs.
+            self._limit = len(self._workers) + self._starting
+            fallback = self._limit == 0
+            if fallback:
+                self._inline = True
+            self._changed.notify_all()
+        if not isinstance(error, Exception):
+            raise error
+        _LOGGER.warning(
+            "%s subinterpreters are unavailable; %s",
+            self._name,
+            "running on the Event Loop" if fallback else "starting no more workers",
+            exc_info=error,
+        )
+        # Another start may still give a worker: wait for it here, off the
+        # Event Loop, so that ``open`` does not. The lowered limit leaves
+        # no room for another start of this call.
+        with self._changed:
+            self._await_room()
 
     def _await_room(self) -> bool:
         """Whether one more worker may start now; called with the lock held.

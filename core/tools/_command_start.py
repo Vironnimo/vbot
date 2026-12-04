@@ -93,6 +93,9 @@ class CommandStart:
         worker_key = object()
         run_blocking = blocking_override or command_io_worker(worker_key)
         stop_blocking = blocking_override or command_stop_worker(worker_key)
+        # Retain this command's I/O pool from the first check through opening
+        # the log. Otherwise the gaps between awaits can retire its worker.
+        launch_io = blocking_override or _COMMAND_IO.for_owner(worker_key).run
         log_fd: int | None = None
         output: CommandOutput | None = None
         try:
@@ -100,19 +103,18 @@ class CommandStart:
                 process_cwd = self.ssh_client_cwd if self.ssh_client_cwd is not None else self.cwd
                 if not isinstance(process_cwd, Path):
                     raise CommandLaunchError("The SSH client needs a directory on the server.")
-                directory = await run_blocking(is_dir_strict, process_cwd)
+                directory = await launch_io(is_dir_strict, process_cwd)
             except OSError as error:
                 raise CommandLaunchError("The workdir could not be checked") from error
             if not directory:
                 raise CommandLaunchError(f"The workdir is not a directory: {model_path(self.cwd)}")
             if temporary_files is not None:
-                lease, log_fd = await run_blocking(open_log, temporary_files, self.owner)
+                lease, log_fd = await launch_io(open_log, temporary_files, self.owner)
             # Starts an output worker for this command when one more may run.
-            await run_blocking(output_host.prepare)
+            await launch_io(output_host.prepare)
             try:
                 # Keep the command's I/O worker between chunks until the log closes.
-                log_worker = blocking_override or _COMMAND_IO.for_owner(worker_key).run
-                output = CommandOutput.open(output_host, log_fd, log_worker)
+                output = CommandOutput.open(output_host, log_fd, launch_io)
             except RuntimeError as error:
                 raise CommandNotStartedError("vBot is shutting down") from error
             log_fd = None

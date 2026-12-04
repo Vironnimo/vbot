@@ -258,6 +258,7 @@ class ShellTool:
         shell_cli: ShellCliAccess | None = None,
         subagents: SubAgentTree | None = None,
         review_shell: ShellReviewer | None = None,
+        has_shell_reviewers: Callable[[], bool] | None = None,
         protected_folders: ProtectedFolders | None = None,
     ) -> None:
         self._cli_launchers = cli_launchers
@@ -267,6 +268,7 @@ class ShellTool:
         self._checker = command_checker
         self._shell_cli = shell_cli
         self._review_shell = review_shell
+        self._has_shell_reviewers = has_shell_reviewers
         self._resolve_credential = credential_resolver or (lambda _name: "")
         self._credential_names: CredentialNames = credential_names or frozenset
         self._secrets = secrets
@@ -499,7 +501,9 @@ class ShellTool:
         check_workdir = partial(validate_workdir, context, arguments)
         if target is None:
             await run_tool_worker(check_workdir, call.local_workdir)
-        if self._review_shell is None:
+        if self._review_shell is None or (
+            self._has_shell_reviewers is not None and not self._has_shell_reviewers()
+        ):
             return None
         reviewed_cwd = (
             call.workdir
@@ -886,6 +890,7 @@ def register_shell_tool(
     shell_cli: ShellCliAccess | None = None,
     subagents: SubAgentTree | None = None,
     review_shell: ShellReviewer | None = None,
+    has_shell_reviewers: Callable[[], bool] | None = None,
     protected_folders: ProtectedFolders | None = None,
 ) -> ShellTool:
     """Register the shell Tool with a vBot Tool registry.
@@ -911,6 +916,7 @@ def register_shell_tool(
         shell_cli=shell_cli,
         subagents=subagents,
         review_shell=review_shell,
+        has_shell_reviewers=has_shell_reviewers,
         protected_folders=protected_folders,
     )
     registry.register(

@@ -1066,6 +1066,7 @@ def bootstrap(runtime: Runtime, *, defer_background: bool = False) -> None:
             command_checker=runtime._command_checker,
             subagents=runtime._subagent_coordinator,
             review_shell=runtime._review_shell,
+            has_shell_reviewers=runtime._has_shell_reviewers,
             shell_cli=runtime._shell_cli,
             protected_folders=partial(
                 _protected_folders,

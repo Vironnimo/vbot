@@ -85,6 +85,11 @@ def test_powershell_lookup_uses_only_absolute_path_entries(
     )
     fallback = tmp_path / name
     path = os.pathsep.join((str(install), str(tmp_path)))
+    assert shell_module.powershell_executable(path) == binary
+    binary.unlink()
+    assert shell_module.powershell_executable(path) == fallback
+    binary.touch(mode=0o755)
+    assert shell_module.powershell_executable(path) == binary
     with monkeypatch.context() as patch:
         patch.setattr(os, "access", lambda candidate, mode: candidate == fallback)
         assert shell_module.powershell_executable(path) == fallback
