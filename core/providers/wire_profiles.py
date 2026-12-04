@@ -329,12 +329,14 @@ class WireProfiles:
             # Keep a replacement cache or another resolution's entry published while we worked.
             if self._cache is cache and entries.get(key) is cached:
                 model_ref = self._catalog_model_ref(key, model) if model is not None else None
+                if model is not None and model_ref is None:
+                    return profile
                 entries[key] = _CacheEntry(model_ref, protocols, observed, profile)
                 if len(cache.unlisted) > _MAX_UNLISTED_PROFILES:
                     cache.unlisted.popitem(last=False)
         return profile
 
-    def _catalog_model_ref(self, key: _ProfileKey, model: Model) -> ReferenceType[Model]:
+    def _catalog_model_ref(self, key: _ProfileKey, model: Model) -> ReferenceType[Model] | None:
         """Release profiles when their catalog Model leaves use."""
 
         owner_ref = ref(self)
@@ -348,7 +350,11 @@ class WireProfiles:
                 if current is not None and current.model is model_ref:
                     del owner._cache.catalog[key]
 
-        return ref(model, discard)
+        try:
+            return ref(model, discard)
+        except TypeError:
+            # Standalone resolvers may return structurally compatible Model records.
+            return None
 
     def status(
         self, provider_id: str, connection_id: str, model_id: str
