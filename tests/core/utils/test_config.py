@@ -24,7 +24,7 @@ _PORT_SETTINGS = {"format_version": 1, "server_port": 8500}
 
 # The parts that cannot import DEFAULT_PORT repeat it; each pattern captures that copy.
 _DEFAULT_PORT_COPIES = {
-    "desktop/probe.py": r"^DEFAULT_PORT = (\d+)$",
+    "desktop/server_address.py": r"^DEFAULT_PORT = (\d+)$",
     "scripts/install.ps1": r"\[int\]\$Port = (\d+),",
     "scripts/install.sh": r'^PORT="(\d+)"$',
     "scripts/windows/vbot.iss": r"\{param:VBOTPORT\|(\d+)\}",
