@@ -1,0 +1,13 @@
+# Computers: native protocol
+
+Socket-level bounds of `/ws/computers`, native capability ids and catalogs, and live capability updates. Connection overview: `computers.md` -> Native connection.
+
+## Connection and writes
+
+Only the currently connected instance for an id receives requests. Both peers bound individual socket writes to 15 seconds. A stalled writer loses its connection, just as on disconnect: pending requests fail and late results belong only to the original connection. Replacing a connection cancels its I/O before closing it. Native capability events must name a capability that connection advertised; the registry supplies the trusted Computer and instance identity, and reserves `connected`/`disconnected`/`removed` for its own lifecycle.
+
+## Capability ids and updates
+
+Custom native capability ids are owner-qualified (`extension:<percent-encoded-owner>:<local-name>`); legacy builtin ids and stored Generation 1 registrations remain valid. `core/utils/native_capabilities.py` is the lightweight shared identity/transport contract. Capability catalogs are byte-bounded (256 KiB of serialized ids), not limited to 32 entries; the separate user-chosen 32-Computer registration limit still applies. Desktop's local reload preserves unchanged handlers and their incarnation; changed handlers retire within that scope, and capability owners must refuse stale resource ids themselves.
+
+Protocol 1 welcomes advertise `capability_updates: 1`. A `capabilities` frame replaces only that connection's live offer, validates the same id/byte bounds, and publishes `capabilities_changed` through the existing Computer resource bridge. It preserves the connection, incarnation and pending replies; reload never disconnects unrelated admitted operations. Persisted capabilities remain the last successful hello's metadata until the next normal registration; all live resolution uses the current offer. The event name is reserved from capability-owned events. Older servers without the welcome feature cannot apply live Desktop reload.
