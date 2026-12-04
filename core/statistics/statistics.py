@@ -24,6 +24,7 @@ from core.statistics._sections import (
     LiveSession,
     ReportContext,
     ReportWindow,
+    UsageDetail,
     build_sections,
 )
 from core.statistics._session_usage import session_tree_usage
@@ -165,6 +166,7 @@ class StatisticsService:
         timezone: str = "UTC",
         sections: Iterable[str] | None = None,
         period: bool = False,
+        usage_detail: UsageDetail = "full",
     ) -> JsonObject:
         """``report`` on the index database's worker pool."""
         return await self._index.run_async(
@@ -174,6 +176,7 @@ class StatisticsService:
             timezone=timezone,
             sections=sections,
             period=period,
+            usage_detail=usage_detail,
         )
 
     async def run_activity_async(
@@ -192,6 +195,7 @@ class StatisticsService:
         timezone: str = "UTC",
         sections: Iterable[str] | None = None,
         period: bool = False,
+        usage_detail: UsageDetail = "full",
     ) -> JsonObject:
         """Reconcile all Session scopes once and return the requested report sections.
 
@@ -230,7 +234,7 @@ class StatisticsService:
                 _live_sessions(view),
                 skill_inventory=inventory,
             )
-            return build_sections(context, names)
+            return build_sections(context, names, usage_detail=usage_detail)
 
         built = self._read_all(consume, discover=discover)
         return {

@@ -1,5 +1,6 @@
 """Real raster conversion, target switching, and bounded-cache regressions."""
 
+import base64
 import io
 import random
 import struct
@@ -83,6 +84,75 @@ def png_chunks(data):
         end = offset + struct.unpack_from(">I", data, offset)[0] + 12
         yield data[offset + 4 : offset + 8], data[offset:end]
         offset = end
+
+
+@pytest.mark.parametrize("mode", ["RGBA", "RGB", "P"])
+def test_lossless_wire_webp_preserves_pixels_transparency_and_profile(mode):
+    profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+    image = Image.new(mode, (96, 48), (22, 44, 66, 0) if mode == "RGBA" else 0)
+    if mode == "RGB":
+        image.info["transparency"] = (0, 0, 0)
+    elif mode == "P":
+        image.putpalette([22, 44, 66, 133, 201, 111] + [0] * 762)
+        image.info["transparency"] = bytes([0, 225])
+    image.paste(1 if mode == "P" else "white", (10, 10, 83, 37))
+    stream = io.BytesIO()
+    image.save(stream, format="PNG", compress_level=0, icc_profile=profile)
+    png = stream.getvalue()
+    encoded = base64.b64encode(png).decode("ascii")
+    converter = ImageConverter()
+
+    compact = converter.compact_png_for_webp(encoded)
+
+    assert compact is not None
+    assert compact.media_type == "image/webp"
+    assert len(compact.data) <= len(png) * 9 // 10
+    assert compact.note is None and not compact.lossy
+    assert converter.compact_png_for_webp(encoded) is compact
+    with Image.open(io.BytesIO(compact.data)) as actual, Image.open(stream) as original:
+        assert actual.info["icc_profile"] == profile
+        assert actual.size == original.size
+        assert actual.convert("RGBA").tobytes() == original.convert("RGBA").tobytes()
+
+
+@pytest.mark.parametrize("feature", ["rgb16", "gray16", "gamma", "exif", "signature", "animation"])
+def test_wire_webp_leaves_pngs_with_extra_precision_or_metadata_in_their_native_format(feature):
+    def chunk(kind, raw):
+        body = kind + raw
+        return struct.pack(">I", len(raw)) + body + struct.pack(">I", zlib.crc32(body))
+
+    stream = io.BytesIO()
+    image = Image.new("I;16" if feature == "gray16" else "RGB", (96, 48))
+    options = {}
+    if feature == "rgb16":
+        # Pillow reports this 16-bit RGB PNG as ordinary RGB after opening.
+        header = chunk(b"IHDR", struct.pack(">IIBBBBB", 96, 48, 16, 2, 0, 0, 0))
+        samples = b"\x00" + struct.pack(">HHH", 123, 12345, 65432) * 96
+        stream.write(b"\x89PNG\r\n\x1a\n" + header)
+        stream.write(chunk(b"IDAT", zlib.compress(samples * 48, level=0)))
+        stream.write(chunk(b"IEND", b""))
+    else:
+        if feature == "gamma":
+            metadata = PngImagePlugin.PngInfo()
+            metadata.add(b"gAMA", struct.pack(">I", 45455))
+            options["pnginfo"] = metadata
+        elif feature == "exif":
+            exif = Image.Exif()
+            exif[274] = 6
+            options["exif"] = exif
+        elif feature == "animation":
+            options.update(save_all=True, append_images=[Image.new("RGB", image.size, "blue")])
+        image.save(stream, format="PNG", compress_level=0, **options)
+    png = stream.getvalue()
+    if feature == "signature":
+        png = png[:33] + chunk(b"dSIG", b"preserve signature bytes") + png[33:]
+    assert len(png) > 4096
+
+    encoded = base64.b64encode(png).decode("ascii")
+    converter = ImageConverter()
+    assert converter.compact_png_for_webp(encoded) is None
+    with patch.object(base64, "b64decode", side_effect=AssertionError("unexpected decode")):
+        assert converter.compact_png_for_webp(encoded) is None
 
 
 @pytest.mark.asyncio

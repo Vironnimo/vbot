@@ -583,7 +583,10 @@ audio_modules = {
     'desktop.wakeword._speech_detection',
 }
 assert not audio_modules & sys.modules.keys(), audio_modules & sys.modules.keys()
-heavy = {'numpy', 'sounddevice', 'pyopen_wakeword', 'onnxruntime', 'soxr', 'livekit', 'httpx'}
+heavy = {
+    'numpy', 'sounddevice', 'soundfile', 'pyopen_wakeword',
+    'onnxruntime', 'soxr', 'livekit', 'httpx',
+}
 assert not heavy & sys.modules.keys(), heavy & sys.modules.keys()
 
 # The package still exposes Voice when a caller actually needs it.

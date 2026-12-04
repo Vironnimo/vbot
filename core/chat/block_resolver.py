@@ -334,7 +334,7 @@ class ContentBlockResolver:
                 prepared = await converter.convert(
                     raw, media_type, ImageTarget(wire_media_types, max_output_bytes=max_image_bytes)
                 )
-                if prepared.reencoded:
+                if prepared.data is not raw:
                     encoded = await _IMAGE_WORKERS.run(
                         lambda: base64.b64encode(prepared.data).decode("ascii")
                     )

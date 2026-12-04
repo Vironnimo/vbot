@@ -42,8 +42,22 @@ function readCatalog(method, params, options) {
   return pendingCatalogReads.get(key);
 }
 
-export function listAgents(options = {}) {
-  return rpc('agent.list', {}, options);
+export async function listAgents(options = {}) {
+  const { defaults, ...result } = await rpc(
+    'agent.list',
+    { compact: true },
+    options,
+  );
+  if (!defaults) return result;
+  return {
+    ...result,
+    agents: result.agents.map((agent) => ({
+      tool_access: defaults.tool_access_default,
+      allowed_skills: defaults.allowed_skills_default,
+      ...defaults,
+      ...agent,
+    })),
+  };
 }
 
 export function reorderAgents(agentIds, expectedRevision, options = {}) {
@@ -270,7 +284,7 @@ export function deleteAgent(id, { permanent = false } = {}, options = {}) {
 
 export function listModels(params = {}, options = {}) {
   requirePlainObject(params, 'Model filters must be an object', 'model.list');
-  return readCatalog('model.list', params, options);
+  return readCatalog('model.list', { ...params, compact: true }, options);
 }
 
 export function listModelFavorites(options = {}) {

@@ -93,11 +93,10 @@ from core.providers.http import (
     build_async_client,
     classify_http_status,
     connect_streaming_with_retry,
-    decode_response_json,
     format_http_error_detail,
     iter_sse_events,
-    json_body_headers,
     parse_sse_json_data,
+    post_json_with_retry,
     wrap_network_error,
 )
 from core.providers.providers import (
@@ -123,7 +122,6 @@ from core.providers.token_getter import OAuthRequestRecovery, StaticTokenGetter,
 from core.providers.tool_schema import render_tool_definitions
 from core.providers.wire_profile import ReasoningWire, WireProfile
 from core.utils.logging import get_logger
-from core.utils.retry import retry_async
 from core.utils.tokens import (
     estimate_structured_tokens,
 )
@@ -194,6 +192,7 @@ class OpenAICompatibleAdapter(ProviderAdapter):
         self._auth_config = auth_config or config.connections[0].auth
         self._connection_mode = connection_mode
         super().__init__(model_lookup=model_lookup, debug_recorder=debug_recorder)
+        self._http_compression_scope = http_transport
         self._owns_client = client is None
         self._client = client or build_async_client(
             base_url=base_url or config.base_url,
@@ -317,6 +316,7 @@ class OpenAICompatibleAdapter(ProviderAdapter):
             build=build,
             body_limit=self.request_body_limit(model_id),
             payload_headers=partial(self._payload_request_headers, messages),
+            compression=self._request_body_compression(model_id),
         )
 
     @override
@@ -780,64 +780,43 @@ class OpenAICompatibleAdapter(ProviderAdapter):
 
         auth_recovery = OAuthRequestRecovery(self._token_getter, self._auth_config)
 
-        async def _do_request(request: PreparedRequest) -> dict[str, Any]:
-            headers = httpx.Headers({**await self._build_headers(), **request.headers})
-            headers.update(request_headers)
-            try:
-                response = await self._client.post(
-                    CHAT_COMPLETIONS_ENDPOINT,
-                    content=request.body,
-                    headers=json_body_headers(headers),
-                )
-            except httpx.TransportError as exc:
-                raise self._wrap_transport_error(exc) from exc
-
-            auth_recovery.record_response(
-                response.status_code, headers, response.text if response.status_code >= 400 else ""
-            )
-            reason = response.text
-            detail = (
-                f"{response.status_code} {reason}".strip() if reason else str(response.status_code)
-            )
-            # Surface a rejected reasoning effort (strict providers return 400)
-            # before classifying — classification and retry policy are unchanged.
+        def _handle_error_status(
+            status_code: int,
+            error_body: str,
+            response_headers: httpx.Headers,
+        ) -> None:
+            detail = format_http_error_detail(status_code, error_body)
             warn_rejected_effort(
-                status_code=response.status_code,
+                status_code=status_code,
                 detail=detail,
                 model_id=model_id,
                 selected_effort=selected_effort,
                 provider_logger=_LOGGER,
             )
             self._classify_http_status(
-                response.status_code,
+                status_code,
                 detail=detail,
-                response_headers=response.headers,
+                response_headers=response_headers,
             )
-            parsed = dict(decode_response_json(response, "OpenAI-compatible provider"))
-            returned_reasoning = _openai_response_carries_reasoning(parsed, fields=reasoning_fields)
-            message = _openai_response_message(parsed)
-            found = _find_openai_reasoning(message, reasoning_fields) if message else None
-            if found is not None:
-                self.wire.observe_reasoning_field(model_id, found[0])
-            elif returned_reasoning:
-                self.wire.observe_reasoning_returned(model_id)
-            # Requested reasoning that comes back with 0 reasoning tokens and no
-            # returned Reasoning was effectively swallowed — surface it.
-            warn_effort_swallowed(
-                rendered=describe(),
-                usage=parsed.get("usage"),
-                returned_reasoning=returned_reasoning,
-                model_id=model_id,
-                provider_logger=_LOGGER,
-            )
-            return parsed
 
         async def _execute(request: PreparedRequest) -> dict[str, Any]:
-            # Ordinary and OAuth retries resend the prepared bytes; only a
-            # rebuild after a learned rejection renders a new request.
-            return await auth_recovery.run(lambda: retry_async(lambda: _do_request(request)))
+            async def _attempt_headers() -> httpx.Headers:
+                headers = httpx.Headers({**await self._build_headers(), **request.headers})
+                headers.update(request_headers)
+                return headers
 
-        return await execute_learning_from_rejections(
+            return await post_json_with_retry(
+                self._client,
+                CHAT_COMPLETIONS_ENDPOINT,
+                request,
+                build_headers=_attempt_headers,
+                handle_error_status=_handle_error_status,
+                provider_context="OpenAI-compatible provider",
+                auth_recovery=auth_recovery,
+                wrap_transport_error=self._wrap_transport_error,
+            )
+
+        parsed = await execute_learning_from_rejections(
             _execute,
             self._request_plan(
                 messages, model_id, partial(self._build_payload, messages, model_id, **kwargs)
@@ -846,6 +825,21 @@ class OpenAICompatibleAdapter(ProviderAdapter):
             model_id=model_id,
             provider_label=self._config.id,
         )
+        returned_reasoning = _openai_response_carries_reasoning(parsed, fields=reasoning_fields)
+        message = _openai_response_message(parsed)
+        found = _find_openai_reasoning(message, reasoning_fields) if message else None
+        if found is not None:
+            self.wire.observe_reasoning_field(model_id, found[0])
+        elif returned_reasoning:
+            self.wire.observe_reasoning_returned(model_id)
+        warn_effort_swallowed(
+            rendered=describe(),
+            usage=parsed.get("usage"),
+            returned_reasoning=returned_reasoning,
+            model_id=model_id,
+            provider_logger=_LOGGER,
+        )
+        return parsed
 
     # ------------------------------------------------------------------
     # stream() — SSE streaming
@@ -940,7 +934,7 @@ class OpenAICompatibleAdapter(ProviderAdapter):
             response = await connect_streaming_with_retry(
                 self._client,
                 CHAT_COMPLETIONS_ENDPOINT,
-                request.body,
+                request,
                 build_headers=_attempt_headers,
                 handle_error_status=_handle_error_status,
                 auth_recovery=auth_recovery,

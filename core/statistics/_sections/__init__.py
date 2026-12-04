@@ -20,6 +20,7 @@ from core.statistics._sections import (
     usage,
 )
 from core.statistics._sections.common import JsonObject, LiveSession, ReportContext
+from core.statistics._sections.usage import UsageDetail
 from core.statistics._sections.window import ReportWindow, zone_for
 
 _BUILDERS: dict[str, Callable[[ReportContext], JsonObject]] = {
@@ -36,10 +37,16 @@ _BUILDERS: dict[str, Callable[[ReportContext], JsonObject]] = {
 SECTION_NAMES = tuple(_BUILDERS)
 
 
-def build_sections(context: ReportContext, names: Iterable[str]) -> JsonObject:
+def build_sections(
+    context: ReportContext, names: Iterable[str], *, usage_detail: UsageDetail = "full"
+) -> JsonObject:
     """Build the named sections, in ``SECTION_NAMES`` order."""
     wanted = set(names)
-    return {name: build(context) for name, build in _BUILDERS.items() if name in wanted}
+    return {
+        name: usage.build(context, detail=usage_detail) if name == "usage" else build(context)
+        for name, build in _BUILDERS.items()
+        if name in wanted
+    }
 
 
 __all__ = [
@@ -47,6 +54,7 @@ __all__ = [
     "LiveSession",
     "ReportContext",
     "ReportWindow",
+    "UsageDetail",
     "build_sections",
     "zone_for",
 ]

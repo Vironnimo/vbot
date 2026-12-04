@@ -1444,7 +1444,7 @@ describe('ChatTimeline Tools', () => {
           ).toHaveLength(name === 'analyze_image' ? 2 : 1);
           expect(disclosure.querySelector('.tool-media-more')).toBeNull();
           expect(preview.querySelector('img').getAttribute('src')).toBe(
-            expectedSource,
+            name === 'web_fetch' ? `${expectedSource}?w=320` : expectedSource,
           );
           preview.focus();
           preview.click(); // Keyboard activation targets the link.
@@ -1453,7 +1453,7 @@ describe('ChatTimeline Tools', () => {
             document
               .querySelector('.image-lightbox__image')
               .getAttribute('src'),
-          ).toContain(expectedSource);
+          ).toBe(expectedSource);
           pressEscape();
 
           expect(disclosure.open).toBe(false);

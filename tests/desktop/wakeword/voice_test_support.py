@@ -116,7 +116,7 @@ class FakeVoiceServer:
     reachable: bool = True
     transcribe_gate: threading.Event | None = None
     sent: list[dict[str, Any]] = field(default_factory=list)
-    uploads: list[bytes] = field(default_factory=list)
+    uploads: list[httpx.Request] = field(default_factory=list)
     methods: list[str] = field(default_factory=list)
     transcribing: threading.Event = field(default_factory=threading.Event)
     lock: threading.Lock = field(default_factory=threading.Lock)
@@ -129,7 +129,7 @@ class FakeVoiceServer:
             raise httpx.ConnectError("server down", request=request)
         if request.url.path == "/api/speech/transcribe":
             with self.lock:
-                self.uploads.append(request.content)
+                self.uploads.append(request)
                 self.methods.append("transcribe")
             self.transcribing.set()
             while self.transcribe_gate is not None and not self.transcribe_gate.is_set():

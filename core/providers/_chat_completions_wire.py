@@ -452,16 +452,19 @@ def _chat_content_chunk_text(chunk: Mapping[str, Any]) -> str:
     return ""
 
 
-def _extract_openai_reasoning_meta(message: Mapping[str, Any]) -> dict[str, Any] | None:
+def _extract_openai_reasoning_meta(
+    message: Mapping[str, Any], *, include_content_chunks: bool = True
+) -> dict[str, Any] | None:
     """Return the opaque reasoning-meta fields (``OPENAI_REASONING_META_KEYS``)."""
 
     meta: dict[str, Any] = {}
     for key in OPENAI_REASONING_META_KEYS:
         if key in message:
             meta[key] = message[key]
-    content = message.get("content")
-    if isinstance(content, list):
-        meta["content_chunks"] = [dict(item) for item in content if isinstance(item, Mapping)]
+    if include_content_chunks:
+        content = message.get("content")
+        if isinstance(content, list):
+            meta["content_chunks"] = [dict(item) for item in content if isinstance(item, Mapping)]
     return meta or None
 
 

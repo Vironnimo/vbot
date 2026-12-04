@@ -13,6 +13,7 @@ from typing import Any, Protocol
 
 from core.utils.workers import finish_despite_cancel, settle_before_cancelling
 from resources.extensions.computer_use._remote_wire import (
+    MAX_CAPTURE_PIXELS,
     app_data,
     app_value,
     display_data,
@@ -236,15 +237,14 @@ class ComputerExecution:
             if len(area) != 4 or not (area[0] < area[2] and area[1] < area[3]):
                 raise TargetError("A capture needs a visible rectangle.", "invalid_arguments")
             width, height = area[2] - area[0], area[3] - area[1]
-            if width * height > 40_000_000 or tuple(params["size"]) != fit(width, height):
+            size = fit(width, height) if width * height <= MAX_CAPTURE_PIXELS else None
+            if size is None or tuple(params["size"]) != size:
                 raise TargetError("The capture size is outside its limits.", "invalid_arguments")
             return image_data(
                 target.capture_region(
-                    (area[0], area[1], area[2], area[3]),
-                    observed,
-                    params["visible"],
-                    fit(width, height),
-                )
+                    (area[0], area[1], area[2], area[3]), observed, params["visible"], size
+                ),
+                image_format=params.get("image_format"),
             )
         if operation == "displays":
             return {"value": [display_data(item) for item in target.displays()]}
@@ -266,7 +266,7 @@ class ComputerExecution:
                 raise TargetError(
                     "The display layout changed. Take a new screenshot.", "screen_changed"
                 )
-            return image_data(target.capture(display))
+            return image_data(target.capture(display), image_format=params.get("image_format"))
         if operation == "open":
             requested = app_value(params["app"])
             app = next((item for item in target.apps() if item.keys == requested.keys), None)

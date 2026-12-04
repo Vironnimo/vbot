@@ -30,7 +30,7 @@ Blob-backed original-file storage, attachment-specific message shaping, and shar
 ## Constraints & Gotchas
 
 - Suffixless blobs from the layout before typed blobs are invalid; vBot has no converter for them.
-- `GET /api/attachments/{id}` serves sniffed type with inline disposition and the display filename. Unknown ids, unreadable/corrupt sidecars and blob size mismatches return 404. Corrupt attachments also log a warning (`tests/server/test_attachment_endpoints.py`).
+- `GET /api/attachments/{id}` serves the original or a bounded browser preview. Both revalidate through the access guard and the canonical store (`attachments/image-conversion.md` -> Browser delivery).
 - Orphan collection (`collect_session_orphans`) reclaims blobs nothing references any more and unused uploads at least 10 days old (user decision, 2026-10-25), only at quiescent lifecycle points (startup, a clean asynchronous shutdown). It keeps what canonical Session ownership or a retained data snapshot references, so new code that keeps an attachment id must hold it in a reference the Sessions domain counts, or the blob is reclaimed (what retains blobs and when collection defers: `attachments/collection.md`).
 - Chat decides how records become request content: media routing, per-modality degradation, Tool-produced media and text-attachment rendering live in `chat/request-building.md` -> Content Blocks, mentions, and media. Text attachments persist as one `FileBlock`; file mentions are not attachment-backed.
 
@@ -45,4 +45,4 @@ Read these only when your task matches - not by default.
 - Changing MIME sniffing, signatures, the allowlist, canonical extensions or OOXML detection -> `attachments/sniffing.md`
 - Changing how `store` reserves ids and writes, how `get` validates, Session attachment copies (`get_for_session`, `_session_files.py`) or the redirect and link refusals -> `attachments/store-internals.md`
 - Changing orphan collection (`collect_session_orphans`, `_collection.py`), the upload lifetime or what retains a blob -> `attachments/collection.md`
-- Changing `ImageConverter` preparation, ceilings, formats, caches or failure classes -> `attachments/image-conversion.md`
+- Changing `ImageConverter` or browser attachment delivery, including previews and download caching -> `attachments/image-conversion.md`

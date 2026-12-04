@@ -326,7 +326,8 @@ class AttachmentStore:
 
     def get(self, attachment_id: str) -> AttachmentRecord:
         """Load the canonical attachment record and verify its blob."""
-        return self._get_record(attachment_id, require_blob=True)
+        record, _ = self._get_record(attachment_id, require_blob=True)
+        return record
 
     def get_for_session(self, attachment_id: str, generation_id: str) -> AttachmentRecord:
         """Return the record in its receiving generation or shared full-access delivery folder."""
@@ -340,7 +341,17 @@ class AttachmentStore:
             self.get, attachment_id
         )
 
-    def _get_record(self, attachment_id: str, *, require_blob: bool) -> AttachmentRecord:
+    async def get_for_download(self, attachment_id: str) -> tuple[AttachmentRecord, stat_result]:
+        """Return the record and the blob status already checked during lookup."""
+        record, status = await _STORE_WORKERS.for_owner((self._attachments_dir, attachment_id)).run(
+            self._get_record, attachment_id, require_blob=True
+        )
+        assert status is not None
+        return record, status
+
+    def _get_record(
+        self, attachment_id: str, *, require_blob: bool
+    ) -> tuple[AttachmentRecord, stat_result | None]:
 
         normalized_id = _normalize_attachment_id(attachment_id)
         self._require_canonical_directory()
@@ -367,6 +378,7 @@ class AttachmentStore:
             )
 
         blob_path = self._blob_path(normalized_id, metadata["media_type"])
+        status = None
         if require_blob:
             status = self._regular_file_status(blob_path)
             if status is None:
@@ -374,7 +386,7 @@ class AttachmentStore:
             if status.st_size != metadata["size_bytes"]:
                 raise AttachmentError(f"Attachment blob size mismatch: {normalized_id}")
 
-        return AttachmentRecord(
+        record = AttachmentRecord(
             id=normalized_id,
             filename=metadata["filename"],
             media_type=metadata["media_type"],
@@ -383,6 +395,7 @@ class AttachmentStore:
             file_path=str(blob_path),
             transcription=metadata.get("transcription"),
         )
+        return record, status
 
     def set_transcription(self, attachment_id: str, transcription: str) -> AttachmentRecord:
         """Persist a cached transcription for one attachment and return the record."""
@@ -410,7 +423,7 @@ class AttachmentStore:
 
         normalized_id = _normalize_attachment_id(attachment_id)
         try:
-            record = self._get_record(normalized_id, require_blob=False)
+            record, _ = self._get_record(normalized_id, require_blob=False)
         except AttachmentNotFoundError:
             return
         try:

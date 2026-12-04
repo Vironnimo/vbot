@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import gzip
+import json
 import logging
 import os
 from collections.abc import Callable
+from compression import zstd
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -280,7 +282,7 @@ def test_rpc_answers_replace_lone_surrogates_instead_of_failing(
     }
 
 
-def test_rpc_negotiates_gzip_and_respects_refusal_before_dispatch(
+def test_rpc_negotiates_response_encoding_and_respects_refusal_before_dispatch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     calls = 0
@@ -295,30 +297,42 @@ def test_rpc_negotiates_gzip_and_respects_refusal_before_dispatch(
     with TestClient(app) as client:
         for size in (1, 500, 20_000):
             request = {"method": "test.answer", "params": {"size": size}}
-            for header, accepts in (
-                ("gzip", True),
-                ("*;q=0.5", True),
-                ("gzip;q=0, *", False),
-                ("identity, gzip;q=0.5", False),
-                ("deflate", False),
-                ("identity;q=0, gzip", True),
+            for header, offered in (
+                ("gzip", "gzip"),
+                ("zstd", "zstd"),
+                ("gzip, deflate, br, zstd", "zstd"),
+                ("gzip, zstd;q=0.5", "gzip"),
+                ("*;q=0.5", "gzip"),
+                ("gzip;q=0, *", "zstd"),
+                ("gzip;q=0, zstd;q=0, *", None),
+                ("identity, gzip;q=0.5, zstd;q=0.5", None),
+                ("deflate", None),
+                ("identity;q=0, gzip", "gzip"),
+                ("identity;q=0, zstd", "zstd"),
             ):
-                response = client.post(
-                    "/api/rpc", json=request, headers={"Accept-Encoding": header}
-                )
-                assert response.json() == {"ok": True, "result": {"message": "大小" * size}}
+                with client.stream(
+                    "POST", "/api/rpc", json=request, headers={"Accept-Encoding": header}
+                ) as response:
+                    raw = b"".join(response.iter_raw())
+                coding = offered if size > 1 or "identity;q=0" in header else None
+                assert response.status_code == 200
                 assert response.headers["content-type"] == "application/json"
                 assert response.headers["vary"] == "Accept-Encoding"
-                if accepts and (size > 1 or header == "identity;q=0, gzip"):
-                    assert response.headers["content-encoding"] == "gzip"
-                    if size > 1:
-                        assert int(response.headers["content-length"]) < len(response.content)
-                else:
-                    assert "content-encoding" not in response.headers
-                    assert int(response.headers["content-length"]) == len(response.content)
+                assert response.headers.get("content-encoding") == coding
+                assert int(response.headers["content-length"]) == len(raw)
+                decoded = (
+                    {"gzip": gzip.decompress, "zstd": zstd.decompress}[coding](raw)
+                    if coding
+                    else raw
+                )
+                assert json.loads(decoded) == {"ok": True, "result": {"message": "大小" * size}}
+                if coding and size > 1:
+                    assert len(raw) < len(decoded)
         before = calls
-        refused = client.post("/api/rpc", json=request, headers={"Accept-Encoding": "*;q=0"})
-        assert (refused.status_code, refused.content, calls) == (406, b"", before)
+        for header in ("*;q=0", "identity;q=0, gzip;q=0, zstd;q=0.1234"):
+            refused = client.post("/api/rpc", json=request, headers={"Accept-Encoding": header})
+            assert (refused.status_code, refused.content, calls) == (406, b"", before)
+            assert refused.headers["vary"] == "Accept-Encoding"
 
 
 def test_webui_build_serves_the_app_shell_without_shadowing_server_routes(
@@ -341,6 +355,9 @@ def test_webui_build_serves_the_app_shell_without_shadowing_server_routes(
         identity = client.get(hashed, headers={"Accept-Encoding": "gzip;q=0"})
         cached = client.get(
             hashed, headers={"Accept-Encoding": "gzip", "If-None-Match": compressed.headers["etag"]}
+        )
+        refused_range = client.get(
+            hashed, headers={"Accept-Encoding": "gzip, identity;q=0", "Range": "bytes=0-1"}
         )
         # An Agent widget's opaque origin loads the chat typeface in CORS mode.
         widget_font = client.get("/assets/widgets/font-a1b2c3d4.woff2", headers={"Origin": "null"})
@@ -370,6 +387,8 @@ def test_webui_build_serves_the_app_shell_without_shadowing_server_routes(
     assert "content-encoding" not in identity.headers
     assert identity.headers["etag"] != compressed.headers["etag"]
     assert cached.status_code == 304
+    assert refused_range.status_code == 406
+    assert refused_range.headers["vary"] == "Accept-Encoding"
     for response in (identity, compressed, cached):
         assert "immutable" in response.headers["cache-control"]
         assert "Accept-Encoding" in response.headers["vary"]

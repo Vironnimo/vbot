@@ -158,6 +158,7 @@ class ProviderSpeechClient(ProviderTaskClient):
             return TranscriptionInputPolicy(
                 accepted_formats=frozenset(_GOOGLE_TRANSCRIPTION_MEDIA_TYPES),
                 route=self.request_route,
+                prefer_flac=True,
             )
         if self._provider.id == "openai":
             # OpenAI Audio Transcriptions API reference, reviewed 2026-10-09.
@@ -166,6 +167,7 @@ class ProviderSpeechClient(ProviderTaskClient):
                 accepted_formats=frozenset(
                     {"flac", "mp3", "mp4", "mpeg", "mpga", "m4a", "ogg", "wav", "webm"}
                 ),
+                prefer_flac=True,
             )
         if self._provider.id == "openrouter":
             # OpenRouter's STT guide lists these input formats; individual
@@ -174,11 +176,14 @@ class ProviderSpeechClient(ProviderTaskClient):
                 route=self.request_route,
                 accepted_formats=frozenset({"wav", "mp3", "flac", "m4a", "ogg", "webm", "aac"}),
                 max_request_bytes=36_000_000,
+                prefer_flac=True,
             )
         # Keep the existing WAV/FLAC conversion path for unverified compatible
         # Providers rather than inferring OpenAI's full media contract.
         return TranscriptionInputPolicy(
-            accepted_formats=frozenset({"wav", "flac"}), route=self.request_route
+            accepted_formats=frozenset({"wav", "flac"}),
+            route=self.request_route,
+            prefer_flac=self._provider.id == "mistral",
         )
 
     async def transcribe(

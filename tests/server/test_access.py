@@ -23,6 +23,7 @@ from starlette.websockets import WebSocketDisconnect
 import server.app as server_app
 from core.access.config import AccessConfig, access_config
 from core.access.devices import DeviceStore
+from core.attachments import AttachmentStore
 from server._bind import ServerBindState
 from server.access import (
     AccessError,
@@ -533,6 +534,38 @@ def test_native_devices_get_their_token_once_and_lose_it_with_their_approvals_wh
     assert unclaimed == {"status": "denied"}
     assert redeemed.status_code == 400
     assert _rpc(client, "devices.list")["result"]["devices"] == []
+
+
+def test_attachment_cache_validators_cannot_bypass_device_revocation(
+    served: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = AttachmentStore(tmp_path / "data-0")
+    record = store.store("sample.jpg", b"\xff\xd8\xff\xe0" + b"\0" * 32)
+    _, client = served(_authenticated(), attachment_store=store)
+    started = _pair(client)
+    assert _rpc(client, "devices.approve", {"code": started["code"]})["ok"]
+    claimed = _poll(client, started)
+    signed_in = {**_INTERNET, "Cookie": f"__Host-vbot_device={_cookie(claimed)}"}
+    original = f"/api/attachments/{record.id}"
+    preview = f"{original}?w=320"
+    fallback = client.get(preview, headers=signed_in, follow_redirects=False)
+    assert fallback.status_code == 307 and fallback.headers["location"] == original
+    first = client.get(original, headers=signed_in)
+    assert first.status_code == 200 and first.headers["cache-control"] == "private, no-cache"
+    validator = {"If-None-Match": first.headers["etag"]}
+    assert client.get(original, headers={**signed_in, **validator}).status_code == 304
+
+    read = AsyncMock(side_effect=AssertionError("An unauthorized request read the attachment"))
+    monkeypatch.setattr(store, "get_for_download", read)
+    for url in (original, preview):
+        anonymous = client.get(url, headers={**_INTERNET, **validator})
+        assert anonymous.status_code == 401 and anonymous.headers["cache-control"] == "no-store"
+    device_id = claimed.json()["device"]["id"]
+    assert _rpc(client, "devices.revoke", {"id": device_id})["ok"]
+    for url in (original, preview):
+        revoked = client.get(url, headers={**signed_in, **validator})
+        assert revoked.status_code == 401 and revoked.headers["cache-control"] == "no-store"
+    read.assert_not_awaited()
 
 
 def test_a_login_ticket_signs_in_one_browser_once_and_lands_where_it_asked(served: Any) -> None:

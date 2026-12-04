@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Awaitable, Callable, Mapping, MutableMapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, MutableMapping
 from pathlib import Path
 from secrets import token_hex
 from typing import Any, override
@@ -19,6 +19,13 @@ from server._http_dependencies import (
     Request,
     Response,
 )
+from server._response_encoding import (
+    ContentCoding,
+    encoded_chunks,
+    encoded_response,
+    encoding_refused,
+    negotiate_encoding,
+)
 from server.access import scope_principal
 from server.file_delivery import (
     EXTENSION_ASSET_URL_PREFIX,
@@ -29,6 +36,10 @@ from server.file_delivery import (
 )
 
 type Send = Callable[[MutableMapping[str, Any]], Awaitable[None]]
+
+_COMPRESSIBLE_TYPES = {"application/javascript", "application/json", "image/svg+xml"}
+_COMPRESSION_CHUNK_SIZE = 256 * 1024
+_BUILT_ASSET_CACHE = "private, max-age=31536000, immutable"
 
 
 class _CapabilityResponse(Response):  # type: ignore[misc]
@@ -88,9 +99,11 @@ class _HandleFileResponse(FileResponse):  # type: ignore[misc]
         headers: Mapping[str, str],
         filename: str | None = None,
         disposition: str = "attachment",
+        compress: ContentCoding | None = None,
     ) -> None:
         self._workers = workers
         self._handle: VerifiedFile = opened.handle
+        self._compress = compress
         super().__init__(
             _UnavailablePath(),
             headers=headers,
@@ -99,13 +112,28 @@ class _HandleFileResponse(FileResponse):  # type: ignore[misc]
             stat_result=opened.handle.status,
             content_disposition_type=disposition,
         )
+        if opened.precompressed:
+            self.headers["Content-Encoding"] = "gzip"
+        if compress is not None:
+            self.headers["Content-Encoding"] = compress
+            self.headers["ETag"] = f'W/"{self.headers["etag"][1:-1]}-{compress}"'
+            del self.headers["content-length"]
+        if "Content-Encoding" in self.headers:
+            del self.headers["accept-ranges"]
 
     @override
     async def _handle_simple(self, send: Send, send_header_only: bool, send_pathsend: bool) -> None:
         await send(
             {"type": "http.response.start", "status": self.status_code, "headers": self.raw_headers}
         )
-        await self._send_file(send, 0, self._handle.status.st_size if not send_header_only else 0)
+        size = self._handle.status.st_size
+        if self._compress is not None and not send_header_only:
+            chunks = self._file_chunks(0, size, _COMPRESSION_CHUNK_SIZE)
+            async for chunk in encoded_chunks(self._compress, chunks):
+                await self._send_body(send, chunk, more=True)
+            await self._send_body(send, b"")
+        else:
+            await self._send_file(send, 0, size if not send_header_only else 0)
 
     @override
     async def _handle_single_range(
@@ -152,18 +180,51 @@ class _HandleFileResponse(FileResponse):  # type: ignore[misc]
     async def _send_file(self, send: Send, start: int, end: int, *, more: bool = False) -> None:
         if start == end and not more:
             await self._send_body(send, b"")
+        async for chunk in self._file_chunks(start, end, self.chunk_size):
+            start += len(chunk)
+            await self._send_body(send, chunk, more=more or start < end)
+
+    async def _file_chunks(self, start: int, end: int, chunk_size: int) -> AsyncIterator[bytes]:
         while start < end:
-            chunk = await self._workers.run(
-                self._handle.read, start, min(self.chunk_size, end - start)
-            )
+            chunk = await self._workers.run(self._handle.read, start, min(chunk_size, end - start))
             if not chunk:
                 raise OSError("The capability file was truncated while it was being served")
             start += len(chunk)
-            await self._send_body(send, chunk, more=more or start < end)
+            yield chunk
 
     @staticmethod
     async def _send_body(send: Send, content: bytes, *, more: bool = False) -> None:
         await send({"type": "http.response.body", "body": content, "more_body": more})
+
+
+def _negotiated_file_response(
+    request: Request,
+    opened: OpenedFile,
+    workers: BoundedWorkerPool,
+    *,
+    headers: dict[str, str],
+    filename: str | None = None,
+    disposition: str = "attachment",
+) -> Response:
+    media_type = opened.presentation.media_type
+    negotiable = media_type.startswith("text/") or media_type in _COMPRESSIBLE_TYPES
+    compress = None
+    if negotiable:
+        encoding = negotiate_encoding(request)
+        if encoding is None:
+            return encoding_refused(headers)
+        compress = encoding.for_size(opened.handle.status.st_size)
+    response = _HandleFileResponse(
+        opened,
+        workers,
+        headers=headers,
+        filename=filename,
+        disposition=disposition,
+        compress=compress,
+    )
+    if negotiable:
+        response.headers.add_vary_header("Accept-Encoding")
+    return response
 
 
 def register_file_routes(app: FastAPIType) -> None:
@@ -191,7 +252,8 @@ def register_file_routes(app: FastAPIType) -> None:
                     preview["url"],
                     headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
                 )
-            return _HandleFileResponse(
+            return _negotiated_file_response(
+                request,
                 opened,
                 resource.workers,
                 filename=delivered.path.name,
@@ -237,13 +299,22 @@ def register_file_routes(app: FastAPIType) -> None:
                     )
                 if delivered.media_type == "text/html":
                     headers["Content-Disposition"] = "inline"
+                    encoding = negotiate_encoding(request)
+                    if encoding is None:
+                        return encoding_refused(headers)
                     content = await resource.workers.run(
                         delivery.preview_html,
                         opened.handle,
                         f"{PREVIEW_URL_PREFIX}{token}/.revision",
                     )
-                    return Response(content, media_type="text/html", headers=headers)
-                return _HandleFileResponse(opened, resource.workers, headers=headers)
+                    return await encoded_response(
+                        content,
+                        encoding=encoding,
+                        media_type="text/html",
+                        headers=headers,
+                        workers=resource.workers,
+                    )
+                return _negotiated_file_response(request, opened, resource.workers, headers=headers)
             except ValueError, OSError:
                 content, headers = await resource.workers.run(
                     delivery.preview_unavailable, base_url, token
@@ -277,17 +348,30 @@ def register_file_routes(app: FastAPIType) -> None:
                     or not await resource.workers.run(is_file_strict, page[1])
                 ):
                     raise ValueError("Extension page is unavailable")
-                opened = await resource.open_file(delivery.open_extension_asset, token, asset_path)
+                hashed = delivery.is_hashed_extension_asset(asset_path)
+                encoding = negotiate_encoding(request, ("gzip",)) if hashed else None
+                opened = await resource.open_file(
+                    delivery.open_extension_asset,
+                    token,
+                    asset_path,
+                    encoding is not None and encoding.coding == "gzip",
+                )
                 if (
                     request.app.state.runtime.extensions is not registry
                     or not registry.is_registration_current(identity)
                 ):
                     raise ValueError("Extension page is unavailable")
-                return _HandleFileResponse(
-                    opened,
-                    resource.workers,
-                    headers=delivery.extension_page_headers(str(request.base_url), token),
-                )
+                headers = delivery.extension_page_headers(str(request.base_url), token)
+                if hashed:
+                    if encoding is None or (
+                        not encoding.accepts_identity and not opened.precompressed
+                    ):
+                        return encoding_refused(headers)
+                    headers["Cache-Control"] = _BUILT_ASSET_CACHE
+                response = _HandleFileResponse(opened, resource.workers, headers=headers)
+                if hashed:
+                    response.headers.add_vary_header("Accept-Encoding")
+                return response
             except OSError, ValueError, KeyError:
                 return Response(status_code=404)
 

@@ -1,18 +1,22 @@
 """Bounded input decoding and target-aware preparation owned by speech execution.
 
-Local engines consume the original recording once. Provider requests keep an
-accepted original container after validation, or encode the configured fallback.
+Local engines consume the original recording once. Provider requests validate
+accepted audio, optionally compress PCM16, or encode the configured fallback.
 PyAV stays a lazy dependency, including for managed local speech workers.
 """
 
 from __future__ import annotations
 
 import io
-from collections.abc import Callable, Generator, Mapping
+from collections.abc import Callable, Generator, Iterable, Mapping
+from contextlib import closing
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast, override
 
-from core.model_tasks.constants import DEFAULT_TRANSCRIPTION_AUDIO_SETTINGS
+from core.model_tasks.constants import (
+    DEFAULT_TRANSCRIPTION_AUDIO_SETTINGS,
+    TRANSCRIPTION_AUDIO_PROFILE_COMPATIBILITY,
+)
 from core.model_tasks.speech_types import SpeechError
 
 if TYPE_CHECKING:
@@ -20,6 +24,9 @@ if TYPE_CHECKING:
 
 MAX_TRANSCRIPTION_SECONDS = 30 * 60
 _MAX_FRAME_BYTES = 16 * 1024 * 1024
+_MIN_LOSSLESS_TRANSFER_BYTES = 128 * 1024
+_PCM16_LAYOUTS = {"1 channels": "mono", "2 channels": "stereo", "mono": "mono", "stereo": "stereo"}
+_WAV_TRANSPORT_MEDIA_TYPE = "audio/flac; vbot-source=pcm16-wav"
 
 
 class SpeechInputError(SpeechError, ValueError):
@@ -30,6 +37,15 @@ class SpeechInputError(SpeechError, ValueError):
         self.too_large = too_large
 
 
+class _ConvertedAudioTooLargeError(SpeechInputError):
+    def __init__(self) -> None:
+        super().__init__(
+            "Converted audio exceeds the transcription target's size limit. "
+            "Use a shorter recording or a compressed transcription format.",
+            too_large=True,
+        )
+
+
 @dataclass(frozen=True)
 class TranscriptionInputPolicy:
     accepted_formats: frozenset[str]
@@ -37,6 +53,7 @@ class TranscriptionInputPolicy:
     max_request_bytes: int | None = None
     route: TaskRequestRoute | None = None
     rejected_formats: frozenset[str] = frozenset()
+    prefer_flac: bool = False
 
 
 @dataclass(frozen=True)
@@ -113,16 +130,12 @@ class _LimitedOutput(io.BytesIO):
     def __init__(self, limit: int) -> None:
         super().__init__()
         self._limit = limit
-        self.limit_error: SpeechInputError | None = None
+        self.limit_error: _ConvertedAudioTooLargeError | None = None
 
     @override
     def write(self, data: Any) -> int:
         if self.tell() + len(data) > self._limit:
-            self.limit_error = SpeechInputError(
-                "Converted audio exceeds the transcription target's size limit. "
-                "Use a shorter recording or a compressed transcription format.",
-                too_large=True,
-            )
+            self.limit_error = _ConvertedAudioTooLargeError()
             raise self.limit_error
         return super().write(data)
 
@@ -235,78 +248,186 @@ def prepare_transcription_audio(
     speech_settings: Mapping[str, Any],
     policy: TranscriptionInputPolicy,
     *,
+    source_media_type: str = "",
     check_cancel: Callable[[], None] | None = None,
 ) -> PreparedTranscriptionAudio:
-    """Validate the whole recording, retaining supported bytes or encoding once."""
+    """Validate the recording and choose a supported Provider representation."""
     import av
 
     if check_cancel is not None:
         check_cancel()
-    output: _LimitedOutput | None = None
+    stored_profile = speech_settings.get("transcription_audio")
+    profile = (
+        stored_profile
+        if isinstance(stored_profile, Mapping)
+        else DEFAULT_TRANSCRIPTION_AUDIO_SETTINGS
+    )
+    compatibility = profile.get("profile") == TRANSCRIPTION_AUDIO_PROFILE_COMPATIBILITY
+    accepted = policy.accepted_formats - policy.rejected_formats
+    flac_for_wav = (
+        policy.prefer_flac
+        and "flac" in accepted
+        and (compatibility or profile.get("format") != "wav")
+    )
     try:
         with av.open(io.BytesIO(audio), mode="r") as container:
             source_format = _source_format(container, audio)
-            accepted = policy.accepted_formats - policy.rejected_formats
-            if source_format in accepted and len(audio) <= policy.max_audio_bytes:
-                for _frame in _validated_frames(container, check_cancel):
-                    pass
-                return PreparedTranscriptionAudio(
-                    audio, f"recording.{source_format}", _media_type(source_format)
+            # Desktop wraps native WAV in FLAC for transport. A confirmed PCM16
+            # stream can be sent as native WAV without running the fallback profile.
+            transport_wav = source_media_type.strip().lower() == _WAV_TRANSPORT_MEDIA_TYPE
+            if (
+                source_format == "flac"
+                and "wav" in accepted
+                and (
+                    (transport_wav and not flac_for_wav)
+                    or (compatibility and "flac" in policy.rejected_formats)
                 )
-
-            profile = speech_settings.get("transcription_audio")
-            if not isinstance(profile, Mapping):
-                profile = DEFAULT_TRANSCRIPTION_AUDIO_SETTINGS
-            output_format = profile.get("format", DEFAULT_TRANSCRIPTION_AUDIO_SETTINGS["format"])
-            if output_format in policy.rejected_formats:
-                output_format = "flac" if output_format == "wav" else "wav"
-            rate = profile.get(
-                "sample_rate_hz", DEFAULT_TRANSCRIPTION_AUDIO_SETTINGS["sample_rate_hz"]
-            )
-            if output_format not in {"wav", "flac"} or output_format not in accepted:
-                raise SpeechInputError(
-                    "Transcription conversion format is not supported by the target"
-                )
-            if type(rate) is not int or rate not in {16_000, 24_000, 48_000}:
-                raise SpeechInputError("Unsupported transcription audio sample rate")
-            output = _LimitedOutput(policy.max_audio_bytes)
-            with av.open(output, mode="w", format=output_format) as encoded:
-                stream = cast(
-                    Any,
-                    encoded.add_stream(
-                        {"wav": "pcm_s16le", "flac": "flac"}[output_format], rate=rate
-                    ),
-                )
-                stream.layout = "mono"
-                resampler = av.AudioResampler(format="s16", layout="mono", rate=rate)
-
-                def emit(frame: Any) -> None:
-                    if check_cancel is not None:
-                        check_cancel()
-                    for packet in stream.encode(frame):
-                        encoded.mux(packet)
-
-                for frame in _validated_frames(container, check_cancel):
-                    for converted in _resample_frames(resampler, frame):
-                        emit(converted)
-                for converted in _resample_frames(resampler, None):
-                    emit(converted)
-                emit(None)
-            result = output.getvalue()
-            if not result or len(result) > policy.max_audio_bytes:
-                raise SpeechInputError(
-                    "Converted audio exceeds the target's size limit", too_large=True
-                )
-            return PreparedTranscriptionAudio(
-                result, f"recording.{output_format}", _media_type(output_format)
-            )
+                and (layout := _pcm16_layout(container)) is not None
+            ):
+                try:
+                    with closing(_validated_frames(container, check_cancel)) as frames:
+                        return _encode(
+                            frames,
+                            "wav",
+                            container.streams.audio[0].sample_rate,
+                            layout,
+                            policy.max_audio_bytes,
+                            check_cancel,
+                        )
+                except _ConvertedAudioTooLargeError:
+                    # The exact PCM fits only in FLAC. Start over for the
+                    # configured WAV conversion, which may fit after resampling.
+                    container.seek(0)
+            elif (
+                source_format is not None
+                and source_format in accepted
+                and len(audio) <= policy.max_audio_bytes
+            ):
+                with closing(_validated_frames(container, check_cancel)) as frames:
+                    if (
+                        source_format == "wav"
+                        and flac_for_wav
+                        and len(audio) >= _MIN_LOSSLESS_TRANSFER_BYTES
+                        and (layout := _pcm16_layout(container)) is not None
+                    ):
+                        try:
+                            compressed = _encode(
+                                frames,
+                                "flac",
+                                container.streams.audio[0].sample_rate,
+                                layout,
+                                policy.max_audio_bytes,
+                                check_cancel,
+                            )
+                        except _ConvertedAudioTooLargeError:
+                            # The bounded writer stopped the optional conversion. Finish
+                            # validating the accepted original before returning it.
+                            pass
+                        else:
+                            return (
+                                compressed
+                                if len(compressed.audio) < len(audio)
+                                else _prepared(audio, source_format)
+                            )
+                    for _frame in frames:
+                        pass
+                return _prepared(audio, source_format)
+            return _convert(container, profile, policy, check_cancel)
+    except _ConvertedAudioTooLargeError as error:
+        raise SpeechInputError(str(error), too_large=True) from error
     except av.error.FFmpegError as error:
-        # PyAV can translate a Python file callback's exception into an FFmpeg
-        # mux/close error. Keep the input-limit classification in that case.
-        if output is not None and output.limit_error is not None:
-            raise output.limit_error from error
         raise SpeechInputError("Audio input could not be decoded or converted") from error
 
 
-def _media_type(audio_format: str) -> str:
-    return {"mp3": "audio/mpeg", "m4a": "audio/mp4"}.get(audio_format, f"audio/{audio_format}")
+def _pcm16_layout(container: Any) -> str | None:
+    codec = container.streams.audio[0].codec_context
+    if (
+        codec.name in {"pcm_s16le", "flac"}
+        and codec.format is not None
+        and codec.format.name == "s16"
+    ):
+        return _PCM16_LAYOUTS.get(codec.layout.name)
+    return None
+
+
+def _convert(
+    container: Any,
+    profile: Mapping[str, Any],
+    policy: TranscriptionInputPolicy,
+    check_cancel: Callable[[], None] | None,
+) -> PreparedTranscriptionAudio:
+    import av
+
+    accepted = policy.accepted_formats - policy.rejected_formats
+    output_format = profile.get("format", DEFAULT_TRANSCRIPTION_AUDIO_SETTINGS["format"])
+    if (
+        profile.get("profile") == TRANSCRIPTION_AUDIO_PROFILE_COMPATIBILITY
+        and policy.prefer_flac
+        and output_format == "wav"
+        and "flac" in accepted
+    ):
+        output_format = "flac"
+    if output_format in policy.rejected_formats:
+        output_format = "flac" if output_format == "wav" else "wav"
+    if output_format not in {"wav", "flac"} or output_format not in accepted:
+        raise SpeechInputError("Transcription conversion format is not supported by the target")
+    rate = profile.get("sample_rate_hz", DEFAULT_TRANSCRIPTION_AUDIO_SETTINGS["sample_rate_hz"])
+    if type(rate) is not int or rate not in {16_000, 24_000, 48_000}:
+        raise SpeechInputError("Unsupported transcription audio sample rate")
+
+    resampler = av.AudioResampler(format="s16", layout="mono", rate=rate)
+
+    def frames() -> Generator[Any]:
+        for frame in _validated_frames(container, check_cancel):
+            yield from _resample_frames(resampler, frame)
+        yield from _resample_frames(resampler, None)
+
+    return _encode(frames(), output_format, rate, "mono", policy.max_audio_bytes, check_cancel)
+
+
+def _encode(
+    frames: Iterable[Any],
+    audio_format: str,
+    rate: int,
+    layout: str,
+    limit_bytes: int,
+    check_cancel: Callable[[], None] | None,
+) -> PreparedTranscriptionAudio:
+    import av
+
+    output = _LimitedOutput(limit_bytes)
+    # Omit FLAC tag padding and WAV's encoder tag so they do not consume the upload budget.
+    options = (
+        {"metadata_header_padding": "0"} if audio_format == "flac" else {"fflags": "+bitexact"}
+    )
+    try:
+        with av.open(output, mode="w", format=audio_format, options=options) as encoded:
+            codec = {"wav": "pcm_s16le", "flac": "flac"}[audio_format]
+            stream = cast(Any, encoded.add_stream(codec, rate=rate))
+            stream.layout = layout
+
+            def emit(frame: Any) -> None:
+                if check_cancel is not None:
+                    check_cancel()
+                for packet in stream.encode(frame):
+                    encoded.mux(packet)
+
+            for frame in frames:
+                emit(frame)
+            emit(None)
+    except av.error.FFmpegError as error:
+        # A file callback's limit error can surface as an FFmpeg mux/close error.
+        if output.limit_error is not None:
+            raise output.limit_error from error
+        raise
+    result = output.getvalue()
+    if not result:
+        raise SpeechInputError("Audio input could not be converted")
+    return _prepared(result, audio_format)
+
+
+def _prepared(audio: bytes, audio_format: str) -> PreparedTranscriptionAudio:
+    media_type = {"mp3": "audio/mpeg", "m4a": "audio/mp4"}.get(
+        audio_format, f"audio/{audio_format}"
+    )
+    return PreparedTranscriptionAudio(audio, f"recording.{audio_format}", media_type)

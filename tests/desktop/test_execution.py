@@ -16,6 +16,7 @@ from websockets.asyncio.server import ServerConnection, serve
 from websockets.exceptions import InvalidStatus
 from websockets.http11 import Request, Response
 
+from core.utils.native_capabilities import decode_binary_result
 from desktop import execution, servers
 from desktop.connection import ConnectionController
 from desktop.credentials import CredentialStoreError, DeviceTokenStore, StoredComputerIdentity
@@ -91,6 +92,8 @@ class Capability:
             await self.release.wait()
         if operation == "exit":
             raise SystemExit(2)
+        if operation == "image":
+            return {"image": b"\x00\xff", "count": self.active_count}
         return {"operation": operation, "count": self.active_count}
 
     async def disconnected(self) -> None:
@@ -108,11 +111,15 @@ class Socket:
         self.welcome = welcome
         self.registered_id: str | None = None
         self.capability_updates = True
+        self.binary_results = False
         self.incoming: asyncio.Queue[Any] = asyncio.Queue()
-        self.outgoing: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        self.outgoing: asyncio.Queue[Any] = asyncio.Queue()
         self.closed = False
 
-    async def send(self, raw: str) -> None:
+    async def send(self, raw: str | bytes) -> None:
+        if isinstance(raw, bytes):
+            await self.outgoing.put(raw)
+            return
         message = json.loads(raw)
         await self.outgoing.put(message)
         if message["type"] == "hello" and self.welcome:
@@ -125,6 +132,7 @@ class Socket:
                     "instance_id": message["instance_id"],
                     "server_instance": self.server_instance,
                     "capability_updates": 1 if self.capability_updates else 0,
+                    **({"binary_results": True} if self.binary_results else {}),
                 }
             )
 
@@ -137,9 +145,7 @@ class Socket:
     async def close(self) -> None:
         self.closed = True
 
-    async def call(
-        self, call_id: str, operation: str, capability: str = "terminal"
-    ) -> dict[str, Any]:
+    async def call(self, call_id: str, operation: str, capability: str = "terminal") -> Any:
         await self.incoming.put(
             {
                 "type": "call",
@@ -326,6 +332,36 @@ async def test_calls_are_scoped_deduplicated_and_shutdown_stops_native_programs(
     assert handlers[0].closed
     assert socket.closed
     assert sharing.active_terminals == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("binary_results", [False, True])
+async def test_desktop_sends_binary_results_only_after_welcome_opt_in(
+    tmp_path: Path, binary_results: bool
+) -> None:
+    sharing, connections, _ = make_sharing(tmp_path, "computer_use")
+    url = "https://one.example/"
+    sharing.set_server_url(url)
+    sharing.update({"computer_use": True}, expected_server=url)
+    socket = await connections.add()
+    socket.binary_results = binary_results
+    running = asyncio.create_task(sharing.run())
+    try:
+        hello = await asyncio.wait_for(socket.outgoing.get(), timeout=2)
+        assert hello["binary_results"] is True
+        response = await socket.call("call-image", "image", "computer_use")
+        if binary_results:
+            assert isinstance(response, bytes)
+            response = decode_binary_result(response)
+        assert response == {
+            "type": "result",
+            "id": "call-image",
+            "ok": True,
+            "result": {"image": b"\x00\xff" if binary_results else "AP8=", "count": 0},
+        }
+    finally:
+        sharing.close()
+        await asyncio.wait_for(running, timeout=2)
 
 
 @pytest.mark.parametrize("transition", ["reconnect", "switch", "restart"])

@@ -45,7 +45,12 @@ from core.providers._tool_result_text import (
     tool_result_function_response,
     tool_result_text,
 )
-from core.providers.http import classify_http_status
+from core.providers.http import (
+    ProviderHTTPTransports,
+    RequestBodyCompression,
+    RequestBodyEncoding,
+    classify_http_status,
+)
 from core.providers.providers import RequestInput, curated_output_limit
 from core.providers.reasoning import (
     ReasoningIntent,
@@ -62,6 +67,7 @@ if TYPE_CHECKING:
     import httpx
 
     from core.debug import DebugContext, ProviderDebugRecorder
+    from core.providers.http import ProviderHTTPTransportScope
     from core.providers.providers import ConnectionConfig, ProviderConfig
     from core.sessions import SessionAddress
 
@@ -402,6 +408,7 @@ class ProviderAdapter(ABC):
     """Wire protocols this Adapter implements; the first is its default."""
 
     _wire_binding: WireBinding | None = None
+    _http_compression_scope: ProviderHTTPTransportScope | None = None
 
     local_endpoint: bool = False
     """Whether this Adapter's Connection reaches a local inference server.
@@ -490,6 +497,32 @@ class ProviderAdapter(ABC):
         """Return the resolved wire profile for ``model_id`` on this Adapter's Connection."""
 
         return self.wire.profile(model_id)
+
+    def _request_body_compression(
+        self,
+        model_id: str,
+        *,
+        default_encoding: RequestBodyEncoding | None = None,
+        max_ratio: int | None = None,
+        retry_uncompressed_header: str | None = None,
+    ) -> RequestBodyCompression | None:
+        profile = self.wire_profile(model_id)
+        configured = profile.request.options.get("body_encoding")
+        encoding = (
+            cast(RequestBodyEncoding, configured)
+            if configured in ("gzip", "zstd")
+            else default_encoding
+        )
+        if encoding is None:
+            return None
+        scope = self._http_compression_scope
+        if scope is None:
+            scope = self._http_compression_scope = ProviderHTTPTransports().scope(
+                profile.provider_id, profile.connection_id
+            )
+        if not scope.allows_request_encoding(encoding):
+            return None
+        return RequestBodyCompression(encoding, scope, max_ratio, retry_uncompressed_header)
 
     @classmethod
     def _standalone_wire_binding(

@@ -4,15 +4,61 @@ from __future__ import annotations
 
 import asyncio
 import threading
-from typing import override
+from dataclasses import replace
+from typing import Any, override
 
 import pytest
+from PIL import Image
 
 from desktop.computer_execution import ComputerExecution
+from resources.extensions.computer_use import _remote_wire
 from resources.extensions.computer_use.target import InputInterrupted, TargetError
 from tests.resources.extensions.computer_use.computer_use_test_support import FakeHotkey, FakeTarget
 
 pytestmark = pytest.mark.asyncio
+
+
+@pytest.mark.parametrize(
+    ("image_format", "without_webp", "key", "value_type"),
+    [
+        (None, False, "png", str),
+        ("png", False, "png", bytes),
+        ("webp", False, "webp", bytes),
+        ("webp", True, "png", bytes),
+    ],
+)
+async def test_native_capture_preserves_pixels_for_legacy_and_requested_formats(
+    monkeypatch: pytest.MonkeyPatch,
+    image_format: str | None,
+    without_webp: bool,
+    key: str,
+    value_type: type,
+) -> None:
+    if key == "webp" and _remote_wire.preferred_image_format() != "webp":
+        pytest.skip("Pillow was built without WebP")
+    if without_webp:
+        monkeypatch.setattr(_remote_wire, "preferred_image_format", lambda: "png")
+    target = FakeTarget()
+    display = replace(target.displays_[0], width=3, height=2)
+    target.displays_ = [display]
+    source = Image.new("RGB", (display.width, display.height))
+    source.putdata(
+        [(128, 128, 128), (3, 104, 241), (12, 234, 58), (255, 222, 11), (238, 37, 89), (254, 2, 1)]
+    )
+    monkeypatch.setattr(target, "capture", lambda _: source)
+    computer = ComputerExecution(lambda *_: None, target_factory=lambda: target)
+    try:
+        params: dict[str, Any] = {"display": _remote_wire.display_data(display)}
+        if image_format is not None:
+            params["image_format"] = image_format
+        result = await computer.execute("capture", params)
+        assert isinstance(result[key], value_type)
+        assert result["stopped_control_ids"] == []
+        decoded = _remote_wire.image_value(result, expected_size=source.size)
+        assert decoded.mode == "RGB"
+        assert decoded.tobytes() == source.tobytes()
+    finally:
+        await computer.close()
 
 
 @pytest.mark.parametrize(

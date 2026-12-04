@@ -158,7 +158,7 @@ class _GoogleLiveClient(ProviderTaskClient):
         """Send *setup* and wait for ``setupComplete``; nothing else comes first."""
 
         try:
-            await socket.send(json.dumps(setup, ensure_ascii=False))
+            await socket.send(json.dumps(setup, ensure_ascii=False, separators=(",", ":")))
             async with asyncio.timeout(_SETUP_TIMEOUT_SECONDS):
                 while True:
                     message = _decode(await socket.recv())
@@ -320,7 +320,9 @@ class GoogleLiveWire:
     async def _send(self, commands: list[JsonObject]) -> None:
         try:
             for command in commands:
-                await self._socket.send(json.dumps(command, ensure_ascii=False))
+                await self._socket.send(
+                    json.dumps(command, ensure_ascii=False, separators=(",", ":"))
+                )
         except ConnectionClosed as exc:
             raise WireSendError("Gemini Live connection is closed") from exc
 

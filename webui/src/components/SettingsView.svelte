@@ -478,6 +478,7 @@
   {#if panelId === 'preferences'}
     <Panel
       page="preferences"
+      {active}
       {settings}
       {onOpenSetupGuide}
       onCommit={commitGeneralSettings}

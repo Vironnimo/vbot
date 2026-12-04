@@ -15,15 +15,27 @@ from datetime import datetime
 from typing import Any
 
 from core.runs._timeline_arguments import ToolArgumentPreview
-from core.runs._timeline_tools import bounded_preview, merged_secrets_used, presented_display
+from core.runs._timeline_tools import (
+    bounded_preview,
+    merged_secrets_used,
+    presented_display,
+    tool_result_status,
+)
 
 _PROXY_TOOL = "call_tool"
 
 JsonObject = dict[str, Any]
 _TERMINAL = {"completed", "cancelled", "failed", "interrupted"}
-# An answer row's message leaves out what its Tool and Reasoning rows show.
+# An answer row's metadata leaves out text and fields with their own rows.
 _MESSAGE_KEYS_SHOWN_ELSEWHERE = frozenset(
-    {"tool_calls", "reasoning", "reasoning_summary", "reasoning_meta", "reasoning_timing"}
+    {
+        "content",
+        "tool_calls",
+        "reasoning",
+        "reasoning_summary",
+        "reasoning_meta",
+        "reasoning_timing",
+    }
 )
 _TEXT_KINDS = ("reasoning", "assistant_output")
 SILENT_ANSWER = "[SILENT]"
@@ -76,7 +88,6 @@ class RunTimeline:
             "providerRequestStatus": None,
             "iterationCount": 0,
             "items": [],
-            "events": [],
         }
         self._counts: dict[str, int] = {}
         self._has_input = False
@@ -524,15 +535,16 @@ class RunTimeline:
                     and not child["interrupted"]
                     and message.get("phase") != "commentary"
                 )
-                # The public projection signs the answer's delivered files
-                # through this message; its calls and Reasoning have rows.
-                child["messages"] = [
-                    {
-                        key: copy.deepcopy(value)
-                        for key, value in message.items()
-                        if key not in _MESSAGE_KEYS_SHOWN_ELSEWHERE
-                    }
-                ]
+                metadata = {
+                    key: copy.deepcopy(value)
+                    for key, value in message.items()
+                    if key not in _MESSAGE_KEYS_SHOWN_ELSEWHERE
+                }
+                # The public projector needs the original line offsets only
+                # when this Message holds live or deferred file references.
+                if message.get("output_files") or message.get("widget_reference"):
+                    metadata["content"] = content
+                child["messages"] = [metadata]
         if kind == "reasoning":
             if not streaming:
                 child["reasoningSummary"] = copy.deepcopy(message.get("reasoning_summary"))
@@ -668,7 +680,7 @@ class RunTimeline:
             )
             child["timing"] = copy.deepcopy(payload.get("timing") or message.get("timing"))
             child["durationMs"] = (child["timing"] or {}).get("duration_ms")
-            child["status"] = _tool_status(
+            child["status"] = tool_result_status(
                 raw["result"], child["name"], raw["display"], payload.get("error")
             )
         elif kind == "tool_call_output" and not child["finished"]:
@@ -693,13 +705,21 @@ class RunTimeline:
 
     def _present_tool(self, child: JsonObject, raw: JsonObject) -> None:
         """Rebuild what the row shows of its call from the complete values."""
+        display = raw.get("display")
+        has_summary = isinstance(display, dict) and bool(
+            display.get("summary") or display.get("primary")
+        )
         arguments, arguments_cut = bounded_preview(raw["arguments"])
-        result, result_cut = bounded_preview(raw["result"], tool_result=True)
+        result, result_cut = bounded_preview(
+            raw["result"],
+            tool_result=True,
+            compact_plain_text=has_summary and child["status"] == "success",
+        )
         child.update(
             arguments=arguments,
             result=result,
             rawTruncated=arguments_cut or result_cut,
-            display=presented_display(raw.get("display"), raw["arguments"], raw["result"]),
+            display=presented_display(display, raw["arguments"], raw["result"]),
         )
 
     def _fallback(self, event: JsonObject) -> None:
@@ -960,52 +980,3 @@ class RunTimeline:
                 continue
             child["durationEstimateMs"] = max(0, round(duration))
             self._dirty_children.add(child["id"])
-
-
-def _tool_status(result: Any, name: str, display: Any, error: Any) -> str:
-    if isinstance(result, str):
-        try:
-            result = json.loads(result)
-        except ValueError:
-            result = None
-    if not isinstance(result, dict):
-        return "failed" if error else "success"
-    failure = result.get("error") or {}
-    if isinstance(failure, dict) and failure.get("code") == "cancelled_by_user":
-        return "cancelled"
-    # The Agent's Permission Rules refused the call: the user's limit, not a fault.
-    if isinstance(failure, dict) and failure.get("code") == "permission_denied":
-        return "refused"
-    result_data = result.get("data")
-    if (
-        name in {"bash", "execute_code"}
-        and result.get("ok") is True
-        and isinstance(result_data, dict)
-        and result_data.get("status") == "stopped"
-    ):
-        return "cancelled"
-    if (
-        name == "execute_code"
-        and isinstance(result_data, dict)
-        and result_data.get("status") in {"failed", "timed_out"}
-    ):
-        return "failed"
-    if (
-        error
-        or failure
-        or result.get("ok") is False
-        or result.get("success") is False
-        or result.get("status") in ("error", "failed")
-    ):
-        return "failed"
-    if (
-        isinstance(display, dict)
-        and isinstance(display.get("details"), list)
-        and any(
-            record.get("type") == "notice" and record.get("level") == "error"
-            for record in display.get("details", [])
-            if isinstance(record, dict)
-        )
-    ):
-        return "partial"
-    return "success"

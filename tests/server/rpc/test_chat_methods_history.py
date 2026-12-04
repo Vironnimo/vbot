@@ -20,6 +20,8 @@ from core.automation.inputs import ProgramTasks
 from core.chat import ChatMessage, ChatSessionManager, ToolCall
 from core.chat.messages import GoalEvent, ModelFallback, SubAgentMessage, WidgetState
 from core.database import write_bootstrap_marker
+from core.extensions import ExtensionRegistrationIdentity
+from core.extensions.services import ExtensionServiceCatalog
 from core.memory import MemoryService, MemoryWriter
 from core.projects import AgentResolutionError
 from core.runs import ChatRunManager, Run, RunAdmission, RunKind
@@ -31,8 +33,10 @@ from core.subagents.links import link_session
 from core.tools.process_tree import RunningProcess
 from core.tools.tools import tool_success
 from core.usage import UsageRecorder
+from server.extension_services import bind_application_services
 from server.file_delivery import FileDelivery
 from server.rpc import _chat_reads as chat_reads
+from server.rpc.methods import METHODS
 from tests.core.sessions.history_fixtures import append_tool_fixture, complete_run, seed_history
 from tests.server.rpc.chat_methods_test_support import call
 
@@ -1047,6 +1051,67 @@ async def test_history_cursor_is_positional_when_message_ids_repeat(
 
 
 @pytest.mark.asyncio
+async def test_timeline_zero_requests_compact_full_run_on_both_public_entrances(
+    history: _History,
+) -> None:
+    usage = {"input_tokens": 64, "output_tokens": 12}
+    answer = ChatMessage.assistant(model="test/model", content="An answer", usage=usage)
+    seed_history(
+        history.session(),
+        [
+            ChatMessage.user("Read it"),
+            ChatMessage.assistant(
+                model="test/model",
+                content=None,
+                tool_calls=[ToolCall(id="call-one", name="read", arguments={"path": "a.txt"})],
+            ),
+            ChatMessage.tool(tool_call_id="call-one", name="read", content="A file"),
+            answer,
+            _summary("run-one", "summary"),
+        ],
+    )
+    address = {"agent_id": "coder", "session_id": "session-one"}
+    legacy = await history.read(method="chat.timeline", **address)
+    assert await history.read(method="chat.timeline", **address, child_limit=None) == legacy
+    compact = await history.read(method="chat.timeline", **address, child_limit=0)
+
+    catalog = ExtensionServiceCatalog()
+    history.state.runtime.extension_services = catalog
+    unbind = bind_application_services(history.state, METHODS)
+    services = catalog.for_owner(ExtensionRegistrationIdentity("fixture", "one"), lambda: None)
+    try:
+        assert await services.query("chat.timeline", address) == legacy
+        assert await services.query("chat.timeline", {**address, "child_limit": 0}) == compact
+    finally:
+        unbind()
+
+    assert [record["role"] for record in legacy["messages"]] == [
+        "user",
+        "assistant",
+        "tool",
+        "assistant",
+        "run_summary",
+    ]
+    assert legacy["messages"][2]["content"] == "A file"
+    assert compact["messages"] == legacy["messages"][:1]
+    assert "windowed" not in legacy and "windowed" not in compact
+    assert legacy["timeline_version"] == compact["timeline_version"] == 1
+    assert legacy["last_usage"] == compact["last_usage"] == usage
+    legacy_run = next(item for item in legacy["items"] if item["type"] == "assistant_run")
+    compact_run = next(item for item in compact["items"] if item["type"] == "assistant_run")
+    assert [step["id"] for step in legacy_run["items"]] == [
+        step["id"] for step in compact_run["items"]
+    ]
+    assert [step["type"] for step in compact_run["items"]] == ["tool_call", "assistant_output"]
+    legacy_answer, compact_answer = legacy_run["items"][-1], compact_run["items"][-1]
+    assert legacy_answer["content"] == compact_answer["content"] == answer.content
+    assert legacy_answer["messages"] == [
+        {**compact_answer["messages"][0], "content": answer.content}
+    ]
+    assert "content" not in compact_answer["messages"][0]
+
+
+@pytest.mark.asyncio
 async def test_timeline_bounds_run_delivery_and_pages_the_same_durable_children(
     history: _History,
     monkeypatch: pytest.MonkeyPatch,
@@ -1078,7 +1143,7 @@ async def test_timeline_bounds_run_delivery_and_pages_the_same_durable_children(
         history.session(),
         [ChatMessage.user("Question"), *steps, _summary("run-one", "summary")],
     )
-    full = await history.read(method="chat.timeline")
+    full = await history.read(method="chat.timeline", child_limit=0)
     delivery = history.state.file_delivery
     project_message = delivery.project_message
     projected_widgets = []
@@ -1430,6 +1495,14 @@ async def test_history_rejects_invalid_page_parameters(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("child_limit", [-1, 201, False, 0.0])
+async def test_timeline_rejects_invalid_child_limits(history: _History, child_limit: Any) -> None:
+    response = await call(history.state, "chat.timeline", agent_id="coder", child_limit=child_limit)
+    assert response["ok"] is False
+    assert response["error"]["code"] == "invalid_request"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("method", ["chat.history", "chat.timeline"])
 async def test_history_includes_the_active_run_descriptor(
     history: _History, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, method: str
@@ -1531,9 +1604,19 @@ async def test_history_never_pairs_an_earlier_page_with_a_later_idle_state(
     try:
         result = await history.read(method=method)
         assert injected
-        assert result.get("active_run", {}).get("run_id") == run.id or any(
-            message.get("content") == "Completed answer" for message in result["messages"]
-        )
+        if result.get("active_run", {}).get("run_id") != run.id:
+            outputs = result["messages"]
+            if method == "chat.timeline":
+                outputs = [
+                    child
+                    for item in result["items"]
+                    for child in (
+                        item["items"]
+                        if item["type"] == "assistant_run"
+                        else [item.get("message", {})]
+                    )
+                ]
+            assert any(output.get("content") == "Completed answer" for output in outputs)
     finally:
         release.set()
         await run.wait()

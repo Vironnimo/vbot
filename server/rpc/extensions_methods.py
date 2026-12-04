@@ -804,7 +804,10 @@ def _temporary_history_projection(
             "started_at": active["state"]["started_at"],
         }
     projection = project_timeline_history(
-        response, active, child_limit, context_messages=snapshot.context_messages if newest else ()
+        response,
+        active,
+        child_limit or None,
+        context_messages=snapshot.context_messages if newest else (),
     )
     # Grant only the files of what the page receives; steps outside a Run's
     # window are granted with the page that loads them.

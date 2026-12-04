@@ -26,6 +26,10 @@ An editor opened for a specific Identity Agent may include `expected_incarnation
 
 `session.fork` returns `active_run` with retry guidance during an admitted History Edit Run. A successful retry forks the settled history. Side Chat launch keeps its own snapshot rules (`sessions/lineage.md` -> Fork).
 
+## Compact accessor lists
+
+The WebUI requests `compact: true` on `agent.list`, `session.list` and `session.project_groups`. The Agent roster carries inherited Tool access, Tool loading, Skill access and Permission Rules in one `defaults` object. The API adapter restores those fields and the Tool and Skill selections omitted when they equal the shared defaults. Raw config fields still distinguish explicit selections from inheritance. Session lists resolve inherited Compaction Policies once per Agent and normalize the global Policy once across all returned pages. Compact rows carry their own Policy when overridden and otherwise inherit from `compaction_policy_defaults.agents[agent_address]` or `.global` at the response root. The API adapter restores inherited Policies on both pinned and ordinary rows. Compact rows can omit idle activity, absent timestamps and inactive Run flags. Default replies keep the complete rows for CLI JSON, external Accessors and Extension Services.
+
 ## Session computer selection
 
 `session.create` accepts optional `execution: {computer_id, allowed_computer_ids}` and stores it with the creating transaction. `session.get` exposes the effective `session.execution`, including the Computer for an SSH working directory or SSH Project. A missing Project or incompatible stored grant yields `null`. Local Sessions without an explicit grant use the server. `session.set_execution {agent_id, session_id, execution}` returns `{execution}` and publishes the scoped Session invalidation. These explicit grants require an admitted operator request (`current_principal()`); internal Agent RPC calls cannot create or change them. Every id must be a known computer and the default must be included. Offline computers and disabled capabilities remain valid choices; dispatch checks the requested capability when a Tool runs.

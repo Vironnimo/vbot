@@ -669,6 +669,32 @@ def test_tool_row_previews_its_call_and_keeps_the_whole_call_for_a_raw_read() ->
     assert timeline.raw_tool_call("unknown") is None
 
 
+@pytest.mark.parametrize(("summary", "preview_length"), [("", 1000), ("Output", 160)])
+def test_plain_tool_output_preview_is_shorter_when_the_row_has_a_summary(
+    summary: str, preview_length: int
+) -> None:
+    timeline = RunTimeline("run")
+    output = "line\n" * 2_000
+    emit(
+        timeline,
+        "tool_call_result",
+        {
+            "tool_call": {"id": "call", "name": "read"},
+            "result": output,
+            "display": {"summary": summary},
+        },
+        second=1,
+    )
+    [tool] = block(timeline)["items"]
+    assert tool["rawTruncated"] is True
+    assert tool["result"] == output[: preview_length - 1] + "…"
+    assert timeline.raw_tool_call(tool["id"]) == {
+        "name": "read",
+        "arguments": None,
+        "result": output,
+    }
+
+
 def test_nonvisual_progress_updates_metadata_and_never_adds_rows() -> None:
     timeline = RunTimeline("run")
     speed = {"output_tokens_per_second": 50, "first_token_ms": 900, "basis": "effective"}

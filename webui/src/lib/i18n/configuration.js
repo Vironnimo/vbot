@@ -202,6 +202,7 @@ export default Object.freeze({
   'settings.general.timezoneHelp':
     'vBot shows every date and time in this time zone. Agents, Automations, and Calendar events use it for the current time.\n\nIt starts as the time zone of the computer running the vBot server.',
   'settings.general.timezoneSearch': 'Search time zones…',
+  'settings.general.timezoneLoadError': 'Time zones could not be loaded.',
   'settings.general.keepAwake': 'Keep computer awake',
   'settings.general.keepAwakeHelp':
     'Keeps the computer running the vBot server from going to sleep on its own, so Channels such as Telegram and scheduled work stay reachable. You can still put it to sleep yourself.\n\nOnly Windows supports this; other systems ignore it.',
@@ -1350,9 +1351,8 @@ export default Object.freeze({
   'settings.voice.transcriptionProfile': 'Transcription conversion profile',
   'settings.voice.transcriptionProfileLabel': 'Conversion profile',
   'settings.voice.transcriptionProfileHelp':
-    'Used only when a transcription Provider needs a different format or a smaller file. Supported original recordings are sent unchanged. Local speech recognition decodes the original recording directly at 16 kHz and ignores this profile.\n\nThe recommended preset uses 16 kHz WAV. The 48 kHz FLAC preset preserves a higher source sample rate when available. Custom lets you choose the format and sample rate.',
-  'settings.voice.transcriptionProfileCompatibility':
-    '16 kHz WAV (recommended)',
+    'These settings control conversion for transcription Providers. vBot can compress supported WAV audio losslessly at its original sample rate. Local speech recognition decodes the original recording directly at 16 kHz.\n\nThe recommended preset converts to 16 kHz and uses FLAC where supported, with WAV as a fallback. The 48 kHz FLAC preset preserves more detail from higher-rate recordings. Custom lets you choose the conversion format and sample rate.',
+  'settings.voice.transcriptionProfileCompatibility': '16 kHz (recommended)',
   'settings.voice.transcriptionProfileHighQuality': '48 kHz FLAC',
   'settings.voice.transcriptionProfileCustom': 'Custom',
   'settings.voice.transcriptionFormat': 'Format',

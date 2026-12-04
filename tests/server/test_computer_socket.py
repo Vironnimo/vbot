@@ -15,6 +15,8 @@ import pytest
 from starlette.websockets import WebSocketDisconnect
 
 from core.computers import ComputerError, ComputerRegistry
+from core.utils import native_capabilities
+from core.utils.native_capabilities import encode_native_frame
 from server import _computer_socket
 from server._app_lifecycle import _register_computer_change_bridge
 from server._computer_socket import serve_computer_socket
@@ -100,12 +102,15 @@ async def _output(socket: _Socket, serving: asyncio.Task[None]) -> dict[str, Any
 
 @asynccontextmanager
 async def _connected(
-    registry: ComputerRegistry, computer_id: str = "pc_laptop"
+    registry: ComputerRegistry, computer_id: str = "pc_laptop", *, binary_results: bool = False
 ) -> AsyncIterator[tuple[_Socket, asyncio.Task[None]]]:
     socket = _Socket()
     socket.app.state.runtime = SimpleNamespace(computers=registry)
     unsubscribe = _register_computer_change_bridge(socket.app.state)
-    socket.send_to_server(_hello(computer_id, name=f"Laptop {computer_id}"))
+    hello = _hello(computer_id, name=f"Laptop {computer_id}")
+    if binary_results:
+        hello["binary_results"] = True
+    socket.send_to_server(hello)
     serving = asyncio.create_task(serve_computer_socket(socket, registry))
     try:
         welcome = await _output(socket, serving)
@@ -119,6 +124,7 @@ async def _connected(
             "instance_id": "inst_running_app",
             "server_instance": registry.server_instance,
             "capability_updates": 1,
+            **({"binary_results": True} if binary_results else {}),
         }
         yield socket, serving
     finally:
@@ -174,7 +180,10 @@ async def test_invalid_registration_is_refused_before_the_computer_becomes_avail
 
 
 @pytest.mark.asyncio
-async def test_link_correlates_replies_to_the_computer_that_received_the_request() -> None:
+@pytest.mark.parametrize("binary_results", [False, True])
+async def test_link_correlates_replies_to_the_computer_that_received_the_request(
+    binary_results: bool,
+) -> None:
     registry = ComputerRegistry()
     processed = asyncio.Event()
     unsubscribe = registry.subscribe(
@@ -184,7 +193,7 @@ async def test_link_correlates_replies_to_the_computer_that_received_the_request
     )
     try:
         async with (
-            _connected(registry) as (socket, serving),
+            _connected(registry, binary_results=binary_results) as (socket, serving),
             _connected(registry, "pc_other") as (other, _),
         ):
             call = asyncio.create_task(
@@ -207,10 +216,15 @@ async def test_link_correlates_replies_to_the_computer_that_received_the_request
             socket.send_to_server(
                 {"type": "capabilities", "capabilities": ["terminal", "extension:office:printer"]}
             )
-            socket.send_to_server(
-                {"type": "result", "id": request["id"], "ok": True, "result": {"written": True}}
-            )
-            assert await call == {"written": True}
+            result = {"written": True, **({"document": b"\x00\xff"} if binary_results else {})}
+            reply = {"type": "result", "id": request["id"], "ok": True, "result": result}
+            if binary_results:
+                reply_frame = encode_native_frame(reply, binary_results=True)
+                assert isinstance(reply_frame, bytes)
+                socket.send_to_server(reply_frame)
+            else:
+                socket.send_to_server(reply)
+            assert await call == result
             assert registry.get(socket.computer_id).capabilities == (
                 "terminal",
                 "extension:office:printer",
@@ -220,6 +234,36 @@ async def test_link_correlates_replies_to_the_computer_that_received_the_request
             assert ("resource_changed", {"kind": "computers"}) in socket.event_bus.events
     finally:
         unsubscribe()
+        registry.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["unnegotiated", "truncated", "header_limit", "frame_limit"])
+async def test_binary_result_refuses_invalid_frames(
+    monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    registry = ComputerRegistry()
+    try:
+        async with _connected(registry, binary_results=failure != "unnegotiated") as (
+            socket,
+            serving,
+        ):
+            frame = encode_native_frame(
+                {"type": "result", "id": "req_example", "ok": True, "result": {"image": b"data"}},
+                binary_results=True,
+            )
+            assert isinstance(frame, bytes)
+            if failure == "truncated":
+                frame = frame[:12]
+            if failure == "header_limit":
+                monkeypatch.setattr(native_capabilities, "_MAX_BINARY_HEADER_BYTES", 4)
+            if failure == "frame_limit":
+                monkeypatch.setattr(native_capabilities, "MAX_FRAME_BYTES", len(frame) - 1)
+            socket.send_to_server(frame)
+            await serving
+            assert socket.close_codes == [1008]
+            assert not registry.get(socket.computer_id).online
+    finally:
         registry.close()
 
 

@@ -107,8 +107,19 @@ async def test_settings_get_returns_normalized_settings_payload_without_secrets(
     result = await rpc_result(state, "settings.get")
     assert reads == 1
 
+    compact = await rpc_result(state, "settings.get", include_timezones=False)
+    timezones = await rpc_result(state, "settings.timezones")
+    assert reads == 2  # The timezone catalog does not read Settings.
+    assert compact == {
+        **result,
+        "general": {
+            key: value for key, value in result["general"].items() if key != "available_timezones"
+        },
+    }
+
     timezone = result["general"].pop("timezone")
     available_timezones = result["general"].pop("available_timezones")
+    assert timezones == {"timezones": available_timezones}
     assert timezone in available_timezones
     assert "Europe/Berlin" in available_timezones
     assert result == {

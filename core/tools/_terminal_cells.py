@@ -6,7 +6,7 @@ import re
 from collections.abc import Iterator
 from typing import Any
 
-from pyte.screens import wcwidth
+from wcwidth import wcwidth
 
 from ._terminal_vt_types import _ANSI_COLOR_CODES, _ANSI_PALETTE, TERMINAL_TITLE_MAX_CHARS
 

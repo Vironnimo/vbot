@@ -375,6 +375,29 @@ async def test_local_tool_image_converts_loaded_pixels_without_its_source_file()
 
 
 @pytest.mark.asyncio
+async def test_local_tool_image_uses_repacked_png_without_a_conversion_note() -> None:
+    source = io.BytesIO()
+    Image.new("RGB", (96, 48), "blue").save(source, format="PNG", compress_level=0)
+    raw = source.getvalue()
+    image = {
+        "path": "removed-original.png",
+        "filename": "removed-original.png",
+        "media_type": "image/png",
+        "base64": base64.b64encode(raw).decode("ascii"),
+    }
+
+    media, note = await ContentBlockResolver.resolve_tool_image(
+        image, TEXT_IMAGE, frozenset({"image/png"}), ImageConverter()
+    )
+
+    delivered = base64.b64decode(media["base64"], validate=True)
+    assert media["media_type"] == "image/png" and len(delivered) < len(raw)
+    assert "converted copy" not in note["text"]
+    with Image.open(io.BytesIO(delivered)) as actual, Image.open(source) as expected:
+        assert actual.tobytes() == expected.tobytes()
+
+
+@pytest.mark.asyncio
 async def test_local_tool_image_conversion_failure_retains_the_original_path() -> None:
     parts = await ContentBlockResolver.resolve_tool_image(
         _bmp_tool_image("broken.bmp", base64.b64encode(b"broken pixels").decode()),

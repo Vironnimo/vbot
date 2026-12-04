@@ -277,7 +277,6 @@ describe('server Timeline projection', () => {
         {
           id: 'output-one',
           append: { content: ' world' },
-          set: { streaming: false },
         },
       ],
     });
@@ -285,7 +284,7 @@ describe('server Timeline projection', () => {
     const run = session.timelineItems[0];
     expect(run.outputs[0]).toMatchObject({
       content: 'Hello world',
-      streaming: false,
+      streaming: true,
     });
     expect(run.tools[0]).toBe(prior.tools[0]);
     expect(prior.outputs[0].content).toBe('Hello');

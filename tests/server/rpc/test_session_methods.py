@@ -611,6 +611,23 @@ async def test_session_project_groups_list_every_agent_by_working_project(
         split = await rpc_result(state, "session.project_groups", limit=1, split_pinned=True)
         assert [row["agent_address"] for row in split["groups"][0]["pinned"]] == ["builder@vbot"]
         assert [row["id"] for row in split["groups"][0]["sessions"]] == ["in-vbot"]
+        runtime.agents.update("coder", compaction_policy=_POLICY)
+        compact = await rpc_result(
+            state, "session.project_groups", limit=1, split_pinned=True, compact=True
+        )
+        defaults = compact["compaction_policy_defaults"]
+        assert defaults["global"] == row["compaction_policy_effective"]
+        assert set(defaults["agents"]) == {"coder"}
+        [pinned] = compact["groups"][0]["pinned"]
+        [recent] = compact["groups"][0]["sessions"]
+        for item in (pinned, recent):
+            assert "compaction_policy_effective" not in item
+            assert "compaction_policy_override" not in item
+            assert "has_active_run" not in item
+            assert "waiting_for" not in item
+            assert "activity_state" not in item
+        assert pinned["agent_address"] == "builder@vbot"
+        assert recent["agent_address"] == "coder"
         sessions.set_pinned(SessionAddress("vbot", "builder", "team"), False)
         single = await rpc_result(state, "session.list", agent_id="builder@vbot")
         assert [row["id"] for row in single["sessions"]] == ["team"]

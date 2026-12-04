@@ -11,13 +11,14 @@ import io
 from dataclasses import asdict
 from typing import Any
 
-from PIL import Image
+from PIL import Image, features
 
 from .target import AppInfo, DesktopSnapshot, Display, TargetError, WindowInfo
 
-# Leave space for the JSON envelope below the connection's 16 MiB limit.
-MAX_PNG_BYTES = 11 * 1024 * 1024
+# Leave space for Base64 and the JSON envelope within the connection's 16 MiB limit.
+MAX_SCREENSHOT_BYTES = 11 * 1024 * 1024
 MAX_CAPTURE_PIXELS = 40_000_000
+_MAX_WEBP_EDGE = 16_383
 
 
 def app_data(app: AppInfo) -> dict[str, Any]:
@@ -98,30 +99,91 @@ def snapshot_value(data: dict[str, Any]) -> DesktopSnapshot:
     )
 
 
-def image_data(image: Image.Image) -> dict[str, Any]:
+def preferred_image_format() -> str:
+    return "webp" if features.check_module("webp") else "png"
+
+
+def image_data(image: Image.Image, *, image_format: str | None = None) -> dict[str, Any]:
     if image.width * image.height > MAX_CAPTURE_PIXELS:
         raise TargetError("The display is too large to capture.", "computer_use_unavailable")
     buffer = io.BytesIO()
+    if (
+        image_format == "webp"
+        and max(image.size) <= _MAX_WEBP_EDGE
+        and preferred_image_format() == "webp"
+    ):
+        rgb = image if image.mode == "RGB" else image.convert("RGB")
+        # With lossless=True, quality controls encoder effort.
+        rgb.save(buffer, format="WEBP", lossless=True, method=1, quality=0)
+        if buffer.tell() <= MAX_SCREENSHOT_BYTES:
+            return {"webp": buffer.getvalue()}
+        buffer = io.BytesIO()
     image.save(buffer, format="PNG", compress_level=4)
-    content = buffer.getvalue()
-    if len(content) > MAX_PNG_BYTES:
+    if buffer.tell() > MAX_SCREENSHOT_BYTES:
         raise TargetError(
             "The desktop screenshot is too large to transfer. Reduce the display resolution "
             "before trying again.",
             "computer_use_unavailable",
         )
+    content = buffer.getvalue()
+    if image_format in ("png", "webp"):
+        return {"png": content}
     return {"png": base64.b64encode(content).decode("ascii")}
 
 
-def image_value(data: dict[str, Any]) -> Image.Image:
-    encoded = data.get("png")
-    if not isinstance(encoded, str) or len(encoded) > (MAX_PNG_BYTES + 2) // 3 * 4:
-        raise TargetError("The computer returned an invalid screenshot.")
+def _capture_size(content: bytes, image_format: str) -> tuple[int, int]:
+    # Pillow's WebP opener creates its decoder eagerly. Parse the simple lossless
+    # container sent by the Desktop before the native codec sees any input.
+    if image_format == "WEBP":
+        if (
+            len(content) < 26
+            or content[:4] != b"RIFF"
+            or int.from_bytes(content[4:8], "little") != len(content) - 8
+            or content[8:16] != b"WEBPVP8L"
+            or content[20] != 0x2F
+        ):
+            raise ValueError("Invalid lossless WebP header")
+        chunk_size = int.from_bytes(content[16:20], "little")
+        dimensions = int.from_bytes(content[21:25], "little")
+        if chunk_size < 5 or 20 + chunk_size + (chunk_size & 1) != len(content) or dimensions >> 29:
+            raise ValueError("Invalid lossless WebP chunk")
+        return (dimensions & 0x3FFF) + 1, ((dimensions >> 14) & 0x3FFF) + 1
+    if len(content) < 33 or not content.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"):
+        raise ValueError("Invalid PNG header")
+    return int.from_bytes(content[16:20], "big"), int.from_bytes(content[20:24], "big")
+
+
+def image_value(
+    data: dict[str, Any], *, expected_size: tuple[int, int] | None = None
+) -> Image.Image:
+    key = "webp" if "webp" in data else "png"
+    encoded = data.get(key)
     try:
-        content = base64.b64decode(encoded, validate=True)
-        with Image.open(io.BytesIO(content)) as image:
-            if image.width * image.height > MAX_CAPTURE_PIXELS or image.format != "PNG":
-                raise ValueError("Invalid screenshot dimensions or format")
+        if key == "webp" and ("png" in data or preferred_image_format() != "webp"):
+            raise ValueError("Unexpected screenshot format")
+        if isinstance(encoded, str) and len(encoded) <= (MAX_SCREENSHOT_BYTES + 2) // 3 * 4:
+            content = base64.b64decode(encoded, validate=True)
+        elif isinstance(encoded, bytes):
+            content = encoded
+        else:
+            raise ValueError("Invalid encoded screenshot")
+        if len(content) > MAX_SCREENSHOT_BYTES:
+            raise ValueError("Screenshot exceeds transfer limit")
+        image_format = key.upper()
+        width, height = _capture_size(content, image_format)
+        if (
+            width < 1
+            or height < 1
+            or width * height > MAX_CAPTURE_PIXELS
+            or (expected_size is not None and (width, height) != expected_size)
+        ):
+            raise ValueError("Invalid screenshot dimensions")
+        with Image.open(io.BytesIO(content), formats=(image_format,)) as image:
+            if image.size != (width, height):
+                raise ValueError("Inconsistent screenshot dimensions")
+            if image.mode == "RGB":
+                image.load()
+                return image
             return image.convert("RGB")
-    except (ValueError, OSError) as error:
+    except (ValueError, OSError, Image.DecompressionBombError) as error:
         raise TargetError("The computer returned an invalid screenshot.") from error

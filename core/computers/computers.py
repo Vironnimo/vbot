@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 from core.config_validation import JsonConfigValidationError
 from core.utils.ids import is_safe_id, new_id
 from core.utils.logging import get_logger
-from core.utils.native_capabilities import validate_capability_ids
+from core.utils.native_capabilities import MAX_FRAME_BYTES, validate_capability_ids
 from core.utils.workers import BoundedWorkerPool
 
 from ._store import COMPUTERS_PATH, ComputerClaimError, ComputerStore, validate_description
@@ -24,7 +24,6 @@ if TYPE_CHECKING:
 
 _LOGGER = get_logger("computers")
 _STORE_WORKER = BoundedWorkerPool(name="computers", max_workers=1)
-MAX_FRAME_BYTES = 16 * 1024 * 1024
 
 
 class ComputerError(RuntimeError):

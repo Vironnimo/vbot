@@ -1140,6 +1140,103 @@ async def test_learned_image_format_preserves_pixels_animation_and_source_messag
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("path", "tool_result", "carrier"),
+    [
+        pytest.param(
+            paths.CHAT.streaming(paths.chat_sse),
+            False,
+            ("messages", 0, "content", 0, "image_url", "url"),
+            id="chat-user-image",
+        ),
+        pytest.param(
+            paths.PLATFORM,
+            True,
+            ("input", 1, "output", 1, "image_url"),
+            id="responses-tool-image",
+        ),
+        pytest.param(
+            paths.ZEN_GEMINI,
+            False,
+            ("contents", 0, "parts", 0, "inlineData"),
+            id="gemini-inline-image",
+        ),
+    ],
+)
+async def test_lossless_webp_wire_retry_replays_the_png_without_changing_retirement(
+    path: paths.RequestPath, tool_result: bool, carrier: tuple[str | int, ...]
+) -> None:
+    import base64
+    import io
+
+    from PIL import Image
+
+    from core.chat.wire_shaping import RequestImageBudget
+    from core.providers.adapter import TOOL_RESULT_CONTENT_BLOCKS_FIELD
+
+    source = io.BytesIO()
+    Image.new("RGB", (96, 48), "blue").save(source, format="PNG", compress_level=0)
+    png = base64.b64encode(source.getvalue()).decode("ascii")
+    media = [{"type": "media", "media_type": "image/png", "base64": png}]
+    if tool_result:
+        messages = [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{"id": "read-image", "name": "read", "arguments": {}}],
+            },
+            {
+                "role": "tool",
+                "id": "tool-message",
+                "tool_call_id": "read-image",
+                "content": "image",
+                TOOL_RESULT_CONTENT_BLOCKS_FIELD: media,
+            },
+        ]
+    else:
+        messages = [{"role": "user", "id": "user-message", "content": media}]
+    original = json.dumps(messages)
+    old_budget = RequestImageBudget()
+    old_budget.record_delivered(messages)
+    old_budget.shrink(messages, max_bytes=1)
+    pins = json.dumps([old_budget.take_unsaved_pin(), old_budget.take_unsaved_delivery_pin()])
+    adapter = path.adapter()
+    with respx.mock, caller_owns_retries():
+        route = respx.post(path.url).mock(
+            side_effect=[
+                _rejection(415, _error("Unsupported image format: image/webp")),
+                path.success(),
+                path.success(),
+            ]
+        )
+        for _ in range(2):
+            await paths.request(adapter, path, {}, messages)
+        first, retry, later = [_sent(call.request, carrier) for call in route.calls]
+
+    if isinstance(first, dict):
+        assert first["mimeType"] == "image/webp"
+        webp = first["data"]
+        assert retry == later == {"mimeType": "image/png", "data": png}
+    else:
+        assert first.startswith("data:image/webp;base64,")
+        webp = first.split(",", 1)[1]
+        assert retry == later == "data:image/png;base64," + png
+    assert len(webp) < len(png)
+    with (
+        Image.open(io.BytesIO(base64.b64decode(webp))) as actual,
+        Image.open(source) as expected,
+    ):
+        assert actual.size == expected.size and actual.tobytes() == expected.tobytes()
+    assert json.dumps(messages) == original
+    restored = RequestImageBudget()
+    restored.restore(*json.loads(pins))
+    result = restored.project(json.loads(original))
+    retired = result[1][TOOL_RESULT_CONTENT_BLOCKS_FIELD] if tool_result else result[0]["content"]
+    assert retired[0]["type"] == "text"
+    await adapter.aclose()
+
+
+@pytest.mark.asyncio
 async def test_gateway_413_measures_the_uploaded_body_and_only_preflights_recoverable_requests():
     from core.providers.adapter import request_body_recovery
     from core.providers.errors import ProviderRequestTooLargeError

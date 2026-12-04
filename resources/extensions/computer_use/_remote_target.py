@@ -16,6 +16,7 @@ from ._remote_wire import (
     display_data,
     display_value,
     image_value,
+    preferred_image_format,
     snapshot_data,
     snapshot_value,
     window_data,
@@ -174,11 +175,18 @@ class RemoteDesktopTarget:
                 snapshot=snapshot_data(observed),
                 visible=visible,
                 size=list(size),
-            )
+                image_format=preferred_image_format(),
+            ),
+            expected_size=size,
         )
 
     def capture(self, display: Display) -> Image.Image:
-        return image_value(self._call("capture", display=display_data(display)))
+        return image_value(
+            self._call(
+                "capture", display=display_data(display), image_format=preferred_image_format()
+            ),
+            expected_size=(display.width, display.height),
+        )
 
     def windows(self) -> list[WindowInfo]:
         windows = [window_value(item) for item in self._call("windows")["value"]]

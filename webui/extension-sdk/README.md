@@ -68,7 +68,9 @@ mount(Page, { target: document.getElementById('app') });
 ```
 
 Run `npx vite build`. The output uses relative, hashed assets, so it can be served
-from vBot's owner-bound asset route. Register `web/page.html` as the page entry.
+from vBot's owner-bound asset route. Package the generated `.gz` files alongside
+their hashed JavaScript and CSS originals for negotiated delivery. Register
+`web/page.html` as the page entry.
 
 ## Public imports and lifecycle
 

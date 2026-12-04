@@ -1034,7 +1034,7 @@ describe('ChatComposer', () => {
 
     it('keeps completed attachments with their original Session across composer mounts', async () => {
       uploadAttachment.mockResolvedValue(
-        uploaded('attachment-file-1', 'brief.pdf', 'application/pdf'),
+        uploaded('attachment-file-1', 'diagram.png', 'image/png'),
       );
       const first = {
         draftKey: 'agent-one::session-one',
@@ -1042,7 +1042,7 @@ describe('ChatComposer', () => {
       };
       composer.mount(first);
       await selectFilesFromPicker(
-        new File(['pdf-content'], 'brief.pdf', { type: 'application/pdf' }),
+        new File(['image-content'], 'diagram.png', { type: 'image/png' }),
       );
       expect(attachments()).toHaveLength(1);
 
@@ -1057,15 +1057,24 @@ describe('ChatComposer', () => {
       const onSendMessage = vi.fn().mockResolvedValue(true);
       composer.mount({ ...first, onSendMessage });
       expect(attachments()).toHaveLength(1);
+      expect(
+        document.querySelector('.attachment-thumb').getAttribute('src'),
+      ).toBe('/api/attachments/attachment-file-1?w=320');
+      expect(document.querySelector('.attachment-hover-image')).toBeNull();
+      document.querySelector('.attachment-thumb-trigger').focus();
+      flushSync();
+      expect(
+        document.querySelector('.attachment-hover-image').getAttribute('src'),
+      ).toBe('/api/attachments/attachment-file-1?w=640');
       submitComposer();
       await settle();
 
       expect(onSendMessage).toHaveBeenCalledWith([
         {
-          type: 'file',
+          type: 'media',
           attachment_id: 'attachment-file-1',
-          filename: 'brief.pdf',
-          media_type: 'application/pdf',
+          filename: 'diagram.png',
+          media_type: 'image/png',
         },
       ]);
     });

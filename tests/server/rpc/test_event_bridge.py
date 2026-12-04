@@ -7,16 +7,12 @@ import logging
 from collections import OrderedDict
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
-from threading import get_ident
 from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
 
 from core.activity import IDLE, FinishedWork, SessionActivityState, WaitingFor
-from core.chat import ChatMessage
-from core.chat.output_files import AssistantFileReference
 from core.runs import (
     ASSISTANT_OUTPUT_EVENT,
     COMPACTION_ABORTED_EVENT,
@@ -24,12 +20,15 @@ from core.runs import (
     COMPACTION_STARTED_EVENT,
     MODEL_STEP_USAGE_EVENT,
     PROVIDER_REQUEST_STATUS_EVENT,
+    REASONING_EVENT,
     RUN_COMPLETED_EVENT,
     RUN_FAILED_EVENT,
     RUN_INTERRUPTED_EVENT,
     RUN_STARTED_EVENT,
     STREAM_ATTEMPT_RESTARTED_EVENT,
     TOOL_CALL_OUTPUT_EVENT,
+    TOOL_CALL_RESULT_EVENT,
+    TOOL_CALL_STARTED_EVENT,
     USER_MESSAGE_EVENT,
     Run,
     RunEvent,
@@ -195,6 +194,7 @@ _CHANGE_STATS = {
                 "context_usage": _CONTEXT_USAGE,
                 "timing": _TIMING,
                 "change_stats": _CHANGE_STATS,
+                "iteration_count": 3,
             },
             {
                 "status": "completed",
@@ -203,6 +203,7 @@ _CHANGE_STATS = {
                 "context_usage": _CONTEXT_USAGE,
                 "timing": _TIMING,
                 "change_stats": _CHANGE_STATS,
+                "iteration_count": 3,
             },
             (),
             id="completed-with-usage",
@@ -320,45 +321,101 @@ async def test_progress_events_bridge_as_run_output(event_type: str, payload: Js
 
 
 @pytest.mark.asyncio
-async def test_server_event_projects_assistant_file_reference(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+async def test_shared_bus_only_projects_queue_and_tool_facts(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    image = tmp_path / "bridge.png"
-    image.write_bytes(b"\x89PNG\r\n\x1a\nimage")
-    marker = f"file:{image}"
-    message = ChatMessage.assistant(
-        model="provider/model",
-        content=marker,
-        output_files=[
-            AssistantFileReference(
-                line_index=0, path=str(image.resolve()), start_index=0, end_index=len(marker)
-            )
-        ],
+    event_bus = ServerEventBus()
+    run = Run(run_id="run-one", agent_id="agent-1", session_id="session-1")
+    message = {"role": "assistant", "content": "answer", "output_files": [{"path": "file"}]}
+    call = {"id": "call-one", "name": "bash"}
+    display = {"media_files": [{"path": "file", "kind": "image"}]}
+    run.emit(USER_MESSAGE_EVENT, {"message": {"role": "user", "content": "original"}})
+    run.emit(ASSISTANT_OUTPUT_EVENT, {"message": message})
+    run.emit(REASONING_EVENT, {"message": {**message, "reasoning": "reasoning"}})
+    run.emit(
+        USER_MESSAGE_EVENT,
+        {"queue_item_id": "queued-one", "message": {"role": "user", "content": "steer"}},
     )
-    event = _event(ASSISTANT_OUTPUT_EVENT, {"message": message.to_dict()})
+    run.emit(
+        TOOL_CALL_STARTED_EVENT,
+        {"tool_call": {**call, "arguments": {"command": "output"}}, "display": display},
+    )
+    run.emit(
+        TOOL_CALL_RESULT_EVENT,
+        {"tool_call": call, "result": {"ok": True, "data": {"text": "output"}}, "display": display},
+    )
+    run.emit(RUN_COMPLETED_EVENT, {"status": "completed"})
+    delivery = FileDelivery()
 
-    delivery = FileDelivery(secret=b"bridge-secret")
-    event_loop_thread = get_ident()
-    project_message = delivery.project_message
-    worker_reads: list[int] = []
+    def unexpected_file_projection(_record: JsonObject) -> JsonObject:
+        pytest.fail("The shared bus projected transcript files")
 
-    def checked_projection(value: JsonObject) -> JsonObject:
-        if value.get("output_files") or value.get("media_files"):
-            worker_reads.append(get_ident())
-            assert get_ident() != event_loop_thread
-        return project_message(value)
+    monkeypatch.setattr(delivery, "project_message", unexpected_file_projection)
+    await _publish_run_events(event_bus, run, file_delivery=delivery)
+    assert [
+        (event["payload"]["run_event_type"], event["payload"]["output"])
+        for event in event_bus.events
+        if event["type"] == "run_output"
+    ] == [
+        (USER_MESSAGE_EVENT, {"queue_item_id": "queued-one"}),
+        (TOOL_CALL_STARTED_EVENT, {"tool_call": call}),
+        (TOOL_CALL_RESULT_EVENT, {"tool_call": call, "status": "success"}),
+    ]
 
-    monkeypatch.setattr(delivery, "project_message", checked_projection)
-    event.payload["display"] = {"media_files": [{"path": str(image), "kind": "image"}]}
-    summary = await _server_event_from_run_event(event, file_delivery=delivery)
 
-    assert len(worker_reads) == 2
-    assert summary["payload"]["output"]["display"]["media"][0]["url"].startswith("/api/files/")
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "result", "display", "status"),
+    [
+        ("bash", {"ok": True, "data": {"status": "stopped"}}, {}, "cancelled"),
+        ("execute_code", {"ok": True, "data": {"status": "timed_out"}}, {}, "failed"),
+        (
+            "read",
+            {"ok": True, "data": {}},
+            {"details": [{"type": "notice", "level": "error", "text": "partial result"}]},
+            "partial",
+        ),
+        ("test", "unstructured output", {}, None),
+    ],
+)
+async def test_shared_bus_summarizes_tool_outcomes(
+    name: str, result: Any, display: JsonObject, status: str | None
+) -> None:
+    call = {"id": "call-one", "name": name}
+    summary = await _server_event_from_run_event(
+        _event(TOOL_CALL_RESULT_EVENT, {"tool_call": call, "result": result, "display": display})
+    )
+    expected: JsonObject = {"tool_call": call}
+    if status is not None:
+        expected["status"] = status
+    assert summary["payload"]["output"] == expected
 
-    serialized = str(summary)
-    assert "output_files" not in serialized
-    assert str(image) not in serialized
-    assert "![bridge.png](/api/files/" in summary["payload"]["output"]["message"]["content"]
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("autoplay", [True, False, None], ids=["autoplay", "manual", "failed"])
+async def test_speech_result_keeps_playback_facts(autoplay: bool | None) -> None:
+    call = {"id": "call-speech", "name": "generate_speech"}
+    artifact: JsonObject = {"kind": "speech", "url": "/api/speech/artifacts/aud-one"}
+    result = (
+        {
+            "ok": True,
+            "data": {"artifact": {**artifact, "autoplay": autoplay, "path": "/local/audio"}},
+        }
+        if autoplay is not None
+        else {"ok": False, "error": {"message": "failed"}}
+    )
+    summary = await _server_event_from_run_event(
+        _event(TOOL_CALL_RESULT_EVENT, {"tool_call": call, "result": result})
+    )
+    expected: JsonObject = {
+        "tool_call": call,
+        "status": "failed" if autoplay is None else "success",
+    }
+    if autoplay is not None:
+        if not autoplay:
+            artifact["autoplay"] = False
+        expected["result"] = {"ok": True, "data": {"artifact": artifact}}
+    assert summary["payload"]["output"] == expected
 
 
 @pytest.mark.parametrize(
@@ -428,18 +485,7 @@ async def test_run_timeline_bridges_lifecycle_events_and_invalidates_its_exact_s
     if run.history_edit:
         run.emit(USER_MESSAGE_EVENT, {"message": {"role": "user", "content": "replacement"}})
     run.emit(TOOL_CALL_OUTPUT_EVENT, {"tool_call_id": "call-1", "text": "streamed"})
-    # A recorded widget id cannot be encoded, but the message and its Run
-    # must reach accessors. The internal reference never becomes a fallback.
-    run.emit(
-        ASSISTANT_OUTPUT_EVENT,
-        {
-            "message": {
-                "content": "Still here",
-                "widget_reference": {"id": "\ud800", "title": "Old widget"},
-                "reasoning_meta": {"private": True},
-            }
-        },
-    )
+    run.emit(ASSISTANT_OUTPUT_EVENT, {"message": {"content": "Only on the timeline"}})
     run.emit(terminal_type, {"status": terminal_type.removeprefix("run_")})
 
     await _publish_run_events(event_bus, run, file_delivery=FileDelivery())
@@ -451,17 +497,15 @@ async def test_run_timeline_bridges_lifecycle_events_and_invalidates_its_exact_s
         replacement = lifecycle.pop(1)
         assert replacement["run_event_type"] == USER_MESSAGE_EVENT
         assert replacement["history"] == "replaced"
+        assert "output" not in replacement
     # Process output deltas stream over SSE only.
     assert [payload["run_event_type"] for payload in lifecycle] == [
         RUN_STARTED_EVENT,
-        ASSISTANT_OUTPUT_EVENT,
         terminal_type,
     ]
-    assert lifecycle[1]["output"] == {"message": {"content": "Still here"}}
     assert all(payload.items() >= lifecycle_fields.items() for payload in lifecycle)
     assert lifecycle[0].get("schedule_id") == lifecycle[-1].get("schedule_id") == run.schedule_id
     assert "history" not in lifecycle[-1]
-    assert "schedule_id" not in lifecycle[1]
     assert [event["payload"] for event in event_bus.events[-2:]] == [
         {"kind": "debug_traces"},
         {
@@ -588,7 +632,7 @@ async def test_run_bridge_recovers_lag_during_projection(
             run.emit(TOOL_CALL_OUTPUT_EVENT, {"text": str(index)})
         if phase == "live":
             assert run.subscriber_count == 1
-        run.emit(ASSISTANT_OUTPUT_EVENT, {"message": {"content": "Finished output"}})
+        run.emit(MODEL_STEP_USAGE_EVENT, {"usage": {"output_tokens": 1}})
         if complete_during_projection:
             # Completion also compacts retained events before replay can catch up.
             run.mark_completed("done")

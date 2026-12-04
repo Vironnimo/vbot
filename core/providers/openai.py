@@ -13,11 +13,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-import re
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import aclosing
 from dataclasses import replace
-from functools import partial
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast, override
 
 import httpx
@@ -103,6 +101,7 @@ from core.providers.http import (
     PROVIDER_NON_STREAMING_READ_TIMEOUT_SECONDS,
     HttpErrorStatusHandler,
     PreparedRequest,
+    RequestPlan,
     classify_http_status,
     connect_streaming_with_retry,
     format_http_error_detail,
@@ -154,16 +153,8 @@ __all__ = [
 
 _LOGGER = get_logger("providers.openai")
 
-RESPONSES_ZSTD_MIN_BYTES = 32 * 1024
-"""A Responses HTTP request body at least this large is sent zstd-compressed, like
-OpenAI's Codex client sends its bodies; a smaller one uploads in milliseconds."""
-
-_COMPRESSION_REJECTION = re.compile(r"content[- ]encoding|zstd|compress|unsupported encoding")
-"""How a 400 names the request encoding it rejects (lowercased)."""
-
-
-class _CompressedBodyRejectedError(Exception):
-    """The backend refused a zstd request body; resend it uncompressed."""
+_PLATFORM_ZSTD_MAX_RATIO = 100
+"""Platform Responses rejects a zstd body expanding to more than 100 times its size."""
 
 
 class OpenAIAdapter(OpenAICompatibleAdapter):
@@ -586,7 +577,7 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
             lambda request: self._post_json(
                 RESPONSES_POLICY_ENDPOINT, request, request_headers=request_headers
             ),
-            replace(self._request_plan(messages, model_id, build), may_compress=True),
+            self._responses_request_plan(messages, model_id, build),
             wire=self.wire,
             model_id=model_id,
             provider_label=self._config.id,
@@ -774,9 +765,8 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
             )
 
         plan = replace(
-            self._request_plan(messages, model_id, build),
+            self._responses_request_plan(messages, model_id, build),
             plain_available=self._connection_mode != CODEX_RESPONSES_MODE,
-            may_compress=True,
         )
         if self._tries_websocket(cache_scope_id, conversation_id):
             plan = replace(plan, lazy_body=True, digest=responses_request_digest)
@@ -884,6 +874,27 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
             response_headers=response_headers,
         )
 
+    def _responses_request_plan(
+        self,
+        messages: list[dict[str, Any]],
+        model_id: str,
+        build: Callable[[], dict[str, Any]],
+    ) -> RequestPlan:
+        max_ratio = (
+            _PLATFORM_ZSTD_MAX_RATIO
+            if self._config.id == "openai" and self._connection_mode != CODEX_RESPONSES_MODE
+            else None
+        )
+        return replace(
+            self._request_plan(messages, model_id, build),
+            compression=self._request_body_compression(
+                model_id,
+                default_encoding="zstd",
+                max_ratio=max_ratio,
+                retry_uncompressed_header="x-openai-retry-uncompressed",
+            ),
+        )
+
     async def _post_json(
         self,
         endpoint_path: str,
@@ -894,28 +905,21 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
     ) -> dict[str, Any]:
         """POST one request and decode its reply; a large Responses body goes compressed."""
 
-        def post(
-            body: bytes,
-            build_headers: Callable[[], Awaitable[dict[str, str]]],
-            handle_error_status: HttpErrorStatusHandler,
-        ) -> Awaitable[dict[str, Any]]:
-            return post_json_with_retry(
-                self._client,
-                endpoint_path,
-                body,
-                build_headers=build_headers,
-                handle_error_status=handle_error_status,
-                provider_context="OpenAI provider",
-                auth_recovery=OAuthRequestRecovery(self._token_getter, self._auth_config),
-            )
+        async def attempt_headers() -> dict[str, str]:
+            return {
+                **await self._build_headers(cache_scope_id),
+                **request.headers,
+                **request_headers,
+            }
 
-        return await self._send_body(
-            post,
+        return await post_json_with_retry(
+            self._client,
             endpoint_path,
             request,
-            headers={**request.headers, **request_headers},
-            build_headers=partial(self._build_headers, cache_scope_id),
+            build_headers=attempt_headers,
             handle_error_status=self._handle_error_status,
+            provider_context="OpenAI provider",
+            auth_recovery=OAuthRequestRecovery(self._token_getter, self._auth_config),
         )
 
     async def _connect_stream(
@@ -929,101 +933,17 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
     ) -> httpx.Response:
         """Establish one streaming POST; a large Responses body goes compressed."""
 
-        def connect(
-            body: bytes,
-            build_headers: Callable[[], Awaitable[dict[str, str]]],
-            handle_error_status: HttpErrorStatusHandler,
-        ) -> Awaitable[httpx.Response]:
-            return connect_streaming_with_retry(
-                self._client,
-                endpoint_path,
-                body,
-                build_headers=build_headers,
-                handle_error_status=handle_error_status,
-                auth_recovery=OAuthRequestRecovery(self._token_getter, self._auth_config),
-            )
+        async def attempt_headers() -> dict[str, str]:
+            return {**await build_headers(), **request.headers, **request_headers}
 
-        return await self._send_body(
-            connect,
+        return await connect_streaming_with_retry(
+            self._client,
             endpoint_path,
             request,
-            headers={**request.headers, **request_headers},
-            build_headers=build_headers,
+            build_headers=attempt_headers,
             handle_error_status=handle_error_status or self._handle_stream_error_status,
+            auth_recovery=OAuthRequestRecovery(self._token_getter, self._auth_config),
         )
-
-    async def _send_body[T](
-        self,
-        send: Callable[
-            [bytes, Callable[[], Awaitable[dict[str, str]]], HttpErrorStatusHandler],
-            Awaitable[T],
-        ],
-        endpoint_path: str,
-        request: PreparedRequest,
-        *,
-        headers: Mapping[str, str],
-        build_headers: Callable[[], Awaitable[dict[str, str]]],
-        handle_error_status: HttpErrorStatusHandler,
-    ) -> T:
-        """Send ``request``'s body with ``send``, zstd-compressed when it is a large Responses body.
-
-        A Responses body (Codex or Platform, which documents ``Content-Encoding:
-        zstd`` for ``POST /v1/responses``) of at least ``RESPONSES_ZSTD_MIN_BYTES``
-        is compressed once, off the Event Loop, and every attempt resends those
-        bytes. When the backend rejects the encoding (HTTP 415, a 400 naming it,
-        or ``x-openai-retry-uncompressed: true``), the request is sent once more
-        uncompressed and the Connection's later bodies stay uncompressed.
-        """
-
-        async def attempt_headers(extra: Mapping[str, str]) -> dict[str, str]:
-            return {**await build_headers(), **extra}
-
-        body = await request.encode_body()
-        if (
-            endpoint_path == self._responses_endpoint
-            and len(body) >= RESPONSES_ZSTD_MIN_BYTES
-            and self._responses_transports.compresses_requests(self._responses_connection)
-        ):
-            compressed_headers = {**headers, "Content-Encoding": "zstd"}
-            try:
-                return await send(
-                    await request.zstd_body(),
-                    partial(attempt_headers, compressed_headers),
-                    partial(
-                        self._handle_compressed_error_status,
-                        handle_error_status=handle_error_status,
-                    ),
-                )
-            except _CompressedBodyRejectedError as rejected:
-                self._responses_transports.stop_compressing_requests(self._responses_connection)
-                _LOGGER.warning(
-                    "%s rejected a zstd request body (%s); sending uncompressed",
-                    endpoint_path,
-                    rejected,
-                )
-                request_attempt_restarted()
-        return await send(
-            body,
-            partial(attempt_headers, headers),
-            handle_error_status,
-        )
-
-    def _handle_compressed_error_status(
-        self,
-        status_code: int,
-        error_body: str,
-        response_headers: httpx.Headers,
-        *,
-        handle_error_status: HttpErrorStatusHandler,
-    ) -> None:
-        """Tell a rejected request encoding from any other error of a compressed request."""
-        if (
-            status_code == 415
-            or response_headers.get("x-openai-retry-uncompressed", "").strip().lower() == "true"
-            or (status_code == 400 and _COMPRESSION_REJECTION.search(error_body.lower()))
-        ):
-            raise _CompressedBodyRejectedError(f"HTTP {status_code}")
-        handle_error_status(status_code, error_body, response_headers)
 
     async def _stream_responses(
         self,

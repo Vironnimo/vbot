@@ -9,6 +9,7 @@ the full aggregate body (streaming or not) under ``response.body`` and no
 
 from __future__ import annotations
 
+import gzip
 import threading
 from compression import zstd
 from pathlib import Path
@@ -106,24 +107,32 @@ class TestFullCycle:
         assert _latest_trace(store)["response"]["body"] == "upstream failed"
 
     @pytest.mark.parametrize(
-        ("body", "recorded"),
+        ("encoding", "body", "recorded"),
         [
-            pytest.param(zstd.compress(b'{"model":"gpt-5"}'), '{"model":"gpt-5"}', id="zstd"),
-            pytest.param(b"not zstd", "not zstd", id="undecodable"),
+            pytest.param(
+                "zstd", zstd.compress(b'{"model":"gpt-5"}'), '{"model":"gpt-5"}', id="zstd"
+            ),
+            pytest.param(
+                "gzip", gzip.compress(b'{"model":"gpt-5"}'), '{"model":"gpt-5"}', id="gzip"
+            ),
+            pytest.param("zstd", b"not zstd", "not zstd", id="invalid-zstd"),
+            pytest.param("gzip", b"not gzip", "not gzip", id="invalid-gzip"),
         ],
     )
-    def test_a_zstd_request_body_is_recorded_as_the_payload_sent(
-        self, recorder, store, body, recorded
+    def test_a_compressed_request_body_is_recorded_as_the_payload_sent(
+        self, recorder, store, encoding, body, recorded
     ):
         capture = recorder.begin_capture(
             method="POST",
             url="https://api.example.com/v1/responses",
-            headers={"Content-Encoding": "zstd"},
+            headers={"Content-Encoding": encoding},
             body=body,
         )
         capture.finalize()
 
-        assert _latest_trace(store)["request"]["body"] == recorded
+        trace = _latest_trace(store)["request"]
+        assert trace["body"] == recorded
+        assert trace["headers"]["Content-Encoding"] == encoding
 
     def test_body_limit_keeps_the_start_of_each_body_and_counts_the_rest(self, store):
         recorder = ProviderDebugRecorder(store, body_limit=4)

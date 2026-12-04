@@ -5,6 +5,8 @@
   import { t, activeLocaleTag } from '$lib/i18n.js';
   import { tooltip } from '$lib/tooltip.js';
   import Badge from '../ui/Badge.svelte';
+  import Banner from '../ui/Banner.svelte';
+  import Button from '../ui/Button.svelte';
   import DataTable from '../ui/DataTable.svelte';
   import InfoHint from '../ui/InfoHint.svelte';
   import TabList from '../ui/TabList.svelte';
@@ -56,6 +58,10 @@
     // The report's series bucket: `day`, or `hour` for a short window.
     bucket = 'day',
     metric = $bindable('cost'),
+    recentCallsOpen = $bindable(false),
+    recentCalls = null,
+    recentCallsError = '',
+    onRetryRecentCalls,
   } = $props();
 
   const SPEED_DIMENSIONS = new Set(['model', 'provider']);
@@ -530,32 +536,44 @@
     </div>
   </details>
 
-  <details class="stats-disclosure">
+  <details class="stats-disclosure" bind:open={recentCallsOpen}>
     <summary>{t('statistics.cost.recent')}</summary>
     <div class="stats-disclosure__body">
       <p class="stats-note">{t('statistics.cost.recentHint')}</p>
-      <DataTable
-        columns={callColumns}
-        rows={section.recent_calls ?? []}
-        rowKey={(row) => row}
-        ariaLabel={t('statistics.cost.recent')}
-        limit={15}
-        filter={{
-          text: (row) =>
-            [
-              row.model,
-              modelCallKindLabel(row.kind),
-              row.session_title,
-              row.session_id,
-              agentFilterText(row.agent_id),
-            ]
-              .filter(Boolean)
-              .join(' '),
-          label: t('statistics.usage.filterCalls'),
-        }}
-        emptyText={t('statistics.empty')}
-        dense
-      />
+      {#if recentCallsError}
+        <Banner variant="error">
+          {recentCallsError}
+          <Button variant="tertiary" onClick={onRetryRecentCalls}
+            >{t('common.retry')}</Button
+          >
+        </Banner>
+      {/if}
+      {#if recentCalls !== null}
+        <DataTable
+          columns={callColumns}
+          rows={recentCalls}
+          rowKey={(row) => row}
+          ariaLabel={t('statistics.cost.recent')}
+          limit={15}
+          filter={{
+            text: (row) =>
+              [
+                row.model,
+                modelCallKindLabel(row.kind),
+                row.session_title,
+                row.session_id,
+                agentFilterText(row.agent_id),
+              ]
+                .filter(Boolean)
+                .join(' '),
+            label: t('statistics.usage.filterCalls'),
+          }}
+          emptyText={t('statistics.empty')}
+          dense
+        />
+      {:else if !recentCallsError}
+        <p class="stats-note" role="status">{t('common.loading')}</p>
+      {/if}
     </div>
   </details>
 

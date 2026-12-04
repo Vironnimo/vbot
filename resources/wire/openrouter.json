@@ -12,6 +12,9 @@
       "floor": ["none", "minimal", "low", "medium", "high", "xhigh"]
     }
   },
+  "connections": {
+    "api-key": {"request": {"options": {"body_encoding": "gzip"}}}
+  },
   "protocols": {
     "chat_completions": {
       "request": {"output_limit_field": null},

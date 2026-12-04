@@ -8,6 +8,8 @@ import time
 from collections import deque
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from email import policy
+from email.parser import BytesParser
 from types import SimpleNamespace
 from typing import Any
 
@@ -37,6 +39,22 @@ def tone(seconds: float, rate: int, *, amplitude: int = SPEECH_AMPLITUDE) -> np.
 
 def silence(seconds: float, rate: int) -> np.ndarray:
     return np.zeros(round(seconds * rate), dtype=np.int16)
+
+
+def uploaded_audio_part(request: httpx.Request) -> tuple[str, bytes]:
+    """Read the single binary audio file from the request's multipart form."""
+    content_type = request.headers["content-type"].encode("ascii")
+    message = BytesParser(policy=policy.default).parsebytes(
+        b"Content-Type: " + content_type + b"\r\n\r\n" + request.content
+    )
+    (part,) = (
+        part
+        for part in message.iter_parts()
+        if part.get_param("name", header="Content-Disposition") == "file"
+    )
+    audio = part.get_payload(decode=True)
+    assert isinstance(audio, bytes)
+    return part.get_content_type(), audio
 
 
 # -- sounddevice ---------------------------------------------------------------------

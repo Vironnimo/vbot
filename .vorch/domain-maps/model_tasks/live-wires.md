@@ -2,6 +2,8 @@
 
 Read when changing the OpenAI, xAI or Google Live wire, adding a Live provider, or probing the backend. The provider-neutral contract (`LiveWire`, normalized `Wire*` events, media descriptors) is `core/model_tasks/_live_wire.py`; registration in `_PROVIDER_WIRES` (`live.py`) is described in `model_tasks/live.md` -> Ownership.
 
+Outbound Provider WebSocket text frames use compact UTF-8 JSON. Frame contents and send order follow each Provider's wire contract below.
+
 `PlaybackReceipt` (publicly available through `live.py`) validates owner-socket uint32 positions and boolean flags before core admission. Its confirmed-prefix rule clamps to produced samples without regressing earlier confirmation; generation zero can report initial readiness, while retired generations can only complete their pending clear. The call and both wires pass the same receipt through to the xAI state owner.
 
 Live Usage applies the per-request token bound from `../usage.md` to each Google turn and xAI response before adding it to the call. Larger call totals retain their validated subtotals. OpenAI reports cumulative snapshots. An invalid counter in a later snapshot retains the last valid measurement for that field.

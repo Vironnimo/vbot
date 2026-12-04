@@ -265,6 +265,15 @@ class AgentResponseDefaults:
             cache(partial(_local_context_windows, state)),
         )
 
+    def inherited_payload(self) -> JsonObject:
+        """The settings an operator sees while the Agent inherits them."""
+        return {
+            "tool_access_default": copy.deepcopy(self.agent.tool_access),
+            "allowed_skills_default": list(self.agent.allowed_skills),
+            "tool_loading_default": self.tool_loading,
+            "permission_rules_default": self.permission_rules,
+        }
+
 
 def _agent_response(
     state: Any,
@@ -273,6 +282,7 @@ def _agent_response(
     *,
     placement: Any = None,
     defaults: AgentResponseDefaults | None = None,
+    include_shared_defaults: bool = True,
 ) -> JsonObject:
     """Build an Identity Agent's payload.
 
@@ -315,10 +325,7 @@ def _agent_response(
         ),
         "tool_access": agent.tool_access.to_dict(),
         "allowed_skills": list(agent.allowed_skills),
-        # The shared defaults an Agent follows while ``config.tool_access`` or
-        # ``config.allowed_skills`` is ``None``.
-        "tool_access_default": copy.deepcopy(defaults.agent.tool_access),
-        "allowed_skills_default": list(defaults.agent.allowed_skills),
+        **(defaults.inherited_payload() if include_shared_defaults else {}),
         "excluded_skills": list(getattr(agent, "excluded_skills", ()) or ()),
         "context_commands": list(getattr(agent, "context_commands", ()) or ()),
         "tools": dict(getattr(agent, "tools", {})),
@@ -334,15 +341,11 @@ def _agent_response(
         # On-demand Tools the Agent runs with, its own parts filled in from the shared
         # default (``config.tool_loading`` holds its own); ``None`` while neither sets one.
         "tool_loading": _tool_loading_payload(agent),
-        # What the Agent inherits for each part it does not set, both parts complete.
-        "tool_loading_default": defaults.tool_loading,
         # The Permission Rules the Agent runs with, its own parts filled in from the
         # shared default (``config.permission_rules`` holds its own); ``None`` is full
         # access. Built-in Agents always have full access.
         "permission_profile": getattr(persisted, "permission_profile", None),
         "permission_rules": effective["permission_rules"]["value"],
-        # What the Agent inherits for each part it does not set; ``None`` for nothing.
-        "permission_rules_default": defaults.permission_rules,
         # ``None`` while the Agent has no current Session (a new conversation).
         "current_session_id": agent.current_session_id or None,
         "context_window": resolve_agent_context_window(
@@ -401,43 +404,51 @@ def _model_response(
     *,
     provider_config: Any = None,
     local_context_windows: Any = None,
+    compact: bool = False,
 ) -> JsonObject:
-    return {
+    capabilities = model.capabilities
+    response: JsonObject = {
         "id": f"{provider_id}/{model.model_id}",
         "provider_id": provider_id,
         "model_id": model.model_id,
         "name": model.name,
         "capabilities": {
-            "vision": model.capabilities.vision,
-            "tools": model.capabilities.tools,
-            "json_mode": model.capabilities.json_mode,
+            "vision": capabilities.vision,
+            "tools": capabilities.tools,
             "reasoning": {
-                "supported": model.capabilities.reasoning.supported,
-                "control": model.capabilities.reasoning.control,
-                "levels": list(model.capabilities.reasoning.levels),
-                "mandatory": model.capabilities.reasoning.mandatory,
+                "supported": capabilities.reasoning.supported,
+                "control": capabilities.reasoning.control,
+                "levels": list(capabilities.reasoning.levels),
+                "mandatory": capabilities.reasoning.mandatory,
             },
-            "input_modalities": list(model.capabilities.input_modalities),
-            "output_modalities": list(model.capabilities.output_modalities),
-            "supported_parameters": list(model.capabilities.supported_parameters),
-            "task_types": list(model.capabilities.task_types),
+            "input_modalities": list(capabilities.input_modalities),
+            "task_types": list(capabilities.task_types),
         },
         "context_window": model.context_window,
-        # The window vBot actually budgets against: resolved (user-set/capped)
-        # for flagged-local models, else the raw window (null when unknown) —
-        # the picker suitability filter consumes this field.
-        "effective_context_window": _effective_context_window_field(
-            provider_id, model, provider_config, local_context_windows
-        ),
-        # Explicit locality flag (refresh-stamped metadata) so the WebUI can
-        # list local models in the context editor without inferring from windows.
-        "local": model_is_local(model.metadata),
         "max_output_tokens": model.max_output_tokens,
         "connections": list(model.connections),
-        # Shown as hints next to the sampling settings; never sent on their own.
-        "recommended_temperature": model.recommended_temperature,
-        "recommended_top_p": model.recommended_top_p,
     }
+    if not compact:
+        response["capabilities"].update(
+            json_mode=capabilities.json_mode,
+            output_modalities=list(capabilities.output_modalities),
+            supported_parameters=list(capabilities.supported_parameters),
+        )
+    # The window vBot budgets against can differ from the advertised local limit.
+    effective_window = _effective_context_window_field(
+        provider_id, model, provider_config, local_context_windows
+    )
+    if not compact or effective_window != model.context_window:
+        response["effective_context_window"] = effective_window
+    local = model_is_local(model.metadata)
+    if not compact or local:
+        response["local"] = local
+    # Shown as hints next to the sampling settings; zero is a valid recommendation.
+    if not compact or model.recommended_temperature is not None:
+        response["recommended_temperature"] = model.recommended_temperature
+    if not compact or model.recommended_top_p is not None:
+        response["recommended_top_p"] = model.recommended_top_p
+    return response
 
 
 def _model_detail_response(
@@ -465,13 +476,14 @@ def _model_detail_response(
     return response
 
 
-def _wire_status_response(status: str, verification: Any) -> JsonObject:
+def _wire_status_response(status: str, verification: Any, *, compact: bool = False) -> JsonObject:
     """Return how far vBot trusts one Connection's wire profile of a Model."""
 
-    return {
-        "wire_status": status,
-        "verified_at": verification.date if verification is not None else None,
-    }
+    result: JsonObject = {"wire_status": status}
+    verified_at = verification.date if verification is not None else None
+    if not compact or verified_at is not None:
+        result["verified_at"] = verified_at
+    return result
 
 
 def _wire_profile_detail_response(profile: Any, learned: Any) -> JsonObject:

@@ -22,7 +22,8 @@ from core.providers.errors import (
     ProviderTimeoutError,
     ProviderUsageLimitError,
 )
-from core.providers.openai import RESPONSES_ZSTD_MIN_BYTES, OpenAIAdapter, ResponsesTransports
+from core.providers.http import COMPRESSED_BODY_MIN_BYTES, ProviderHTTPTransports
+from core.providers.openai import OpenAIAdapter
 from core.utils.retry import caller_owns_retries
 from tests.core.chat.assistant_turn_test_support import (
     assistant_turn_from_response,
@@ -45,6 +46,7 @@ from .openai_test_support import (
 )
 
 MODEL_ID = "gpt-5.6-terra"
+_LARGE_TEXT = "".join(f"Synthetic line number {index}. " for index in range(1_500))
 
 
 async def _collect(adapter: OpenAIAdapter, **kwargs: Any) -> list[dict[str, Any]]:
@@ -258,7 +260,7 @@ async def test_http_500_retries_only_stream_establishment(
     factory = codex_adapter if subscription else platform_adapter
     adapter = factory(responses_websocket_connect=connector)
     context = {"conversation_id": "coder:session"} if websocket else {}
-    messages = _user_messages("A" * RESPONSES_ZSTD_MIN_BYTES) if compressed else SAMPLE_MESSAGES
+    messages = _user_messages(_LARGE_TEXT) if compressed else SAMPLE_MESSAGES
     try:
         with respx.mock, caller_owns_retries():
             route = respx.post(url).mock(
@@ -410,7 +412,7 @@ async def test_large_responses_http_bodies_are_zstd_compressed_once_for_every_at
         return compress(body)
 
     monkeypatch.setattr(http_module, "_zstd_compress", counting_compress)
-    text = "x" * (RESPONSES_ZSTD_MIN_BYTES if large else 100)
+    text = _LARGE_TEXT if large else "x" * 100
     adapter = codex_adapter() if wire == "codex-stream" else platform_adapter()
     url = OPENAI_SUBSCRIPTION_URL if wire == "codex-stream" else PLATFORM_RESPONSES_URL
     completed = (
@@ -463,8 +465,9 @@ async def test_a_rejected_zstd_body_is_resent_uncompressed_and_the_connection_st
 ) -> None:
     """The rejection is remembered for the Connection, so a later Run sends plain JSON."""
 
-    transports = ResponsesTransports()
-    text = "x" * RESPONSES_ZSTD_MIN_BYTES
+    transports = ProviderHTTPTransports()
+    scope = transports.scope("openai", "subscription")
+    text = "x" * COMPRESSED_BODY_MIN_BYTES
 
     with respx.mock:
         route = respx.post(OPENAI_SUBSCRIPTION_URL).mock(
@@ -472,10 +475,11 @@ async def test_a_rejected_zstd_body_is_resent_uncompressed_and_the_connection_st
         )
         resend_boundaries = []
         for _run in range(2):
-            adapter = codex_adapter(responses_transports=transports)
+            adapter = codex_adapter(http_transport=scope)
             with caller_owns_retries(lambda: resend_boundaries.append(route.call_count)):
                 await _stream_text(adapter, text)
             await adapter.aclose()
+    await transports.aclose()
 
     assert resend_boundaries == [1]
     rejected, resent, later = (call.request for call in route.calls)
@@ -487,19 +491,37 @@ async def test_a_rejected_zstd_body_is_resent_uncompressed_and_the_connection_st
 
 @pytest.mark.asyncio
 async def test_another_error_of_a_zstd_request_stays_that_error() -> None:
-    transports = ResponsesTransports()
-    adapter = codex_adapter(responses_transports=transports)
+    transports = ProviderHTTPTransports()
+    scope = transports.scope("openai", "subscription")
+    adapter = codex_adapter(http_transport=scope)
 
     with respx.mock:
         route = respx.post(OPENAI_SUBSCRIPTION_URL).mock(
             return_value=httpx.Response(400, json={"error": {"message": "Invalid input."}})
         )
         with pytest.raises(ProviderError, match="Invalid input"):
-            await _stream_text(adapter, "x" * RESPONSES_ZSTD_MIN_BYTES)
+            await _stream_text(adapter, "x" * COMPRESSED_BODY_MIN_BYTES)
 
     assert route.call_count == 1
-    assert transports.compresses_requests(("openai", "subscription"))
+    assert scope.allows_request_encoding("zstd")
     await adapter.aclose()
+    await transports.aclose()
+
+
+@pytest.mark.asyncio
+async def test_platform_sends_plain_json_when_zstd_would_exceed_its_expansion_limit() -> None:
+    text = "x" * COMPRESSED_BODY_MIN_BYTES
+    async with platform_adapter() as adapter:
+        with respx.mock as router:
+            route = router.post(PLATFORM_RESPONSES_URL).mock(
+                return_value=httpx.Response(200, json=COMPLETED_RESPONSE)
+            )
+            await adapter.send(_user_messages(text), model_id=MODEL_ID)
+
+    request = route.calls.last.request
+    assert "content-encoding" not in request.headers
+    assert len(request.content) > 100 * len(zstd.compress(request.content, level=3))
+    assert json.loads(request.content)["input"][-1]["content"][0]["text"] == text
 
 
 # ---------------------------------------------------------------------------

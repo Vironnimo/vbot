@@ -406,7 +406,7 @@ class OpenRouterAdapter(OpenAICompatibleAdapter):
         return await post_json_with_retry(
             self._client,
             OPENROUTER_RESPONSES_ENDPOINT,
-            request.body,
+            request,
             build_headers=lambda: self._responses_attempt_headers(request, request_headers),
             handle_error_status=self._handle_responses_error_status,
             provider_context="OpenRouter Responses",
@@ -437,7 +437,7 @@ class OpenRouterAdapter(OpenAICompatibleAdapter):
         return await connect_streaming_with_retry(
             self._client,
             OPENROUTER_RESPONSES_ENDPOINT,
-            request.body,
+            request,
             build_headers=lambda: self._responses_attempt_headers(request, request_headers),
             handle_error_status=self._handle_responses_error_status,
         )

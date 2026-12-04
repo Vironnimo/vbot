@@ -35,11 +35,17 @@ RPC_ONLY_FIELDS = {
     "provider.custom_save": {
         "api_key": "Provider credentials are configured through the operator credential surface.",
     },
+    "model.list": {"compact": "Accessor Model pickers use a sparse list projection."},
     "model.refresh_db": {
         "expected_resources_dir": (
             "Packaged system catalogs are maintained by the serving checkout's operator."
         ),
     },
+    "settings.get": {"include_timezones": "Accessors can request the timezone catalog separately."},
+    "settings.update": {
+        "include_timezones": "Accessors can request the timezone catalog separately.",
+    },
+    "statistics.report": {"usage_detail": "Accessors can load the recent calls on demand."},
 }
 
 _STRING = string()
@@ -1043,6 +1049,7 @@ SERVICE_EXCLUSIONS = {
         "Raw persisted Settings bypass the public, secret-free Settings "
         "contract; use settings.values or settings.get_path."
     ),
+    "settings.timezones": "The Accessor's Settings editor reads the server's IANA catalog.",
     "settings.set_service_key": (
         "Writes global web-service credentials; use the operator credential surface."
     ),

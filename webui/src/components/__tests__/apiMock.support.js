@@ -39,6 +39,7 @@ export function rpcBackedApiMock(rpcMock, overrides = {}) {
     extensionOperation: (name, operation, args = {}) =>
       call('extensions.operation', { name, operation, arguments: args }),
     getSettings: () => call('settings.get'),
+    listSettingsTimezones: () => call('settings.timezones'),
     createAppChat: (profile, sessionId) =>
       call('session.create_app_chat', { profile, session_id: sessionId }),
     createSideChat: (agentId, sessionId, sourceGenerationId, launchId) =>

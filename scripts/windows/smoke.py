@@ -270,6 +270,20 @@ def _smoke(package: Path, payload: Path, *, speech: bool) -> None:
                 temporary,
                 transcript,
             )
+            _run(
+                [
+                    str(python),
+                    "-c",
+                    "from desktop.speech.capture import encode_wav; "
+                    "from desktop.speech.server_client import _compress_pcm_recording; "
+                    "wav = encode_wav(bytes(96000), 48000); "
+                    "flac = _compress_pcm_recording(wav, check_cancel=lambda: None); "
+                    "assert flac and flac.startswith(b'fLaC') and len(flac) < len(wav)",
+                ],
+                environment,
+                temporary,
+                transcript,
+            )
         if speech:
             if shape != "server":
                 raise RuntimeError("Native speech smoke requires the server package shape")

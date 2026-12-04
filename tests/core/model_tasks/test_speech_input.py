@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import io
+import random
+import wave
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -68,13 +71,53 @@ def test_original_container_is_preserved_only_when_its_actual_type_is_accepted(
     prepared = prepare_transcription_audio(
         original,
         {"transcription_audio": {"format": "flac", "sample_rate_hz": _RATE}},
-        TranscriptionInputPolicy(frozenset({"webm", "m4a", "flac"})),
+        TranscriptionInputPolicy(frozenset({"webm", "m4a", "wav", "flac"})),
+        source_media_type="audio/flac; vbot-source=pcm16-wav",
     )
 
     assert prepared.filename == f"recording.{expected_format}"
     assert (prepared.audio == original) == (expected_format != "flac")
     with av.open(io.BytesIO(prepared.audio), mode="r") as container:
         assert sum(frame.samples for frame in container.decode(audio=0)) > 0
+
+
+@pytest.mark.parametrize("case", ["mono", "stereo", "custom-wav", "unverified", "incompressible"])
+def test_pcm16_transfer_shrinks_only_when_allowed_and_preserves_samples(case: str) -> None:
+    channels = 2 if case == "stereo" else 1
+    pcm = (b"\x00\x80\xff\x7f\x12\x00\x00\x00" + bytes(248)) * 1024
+    if case == "incompressible":
+        pcm = random.Random(42).randbytes(len(pcm))
+    output = io.BytesIO()
+    with wave.open(output, "wb") as recording:
+        recording.setparams((channels, 2, 44_100, 0, "NONE", "not compressed"))
+        recording.writeframes(pcm)
+    wav = output.getvalue()
+    profile = {}
+    if case == "custom-wav":
+        profile = {
+            "transcription_audio": {"profile": "custom", "format": "wav", "sample_rate_hz": 16_000}
+        }
+    policy = TranscriptionInputPolicy(frozenset({"wav", "flac"}), prefer_flac=case != "unverified")
+
+    prepared = prepare_transcription_audio(wav, profile, policy)
+
+    if case not in {"mono", "stereo"}:
+        assert prepared.audio == wav
+        assert prepared.media_type == "audio/wav"
+        return
+    assert prepared.filename == "recording.flac"
+    assert len(prepared.audio) < len(wav)
+    with av.open(io.BytesIO(prepared.audio), mode="r") as recording:
+        stream = recording.streams.audio[0]
+        assert (stream.sample_rate, stream.channels) == (44_100, channels)
+        assert b"".join(frame.to_ndarray().tobytes() for frame in recording.decode(audio=0)) == pcm
+
+    wav_only = replace(policy, max_audio_bytes=len(wav), rejected_formats=frozenset({"flac"}))
+    retry = prepare_transcription_audio(prepared.audio, profile, wav_only)
+    assert retry.filename == "recording.wav"
+    with wave.open(io.BytesIO(retry.audio), "rb") as recording:
+        assert (recording.getframerate(), recording.getnchannels()) == (44_100, channels)
+        assert recording.readframes(recording.getnframes()) == pcm
 
 
 @pytest.mark.parametrize("route", ["local", "provider"])

@@ -6,6 +6,9 @@
     "decision": {"protocol": "system_one", "endpoint": "/inference/go/systemone/v1/systemone"},
     "replay": {"scope": "full_history"}
   },
+  "connections": {
+    "api-key": {"request": {"options": {"body_encoding": "gzip"}}}
+  },
   "protocols": {
     "chat_completions": {
       "request": {"options": {"tool_stream": true}},

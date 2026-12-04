@@ -38,6 +38,7 @@ def test_history_usage_survives_windowing_and_absent_incremental_assistants(
     response = project_timeline_history(
         {
             "messages": [
+                {"id": "u1", "role": "user", "content": "Question", "editable": True},
                 {"id": "a1", "role": "assistant", "content": "Answer", "usage": usage},
                 {"id": "a2", "role": "assistant", "content": "Later text without usage"},
             ],
@@ -46,8 +47,9 @@ def test_history_usage_survives_windowing_and_absent_incremental_assistants(
         child_limit=child_limit,
     )
     assert response["last_usage"] == usage
-    if child_limit:
-        assert response["messages"] == []
+    assert response["messages"] == [
+        {"id": "u1", "role": "user", "content": "Question", "editable": True}
+    ]
     for incremental in (False, True):
         empty = project_timeline_history(
             {"messages": [], "incremental": incremental}, child_limit=child_limit
@@ -240,7 +242,7 @@ def test_windowed_patch_updates_unloaded_children_and_moves_delivered_text() -> 
     )
     assert patch["children"] == [{**tool, "status": "success", "position": 0}]
     assert patch["child_updates"] == [
-        {"id": "text", "type": "assistant_output", "append": {"content": " world"}, "set": {}}
+        {"id": "text", "type": "assistant_output", "append": {"content": " world"}}
     ]
     assert patch["positions"] == {"text": 1}
     assert known == {"text", "tool"}
@@ -270,13 +272,12 @@ async def test_snapshot_survives_replay_eviction_and_patches_only_new_text(
         frame = await anext(stream)
         patch = data(frame)
         assert patch["base_sequence"] == initial["sequence"]
-        assert patch["children"] == []
+        assert {"children", "state", "terminal", "positions", "remove_children"}.isdisjoint(patch)
         assert patch["child_updates"] == [
             {
                 "id": child["id"],
                 "type": "assistant_output",
                 "append": {"content": "tail"},
-                "set": {},
             }
         ]
         assert len(frame) < 1800
@@ -417,6 +418,13 @@ async def test_late_user_placement_and_controls_have_explicit_patches() -> None:
         assert patch["state"]["context_usage"] == {"input_tokens": 123}
         assert patch["state"]["model_reference"] == active.model_reference
         assert patch["run"]["iterationCount"] == 1
+        active.set_compaction_state("idle")
+        idle = data(await anext(stream))
+        active.set_compaction_state("pending")
+        active.set_compaction_state("idle")
+        controls_update = data(await anext(stream))
+        assert controls_update["state"]["controls"] == idle["state"]["controls"]
+        assert controls_update["state"]["controls_sequence"] == active.last_sequence
 
 
 @pytest.mark.asyncio
@@ -443,8 +451,15 @@ async def test_live_and_reconnected_artifacts_use_same_public_content(tmp_path: 
         patch = data(await anext(stream))
         final = patch["child_updates"][0]
         assert "/api/files/" in final["set"]["content"]
-        assert "content" not in final["append"]
-        assert final["set"]["content"] == final["set"]["messages"][0]["content"]
+        assert "content" not in final.get("append", {})
+        assert final["set"]["messages"] == [
+            {
+                "id": message.id,
+                "role": "assistant",
+                "model": "test/model",
+                "timestamp": message.timestamp,
+            }
+        ]
     active.mark_completed(None)
     summary = ChatMessage.run_summary(
         run_id=active.id,
@@ -469,6 +484,7 @@ async def test_live_and_reconnected_artifacts_use_same_public_content(tmp_path: 
     reconnected = await timeline_snapshot(state, active)
     [row] = reconnected["items"]
     assert "/api/files/" in row["items"][0]["content"]
+    assert "content" not in row["items"][0]["messages"][0]
     assert "output_files" not in json.dumps(reconnected)
     assert reconnected["terminal"] is True
 

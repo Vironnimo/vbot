@@ -73,6 +73,10 @@ revision; no model-specific license is asserted where it is unverified.
 
 `tests/fixtures/wakeword/hey_nabu.wav` is a generated test fixture containing the spoken phrase "Hey Naboo", synthesized with the Microsoft Zira Desktop voice at rate -2. Its SHA-256 is `2bc6ddba7c57e6451de96d621bba95479b24085677f58fc933861e102e966679`.
 
+## Desktop recording compression
+
+Windows Desktop packages use the unmodified [SoundFile](https://github.com/bastibe/python-soundfile) wheel under BSD-3-Clause. Its separately loaded [libsndfile](https://github.com/libsndfile/libsndfile) library provides lossless FLAC encoding through [libFLAC](https://github.com/xiph/flac). The wheel distributes the native library's license and source links in `_soundfile_data/COPYING` and `licensing/license_notes.md`.
+
 ## pyopen-wakeword streaming
 
 `desktop/wakeword/_openwakeword.py` reimplements the streaming feature and phrase-model windows of [rhasspy/pyopen-wakeword](https://github.com/rhasspy/pyopen-wakeword) 1.1.0, distributed under the Apache License 2.0, and loads the TensorFlow Lite library and openWakeWord models that the separately installed package ships. vBot's version creates its own single-threaded TensorFlow Lite interpreters with the XNNPACK delegate and validates imported phrase models; the streaming windows are unchanged.

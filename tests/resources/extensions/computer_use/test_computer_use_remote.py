@@ -9,10 +9,14 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
+from PIL import Image
 
 from core.computers import ComputerRegistry
 from core.computers.computers import ComputerConnection
+from core.utils.native_capabilities import decode_binary_result, encode_native_frame
 from desktop.computer_execution import ComputerExecution
+from resources.extensions.computer_use import _remote_wire
+from resources.extensions.computer_use.target import TargetError
 from tests.resources.extensions.computer_use.computer_use_test_support import (
     FakeHotkey,
     FakeTarget,
@@ -92,7 +96,11 @@ class NativeLink:
                 "ok": False,
                 "error": {"code": getattr(error, "code", "unexpected"), "message": str(error)},
             }
-        self.registry.receive(connection, json.loads(json.dumps(response)))
+        frame = encode_native_frame(response, binary_results=True)
+        self.registry.receive(
+            connection,
+            decode_binary_result(frame) if isinstance(frame, bytes) else json.loads(frame),
+        )
 
     async def disconnect(self) -> None:
         assert self.connection is not None
@@ -121,6 +129,28 @@ def remote_context(computer: Harness, link: NativeLink, **changes: Any):
     )
 
 
+@pytest.mark.parametrize("image_format", [None, "png", "webp"])
+@pytest.mark.parametrize("guard", ["bytes", "pixels", "dimensions"])
+async def test_remote_capture_rejects_out_of_bounds_images_before_opening_them(
+    monkeypatch: pytest.MonkeyPatch, image_format: str | None, guard: str
+) -> None:
+    if image_format == "webp" and _remote_wire.preferred_image_format() != "webp":
+        pytest.skip("Pillow was built without WebP")
+    data = _remote_wire.image_data(Image.new("RGB", (2, 2)), image_format=image_format)
+    if guard == "bytes":
+        monkeypatch.setattr(_remote_wire, "MAX_SCREENSHOT_BYTES", 1)
+    elif guard == "pixels":
+        monkeypatch.setattr(_remote_wire, "MAX_CAPTURE_PIXELS", 3)
+    expected_size = (1, 2) if guard == "dimensions" else (2, 2)
+
+    def unexpected_open(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("Out-of-bounds image reached Pillow")
+
+    monkeypatch.setattr(Image, "open", unexpected_open)
+    with pytest.raises(TargetError):
+        _remote_wire.image_value(data, expected_size=expected_size)
+
+
 @pytest.mark.parametrize("hotkey_available", [True, False])
 async def test_remote_calls_keep_policy_images_and_input_on_the_selected_computer(
     computer: Harness,
@@ -136,7 +166,11 @@ async def test_remote_calls_keep_policy_images_and_input_on_the_selected_compute
         result = await computer.call(
             "computer", {"action": "screenshot", "computer_id": "Laptop"}, remote
         )
-        assert result["ok"] and images(remote)
+        assert result["ok"]
+        local_image, remote_image = images(server_context)[0], images(remote)[0]
+        assert remote_image.format == "PNG"
+        assert remote_image.size == local_image.size
+        assert remote_image.tobytes() == local_image.tobytes()
         assert "Ignored computer_id" not in result["data"]["content"]
         filtered_release = await computer.call(
             "computer_apps",
@@ -198,8 +232,6 @@ async def test_remote_calls_keep_policy_images_and_input_on_the_selected_compute
 async def test_remote_readiness_recovers_without_reconnecting(
     computer: Harness, monkeypatch: pytest.MonkeyPatch, transient: bool
 ) -> None:
-    from resources.extensions.computer_use.target import TargetError
-
     link = NativeLink(computer.computers)
     await link.connect()
     try:
@@ -311,8 +343,6 @@ async def test_remote_drag_batches_hit_tests_and_capture_is_bounded(
     computer: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from dataclasses import replace
-
-    from PIL import Image
 
     link = NativeLink(computer.computers)
     display = replace(link.target.displays_[0], width=5120, height=2880)

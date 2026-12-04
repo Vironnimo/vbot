@@ -38,10 +38,12 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import io
 import logging
 import random
 import threading
 import time
+import wave
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any, Protocol, Self
 
@@ -49,6 +51,7 @@ if TYPE_CHECKING:
     import httpx
 
 from desktop._http import retry_after_seconds, ssl_context_for
+from desktop.server_address import is_loopback_host
 
 logger = logging.getLogger("vbot.desktop.speech.server_client")
 
@@ -79,6 +82,8 @@ _TRANSCRIBE_PATH = "/api/speech/transcribe"
 _UPLOAD_LIMIT_SETTING_PATH = "speech.upload_max_size_bytes"
 _SPEECH_TO_TEXT_TASK = "speech_to_text"
 _RESPONSE_PREVIEW_CHARS = 300
+_MIN_LOSSLESS_UPLOAD_BYTES = 32 * 1024
+_WAV_TRANSPORT_MEDIA_TYPE = "audio/flac; vbot-source=pcm16-wav"
 
 
 class SpeechServerError(RuntimeError):
@@ -161,6 +166,7 @@ class SpeechServerClient:
         if not base_url:
             raise ValueError("A server URL is required")
         self._server_url = base_url
+        self._server_is_loopback = is_loopback_host(httpx.URL(base_url).host)
         self._cancel = cancel
         self._authorization = authorization
         # No keep-alive: a pooled connection the server closed in the meantime
@@ -320,6 +326,19 @@ class SpeechServerClient:
         """
         import httpx
 
+        self._raise_if_cancelled()
+        if (
+            not self._server_is_loopback
+            and media_type == "audio/wav"
+            and len(audio) >= _MIN_LOSSLESS_UPLOAD_BYTES
+        ):
+            compressed = _compress_pcm_recording(audio, check_cancel=self._raise_if_cancelled)
+            if compressed is not None:
+                audio, filename, media_type = (
+                    compressed,
+                    f"{filename.rsplit('.', 1)[0]}.flac",
+                    _WAV_TRANSPORT_MEDIA_TYPE,
+                )
         response = self._post(
             _TRANSCRIBE_PATH,
             attempts=MAX_ATTEMPTS,
@@ -509,6 +528,40 @@ class SpeechServerClient:
     def _raise_if_cancelled(self) -> None:
         if self._cancel.is_set() or self._closed.is_set():
             raise SpeechRequestCancelled("Speech server request cancelled")
+
+
+def _compress_pcm_recording(audio: bytes, *, check_cancel: Callable[[], None]) -> bytes | None:
+    """Use FLAC for captured mono PCM16 when it yields a smaller upload."""
+    import soundfile
+
+    output = io.BytesIO()
+    try:
+        with wave.open(io.BytesIO(audio), mode="rb") as original:
+            if original.getsampwidth() != 2 or original.getnchannels() != 1:
+                return None
+            samples = 0
+            with soundfile.SoundFile(
+                output,
+                mode="w",
+                samplerate=original.getframerate(),
+                channels=1,
+                subtype="PCM_16",
+                format="FLAC",
+                compression_level=0.4,
+            ) as encoded:
+                while chunk := original.readframes(8192):
+                    check_cancel()
+                    encoded.buffer_write(chunk, dtype="int16")
+                    samples += len(chunk) // 2
+            if samples == 0 or samples != original.getnframes():
+                return None
+    except wave.Error, EOFError, soundfile.SoundFileError:
+        # Send the WAV to the server for its usual validation if the optional
+        # encoding cannot use this recording.
+        logger.debug("Speech upload kept WAV after FLAC preparation failed")
+        return None
+    result = output.getvalue()
+    return result if len(result) < len(audio) else None
 
 
 def _backoff_delay(attempt: int) -> float:

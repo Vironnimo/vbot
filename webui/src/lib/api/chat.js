@@ -117,7 +117,7 @@ export function editChatMessage(params = {}, options = {}) {
 
 // The paging and category filter fields every Session-list request shares.
 function sessionListPageParams(query) {
-  const params = {};
+  const params = { compact: true };
   if (Number.isSafeInteger(query.limit) && query.limit > 0) {
     params.limit = query.limit;
   }
@@ -139,14 +139,39 @@ function sessionListPageParams(query) {
   return params;
 }
 
+function restoreSessionPolicies(page, defaults) {
+  if (!defaults) return page;
+  const restore = (row) => {
+    if (row.compaction_policy_effective) return row;
+    const policy = Object.hasOwn(defaults.agents, row.agent_address)
+      ? defaults.agents[row.agent_address]
+      : defaults.global;
+    return { ...row, compaction_policy_effective: policy };
+  };
+  return {
+    ...page,
+    sessions: page.sessions.map(restore),
+    pinned: page.pinned.map(restore),
+  };
+}
+
+function sessionListPage({ compaction_policy_defaults: defaults, ...page }) {
+  return restoreSessionPolicies(page, defaults);
+}
+
 // The newest Sessions of every Agent per registered Project, plus a last group
 // (`project_id: null`) for those that work in no registered Project.
-export function listSessionProjectGroups(query = {}, options = {}) {
-  return rpc(
+export async function listSessionProjectGroups(query = {}, options = {}) {
+  const { compaction_policy_defaults: defaults, ...result } = await rpc(
     'session.project_groups',
     sessionListPageParams({ ...query, cursor: null }),
     options,
   );
+  if (!defaults) return result;
+  return {
+    ...result,
+    groups: result.groups.map((page) => restoreSessionPolicies(page, defaults)),
+  };
 }
 
 // One more page of one Project group: a Project id, or null for the Sessions
@@ -166,7 +191,7 @@ export function listProjectSessions(projectId, query = {}, options = {}) {
     'session.list',
     { working_project_id: projectId, ...sessionListPageParams(query) },
     options,
-  );
+  ).then(sessionListPage);
 }
 
 export function listSessions(agentIds, query = {}, options = {}) {
@@ -196,7 +221,7 @@ export function listSessions(agentIds, query = {}, options = {}) {
       session_id: query.requiredSession.sessionId,
     };
   }
-  return rpc('session.list', params, options);
+  return rpc('session.list', params, options).then(sessionListPage);
 }
 
 // Read one live Session's list summary by exact address; `session` is null

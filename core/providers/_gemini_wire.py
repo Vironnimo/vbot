@@ -298,7 +298,8 @@ _PLAIN_TEXT_PART_KEYS = frozenset({"text", "thought"})
 class GeminiStreamDecoder:
     """Decode one ``streamGenerateContent`` SSE stream into canonical Provider deltas.
 
-    Every streamed part is kept, in order, for replay as ``reasoning_meta.gemini_parts``.
+    Replay as ``reasoning_meta.gemini_parts`` joins adjacent unsigned text fragments
+    of the same kind and retains the other native parts in order.
     Chat keeps only the newest snapshot, so the decoder sends one where it is needed:
     after a part that carries more than text (a thought signature, a function call),
     once the stream finished, and through :meth:`pending_replay` before a stream error.
@@ -310,7 +311,10 @@ class GeminiStreamDecoder:
         self.replay_parts: list[dict[str, Any]] = []
         self.has_tool_calls = False
         self.finished = False
+        self._received_parts = 0
         self._sent_parts = 0
+        self._last_plain_thought: bool | None = None
+        self._text_suffix: list[str] = []
         self._cache_read_tokens = 0
         self._output_counts: dict[str, int] = {}
 
@@ -337,8 +341,7 @@ class GeminiStreamDecoder:
         for raw_part in part_values:
             if not isinstance(raw_part, Mapping):
                 continue
-            part = copy.deepcopy(dict(raw_part))
-            function_call = part.get("functionCall")
+            function_call = raw_part.get("functionCall")
             if isinstance(function_call, Mapping) and (
                 function_call.get("willContinue") is True or "partialArgs" in function_call
             ):
@@ -347,15 +350,17 @@ class GeminiStreamDecoder:
                 raise ProviderError(
                     "Gemini returned partial function call arguments", retryable=False
                 )
-            self.replay_parts.append(part)
-            replay_state = replay_state or not part.keys() <= _PLAIN_TEXT_PART_KEYS
-            text = part.get("text")
+            # Generated Call IDs use the native part position, independently of
+            # how many of the preceding text parts were joined for replay.
+            part_index = self._received_parts
+            self._received_parts += 1
+            text = raw_part.get("text")
+            thought = raw_part.get("thought", False)
+            replay_state |= self._remember_part(raw_part, text, thought)
             if isinstance(text, str) and text:
                 deltas.append(
                     {
-                        "type": "reasoning_delta"
-                        if part.get("thought") is True
-                        else "content_delta",
+                        "type": "reasoning_delta" if thought is True else "content_delta",
                         "text": text,
                     }
                 )
@@ -366,9 +371,7 @@ class GeminiStreamDecoder:
                 deltas.append(
                     {
                         "type": "tool_call_delta",
-                        "id": _gemini_tool_call_id(
-                            function_call, chunk, len(self.replay_parts) - 1
-                        ),
+                        "id": _gemini_tool_call_id(function_call, chunk, part_index),
                         "name_delta": name if isinstance(name, str) else "",
                         "arguments_delta": arguments
                         if isinstance(arguments, str)
@@ -408,6 +411,26 @@ class GeminiStreamDecoder:
             deltas.append({"type": "usage", **usage})
         return deltas
 
+    def _remember_part(self, part: Mapping[str, Any], text: Any, thought: Any) -> bool:
+        plain = part.keys() <= _PLAIN_TEXT_PART_KEYS
+        if plain and isinstance(text, str) and isinstance(thought, bool):
+            if thought is self._last_plain_thought:
+                self._text_suffix.append(text)
+            else:
+                self._finish_text()
+                self.replay_parts.append(dict(part))
+                self._last_plain_thought = thought
+        else:
+            self._finish_text()
+            self.replay_parts.append(copy.deepcopy(dict(part)))
+            self._last_plain_thought = None
+        return not plain
+
+    def _finish_text(self) -> None:
+        if self._text_suffix:
+            self.replay_parts[-1]["text"] += "".join(self._text_suffix)
+            self._text_suffix.clear()
+
     def _stream_usage(self, raw: Any) -> dict[str, Any] | None:
         # Candidate and thought counts are cumulative but can arrive in separate
         # chunks. Recompute their sum from the latest measurement of each.
@@ -425,9 +448,10 @@ class GeminiStreamDecoder:
     def pending_replay(self) -> dict[str, Any] | None:
         """Return the replay snapshot delta when parts arrived since the last one, else ``None``."""
 
-        if len(self.replay_parts) == self._sent_parts:
+        if self._received_parts == self._sent_parts:
             return None
-        self._sent_parts = len(self.replay_parts)
+        self._finish_text()
+        self._sent_parts = self._received_parts
         return {
             "type": "reasoning_meta",
             "reasoning_meta": {"gemini_parts": copy.deepcopy(self.replay_parts)},

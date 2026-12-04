@@ -1,4 +1,4 @@
-"""Render only route adaptations supported by an attributable pre-output rejection."""
+"""Render route adaptations and smaller lossless inline image copies."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import binascii
 import copy
 import json
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping
 from functools import cache
 from typing import TYPE_CHECKING, Any
 
@@ -147,20 +147,26 @@ def rejected_shape(
 
 
 def _image_parts(
-    payload: Mapping[str, Any], protocol: str, *, data: bool = False
+    payload: Mapping[str, Any],
+    protocol: str,
+    *,
+    data: bool = False,
+    selected: Collection[str] | None = None,
 ) -> Iterator[tuple[dict[str, Any], str, str, str]]:
     """Only inline input image carriers. Never visit Tool arguments or arbitrary JSON."""
     messages = payload.get({"responses": "input", "gemini": "contents"}.get(protocol, "messages"))
     if not isinstance(messages, list):
         return
     for message in messages:
-        if not isinstance(message, dict):
+        if not isinstance(message, dict) or message.get("role") in ("assistant", "model"):
             continue
         parts = message.get("parts" if protocol == "gemini" else "content")
+        if protocol == "responses" and message.get("type") == "function_call_output":
+            parts = message.get("output")
         queue = list(parts) if isinstance(parts, list) else []
         while queue:
             part = queue.pop()
-            if not isinstance(part, dict):
+            if not isinstance(part, dict) or "thoughtSignature" in part:
                 continue
             kind = part.get("type")
             if kind == "tool_result" and isinstance(part.get("content"), list):
@@ -173,16 +179,19 @@ def _image_parts(
                 if isinstance(url, str) and url.startswith("data:image/"):
                     end = url.find(";base64,", 5, 128)
                     if end != -1:
-                        yield carrier, field, url[5:end], url[end + 8 :] if data else ""
+                        mime = url[5:end]
+                        if selected is None or mime in selected:
+                            yield carrier, field, mime, url[end + 8 :] if data else ""
             elif kind == "image" or protocol == "gemini":
                 source = part.get("source") if kind == "image" else part.get("inlineData")
-                mime = "media_type" if kind == "image" else "mimeType"
+                field = "media_type" if kind == "image" else "mimeType"
                 if (
                     isinstance(source, dict)
                     and isinstance(source.get("data"), str)
-                    and isinstance(source.get(mime), str)
+                    and isinstance(source.get(field), str)
+                    and (selected is None or source[field] in selected)
                 ):
-                    yield source, mime, source[mime], source["data"]
+                    yield source, field, source[field], source["data"] if data else ""
 
 
 @cache
@@ -206,35 +215,42 @@ def apply_shape(
         other = _OUTPUT_FIELDS[2 - selected]
         if type(payload.get(other)) is int and to not in payload:
             payload[to] = payload.pop(other)
-    if "image/png" not in supported or not any(kind in changes for kind in _IMAGE_FORMATS):
+    if "image/png" not in supported:
         return payload
-    if not any(mime in changes for _, _, mime, _ in _image_parts(payload, protocol)):
+    compact_png = "image/webp" in supported and "image/webp" not in changes
+    transcode = {kind for kind in _IMAGE_FORMATS if kind in changes}
+    if compact_png:
+        transcode.add("image/png")
+    if not transcode:
         return payload
     from core.attachments.images import ImageConversionError, ImageTarget
 
-    original = payload
-    payload = copy.deepcopy(payload)
-    for carrier, field, mime, encoded in _image_parts(payload, protocol, data=True):
-        if mime not in _IMAGE_FORMATS or mime not in changes:
-            continue
-        try:
-            converted = _converter().prepare(
-                base64.b64decode(encoded, validate=True),
-                mime,
-                ImageTarget(frozenset({"image/png"})),
-            )
-        except ImageConversionError, binascii.Error:
-            return original
+    replacements: dict[int, dict[str, Any]] = {}
+    for carrier, field, mime, encoded in _image_parts(
+        payload, protocol, data=True, selected=transcode
+    ):
+        if mime == "image/png":
+            converted = _converter().compact_png_for_webp(encoded)
+            if converted is None:
+                continue
+        else:
+            try:
+                raw = base64.b64decode(encoded, validate=True)
+                converted = _converter().prepare(raw, mime, ImageTarget(frozenset({"image/png"})))
+            except ImageConversionError, binascii.Error, ValueError:
+                return payload
         if converted.lossy or converted.size != converted.original_size:
-            return original
+            return payload
         data = base64.b64encode(converted.data).decode("ascii")
         if field in {"url", "image_url"}:
-            carrier[field] = "data:image/png;base64," + data
+            replacement = {**carrier, field: f"data:{converted.media_type};base64," + data}
         else:
-            carrier[field] = "image/png"
-            carrier["data"] = data
+            replacement = {**carrier, field: converted.media_type, "data": data}
+        replacements[id(carrier)] = replacement
 
-    return payload
+    # Use the replacement carriers when copying. On a missed optimization the
+    # original request can go straight to serialization without a deep copy.
+    return copy.deepcopy(payload, replacements) if replacements else payload
 
 
 def cached_shapes(wire: WireBinding, model_id: str, protocol: str) -> dict[str, int]:

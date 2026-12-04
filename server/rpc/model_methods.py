@@ -35,7 +35,12 @@ from server.rpc.provider_access import (
     _connection_reachability,
 )
 from server.rpc.statistics_methods import statistics_service
-from server.rpc.validation import _reject_unsupported, _required_string, rpc_request_fields
+from server.rpc.validation import (
+    _optional_bool,
+    _reject_unsupported,
+    _required_string,
+    rpc_request_fields,
+)
 
 JsonObject = dict[str, Any]
 
@@ -67,6 +72,7 @@ async def _list_models(state: Any, params: JsonObject) -> JsonObject:
     ``usage_unavailable``.
     """
     _reject_unsupported(params, rpc_request_fields("model.list"), "model.list")
+    compact = _optional_bool(params, "compact", default=False)
     sort = params.get("sort", "name")
     if sort not in MODEL_LIST_SORTS:
         raise RpcError(
@@ -75,7 +81,9 @@ async def _list_models(state: Any, params: JsonObject) -> JsonObject:
         )
 
     try:
-        model_query = ModelQuery.from_filters({k: v for k, v in params.items() if k != "sort"})
+        model_query = ModelQuery.from_filters(
+            {key: value for key, value in params.items() if key not in {"sort", "compact"}}
+        )
     except (KeyError, ValueError) as exc:
         raise RpcError(RPC_ERROR_INVALID_REQUEST, str(exc)) from exc
 
@@ -97,15 +105,22 @@ async def _list_models(state: Any, params: JsonObject) -> JsonObject:
                 _model_access_snapshot, runtime, {provider_id for provider_id, _ in selected_models}
             )
 
-            models = []
+            models: list[JsonObject] = []
             bare_connections: dict[str, list[str]] = {}
             for provider_id, model in selected_models:
-                allowed_connections = [
-                    connection
-                    for connection in usable_connections_by_provider[provider_id]
-                    if model.allows_connection(connection.id)
-                    and account_routes[provider_id, connection.id](model.model_id) is not None
-                ]
+                allowed_connections = []
+                available_accounts = {}
+                for connection in usable_connections_by_provider[provider_id]:
+                    if not model.allows_connection(connection.id):
+                        continue
+                    ids = account_routes[provider_id, connection.id].allowed_accounts(
+                        model.model_id
+                    )
+                    if ids == []:
+                        continue
+                    allowed_connections.append(connection)
+                    if ids is not None:
+                        available_accounts[connection.id] = ids
                 if not allowed_connections:
                     continue
                 response = _model_response(
@@ -113,17 +128,8 @@ async def _list_models(state: Any, params: JsonObject) -> JsonObject:
                     model,
                     provider_config=_provider_config_or_none(runtime, provider_id),
                     local_context_windows=local_context_windows,
+                    compact=compact,
                 )
-                available_accounts = {
-                    connection.id: ids
-                    for connection in allowed_connections
-                    if (
-                        ids := account_routes[provider_id, connection.id].allowed_accounts(
-                            model.model_id
-                        )
-                    )
-                    is not None
-                }
                 if available_accounts:
                     response["available_accounts"] = available_accounts
                 if not _attach_model_wires(
@@ -133,6 +139,7 @@ async def _list_models(state: Any, params: JsonObject) -> JsonObject:
                     provider_id,
                     (conn.id for conn in allowed_connections),
                     query=model_query,
+                    compact=compact,
                 ):
                     continue
                 if response["wire_profiles"][allowed_connections[0].id].get("fast_mode"):
@@ -141,9 +148,10 @@ async def _list_models(state: Any, params: JsonObject) -> JsonObject:
                 if reachable is not None:
                     response["reachable"] = reachable
                 models.append(response)
-                bare_connections[response["id"]] = [
-                    connection.id for connection in allowed_connections
-                ]
+                if sort == "usage":
+                    bare_connections[response["id"]] = [
+                        connection.id for connection in allowed_connections
+                    ]
             models.sort(key=lambda model: (model["provider_id"], model["model_id"]))
         except Exception as exc:
             raise _map_expected_error(exc) from exc
@@ -156,7 +164,7 @@ async def _list_models(state: Any, params: JsonObject) -> JsonObject:
         _LOGGER.warning("Model usage is unavailable for model.list: %s", exc)
         return {"models": models, "sort": "name", "usage_unavailable": True}
     return {
-        "models": _order_by_usage(models, bare_connections, routes),
+        "models": _order_by_usage(models, bare_connections, routes, compact=compact),
         "sort": "usage",
         "usage_days": MODEL_USAGE_DAYS,
     }
@@ -166,6 +174,8 @@ def _order_by_usage(
     models: list[JsonObject],
     allowed_connections: dict[str, list[str]],
     routes: Sequence[ModelRouteUse],
+    *,
+    compact: bool = False,
 ) -> list[JsonObject]:
     """Order name-sorted *models* in three groups and add each one's ``usage``.
 
@@ -212,16 +222,18 @@ def _order_by_usage(
         preferred = most_used(counts, allowed) or most_used(
             provider_routes.get(model["provider_id"], {}), allowed
         )
-        usage: JsonObject = {"group": group, "calls": calls}
-        if counts:
-            usage["routes"] = [
-                {"connection_id": connection, "calls": count}
-                for connection, count in sorted(counts.items(), key=lambda item: -item[1])
-            ]
-        model["usage"] = usage
-        model["preferred_id"] = (
-            f"{model_id}::{preferred}" if preferred and preferred != allowed[0] else model_id
-        )
+        if calls or not compact:
+            usage: JsonObject = {"group": group, "calls": calls}
+            if counts:
+                usage["routes"] = [
+                    {"connection_id": connection, "calls": count}
+                    for connection, count in sorted(counts.items(), key=lambda item: -item[1])
+                ]
+            model["usage"] = usage
+        if preferred and preferred != allowed[0]:
+            model["preferred_id"] = f"{model_id}::{preferred}"
+        elif not compact:
+            model["preferred_id"] = model_id
         groups[group].append(model)
     groups["used"].sort(key=lambda model: -model["usage"]["calls"])
     return [*groups["used"], *groups["provider_used"], *groups["other"]]
@@ -353,6 +365,7 @@ def _attach_model_wires(
     *,
     query: ModelQuery | None = None,
     detailed: bool = False,
+    compact: bool = False,
 ) -> bool:
     """Project the bare or pinned route and drop a list hit if that route cannot serve it."""
     model_id = model.model_id
@@ -373,17 +386,18 @@ def _attach_model_wires(
             facts = runtime.learned_wire_facts(provider_id, connection_id, model_id)
             wire = _wire_profile_detail_response(profile, facts)
         else:
-            wire = _wire_status_response(profile.status, profile.verification)
+            wire = _wire_status_response(profile.status, profile.verification, compact=compact)
             if profile.request.fast_mode:
                 wire["fast_mode"] = True
         effective: dict[str, Any] = {
-            "supported_parameters": list(
-                profile.effective_parameters(advertised.supported_parameters)
-            ),
             "input_modalities": list(selected.input_modalities),
             "task_types": list(selected.task_types),
             "vision": selected.vision,
         }
+        if not compact:
+            effective["supported_parameters"] = list(
+                profile.effective_parameters(advertised.supported_parameters)
+            )
         if not profiles:
             capabilities.update(effective)
         else:

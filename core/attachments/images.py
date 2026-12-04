@@ -6,6 +6,7 @@ files are never rewritten; results explain changed copies and any loss of detail
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import io
 import math
@@ -17,7 +18,7 @@ from dataclasses import dataclass
 from functools import cache
 from typing import TYPE_CHECKING, Any, override
 
-from core.attachments._png import recompress_png
+from core.attachments._png import can_encode_exact_webp, recompress_png
 from core.attachments.attachments import AttachmentError, sniff_media_type
 from core.utils.workers import BoundedWorkerPool
 
@@ -28,6 +29,7 @@ _WORKERS = BoundedWorkerPool(name="image-conversion", max_workers=1)
 _CACHE_BYTES = 32 * 1024 * 1024
 _VALIDATION_CACHE_SIZE = 256
 _PIXEL_LIMIT = 32_000_000
+_MIN_WEBP_SOURCE_BYTES = 4 * 1024
 _FORMATS = {"image/png": "PNG", "image/webp": "WEBP", "image/jpeg": "JPEG"}
 _SOURCE_FORMATS = {
     **_FORMATS,
@@ -237,6 +239,7 @@ class ImageConverter:
         self._cache: OrderedDict[tuple[Any, ...], PreparedImage] = OrderedDict()
         self._cache_bytes = 0
         self._validated: OrderedDict[tuple[bytes, str], _ImageInfo] = OrderedDict()
+        self._webp_misses: OrderedDict[bytes, None] = OrderedDict()
 
     async def convert(
         self,
@@ -343,6 +346,37 @@ class ImageConverter:
         self._remember(key, result)
         return result
 
+    def compact_png_for_webp(self, encoded: str) -> PreparedImage | None:
+        """Try a smaller lossless wire copy of an already prepared Base64 PNG.
+
+        Call from a request-body worker after applying the destination's size
+        limits and only where both PNG and WebP are supported. Key the lookup by
+        the inline text so repeated requests avoid decoding the PNG again.
+        """
+        if len(encoded) < 4 * ((_MIN_WEBP_SOURCE_BYTES + 2) // 3):
+            return None
+        try:
+            encoded_bytes = encoded.encode("ascii")
+        except UnicodeError:
+            return None
+        digest = hashlib.sha256(encoded_bytes).digest()
+        key = (digest, "inline_png", "image/webp")
+        with self._lock:
+            if key in self._cache:
+                self._cache.move_to_end(key)
+                return self._cache[key]
+            if digest in self._webp_misses:
+                self._webp_misses.move_to_end(digest)
+                return None
+            result = _encode_compact_png(encoded_bytes)
+            if result is None:
+                self._webp_misses[digest] = None
+                if len(self._webp_misses) > _VALIDATION_CACHE_SIZE:
+                    self._webp_misses.popitem(last=False)
+            else:
+                self._remember(key, result)
+            return result
+
     def _remember(self, key: tuple[Any, ...], result: PreparedImage) -> None:
         if len(result.data) <= _CACHE_BYTES:
             while self._cache_bytes + len(result.data) > _CACHE_BYTES:
@@ -364,14 +398,7 @@ class ImageConverter:
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("error", Image.DecompressionBombWarning)
-                with open_raster(data) as image:
-                    if image.format != _SOURCE_FORMATS.get(media_type):
-                        raise ImageConversionError("invalid_image")
-                    if image.width * image.height > _PIXEL_LIMIT:
-                        raise ImageConversionError(
-                            "image_too_large", pixels=image.width * image.height
-                        )
-                    image.verify()
+                _verify_raster(data, media_type)
                 with open_raster(data) as image:
                     size = image.size
                     maximum_width, maximum_height = size
@@ -448,6 +475,55 @@ class ImageConverter:
         raise ImageConversionError("output_too_large", max_bytes=max_bytes)
 
 
+def _verify_raster(data: bytes, media_type: str) -> None:
+    with open_raster(data) as image:
+        if image.format != _SOURCE_FORMATS.get(media_type):
+            raise ImageConversionError("invalid_image")
+        if image.width * image.height > _PIXEL_LIMIT:
+            raise ImageConversionError("image_too_large", pixels=image.width * image.height)
+        image.verify()
+
+
+def _encode_compact_png(encoded: bytes) -> PreparedImage | None:
+    try:
+        from PIL import Image, features
+    except ImportError, OSError:
+        return None
+    try:
+        data = base64.b64decode(encoded, validate=True)
+        if (
+            len(data) < _MIN_WEBP_SOURCE_BYTES
+            or not can_encode_exact_webp(data)
+            or not features.check_module("webp")
+        ):
+            return None
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            _verify_raster(data, "image/png")
+            with open_raster(data) as image:
+                profile = image.info.get("icc_profile")
+                if "icc_profile" in image.info and (not isinstance(profile, bytes) or not profile):
+                    return None
+                webp = _encode(
+                    image,
+                    "image/webp",
+                    40,
+                    profile,
+                    len(data) * 9 // 10,
+                    fast_webp=True,
+                )
+                return PreparedImage(webp, "image/webp", image.size, image.size)
+    except (
+        _EncodingTooLargeError,
+        ImageConversionError,
+        Image.DecompressionBombWarning,
+        Image.DecompressionBombError,
+        ImportError,
+        *_DECODE_ERRORS,
+    ):
+        return None
+
+
 def _resampling_source(image: Image.Image) -> Image.Image:
     """Expand images whose palette or color key cannot be filtered as stored."""
     if image.mode == "I;16" and isinstance(image.info.get("transparency"), int):
@@ -470,6 +546,8 @@ def _encode(
     quality: int,
     profile: bytes | None,
     max_bytes: int | None,
+    *,
+    fast_webp: bool = False,
 ) -> bytes:
     options: dict[str, Any] = {}
     if profile:
@@ -487,7 +565,12 @@ def _encode(
     elif image.mode not in {"1", "L", "LA", "P", "RGB", "RGBA", "I;16"}:
         image = image.convert("RGB")
     if media_type == "image/webp":
+        # Pillow's WebP writer leaves RGB mode as-is, so expand its color key explicitly.
+        if image.mode == "RGB" and image.has_transparency_data:
+            image = image.convert("RGBA")
         options.update(lossless=True, exact=True)
+        if fast_webp:
+            options.update(method=1, quality=quality)
     with _OutputBuffer(max_bytes) as output:
         image.save(output, format=_FORMATS[media_type], **options)
         if max_bytes is not None and output.encoded_size > max_bytes:

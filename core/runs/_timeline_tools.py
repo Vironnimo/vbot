@@ -19,6 +19,7 @@ JsonObject = dict[str, Any]
 # A preview keeps every field, but each string to this many characters, each
 # list to this many entries and nesting to this depth.
 PREVIEW_STRING_LENGTH = 1_000
+_COLLAPSED_RESULT_LENGTH = 160
 PREVIEW_LIST_LENGTH = 20
 PREVIEW_DEPTH = 6
 # A resolved detail text, like the Tool display's own text blocks
@@ -29,7 +30,9 @@ _TAIL_TEXT_LABELS = frozenset({"output", "screen", "scrollback"})
 _TRUNCATED = "…"
 
 
-def bounded_preview(value: Any, *, tool_result: bool = False) -> tuple[Any, bool]:
+def bounded_preview(
+    value: Any, *, tool_result: bool = False, compact_plain_text: bool = False
+) -> tuple[Any, bool]:
     """Return a bounded copy of *value* and whether anything was left out.
 
     A JSON string is previewed as the value it holds, so a persisted result
@@ -42,6 +45,8 @@ def bounded_preview(value: Any, *, tool_result: bool = False) -> tuple[Any, bool
             decoded = None
         if isinstance(decoded, (dict, list)):
             value = decoded
+        elif compact_plain_text and len(value) > PREVIEW_STRING_LENGTH:
+            return value[: _COLLAPSED_RESULT_LENGTH - 1] + _TRUNCATED, True
     preview, cut = _bounded(value, PREVIEW_DEPTH)
     if tool_result and isinstance(value, dict) and isinstance(value.get("artifacts"), list):
         # Keep only compact media references beyond the normal list limit,
@@ -120,6 +125,52 @@ def merged_secrets_used(previous: Any, display: Any) -> Any:
         later = []
     merged = list(dict.fromkeys([*earlier, *later]))
     return {**display, "secrets_used": merged} if merged != later else display
+
+
+def tool_result_status(result: Any, name: str, display: Any, error: Any) -> str:
+    """Classify a Tool result for conversation rows and activity summaries."""
+    if isinstance(result, str):
+        result = _decoded(result)
+    if not isinstance(result, dict):
+        return "failed" if error else "success"
+    failure = result.get("error") or {}
+    if isinstance(failure, dict) and failure.get("code") == "cancelled_by_user":
+        return "cancelled"
+    if isinstance(failure, dict) and failure.get("code") == "permission_denied":
+        return "refused"
+    result_data = result.get("data")
+    if (
+        name in {"bash", "execute_code"}
+        and result.get("ok") is True
+        and isinstance(result_data, dict)
+        and result_data.get("status") == "stopped"
+    ):
+        return "cancelled"
+    if (
+        name == "execute_code"
+        and isinstance(result_data, dict)
+        and result_data.get("status") in {"failed", "timed_out"}
+    ):
+        return "failed"
+    if (
+        error
+        or failure
+        or result.get("ok") is False
+        or result.get("success") is False
+        or result.get("status") in ("error", "failed")
+    ):
+        return "failed"
+    if (
+        isinstance(display, dict)
+        and isinstance(display.get("details"), list)
+        and any(
+            record.get("type") == "notice" and record.get("level") == "error"
+            for record in display["details"]
+            if isinstance(record, dict)
+        )
+    ):
+        return "partial"
+    return "success"
 
 
 def _source_text(source: Any, arguments: Any, result: Any) -> str:

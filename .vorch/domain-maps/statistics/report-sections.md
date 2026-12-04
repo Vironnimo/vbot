@@ -33,6 +33,8 @@ Diagnostics heuristics:
 
 WebUI tabs: `StatisticsView.svelte` asks `statistics.report` per tab for only that tab's sections, with `since` from the selected range (calendar days start at midnight in the zone, 24 hours is rolling; all time sends no `since`) and the Settings time zone as `timezone`: Overview -> `overview` plus a second report of `activity` for its activity hero (all-time except in the measurement period), Costs & tokens -> `usage`, Runs -> `runs`, Tools & skills -> `tools` + `skills`, Extensions -> `extensions`, Diagnostics -> `diagnostics`; Limits asks no report. The Extensions tab shows only when that range's `extensions` section lists an Extension; it is asked after the shown tab settles. The retired `compactions` place opens Diagnostics. Report cache, panels and presentation: `webui/source-map.md`, `webui/design.md`.
 
+The Costs & tokens tab requests the `usage` section with `usage_detail: "summary"`, which skips the recent-call query. Opening its Recent calls disclosure requests the same window and measurement selection with `usage_detail: "calls"`, which builds only `usage.recent_calls`. The report cache keys those projections independently. Default requests continue to include both.
+
 ## Measurement period
 
 Invalidation revalidates the active Statistics queries and the Extension tab's availability even when the measurement start and cache keys stay the same. A superseded reply cannot replace the refreshed report.

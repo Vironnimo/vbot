@@ -8,6 +8,7 @@ and the index).
 
 from __future__ import annotations
 
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -22,6 +23,8 @@ from core.projects import ProjectStore
 from core.sessions import ChatSession, ChatSessionManager
 from core.statistics import REPORT_SECTIONS, StatisticsIndex
 from core.subagents.links import link_session
+from core.usage import UsageRecorder
+from core.utils.timestamps import format_canonical_timestamp
 from server.events import ServerEventBus
 from server.rpc.methods import dispatch_rpc
 from server.rpc.statistics_methods import _RuntimeSkillInventory
@@ -197,6 +200,36 @@ async def test_report_returns_the_requested_sections_for_the_window_and_timezone
     assert windowed["runs"]["totals"]["total"] == 0
     assert state.statistics_service is service
     assert service._index is state.runtime.statistics_index
+
+
+@pytest.mark.asyncio
+async def test_usage_summary_and_calls_are_independent_projections(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state, manager = _state(tmp_path, ["main"])
+    _seed_session(manager, "main")
+    monkeypatch.setattr(
+        "core.usage.usage.utc_now_timestamp", lambda: format_canonical_timestamp(BASE)
+    )
+    request = {
+        "sections": ["usage"],
+        "since": "2026-06-01T12:00:00Z",
+        "until": "2026-06-01T13:00:00Z",
+    }
+    with closing(UsageRecorder(tmp_path / "model-usage.db")) as usage:
+        state.runtime.usage_recorder = usage
+        call = await usage.start(model="tasks/model", kind="text_embedding")
+        await usage.finish(call, {"input_tokens": 10})
+        full = await _result(state, "statistics.report", request)
+        summary = await _result(state, "statistics.report", {**request, "usage_detail": "summary"})
+        calls = await _result(state, "statistics.report", {**request, "usage_detail": "calls"})
+
+    assert summary["window"] == calls["window"] == full["window"]
+    expected = dict(full["usage"])
+    recent_calls = expected.pop("recent_calls")
+    assert recent_calls
+    assert summary["usage"] == expected
+    assert calls["usage"] == {"recent_calls": recent_calls}
 
 
 @pytest.mark.asyncio

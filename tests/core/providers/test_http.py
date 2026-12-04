@@ -27,7 +27,12 @@ from core.providers.errors import (
     ProviderTimeoutError,
 )
 from core.providers.http import (
+    COMPRESSED_BODY_MIN_BYTES,
     PROVIDER_NON_STREAMING_READ_TIMEOUT_SECONDS,
+    PreparedRequest,
+    ProviderHTTPTransports,
+    RequestBodyCompression,
+    RequestPlan,
     build_async_client,
     build_streaming_request,
     classify_http_status,
@@ -38,6 +43,7 @@ from core.providers.http import (
     iter_stream_lines,
     parse_sse_json_data,
     post_json_with_retry,
+    prepare_request,
     provider_chat_timeout,
     provider_streaming_timeout,
     split_stream_lines,
@@ -282,17 +288,21 @@ _Establish = Callable[..., Awaitable[Any]]
 _BODY = b'{"model":"m"}'
 
 
-async def _establish_stream(client: httpx.AsyncClient, **kwargs: Any) -> Any:
-    response = await connect_streaming_with_retry(client, "/v1/chat", _BODY, **kwargs)
+async def _establish_stream(
+    client: httpx.AsyncClient, *, body: bytes | PreparedRequest = _BODY, **kwargs: Any
+) -> Any:
+    response = await connect_streaming_with_retry(client, "/v1/chat", body, **kwargs)
     try:
         return json.loads(await response.aread())
     finally:
         await response.aclose()
 
 
-async def _post_json(client: httpx.AsyncClient, **kwargs: Any) -> Any:
+async def _post_json(
+    client: httpx.AsyncClient, *, body: bytes | PreparedRequest = _BODY, **kwargs: Any
+) -> Any:
     return await post_json_with_retry(
-        client, "/v1/chat", _BODY, provider_context="Stub provider", **kwargs
+        client, "/v1/chat", body, provider_context="Stub provider", **kwargs
     )
 
 
@@ -350,6 +360,105 @@ async def test_establishment_retries_with_headers_rebuilt_for_every_attempt(
     assert [request.url.path for request in sent] == ["/v1/chat", "/v1/chat"]
     assert all(request.content == _BODY for request in sent)
     assert all(request.headers["Content-Type"] == "application/json" for request in sent)
+
+
+@_ESTABLISHERS
+@pytest.mark.parametrize(
+    ("status", "detail"),
+    [(415, ""), (400, "Unsupported Content-Encoding: gzip")],
+)
+@pytest.mark.asyncio
+async def test_rejected_gzip_replays_exact_bytes_and_disables_encoding_for_the_connection(
+    establish: _Establish, status: int, detail: str
+) -> None:
+    owner = ProviderHTTPTransports()
+    payload = {"model": "m", "text": "é" * COMPRESSED_BODY_MIN_BYTES}
+    sent: list[httpx.Request] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        if len(sent) == 1:
+            return httpx.Response(status, text=detail)
+        return httpx.Response(200, content=b'{"ok": true}')
+
+    async def build_headers() -> dict[str, str]:
+        return {"Authorization": f"Bearer t{len(sent) + 1}"}
+
+    async with _mock_client(handle) as client:
+        for connection, account in [("api", "a"), ("api", "b"), ("other-api", "a")]:
+            prepared = await prepare_request(
+                RequestPlan(
+                    lambda: payload,
+                    compression=RequestBodyCompression(
+                        "gzip", owner.scope("provider", connection, account)
+                    ),
+                )
+            )
+            assert await establish(
+                client,
+                body=prepared,
+                build_headers=build_headers,
+                handle_error_status=_never_expected_error_status,
+            ) == {"ok": True}
+            prepared.confirm_encoding_rejection()
+
+    rejected, plain, later, other = sent
+    expected_body = httpx.Request("POST", "https://example.com", json=payload).content
+    assert [request.headers.get("content-encoding") for request in sent] == [
+        "gzip",
+        None,
+        None,
+        "gzip",
+    ]
+    assert gzip.decompress(rejected.content) == gzip.decompress(other.content) == expected_body
+    assert plain.content == later.content == expected_body
+    assert all(int(request.headers["content-length"]) == len(request.content) for request in sent)
+    assert [request.headers["authorization"] for request in sent] == [
+        f"Bearer t{attempt}" for attempt in range(1, 5)
+    ]
+
+
+@_ESTABLISHERS
+@pytest.mark.parametrize(
+    ("status", "detail"),
+    [(415, "Unsupported image format"), (400, "Invalid image label: gzip")],
+)
+@pytest.mark.asyncio
+async def test_rejection_in_both_forms_keeps_gzip_available_for_later_requests(
+    establish: _Establish, status: int, detail: str
+) -> None:
+    scope = ProviderHTTPTransports().scope("provider", "api")
+    sent: list[str | None] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        sent.append(request.headers.get("content-encoding"))
+        if len(sent) <= 2:
+            return httpx.Response(status, text=detail)
+        return httpx.Response(200, content=b'{"ok": true}')
+
+    def classify(status_code: int, error_body: str, headers: httpx.Headers) -> None:
+        classify_http_status(
+            status_code, idempotent=False, detail=error_body, response_headers=headers
+        )
+
+    async def request(client: httpx.AsyncClient, text: str) -> Any:
+        body = await prepare_request(
+            RequestPlan(
+                lambda: {"model": "m", "text": text * COMPRESSED_BODY_MIN_BYTES},
+                compression=RequestBodyCompression("gzip", scope),
+            )
+        )
+        return await establish(
+            client, body=body, build_headers=_no_headers, handle_error_status=classify
+        )
+
+    async with _mock_client(handle) as client:
+        with pytest.raises(ProviderError) as rejected:
+            await request(client, "a")
+        assert rejected.value.status_code == status
+        assert await request(client, "b") == {"ok": True}
+
+    assert sent == ["gzip", None, "gzip"]
 
 
 @_ESTABLISHERS

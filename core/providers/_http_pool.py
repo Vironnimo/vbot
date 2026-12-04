@@ -10,13 +10,16 @@ from concurrent.futures import Future
 from dataclasses import dataclass, field
 from http.cookiejar import Cookie, CookieJar
 from time import monotonic
-from typing import Any, override
+from typing import TYPE_CHECKING, Any, override
 from urllib.request import getproxies
 
 import httpx
 
 from core.utils.tls import shared_ssl_context
 from core.utils.workers import cancel_and_wait, settle_before_cancelling
+
+if TYPE_CHECKING:
+    from core.providers.http import RequestBodyEncoding
 
 
 class _DiscardCookies(CookieJar):
@@ -79,6 +82,7 @@ class ProviderHTTPTransports:
         self._keepalive_expiry = keepalive_expiry
         self._lock = threading.RLock()
         self._cache: OrderedDict[_PoolKey, _Entry] = OrderedDict()
+        self._rejected_encodings: set[tuple[str, str, RequestBodyEncoding]] = set()
         self._entries: set[_Entry] = set()
         self._pending: dict[Future[None], _Entry] = {}
         self._close_error: BaseException | None = None
@@ -182,7 +186,8 @@ class ProviderHTTPTransports:
                 entry = _Entry(
                     key=key,
                     client=httpx.AsyncClient(
-                        verify=shared_ssl_context(),
+                        verify=shared_ssl_context(http2=True),
+                        http2=True,
                         limits=self._limits,
                         cookies=_DiscardCookies(),
                         headers={},
@@ -292,6 +297,22 @@ class ProviderHTTPTransportScope:
     def borrow(self) -> httpx.AsyncBaseTransport:
         """Create one client-local transport view; unused views acquire nothing."""
         return _BorrowedTransport(self._owner, self._key)
+
+    def allows_request_encoding(self, encoding: RequestBodyEncoding) -> bool:
+        """A rejection disables this encoding for the Connection across Accounts."""
+        provider, connection, _ = self._key
+        with self._owner._lock:
+            return (provider, connection, encoding) not in self._owner._rejected_encodings
+
+    def reject_request_encoding(self, encoding: RequestBodyEncoding) -> bool:
+        """Remember a rejection for this Runtime. Return whether it was new."""
+        provider, connection, _ = self._key
+        key = (provider, connection, encoding)
+        with self._owner._lock:
+            if key in self._owner._rejected_encodings:
+                return False
+            self._owner._rejected_encodings.add(key)
+            return True
 
 
 def standalone_transport() -> httpx.AsyncBaseTransport:

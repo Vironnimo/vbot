@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import io
+import random
 import threading
 from collections.abc import Callable, Iterator
 from typing import Any
@@ -11,6 +13,7 @@ import httpx
 import pytest
 
 from desktop.speech import server_client as server_client_module
+from desktop.speech.capture import encode_wav
 from desktop.speech.server_client import (
     DEFAULT_SPEECH_UPLOAD_LIMIT_BYTES,
     MAX_ATTEMPTS,
@@ -27,9 +30,11 @@ from tests.desktop.speech.speech_test_support import (
     connect_error,
     rpc_error,
     rpc_ok,
+    uploaded_audio_part,
 )
 
 SERVER = "http://127.0.0.1:8421"
+REMOTE_SERVER = "https://server.example.test"
 # Captured before the autouse fixture replaces the seam.
 _BACKOFF_DELAY = server_client_module._backoff_delay
 
@@ -47,12 +52,12 @@ def cancel() -> threading.Event:
 @pytest.fixture
 def make_client(
     cancel: threading.Event,
-) -> Iterator[Callable[[ScriptedServer], SpeechServerClient]]:
+) -> Iterator[Callable[..., SpeechServerClient]]:
     clients: list[SpeechServerClient] = []
 
-    def factory(server: ScriptedServer) -> SpeechServerClient:
+    def factory(server: ScriptedServer, server_url: str = SERVER) -> SpeechServerClient:
         client = SpeechServerClient(
-            f"{SERVER}/", cancel=cancel, transport=httpx.MockTransport(server)
+            f"{server_url}/", cancel=cancel, transport=httpx.MockTransport(server)
         )
         clients.append(client)
         return client
@@ -155,18 +160,39 @@ def test_speech_preparation_is_a_single_best_effort_request(
 # -- Transcription -----------------------------------------------------------------
 
 
-def test_transcribe_uploads_the_recording(make_client: Callable[..., Any]) -> None:
-    server = ScriptedServer(httpx.Response(200, json={"text": "turn on the lights"}))
+@pytest.mark.parametrize("case", ["brief", "speech", "incompressible", "loopback"])
+def test_transcribe_uploads_the_recording(make_client: Callable[..., Any], case: str) -> None:
+    import av
 
-    transcript = make_client(server).transcribe(b"RIFF-audio")
+    pcm = (b"\x00\x80\xff\x7f\x12\x00\x00\x00" + bytes(248)) * 320
+    if case == "brief":
+        pcm = pcm[:9600]
+    if case == "incompressible":
+        pcm = random.Random(42).randbytes(len(pcm))
+    recording = encode_wav(pcm, 48_000)
+    server = ScriptedServer(httpx.Response(200, json={"text": "turn on the lights"}))
+    target = SERVER if case == "loopback" else REMOTE_SERVER
+
+    transcript = make_client(server, target).transcribe(recording)
 
     assert transcript == "turn on the lights"
     request = server.requests[0]
-    assert str(request.url) == f"{SERVER}/api/speech/transcribe"
+    assert str(request.url) == f"{target}/api/speech/transcribe"
     assert request.headers["content-type"].startswith("multipart/form-data")
-    assert b'name="file"; filename="recording.wav"' in request.content
-    assert b"Content-Type: audio/wav" in request.content
-    assert b"RIFF-audio" in request.content
+    media_type, contents = uploaded_audio_part(request)
+    if case != "speech":
+        assert b'name="file"; filename="recording.wav"' in request.content
+        assert media_type == "audio/wav"
+        assert contents == recording
+        return
+    assert b'name="file"; filename="recording.flac"' in request.content
+    assert media_type == "audio/flac"
+    assert b"Content-Type: audio/flac; vbot-source=pcm16-wav\r\n" in request.content
+    assert len(request.content) < len(recording)
+    with av.open(io.BytesIO(contents), mode="r") as encoded:
+        stream = encoded.streams.audio[0]
+        assert (stream.sample_rate, stream.channels) == (48_000, 1)
+        assert b"".join(frame.to_ndarray().tobytes() for frame in encoded.decode(audio=0)) == pcm
 
 
 def test_transcribe_accepts_another_container(make_client: Callable[..., Any]) -> None:
@@ -350,6 +376,25 @@ def test_a_cancelled_client_sends_nothing(
     with pytest.raises(SpeechRequestCancelled):
         client.speech_readiness()
     assert client.prepare_transcription() is None
+    assert server.requests == []
+
+
+def test_cancellation_during_lossless_encoding_stops_before_upload(
+    make_client: Callable[..., Any], cancel: threading.Event, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import soundfile
+
+    write = soundfile.SoundFile.buffer_write
+
+    def cancel_after_write(encoder: Any, audio: bytes, *, dtype: str) -> None:
+        write(encoder, audio, dtype)
+        cancel.set()
+
+    monkeypatch.setattr(soundfile.SoundFile, "buffer_write", cancel_after_write)
+    server = ScriptedServer()
+    client = make_client(server, REMOTE_SERVER)
+    with pytest.raises(SpeechRequestCancelled):
+        client.transcribe(encode_wav(bytes(96_000), 48_000))
     assert server.requests == []
 
 

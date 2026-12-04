@@ -465,7 +465,7 @@ class GitHubCopilotAdapter(OpenAICompatibleAdapter):
         return await post_json_with_retry(
             self._client,
             endpoint_path,
-            request.body,
+            request,
             build_headers=lambda: self._attempt_headers(request, request_headers),
             handle_error_status=self._handle_error_status,
             provider_context="GitHub Copilot provider",
@@ -481,7 +481,7 @@ class GitHubCopilotAdapter(OpenAICompatibleAdapter):
         return await connect_streaming_with_retry(
             self._client,
             endpoint_path,
-            request.body,
+            request,
             build_headers=lambda: self._attempt_headers(request, request_headers),
             handle_error_status=self._handle_error_status,
             auth_recovery=OAuthRequestRecovery(self._token_getter, self._auth_config),

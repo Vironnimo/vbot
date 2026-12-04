@@ -10,6 +10,7 @@ from core.tools.show_widget import (
 )
 from core.utils.workers import BoundedWorkerPool
 from server._http_dependencies import FastAPIType, Request, Response
+from server._response_encoding import encoded_response, encoding_refused, negotiate_encoding
 from server.file_delivery import WIDGET_URL_PREFIX
 from server.widget_document import unavailable_widget_document, widget_document
 
@@ -51,6 +52,9 @@ def register_widget_routes(app: FastAPIType) -> None:
                 if inline_libraries
                 else str(request.base_url).rstrip("/") + "/assets/widgets/"
             )
+        encoding = negotiate_encoding(request)
+        if encoding is None:
+            return encoding_refused(headers)
         document = await document_workers.run(
             widget_document,
             payload[WIDGET_PAYLOAD_TITLE],
@@ -58,8 +62,10 @@ def register_widget_routes(app: FastAPIType) -> None:
             components=components,
             inline_libraries=inline_libraries,
         )
-        return Response(
+        return await encoded_response(
             document,
+            encoding=encoding,
             media_type="text/html",
             headers=headers,
+            workers=document_workers,
         )

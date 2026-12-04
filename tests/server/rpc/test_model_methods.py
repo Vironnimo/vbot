@@ -375,6 +375,7 @@ async def test_model_catalog_reports_wire_profiles_per_usable_connection(
             "GPT-5.2",
             capabilities={"supported_parameters": ("temperature", "tools", "top_p")},
             metadata={"openai": {"sampling": {"top_p": True, "temperature": True}}},
+            recommended_temperature=0.0,
         ),
         runtime.models.get("openai", "gpt-4.1-mini"),
     ]
@@ -417,6 +418,10 @@ async def test_model_catalog_reports_wire_profiles_per_usable_connection(
     runtime.wire_observations.record_context_window("openai", "oauth", "gpt-5.2", 272000)
 
     listed = {model["id"]: model for model in (await rpc_result(state, "model.list"))["models"]}
+    compact = {
+        model["id"]: model
+        for model in (await rpc_result(state, "model.list", compact=True))["models"]
+    }
     model = (await rpc_result(state, "model.get", model="openai/gpt-5.2"))["model"]
     pinned = (await rpc_result(state, "model.get", model="openai/gpt-5.2::api-key"))["model"]
 
@@ -443,6 +448,24 @@ async def test_model_catalog_reports_wire_profiles_per_usable_connection(
     assert listed["openai/gpt-4.1-mini"]["wire_profiles"] == {
         "oauth": {"wire_status": "inferred", "verified_at": None},
         "api-key": {"wire_status": "inferred", "verified_at": None},
+    }
+    reduced = compact["openai/gpt-5.2"]
+    assert "effective_context_window" not in reduced
+    assert "local" not in reduced
+    assert "recommended_top_p" not in reduced
+    assert reduced["recommended_temperature"] == 0.0
+    assert reduced["wire_profiles"] == {
+        connection: {
+            key: value
+            for key, value in wire.items()
+            if key != "supported_parameters" and value is not None
+        }
+        for connection, wire in listed["openai/gpt-5.2"]["wire_profiles"].items()
+    }
+    assert reduced["capabilities"] == {
+        key: value
+        for key, value in listed["openai/gpt-5.2"]["capabilities"].items()
+        if key not in {"json_mode", "output_modalities", "supported_parameters"}
     }
     assert model["wire_profiles"] == {
         "oauth": {
@@ -665,6 +688,8 @@ async def test_model_list_sorted_by_usage_puts_used_models_and_their_connections
     state.statistics_service = statistics
 
     result = await rpc_result(state, "model.list", sort="usage")
+    compact = await rpc_result(state, "model.list", sort="usage", compact=True)
+    assert [row["id"] for row in compact["models"]] == [row["id"] for row in result["models"]]
 
     if not available:
         assert result["sort"] == "name"
@@ -695,6 +720,13 @@ async def test_model_list_sorted_by_usage_puts_used_models_and_their_connections
         {"connection_id": "oauth", "calls": 2},
     ]
     assert "routes" not in by_id["openai/gpt-4.1-mini"]["usage"]
+    first, second, unused, other = compact["models"]
+    assert first["preferred_id"] == "openai/gpt-5.2::api-key"
+    assert first["usage"] == by_id["openai/gpt-5.2"]["usage"]
+    assert "preferred_id" not in second
+    assert unused["preferred_id"] == "openai/gpt-4.1-mini::api-key"
+    assert "usage" not in unused
+    assert "usage" not in other and "preferred_id" not in other
 
 
 @pytest.mark.asyncio
