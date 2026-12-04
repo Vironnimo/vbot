@@ -57,7 +57,7 @@ goal.
 Every goal change is a row of the conversation, so the user can follow a goal
 in the History (user requirement 2026-10-17: everything the user writes and
 every goal status stays visible). A row is a note carrying a `GoalEvent`
-(display records: `chat.md` -> Invariants and conventions): `event` is `set` (with `objective`
+(display records: `chat/request-building.md` -> Canonical roles and request visibility): `event` is `set` (with `objective`
 and `max_turns`), `turn` (`turn`, `max_turns`), `paused` (`reason`;
 `max_turns` for `limit`), `resumed`, `reactivated`, `blocked`, `complete` or
 `cleared`. Its text is the Model-facing note, empty when the Agent needs none

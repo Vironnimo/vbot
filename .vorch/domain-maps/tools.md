@@ -51,7 +51,6 @@ The codes with which Agent-facing text tables name the kind of Agent failure a s
 
 ## Constraints & Gotchas
 
-- Each `ToolBatch` admits up to 500 simultaneous calls by default. Concurrent batches have independent capacity. Sub-Agent admission and blocking worker pools enforce their own limits (`tools/registry-dispatch.md` -> Concurrency and blocking work).
 - Chat alone derives Session Grants during request building; static restrictions and live denials stay dispatch-only and must never filter provider definitions or mutate prompt assembly. Disallowed normal Tools fail at dispatch (`tool_not_allowed`, no side effects) even if a provider asks for them.
 
 ## Agent-facing text
