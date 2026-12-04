@@ -47,7 +47,7 @@ export function runEventFromServerEvent(serverEvent) {
     type: runEventType,
     run_id: payload.run_id,
     // The server sends a bare agent id plus the run's project. Session state
-    // is keyed by the outside `agent@projekt` address, so rebuild it here at
+    // is keyed by the outside `agent@project` address, so rebuild it here at
     // the single ingestion seam; an identity run (no project) yields the bare
     // id unchanged, keeping the identity path byte-identical.
     agent_id: formatAgentAddress(payload.agent_id, payload.project_id),

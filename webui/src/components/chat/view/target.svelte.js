@@ -26,7 +26,7 @@ export function createChatViewTarget(context) {
   // project (config) agent has NO server `current_session_id` (RPC-contract
   // trap 1), so its session is chosen locally and held in
   // `projectAgentSessions`, keyed by the agent's full address
-  // (`agent@projekt`).
+  // (`agent@project`).
   let projectTeam = $state([]);
 
   // The Project `projectTeam` and `projectReport` belong to, '' for none.
@@ -45,7 +45,7 @@ export function createChatViewTarget(context) {
   // The active project agent's bare id, '' when chatting an identity agent.
   let selectedProjectAgentId = $state('');
 
-  // address (`agent@projekt`) -> locally chosen session id (trap 1). An empty
+  // address (`agent@project`) -> locally chosen session id (trap 1). An empty
   // id holds a draft; an absent address is not resolved yet.
   let projectAgentSessions = $state({});
 
@@ -136,7 +136,7 @@ export function createChatViewTarget(context) {
   let activeSessionState = $derived(getActiveSessionState());
 
   // Outside address of the displayed agent (bare id for identity, full
-  // `agent@projekt` otherwise) — what address-parsing RPCs like session.list
+  // `agent@project` otherwise) — what address-parsing RPCs like session.list
   // need (trap 2). The session drawer lists sessions through it.
   let activeAgentAddress = $derived(activeAddressing().agentAddress);
 
@@ -203,7 +203,7 @@ export function createChatViewTarget(context) {
 
   // The outside address of the agent that owns the overridden (viewed)
   // session. `viewingSessionAgentId` stores the explicit owner (a bare
-  // identity id or a full `agent@projekt` address); '' means "the active
+  // identity id or a full `agent@project` address); '' means "the active
   // agent's own past session".
   function overrideAgentAddress() {
     return context.navigation.viewingSessionAgentId || activeOwnAgentAddress();
@@ -216,7 +216,7 @@ export function createChatViewTarget(context) {
   // - identity agent: `agentAddress === bareAgentId`, `projectId: null`,
   //   session from the identity `current_session_id` path. Byte-identical
   //   to today.
-  // - project agent: full `agent@projekt` address for chat/session/history,
+  // - project agent: full `agent@project` address for chat/session/history,
   //   bare id for queue/cancel-tool; session chosen locally (trap 1).
   function activeAddressing() {
     if (context.navigation.viewingSessionId) {
@@ -391,7 +391,7 @@ export function createChatViewTarget(context) {
   // The project the displayed session runs under (parsed from its agent
   // address). Used to qualify bare child-agent ids from persisted spawn
   // descriptors: a project run's children live under the same project anchor,
-  // so their history/navigation RPCs need the full `child@projekt` address
+  // so their history/navigation RPCs need the full `child@project` address
   // (trap 2), while the status projection stays keyed by the bare id.
   function displayedSessionProjectId() {
     const key = displayedSessionKey();
@@ -581,7 +581,7 @@ export function createChatViewTarget(context) {
   // Choose the local session for a project agent, then load its history. A
   // project agent without any Session shows a draft; its first send creates
   // the Session. `session.list`/`chat.history` take the FULL address
-  // (`agent@projekt`) — trap 2. The chosen session is held in
+  // (`agent@project`) — trap 2. The chosen session is held in
   // `projectAgentSessions` before its history loads: a project agent displays
   // only its held session, so loading any other one (e.g. its newest unread
   // session) would fetch history the chat never shows and never marks read.

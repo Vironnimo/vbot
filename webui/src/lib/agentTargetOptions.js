@@ -1,7 +1,7 @@
 // Shared builder for "agent target" dropdowns: a single option list that mixes
 // identity agents (bare ids, unchanged) with project agents addressed as
-// `agent@projekt`. The OPTION VALUE is the address itself, so a caller can hand
-// the selected value straight to any RPC that accepts an `agent@projekt`
+// `agent@project`. The OPTION VALUE is the address itself, so a caller can hand
+// the selected value straight to any RPC that accepts an `agent@project`
 // address (`automation.create/update`, `prompt.preview`, …) with no extra wiring; an
 // identity option's value stays the bare id, byte-identical to an identity-only
 // world.

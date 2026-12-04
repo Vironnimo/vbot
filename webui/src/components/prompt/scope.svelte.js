@@ -80,7 +80,7 @@ export function createPromptScope(context) {
   );
 
   // Identity agents (bare-id values, unchanged) plus project agents addressed as
-  // `agent@projekt`. A project option's value IS the address, which the backend
+  // `agent@project`. A project option's value IS the address, which the backend
   // `prompt.preview` accepts directly as its `agent_id`. Group headers appear
   // only when project agents exist, so an identity-only install is unchanged.
   let previewAgentOptions = $derived(
@@ -159,7 +159,7 @@ export function createPromptScope(context) {
   }
 
   // Lazily load project teams so the preview picker can offer project agents as
-  // `agent@projekt`. Kicked off on mount; a failure is non-fatal (identity
+  // `agent@project`. Kicked off on mount; a failure is non-fatal (identity
   // agents still preview) and leaves the cache unset so a reload can retry.
   async function loadProjectTeams() {
     if (projectTeamsLoaded) return;

@@ -11,7 +11,7 @@ const REFLECTION_TERMINAL_STATUSES = {
 };
 // Session-scoped Sub-Agent status keys (`session:`, `sessionStarted:`,
 // `sessionDuration:`, `sessionTool:`) name the child by its outside address:
-// `agent@projekt` for a Project child, the bare id for an Identity child. That
+// `agent@project` for a Project child, the bare id for an Identity child. That
 // is the address Sub-Agent rows read (`subAgentTargetAddress`) and session
 // state is keyed by. Every writer — Run events, connection snapshots, explicit
 // status changes, and inspection (`chatState/childTasks.js`) — uses it.

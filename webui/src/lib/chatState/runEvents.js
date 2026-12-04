@@ -304,7 +304,7 @@ function normalizeRunEvent(event) {
     run_id: event.run_id,
     // SSE and retained Run events carry the bare agent id beside
     // `project_id`; WebSocket events arrive already addressed
-    // (`runEventFromServerEvent`). Rebuilding the outside `agent@projekt`
+    // (`runEventFromServerEvent`). Rebuilding the outside `agent@project`
     // address here gives every client-side Run event the same address,
     // whichever transport delivered it; an identity id stays bare.
     agent_id:

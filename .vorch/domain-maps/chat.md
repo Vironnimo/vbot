@@ -74,5 +74,4 @@ Read when the task matches.
 - the commands a new Session starts with, or their note -> `chat/context-commands.md`
 - token normalization, estimation, persistence, whole-Session aggregation, Usage events, output speed, or the server-owned token projection -> `chat/usage.md`
 - Built-in or Extension Command recognition, scheduling, effects, neutral outcomes, surface availability, or projection -> `chat/commands.md`
-
 - External history reads, imports and continuation -> `external-history.md`

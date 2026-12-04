@@ -856,7 +856,7 @@ function normalizeCronJob(job, systemTimezone = 'UTC') {
     id: asText(job?.id),
     can_convert_to_reminder: job?.can_convert_to_reminder === true,
     // The form pre-fill and save round-trip key on the full outside address so a
-    // project job preselects its `agent@projekt` dropdown option and writes the
+    // project job preselects its `agent@project` dropdown option and writes the
     // address back to `automation.create/update` (not the bare id, which would silently
     // strip the project). `automation.list` formats `target` server-side; we fall back
     // to building it from `agent_id` + `project_id` if `target` is ever absent.
@@ -1140,7 +1140,7 @@ function formatTimestamp(value, timezone) {
 }
 
 // The readable + savable target of a cron job. `automation.list` returns `target`
-// already formatted as `agent@projekt` (bare `agent` for identity); we use it
+// already formatted as `agent@project` (bare `agent` for identity); we use it
 // verbatim and only synthesize it from `agent_id`/`project_id` as a fallback so
 // the view never has to format the address itself.
 function cronJobTarget(job) {
@@ -1157,7 +1157,7 @@ function cronJobTarget(job) {
 // The combined identity + project agent dropdown lives in the shared
 // `agentTargetOptions` module now that System Prompt previews reuse it. Cron
 // keeps its historical builder names for its callers: the option VALUE is
-// still the `agent@projekt` address (bare id for identity), so saving sends it
+// still the `agent@project` address (bare id for identity), so saving sends it
 // straight through as the `automation.create/update` `agent_id`.
 export {
   buildAgentTargetOptions as buildCronAgentOptions,

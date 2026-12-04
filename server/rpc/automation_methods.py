@@ -79,7 +79,7 @@ def _check_existing_job(service: Any, job_id: str) -> None:
 async def _cron_create(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(params, rpc_request_fields("automation.create"), "automation.create")
 
-    # The target rides the outside ``agent@projekt`` address form, parsed once at
+    # The target rides the outside ``agent@project`` address form, parsed once at
     # the edge into a bare ``agent_id`` plus the optional ``project_id`` stored on
     # the job — never an ``@`` string kept in ``agent_id``.
     agent_id, project_id = _required_agent_address(params, "agent_id")
@@ -434,7 +434,7 @@ async def _cron_update(state: Any, params: JsonObject) -> JsonObject:
 
     if "agent_id" in params:
         # Re-targeting also re-parses the address form, so changing the project of
-        # a cron target is a single ``agent@projekt`` update, not two fields.
+        # a cron target is a single ``agent@project`` update, not two fields.
         target_agent_id, target_project_id = _required_agent_address(params, "agent_id")
         updates["agent_id"] = target_agent_id
         updates["project_id"] = target_project_id
@@ -692,7 +692,7 @@ def _cron_job_response(cron_service: Any, job: Any) -> JsonObject:
         "agent_id": job.agent_id,
         "project_id": job.project_id,
         # The address form keeps "builder" unambiguous across projects in
-        # listings: a bare target shows ``builder``, a project target ``builder@projekt``.
+        # listings: a bare target shows ``builder``, a project target ``builder@project``.
         "target": format_agent_address(job.agent_id, job.project_id),
         "name": job.name,
         "prompt": job.prompt,

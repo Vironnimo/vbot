@@ -166,7 +166,7 @@
   const createTitle = t('cron.detail.createTitle');
 
   // Identity agents (bare ids, unchanged) plus project agents addressed as
-  // `agent@projekt`. A project option's value IS the address, so saving sends it
+  // `agent@project`. A project option's value IS the address, so saving sends it
   // straight through as the `agent_id` param. Group headers are inserted only
   // when project agents exist, so the identity-only dropdown is unchanged.
   let agentOptions = $derived(
@@ -178,7 +178,7 @@
   // Map every selectable option value (bare id or address) to its label so the
   // job list can render a readable target. Built from the header-free options so
   // the group separators never enter the map; an identity agent maps to its name
-  // as before, a project agent to its `agent@projekt` address.
+  // as before, a project agent to its `agent@project` address.
   let agentLabelByValue = $derived(
     new Map(
       buildCronAgentOptions(viewState.agents, projectTeams).map((option) => [
@@ -355,7 +355,7 @@
 
   // Lazily load project teams the first time the cron detail form renders (and
   // keep the result), so the dropdown can offer project agents as
-  // `agent@projekt` without a read per render. A failure is non-fatal: the
+  // `agent@project` without a read per render. A failure is non-fatal: the
   // dropdown still shows identity agents, and the load can be retried on the
   // next render.
   async function loadProjectTeams() {
@@ -368,7 +368,7 @@
   }
 
   // `target` is the readable cron target: a bare agent name for an identity job,
-  // the `agent@projekt` address for a project job (normalizeCronJob put the full
+  // the `agent@project` address for a project job (normalizeCronJob put the full
   // address on `job.agent_id`). When the agent is in the loaded options we show
   // its friendly label; otherwise the address itself is already readable.
   function agentLabel(target) {

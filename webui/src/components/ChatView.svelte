@@ -549,7 +549,7 @@
   // The composer's per-session draft is keyed by the full displayed-session key
   // (a draft's own key while no Session exists); its per-agent input history is
   // keyed by the agent part alone (bare id for an identity agent,
-  // `agent@projekt` for a project agent), so sessions of the same agent share
+  // `agent@project` for a project agent), so sessions of the same agent share
   // one history.
   let composerDraftKey = $derived(target.displayedSessionKey());
 

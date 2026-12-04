@@ -213,7 +213,7 @@ def _optional_widget_states(params: JsonObject) -> list[tuple[str, JsonObject]]:
 def _required_agent_address(params: JsonObject, key: str) -> tuple[str, str | None]:
     """Read a required agent-address param and split it into ``(agent_id, project_id)``.
 
-    The outside ``agent@projekt`` form is parsed at the system edge through the
+    The outside ``agent@project`` form is parsed at the system edge through the
     single :func:`core.projects.parse_agent_address` seam: a bare value yields a
     ``None`` project (identity, byte-identical to before), a qualified value
     yields the project id. A malformed address is a client error, surfaced as

@@ -9,7 +9,7 @@ import { isSessionHiddenByDefault } from '../sessionListView.js';
 // component stays thin.
 //
 // The single hard rule: with NO project open (`projectId` empty),
-// an identity agent's outside address equals its bare id (no `@projekt`), so
+// an identity agent's outside address equals its bare id (no `@project`), so
 // every RPC payload is byte-identical to today. The trap discipline only kicks
 // in once a project agent is in play.
 
@@ -23,7 +23,7 @@ export function isProjectSelected(projectId) {
 // - identity agent (no project): `{ agentAddress: id, bareAgentId: id,
 //   projectId: null }` — `agentAddress === bareAgentId`, so the byte-identical
 //   regression holds.
-// - project agent: `{ agentAddress: 'agent@projekt', bareAgentId: 'agent',
+// - project agent: `{ agentAddress: 'agent@project', bareAgentId: 'agent',
 //   projectId }` — the full address goes to chat/session/history, the bare id
 //   to queue/cancel-tool (trap 2).
 //
@@ -98,7 +98,7 @@ function parseSessionTimestamp(value) {
 // `/agent <addr> [task]` MOVES the current session (same session id) to another
 // agent. The command response carries `{ command: "agent", session_id, agent_id }`
 // where `agent_id` is the target's outside address: a bare id (identity target)
-// or `agent@projekt` (project/team target). The presence of `@` is the single
+// or `agent@project` (project/team target). The presence of `@` is the single
 // signal that decides which world the target lives in — parsed through the one
 // shared `agentAddress.js` seam, never a hand-rolled split.
 //
@@ -126,7 +126,7 @@ export function resolveMoveActionFromResponse(response) {
 }
 
 // Decide the target world for a `/agent` move from its outside address.
-// `agent@projekt` → project world; a bare id → identity world. The split uses
+// `agent@project` → project world; a bare id → identity world. The split uses
 // the shared `parseAgentAddress` seam so the `@` grammar is never re-derived.
 function resolveMoveTarget(targetAddress) {
   const address = typeof targetAddress === 'string' ? targetAddress.trim() : '';

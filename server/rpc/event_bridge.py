@@ -512,7 +512,7 @@ async def _server_event_from_run_event(
         "run_id": event.run_id,
         "agent_id": event.agent_id,
         # ``agent_id`` is bare; the project rides alongside so the client can
-        # rebuild the ``agent@projekt`` address it keys session state by.
+        # rebuild the ``agent@project`` address it keys session state by.
         "project_id": event.project_id,
         "session_id": event.session_id,
         "run_kind": event.run_kind.value,

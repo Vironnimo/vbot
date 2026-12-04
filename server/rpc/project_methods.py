@@ -8,7 +8,7 @@ scanned live from the repo. These handlers are the agent-facing surface over the
 :class:`core.projects.AgentResolver` scan preview.
 
 Addressing is Option 1 (plan requirement): the ``project_id`` is an explicit
-param, never an ``agent@projekt`` string parsed here. The ``agent@projekt`` outer
+param, never an ``agent@project`` string parsed here. The ``agent@project`` outer
 spelling belongs to the session/chat RPC entry, not to this module.
 
 **Scan preview.** ``project.add`` and ``project.show`` return a ``scan`` block —
@@ -177,8 +177,8 @@ async def _add_project(state: Any, params: JsonObject) -> JsonObject:
     return {"project": project}
 
 
-# A bare cwd is a valid Project (GLOSSARY → Project; plan: "Minimal-Projekt = nur
-# eine cwd"): the chosen format location's presence is surfaced in the scan
+# A bare cwd is a valid Project (GLOSSARY → Project; a minimal Project is
+# just a cwd): the chosen format location's presence is surfaced in the scan
 # preview's Team, never a hard add-time requirement, so add only validates that
 # the folder exists and is not already claimed. Sources are detected from the
 # repository unless an explicit ordered selection is supplied.

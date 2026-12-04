@@ -586,7 +586,7 @@ function normalizeSubagentParent(parent) {
     agent_id: agentId,
     session_id: sessionId,
     // The parent's project anchor (null for an identity parent). A project
-    // parent must be addressed as `agent@projekt` on navigation paths.
+    // parent must be addressed as `agent@project` on navigation paths.
     project_id: asOptionalText(parent.project_id),
     run_id: asOptionalText(parent.run_id),
     tool_call_id: asOptionalText(parent.tool_call_id),

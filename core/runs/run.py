@@ -323,7 +323,7 @@ class RunEvent:
     type: str
     # The project anchor the emitting run executes under (``None`` for an
     # identity run). ``agent_id`` stays bare; the project rides as a sibling
-    # field so a consumer can rebuild the outside ``agent@projekt`` address.
+    # field so a consumer can rebuild the outside ``agent@project`` address.
     project_id: str | None = None
     run_kind: RunKind = RunKind.USER
     contributes_to_agent_activity: bool = True

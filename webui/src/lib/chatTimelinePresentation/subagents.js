@@ -394,7 +394,7 @@ export const subAgentAgentId = (tool) => {
   return subAgentTargetAddress(tool) || t('common.unknown');
 };
 
-// The Sub-Agent's outside address. Current results carry `agent@projekt` in
+// The Sub-Agent's outside address. Current results carry `agent@project` in
 // `agent_id`; historical results and live start events carry the bare id
 // beside `project_id`. Both yield the same address.
 const subAgentTargetAddress = (tool) => {

@@ -309,7 +309,7 @@ def parse_agent_argument(argument: str) -> AgentArgument:
     The grammar is ``/agent``-specific and deliberately *not*
     ``parse_handoff_argument``: the first whitespace-separated token *is* the
     target address, and the trimmed remainder is an optional task. Address
-    validation (the ``agent@projekt`` split) happens later through
+    validation (the ``agent@project`` split) happens later through
     ``parse_agent_address`` — the one address seam — so a stray
     ``/agent agent:planner`` (a ``/handoff`` reflex) is rejected as a malformed
     address rather than silently reinterpreted as task text.
