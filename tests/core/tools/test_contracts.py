@@ -79,6 +79,22 @@ def _open_contract(properties: JsonObject, **schema: Any) -> Any:
             id="external-reference-in-a-parameter-named-default",
         ),
         *(
+            pytest.param(
+                "sample",
+                {"type": "object", "properties": {"value": invalid}, "additionalProperties": False},
+                "Tool input schema",
+                id=case,
+            )
+            for case, invalid in (
+                ("duplicate-type", {"type": ["string", "string"]}),
+                ("duplicate-required", {"required": ["id", "id"]}),
+                ("boolean-length", {"minLength": True}),
+                ("invalid-pattern", {"pattern": "["}),
+                ("invalid-nested-schema", {"items": {"enum": 42}}),
+                ("invalid-fallback-keyword", {"dependentRequired": {"a": 42}}),
+            )
+        ),
+        *(
             pytest.param(name, _input_schema(), "Tool name must start with a letter", id=name)
             for name in ("1tool", "tool-name", "tool name", "a" * 65)
         ),

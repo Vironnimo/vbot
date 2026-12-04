@@ -13,14 +13,16 @@ import re
 from collections.abc import Callable
 from contextvars import copy_context
 from dataclasses import dataclass
+from functools import cached_property
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
-from jsonschema import Draft202012Validator
-
+from core.utils.json_schema import check_schema, validator_for_schema
 from core.utils.surrogates import replace_lone_surrogates
 
 if TYPE_CHECKING:
+    from jsonschema import Draft202012Validator
+
     from core.extensions._declarations import (
         ExtensionRegistrationIdentity,
         ResourceDeclaration,
@@ -79,7 +81,7 @@ def parameter_schema(value: object) -> dict[str, Any]:
                 check_refs(child)
 
     check_refs(schema)
-    Draft202012Validator.check_schema(schema)
+    check_schema(schema)
     return schema
 
 
@@ -118,8 +120,11 @@ class ExportedService:
     owner: ExtensionRegistrationIdentity
     declaration: ServiceDeclaration
     resources: tuple[str, ...]
-    validator: Draft202012Validator
     require_current: Callable[[], None]
+
+    @cached_property
+    def validator(self) -> Draft202012Validator:
+        return validator_for_schema(self.declaration.parameters)
 
     def describe(self, name: str) -> dict[str, Any]:
         return {
@@ -136,8 +141,12 @@ class ExportedService:
 class ExportedResource:
     owner: ExtensionRegistrationIdentity
     declaration: ResourceDeclaration
-    validator: Draft202012Validator | None
     require_current: Callable[[], None]
+
+    @cached_property
+    def validator(self) -> Draft202012Validator | None:
+        schema = self.declaration.scope_schema
+        return validator_for_schema(schema) if schema is not None else None
 
     def describe(self, name: str) -> dict[str, Any]:
         return {

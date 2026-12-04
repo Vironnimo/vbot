@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from functools import cache
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from jsonschema import Draft202012Validator
+if TYPE_CHECKING:
+    from jsonschema import Draft202012Validator
 
 from core.config_validation import (
     JsonDiagnostic,
@@ -43,7 +45,15 @@ COMMAND_SCHEMA: dict[str, Any] = {
     "required": ["phrase", "aliases", "tool", "arguments"],
     "additionalProperties": False,
 }
-_VALIDATOR = Draft202012Validator(COMMAND_SCHEMA)
+
+
+@cache
+def _validator() -> Draft202012Validator:
+    from jsonschema import Draft202012Validator
+
+    return Draft202012Validator(COMMAND_SCHEMA)
+
+
 _ROW = json_object(COMMAND_SCHEMA["properties"])
 _SHAPE = json_document({"commands"}, {"commands": json_list(_ROW, key="phrase")})
 
@@ -78,7 +88,7 @@ def _validate_document(data: Any) -> list[JsonDiagnostic]:
         path = f"$.commands[{index}]"
         warn_unknown_fields(diagnostics, path, entry, _ROW)
         row = strip_unknown_fields(entry, _ROW)
-        issue = next(_VALIDATOR.iter_errors(row), None)
+        issue = next(_validator().iter_errors(row), None)
         if issue is not None:
             field = ".".join(map(str, issue.path))
             add_error(diagnostics, f"{path}.{field}" if field else path, "Invalid wakeword command")

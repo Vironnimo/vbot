@@ -9,11 +9,12 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
-from typing import Any
+from functools import cache
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
-from jsonschema import Draft202012Validator, FormatChecker
-from jsonschema.exceptions import best_match
+if TYPE_CHECKING:
+    from jsonschema import FormatChecker
 
 from core.utils.ids import new_id
 from core.utils.timestamps import format_canonical_timestamp
@@ -27,7 +28,6 @@ _LOGGER = logging.getLogger("vbot.extensions.mcp")
 
 # The string formats an elicitation form may request, checked strictly with the
 # standard library; an answer to any other format is not checked.
-_FORMATS = FormatChecker(formats=())
 _FORMAT_EXPECTATIONS = {
     "email": "an email address such as name@example.com",
     "uri": "an absolute URI with a scheme, such as https://example.com/page",
@@ -45,12 +45,10 @@ _DATE_TIME = re.compile(
 )
 
 
-@_FORMATS.checks("email")
 def _is_email(value: object) -> bool:
     return not isinstance(value, str) or _EMAIL.fullmatch(value) is not None
 
 
-@_FORMATS.checks("uri")
 def _is_uri(value: object) -> bool:
     if not isinstance(value, str):
         return True
@@ -65,14 +63,12 @@ def _is_uri(value: object) -> bool:
     return True
 
 
-@_FORMATS.checks("date")
 def _is_date(value: object) -> bool:
     return not isinstance(value, str) or (
         _DATE.fullmatch(value) is not None and _parses(date.fromisoformat, value)
     )
 
 
-@_FORMATS.checks("date-time")
 def _is_date_time(value: object) -> bool:
     if not isinstance(value, str):
         return True
@@ -94,9 +90,26 @@ def _parses(parse: Callable[[str], object], value: str) -> bool:
     return True
 
 
+@cache
+def _form_formats() -> FormatChecker:
+    from jsonschema import FormatChecker
+
+    checker = FormatChecker(formats=())
+    checker.checks("email")(_is_email)
+    checker.checks("uri")(_is_uri)
+    checker.checks("date")(_is_date)
+    checker.checks("date-time")(_is_date_time)
+    return checker
+
+
 def _schema_problem(schema: dict[str, Any], content: Any) -> str | None:
     """Why *content* does not satisfy *schema*, or ``None`` when it does."""
-    error = best_match(Draft202012Validator(schema, format_checker=_FORMATS).iter_errors(content))
+    from jsonschema import Draft202012Validator
+    from jsonschema.exceptions import best_match
+
+    error = best_match(
+        Draft202012Validator(schema, format_checker=_form_formats()).iter_errors(content)
+    )
     if error is None:
         return None
     field = ".".join(str(part) for part in error.absolute_path)

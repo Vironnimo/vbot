@@ -10,8 +10,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from jsonschema import Draft202012Validator
-
 from core.channels._choices import ALLOWED_CHANNEL_PLATFORMS
 from core.channels.adapter import ChannelAdapter
 from core.channels.config import (
@@ -22,6 +20,7 @@ from core.channels.config import (
 )
 from core.extensions._callback_tasks import extension_task_context
 from core.extensions._callbacks import invoke_isolated_handler
+from core.utils.json_schema import check_schema, validator_for_schema
 
 if TYPE_CHECKING:
     from core.attachments import AttachmentStore
@@ -123,7 +122,7 @@ class ChannelPlatforms:
         if not isinstance(label, str) or not label.strip() or not callable(factory):
             raise ChannelConfigError("Channel platform needs a label and adapter factory")
         schema = copy.deepcopy(dict(settings_schema or {"type": "object"}))
-        Draft202012Validator.check_schema(schema)
+        check_schema(schema)
         if schema.get("type") != "object":
             raise ChannelConfigError("Channel platform settings schema must describe an object")
         self._platforms[platform_id] = _Platform(
@@ -163,7 +162,7 @@ class ChannelPlatforms:
                 f"Channel platform '{config.platform}' is unavailable. Available: {choices}"
             )
         errors = sorted(
-            Draft202012Validator(item.settings_schema).iter_errors(config.settings),
+            validator_for_schema(item.settings_schema).iter_errors(config.settings),
             key=lambda error: str(list(error.path)),
         )
         if errors:

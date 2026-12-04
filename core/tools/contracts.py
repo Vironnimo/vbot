@@ -11,10 +11,14 @@ import threading
 from collections import OrderedDict
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
-from typing import Any
+from functools import cached_property
+from typing import TYPE_CHECKING, Any
 
-from jsonschema import Draft202012Validator
-from jsonschema.exceptions import SchemaError, ValidationError
+from core.utils.json_schema import schema_error, validator_for_schema
+
+if TYPE_CHECKING:
+    from jsonschema import Draft202012Validator
+    from jsonschema.exceptions import ValidationError
 
 from core.tools._argument_repair import (
     decode_json_argument,
@@ -204,12 +208,18 @@ class ToolContract:
 
     name: str
     input_schema: JsonObject
-    input_validator: Draft202012Validator
     result_schema: JsonObject | None
-    result_validator: Draft202012Validator | None
     parallel_safe: bool
     schema_fingerprint: str
     _direct_parameters: frozenset[str] | None = None
+
+    @cached_property
+    def input_validator(self) -> Draft202012Validator:
+        return validator_for_schema(self.input_schema)
+
+    @cached_property
+    def result_validator(self) -> Draft202012Validator | None:
+        return validator_for_schema(self.result_schema) if self.result_schema is not None else None
 
     def accepts_without_repair(self, arguments: Any) -> bool:
         """Recognize calls whose received JSON can go straight to the handler."""
@@ -541,11 +551,7 @@ def _compile_tool_contract(
         ),
         name=name,
         input_schema=canonical_input,
-        input_validator=Draft202012Validator(canonical_input),
         result_schema=canonical_result,
-        result_validator=(
-            Draft202012Validator(canonical_result) if canonical_result is not None else None
-        ),
         parallel_safe=parallel_safe,
         schema_fingerprint=hashlib.sha256(encoded).hexdigest(),
     )
@@ -560,9 +566,7 @@ def _compile_schema(
     if not isinstance(schema, dict):
         raise ToolContractError(f"Tool {label} schema must be a JSON Schema object")
     canonical = copy.deepcopy(schema)
-    try:
-        Draft202012Validator.check_schema(canonical)
-    except SchemaError as error:
+    if (error := schema_error(canonical)) is not None:
         path = _format_path(error.absolute_schema_path)
         raise ToolContractError(f"Tool {label} schema{path}: {error.message}") from None
 
@@ -709,7 +713,7 @@ def _argument_problems(
     errors = list(validator.iter_errors(advertised))
     supplied = {key: arguments[key] for key in unadvertised if key in arguments}
     if supplied:
-        extra = Draft202012Validator({"type": "object", "properties": dict(unadvertised)})
+        extra = validator_for_schema({"type": "object", "properties": dict(unadvertised)})
         errors.extend(extra.iter_errors(supplied))
     for error in errors:
         best = _best_validation_error(error)

@@ -13,7 +13,6 @@ from collections.abc import Callable, Coroutine, Mapping
 from typing import TYPE_CHECKING, Any, cast
 
 import mcp.types as types
-from jsonschema import Draft202012Validator
 from mcp import Client
 from mcp.client.extension import ClaimContext
 from mcp.shared.dispatcher import CallOptions
@@ -278,6 +277,8 @@ class ConnectionProtocol:
     async def _perform(
         self, operation: str, arguments: dict[str, Any], context: ToolContext | None
     ) -> dict[str, Any]:
+        from jsonschema import Draft202012Validator
+
         errors = list(Draft202012Validator(operation_schema(operation)).iter_errors(arguments))
         if errors:
             paths = ["/".join(map(str, error.absolute_path)) or "arguments" for error in errors]

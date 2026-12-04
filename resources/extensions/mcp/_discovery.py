@@ -22,9 +22,6 @@ import re
 from collections.abc import Callable
 from typing import Any
 
-from jsonschema import Draft202012Validator
-from jsonschema.exceptions import best_match
-
 from core.tools.call_syntax import normalize_call_arguments
 from core.tools.contracts import ToolContractError, compile_tool_contract, current_dialect_schema
 from core.tools.tools import tool_failure
@@ -598,6 +595,9 @@ def target_arguments(
         )
     except ToolContractError as repair_error:
         return inputs, str(repair_error)
+    from jsonschema import Draft202012Validator
+    from jsonschema.exceptions import best_match
+
     error = best_match(Draft202012Validator(schema).iter_errors(repaired))
     if error is None:
         return repaired, None

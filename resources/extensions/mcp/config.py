@@ -16,8 +16,6 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse, urlsplit
 
-from jsonschema import Draft202012Validator
-
 from core.config_validation import (
     JsonDiagnostic,
     JsonValidationReport,
@@ -134,6 +132,8 @@ def _validate_client_metadata_url(value: str) -> None:
 
 
 def validate_connection(value: Any) -> dict[str, Any]:
+    from jsonschema import Draft202012Validator
+
     errors = list(Draft202012Validator(CONNECTION_SCHEMA).iter_errors(value))
     if errors:
         paths = ["/".join(map(str, error.absolute_path)) or "connection" for error in errors]
