@@ -25,7 +25,7 @@ Per-occurrence changes of a repeating event, like an iCalendar RECURRENCE-ID or 
 RFC 5545 exception that removes one occurrence from a repeating event while keeping the series; its change goes with it.
 
 ### Agent job
-The WebUI's name for a Cron job of schedule type `event`: an Agent instruction bound to an event and shown with it in the Calendar (`automation.md` -> Conventions -> Event jobs; WebUI: `webui/design.md` -> Calendar). RPC, CLI and Tool call it an event job; it replaces the removed Calendar actions.
+The WebUI's name for a Cron job of schedule type `event`: an Agent instruction bound to an event and shown with it in the Calendar (`automation.md` -> Conventions -> Event jobs; WebUI: `webui/design.md` -> Calendar). RPC, CLI and Tool call it an event job.
 
 ### when expression
 A window phrase such as "this week" that the calendar Tool accepts unadvertised next to its `time_min`/`time_max` window (grammar: Constraints & Gotchas). Not an ISO window.

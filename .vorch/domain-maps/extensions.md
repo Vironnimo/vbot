@@ -8,8 +8,6 @@ An Extension is the unit of discovery, identity, configuration, enable/disable, 
 
 Extensions execute arbitrary code in the vBot process on the normal asyncio runtime. They share the kernel trust boundary. Callback deadlines require a responsive Event Loop. Blocking synchronous work inside an async callback can freeze that loop, and native crashes or direct process termination can stop the server. Offline document validators run in separate processes (`extensions/management.md`). Skills composes manifest-declared usage documents into `vbot-docs` (`skills/loading.md`); see References for authoring guidance and runnable templates.
 
-The bundled `vbot-docs` Extension references each fit one `skill` Tool read (`tests/resources/skills/test_bundled_skills.py` reads each whole). Its `assets/extensions/` templates are recursively readable Skill resources, not Extension scan roots: the nested `workflow` Skill becomes separately discoverable only after its containing Extension is installed and loaded (`tests/core/extensions/test_examples.py`).
-
 ## Terms
 
 Shared terms (Tool, Skill, Session) live in `.vorch/GLOSSARY.md`.
@@ -58,7 +56,7 @@ Each loaded Extension reaches Runtime services only through its owner-bound host
 
 ## Extension databases
 
-An Extension opens its databases only through `await host.open_database(name, schema_sql, ...)`: each is the canonical kernel database `ext.<owner>.<name>` under `<data-dir>/extension-data/<owner>/`, with additive schema changes and handles that die with the registration. Extensions never open SQLite files, `core.database` internals or `core.sessions` storage themselves. Opening point, snapshots, restore and unregister: `extensions/databases.md`; kernel side: `database.md`.
+An Extension opens its databases only through `await host.open_database(name, schema_sql, ...)`: each is the canonical kernel database `ext.<owner>.<name>` under `<data-dir>/extension-data/<owner>/`, with additive schema changes. Extensions never open SQLite files, `core.database` internals or `core.sessions` storage themselves. Opening point, snapshots, restore and unregister: `extensions/databases.md`; kernel side: `database.md`.
 
 ## Constraints and gotchas
 
