@@ -100,5 +100,6 @@ Local endpoint reachability is Runtime probe state, not credential state. `Runti
 - Accounts and credential resolution: `core/providers/accounts.py`, `core/providers/credentials.py`
 - OAuth: `core/providers/token_store.py`, `token_getter.py`, `auth_flow.py`; wire codecs/exchanges `_auth_wire.py`
 - Runtime wiring and reachability: `core/runtime/runtime.py`
+- Connect dialog's read-only authentication check: `core/providers/key_check.py`
 - RPCs: `server/rpc/connection_methods.py`
 - Focused coverage: `tests/core/providers/test_accounts.py`, `test_credentials.py`, `test_token_store.py`, `test_token_getter_refresh.py`, `test_token_getter_request_recovery.py`, `test_auth_flow.py`, and Connection RPC/Runtime tests

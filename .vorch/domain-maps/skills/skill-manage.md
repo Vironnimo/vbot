@@ -1,6 +1,6 @@
 # skill_manage Tool
 
-How the `skill_manage` Tool (`core/tools/skill_manage.py`) resolves its targets, repairs and refuses calls, matches patches, changes global Skills, publishes, follows merges and guards background writers, plus the bundled `skill-writing` Skill whose limits its hints check. Domain-wide write rules and vocabulary: `skills.md` -> Authoring & Write Scope and Terms; how writes are recorded: `skills/history.md`.
+How the `skill_manage` Tool (`core/tools/skill_manage.py`; call interpretation and document preparation in `_skill_manage_calls.py`, package edits and tolerant patch matching in `_skill_manage_patch.py`) resolves its targets, repairs and refuses calls, matches patches, changes global Skills, publishes, follows merges and guards background writers, plus the bundled `skill-writing` Skill whose limits its hints check. Domain-wide write rules and vocabulary: `skills.md` -> Authoring & Write Scope and Terms; how writes are recorded: `skills/history.md`.
 
 ## Targets
 

@@ -22,7 +22,7 @@ Failures keep their Task codes (`_media_failure`), worded by `core/tools/_media_
 
 ## Ownership
 
-Tool definitions, display metadata, result shaping, failure projection, and registration live together in `core/tools/media_generation.py`; argument dialects and local image checks come from `core/tools/_image_inputs.py`. Tests: `tests/core/tools/test_media_generation.py`. Task-specific capability validation, external requests, and artifact writes remain in `core/model_tasks`; do not duplicate them in Tool handlers.
+Tool definitions, display metadata, result shaping, failure projection, and registration live together in `core/tools/media_generation.py` (`_media_permissions.py` rechecks an artifact's actual destination before publishing, also for `image`); argument dialects and local image checks come from `core/tools/_image_inputs.py`. Tests: `tests/core/tools/test_media_generation.py`. Task-specific capability validation, external requests, and artifact writes remain in `core/model_tasks`; do not duplicate them in Tool handlers.
 
 ## Agent-facing text
 

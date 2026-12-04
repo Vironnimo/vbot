@@ -73,3 +73,7 @@ On 2026-12-03 the real Claude Code 2.1.319 ran against a loopback mock Messages 
 The 2026-11-07 review fixes additionally check the actual SDK subprocess command builder with a 75,000-character prompt, lease cleanup on startup failure and stop, natural capacity wakeups/cancellation/timeout, parked reconstruction, Settings path updates and passive cache retirement. Prompt-file replacement and `terminal_reason=prompt_too_long` are official SDK/CLI contracts, not observations from live subscription inference. Plain native overflow errors without that reason or the shared classifier's explicit counts remain unverified; no broad text heuristic was added. Live checks require the user's prior approval because they consume subscription quota.
 
 Primary references: https://code.claude.com/docs/en/agent-sdk/python, https://code.claude.com/docs/en/agent-sdk/modifying-system-prompts, https://code.claude.com/docs/en/legal-and-compliance, https://github.com/anomalyco/opencode/tree/v2.2.6/packages/core/src/plugin/provider/claude-agent.
+
+## Source
+
+`core/providers/claude_agent.py` owns the Adapter; `_claude_agent_sdk.py` the lazy SDK setup and in-process MCP Tool bridge; `_claude_agent_sessions.py` the Runtime-owned native sessions; `_claude_agent_wire.py` history, media and SDK event translation; `_native_agent_wire.py` canonical history and completed responses shared by streaming native Agent Providers.

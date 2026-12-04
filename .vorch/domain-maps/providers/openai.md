@@ -7,6 +7,7 @@ Single `openai` provider covering both OpenAI Platform API-key access and ChatGP
 - Provider config: `resources/providers/openai.json`
 - Adapter selector: `openai`
 - Adapter class: `OpenAIAdapter` (subclass of `OpenAICompatibleAdapter`)
+- Subscription helpers: `openai_subscription_auth.py` (OAuth tokens), `_codex_turn_state.py` (ChatGPT's opaque sticky-routing token per Run, conversation and Account)
 - Wire profile: `resources/wire/openai.json` holds the request choices per protocol, Connection and Model: the protocol (`protocol`), allowed optional parameters, reasoning floor/off spelling/`reasoning.context`, and media. The Adapter reads only the resolved `protocol` to route a request and keeps the Codex/Platform transports, WebSocket continuation, the default `instructions`, and catalog normalization in code.
 - Connections:
   - `openai:api-key` - `type: api_key`, `auth.credential_key: OPENAI_API_KEY`, `base_url` defaults to the provider-level OpenAI Platform URL. New Models infer public Responses. Legacy GPT-3/GPT-4 and chat-audio families retain Chat Completions through `family_defaults`; exact catalog hints and explicit corrections take precedence.
