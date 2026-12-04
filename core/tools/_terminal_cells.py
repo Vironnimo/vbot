@@ -6,8 +6,6 @@ import re
 from collections.abc import Iterator
 from typing import Any
 
-from wcwidth import wcwidth
-
 from ._terminal_vt_types import _ANSI_COLOR_CODES, _ANSI_PALETTE, TERMINAL_TITLE_MAX_CHARS
 
 
@@ -39,6 +37,8 @@ def _sgr_color(operands: list[int]) -> str | None:
 
 def _is_wide(data: str) -> bool:
     """Whether a cell's character takes two cells."""
+    from wcwidth import wcwidth
+
     return bool(data) and not data.isascii() and wcwidth(data[0]) == 2
 
 
@@ -50,6 +50,8 @@ def _visible_cells(line: Any, columns: int, *, conceal: bool) -> list[tuple[int,
     gone: both of its cells show a space instead of pyte's broken pair.
     With *conceal*, concealed cells (SGR 8) show blanks, as on a screen.
     """
+    from wcwidth import wcwidth
+
     cells: list[tuple[int, Any, str]] = []
     wide = False
     for column in range(columns):
