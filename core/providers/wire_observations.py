@@ -155,7 +155,6 @@ class WireObservations:
         self._facts: dict[str, ObservedFacts] = {}
         self._learned_at: _RejectionTimes = {}
         self._next_expiry: datetime | None = None
-        self._generation = 0
         self._lock = threading.Lock()
         self._timer: threading.Timer | None = None
         self._dirty = False
@@ -178,15 +177,10 @@ class WireObservations:
             store._expire()
         return store
 
-    @property
-    def generation(self) -> int:
-        """Changes whenever a fact changes or expires (resolved profiles key on it)."""
-
-        self._expire()
-        return self._generation
-
     def facts_for(self, provider_id: str, connection_id: str, model_id: str) -> ObservedFacts:
         self._expire()
+        """Return the immutable fact snapshot used to validate this target's cached profile."""
+
         return self._facts.get(_key(provider_id, connection_id, model_id), _NO_FACTS)
 
     def snapshot(self) -> Mapping[str, ObservedFacts]:
@@ -399,7 +393,6 @@ class WireObservations:
                 del self._facts[key]
                 self._learned_at.pop(key, None)
             self._next_expiry = _next_expiry(self._learned_at)
-            self._generation += 1
             self._dirty = True
         self._logger.info(
             "Forgot learned wire facts (provider=%s connection=%s model=%s targets=%s)",
@@ -441,7 +434,6 @@ class WireObservations:
             self._next_expiry = _next_expiry(self._learned_at)
             if not expired:
                 return
-            self._generation += 1
             self._dirty = True
         self._logger.info(
             "Expired %s learned wire rejection(s) after %s days",
@@ -484,7 +476,6 @@ class WireObservations:
                 for evicted in [item for item in times if item not in kept]:
                     del times[evicted]
                 self._next_expiry = _next_expiry(self._learned_at)
-            self._generation += 1
             self._dirty = True
         if description is not None:
             self._logger.info(

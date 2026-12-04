@@ -407,6 +407,11 @@ async def test_model_catalog_reports_wire_profiles_per_usable_connection(
     )
     assert wire_file is not None
     runtime.wire_profiles.replace_files({"openai": wire_file})
+    before_learning = (await rpc_result(state, "model.list"))["models"]
+    before_model = next(row for row in before_learning if row["id"] == "openai/gpt-5.2")
+    assert before_model["capabilities"]["supported_parameters"] == ["temperature", "tools", "top_p"]
+    verified = runtime.wire_profile("openai", "api-key", "gpt-5.2")
+    sibling = runtime.wire_profile("openai", "oauth", "gpt-4.1-mini")
     runtime.wire_observations.record_rejected_parameter("openai", "oauth", "gpt-5.2", "top_p")
     runtime.wire_observations.record_exclusive_parameters(
         "openai", "oauth", "gpt-5.2", ("temperature", "top_k")
@@ -425,6 +430,8 @@ async def test_model_catalog_reports_wire_profiles_per_usable_connection(
     model = (await rpc_result(state, "model.get", model="openai/gpt-5.2"))["model"]
     pinned = (await rpc_result(state, "model.get", model="openai/gpt-5.2::api-key"))["model"]
 
+    assert runtime.wire_profile("openai", "api-key", "gpt-5.2") is verified
+    assert runtime.wire_profile("openai", "oauth", "gpt-4.1-mini") is sibling
     assert listed["openai/gpt-5.2"]["capabilities"]["supported_parameters"] == [
         "temperature",
         "tools",
@@ -515,6 +522,8 @@ async def test_model_catalog_reports_wire_profiles_per_usable_connection(
     )
     model = (await rpc_result(state, "model.get", model="openai/gpt-5.2"))["model"]
 
+    assert runtime.wire_profile("openai", "api-key", "gpt-5.2") is verified
+    assert runtime.wire_profile("openai", "oauth", "gpt-4.1-mini") is sibling
     assert refused["code"] == "invalid_request"
     assert forgotten == {
         "provider_id": "openai",
