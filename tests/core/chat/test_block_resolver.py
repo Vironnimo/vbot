@@ -135,6 +135,55 @@ def test_attachment_goes_native_on_model_and_wire_support(
     assert messages == persisted
 
 
+def test_native_attachment_cache_reuses_bytes_and_checks_the_current_blob(
+    tmp_path: Path, deny_access, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = AttachmentStore(tmp_path)
+    record = store.store("report.pdf", PDF_BYTES)
+    blob = Path(record.file_path)
+    resolver = ContentBlockResolver(store)
+    messages = [attachment_message(record, block_type="file")]
+
+    def replay() -> list[dict]:
+        blocks = resolve(
+            resolver,
+            messages,
+            input_modalities=TEXT_IMAGE_PDF,
+            wire_media_types=IMAGE_PDF_WIRE,
+        )[0]["content"]
+        assert isinstance(blocks, list)
+        return blocks
+
+    initial = replay()
+    warm = replay()
+    assert warm == initial
+    assert warm[0]["base64"] is initial[0]["base64"]
+    assert warm[0] is not initial[0]
+
+    changed = PDF_BYTES.replace(b"1.7", b"1.6")
+    blob.write_bytes(changed)
+    updated = replay()
+    assert base64.b64decode(updated[0]["base64"]) == changed
+    assert updated[1] == initial[1]
+
+    read_bytes = Path.read_bytes
+
+    def deny_blob_read(path: Path) -> bytes:
+        if path == blob:
+            with path.open("rb"):
+                raise PermissionError("test-owned read violation after a successful open")
+        return read_bytes(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_bytes", deny_blob_read)
+        with pytest.raises(AttachmentResolveError):
+            replay()
+
+    deny_access(blob)
+    with pytest.raises(AttachmentResolveError):
+        replay()
+
+
 def test_image_reference_numbers_the_image_label(tmp_path: Path) -> None:
     store = AttachmentStore(tmp_path)
     record = store.store("photo.png", PNG_BYTES)
@@ -350,6 +399,66 @@ async def test_attachment_reads_run_off_the_event_loop(
     assert threads and threading.get_ident() not in threads
     assert resolved[0]["content"][1] == {"type": "text", "text": render_text_file(notes_text)}
     assert resolved[1]["content"][0]["type"] == "document"
+
+
+@pytest.mark.asyncio
+async def test_image_preparation_keeps_other_attachment_reads_available(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = AttachmentStore(tmp_path)
+    picture = store.store("picture.png", PNG_BYTES)
+    report = store.store("report.pdf", PDF_BYTES)
+    resolver = ContentBlockResolver(store)
+    loop = asyncio.get_running_loop()
+    fitting = asyncio.Event()
+    second_delivery = asyncio.Event()
+    release = threading.Event()
+    prepare = ImageConverter.prepare
+    deliver = store.get_for_session
+
+    def held_prepare(self: ImageConverter, *args: Any, **kwargs: Any) -> Any:
+        loop.call_soon_threadsafe(fitting.set)
+        assert release.wait(5)
+        return prepare(self, *args, **kwargs)
+
+    def observed_delivery(attachment_id: str, generation_id: str) -> Any:
+        record = deliver(attachment_id, generation_id)
+        if generation_id == "second-generation":
+            loop.call_soon_threadsafe(second_delivery.set)
+        return record
+
+    monkeypatch.setattr(ImageConverter, "prepare", held_prepare)
+    monkeypatch.setattr(store, "get_for_session", observed_delivery)
+    image_messages = [attachment_message(picture)]
+    images = []
+    try:
+        for generation in (GENERATION, "second-generation"):
+            images.append(
+                asyncio.create_task(
+                    resolver.resolve_messages(
+                        image_messages,
+                        generation_id=generation,
+                        input_modalities=TEXT_IMAGE,
+                        wire_media_types=IMAGE_WIRE,
+                    )
+                )
+            )
+            event = fitting if generation == GENERATION else second_delivery
+            await asyncio.wait_for(event.wait(), 1)
+        [resolved] = await asyncio.wait_for(
+            resolver.resolve_messages(
+                [attachment_message(report, block_type="file")],
+                generation_id="pdf-generation",
+                input_modalities=TEXT_IMAGE_PDF,
+                wire_media_types=IMAGE_PDF_WIRE,
+            ),
+            1,
+        )
+        assert base64.b64decode(resolved["content"][0]["base64"]) == PDF_BYTES
+        assert not any(task.done() for task in images)
+    finally:
+        release.set()
+        await asyncio.gather(*images)
 
 
 def _bmp_tool_image(path: str, encoded: str) -> dict[str, str]:

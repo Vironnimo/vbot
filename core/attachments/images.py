@@ -29,6 +29,8 @@ if TYPE_CHECKING:
 _WORKERS = BoundedWorkerPool(name="image-conversion", max_workers=1)
 _CACHE_BYTES = 32 * 1024 * 1024
 _VALIDATION_CACHE_SIZE = 256
+_INLINE_CACHE_SIZE = 512
+_HEADER_BYTES = 256 * 1024
 _PIXEL_LIMIT = 32_000_000
 _MIN_INLINE_PNG_BYTES = 4 * 1024
 _REPACK_PNG_MAX_BYTES = 2 * 1024 * 1024
@@ -230,6 +232,17 @@ class _OutputBuffer(io.BytesIO):
         return super().write(data)
 
 
+@dataclass(frozen=True)
+class EncodedImage:
+    """Prepared wire data and the observable effects of fitting it."""
+
+    data: str
+    media_type: str
+    note: str | None
+    lossy: bool
+    resized: bool
+
+
 class ImageConverter:
     """Validate every image; losslessly repack PNGs or prepare a bounded copy.
 
@@ -243,7 +256,11 @@ class ImageConverter:
         self._cache: OrderedDict[tuple[Any, ...], PreparedImage | str] = OrderedDict()
         self._cache_bytes = 0
         self._validated: OrderedDict[tuple[bytes, str], _ImageInfo] = OrderedDict()
-        self._inline_png_misses: OrderedDict[tuple[bytes, str], None] = OrderedDict()
+        self._inline_png_misses: OrderedDict[bytes, None] = OrderedDict()
+        self._inline_cache: OrderedDict[tuple[str, tuple[Any, ...]], EncodedImage | str | None] = (
+            OrderedDict()
+        )
+        self._inline_bytes = 0
 
     async def convert(
         self,
@@ -348,52 +365,112 @@ class ImageConverter:
         self._remember(key, result)
         return result
 
-    def compact_png_for_webp(self, encoded: str) -> PreparedImage | None:
+    def compact_png_for_webp(self, encoded: str, *, start: int = 0) -> str | None:
         """Try a smaller lossless wire copy of an already prepared Base64 PNG.
 
         Call from a request-body worker after applying the destination's size
         limits and only where both PNG and WebP are supported. Key the lookup by
         the inline text so repeated requests avoid decoding the PNG again.
         """
-        return self._compact_inline_png(encoded, "image/webp", _encode_compact_png, PreparedImage)
+        if not _is_inline_png(encoded, start):
+            return None
+
+        def compact() -> str | None:
+            prepared = _encode_compact_png(encoded[start:])
+            if prepared is None:
+                return None
+            data = base64.b64encode(prepared.data).decode("ascii")
+            return "data:image/webp;base64," + data if start else data
+
+        result = self._cached_inline(encoded, ("webp", start), compact)
+        assert result is None or isinstance(result, str)
+        return result
 
     def repack_inline_png(self, encoded: str) -> str | None:
         """Return a materially smaller base64 PNG, if one fits the work budget."""
         if len(encoded) > 4 * ((_REPACK_PNG_MAX_BYTES + 2) // 3):
             return None
-        return self._compact_inline_png(encoded, "image/png", _encode_smaller_png, str)
-
-    def _compact_inline_png[T: (PreparedImage, str)](
-        self,
-        encoded: str,
-        media_type: str,
-        compact: Callable[[bytes], T | None],
-        result_type: type[T],
-    ) -> T | None:
-        if len(encoded) < 4 * ((_MIN_INLINE_PNG_BYTES + 2) // 3) or not encoded.startswith(
-            "iVBORw0KGgo"
-        ):
+        if not _is_inline_png(encoded, 0):
             return None
         try:
             encoded_bytes = encoded.encode("ascii")
         except UnicodeError:
             return None
         digest = hashlib.sha256(encoded_bytes).digest()
-        key = (digest, "inline_png", media_type)
-        miss = (digest, media_type)
+        key = (digest, "inline_png", "image/png")
         with self._lock:
-            if (cached := self._cached_result(key, result_type)) is not None:
+            if (cached := self._cached_result(key, str)) is not None:
                 return cached
-            if miss in self._inline_png_misses:
-                self._inline_png_misses.move_to_end(miss)
+            if digest in self._inline_png_misses:
+                self._inline_png_misses.move_to_end(digest)
                 return None
-            result = compact(encoded_bytes)
+            result = _encode_smaller_png(encoded_bytes)
             if result is None:
-                self._inline_png_misses[miss] = None
+                self._inline_png_misses[digest] = None
                 if len(self._inline_png_misses) > _VALIDATION_CACHE_SIZE:
                     self._inline_png_misses.popitem(last=False)
             else:
                 self._remember(key, result)
+            return result
+
+    def prepare_inline(
+        self,
+        encoded: str,
+        media_type: str,
+        target: ImageTarget,
+        *,
+        start: int = 0,
+        only_oversized: bool = False,
+    ) -> EncodedImage | None:
+        """Prepare existing base64 content, caching unchanged inputs as well as conversions."""
+
+        def prepare() -> EncodedImage | None:
+            data = encoded[start:]
+            if only_oversized:
+                size = _inline_dimensions(data)
+                if size is None or max(size) <= (target.max_dimension or 0):
+                    return None
+            try:
+                image = self._prepare(base64.b64decode(data, validate=True), media_type, target)
+            except ImportError as exc:
+                raise ImageConversionError("decoder_unavailable") from exc
+            prepared = base64.b64encode(image.data).decode("ascii")
+            if start:
+                prepared = f"data:{image.media_type};base64," + prepared
+            return EncodedImage(
+                prepared,
+                image.media_type,
+                image.note,
+                image.lossy,
+                image.original_size != image.size,
+            )
+
+        result = self._cached_inline(encoded, (media_type, target, start, only_oversized), prepare)
+        assert result is None or isinstance(result, EncodedImage)
+        return result
+
+    def _cached_inline(
+        self,
+        encoded: str,
+        policy: tuple[Any, ...],
+        prepare: Callable[[], EncodedImage | str | None],
+    ) -> EncodedImage | str | None:
+        key = (encoded, policy)
+        with self._lock:
+            if key in self._inline_cache:
+                self._inline_cache.move_to_end(key)
+                return self._inline_cache[key]
+            result = prepare()
+            size = _inline_size(encoded, result)
+            if size <= _CACHE_BYTES:
+                while (
+                    self._inline_bytes + size > _CACHE_BYTES
+                    or len(self._inline_cache) >= _INLINE_CACHE_SIZE
+                ):
+                    (old_encoded, _), old_result = self._inline_cache.popitem(last=False)
+                    self._inline_bytes -= _inline_size(old_encoded, old_result)
+                self._inline_cache[key] = result
+                self._inline_bytes += size
             return result
 
     def _cached_result[T: (PreparedImage, str)](
@@ -514,7 +591,35 @@ def _verify_raster(data: bytes, media_type: str) -> tuple[int, int]:
         return image.size
 
 
-def _encode_compact_png(encoded: bytes) -> PreparedImage | None:
+def _is_inline_png(encoded: str, start: int) -> bool:
+    return len(encoded) - start >= 4 * ((_MIN_INLINE_PNG_BYTES + 2) // 3) and encoded.startswith(
+        "iVBORw0KGgo", start
+    )
+
+
+def _inline_size(encoded: str, result: EncodedImage | str | None) -> int:
+    # Non-ASCII cannot be valid base64 but still counts against a cache entry.
+    return len(encoded) * (1 if encoded.isascii() else 4) + len(
+        (result.data if isinstance(result, EncodedImage) else result) or ""
+    )
+
+
+def _inline_dimensions(encoded: str) -> tuple[int, int] | None:
+    """Inspect a bounded prefix first, extending it for large metadata."""
+    prefix_size = (_HEADER_BYTES // 3) * 4
+    if len(encoded) > prefix_size:
+        try:
+            if size := raster_dimensions(base64.b64decode(encoded[:prefix_size], validate=True)):
+                return size
+        except ValueError:
+            pass
+    try:
+        return raster_dimensions(base64.b64decode(encoded, validate=True))
+    except ValueError:
+        return None
+
+
+def _encode_compact_png(encoded: str) -> PreparedImage | None:
     try:
         from PIL import Image, features
     except ImportError, OSError:
