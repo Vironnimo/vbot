@@ -17,112 +17,222 @@ configuration backups of the small configuration files
 :func:`projection_failure` serve owners of disposable projections at runtime.
 """
 
-from core.database._config_restore import (
-    ConfigRestore,
-    reserve_config_backup,
-    restore_config_backup,
-)
-from core.database._connections import (
-    JOURNAL_MODE_DELETE,
-    JOURNAL_MODE_WAL,
-    has_live_connection,
-    is_wal_reset_vulnerable,
-    required_journal_mode,
-)
-from core.database._documents import DOCUMENT_QUARANTINE_NAME
-from core.database._schema import quote_identifier
-from core.database.config_backups import (
-    CONFIGURATION_FILE_PATTERNS,
-    ConfigBackup,
-    ConfigBackupPurge,
-    ConfigBackupReservation,
-    ConfigFile,
-    capture_config_backup,
-    config_backup_root,
-    config_backup_summary,
-    configuration_fingerprint,
-    describe_config_backup,
-    list_config_backups,
-    purge_config_backup_files,
-    read_config_backup,
-)
-from core.database.database import Database, open_database, open_offline_database
-from core.database.disposable import DisposableDatabase, ProjectionFailure, projection_failure
-from core.database.errors import (
-    DatabaseConversionRequiredError,
-    DatabaseCorruptError,
-    DatabaseError,
-    DatabaseFormatError,
-    DatabaseSchemaMismatchError,
-    DatabaseUnavailableError,
-    IncidentConflictError,
-    MemberFrozenError,
-    OperationLockBusyError,
-    UpdateRollbackRefusedError,
-    older_format_hint,
-)
-from core.database.marker import (
-    MAINTENANCE_GUARD_FILE_NAME,
-    MARKER_FILE_NAME,
-    DataStoreMarker,
-    MaintenanceOperation,
-    MarkerEntry,
-    begin_maintenance,
-    describe_missing_databases,
-    finish_maintenance,
-    maintenance,
-    read_maintenance,
-    read_marker,
-    write_bootstrap_marker,
-    write_marker_for_databases,
-)
-from core.database.recovery import (
-    SnapshotRestore,
-    UnregisteredDatabase,
-    acknowledge_incident,
-    active_incidents,
-    quarantine_batches,
-    read_incident,
-    restore_data_snapshot,
-    retire_core_databases,
-    unregister_database,
-)
-from core.database.snapshot_barrier import SnapshotBarrier
-from core.database.snapshots import (
-    create_data_snapshot,
-    list_data_snapshots,
-    read_snapshot_health,
-    read_verified_manifest,
-    remove_interrupted_staging,
-    remove_retired_document_copies,
-    snapshot_root,
-    snapshot_summaries,
-    snapshot_summary,
-)
-from core.database.spec import (
-    ANCHOR_CAPTURE,
-    APPLICATION_IDS,
-    CANONICAL,
-    DISPOSABLE,
-    HELD_CAPTURE,
-    TRAILING_CAPTURE,
-    DatabaseHealth,
-    DatabaseProfile,
-    DatabaseSpec,
-    Migration,
-    SnapshotCapture,
-    SnapshotFacts,
-    canonical_database_path,
-    is_extension_database_name,
-)
-from core.database.status import data_store_status
-from core.database.update_rollback import (
-    UpdateSnapshot,
-    create_update_snapshot,
-    data_changed_since,
-    find_update_snapshot,
-    restore_update_snapshot,
-)
+from importlib import import_module
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from core.database._config_restore import (
+        ConfigRestore,
+        reserve_config_backup,
+        restore_config_backup,
+    )
+    from core.database._connections import (
+        JOURNAL_MODE_DELETE,
+        JOURNAL_MODE_WAL,
+        has_live_connection,
+        is_wal_reset_vulnerable,
+        required_journal_mode,
+    )
+    from core.database._documents import DOCUMENT_QUARANTINE_NAME
+    from core.database._schema import quote_identifier
+    from core.database.config_backups import (
+        CONFIGURATION_FILE_PATTERNS,
+        ConfigBackup,
+        ConfigBackupPurge,
+        ConfigBackupReservation,
+        ConfigFile,
+        capture_config_backup,
+        config_backup_root,
+        config_backup_summary,
+        configuration_fingerprint,
+        describe_config_backup,
+        list_config_backups,
+        purge_config_backup_files,
+        read_config_backup,
+    )
+    from core.database.database import Database, open_database, open_offline_database
+    from core.database.disposable import DisposableDatabase, ProjectionFailure, projection_failure
+    from core.database.errors import (
+        DatabaseConversionRequiredError,
+        DatabaseCorruptError,
+        DatabaseError,
+        DatabaseFormatError,
+        DatabaseSchemaMismatchError,
+        DatabaseUnavailableError,
+        IncidentConflictError,
+        MemberFrozenError,
+        OperationLockBusyError,
+        UpdateRollbackRefusedError,
+        older_format_hint,
+    )
+    from core.database.marker import (
+        MAINTENANCE_GUARD_FILE_NAME,
+        MARKER_FILE_NAME,
+        DataStoreMarker,
+        MaintenanceOperation,
+        MarkerEntry,
+        begin_maintenance,
+        describe_missing_databases,
+        finish_maintenance,
+        maintenance,
+        read_maintenance,
+        read_marker,
+        write_bootstrap_marker,
+        write_marker_for_databases,
+    )
+    from core.database.recovery import (
+        SnapshotRestore,
+        UnregisteredDatabase,
+        acknowledge_incident,
+        active_incidents,
+        quarantine_batches,
+        read_incident,
+        restore_data_snapshot,
+        retire_core_databases,
+        unregister_database,
+    )
+    from core.database.snapshot_barrier import SnapshotBarrier
+    from core.database.snapshots import (
+        create_data_snapshot,
+        list_data_snapshots,
+        read_snapshot_health,
+        read_verified_manifest,
+        remove_interrupted_staging,
+        remove_retired_document_copies,
+        snapshot_root,
+        snapshot_summaries,
+        snapshot_summary,
+    )
+    from core.database.spec import (
+        ANCHOR_CAPTURE,
+        APPLICATION_IDS,
+        CANONICAL,
+        DISPOSABLE,
+        HELD_CAPTURE,
+        TRAILING_CAPTURE,
+        DatabaseHealth,
+        DatabaseProfile,
+        DatabaseSpec,
+        Migration,
+        SnapshotCapture,
+        SnapshotFacts,
+        canonical_database_path,
+        is_extension_database_name,
+    )
+    from core.database.status import data_store_status
+    from core.database.update_rollback import (
+        UpdateSnapshot,
+        create_update_snapshot,
+        data_changed_since,
+        find_update_snapshot,
+        restore_update_snapshot,
+    )
+
+
+_EXPORT_MODULES = {
+    "ANCHOR_CAPTURE": "core.database.spec",
+    "APPLICATION_IDS": "core.database.spec",
+    "CANONICAL": "core.database.spec",
+    "CONFIGURATION_FILE_PATTERNS": "core.database.config_backups",
+    "ConfigBackup": "core.database.config_backups",
+    "ConfigBackupPurge": "core.database.config_backups",
+    "ConfigBackupReservation": "core.database.config_backups",
+    "ConfigFile": "core.database.config_backups",
+    "ConfigRestore": "core.database._config_restore",
+    "DISPOSABLE": "core.database.spec",
+    "DOCUMENT_QUARANTINE_NAME": "core.database._documents",
+    "DataStoreMarker": "core.database.marker",
+    "Database": "core.database.database",
+    "DatabaseConversionRequiredError": "core.database.errors",
+    "DatabaseCorruptError": "core.database.errors",
+    "DatabaseError": "core.database.errors",
+    "DatabaseFormatError": "core.database.errors",
+    "DatabaseHealth": "core.database.spec",
+    "DatabaseProfile": "core.database.spec",
+    "DatabaseSchemaMismatchError": "core.database.errors",
+    "DatabaseSpec": "core.database.spec",
+    "DatabaseUnavailableError": "core.database.errors",
+    "DisposableDatabase": "core.database.disposable",
+    "HELD_CAPTURE": "core.database.spec",
+    "IncidentConflictError": "core.database.errors",
+    "JOURNAL_MODE_DELETE": "core.database._connections",
+    "JOURNAL_MODE_WAL": "core.database._connections",
+    "MAINTENANCE_GUARD_FILE_NAME": "core.database.marker",
+    "MARKER_FILE_NAME": "core.database.marker",
+    "MaintenanceOperation": "core.database.marker",
+    "MarkerEntry": "core.database.marker",
+    "MemberFrozenError": "core.database.errors",
+    "Migration": "core.database.spec",
+    "OperationLockBusyError": "core.database.errors",
+    "ProjectionFailure": "core.database.disposable",
+    "SnapshotBarrier": "core.database.snapshot_barrier",
+    "SnapshotCapture": "core.database.spec",
+    "SnapshotFacts": "core.database.spec",
+    "SnapshotRestore": "core.database.recovery",
+    "TRAILING_CAPTURE": "core.database.spec",
+    "UnregisteredDatabase": "core.database.recovery",
+    "UpdateRollbackRefusedError": "core.database.errors",
+    "UpdateSnapshot": "core.database.update_rollback",
+    "acknowledge_incident": "core.database.recovery",
+    "active_incidents": "core.database.recovery",
+    "begin_maintenance": "core.database.marker",
+    "canonical_database_path": "core.database.spec",
+    "capture_config_backup": "core.database.config_backups",
+    "config_backup_root": "core.database.config_backups",
+    "config_backup_summary": "core.database.config_backups",
+    "configuration_fingerprint": "core.database.config_backups",
+    "create_data_snapshot": "core.database.snapshots",
+    "create_update_snapshot": "core.database.update_rollback",
+    "data_changed_since": "core.database.update_rollback",
+    "data_store_status": "core.database.status",
+    "describe_config_backup": "core.database.config_backups",
+    "describe_missing_databases": "core.database.marker",
+    "find_update_snapshot": "core.database.update_rollback",
+    "finish_maintenance": "core.database.marker",
+    "has_live_connection": "core.database._connections",
+    "is_extension_database_name": "core.database.spec",
+    "is_wal_reset_vulnerable": "core.database._connections",
+    "list_config_backups": "core.database.config_backups",
+    "list_data_snapshots": "core.database.snapshots",
+    "maintenance": "core.database.marker",
+    "older_format_hint": "core.database.errors",
+    "open_database": "core.database.database",
+    "open_offline_database": "core.database.database",
+    "projection_failure": "core.database.disposable",
+    "purge_config_backup_files": "core.database.config_backups",
+    "quarantine_batches": "core.database.recovery",
+    "quote_identifier": "core.database._schema",
+    "read_config_backup": "core.database.config_backups",
+    "read_incident": "core.database.recovery",
+    "read_maintenance": "core.database.marker",
+    "read_marker": "core.database.marker",
+    "read_snapshot_health": "core.database.snapshots",
+    "read_verified_manifest": "core.database.snapshots",
+    "remove_interrupted_staging": "core.database.snapshots",
+    "remove_retired_document_copies": "core.database.snapshots",
+    "required_journal_mode": "core.database._connections",
+    "reserve_config_backup": "core.database._config_restore",
+    "restore_config_backup": "core.database._config_restore",
+    "restore_data_snapshot": "core.database.recovery",
+    "restore_update_snapshot": "core.database.update_rollback",
+    "retire_core_databases": "core.database.recovery",
+    "snapshot_root": "core.database.snapshots",
+    "snapshot_summaries": "core.database.snapshots",
+    "snapshot_summary": "core.database.snapshots",
+    "unregister_database": "core.database.recovery",
+    "write_bootstrap_marker": "core.database.marker",
+    "write_marker_for_databases": "core.database.marker",
+}
+
+
+def __getattr__(name: str) -> Any:
+    module = _EXPORT_MODULES.get(name)
+    if module is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(import_module(module), name)
+    globals()[name] = value
+    return value
+
 
 __all__ = [
     "ANCHOR_CAPTURE",

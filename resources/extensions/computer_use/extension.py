@@ -181,19 +181,39 @@ class ComputerUseService:
 
             self._routing = ComputerRouting(self, host)
         self._executor = ThreadPoolExecutor(1, thread_name_prefix="computer-use")
-        target: DesktopTarget | None = None
         try:
-            target = await self._on_worker(self._target_factory or _new_target)
-            await self._on_worker(target.set_stop_event, self._stop)
-            reason = await self._on_worker(target.readiness)
+            self._unready = await self._on_worker(self._probe_target)
         except TargetError as error:
-            reason = str(error)
+            self._unready = str(error)
         except Exception:
             self.api.logger.exception("Computer Use could not start its desktop target")
-            target, reason = None, "Computer Use could not start on the selected computer."
-        self._target, self._unready, self._checked = target, reason, time.monotonic()
-        if reason is not None:
-            self.api.logger.info("Computer Use is not ready: %s", reason)
+            self._unready = "Computer Use could not start on the selected computer."
+        self._checked = time.monotonic()
+        if self._unready is not None:
+            self.api.logger.info("Computer Use is not ready: %s", self._unready)
+
+    def _probe_target(self) -> str | None:
+        """Probe availability on the desktop worker without loading the input stack."""
+        if self._target_factory is not None:
+            self._open_target()
+        if self._target is not None:
+            return self._target.readiness()
+        if sys.platform != "win32":
+            return UNSUPPORTED
+        from ._win32 import readiness
+
+        return readiness()
+
+    def _open_target(self) -> None:
+        """The single desktop worker owns construction, failed setup and shutdown."""
+        if self._target is None:
+            target = (self._target_factory or _new_target)()
+            try:
+                target.set_stop_event(self._stop)
+            except BaseException:
+                target.close()
+                raise
+            self._target = target
 
     async def close(self) -> None:
         if self._closed:
@@ -261,7 +281,7 @@ class ComputerUseService:
     def ready(self) -> bool:
         if not self._closed and self._routing is not None and self._routing.ready():
             return True
-        if self._closed or self._target is None:
+        if self._closed or self._executor is None:
             return False
         if self._unready is not None:
             self._recheck_soon()
@@ -290,8 +310,8 @@ class ComputerUseService:
 
     async def _recheck(self) -> None:
         try:
-            if self._target is not None and not self._closed:
-                self._readiness(await self._on_worker(self._target.readiness))
+            if not self._closed:
+                self._readiness(await self._on_worker(self._probe_target))
         except Exception:
             self.api.logger.warning("Computer Use readiness check failed", exc_info=True)
         finally:
@@ -699,6 +719,17 @@ class ComputerUseService:
         self._authorize(context, tool)
         key = (context.project_id, context.agent_id, context.session_id)
         state = self.sessions.use(key)
+        if self._target is None:
+            try:
+                await self._on_worker(self._open_target)
+            except TargetError as error:
+                self._readiness(str(error))
+                raise CallRefusedError("computer_use_unavailable", str(error)) from error
+            except Exception as error:
+                self.api.logger.exception("Computer Use could not start its desktop target")
+                failure = "Computer Use could not start on the selected computer."
+                self._readiness(failure)
+                raise CallRefusedError("computer_use_unavailable", failure) from error
         assert self._target is not None
         reason = await self._on_worker(self._target.readiness)
         agent = self._authorize(context, tool)
@@ -715,8 +746,8 @@ class ComputerUseService:
         stopped = "Computer Use has stopped. Retry after Extensions have reloaded."
         if self._closed:
             raise CallRefusedError("computer_use_unavailable", stopped)
-        if self._target is None:
-            raise CallRefusedError("computer_use_unavailable", self._unready or UNSUPPORTED)
+        if self._target is None and self._unready is not None:
+            raise CallRefusedError("computer_use_unavailable", self._unready)
         if self.host is None or registry is None:
             raise CallRefusedError("computer_use_unavailable", stopped)
         if not context.session_id:

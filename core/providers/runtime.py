@@ -16,6 +16,7 @@ from core.debug import DebugTraceStore, ProviderDebugRecorder
 from core.models.models import Model, ModelRegistry
 from core.providers import _catalog_refresh
 from core.providers._claude_agent_sdk import SUBSCRIPTION_REQUIRED_MESSAGE
+from core.providers._claude_agent_sessions import ClaudeAgentSessions
 from core.providers._claude_agent_usage import ClaudeAgentUsage
 from core.providers._responses_websocket import ResponsesTransports, responses_conversation_id
 from core.providers._usage_types import UsageWindow
@@ -31,14 +32,8 @@ from core.providers.accounts import (
 from core.providers.adapter import ModelLookup, ProviderAdapter, is_local_provider_base_url
 from core.providers.adapter_types import ADAPTER_TYPES as ADAPTER_TYPES
 from core.providers.adapter_types import adapter_type_for_config
-from core.providers.claude_agent import ClaudeAgentAdapter, ClaudeAgentSessions
 from core.providers.credentials import ProviderCredentialResolver
-from core.providers.github_copilot import GitHubCopilotAdapter
 from core.providers.http import ProviderHTTPTransports, ProviderHTTPTransportScope
-from core.providers.lmstudio import LMStudioAdapter
-from core.providers.ollama import OllamaAdapter
-from core.providers.openai import OpenAIAdapter
-from core.providers.openrouter import OpenRouterAdapter
 from core.providers.providers import (
     ConnectionConfig,
     ProviderConfig,
@@ -453,6 +448,13 @@ class ProviderRuntime:
             raise ConfigError(
                 f"Unknown adapter type '{provider_config.adapter}' for provider '{provider_id}'"
             )
+
+        from core.providers.claude_agent import ClaudeAgentAdapter
+        from core.providers.github_copilot import GitHubCopilotAdapter
+        from core.providers.lmstudio import LMStudioAdapter
+        from core.providers.ollama import OllamaAdapter
+        from core.providers.openai import OpenAIAdapter
+        from core.providers.openrouter import OpenRouterAdapter
 
         extra_kwargs: dict[str, Any] = {"http_transport": http_transport}
         if adapter_class is ClaudeAgentAdapter:

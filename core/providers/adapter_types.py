@@ -7,52 +7,72 @@ importing the runtime's storage and Model DB machinery.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from collections.abc import Iterator, MutableMapping
+from importlib import import_module
+from typing import TYPE_CHECKING, cast, override
 
 if TYPE_CHECKING:
+    from core.providers.adapter import ProviderAdapter
     from core.providers.providers import ProviderConfig
 
-from core.providers.adapter import ProviderAdapter
-from core.providers.anthropic import AnthropicAdapter
-from core.providers.claude_agent import ClaudeAgentAdapter
-from core.providers.github_copilot import GitHubCopilotAdapter
-from core.providers.google import GoogleAdapter
-from core.providers.kimi import KimiAdapter
-from core.providers.lmstudio import LMStudioAdapter
-from core.providers.minimax import MiniMaxAdapter
-from core.providers.mistral import MistralAdapter
-from core.providers.nous import NousAdapter
-from core.providers.nvidia import NvidiaAdapter
-from core.providers.ollama import OllamaAdapter, OllamaCloudAdapter
-from core.providers.openai import OpenAIAdapter
-from core.providers.openai_compatible import OpenAICompatibleAdapter
-from core.providers.opencode_go import OpenCodeGoAdapter
-from core.providers.opencode_zen import OpenCodeZenAdapter
-from core.providers.openrouter import OpenRouterAdapter
-from core.providers.stepfun import StepFunAdapter
-from core.providers.xai import XAIAdapter
 
-ADAPTER_TYPES: dict[str, type[ProviderAdapter]] = {
-    "openai_compatible": OpenAICompatibleAdapter,
-    "openai": OpenAIAdapter,
-    "openrouter": OpenRouterAdapter,
-    "kimi": KimiAdapter,
-    "minimax": MiniMaxAdapter,
-    "mistral": MistralAdapter,
-    "nous": NousAdapter,
-    "nvidia": NvidiaAdapter,
-    "stepfun": StepFunAdapter,
-    "opencode_go": OpenCodeGoAdapter,
-    "opencode_zen": OpenCodeZenAdapter,
-    "github_copilot": GitHubCopilotAdapter,
-    "google": GoogleAdapter,
-    "anthropic": AnthropicAdapter,
-    "claude_agent": ClaudeAgentAdapter,
-    "ollama": OllamaAdapter,
-    "ollama_cloud": OllamaCloudAdapter,
-    "lmstudio": LMStudioAdapter,
-    "xai": XAIAdapter,
-}
+class _AdapterTypes(MutableMapping[str, type["ProviderAdapter"]]):
+    """Config validation checks names. Only a selected Adapter loads its implementation."""
+
+    def __init__(self) -> None:
+        self._types: dict[str, str | type[ProviderAdapter]] = {
+            "openai_compatible": "core.providers.openai_compatible.OpenAICompatibleAdapter",
+            "openai": "core.providers.openai.OpenAIAdapter",
+            "openrouter": "core.providers.openrouter.OpenRouterAdapter",
+            "kimi": "core.providers.kimi.KimiAdapter",
+            "minimax": "core.providers.minimax.MiniMaxAdapter",
+            "mistral": "core.providers.mistral.MistralAdapter",
+            "nous": "core.providers.nous.NousAdapter",
+            "nvidia": "core.providers.nvidia.NvidiaAdapter",
+            "stepfun": "core.providers.stepfun.StepFunAdapter",
+            "opencode_go": "core.providers.opencode_go.OpenCodeGoAdapter",
+            "opencode_zen": "core.providers.opencode_zen.OpenCodeZenAdapter",
+            "github_copilot": "core.providers.github_copilot.GitHubCopilotAdapter",
+            "google": "core.providers.google.GoogleAdapter",
+            "anthropic": "core.providers.anthropic.AnthropicAdapter",
+            "claude_agent": "core.providers.claude_agent.ClaudeAgentAdapter",
+            "ollama": "core.providers.ollama.OllamaAdapter",
+            "ollama_cloud": "core.providers.ollama.OllamaCloudAdapter",
+            "lmstudio": "core.providers.lmstudio.LMStudioAdapter",
+            "xai": "core.providers.xai.XAIAdapter",
+        }
+
+    @override
+    def __contains__(self, name: object) -> bool:
+        return name in self._types
+
+    @override
+    def __getitem__(self, name: str) -> type[ProviderAdapter]:
+        value = self._types[name]
+        if isinstance(value, str):
+            module, attribute = value.rsplit(".", 1)
+            value = cast("type[ProviderAdapter]", getattr(import_module(module), attribute))
+            self._types[name] = value
+        return value
+
+    @override
+    def __setitem__(self, name: str, value: type[ProviderAdapter]) -> None:
+        self._types[name] = value
+
+    @override
+    def __delitem__(self, name: str) -> None:
+        del self._types[name]
+
+    @override
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._types)
+
+    @override
+    def __len__(self) -> int:
+        return len(self._types)
+
+
+ADAPTER_TYPES = _AdapterTypes()
 
 
 def adapter_type_for_config(config: ProviderConfig) -> type[ProviderAdapter] | None:
@@ -68,6 +88,8 @@ def discovery_adapter_type(adapter: str | ProviderConfig) -> type[ProviderAdapte
         ADAPTER_TYPES.get(adapter) if isinstance(adapter, str) else adapter_type_for_config(adapter)
     )
     # Cloud chat uses OpenAI compatibility; discovery uses /api/tags and /api/show.
+    from core.providers.ollama import OllamaAdapter, OllamaCloudAdapter
+
     return OllamaAdapter if adapter_class is OllamaCloudAdapter else adapter_class
 
 

@@ -270,7 +270,7 @@ async def test_transcription_rejects_oversized_source_before_target_execution(
     )
     try:
         with (
-            patch("core.model_tasks.speech.ProviderSpeechClient.from_runtime") as factory,
+            patch("core.model_tasks.speech_providers.ProviderSpeechClient.from_runtime") as factory,
             pytest.raises(SpeechInputError) as error,
         ):
             await service.transcribe(b"oversized")
@@ -315,7 +315,8 @@ async def test_cancelled_audio_preparation_joins_worker_without_sending_to_provi
     task: asyncio.Task[SpeechTranscriptionResult] | None = None
     try:
         with patch(
-            "core.model_tasks.speech.ProviderSpeechClient.from_runtime", return_value=client
+            "core.model_tasks.speech_providers.ProviderSpeechClient.from_runtime",
+            return_value=client,
         ):
             task = asyncio.create_task(service.transcribe(_wav_audio_bytes()))
             await asyncio.wait_for(entered.wait(), 1)
@@ -345,7 +346,8 @@ async def test_provider_transcription_preserves_independent_local_models(tmp_pat
     client = _CapturingProviderSpeechClient()
     try:
         with patch(
-            "core.model_tasks.speech.ProviderSpeechClient.from_runtime", return_value=client
+            "core.model_tasks.speech_providers.ProviderSpeechClient.from_runtime",
+            return_value=client,
         ):
             assert (await service.transcribe(_wav_audio_bytes())).text == "hello"
         executor.release_memory.assert_not_awaited()
@@ -605,7 +607,7 @@ async def test_transcribe_normalizes_unsupported_provider_audio_to_configured_pr
 
     try:
         with patch(
-            "core.model_tasks.speech.ProviderSpeechClient.from_runtime",
+            "core.model_tasks.speech_providers.ProviderSpeechClient.from_runtime",
             return_value=client,
         ):
             result = await service.transcribe(
@@ -638,7 +640,8 @@ async def test_transcribe_preserves_accepted_compressed_audio_and_detects_its_fo
     audio = _webm_audio_bytes()
     try:
         with patch(
-            "core.model_tasks.speech.ProviderSpeechClient.from_runtime", return_value=client
+            "core.model_tasks.speech_providers.ProviderSpeechClient.from_runtime",
+            return_value=client,
         ):
             result = await service.transcribe(
                 audio, filename="misleading.wav", media_type="audio/wav"
@@ -686,7 +689,8 @@ async def test_transcription_learns_confirmed_formats_per_target_and_probes_agai
     audio = _webm_audio_bytes()
     try:
         with patch(
-            "core.model_tasks.speech.ProviderSpeechClient.from_runtime", return_value=client
+            "core.model_tasks.speech_providers.ProviderSpeechClient.from_runtime",
+            return_value=client,
         ):
             assert (await service.transcribe(audio)).text == "recovered"
             assert (await service.transcribe(audio)).text == "recovered"
@@ -745,7 +749,10 @@ async def test_unrelated_and_ambiguous_stt_failures_do_not_reencode_or_fail_over
         route.respond(422, json={"error": {"message": f"Invalid {failure} for webm audio"}})
     try:
         with (
-            patch("core.model_tasks.speech.ProviderSpeechClient.from_runtime", return_value=client),
+            patch(
+                "core.model_tasks.speech_providers.ProviderSpeechClient.from_runtime",
+                return_value=client,
+            ),
             pytest.raises(
                 SpeechOutcomeUnknownError if failure == "ambiguous" else SpeechExecutionError
             ),
@@ -766,7 +773,10 @@ async def test_provider_input_rejection_remains_an_input_error_without_sending(
     audio = _webm_audio_bytes() if too_large else b"not an audio recording"
     try:
         with (
-            patch("core.model_tasks.speech.ProviderSpeechClient.from_runtime", return_value=client),
+            patch(
+                "core.model_tasks.speech_providers.ProviderSpeechClient.from_runtime",
+                return_value=client,
+            ),
             pytest.raises(SpeechInputError) as error,
         ):
             await service.transcribe(audio)
@@ -797,7 +807,7 @@ async def test_speech_logs_provider_error_at_warning_without_traceback(
     try:
         with (
             patch(
-                "core.model_tasks.speech.ProviderSpeechClient.from_runtime",
+                "core.model_tasks.speech_providers.ProviderSpeechClient.from_runtime",
                 return_value=failing_client,
                 side_effect=ConfigError(failure) if preparation_failure else None,
             ),
@@ -831,7 +841,7 @@ async def test_synthesize_preserves_unknown_provider_outcome(
 
     with (
         patch(
-            "core.model_tasks.speech.ProviderSpeechClient.from_runtime",
+            "core.model_tasks.speech_providers.ProviderSpeechClient.from_runtime",
             return_value=failing_client,
         ),
         caplog.at_level(logging.WARNING, logger="vbot.speech"),

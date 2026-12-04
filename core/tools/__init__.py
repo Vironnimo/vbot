@@ -76,6 +76,7 @@ if TYPE_CHECKING:
     )
     from core.tools.model_names import (
         BASH_TOOL_NAME,
+        READ_TOOL_NAME,
         called_tool_name,
         model_tool_name,
         registry_tool_name,
@@ -88,7 +89,6 @@ if TYPE_CHECKING:
     )
     from core.tools.read import (
         READ_TOOL_DESCRIPTION,
-        READ_TOOL_NAME,
         READ_TOOL_PARAMETERS,
         register_read_tool,
     )
@@ -252,7 +252,7 @@ _EXPORT_MODULES = {
     "PROJECT_TOOL_PARAMETERS": "core.tools.project",
     "register_project_tool": "core.tools.project",
     "READ_TOOL_DESCRIPTION": "core.tools.read",
-    "READ_TOOL_NAME": "core.tools.read",
+    "READ_TOOL_NAME": "core.tools.model_names",
     "READ_TOOL_PARAMETERS": "core.tools.read",
     "register_read_tool": "core.tools.read",
     "SESSION_SEARCH_TOOL_DESCRIPTION": "core.tools.session_search",

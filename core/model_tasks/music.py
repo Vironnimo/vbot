@@ -7,6 +7,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+from core import model_tasks
 from core.model_tasks.artifacts import (
     BeforeOutputWrite,
     GeneratedMediaArtifact,
@@ -19,7 +20,6 @@ from core.model_tasks.artifacts import (
 from core.model_tasks.constants import TASK_MUSIC_GENERATION
 from core.model_tasks.image import load_image_inputs_async
 from core.model_tasks.model_tasks import TaskModelTargetRef, model_supports_task
-from core.model_tasks.music_providers import ProviderMusicClient
 from core.model_tasks.music_types import MusicGenerationResult
 from core.model_tasks.task_execution import (
     TaskAttempt,
@@ -30,7 +30,7 @@ from core.model_tasks.task_execution import (
     task_debug_context,
 )
 from core.providers.errors import ProviderContentRefusedError, ProviderOutcomeUnknownError
-from core.providers.task_client import TaskClientRuntime
+from core.providers.task_client import TaskClientRuntime, prepare_task_client
 from core.usage import UsageRecorder
 from core.utils.errors import ConfigError, TaskError, VBotError
 
@@ -147,7 +147,8 @@ class MusicService:
             images = await load_image_inputs_async(source_paths)
 
             try:
-                client = await ProviderMusicClient.from_runtime_async(
+                client = await prepare_task_client(
+                    lambda: model_tasks.ProviderMusicClient,
                     self._runtime,
                     target_ref,
                     usage_observer=TaskUsage(

@@ -298,9 +298,13 @@ def test_stub_runtime_lifespan_wires_state_and_closes_services(tmp_path: Path, c
         if async_close
         else ServerStubRuntime(tmp_path, speech=speech)
     )
-    bootstrapped_when_ready: list[bool] = []
+    background = Mock()
+    runtime.start_background = background  # type: ignore[method-assign]
+    bootstrapped_when_ready: list[tuple[bool, bool]] = []
     on_ready = Mock(
-        side_effect=lambda _runtime: bootstrapped_when_ready.append(runtime.bootstrap_activated)
+        side_effect=lambda _runtime: bootstrapped_when_ready.append(
+            (runtime.bootstrap_activated, background.called)
+        )
     )
     closed_when_stopped: list[tuple[bool, bool]] = []
     on_stopped = Mock(
@@ -314,7 +318,8 @@ def test_stub_runtime_lifespan_wires_state_and_closes_services(tmp_path: Path, c
     with TestClient(app):
         # The ready hook receives the Runtime once, after startup finished.
         on_ready.assert_called_once_with(runtime)
-        assert bootstrapped_when_ready == [True]
+        assert bootstrapped_when_ready == [(True, False)]
+        background.assert_called_once_with()
         on_stopped.assert_not_called()
         # A local speech model configured to load at server start begins loading.
         preload.assert_called_once_with()

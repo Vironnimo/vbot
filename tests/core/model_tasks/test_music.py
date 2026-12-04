@@ -48,7 +48,9 @@ async def test_client_preparation_preserves_configuration_error(
     service = MusicService(_ModelTasks(), cast(Any, None))
     failure = error_type("Connection or Account removed during preparation")
     with (
-        patch("core.model_tasks.music.ProviderMusicClient.from_runtime", side_effect=failure),
+        patch(
+            "core.model_tasks.music_providers.ProviderMusicClient.from_runtime", side_effect=failure
+        ),
         pytest.raises(MusicConfigurationError) as caught,
     ):
         await service.generate("Calm piano")

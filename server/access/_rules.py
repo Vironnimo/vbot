@@ -24,7 +24,7 @@ from core.access.config import (
     normalize_host_name,
     parse_ip,
 )
-from core.automation.cron import WEBHOOK_PATH_PREFIX
+from core.automation.webhook_limits import WEBHOOK_PATH_PREFIX
 from core.extensions.oauth_redirects import CALLBACK_PATH as OAUTH_CALLBACK_PATH
 from core.utils.server_control import CONTROL_SHUTDOWN_PATH
 from server.file_delivery import (

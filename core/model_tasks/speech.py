@@ -10,8 +10,9 @@ from dataclasses import dataclass, replace
 from hashlib import sha256
 from pathlib import Path
 from time import monotonic
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+from core import model_tasks
 from core.debug import SpeechDebugStore
 from core.model_tasks._worker_process import MODEL_CLEANUP_WORKERS
 from core.model_tasks.artifacts import (
@@ -41,7 +42,6 @@ from core.model_tasks.speech_local import (
     LocalSpeechSetup,
 )
 from core.model_tasks.speech_playback import SpeechPlaybackStore
-from core.model_tasks.speech_providers import ProviderSpeechClient, rejects_transcription_format
 from core.model_tasks.speech_types import (
     SpeechAudioCallback,
     SpeechAudioChunk,
@@ -59,13 +59,16 @@ from core.model_tasks.task_execution import (
     TaskUsageContext,
 )
 from core.providers.errors import ProviderError, ProviderOutcomeUnknownError
-from core.providers.task_client import TaskClientRuntime, TaskRequestRoute
+from core.providers.task_client import TaskClientRuntime, TaskRequestRoute, prepare_task_client
 from core.settings import DEFAULT_SPEECH_UPLOAD_MAX_SIZE_BYTES
 from core.storage.layout import DataDirectoryLayout
 from core.usage import UsageRecorder
 from core.utils.errors import VBotError
 from core.utils.logging import get_logger
 from core.utils.workers import BoundedWorkerPool, settle_before_cancelling
+
+if TYPE_CHECKING:
+    from core.model_tasks.speech_providers import ProviderSpeechClient
 
 JsonObject = dict[str, Any]
 _LOGGER = get_logger("speech")
@@ -250,8 +253,11 @@ class SpeechService:
                     raise SpeechUnsupportedTargetError(str(exc)) from exc
 
             try:
-                provider_client = await ProviderSpeechClient.from_runtime_async(
-                    self._runtime, target_ref, usage_observer=usage
+                provider_client = await prepare_task_client(
+                    lambda: model_tasks.ProviderSpeechClient,
+                    self._runtime,
+                    target_ref,
+                    usage_observer=usage,
                 )
                 return await self._transcribe_provider(provider_client, attempt, audio, progress)
             except SpeechError:
@@ -316,6 +322,8 @@ class SpeechService:
                 )
             except ProviderError as exc:
                 sent = prepared.filename.rsplit(".", 1)[-1]
+                from core.model_tasks.speech_providers import rejects_transcription_format
+
                 if not rejects_transcription_format(exc, sent) or not (
                     {"wav", "flac"} & policy.accepted_formats - rejected - {sent}
                 ):
@@ -522,8 +530,11 @@ class SpeechService:
             if progress is not None:
                 progress.update("synthesizing")
             try:
-                provider_client = await ProviderSpeechClient.from_runtime_async(
-                    self._runtime, target_ref, usage_observer=usage
+                provider_client = await prepare_task_client(
+                    lambda: model_tasks.ProviderSpeechClient,
+                    self._runtime,
+                    target_ref,
+                    usage_observer=usage,
                 )
                 return await provider_client.synthesize(
                     normalized_text,

@@ -34,7 +34,6 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
-from websockets.asyncio.client import connect as websocket_connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus, InvalidURI, WebSocketException
 
 from core.model_tasks._live_google_session import Clock, GoogleSession
@@ -89,6 +88,8 @@ async def open_google_live_wire(
     exhausted quota as a rate limit or a non-retryable error); transport
     failures raise :class:`~core.providers.errors.NetworkError`.
     """
+
+    from websockets.asyncio.client import connect as websocket_connect
 
     client = await _GoogleLiveClient.from_runtime_async(runtime, target_ref)
     connector = connect or websocket_connect

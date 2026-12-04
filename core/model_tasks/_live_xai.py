@@ -24,7 +24,6 @@ from typing import Any
 from urllib.parse import urlencode
 
 import httpx
-from websockets.asyncio.client import connect as websocket_connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus, InvalidURI, WebSocketException
 
 from core.model_tasks._live_wire import (
@@ -72,6 +71,8 @@ async def open_xai_live_wire(
     :class:`~core.providers.errors.ProviderAuthError`, 429 as a rate limit);
     transport failures raise :class:`~core.providers.errors.NetworkError`.
     """
+
+    from websockets.asyncio.client import connect as websocket_connect
 
     client = await _XaiLiveClient.from_runtime_async(runtime, target_ref)
     socket = await client.connect(connect or websocket_connect)

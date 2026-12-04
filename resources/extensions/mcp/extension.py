@@ -176,25 +176,29 @@ class MCPService:
         self.host = host
         self.store = ConnectionStore(host.state_dir)
         self.content = ContentStore(host, self.api.operations.tool_registry)
-        self.connectors = await run_tool_worker(load_connectors)
+        async with asyncio.TaskGroup() as loading:
+            catalog = loading.create_task(run_tool_worker(load_connectors))
+            try:
+                self.connections = await run_tool_worker(self.store.load)
+            except (ValueError, OSError) as error:
+                self._startup_error = str(error)
+                self.api.logger.warning("MCP configuration could not be loaded: %s", error)
+        self.connectors = catalog.result()
         for issue in self.connectors.issues:
             self.api.logger.warning(
                 "MCP catalog entry left out: %s", json.dumps(issue, ensure_ascii=True)
             )
-        try:
-            self.connections = await run_tool_worker(self.store.load)
-        except (ValueError, OSError) as error:
-            self._startup_error = str(error)
-            self.api.logger.warning("MCP configuration could not be loaded: %s", error)
+        if self._startup_error is not None:
             return
         for issue in self.store.issues:
             self.api.logger.warning(
                 "MCP configuration issue: %s", json.dumps(issue, ensure_ascii=True)
             )
         # Saved summaries first, so each connection Tool starts with its known names.
-        await self.catalogs.open(host)
         self.recovery = TaskRecovery(host, self.api.logger, content=self.content)
-        await self.recovery.open()
+        async with asyncio.TaskGroup() as opening:
+            opening.create_task(self.catalogs.open(host))
+            opening.create_task(self.recovery.open())
         self.background = BackgroundCalls(self.recovery, self._finish_background)
         if self.connections:
             await _load_protocol_client()

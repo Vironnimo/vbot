@@ -32,6 +32,8 @@ def _stub_app(tmp_path: Path) -> Any:
     runtime = StubRuntime(tmp_path, StubAdapter())
     app = create_app(runtime=cast(Any, runtime))
     app.state.runtime = runtime
+    app.state.activity = SimpleNamespace(activities=[])
+    app.state.update_availability = SimpleNamespace(status_without_io=lambda: None)
     return app
 
 
@@ -79,6 +81,16 @@ def test_websocket_handshake_sends_connection_ready_frame_with_no_pre_connect_re
         "active_runs": [],
         "permissions_approvals": {"revision": 0, "requests": [], "unanswered": []},
         "provider_usage": [],
+        "app": {
+            "activities": [],
+            "application_update": {
+                "installed": False,
+                "available": None,
+                "checked_at": None,
+                "channel": None,
+            },
+            "webui_build_id": None,
+        },
         "queues": [],
         "session_activity": [],
     }

@@ -11,7 +11,6 @@ colour filter that desktop composition applied, when references prove one
 from __future__ import annotations
 
 import logging
-import sys
 import threading
 import time
 from collections.abc import Iterator, Sequence
@@ -86,18 +85,7 @@ class WindowsTarget(WindowsInput):
         self._accessibility: AccessibilityClient | None = None
 
     def readiness(self) -> str | None:
-        if sys.platform != "win32":
-            return "Computer Use requires a Windows desktop on the selected computer."
-        try:
-            if not _win32.interactive_window_station():
-                return (
-                    "vBot has no interactive desktop on this computer (for example when "
-                    "running as a Windows service). Run the vBot server or Desktop app "
-                    "in the signed-in user's session."
-                )
-        except (TargetError, OSError, AttributeError) as error:  # AttributeError: old Windows
-            return f"The Windows desktop is unavailable ({error})."
-        return None
+        return _win32.readiness()
 
     # Displays and screenshots
 

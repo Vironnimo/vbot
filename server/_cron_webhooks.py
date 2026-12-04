@@ -17,14 +17,17 @@ from __future__ import annotations
 
 import json
 import socket
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from core.access.config import AccessConfig, normalize_host_name, parse_ip
-from core.automation.cron import WEBHOOK_BODY_MAX_BYTES, WEBHOOK_PATH_PREFIX, WebhookReach
+from core.automation.webhook_limits import WEBHOOK_BODY_MAX_BYTES, WEBHOOK_PATH_PREFIX
 from server._bind import ServerBindState
 from server._http_dependencies import FastAPIType, Request, Response
 from server.access import RATE_LIMITED, AccessService
 from server.access._service import WEBHOOK_REFUSED, WEBHOOK_TOO_LARGE
+
+if TYPE_CHECKING:
+    from core.automation.cron import WebhookReach
 
 _NOT_FOUND = (404, "not_found", "Not found")
 _UNAVAILABLE = (503, "unavailable", "The request could not be stored; try again later")

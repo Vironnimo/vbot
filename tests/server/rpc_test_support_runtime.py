@@ -755,7 +755,10 @@ class StubRuntime:
         self.model_catalog_changed_callbacks.append(callback)
         return lambda: self.model_catalog_changed_callbacks.remove(callback)
 
-    def start(self) -> None:
+    def start_background(self) -> None:
+        pass
+
+    def start(self, *, defer_background: bool = False) -> None:
         return None
 
     def activate_bootstrap(self) -> None:

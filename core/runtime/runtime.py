@@ -148,13 +148,23 @@ class Runtime(RuntimeServiceGraph):
         self.oauth_redirects = OAuthRedirects()
         self._clear_service_references()
 
-    def start(self) -> None:
+    def start(self, *, defer_background: bool = False) -> None:
         """Start the dependency-ordered service graph, cleaning up a failed bootstrap."""
         if self._close_task is not None and not self._close_task.done():
             raise RuntimeError("Runtime is closing")
         if not self._started:
             self._close_task = None
-        bootstrap(self)
+        bootstrap(self, defer_background=defer_background)
+
+    def start_background(self) -> None:
+        """Warm first-use dependencies and schedule backups after readiness."""
+        from core.utils.tls import prewarm_outbound_http
+        from core.utils.tokens import prewarm_estimation_encoding
+
+        prewarm_outbound_http()
+        prewarm_estimation_encoding()
+        if self.safe_startup_mode is None and self._operational_producers == "enabled":
+            self._start_config_backups()
 
     async def fire_extension_startup(self) -> None:
         """Fire extension startup handlers once bootstrap is complete and serving.

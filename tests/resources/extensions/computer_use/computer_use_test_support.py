@@ -402,7 +402,6 @@ async def computer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIter
         hotkeys.append(FakeHotkey(callback))
         return hotkeys[-1]
 
-    monkeypatch.setattr(computer_use, "_new_target", lambda: target)
     monkeypatch.setattr(computer_use, "_new_hotkey", new_hotkey)
     monkeypatch.setattr(computer_use, "_sleep", no_wait)
     declarations = ExtensionDeclarations()
@@ -433,6 +432,7 @@ async def computer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIter
         )
     api.operations.bind(registry)
     service = registered_service(declarations)
+    service._target_factory = lambda: target
     agent = SimpleNamespace(
         name="Helper",
         tool_access=ToolAccess(granted=TOOLS),

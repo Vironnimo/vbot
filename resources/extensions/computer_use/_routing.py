@@ -10,14 +10,13 @@ from core.computers import ComputerError
 from core.tools import tool_failure
 from core.utils.workers import settle_before_cancelling
 
-from ._remote_target import RemoteDesktopTarget, RemoteHotkey
-
 if TYPE_CHECKING:
     from core.computers import ComputerInfo
     from core.computers.computers import ExtensionComputers
     from core.extensions.operations import ExtensionHost
     from core.tools import ToolContext
 
+    from ._remote_target import RemoteDesktopTarget
     from .extension import ComputerUseService
 
 
@@ -82,6 +81,7 @@ class ComputerRouting:
             return tool_failure(error.code, error.message)
 
     async def _service(self, computer: ComputerInfo) -> ComputerUseService:
+        from ._remote_target import RemoteDesktopTarget, RemoteHotkey
         from .extension import ComputerUseService
 
         assert self.computers is not None

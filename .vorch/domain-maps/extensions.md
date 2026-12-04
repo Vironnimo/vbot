@@ -62,7 +62,7 @@ An Extension opens its databases only through `await host.open_database(name, sc
 
 - Never treat Extensions as untrusted sandboxed code or expose their directories as remote-install targets. Loading Python is code execution with process privileges.
 - Do not add a new hook by accepting arbitrary event names alone. The registry's typed dispatch method and the owning domain's fire-point/payload contract must exist together.
-- `vbot_ext` and its submodules are purged during full reload so edited package submodules are re-imported. A partial module swap would leave stale code and is not the supported reload model.
+- Full reload purges `vbot_ext` and its submodules. Mutable roots always read source. Only bundled Extensions in a signed installation use packaged bytecode.
 - Disabling clears a record's declarations after removing hooks, interaction handlers, applied Tools and Commands, and running shutdown. Re-enabling therefore requires the full load path.
 - An Extension database handle dies with its registration: shutdown handlers may still use it, but code that keeps running after shutdown (background tasks, cached handles in module globals) gets a closed handle. Open again from the next startup's owner host instead of caching across reloads.
 - Secret clients submit the schema field key, never an arbitrary environment key. The server resolves the declared `env_key`, writes or removes the data-dir credential, reloads credential state, and returns only whether it is set.

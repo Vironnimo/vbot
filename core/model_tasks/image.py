@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Protocol, cast
 from weakref import WeakValueDictionary
 
+from core import model_tasks
 from core.attachments import sniff_media_type
 from core.attachments.images import (
     ImageConversionError,
@@ -31,7 +32,6 @@ from core.model_tasks.artifacts import (
 )
 from core.model_tasks.constants import TASK_IMAGE_GENERATION, TASK_IMAGE_UNDERSTANDING
 from core.model_tasks.image_profile import ImageCallOptionError, ImageProfile
-from core.model_tasks.image_providers import ProviderImageClient
 from core.model_tasks.image_types import (
     GeneratedImage,
     ImageArtifact,
@@ -59,7 +59,7 @@ from core.providers.adapter import (
     terminal_outcome_from_response,
 )
 from core.providers.errors import ProviderContentRefusedError, ProviderOutcomeUnknownError
-from core.providers.task_client import TaskClientRuntime
+from core.providers.task_client import TaskClientRuntime, prepare_task_client
 from core.usage import UsageRecorder
 from core.utils.errors import ConfigError, TaskError, VBotError
 from core.utils.ids import write_exclusive_bytes, write_id_file
@@ -387,7 +387,8 @@ class ImageService:
 
             try:
                 try:
-                    provider_client = await ProviderImageClient.from_runtime_async(
+                    provider_client = await prepare_task_client(
+                        lambda: model_tasks.ProviderImageClient,
                         self._runtime,
                         target_ref,
                         usage_observer=TaskUsage(

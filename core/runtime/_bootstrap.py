@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import sys
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -180,8 +181,6 @@ from core.tools.update_plan import register_update_plan_tool
 from core.tools.vbot import register_vbot_tool
 from core.tools.watch_checks import WatchCheckRunner
 from core.usage import UsageRecorder
-from core.utils.tls import prewarm_outbound_http
-from core.utils.tokens import prewarm_estimation_encoding
 from core.utils.version import detect_build_identity
 
 if TYPE_CHECKING:
@@ -189,7 +188,7 @@ if TYPE_CHECKING:
     from core.runtime.runtime import Runtime
 
 
-def bootstrap(runtime: Runtime) -> None:
+def bootstrap(runtime: Runtime, *, defer_background: bool = False) -> None:
     """Start the runtime and initialise all services.
 
     Creates the ``vbot.core`` logger, loads provider and model
@@ -201,6 +200,7 @@ def bootstrap(runtime: Runtime) -> None:
         runtime._open_log_manager().get_logger("core").debug("Runtime already started — skipping")
         return
 
+    skill_worker: ThreadPoolExecutor | None = None
     try:
         runtime._started_at = datetime.now(UTC)
         runtime._startup_id = str(uuid4())
@@ -353,9 +353,6 @@ def bootstrap(runtime: Runtime) -> None:
             logger=runtime.logger,
             custom_providers=custom_providers,
         )
-        # Outbound HTTP clients share one TLS context and lazily imported
-        # transport modules; prepare both off the Event Loop.
-        prewarm_outbound_http()
         local_speech = LocalSpeechExecutor(engines_dir=runtime._storage.layout.speech_engines)
         local_embeddings = LocalEmbeddingExecutor(
             engines_dir=runtime._storage.layout.embedding_engines
@@ -591,7 +588,11 @@ def bootstrap(runtime: Runtime) -> None:
         # under ``<extension>/skills/``, which ``_global_roots`` folds into the
         # global pool, so the extension layer must be in place first.
         runtime._skill_policy = SkillPolicyService(runtime._storage)
-        prepared_skills = load_global_skill_registry(
+        # Prepare and verify the immutable Skill package alongside the remaining
+        # service construction; its filesystem must settle before publication.
+        skill_worker = ThreadPoolExecutor(1, thread_name_prefix="startup-skills")
+        loading_skills = skill_worker.submit(
+            load_global_skill_registry,
             storage=runtime._storage,
             resources_path=resources_path,
             settings=settings,
@@ -601,14 +602,6 @@ def bootstrap(runtime: Runtime) -> None:
             logger=runtime.logger,
             reset_documentation_cache=True,
         )
-        runtime._skills = prepared_skills.registry
-        invalid_skill_count = len(runtime._skills.invalid_diagnostics())
-        if invalid_skill_count > 0:
-            runtime.logger.warning(
-                "Loaded skills with %s invalid skill directories; "
-                "see vbot.skills warnings for details",
-                invalid_skill_count,
-            )
         register_skill_tool(
             runtime._tools,
             runtime.skills_for,
@@ -645,19 +638,6 @@ def bootstrap(runtime: Runtime) -> None:
             runtime._storage.data_dir,
             sessions=runtime._chat_sessions,
             snapshot_barrier=runtime._snapshot_barrier,
-        )
-        runtime._skill_runtime = SkillRuntime(
-            registry=runtime._skills,
-            docs_path=prepared_skills.docs_path,
-            policy=runtime._skill_policy,
-            storage=runtime._storage,
-            agents=runtime._agents,
-            projects=lambda: runtime.projects,
-            extensions=runtime._extensions,
-            resources_path=resources_path,
-            logger=runtime.logger,
-            reload_skills=runtime.reload_skills,
-            authoring=runtime._skill_authoring,
         )
         register_project_tool(
             runtime._tools,
@@ -814,6 +794,28 @@ def bootstrap(runtime: Runtime) -> None:
             coordinator = runtime._subagent_coordinator
             return [] if coordinator is None else await coordinator.ancestor_sessions(address)
 
+        prepared_skills = loading_skills.result()
+        runtime._skills = prepared_skills.registry
+        invalid_skill_count = len(runtime._skills.invalid_diagnostics())
+        if invalid_skill_count > 0:
+            runtime.logger.warning(
+                "Loaded skills with %s invalid skill directories; "
+                "see vbot.skills warnings for details",
+                invalid_skill_count,
+            )
+        runtime._skill_runtime = SkillRuntime(
+            registry=runtime._skills,
+            docs_path=prepared_skills.docs_path,
+            policy=runtime._skill_policy,
+            storage=runtime._storage,
+            agents=runtime._agents,
+            projects=lambda: runtime.projects,
+            extensions=runtime._extensions,
+            resources_path=resources_path,
+            logger=runtime.logger,
+            reload_skills=runtime.reload_skills,
+            authoring=runtime._skill_authoring,
+        )
         chat_dependencies = ChatLoopDependencies(
             agent_resolver=runtime._agent_resolver,
             projects=runtime._projects,
@@ -1159,10 +1161,6 @@ def bootstrap(runtime: Runtime) -> None:
         runtime._startup_summary = _summarize_startup(runtime)
         runtime._started = True
         observe_setup(runtime, actor="startup")
-        # Every Run counts its requests with the estimation encoding. Load it off
-        # the Event Loop before the first Run needs it, but after the startup
-        # work it would slow down by contending for the GIL.
-        prewarm_estimation_encoding()
         # Measurement only observes; safe modes are measured like normal serving.
         runtime._start_performance_service()
         if runtime.safe_startup_mode is None and runtime._operational_producers == "enabled":
@@ -1170,8 +1168,9 @@ def bootstrap(runtime: Runtime) -> None:
             runtime._start_recall_indexing()
             runtime._start_archive_retention()
             runtime._start_scratch_areas()
-            runtime._start_config_backups()
             runtime._start_librarian()
+        if not defer_background:
+            runtime.start_background()
         runtime.logger.debug("Runtime started (%s)", runtime._startup_summary.describe())
         if runtime.safe_startup_mode is None and runtime._operational_producers == "enabled":
             try:
@@ -1188,6 +1187,9 @@ def bootstrap(runtime: Runtime) -> None:
         startup_error = error
     else:
         return
+    finally:
+        if skill_worker is not None:
+            skill_worker.shutdown(wait=True)
     # Outside the handler, a failed cleanup step's log entry does not repeat the
     # startup traceback as its context.
     clean_up_failed_startup(runtime)
@@ -1335,6 +1337,7 @@ def _summarize_startup(runtime: Runtime) -> RuntimeStartupSummary:
     usable_connection_count = 0
 
     if providers is not None and provider_credentials is not None:
+        provider_credentials = provider_credentials.snapshot_connection_settings()
         provider_ids = providers.list_ids()
         for provider_id in provider_ids:
             provider_is_usable = False
