@@ -59,7 +59,7 @@
   }
 
   .composer-plan__current {
-    flex: 1 1 auto;
+    flex: 1 1 0;
     min-width: 0;
     overflow: hidden;
     color: var(--text-hi);
