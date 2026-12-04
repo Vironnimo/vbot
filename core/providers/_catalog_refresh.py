@@ -369,12 +369,19 @@ async def maybe_refresh_local_catalogs(runtime: ProviderRuntime, *, force: bool 
     targets = runtime._auto_refresh_targets()
     async with asyncio.TaskGroup() as group:
         for provider_id, provider, connection in targets:
-            if connection.type != "external":
+            if connection.type != "external" and (
+                force or _local_refresh_due(runtime, f"{provider_id}:{connection.id}")
+            ):
                 group.create_task(
                     _refresh_local_connection(
                         runtime, provider_id, provider, connection, force, ensure_current
                     )
                 )
+
+
+def _local_refresh_due(runtime: ProviderRuntime, key: str) -> bool:
+    last = runtime._local_refresh_at.get(key)
+    return last is None or time.monotonic() - last >= LOCAL_CATALOG_REFRESH_TTL_SECONDS
 
 
 async def _refresh_local_connection(
@@ -390,12 +397,7 @@ async def _refresh_local_connection(
     if not force and source.lock.locked():
         return
     async with source.lock:
-        last = runtime._local_refresh_at.get(key)
-        if (
-            not force
-            and last is not None
-            and time.monotonic() - last < LOCAL_CATALOG_REFRESH_TTL_SECONDS
-        ):
+        if not force and not _local_refresh_due(runtime, key):
             return
         workers = connection_access_workers(runtime, key)
         attempted = False

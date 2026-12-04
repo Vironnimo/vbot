@@ -762,6 +762,8 @@ class StubProviders:
 
 
 class StubModels:
+    catalog_revision = 0
+
     def pricing_for(self, model_reference: str) -> None:
         return None
 
