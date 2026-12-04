@@ -1152,6 +1152,10 @@ async def test_extension_page_history_windows_runs_and_pages_their_earlier_steps
             assert run_id == "run-a"
             return [question, *steps, tool]
 
+        async def load_run_tool_call_async(self, run_id: str, tool_id: str) -> JsonObject:
+            assert (run_id, tool_id) == ("run-a", "assistant-run-run-a-tool_call-0")
+            return {"name": "read", "arguments": {"path": "a.txt"}, "result": tool.content}
+
     class Sessions:
         async def get_async(self, requested: SessionAddress) -> Session:
             assert requested == address

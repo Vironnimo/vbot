@@ -323,22 +323,7 @@ class RunTimeline:
                     self._text(
                         "assistant_output", payload.get("content", ""), event, streaming=False
                     )
-                for index, call in enumerate(message.get("tool_calls") or []):
-                    self._tool(
-                        {
-                            **event,
-                            "type": "tool_call_started",
-                            "payload": {
-                                "assistant_message_id": message.get("id"),
-                                "tool_call": {"index": index, **call},
-                                **{
-                                    key: message[key]
-                                    for key in ("programmatic", "parent_tool_call_id")
-                                    if key in message
-                                },
-                            },
-                        }
-                    )
+                self._declare_tools(message, event, preview=True)
         elif kind in {
             "tool_call_delta",
             "tool_call_started",
@@ -559,7 +544,33 @@ class RunTimeline:
                         sections.append("")
                     sections[index] += text
 
-    def _tool(self, event: JsonObject) -> None:
+    def apply_history_tools(self, event: JsonObject) -> None:
+        """Track durable Tool occurrences for raw lookup without building previews."""
+        if event["type"] == "assistant_output":
+            self._declare_tools(event["payload"]["message"], event, preview=False)
+        else:
+            self._tool(event, preview=False)
+
+    def _declare_tools(self, message: JsonObject, event: JsonObject, *, preview: bool) -> None:
+        for index, call in enumerate(message.get("tool_calls") or []):
+            self._tool(
+                {
+                    **event,
+                    "type": "tool_call_started",
+                    "payload": {
+                        "assistant_message_id": message.get("id"),
+                        "tool_call": {"index": index, **call},
+                        **{
+                            key: message[key]
+                            for key in ("programmatic", "parent_tool_call_id")
+                            if key in message
+                        },
+                    },
+                },
+                preview=preview,
+            )
+
+    def _tool(self, event: JsonObject, *, preview: bool = True) -> None:
         kind = event["type"]
         payload = event.get("payload") or {}
         call = payload.get("tool_call") or {}
@@ -674,22 +685,23 @@ class RunTimeline:
             child.update(
                 streaming=False, finished=True, finishedAt=event.get("timestamp"), output=""
             )
-            raw["display"] = merged_secrets_used(
-                raw.get("display"),
-                payload.get("display", message.get("tool_display", raw.get("display"))),
-            )
-            child["timing"] = copy.deepcopy(payload.get("timing") or message.get("timing"))
-            child["durationMs"] = (child["timing"] or {}).get("duration_ms")
-            child["status"] = tool_result_status(
-                raw["result"], child["name"], raw["display"], payload.get("error")
-            )
+            if preview:
+                raw["display"] = merged_secrets_used(
+                    raw.get("display"),
+                    payload.get("display", message.get("tool_display", raw.get("display"))),
+                )
+                child["timing"] = copy.deepcopy(payload.get("timing") or message.get("timing"))
+                child["durationMs"] = (child["timing"] or {}).get("duration_ms")
+                child["status"] = tool_result_status(
+                    raw["result"], child["name"], raw["display"], payload.get("error")
+                )
         elif kind == "tool_call_output" and not child["finished"]:
             child["output"] = payload.get("output", "")
         elif kind == "subagent_session_started":
             child["subAgentSession"] = copy.deepcopy(payload.get("data") or {})
         elif kind == "speech_playback":
             child["speechPlayback"] = payload.get("url")
-        if kind in {"tool_call_started", "tool_call_result"} or call:
+        if preview and (kind in {"tool_call_started", "tool_call_result"} or call):
             self._present_tool(child, raw)
 
     def _link_programmatic(self, child: JsonObject, parent_call_id: str) -> None:

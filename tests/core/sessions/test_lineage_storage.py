@@ -122,6 +122,17 @@ async def test_side_chat_freezes_live_history_and_finds_the_latest_live_fork(man
     active.assistant_message_id = assistant.id
     active.append(ChatMessage.tool(tool_call_id="call", name="read", content="Later result"))
     complete_run(active, _summary("live"))
+    tool_id = "assistant-run-live-tool_call-0"
+    assert await source.load_run_tool_call_async("live", tool_id) == {
+        "name": "read",
+        "arguments": {},
+        "result": "Later result",
+    }
+    assert await side.load_run_tool_call_async("live", tool_id) == {
+        "name": "read",
+        "arguments": {},
+        "result": None,
+    }
     whole = side.read_chat_history_snapshot(limit=50)
     assert [r["status"] for r in whole.runs] == ["interrupted"]
     assert [m.id for m in whole.page.messages] == [earlier.id, assistant.id, note.id]
@@ -158,6 +169,7 @@ async def test_side_chat_freezes_live_history_and_finds_the_latest_live_fork(man
         (await manager.fork(side.address, target_project_id="work")).address
     )
     side.apply_edit(earlier.id, [ChatMessage.user("Edit in the full fork")])
+    assert await side.load_run_tool_call_async("live", tool_id) is None
     assert source.load_active()[0].id == earlier.id
     with pytest.raises(ChatSessionError, match="same|source Agent"):
         await manager.fork(source.address, target_agent_id="other", side_chat_note="n")
@@ -267,6 +279,9 @@ async def test_a_fork_shares_history_until_its_ancestor_is_deleted(
     source.apply_edit(question.id, [ChatMessage.user("rewritten")])
     inherited = source.load()[:6]
     assert child.load_active() == grandchild.load_active() == inherited
+    tool_id = "assistant-run-run-one-tool_call-0"
+    raw_call = await child.load_run_tool_call_async("run-one", tool_id)
+    assert raw_call == {"name": "read", "arguments": {"path": "x"}, "result": "needle result"}
     revisions = [history_revision(manager, fork.address) for fork in (child, grandchild)]
     before_materialization = child.load_since()
     assert before_materialization is not None
@@ -276,6 +291,7 @@ async def test_a_fork_shares_history_until_its_ancestor_is_deleted(
 
     assert not manager.exists(review.address)
     assert child.load_active() == grandchild.load_active() == inherited
+    assert await child.load_run_tool_call_async("run-one", tool_id) == raw_call
     assert child.load() == grandchild.load() == []
     assert child.load_since(before_materialization.cursor) is None
     materialized = child.load_since()

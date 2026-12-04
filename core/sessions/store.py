@@ -1090,6 +1090,20 @@ class SessionStore:
             )
         )
 
+    def run_tool_call(
+        self,
+        address: SessionAddress,
+        run_id: str,
+        tool_id: str,
+        *,
+        expected_generation_id: str | None = None,
+    ) -> JsonObject | None:
+        return self._read_decoded(
+            lambda connection: _store_history.run_tool_call(
+                connection, address, run_id, tool_id, expected_generation_id=expected_generation_id
+            )
+        )
+
     def run_summary(
         self,
         address: SessionAddress,

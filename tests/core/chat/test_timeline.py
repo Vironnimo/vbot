@@ -202,10 +202,10 @@ def test_history_keeps_reused_tool_ids_separate_and_matches_live_child_ids() -> 
     assert [item["id"] for item in history["items"]] == [item["id"] for item in live["items"]]
     assert len({item["id"] for item in history["items"]}) == 2
     # The whole call of each row reads back by its row id.
-    assert [history_tool_call(messages, item["id"]) for item in history["items"]] == [
+    assert [history_tool_call(messages, "run", item["id"]) for item in history["items"]] == [
         {"name": "read", "arguments": {"path": step}, "result": step} for step in ("one", "two")
     ]
-    assert history_tool_call(messages, "unknown") is None
+    assert history_tool_call(messages, "run", "unknown") is None
 
 
 @pytest.mark.parametrize("parent_first", [False, True])
@@ -308,7 +308,7 @@ def test_programmatic_calls_keep_parent_grouping_and_identity_after_reload(
     for child in children:
         if child.get("programmatic"):
             assert child["parentToolCallId"] == "parent"
-            raw = history_tool_call(records, child["id"])
+            raw = history_tool_call(records, "run", child["id"])
             assert raw is not None and raw["arguments"] == child["arguments"]
 
 

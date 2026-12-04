@@ -280,6 +280,9 @@ def _session_reads(address: SessionAddress, anchor: str) -> dict[str, Callable[[
         "skill_activations": lambda r: _store_history.current_skill_activation_messages(r, address),
         "run_result": lambda r: _store_history.run_result(r, address, run_id="run-two")(),
         "run_messages": lambda r: _store_history.run_messages(r, address, "run-two"),
+        "run_tool_call": lambda r: _store_history.run_tool_call(
+            r, address, "run-two", "assistant-run-run-two-tool_call-0"
+        )(),
         "run_records": lambda r: _store_history.run_records(r, address, None),
         "descriptor_sources": lambda r: _store_queries.descriptor_sources(r, [address])(),
         "reflection_runs": lambda r: _store_history.reflection_runs(r, address),

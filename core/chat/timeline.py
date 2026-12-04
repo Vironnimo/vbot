@@ -7,7 +7,7 @@ persisted records their canonical Run identity; rendering is left to clients.
 from __future__ import annotations
 
 import copy
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from core.runs import RunTimeline
@@ -32,25 +32,7 @@ def history_timeline(
     messages: Sequence[JsonObject], *, run_statuses: Mapping[str, str] | None = None
 ) -> list[JsonObject]:
     """Project complete Run segments from public Session History records."""
-    return _project(messages, run_statuses)[0]
-
-
-def history_tool_call(messages: Sequence[JsonObject], tool_id: str) -> JsonObject | None:
-    """Return the Tool name, complete arguments and result of one row of *messages*.
-
-    *tool_id* is the row's timeline id; ``None`` when no row has it.
-    """
-    for run in _project(messages)[1]:
-        if (raw := run.raw_tool_call(tool_id)) is not None:
-            return raw
-    return None
-
-
-def _project(
-    messages: Sequence[JsonObject], run_statuses: Mapping[str, str] | None = None
-) -> tuple[list[JsonObject], list[RunTimeline]]:
     items: list[JsonObject] = []
-    runs: list[RunTimeline] = []
     run: RunTimeline | None = None
     # Goal changes and Sub-Agent messages outside a Run that land between its
     # records, such as a `/goal pause` while it works, follow that Run instead
@@ -147,7 +129,6 @@ def _project(
                 continue
         if run is None:
             run = RunTimeline(str(run_id), timestamp=message.get("timestamp"))
-            runs.append(run)
             run.run.update(source="history", iterationCount=None)
         event: JsonObject = {
             "run_id": run.run_id,
@@ -160,16 +141,7 @@ def _project(
         elif role == "assistant":
             event["type"] = "assistant_output"
         elif role == "tool":
-            event.update(
-                type="tool_call_result",
-                payload={
-                    "message": message,
-                    "result": message.get("content"),
-                    "tool_call": {"id": message.get("tool_call_id"), "name": message.get("name")},
-                    "display": message.get("tool_display"),
-                    "timing": message.get("timing"),
-                },
-            )
+            event.update(type="tool_call_result", payload=_tool_result_payload(message))
         elif role == "error":
             event["type"] = "error_message_persisted"
         elif role == "model_fallback":
@@ -199,4 +171,38 @@ def _project(
             continue
         run.apply(event)
     flush()
-    return items, runs
+    return items
+
+
+def history_tool_call(
+    messages: Iterable[JsonObject], run_id: str, tool_id: str
+) -> JsonObject | None:
+    """Resolve a row of one exact Run from its ordered Tool records.
+
+    Arguments and content may be storage keys. The same occurrence logic
+    identifies the row before Sessions reads the selected values.
+    """
+    run = RunTimeline(run_id)
+    for message in messages:
+        role = message["role"]
+        if message.get("external_history") is not None or role == "agent_takeover":
+            if (raw := run.raw_tool_call(tool_id)) is not None:
+                return raw
+            run = RunTimeline(run_id)
+        elif role == "assistant":
+            run.apply_history_tools({"type": "assistant_output", "payload": {"message": message}})
+        elif role == "tool":
+            run.apply_history_tools(
+                {"type": "tool_call_result", "payload": _tool_result_payload(message)}
+            )
+    return run.raw_tool_call(tool_id)
+
+
+def _tool_result_payload(message: JsonObject) -> JsonObject:
+    return {
+        "message": message,
+        "result": message.get("content"),
+        "tool_call": {"id": message.get("tool_call_id"), "name": message.get("name")},
+        "display": message.get("tool_display"),
+        "timing": message.get("timing"),
+    }
