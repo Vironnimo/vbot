@@ -36,6 +36,7 @@ from core.providers.http import (
     ProviderHTTPTransportScope,
     build_async_client,
     classify_http_status,
+    json_body_headers,
     wrap_network_error,
 )
 from core.providers.token_getter import OAuthRequestRecovery, StaticTokenGetter, TokenGetter
@@ -64,6 +65,8 @@ class StatusClassifier(Protocol):
 
 
 _TASK_CLIENT_WORKERS = BoundedWorkerPool(name="task-client-setup", max_workers=4)
+_TASK_RESPONSE_WORKERS = BoundedWorkerPool(name="task-response", max_workers=2)
+_TASK_RESPONSE_WORKER_MIN_BYTES = 64 * 1024
 
 # Option name of the JSON escape hatch every provider task target carries:
 # a free-form object adding provider-specific request fields not authored by
@@ -103,6 +106,30 @@ class TaskRequestRetryPolicy:
 
 DEFAULT_TASK_REQUEST_RETRY_POLICY = TaskRequestRetryPolicy()
 NON_IDEMPOTENT_TASK_REQUEST_RETRY_POLICY = TaskRequestRetryPolicy(replay_safe=False)
+
+
+@dataclass(frozen=True)
+class _TaskJsonDocument:
+    payload: Any
+    error: ValueError | None = None
+
+    @classmethod
+    def decode(cls, response: httpx.Response, *, on_worker: bool = False) -> Self:
+        try:
+            payload = (
+                response.json(object_hook=_yield_after_json_object)
+                if on_worker
+                else response.json()
+            )
+        except ValueError as error:
+            return cls(None, error)
+        return cls(payload)
+
+
+def _yield_after_json_object(payload: JsonObject) -> JsonObject:
+    # A Python callback gives the C JSON scanner GIL scheduling points between
+    # objects (one per embedding vector) on a large response's worker thread.
+    return payload
 
 
 def is_omittable_option(value: Any) -> bool:
@@ -348,9 +375,11 @@ class ProviderTaskClient:
         endpoint: str,
         *,
         timeout: float,
-        parse: Callable[[httpx.Response], ParsedResultT],
+        parse: Callable[[httpx.Response], ParsedResultT] | None = None,
+        parse_json: Callable[[Any], ParsedResultT] | None = None,
         consume: Callable[[httpx.Response], Awaitable[ParsedResultT]] | None = None,
         json: JsonObject | None = None,
+        json_body: bytes | None = None,
         before_send: Callable[[], None] | None = None,
         data: Mapping[str, str | list[str]] | None = None,
         files: Any | None = None,
@@ -370,10 +399,20 @@ class ProviderTaskClient:
         callback while the response is open, without buffering ahead. Error
         bodies are still read before classification. Streaming callbacks own
         incremental decoding and must tolerate replay if the policy permits it.
+        For a buffered JSON response, *parse_json* receives the same decoded
+        document that provides Usage. A pre-encoded *json_body* is reused
+        verbatim on retries, with headers rebuilt for every attempt.
         A supplied HTTP client is caller-owned and remains open after this call.
         A caller can revalidate a prepared body with `before_send` immediately
         before every POST, including transient retries and OAuth replays.
         """
+
+        if parse_json is not None and (parse is not None or consume is not None):
+            raise TypeError("parse_json requires a buffered JSON response")
+        if parse is None and parse_json is None and consume is None:
+            raise TypeError("A task response parser is required")
+        if json_body is not None and (json is not None or data is not None or files is not None):
+            raise TypeError("json_body supplies the entire request body")
 
         operation_key = uuid4().hex
         auth_recovery = OAuthRequestRecovery(self._token_getter, self._connection.auth)
@@ -384,9 +423,12 @@ class ProviderTaskClient:
                 nullcontext(http_client) if http_client is not None else self.http_client(timeout)
             )
             async with context as client:
-                request_headers = dict(await (headers or self._headers)())
+                attempt_headers = dict(await (headers or self._headers)())
                 if retry_policy.idempotency_header_name is not None:
-                    request_headers[retry_policy.idempotency_header_name] = operation_key
+                    attempt_headers[retry_policy.idempotency_header_name] = operation_key
+                request_headers = (
+                    json_body_headers(attempt_headers) if json_body is not None else attempt_headers
+                )
                 observer = self._usage_observer
                 call_id = await observer.start() if observer is not None else ""
                 usage: Mapping[str, Any] | None = None
@@ -402,6 +444,7 @@ class ProviderTaskClient:
                             client.stream(
                                 "POST",
                                 endpoint,
+                                content=json_body,
                                 json=json,
                                 data=data,
                                 files=files,
@@ -412,6 +455,7 @@ class ProviderTaskClient:
                             else nullcontext(
                                 await client.post(
                                     endpoint,
+                                    content=json_body,
                                     json=json,
                                     data=data,
                                     files=files,
@@ -423,14 +467,31 @@ class ProviderTaskClient:
                         async with response_context as response:
                             if consume is not None and response.status_code >= 400:
                                 await response.aread()
+                            document = None
+                            large_document = False
+                            if parse_json is not None:
+                                large_document = (
+                                    len(response.content) >= _TASK_RESPONSE_WORKER_MIN_BYTES
+                                )
+                                document = (
+                                    await _TASK_RESPONSE_WORKERS.run(
+                                        _TaskJsonDocument.decode, response, on_worker=True
+                                    )
+                                    if large_document
+                                    else _TaskJsonDocument.decode(response)
+                                )
                             if observer is not None:
-                                try:
-                                    _ = response.content
-                                except httpx.ResponseNotRead:
-                                    pass
-                                else:
-                                    usage = await self._observe_response_usage(response)
+                                if document is not None:
+                                    usage = self._observe_json_response_usage(document.payload)
                                     usage_observed = True
+                                else:
+                                    try:
+                                        _ = response.content
+                                    except httpx.ResponseNotRead:
+                                        pass
+                                    else:
+                                        usage = await self._observe_response_usage(response)
+                                        usage_observed = True
                             auth_recovery.record_response(
                                 response.status_code,
                                 request_headers,
@@ -442,13 +503,25 @@ class ProviderTaskClient:
                                 operation_key=operation_key,
                                 extra_retryable_status_codes=self.EXTRA_RETRYABLE_STATUS_CODES,
                                 classify_status=self._classify_status,
+                                json_document=document,
                             )
                             try:
-                                parsed = (
-                                    await consume(response)
-                                    if consume is not None
-                                    else parse(response)
-                                )
+                                if consume is not None:
+                                    parsed = await consume(response)
+                                elif parse_json is not None:
+                                    assert document is not None
+                                    if document.error is not None:
+                                        raise document.error
+                                    parsed = (
+                                        await _TASK_RESPONSE_WORKERS.run(
+                                            parse_json, document.payload
+                                        )
+                                        if large_document
+                                        else parse_json(document.payload)
+                                    )
+                                else:
+                                    assert parse is not None
+                                    parsed = parse(response)
                                 return parsed  # type: ignore[no-any-return]
                             except ProviderOutcomeUnknownError, ProviderContentRefusedError:
                                 raise
@@ -551,17 +624,12 @@ class ProviderTaskClient:
         return self._headers_from_credential(await self._credential_value())
 
     async def _observe_response_usage(self, response: httpx.Response) -> Mapping[str, Any] | None:
-        return _response_usage(response)
+        return self._observe_json_response_usage(_TaskJsonDocument.decode(response).payload)
 
-
-def _response_usage(response: httpx.Response) -> Mapping[str, Any] | None:
-    """Read optional telemetry without retaining a response or changing parsing."""
-    try:
-        payload = response.json()
-    except ValueError, UnicodeError:
-        return None
-    usage = payload.get("usage") if isinstance(payload, Mapping) else None
-    return usage if isinstance(usage, Mapping) else None
+    def _observe_json_response_usage(self, payload: Any) -> Mapping[str, Any] | None:
+        """Read optional telemetry from a decoded response document."""
+        usage = payload.get("usage") if isinstance(payload, Mapping) else None
+        return usage if isinstance(usage, Mapping) else None
 
 
 def classify_task_transport_error(
@@ -591,8 +659,9 @@ def classify_task_response_for_retry_policy(
     operation_key: str,
     extra_retryable_status_codes: frozenset[int],
     classify_status: StatusClassifier = classify_http_status,
+    json_document: _TaskJsonDocument | None = None,
 ) -> None:
-    refusal = content_refusal(response)
+    refusal = content_refusal(response, json_document=json_document)
     if refusal is not None:
         raise refusal
     verified_status_codes = retry_policy.verified_safe_retry_status_codes
@@ -601,6 +670,7 @@ def classify_task_response_for_retry_policy(
             response,
             extra_retryable_status_codes=extra_retryable_status_codes | verified_status_codes,
             classify_status=classify_status,
+            json_document=json_document,
         )
     except ProviderRateLimitError:
         # 429 is an explicit refusal rather than an ambiguous execution result.
@@ -638,17 +708,14 @@ _REFUSAL_ERROR_CODES = frozenset(
 _REFUSAL_PHRASES = ("rejected by the safety system", "content policy", "was flagged")
 
 
-def content_refusal(response: httpx.Response) -> ProviderContentRefusedError | None:
+def content_refusal(
+    response: httpx.Response, *, json_document: _TaskJsonDocument | None = None
+) -> ProviderContentRefusedError | None:
     """Return the refusal a client-error response reports, if it reports one."""
 
     if not 400 <= response.status_code < 500:
         return None
-    try:
-        payload = response.json()
-    except ValueError, UnicodeError:
-        return None
-    error = payload.get("error") if isinstance(payload, Mapping) else None
-    return content_refusal_in(error)
+    return content_refusal_in(_response_error(response, json_document))
 
 
 def content_refusal_in(error: Any) -> ProviderContentRefusedError | None:
@@ -687,6 +754,7 @@ def classify_task_response(
     extra_retryable_status_codes: frozenset[int] = frozenset(),
     idempotent: bool = False,
     classify_status: StatusClassifier = classify_http_status,
+    json_document: _TaskJsonDocument | None = None,
 ) -> None:
     """Classify a task HTTP response, including body detail on error.
 
@@ -699,7 +767,7 @@ def classify_task_response(
     """
 
     detail = response.text if response.status_code >= 400 else ""
-    if _in_flight_budget_exhausted(response):
+    if _in_flight_budget_exhausted(response, json_document):
         throttled = ProviderRateLimitError(
             f"Rate limited by the in-flight spending budget: {response.status_code} {detail}"
         )
@@ -715,17 +783,20 @@ def classify_task_response(
     )
 
 
-def _in_flight_budget_exhausted(response: httpx.Response) -> bool:
+def _in_flight_budget_exhausted(
+    response: httpx.Response, json_document: _TaskJsonDocument | None
+) -> bool:
     """Whether a 402 is OpenRouter's in-flight budget, which a later attempt can pass."""
 
     if response.status_code != 402:
         return False
-    try:
-        payload = response.json()
-    except ValueError, UnicodeError:
-        return False
-    error = payload.get("error") if isinstance(payload, Mapping) else None
+    error = _response_error(response, json_document)
     return isinstance(error, Mapping) and openrouter_in_flight_budget_exhausted(error)
+
+
+def _response_error(response: httpx.Response, json_document: _TaskJsonDocument | None) -> Any:
+    payload = (json_document or _TaskJsonDocument.decode(response)).payload
+    return payload.get("error") if isinstance(payload, Mapping) else None
 
 
 def _task_debug_recorder(

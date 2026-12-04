@@ -655,7 +655,7 @@ async def test_get_is_replay_safe_and_retries_a_transient_server_error() -> None
 
 @respx.mock
 @pytest.mark.asyncio
-@pytest.mark.parametrize("method", ["GET", "POST", "POST_STREAM"])
+@pytest.mark.parametrize("method", ["GET", "POST", "POST_STREAM", "POST_JSON_BYTES"])
 @pytest.mark.parametrize("outcome", ["http_rejection", "parser_auth_error"])
 async def test_only_an_http_rejection_refreshes_the_token_and_replays_the_same_request(
     method: str, outcome: str, http_transports: ProviderHTTPTransports
@@ -692,10 +692,13 @@ async def test_only_an_http_rejection_refreshes_the_token_and_replays_the_same_r
         ]
     )
 
-    def parse(response: httpx.Response) -> str:
+    def parse_json(payload: Any) -> str:
         if outcome == "parser_auth_error":
             raise ProviderAuthError("test parser auth failure")
-        return str(response.json()["result"])
+        return str(payload["result"])
+
+    def parse(response: httpx.Response) -> str:
+        return parse_json(response.json())
 
     async def consume(response: httpx.Response) -> str:
         await response.aread()
@@ -704,6 +707,14 @@ async def test_only_an_http_rejection_refreshes_the_token_and_replays_the_same_r
     async def invoke() -> str:
         if method == "GET":
             return await client.get_and_parse("/task", timeout=1, parse=parse)
+        if method == "POST_JSON_BYTES":
+            return await client.post_and_parse(
+                "/task",
+                timeout=1,
+                parse_json=parse_json,
+                json_body=b'{"prompt":"same input"}',
+                retry_policy=NON_IDEMPOTENT_TASK_REQUEST_RETRY_POLICY,
+            )
         return await client.post_and_parse(
             "/task",
             timeout=1,
@@ -719,6 +730,8 @@ async def test_only_an_http_rejection_refreshes_the_token_and_replays_the_same_r
         assert route.call_count == 2
         assert route.calls.last.request.headers["Authorization"] == "Bearer new-test-token"
         assert route.calls[0].request.content == route.calls[1].request.content
+        if method == "POST_JSON_BYTES":
+            assert route.calls.last.request.headers.get_list("content-type") == ["application/json"]
     else:
         with pytest.raises(ProviderError):
             await invoke()

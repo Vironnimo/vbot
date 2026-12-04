@@ -14,6 +14,7 @@ import base64
 import json
 import struct
 from typing import Any
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -531,7 +532,7 @@ GOOGLE_MODEL_ID = "gemini-embedding-001"
 GOOGLE_BATCH_URL = f"{GOOGLE_BASE_URL}/models/{GOOGLE_MODEL_ID}:batchEmbedContents"
 
 
-def _google_client() -> ProviderEmbeddingClient:
+def _google_client(**kwargs: Any) -> ProviderEmbeddingClient:
     provider = ProviderConfig(
         id="google",
         name="Google AI Studio",
@@ -546,7 +547,11 @@ def _google_client() -> ProviderEmbeddingClient:
         auth=AuthConfig(header="x-goog-api-key", prefix="", credential_key="GEMINI_API_KEY"),
     )
     return ProviderEmbeddingClient(
-        provider=provider, connection=connection, credential="g-test", model_id=GOOGLE_MODEL_ID
+        provider=provider,
+        connection=connection,
+        credential="g-test",
+        model_id=GOOGLE_MODEL_ID,
+        **kwargs,
     )
 
 
@@ -603,6 +608,23 @@ async def test_google_embeds_one_native_request_per_text(
     assert response.model_id is None
     assert response.usage == EmbeddingUsage(
         requests=1, token_reports=1, input_tokens=6, total_tokens=6, input_token_reports=1
+    )
+
+
+@respx.mock
+@pytest.mark.asyncio
+async def test_google_keeps_reported_usage_when_vector_validation_fails() -> None:
+    respx.post(GOOGLE_BATCH_URL).respond(
+        200, json={"embeddings": [{"values": [True]}], "usageMetadata": {"promptTokenCount": 6}}
+    )
+    observer = AsyncMock()
+    observer.start.return_value = "call"
+
+    with pytest.raises(ProviderError) as raised:
+        await _google_client(usage_observer=observer).embed(["text"], options={})
+
+    observer.finish.assert_awaited_once_with(
+        "call", usage={"input_tokens": 6}, result=None, status="failed", failure=raised.value
     )
 
 
