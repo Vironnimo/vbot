@@ -51,6 +51,7 @@ from core.utils.logging import get_logger
 POLICY_FORMAT_VERSION = 1
 _SKILLS_DIRNAME = "skills"
 _POLICY_FILENAME = "policy.json"
+_POLICY_CACHE_MAX_CHARS = 256 * 1024
 # Where a turned-off package is loaded from. ``home`` is the user's global Skill
 # home and ``bundled`` the Skills shipped with vBot; ``extension``, ``folder`` and
 # ``agent`` packages also name their Extension, configured skill folder or owning
@@ -347,6 +348,7 @@ class SkillPolicyService:
     def __init__(self, storage: _PolicyStorage) -> None:
         self._storage = storage
         self._lock = threading.RLock()
+        self._cached_read: tuple[str, SkillPolicy, tuple[str, ...]] | None = None
         # Registries re-read the policy on every rebuild: an unusable file is
         # logged once per file state, and again when it becomes valid.
         self._conditions = LoggedConditions(limit=4)
@@ -541,7 +543,12 @@ class SkillPolicyService:
         path = self.policy_path
         state = _file_state(path)
         try:
-            data = json.loads(read_replaced_text(path))
+            text = read_replaced_text(path)
+            cached = self._cached_read
+            if cached is not None and cached[0] == text:
+                self._log_policy_usable(path)
+                return _copy_effective_policy(cached[1]), list(cached[2])
+            data = json.loads(text)
         except FileNotFoundError:
             self._log_policy_usable(path)
             return SkillPolicy(), []
@@ -561,7 +568,13 @@ class SkillPolicyService:
                 )
             return SkillPolicy(), messages
         self._log_policy_usable(path)
-        return _StoredPolicy.from_document(data).effective(), messages
+        policy = _StoredPolicy.from_document(data).effective()
+        if len(text) <= _POLICY_CACHE_MAX_CHARS:
+            # Publish one complete entry. A concurrent reader can only reuse
+            # it after a successful read of the same text.
+            self._cached_read = (text, policy, tuple(messages))
+            return _copy_effective_policy(policy), messages
+        return policy, messages
 
     def _log_policy_usable(self, path: Path) -> None:
         if self._conditions.ended(path):
@@ -616,3 +629,10 @@ class SkillPolicyService:
             len(policy.shared),
         )
         return policy
+
+
+def _copy_effective_policy(policy: SkillPolicy) -> SkillPolicy:
+    return SkillPolicy(
+        policy.disabled_packages,
+        {owner_id: dict(skills) for owner_id, skills in policy.shared.items()},
+    )

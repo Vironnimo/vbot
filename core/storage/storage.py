@@ -16,6 +16,8 @@ import os
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
+from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 from threading import Lock, RLock
 from typing import TYPE_CHECKING, Any, Protocol, cast
@@ -145,6 +147,16 @@ def permission_profile_assignment(
         yield
 
 
+@dataclass(frozen=True)
+class _SettingsVersion:
+    encoded: str
+
+    @cached_property
+    def values(self) -> dict[str, Any]:
+        """Parse once for section reads without exposing these containers."""
+        return cast(dict[str, Any], json.loads(self.encoded))
+
+
 class StorageManager:
     """Owns data-directory setup, settings JSON, and prompt fragments."""
 
@@ -164,10 +176,10 @@ class StorageManager:
         self.secrets = secrets if secrets is not None else SecretStore(self.data_dir)
         self._settings_lock = _settings_lock(self.layout.settings_file)
         self._settings_diagnostic_signature: tuple[str, ...] | None = None
-        # Usable Settings of the last loaded file version as JSON, with its stat stamp.
-        self._settings_cache: tuple[tuple[int, int, int], str] | None = None
-        # The last read or committed Settings as JSON, served while the file cannot be read.
-        self._settings_last_loaded: str | None = None
+        # The stat stamp qualifies the last loaded version for unchanged-file reuse.
+        self._settings_cache_stamp: tuple[int, int, int] | None = None
+        # Keep a private parsed view alongside the exact encoded snapshot.
+        self._settings_last_loaded: _SettingsVersion | None = None
         self._settings_revision = 0
         self.setup = SetupStateStore(self.data_dir)
         self.temporary_files = TemporaryFileManager(self.data_dir)
@@ -314,25 +326,37 @@ class StorageManager:
         independent copy.
         """
 
+        loaded = self._read_settings()
+        return (
+            loaded if isinstance(loaded, dict) else cast(dict[str, Any], json.loads(loaded.encoded))
+        )
+
+    def _settings_section(self, name: str) -> Any:
+        loaded = self._read_settings()
+        if isinstance(loaded, dict):
+            return loaded.get(name)
+        # A section normalizer must never receive the cached mutable containers.
+        return copy.deepcopy(loaded.values.get(name))
+
+    def _read_settings(self) -> dict[str, Any] | _SettingsVersion:
         with self._settings_lock:
             stamp = self._settings_stamp()
-            cached = self._settings_cache
-            if stamp is not None and cached is not None and cached[0] == stamp:
-                return cast(dict[str, Any], json.loads(cached[1]))
+            last = self._settings_last_loaded
+            if stamp is not None and stamp == self._settings_cache_stamp and last is not None:
+                return last
             settings = self._load_usable_settings()
             if settings is None:
-                last = self._settings_last_loaded
-                if last is None:
-                    # Nothing was loaded yet, so default Permission Rules may be unknown.
-                    return unusable_settings_fallback(self.settings_path)
-                return cast(dict[str, Any], json.loads(last))
+                if last is not None:
+                    return last
+                # Nothing was loaded yet, so default Permission Rules may be unknown.
+                return unusable_settings_fallback(self.settings_path)
             encoded = json.dumps(settings)
-            if encoded != self._settings_last_loaded:
+            if last is None or encoded != last.encoded:
                 self._settings_revision += 1
-            self._settings_last_loaded = encoded
-            self._settings_cache = None
+            self._settings_last_loaded = _SettingsVersion(encoded)
+            self._settings_cache_stamp = None
             if stamp is not None and time.time_ns() - stamp[0] >= _SETTINGS_RACY_WINDOW_NS:
-                self._settings_cache = (stamp, encoded)
+                self._settings_cache_stamp = stamp
             return settings
 
     def _settings_stamp(self) -> tuple[int, int, int] | None:
@@ -523,25 +547,22 @@ class StorageManager:
     def load_appearance_settings(self) -> dict[str, Any]:
         """Return normalized persisted Appearance settings."""
 
-        settings = self.load_settings()
-        return normalize_appearance_settings(settings.get("appearance"))
+        return normalize_appearance_settings(self._settings_section("appearance"))
 
     def load_speech_settings(self) -> dict[str, Any]:
         """Return live Provider-facing transcription audio settings."""
 
-        settings = self.load_settings()
-        return normalize_speech_settings(settings.get("speech"))
+        return normalize_speech_settings(self._settings_section("speech"))
 
     def load_skill_directory_settings(self) -> list[str]:
         """Return normalized extra skill directory settings."""
 
-        settings = self.load_settings()
-        return normalize_skill_directories(settings.get("skill_directories"))
+        return normalize_skill_directories(self._settings_section("skill_directories"))
 
     def load_model_favorites(self) -> list[str]:
         """Return the user's favorite Model ids."""
 
-        return normalize_model_favorites(self.load_settings().get("model_favorites"))
+        return normalize_model_favorites(self._settings_section("model_favorites"))
 
     def set_model_favorite(self, model: str, favorite: bool) -> list[str]:
         """Add or remove one favorite Model id and return the resulting ids."""
@@ -565,7 +586,8 @@ class StorageManager:
     def load_subagent_settings(self) -> dict[str, int]:
         """Return normalized persisted Sub-Agent settings."""
 
-        settings = self.load_settings()
+        loaded = self._read_settings()
+        settings = loaded if isinstance(loaded, dict) else loaded.values
         return {
             key: normalize_subagent_integer(key, settings.get(key), default)
             for key, default in SUBAGENT_SETTING_DEFAULTS.items()
@@ -574,25 +596,21 @@ class StorageManager:
     def load_compaction_settings(self) -> dict[str, Any]:
         """Return normalized persisted compaction settings."""
 
-        settings = self.load_settings()
-        return normalize_compaction_settings(settings.get("compaction"), stored=True)
+        return normalize_compaction_settings(self._settings_section("compaction"), stored=True)
 
     def load_defaults(self) -> dict[str, Any]:
         """Return normalized persisted defaults settings."""
 
-        settings = self.load_settings()
-        return normalize_defaults_settings(settings.get("defaults"))
+        return normalize_defaults_settings(self._settings_section("defaults"))
 
     def load_session_title_settings(self) -> dict[str, Any]:
         """Return live automatic Session-title settings."""
-        settings = self.load_settings()
-        return normalize_session_title_settings(settings.get("session_titles"))
+        return normalize_session_title_settings(self._settings_section("session_titles"))
 
     def load_recall_settings(self) -> dict[str, str]:
         """Return normalized persisted recall backend settings."""
 
-        settings = self.load_settings()
-        return normalize_recall_settings(settings.get("recall"))
+        return normalize_recall_settings(self._settings_section("recall"))
 
     def load_local_models_settings(self) -> dict[str, Any]:
         """Return normalized persisted local-models settings.
@@ -602,8 +620,7 @@ class StorageManager:
         resolution and the Ollama adapter's ``num_ctx`` enforcement.
         """
 
-        settings = self.load_settings()
-        return normalize_local_models_settings(settings.get("local_models"))
+        return normalize_local_models_settings(self._settings_section("local_models"))
 
     def load_providers_settings(self) -> dict[str, Any]:
         """Return normalized persisted providers settings.
@@ -613,15 +630,13 @@ class StorageManager:
         loaders below.
         """
 
-        settings = self.load_settings()
-        normalized = normalize_providers_settings(settings.get("providers"))
+        normalized = normalize_providers_settings(self._settings_section("providers"))
         return {"connections": normalized["connections"]}
 
     def load_custom_providers_settings(self) -> dict[str, dict[str, Any]]:
         """Return normalized, secret-free Custom Provider definitions."""
 
-        settings = self.load_settings()
-        normalized = normalize_providers_settings(settings.get("providers"))
+        normalized = normalize_providers_settings(self._settings_section("providers"))
         return {
             provider_id: dict(provider) for provider_id, provider in normalized["custom"].items()
         }
@@ -731,8 +746,7 @@ class StorageManager:
     def load_openrouter_routing_settings(self) -> dict[str, Any]:
         """Return the normalized OpenRouter default and per-Model routing policy."""
 
-        settings = self.load_settings()
-        normalized = normalize_providers_settings(settings.get("providers"))
+        normalized = normalize_providers_settings(self._settings_section("providers"))
         return dict(normalized["openrouter"]["routing"])
 
     def set_provider_connection_enabled(self, connection_key: str, enabled: bool) -> None:
@@ -768,8 +782,7 @@ class StorageManager:
     def load_debug_settings(self) -> dict[str, Any]:
         """Return normalized persisted debug settings."""
 
-        settings = self.load_settings()
-        return normalize_debug_settings(settings.get("debug"))
+        return normalize_debug_settings(self._settings_section("debug"))
 
     def load_archive_settings(self, *, strict: bool = False) -> dict[str, Any]:
         """Return normalized persisted archive settings.
@@ -784,7 +797,7 @@ class StorageManager:
         """
 
         if not strict:
-            return normalize_archive_settings(self.load_settings().get("archive"))
+            return normalize_archive_settings(self._settings_section("archive"))
         try:
             settings, ignored = load_runtime_settings_json(self.settings_path)
         except SettingsValidationError as exc:
@@ -801,34 +814,30 @@ class StorageManager:
     def load_reflection_settings(self) -> dict[str, Any]:
         """Return normalized persisted background-reflection settings."""
 
-        settings = self.load_settings()
-        return normalize_reflection_settings(settings.get("reflection"))
+        return normalize_reflection_settings(self._settings_section("reflection"))
 
     def load_librarian_settings(self) -> dict[str, Any]:
         """Return normalized persisted Librarian settings."""
 
-        settings = self.load_settings()
-        return normalize_librarian_settings(settings.get("librarian"))
+        return normalize_librarian_settings(self._settings_section("librarian"))
 
     def load_notification_settings(self) -> dict[str, bool]:
         """Return all persisted desktop-notification switches."""
 
-        return normalize_notification_settings(self.load_settings().get("notifications"))
+        return normalize_notification_settings(self._settings_section("notifications"))
 
     def load_web_fetch_settings(self) -> dict[str, Any]:
-        return normalize_web_fetch_settings(self.load_settings().get("web_fetch"))
+        return normalize_web_fetch_settings(self._settings_section("web_fetch"))
 
     def load_web_search_settings(self) -> dict[str, Any]:
         """Return normalized persisted web search provider settings."""
 
-        settings = self.load_settings()
-        return normalize_web_search_settings(settings.get("web_search"))
+        return normalize_web_search_settings(self._settings_section("web_search"))
 
     def load_model_task_settings(self) -> dict[str, dict[str, Any]]:
         """Return normalized persisted task-model bindings."""
 
-        settings = self.load_settings()
-        return normalize_model_task_settings(settings.get("model_tasks"))
+        return normalize_model_task_settings(self._settings_section("model_tasks"))
 
     def load_extensions_settings(self) -> dict[str, Any]:
         """Return the normalized persisted ``extensions`` section.
@@ -838,8 +847,7 @@ class StorageManager:
         ``extensions.list`` RPC can surface persisted config alongside records.
         """
 
-        settings = self.load_settings()
-        return normalize_extensions_settings(settings.get("extensions"))
+        return normalize_extensions_settings(self._settings_section("extensions"))
 
     def update_model_task_settings(
         self,
@@ -877,7 +885,7 @@ class StorageManager:
         # Wait for a snapshot before taking the lock that loop-side readers use.
         with document_change(self.settings_path), self._settings_lock:
             self.ensure_directories()
-            self._settings_cache = None
+            self._settings_cache_stamp = None
             try:
                 committed = write_json_document(
                     self.settings_path, settings, SETTINGS_FORMAT, data_dir=self.data_dir
@@ -900,7 +908,7 @@ class StorageManager:
                     # A subsequent readable load can report any degraded file.
                     pass
                 else:
-                    self._settings_last_loaded = json.dumps(usable)
+                    self._settings_last_loaded = _SettingsVersion(json.dumps(usable))
             finally:
                 self._settings_revision += 1
 
