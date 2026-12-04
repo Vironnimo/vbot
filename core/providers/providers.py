@@ -997,6 +997,19 @@ class ProviderRegistry:
             )
             oauth = ProviderRegistry._parse_oauth_config(provider_id, local_id, connection_data)
 
+            label = connection_data.get("label")
+            if not isinstance(label, str) or not label.strip():
+                raise ConfigError(
+                    f"Provider '{provider_id}' connection '{local_id}' label "
+                    "must be a non-empty string"
+                )
+            base_url = connection_data.get("base_url")
+            if base_url is not None and not isinstance(base_url, str):
+                raise ConfigError(
+                    f"Provider '{provider_id}' connection '{local_id}' base_url "
+                    "must be a string when set"
+                )
+
             mode = connection_data.get("mode")
             if mode is not None and not isinstance(mode, str):
                 raise ConfigError(
@@ -1056,9 +1069,9 @@ class ProviderRegistry:
                 ConnectionConfig(
                     id=local_id,
                     type=connection_type,
-                    label=connection_data["label"],
+                    label=label,
                     auth=auth,
-                    base_url=connection_data.get("base_url"),
+                    base_url=base_url,
                     oauth=oauth,
                     mode=mode,
                     models_endpoint=models_endpoint,

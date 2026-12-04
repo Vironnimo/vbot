@@ -106,9 +106,13 @@ async def test_memory_editor_refuses_an_entry_number_from_a_changed_list(
         )
         assert error["code"] == "domain_error"
     assert resource_changes(state) == changes_before
+    # An outside edit is already visible in the editor before history records it.
+    path = tmp_path / "workspace" / "MEMORY.md"
+    path.write_text(path.read_text(encoding="utf-8") + "- Outside edit.\n", encoding="utf-8")
     current = await rpc_result(state, "memory.list", agent_id="coder")
+    await rpc_result(state, "memory.history", agent_id="coder")
     entries = [entry["content"] for entry in current["scopes"]["agent"]]
-    assert entries == (["A", "A"] if same_text else ["B", "C"])
+    assert entries == [*(["A", "A"] if same_text else ["B", "C"]), "Outside edit."]
     await rpc_result(state, "memory.add", agent_id="coder", scope="user", content="Another scope")
     saved = await rpc_result(
         state,
@@ -118,7 +122,46 @@ async def test_memory_editor_refuses_an_entry_number_from_a_changed_list(
         content="B edited",
         expected_scope_version=current["scope_versions"]["agent"],
     )
-    assert [entry["content"] for entry in saved["scopes"]["agent"]] == ["B edited", entries[1]]
+    assert [entry["content"] for entry in saved["scopes"]["agent"]] == ["B edited", *entries[1:]]
+
+
+@pytest.mark.asyncio
+async def test_memory_editor_keeps_the_file_witness_during_a_history_outage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = make_state(tmp_path, StubAdapter())
+    (tmp_path / "agents" / "coder").mkdir(parents=True)
+    state.runtime.agents.update("coder", workspace=str(tmp_path / "workspace"))
+    owner = {"agent_id": "coder", "scope": "agent"}
+    await rpc_result(state, "memory.add", **owner, content="First")
+
+    def unavailable(*_args: object) -> int:
+        raise MemoryError("unreadable history")
+
+    with monkeypatch.context() as outage:
+        outage.setattr(MemoryHistory, "latest_scope_mutation", unavailable)
+        opened = await rpc_result(state, "memory.list", agent_id="coder")
+        version = opened["scope_versions"]["agent"]
+        saved = await rpc_result(
+            state,
+            "memory.replace",
+            **owner,
+            entry_id=1,
+            expected_scope_version=version,
+            content="Second",
+        )
+        stale = await rpc_error(
+            state, "memory.remove", **owner, entry_id=1, expected_scope_version=version
+        )
+        assert stale["code"] == "domain_error"
+
+    await rpc_result(
+        state,
+        "memory.remove",
+        **owner,
+        entry_id=1,
+        expected_scope_version=saved["scope_versions"]["agent"],
+    )
 
 
 @pytest.mark.asyncio

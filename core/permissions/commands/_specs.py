@@ -365,6 +365,7 @@ PROGRAMS: Mapping[str, ProgramSpec] = {
             "-g": None,
             "--glob": None,
             "--iglob": None,
+            "--pre": "read",
             "-t": None,
             "-T": None,
             "--type": None,

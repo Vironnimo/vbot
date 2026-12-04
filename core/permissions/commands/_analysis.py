@@ -623,6 +623,10 @@ class Analysis:
         if options is not None:
             self._global_options(context, raw, name, options, arguments, fed=fed)
             return
+        if lowered == "rg":
+            # Its pattern words are known only after binding positional and option arguments.
+            self.apply_spec(context, raw, name, PROGRAMS[lowered], arguments, fed=fed)
+            return
         self.emit(context, name, arguments, raw)
         self._program_body(context, raw, lowered, arguments, fed=fed)
 
@@ -765,9 +769,11 @@ class Analysis:
         fed: bool = False,
     ) -> None:
         location = self.first(context, raw)
+        spelling, name = name, name.lower()
         operands: list[Word] = []
         flags: set[str] = set()
         values: list[tuple[str, Word, AccessKind | None]] = []
+        pattern_words: set[int] = set()
         index = 0
         ended = False
         while index < len(arguments):
@@ -802,6 +808,8 @@ class Analysis:
                     elif index < len(arguments):
                         values.append((option, arguments[index], spec.values[option]))
                         index += 1
+                    if name == "rg" and option == "--regexp":
+                        pattern_words.add(id(arguments[index - 1]))
                 continue
             # A bundle of short options; one taking a value takes the rest or the next word.
             letters = option[1:]
@@ -816,6 +824,8 @@ class Analysis:
                     elif index < len(arguments):
                         values.append((short, arguments[index], spec.values[short]))
                         index += 1
+                    if name == "rg" and short == "-e":
+                        pattern_words.add(id(arguments[index - 1]))
                     break
         subtree = spec.subtree or bool(flags & spec.subtree_flags)
         for option, value, _ in values:
@@ -838,6 +848,9 @@ class Analysis:
                 spec = replace(spec, skip=0)
         if flags & spec.skip_cancel:
             spec = replace(spec, skip=0)
+        if name == "rg":
+            pattern_words.update(id(word) for word in operands[: spec.skip])
+            self.emit(context, spelling, arguments, raw, literal_data=pattern_words)
         paths = operands[spec.skip :]
         if name == "sed":
             from core.permissions.commands._sed import writes_file
@@ -921,6 +934,7 @@ class Analysis:
         # Skipped operands are syntax (grep/rg patterns, sed expressions), not
         # unclassified paths. Do not rediscover them through tier B.
         consumed = {id(word) for word in operands} | {id(value) for _, value, _ in values}
+        consumed.update(pattern_words)
         self.tier_b(context, raw, [word for word in arguments if id(word) not in consumed])
 
     def _pruned(
@@ -969,14 +983,21 @@ class Analysis:
 
     # Pipelines --------------------------------------------------------------
 
-    def text_output(self, context: Context, raw: RawCommand) -> None:
+    def text_output(self, context: Context, raw: RawCommand, *, strings: bool = False) -> None:
         """Record output that Select-String searches as text, independently of target bounds."""
         context.produced[raw.offset] = replace(
-            context.produced.get(raw.offset, Listing()), text=True
+            context.produced.get(raw.offset, Listing()), text=True, strings=strings
         )
         if raw.pipeline is not None:
             key = (raw.pipeline.id, raw.pipeline.index)
-            context.listings[key] = replace(context.listings.get(key, Listing()), text=True)
+            context.listings[key] = replace(
+                context.listings.get(key, Listing()), text=True, strings=strings
+            )
+
+    @staticmethod
+    def string_input(context: Context, pipeline: Pipeline) -> bool:
+        previous = context.listings.get((pipeline.id, pipeline.index - 1))
+        return previous is not None and previous.strings
 
     def listing_before(self, context: Context, pipeline: Pipeline) -> Listing | None:
         """What the pipeline hands the element at *pipeline*, through filters; None if unknown."""
@@ -1364,15 +1385,19 @@ class Analysis:
         raw: RawCommand,
         *,
         instance_cli: bool = False,
+        literal_data: set[int] | None = None,
     ) -> None:
         location = self.first(context, raw)
         words = []
         for word in arguments:
             value = self.value(context, word, location)
-            if not instance_cli:
+            inert = literal_data is not None and id(word) in literal_data
+            if not instance_cli and not inert:
                 self.collect_urls(value)
             words.append(
-                CommandWord(value.text if value.text is not None else word.source, value.static)
+                CommandWord(
+                    value.text if value.text is not None else word.source, value.static, inert
+                )
             )
         self._commands.append(
             SimpleCommand(

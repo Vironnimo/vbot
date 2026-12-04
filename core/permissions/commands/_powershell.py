@@ -517,6 +517,7 @@ _TARGET_KINDS: dict[str, CallTargetKind] = {
     "property": "property",
     "paths": "paths",
     "projected": "projected",
+    "replacement": "replacement",
 }
 _PART_KINDS = {"s": "text", "v": "variable", "d": "dynamic"}
 

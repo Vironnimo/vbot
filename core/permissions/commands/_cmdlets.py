@@ -345,11 +345,23 @@ def cmdlet(
             and any(parameter in binding.bound for parameter in ("Property", "ExpandProperty"))
         )
     ):
-        context.listings[(raw.pipeline.id, raw.pipeline.index)] = Listing(filter=True)
+        slices_strings = (
+            lowered == "select-object"
+            and not raw.has_redirections
+            and not binding.errors
+            and not binding.unbound
+            and set(binding.bound) <= {"First", "Last", "Skip", "SkipLast", "Index", "SkipIndex"}
+            and analysis.string_input(context, raw.pipeline)
+        )
+        context.listings[(raw.pipeline.id, raw.pipeline.index)] = Listing(
+            filter=True, strings=slices_strings
+        )
     if lowered in ("out-string", "select-string", "convert-path"):
-        analysis.text_output(context, raw)
+        analysis.text_output(
+            context, raw, strings=lowered == "out-string" and not raw.has_redirections
+        )
     if lowered == "get-content" and file_text_output(analysis, context, raw, binding):
-        analysis.text_output(context, raw)
+        analysis.text_output(context, raw, strings=True)
         context.captured_text.add(raw.offset)
     analysis.tier_b(context, raw, binding.unbound)
 
@@ -484,6 +496,20 @@ def _path_parameters(
     if has_path and not bound_path:
         if raw.pipeline is not None and raw.pipeline.index > 0 and lowered in CMDLETS:
             listing = analysis.listing_before(context, raw.pipeline)
+            if lowered == "format-hex":
+                if analysis.string_input(context, raw.pipeline):
+                    return
+                if listing is None or listing.roots is None:
+                    analysis.unresolve(
+                        "path_read",
+                        raw.source,
+                        "its input could contain file objects",
+                        hint=(
+                            "For text, insert Out-String -Stream before Format-Hex. "
+                            "For a file, pass its path to Format-Hex -LiteralPath."
+                        ),
+                    )
+                    return
             if lowered == "select-string" and listing is not None and listing.text:
                 return
             if lowered == "select-string" and (listing is None or listing.roots is None):

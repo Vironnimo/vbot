@@ -327,6 +327,12 @@ def test_auth_config_carries_only_credential_centric_fields() -> None:
         pytest.param([_provider(), _provider()], KeyError, id="duplicate-provider-id"),
         pytest.param([_provider(catalog_scope="local")], ConfigError, id="unknown-catalog-scope"),
         pytest.param([_provider(connections=_DROP)], ConfigError, id="missing-connections"),
+        pytest.param(
+            [_provider(connections=[_connection(label=42)])], ConfigError, id="invalid-label"
+        ),
+        pytest.param(
+            [_provider(connections=[_connection(base_url=42)])], ConfigError, id="invalid-base-url"
+        ),
         # '--' and ':' would break token filenames and Connection id parsing.
         pytest.param(
             [_provider(connections=[_connection(id="api--key")])],
@@ -454,7 +460,7 @@ def test_load_rejects_invalid_provider_json(
 
 def test_several_connections_may_share_a_type(tmp_path: Path) -> None:
     document = _provider(
-        connections=[_connection(id="primary-key"), _connection(id="secondary-key")]
+        connections=[_connection(id="primary-key", base_url=""), _connection(id="secondary-key")]
     )
 
     config = ProviderRegistry.load(_write_providers(tmp_path, document)).get("minimal")

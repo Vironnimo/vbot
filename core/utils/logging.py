@@ -474,10 +474,10 @@ class DailyFileHandler(logging.FileHandler):
     def close(self) -> None:
         """Wait for this handler's retention sweep, then close the file."""
 
-        self._await_retention()
+        self.wait_for_retention()
         super().close()
 
-    def _await_retention(self) -> None:
+    def wait_for_retention(self) -> None:
         """Wait, bounded, until the sweep this handler started has finished."""
 
         retention = self._retention
@@ -752,7 +752,7 @@ class LogManager:
         self._closed = True
         for handler in self._handlers:
             if isinstance(handler, DailyFileHandler):
-                handler._await_retention()
+                handler.wait_for_retention()
         namespace = logging.getLogger(LOGGER_NAMESPACE)
         root = logging.getLogger()
         active = self._router in root.handlers or any(

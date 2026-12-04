@@ -570,6 +570,7 @@ async def real_analyzer() -> AsyncIterator[CommandAnalyzer]:
                 ("pytest -q | Select-String passed", None, "native-output-is-text"),
                 (r'rg "prefix\"label" src', "unanalyzable", "misquoted-pattern"),
                 (r'rg "prefix\"value\":" src', "unsafe_form", "misquoted-pattern-bound-as-path"),
+                (r'rg "word|leading \"/\"|suffix" src', "unsafe_form", "misquoted-network-path"),
                 (r"rg pattern './notes.txt:label'", "unsafe_form", "literal-stream-path"),
                 ("Get-ChildItem (", "unanalyzable", "incomplete-powershell"),
                 ("pytest -q | Remove-Item", "unanalyzable", "native-output-is-not-a-file-list"),

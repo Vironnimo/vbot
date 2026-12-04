@@ -71,6 +71,10 @@ class StartupTriggers:
 
     async def _activate_jobs(self) -> None:
         await self._owner.load_projection()
+        recovery = self._owner._scheduler._catalog_retry
+        if recovery is not None:
+            # Application-ready can arrive while the scheduler is retrying its initial read.
+            await asyncio.shield(recovery)
         held_jobs = await self._reconcile_once_jobs()
         eligible = [
             job

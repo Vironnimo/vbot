@@ -237,6 +237,21 @@ async def test_ssh_home_workdir_survives_review_launch_and_checkpoint(
                 worked_paths_hook=lambda _call, paths: worked.extend(paths),
             )
             args = {"command": "build", "workdir": argument, "run_in_background": True}
+
+            checks = 0
+
+            async def unavailable(_force: bool) -> Any:
+                nonlocal checks
+                checks += 1
+                if checks == 1:  # Dispatch succeeded, the later worker admission cannot recheck.
+                    return context.permissions, context.execution
+                raise OSError("permission source unavailable")
+
+            blocked = dataclasses.replace(context, approval_refresh_hook=unavailable)
+            failed = await dispatch_as_executor(harness.registry, blocked, args, [SHELL_TOOL_NAME])
+            assert failed["error"]["code"] == "command_not_started"
+            assert failed["error"]["retryable"]
+            assert not homes and not harness.launcher.processes
             result = await dispatch_as_executor(harness.registry, context, args, [SHELL_TOOL_NAME])
             command_id = data(result)["command_id"]
             context._commit_worked_paths()

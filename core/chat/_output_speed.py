@@ -98,6 +98,8 @@ def complete_output_speed(message: ChatMessage) -> ChatMessage:
     # Even an unmeasurable new step records the basis: historical reconstruction
     # must never substitute the recorder's longer, logical-request duration.
     speed: JsonObject = {"basis": "effective"}
+    if native_rate is not None and (provider := _reported_speed(native_rate, native_ms)):
+        speed["provider"] = provider
     if isinstance(marks, dict) and ("last_request_usage" not in usage or marks.get("restarted")):
         speed.update(
             {
@@ -108,8 +110,6 @@ def complete_output_speed(message: ChatMessage) -> ChatMessage:
         )
         window = marks.get("window_ms")
         if window is not None:
-            if native_rate is not None and (provider := _reported_speed(native_rate, native_ms)):
-                speed["provider"] = provider
             tokens, estimated = _output_tokens(
                 message, usage, repaired=bool(marks.get("restarted"))
             )

@@ -81,9 +81,13 @@ def test_estimate_requires_observable_output_and_a_matching_window():
     assert speed({**marks, "output_tokens": 500, "last_request_usage": {"output_tokens": 100}}) == {
         "basis": "effective"
     }
-    assert speed({"output_tokens": 500, "reported_output_tokens_per_second": 100}) == {
-        "basis": "effective"
-    }
+    for window in ({}, {**marks, "last_request_usage": {"output_tokens": 100}}):
+        assert speed(
+            {**window, "output_tokens": 500, "reported_output_tokens_per_second": 100}
+        ) == {
+            "basis": "effective",
+            "provider": {"basis": "provider", "output_tokens_per_second": 100},
+        }
 
 
 @pytest.mark.parametrize(

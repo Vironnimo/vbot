@@ -221,22 +221,27 @@ def member_call(analysis: Analysis, context: Context, raw: RawCommand) -> None:
         )
 
 
+def _variable_invalid(context: Context, raw: RawCommand, target: CallTarget) -> bool:
+    if target.variable is None:
+        return False
+    names = {target.variable}
+    if target.list_variable is not None:
+        names.add(target.list_variable)
+    if target.variable in ("_", "psitem"):
+        names.update(("_", "psitem"))
+    return (
+        context.values_unknown
+        or bool(names & context.invalid_values)
+        or (context.value_limit is not None and raw.offset > context.value_limit)
+    )
+
+
 def target_listing(
     analysis: Analysis, context: Context, raw: RawCommand, target: CallTarget
 ) -> Listing | None:
     """The bounded filesystem items a command, pipeline or literal loop supplies."""
-    if target.variable is not None:
-        names = {target.variable}
-        if target.list_variable is not None:
-            names.add(target.list_variable)
-        if target.variable in ("_", "psitem"):
-            names.update(("_", "psitem"))
-        if (
-            context.values_unknown
-            or bool(names & context.invalid_values)
-            or (context.value_limit is not None and raw.offset > context.value_limit)
-        ):
-            return None
+    if _variable_invalid(context, raw, target):
+        return None
     if target.kind == "command" and target.offset is not None:
         listing = context.produced.get(target.offset)
         return listing if listing is not None and listing.filesystem_items else None
@@ -277,6 +282,18 @@ def target_listing(
 def target_is_text(
     analysis: Analysis, context: Context, raw: RawCommand, target: CallTarget
 ) -> bool:
+    if _variable_invalid(context, raw, target):
+        return False
+    if target.kind == "replacement" and target.receiver is not None:
+        # FileInfo.Replace also returns an object. Only a proven string receiver stays text.
+        if target.receiver.kind == "command" and target.receiver.offset is not None:
+            listing = context.produced.get(target.receiver.offset)
+            return not _variable_invalid(context, raw, target.receiver) and bool(
+                listing and listing.strings
+            )
+        return target_is_text(analysis, context, raw, target.receiver)
+    if target.kind == "item" and target.feed is not None:
+        return not context.redefined and analysis.string_input(context, target.feed)
     if target.kind == "text":
         return True
     if target.kind == "new" and target.type_name in ("string", "string[]"):

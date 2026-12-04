@@ -1362,6 +1362,7 @@ describe('Skills manager', () => {
           absorbed_into: 'deploy',
           followed: [
             { kind: 'shared', id: 'coder', name: 'Coder' },
+            { kind: 'automation', id: 'job-2', name: 'Morning' },
             { kind: 'cron', id: 'job-1', name: 'Nightly' },
           ],
         }),
@@ -1435,7 +1436,7 @@ describe('Skills manager', () => {
     click(button('Open session', section()));
     expect(onOpenSession).toHaveBeenCalledWith('librarian', 'lib-1');
     expect(texts('.skills-librarian .skills-history__what')).toEqual([
-      'Merged into deploy · Planned moves: share with Coder, cron job “Nightly”. Individual moves can fail.',
+      'Merged into deploy · Planned moves: share with Coder, automation “Morning”, cron job “Nightly”. Individual moves can fail.',
       'Changed',
       'Changed',
       'Retired as unused',

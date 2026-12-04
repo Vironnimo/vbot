@@ -14,7 +14,17 @@ from typing import Literal
 type PartKind = Literal["text", "variable", "dynamic"]
 type RedirectKind = Literal["read", "write"]
 type CallTargetKind = Literal[
-    "type", "new", "command", "item", "text", "variable", "property", "paths", "projected", "other"
+    "type",
+    "new",
+    "command",
+    "item",
+    "text",
+    "variable",
+    "property",
+    "paths",
+    "projected",
+    "replacement",
+    "other",
 ]
 
 
