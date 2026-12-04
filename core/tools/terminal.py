@@ -110,6 +110,7 @@ from ._terminal_permissions import (
 from ._terminal_results import (
     _DELIVERIES_TEXT,
     _PAUSED_TEXT,
+    _REPLY_PENDING_TEXT,
     _RESULT_MASKER,
     _agent_state,
     _attachment,
@@ -127,18 +128,17 @@ from ._terminal_results import (
     _not_found_program_message,
     _not_owned_message,
     _prefix,
-    _reply_pending_text,
-    _screen_result,
-    _set_screen,
     _short_program,
+    _status_result,
     _terminal_facts,
     _terminal_info,
     _terminals_text,
     _unknown_key_message,
     _unpassable_argument_message,
-    _unread_screen_result,
+    _unread_output_result,
     _unseen_from,
     _UnsentStartInput,
+    _update_result,
     _wait_ended_notes,
     _wait_pattern,
     _wait_seconds,
@@ -609,22 +609,21 @@ async def _started_result(
 ) -> JsonObject:
     terminal_id = started.terminal_id
     owner = _owner(context)
-    # An empty screen that is out of date does not show that nothing was printed.
     shown_nothing = False
     screen_withheld = False
     try:
         await terminal_manager.wait_for_startup(terminal_id)
-        snapshot = await terminal_manager.snapshot(terminal_id, owner)
+        snapshot = await terminal_manager.snapshot(terminal_id, owner, incremental=True)
     except Exception as error:
         # The program runs: a screen that cannot be read must not hide that.
-        data = _unread_screen_result(
+        data = _unread_output_result(
             terminal_manager, terminal_id, error, done="The program started"
         )
     else:
         if await _screen_allowed(terminal_manager, context, terminal_id, owner):
-            data = _screen_result(snapshot, view="start", unseen_from=_unseen_from(snapshot))
-            _acknowledge_after_persistence(terminal_manager, context, owner, snapshot, data)
-            shown_nothing = data.get("screen") == "" and not snapshot.get("screen_behind")
+            data = _update_result(snapshot, starting=True)
+            _acknowledge_after_persistence(terminal_manager, context, owner, snapshot)
+            shown_nothing = not data.get("output") and not snapshot["update"].omitted
         else:
             current = _terminal_info(terminal_manager, terminal_id)
             data = {**_terminal_facts(current, owner), "note": screen_hidden_note()}
@@ -773,21 +772,13 @@ async def _handle_status(
     arguments: JsonObject,
 ) -> JsonObject:
     terminal_id = required_string(arguments.get("terminal_id"), field_name="terminal_id")
-    lines = optional_int(
-        arguments.get("lines"),
-        field_name="lines",
-        default=TERMINAL_STATUS_DEFAULT_LINES,
-        minimum=1,
+    start_line = optional_int(arguments.get("start_line"), field_name="start_line", minimum=0)
+    default_lines = TERMINAL_STATUS_DEFAULT_LINES if start_line is not None else 0
+    requested_lines = optional_int(
+        arguments.get("lines"), field_name="lines", default=default_lines, minimum=0
     )
-    assert lines is not None
-    requested_lines = lines
-    lines = min(lines, TERMINAL_STATUS_MAX_LINES)
-    start_line = optional_int(
-        arguments.get("start_line"),
-        field_name="start_line",
-        default=None,
-        minimum=0,
-    )
+    assert requested_lines is not None
+    lines = min(requested_lines or default_lines, TERMINAL_STATUS_MAX_LINES)
     owner = _owner(context)
     info = _terminal_info(terminal_manager, terminal_id)
     holders = await _subagent_holders(subagents, owner, [info])
@@ -802,17 +793,15 @@ async def _handle_status(
     attached_here = info.attachment == owner
     if attached_here:
         terminal_manager.follow_from(terminal_id, owner, context.run_id, context.execution_owner)
-    data = _screen_result(
+    data = _status_result(
         snapshot,
-        view="status",
         page_lines=lines,
-        include_screen=start_line is None,
         unseen_from=None if start_line is not None else _unseen_from(snapshot, attached_here),
         unseen_by_you=attached_here,
         requested_start=start_line,
     )
     if attached_here and start_line is None:
-        _acknowledge_after_persistence(terminal_manager, context, owner, snapshot, data)
+        _acknowledge_after_persistence(terminal_manager, context, owner, snapshot)
     if requested_lines > lines:
         _with_notes(
             data,
@@ -823,7 +812,7 @@ async def _handle_status(
         )
     if not attached_here:
         data.update(_attachment_fields(info, owner, holders))
-        if not info.finished:
+        if not info.finished and start_line is None:
             data["next"] = _not_attached_text(info, terminal_id)
     return tool_success(data)
 
@@ -862,15 +851,13 @@ async def _handle_wait(
     notes.extend(_wait_ended_notes(ended, pattern=pattern is not None, seconds=seconds))
     if capped and ended == "timeout":
         notes.append(_capped_wait_note())
-    snapshot = await terminal_manager.snapshot(terminal_id, owner)
+    snapshot = await terminal_manager.snapshot(terminal_id, owner, incremental=True)
     await context.revalidate_permissions()
-    data = _screen_result(snapshot, view="wait", unseen_from=_unseen_from(snapshot))
-    _acknowledge_after_persistence(terminal_manager, context, owner, snapshot, data)
+    data = _update_result(snapshot)
+    _acknowledge_after_persistence(terminal_manager, context, owner, snapshot)
     data["wait_ended"] = _wait_end(ended, data)
     if ended == "timeout" and pattern is None and data["state"] == "running":
-        data["next"] = (
-            "The program is still running. Its next new idle screen or exit arrives as a message."
-        )
+        data["next"] = "New output and exit arrive automatically."
     if matched:
         data["matched"] = _matched_line(matched[0])
     return tool_success(_with_notes(data, notes))
@@ -1061,13 +1048,12 @@ async def _handle_input(
     if typed.get("pasted") and isinstance(text, str) and "\x1b[201~" in text:
         notes.append("The embedded bracketed-paste end marker was removed from text.")
     if isinstance(text, str) and key is None and raw_data is None:
-        submit = json.dumps({"action": "input", "terminal_id": terminal_id, "key": "enter"})
-        if typed.get("pasted") is False:
-            # Its line breaks pressed Enter; only the last line waits.
-            unsent = "Its line breaks pressed Enter; the text after the last one was typed"
-        else:
-            unsent = "Text was typed"
-        notes.insert(0, f"{unsent} but not submitted. To submit it, call terminal {submit}.")
+        notes.insert(
+            0,
+            "Line breaks pressed Enter; the last line was sent without Enter."
+            if typed.get("pasted") is False
+            else "Sent without Enter.",
+        )
     key_unsent = sent.get("key_unsent")
     if key_unsent == "ended":
         # The program ended on the text, as on "q" for quit: typing it again
@@ -1104,10 +1090,10 @@ async def _handle_input(
                 seconds=seconds,
                 after_quiet=None if key_unsent == "ended" else int(sent["quiet_boundaries"]),
             )
-        snapshot = await terminal_manager.snapshot(terminal_id, owner)
+        snapshot = await terminal_manager.snapshot(terminal_id, owner, incremental=True)
     except Exception as error:
         # The input was sent: a screen that cannot be read must not hide that.
-        data = _unread_screen_result(
+        data = _unread_output_result(
             terminal_manager, terminal_id, error, done="The input was sent"
         )
         return tool_success(_with_notes({**data, **typed}, notes))
@@ -1121,13 +1107,13 @@ async def _handle_input(
     notes.extend(_wait_ended_notes(ended, pattern=pattern is not None, seconds=seconds))
     if capped and ended == "timeout":
         notes.append(_capped_wait_note())
-    data = _screen_result(snapshot, view="input", unseen_from=_unseen_from(snapshot))
-    _acknowledge_after_persistence(terminal_manager, context, owner, snapshot, data)
+    data = _update_result(snapshot)
+    _acknowledge_after_persistence(terminal_manager, context, owner, snapshot)
     if pattern is not None:
         data["wait_ended"] = _wait_end(ended, data)
     elif snapshot.get("state") == "working":
         # The reply paused or ran out of time while the program still works.
-        data["next"] = _reply_pending_text(terminal_id)
+        data["next"] = _REPLY_PENDING_TEXT
     elif data["state"] == "running" and snapshot.get("idle_reason") != "declared":
         # Its work ended only by evidence: it can go on without declaring it.
         data["next"] = _PAUSED_TEXT
@@ -1162,19 +1148,19 @@ async def _handle_resize(
     changed = await terminal_manager.resize(
         terminal_id, owner, columns=columns, rows=rows, seconds=TERMINAL_REPLY_SECONDS
     )
-    snapshot = await terminal_manager.snapshot(terminal_id, owner)
+    snapshot = await terminal_manager.snapshot(terminal_id, owner, incremental=True)
     if not await _screen_allowed(terminal_manager, context, terminal_id, owner):
         current = _terminal_info(terminal_manager, terminal_id)
         return tool_success({**_terminal_facts(current, owner), "note": screen_hidden_note()})
-    data = _screen_result(snapshot, view="resize", unseen_from=_unseen_from(snapshot))
-    _acknowledge_after_persistence(terminal_manager, context, owner, snapshot, data)
+    data = _update_result(snapshot)
+    _acknowledge_after_persistence(terminal_manager, context, owner, snapshot)
     # The Agent asked for this size; the notice is for sizes it did not set.
     data.pop("size_change", None)
     notes = [] if changed else [f"{terminal_id} already had this size; nothing changed."]
     result = _with_notes(data, notes)
     if snapshot.get("state") == "working":
         # What to do next closes the result.
-        result["next"] = _reply_pending_text(terminal_id)
+        result["next"] = _REPLY_PENDING_TEXT
     return tool_success(result)
 
 
@@ -1187,17 +1173,21 @@ async def _handle_kill(
     owner = _owner(context)
     before = _terminal_info(terminal_manager, terminal_id)
     after = await terminal_manager.kill(terminal_id, owner)
-    context.after_result_persisted(lambda: terminal_manager.acknowledge_exit(terminal_id, owner))
     data: JsonObject = {"terminal_id": terminal_id, "state": _agent_state(after)}
     if after.exit_code is not None:
         data["exit_code"] = after.exit_code
     if before.finished:
-        snapshot = await terminal_manager.read(terminal_id)
-        data["note"] = "The program had already ended; nothing was stopped."
+        snapshot = await terminal_manager.snapshot(terminal_id, owner, incremental=True)
         if await _screen_allowed(terminal_manager, context, terminal_id, owner):
-            _set_screen(data, snapshot)
+            data = _update_result(snapshot)
+            _acknowledge_after_persistence(terminal_manager, context, owner, snapshot)
         else:
             _with_notes(data, [screen_hidden_note()])
+        _with_notes(data, ["The program had already ended; nothing was stopped."])
+    else:
+        context.after_result_persisted(
+            lambda: terminal_manager.acknowledge_exit(terminal_id, owner)
+        )
     return tool_success(data)
 
 
@@ -1228,14 +1218,13 @@ def _acknowledge_after_persistence(
     context: ToolContext,
     owner: TerminalOwner,
     snapshot: dict[str, Any],
-    data: JsonObject,
 ) -> None:
-    """Once the result is durable, its screen and the attention it showed are delivered."""
-    if "next_screen_request" in data:
+    """Once the result is durable, advance the attachment's output position."""
+    observation = snapshot["observation"]
+    if observation is None:
         return
     attention = snapshot.get("attention")
     terminal_id = str(snapshot["terminal_id"])
-    observation = snapshot["observation"]
     ended = snapshot.get("state") in {"exited", "error"}
 
     def acknowledge() -> None:

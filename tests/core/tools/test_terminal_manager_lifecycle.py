@@ -69,7 +69,11 @@ async def test_session_move_transfers_attachment_and_only_an_agent_terminals_lif
     with pytest.raises(TerminalNotOwnedError):
         manager.terminal(agent_started.terminal_id, target)
 
+    initial = await manager.snapshot(agent_started.terminal_id, owner(), incremental=True)
     assert await manager.transfer_scope(owner(), target) == 2
+    assert not manager.acknowledge_screen(agent_started.terminal_id, target, initial["observation"])
+    transferred = await manager.snapshot(agent_started.terminal_id, target, incremental=True)
+    assert manager.acknowledge_screen(agent_started.terminal_id, target, transferred["observation"])
 
     moved_agent = manager.terminal(agent_started.terminal_id, target)
     moved_manual = manager.terminal(manual_id, target)

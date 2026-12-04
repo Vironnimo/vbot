@@ -382,13 +382,15 @@ class TerminalObservation:
     columns: int
     rows: int
     # Visible-cell signature: the Agent saw this screen, so its idle boundary wakes nobody.
-    signature: str
+    signature: str | None
     # The history line number just below the last screen line shown: the
     # Agent has seen every line above it that scrolls into history.
     seen_line: int
     # Clears of the screen before it was shown; a later clear erased what it
     # showed from the clear's first line on.
-    clears: int = 0
+    clears: int
+    output_end: int
+    attachment_generation: int
 
 
 @dataclass(frozen=True, slots=True)

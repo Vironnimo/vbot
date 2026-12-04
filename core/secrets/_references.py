@@ -420,6 +420,16 @@ class SecretMasker:
         """
         return max(108, self._longest)
 
+    def terminal_open_boundary(self, source: str) -> int:
+        """First printable character that may still grow into a protected value."""
+        from core.secrets.detection import complete_output_prefix
+
+        return min(
+            self.growing_boundary(source),
+            _reference_boundary(source, len(source)),
+            len(complete_output_prefix(source)),
+        )
+
     def guard_rows(
         self,
         source: str,
@@ -429,6 +439,7 @@ class SecretMasker:
         growing: bool,
         capture_keys: bool = False,
         cursor_row: int | None = None,
+        terminal_stream: bool = False,
     ) -> tuple[str, bool]:
         """Keep ANSI on safe rows; project sensitive rows from the logical plain text.
 
@@ -438,7 +449,7 @@ class SecretMasker:
         """
         from core.secrets.detection import complete_output_prefix, detect_api_keys
 
-        detected = detect_api_keys(source)
+        detected = detect_api_keys(source, terminal=terminal_stream)
         safe_end = len(source)
         if growing:
             safe_end = self.growing_boundary(source)
@@ -474,6 +485,13 @@ class SecretMasker:
             hidden_cursor |= row + 1 == cursor_row
             end = min(right, safe_end)
             parts: list[str] = []
+            # The receiving broker recognizes whole, delimited keys in the
+            # projected text. An embedded match in a VT update must stay hidden.
+            capturable = (
+                {(left + key.start, left + key.end) for key in detect_api_keys(source[left:right])}
+                if capture_keys and terminal_stream and keys
+                else set()
+            )
             pos = left
             match = index
             while match < len(ranges) and ranges[match][0] < end:
@@ -487,6 +505,7 @@ class SecretMasker:
                         capture_keys
                         and (start, stop) in keys
                         and rows[row].count(value) == source[left:right].count(value)
+                        and (not terminal_stream or (start, stop) in capturable)
                     )
                 ):
                     parts.append(value)

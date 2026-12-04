@@ -27,7 +27,7 @@ async def test_terminal_reports_a_menu_selection_drawn_only_in_color(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     terminal, factory = manager
-    context = make_context(tmp_path)
+    context = make_context(tmp_path, result_persisted_hook=lambda acknowledge: acknowledge())
     columns, rows = 40, 10
 
     background = "\x1b[48;2;22;91;156m"
@@ -62,21 +62,26 @@ async def test_terminal_reports_a_menu_selection_drawn_only_in_color(
         status = await call(terminal, context, request)
         expected_rows = ["Alpha", "Bravo", "Tab to switch"]
         expected_rows[selection - 1] = background + expected_rows[selection - 1] + "   \x1b[m"
-        for result in (interaction, status):
-            assert result["ok"], result["error"]
-            assert result["data"]["screen"] == "\n".join(expected_rows)
-            assert "styles" not in result["data"] and not result["artifacts"]
-            assert expected_rows[selection - 1] in tool_result_text(json.dumps(result))
+        expected_output = (
+            factory.initial_output
+            if selection == 1
+            else f"\x1b[1;1HAlpha   \x1b[2;1H{background}Bravo   \x1b[m"
+        )
+        assert interaction["data"]["output"] == expected_output
+        assert not {"screen", "history", "styles"} & interaction["data"].keys()
+        assert tool_result_text(json.dumps(interaction)).endswith(expected_output)
+        assert status["data"]["screen"] == "\n".join(expected_rows)
+        assert "styles" not in status["data"] and not status["artifacts"]
 
     plain = await call(
         terminal, context, {"action": "input", "terminal_id": terminal_id, "key": "escape"}
     )
-    assert plain["data"]["screen"] == "Plain text" and "styles" not in plain["data"]
+    assert plain["data"]["output"] == "\x1b[2J\x1b[HPlain text" and "styles" not in plain["data"]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("alternate", [False, True])
-async def test_dense_ansi_reuses_status_line_pages_without_losing_rows(
+async def test_status_keeps_the_entire_styled_viewport_and_pages_only_history(
     manager: tuple[TerminalManager, AdapterFactory], tmp_path: Path, alternate: bool
 ) -> None:
     terminal, factory = manager
@@ -93,23 +98,20 @@ async def test_dense_ansi_reuses_status_line_pages_without_losing_rows(
         {"action": "start", "command": "fake-tui", "columns": 200, "rows": height},
     )
     assert start["ok"], start["error"]
-    data = start["data"]
-    assert not callbacks, "a preview must not mark the whole screen as delivered"
-    seen = data["screen"].split("\n")
-    assert 0 < len(seen) < height and seen == lines[-height:][: len(seen)]
-    request = data["next_screen_request"]
-    while request:
-        assert request["action"] == "status" and "start_line" in request
-        page = (await call(terminal, context, request))["data"]
-        seen.extend(page["history"].split("\n"))
-        request = page["scrollback"].get("newer_request")
-    assert seen == lines[-height:]
+    assert "status" in start["data"]["note"]
+    callbacks.pop()()
+    status_request = {"action": "status", "terminal_id": start["data"]["terminal_id"]}
+    data = (await call(terminal, context, status_request))["data"]
+    assert (data["columns"], data["rows"]) == (200, height)
+    assert len(data["screen"]) > 30_000
+    assert data["screen"].split("\n") == lines[-height:]
+    assert "next_screen_request" not in data and "history" not in data
+    assert "scrollback" not in data and len(callbacks) == 1
+    callbacks.pop()()
 
     if not alternate:
         # A default status keeps the newest history, an addressed page reads forward.
-        status = (
-            await call(terminal, context, {"action": "status", "terminal_id": data["terminal_id"]})
-        )["data"]
+        status = (await call(terminal, context, {**status_request, "lines": height}))["data"]
         history = status["history"].split("\n")
         assert 0 < len(history) < height and history == lines[height - len(history) : height]
         scrollback = status["scrollback"]
@@ -122,8 +124,12 @@ async def test_dense_ansi_reuses_status_line_pages_without_losing_rows(
 
 
 @pytest.mark.asyncio
-async def test_revocation_during_a_styled_read_withholds_screen_styles_and_acknowledgement(
-    manager: tuple[TerminalManager, AdapterFactory], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("action", ["status", "wait"])
+async def test_revocation_during_a_styled_read_withholds_output_and_acknowledgement(
+    manager: tuple[TerminalManager, AdapterFactory],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    action: str,
 ) -> None:
     terminal, factory = manager
     factory.initial_output = "\x1b[35mPRIVATE-SCREEN\x1b[0m"
@@ -137,23 +143,34 @@ async def test_revocation_during_a_styled_read_withholds_screen_styles_and_ackno
     async def refresh(_force: bool) -> tuple[PermissionBoundary, JsonObject]:
         return boundary, context.execution
 
-    read = terminal.read
+    method = "read" if action == "status" else "snapshot"
+    read = terminal.read if action == "status" else terminal.snapshot
 
     async def revoke_after_read(*args: Any, **kwargs: Any) -> JsonObject:
         nonlocal boundary
         snapshot = await read(*args, **kwargs)
-        assert snapshot["screen"] == "\x1b[35mPRIVATE-SCREEN\x1b[m"
+        if action == "status":
+            assert snapshot["screen"] == "\x1b[35mPRIVATE-SCREEN\x1b[m"
+        else:
+            assert "PRIVATE-SCREEN" in snapshot["update"].text
         boundary = revoked
         return snapshot
 
-    monkeypatch.setattr(terminal, "read", revoke_after_read)
+    monkeypatch.setattr(terminal, method, revoke_after_read)
     result = await call(
         terminal,
         replace(context, approval_refresh_hook=refresh),
-        {"action": "status", "terminal_id": terminal_id},
+        {
+            "action": action,
+            "terminal_id": terminal_id,
+            **({"pattern": "PRIVATE"} if action == "wait" else {}),
+        },
     )
     assert boundary is revoked
-    assert result["ok"] and result["data"]["terminal_id"] == terminal_id
+    if action == "status":
+        assert result["ok"] and result["data"]["terminal_id"] == terminal_id
+        assert "screen" not in result["data"] and "styles" not in result["data"]
+    else:
+        assert result["error"]["code"] == "permission_denied"
     assert result["artifacts"] == [] and callbacks == []
-    assert "screen" not in result["data"] and "styles" not in result["data"]
     assert "PRIVATE-SCREEN" not in str(result)

@@ -11,7 +11,6 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 from core.runs import RunExecutionOwner
-from core.secrets._references import EMPTY_MASKER
 from core.secrets.agent_secrets import SecretMasker
 from core.storage.temp_files import TemporaryFileLease
 from core.tools import terminal_backend
@@ -32,6 +31,7 @@ from ._terminal_activity import (
 )
 from ._terminal_attention import TerminalNotices
 from ._terminal_log import TerminalLog
+from ._terminal_notices import notice_output_limit
 from ._terminal_output import TerminalOutput
 from ._terminal_render_host import TerminalScreen
 from ._terminal_shell_state import ShellState
@@ -42,6 +42,7 @@ from ._terminal_state import (
     TerminalInfo,
     TerminalLaunch,
     TerminalManagerError,
+    TerminalNotOwnedError,
     TerminalObservation,
     TerminalOwner,
     TerminalSessionServices,
@@ -52,6 +53,7 @@ from ._terminal_state import (
     _utc_now,
     _validate_dimensions,
 )
+from ._terminal_updates import TerminalUpdate
 from ._terminal_waits import TerminalWaits
 from ._terminal_workers import TerminalWorkers, lifecycle_workers
 from ._terminal_writing import TerminalWriting
@@ -292,12 +294,13 @@ class TerminalSession:
         if isinstance(self._adapter, RemoteTerminalAdapter):
             self.stop_now()
         else:
+            self._notices.cancel(abandon=True)
             await self.terminate(suppress_attention=True)
 
     def stop_now(self) -> bool:
         """Synchronously stop the process for Runtime shutdown; False if the tree survived."""
         self._suppress_exit_attention = True
-        self._notices.cancel()
+        self._notices.cancel(abandon=True)
         if isinstance(self._adapter, RemoteTerminalAdapter):
             # Runtime shutdown runs synchronously on its own Event Loop. The
             # Desktop owns these processes and detects a new server instance.
@@ -360,7 +363,7 @@ class TerminalSession:
     def release(self) -> None:
         """Drop a finished Session's retained resources when it leaves the catalog."""
         self._workers.close()
-        self._notices.cancel()
+        self._notices.cancel(abandon=True)
         self._cancel_task(self._output.redraw_task)
         self._finish_files()
         self._output.screen.close()
@@ -439,8 +442,7 @@ class TerminalSession:
             )
         changed = self.attachment is None
         if changed:
-            self._output.observed = None
-            self._output.seen_line = None
+            self._output.new_attachment()
         self.attachment = attachment
         self.follow_from(origin_run_id, execution_owner)
         self._notices.acknowledged_revision = self._notices.revision
@@ -459,12 +461,10 @@ class TerminalSession:
         """Clear the attachment and its delivery state without touching the process."""
         self._notices.cancel()
         self.attachment = None
-        self._writing.attachment_generation += 1
+        self._output.new_attachment()
         self._writing.origin_run_id = None
         self._writing.execution_owner = None
         self._activity.detach()
-        self._output.observed = None
-        self._output.seen_line = None
         self._publish_state()
 
     def transfer(self, source: TerminalOwner, target: TerminalOwner) -> bool:
@@ -481,12 +481,10 @@ class TerminalSession:
             self.lifecycle_owner = target
         if attachment_matches:
             self.attachment = target
-            self._writing.attachment_generation += 1
+            self._output.attachment_generation += 1
         self._publish_state()
         if pending and attention is not None:
-            self._notices.schedule(
-                attention, self._notices.body, self._notices.seen_line, self._notices.clears
-            )
+            self._notices.schedule(attention)
         return True
 
     # Input and size
@@ -579,6 +577,7 @@ class TerminalSession:
                 await self._output.screen.resize(columns, rows)
             except Exception as error:
                 self._output.render_failed(error, self._output.log.size)
+            self._output.last_view = None
             self._output.resize_count += 1
             self._activity.expect_redraw(self._services.monotonic())
             self._publish_state()
@@ -588,15 +587,40 @@ class TerminalSession:
 
     # Observation
 
-    async def snapshot(self, *, lines: int, start_line: int | None) -> dict[str, Any]:
+    async def snapshot(
+        self,
+        *,
+        lines: int,
+        start_line: int | None,
+        incremental: bool = False,
+        owner: TerminalOwner | None = None,
+    ) -> dict[str, Any]:
+        generation = self._output.attachment_generation
+
+        def check_attachment() -> None:
+            if owner is not None and (
+                self.attachment != owner or self._output.attachment_generation != generation
+            ):
+                raise TerminalNotOwnedError(
+                    "The terminal attachment changed while reading its output."
+                )
+
         async with self._lock:
-            return await self._output.snapshot(
-                self.info(),
-                self._activity.idle_reason,
-                lines=lines,
-                start_line=start_line,
-                incomplete_output=self._incomplete_output(),
-            )
+            while True:
+                check_attachment()
+                masker = self._services.masker
+                result = await self._output.snapshot(
+                    self.info(),
+                    self._activity.idle_reason,
+                    lines=lines,
+                    start_line=start_line,
+                    incomplete_output=self._incomplete_output(),
+                    generation=generation,
+                    incremental=incremental,
+                )
+                check_attachment()
+                if masker is self._services.masker:
+                    return result
 
     def _incomplete_output(self) -> bool:
         return self._output.read_failure is not None or (
@@ -605,14 +629,16 @@ class TerminalSession:
             and not self._adapter.output_complete
         )
 
-    def acknowledge_screen(self, observation: TerminalObservation) -> None:
+    def acknowledge_screen(self, observation: TerminalObservation) -> bool:
         """Remember a durably delivered screen without consuming a later resize.
 
         The Agent has seen it: an idle boundary showing the same screen wakes
         nobody, and an idle delivery of that screen on its way is cancelled
         (its boundary can come before the result is durable).
         """
-        if self._output.acknowledge(observation):
+        if observation.attachment_generation != self._output.attachment_generation:
+            return False
+        if self._output.acknowledge(observation) and observation.signature is not None:
             self._activity.acknowledge(observation.signature)
         attention = self._notices.current
         if (
@@ -621,6 +647,7 @@ class TerminalSession:
             and attention.details.get("screen_revision") == observation.screen_revision
         ):
             self._notices.acknowledge(attention.revision)
+        return True
 
     async def read_for_operator(self, *, live_masker: SecretMasker | None = None) -> dict[str, Any]:
         """Read the screen without changing any Agent's observation or binding."""
@@ -871,15 +898,7 @@ class TerminalSession:
         reason = self._activity.idle_reason_at(generation, self._services.monotonic())
         if reason is None:
             return False
-        # Guard only a selected idle boundary. State and attention are published
-        # together, using any durable acknowledgement made during the guard.
-        shown = None
-        try:
-            shown = await self._output.screen.guard_observation(
-                observation, self._services.masker or EMPTY_MASKER, running=True
-            )
-        except Exception as error:
-            self._output.render_failed(error, self._output.log.size)
+        update = await self._notice_update(running=True)
         observed = self._output.observed
         effect = self._activity.idle(
             generation,
@@ -896,7 +915,8 @@ class TerminalSession:
                 summary="The program is idle.",
                 details={"screen_revision": self._output.revision, "reason": effect.reason},
                 deliver=effect.deliver,
-                observation=shown,
+                observation=observation,
+                update=update,
             )
         else:
             self._publish_state()
@@ -955,10 +975,36 @@ class TerminalSession:
             if self._snapshot_on_settle:
                 self._snapshot_on_settle = False
                 await self._publish_snapshot()
-            return await self._output.screen.observe()
+            observation = await self._output.screen.observe()
+            self._output.remember_view(observation, alternate=self._alternate_screen)
+            return observation
         except Exception as error:
             self._output.render_failed(error, self._output.log.size)
             return None
+
+    async def _notice_update(self, *, running: bool) -> TerminalUpdate:
+        # Attachment changes do not wait on the render lock. If the recipient
+        # changed during projection, take the new attachment's own interval.
+        while True:
+            generation = self._output.attachment_generation
+            end = self._output.updates.end
+            if self.attachment is None or self._services.trigger_service is None:
+                return TerminalUpdate(text="", start=end, end=end, omitted=False)
+            try:
+                update = await self._output.read_update(
+                    running=running, limit=notice_output_limit()
+                )
+            except Exception:
+                _LOGGER.warning(
+                    "Could not prepare terminal output for delivery (terminal=%s)",
+                    self.terminal_id,
+                    exc_info=True,
+                )
+                update = TerminalUpdate(
+                    text="", start=self._output.delivered_offset, end=end, omitted=True
+                )
+            if generation == self._output.attachment_generation:
+                return update
 
     async def _mark_finished(self) -> None:
         """Record the end once no process of the Session runs any longer.
@@ -1007,18 +1053,18 @@ class TerminalSession:
                     self.terminal_id,
                     exc_info=True,
                 )
+            update = None
             observation = None
             if not self._suppress_exit_attention:
                 with contextlib.suppress(Exception):
-                    observation = await self._output.screen.observe(
-                        self._services.masker or EMPTY_MASKER
-                    )
+                    observation = await self._output.screen.observe()
+                update = await self._notice_update(running=False)
             # All potentially asynchronous final reads complete before a caller can see
             # the terminal as finished without its corresponding attention.
             self._activity.finish(error=error is not None)
             if final_ansi is not None:
                 self._emit_snapshot(final_ansi)
-            if self._suppress_exit_attention:
+            if update is None or self._suppress_exit_attention:
                 self._publish_state()
             else:
                 self._notices.set(
@@ -1032,6 +1078,7 @@ class TerminalSession:
                     if error is None
                     else {"error": str(error)},
                     observation=observation,
+                    update=update,
                     incomplete_output=self._incomplete_output(),
                 )
             self._output_event.set()

@@ -39,6 +39,7 @@ _RULES = tuple(
         re.compile(
             rf"(?<![{_TOKEN}]){_prefix_expression(rule['prefixes'])}(?:{rule['body']})(?![{_TOKEN}])"
         ),
+        re.compile(rf"{_prefix_expression(rule['prefixes'])}(?:{rule['body']})"),
         frozenset(rule["prefixes"]),
         rule["name"],
         rule["provider"],
@@ -65,13 +66,14 @@ def complete_output_prefix(text: str) -> str:
     return text if match is None else text[: match.start()]
 
 
-def detect_api_keys(text: str) -> list[DetectedApiKey]:
+def detect_api_keys(text: str, *, terminal: bool = False) -> list[DetectedApiKey]:
     """Return complete recognized values in text order, with exact source spans."""
     present = {prefix for prefix in _LITERALS if prefix in text}
     if not present:
         return []
     found = []
-    for pattern, prefixes, name, provider in _RULES:
+    for strict, embedded, prefixes, name, provider in _RULES:
+        pattern = embedded if terminal else strict
         if present.isdisjoint(prefixes):
             continue
         for match in pattern.finditer(text):

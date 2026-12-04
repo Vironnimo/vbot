@@ -912,6 +912,7 @@ class TerminalManager:
         *,
         lines: int = TERMINAL_STATUS_DEFAULT_LINES,
         start_line: int | None = None,
+        incremental: bool = False,
     ) -> dict[str, Any]:
         """Return the screen and one history page.
 
@@ -924,7 +925,9 @@ class TerminalManager:
         if start_line is not None and start_line < 0:
             raise ValueError("start_line must be a non-negative integer")
         session = self._attached(terminal_id, owner)
-        return await session.snapshot(lines=lines, start_line=start_line)
+        return await session.snapshot(
+            lines=lines, start_line=start_line, incremental=incremental, owner=owner
+        )
 
     async def read(
         self,
@@ -938,7 +941,7 @@ class TerminalManager:
         Reading attaches nothing and acknowledges nothing: no Agent's
         deliveries change.
         """
-        if not 1 <= lines <= TERMINAL_STATUS_MAX_LINES:
+        if not (lines == 0 and start_line is None) and not 1 <= lines <= TERMINAL_STATUS_MAX_LINES:
             raise ValueError(f"lines must be between 1 and {TERMINAL_STATUS_MAX_LINES}")
         if start_line is not None and start_line < 0:
             raise ValueError("start_line must be a non-negative integer")
@@ -1061,14 +1064,13 @@ class TerminalManager:
         return session.info()
 
     def acknowledge_screen(
-        self, terminal_id: str, owner: TerminalOwner, observation: TerminalObservation
+        self, terminal_id: str, owner: TerminalOwner, observation: TerminalObservation | None
     ) -> bool:
         """Remember a durably delivered screen; False when the attachment is gone."""
         session = self._sessions.get(terminal_id)
-        if session is None or session.attachment != owner:
+        if observation is None or session is None or session.attachment != owner:
             return False
-        session.acknowledge_screen(observation)
-        return True
+        return session.acknowledge_screen(observation)
 
     def acknowledge_attention(self, terminal_id: str, owner: TerminalOwner, revision: int) -> None:
         """Cancel equivalent automatic delivery after a manual result is durable."""
