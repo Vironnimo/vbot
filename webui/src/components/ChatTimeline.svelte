@@ -508,10 +508,8 @@
     // Both rendered Markdown images and user attachment thumbnails open the
     // lightbox. Modifier clicks fall through so the attachment link can still
     // open the raw image in a new tab.
-    if (
-      !image.closest('.msg-markdown') &&
-      !image.closest('.inline-attachment')
-    ) {
+    const attachment = image.closest('a.inline-attachment');
+    if (!attachment && !image.closest('.msg-markdown')) {
       return;
     }
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
@@ -520,7 +518,7 @@
     event.preventDefault();
     lightboxImage = {
       kind: 'image',
-      src: image.currentSrc || image.src,
+      src: attachment?.href ?? (image.currentSrc || image.src),
       filename: image.alt,
     };
   }

@@ -235,7 +235,7 @@ describe('ChatTimeline messages', () => {
 
       const image = document.querySelector('.attachment-thumb');
       expect(image.getAttribute('src')).toBe(
-        '/api/attachments/image-attachment-id',
+        '/api/attachments/image-attachment-id?w=320',
       );
       expect(image.getAttribute('alt')).toBe('diagram.png');
       expect(document.querySelector('.attachment-name').textContent).toBe(
@@ -283,7 +283,10 @@ describe('ChatTimeline messages', () => {
           { type: 'text', text: 'note before image' },
           imageBlock('mixed-image-id', 'mixed.png'),
         ],
-        { text: 'note before image', image: '/api/attachments/mixed-image-id' },
+        {
+          text: 'note before image',
+          image: '/api/attachments/mixed-image-id?w=320',
+        },
       ],
       [
         'a plain string without blocks',
@@ -321,17 +324,23 @@ describe('ChatTimeline messages', () => {
       const preview = document.querySelector('.attachment-hover-preview');
       expect(preview.parentElement).toBe(document.body);
       expect(preview.getAttribute('aria-hidden')).toBe('true');
+      expect(preview.querySelector('img')).toBeNull();
 
       const tap = new Event('pointerdown', { bubbles: true });
       Object.defineProperty(tap, 'pointerType', { value: 'touch' });
       link.dispatchEvent(tap);
       vi.advanceTimersByTime(HOVER_CARD_SHOW_DELAY_MS);
       expect(preview.dataset.floatingOpen).toBe('false');
+      expect(preview.querySelector('img')).toBeNull();
 
       link.dispatchEvent(new Event('pointerenter'));
       vi.advanceTimersByTime(HOVER_CARD_SHOW_DELAY_MS);
+      flushSync();
       expect(preview.dataset.floatingOpen).toBe('true');
       expect(preview.getAttribute('aria-hidden')).toBe('true');
+      expect(preview.querySelector('img').getAttribute('src')).toBe(
+        '/api/attachments/preview-attachment-id?w=640',
+      );
       expect(link.hasAttribute('aria-describedby')).toBe(false);
     });
 
@@ -353,7 +362,7 @@ describe('ChatTimeline messages', () => {
       flushSync();
       expect(
         document.querySelector('.image-lightbox__image').getAttribute('src'),
-      ).toBe(image.src);
+      ).toBe(image.closest('a').href);
     });
   });
 

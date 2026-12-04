@@ -131,7 +131,9 @@ def test_previously_admitted_blobs_are_reclaimed_without_expiring_fresh_uploads(
         session.append(ChatMessage.user(f"Please read {admitted.file_path}"))
     get_record = store._get_record
 
-    def read_unused(attachment_id: str, *, require_blob: bool) -> AttachmentRecord:
+    def read_unused(
+        attachment_id: str, *, require_blob: bool
+    ) -> tuple[AttachmentRecord, os.stat_result | None]:
         assert attachment_id != admitted.id
         return get_record(attachment_id, require_blob=require_blob)
 

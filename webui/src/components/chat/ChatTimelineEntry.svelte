@@ -2,7 +2,8 @@
   import { t } from '$lib/i18n.js';
   import { formatMentionToken } from '$lib/fileMentions.js';
   import { isImeComposing } from '$lib/keyboard.js';
-  import { floatingHoverCard, tooltip } from '$lib/tooltip.js';
+  import { tooltip } from '$lib/tooltip.js';
+  import { attachmentPreviewUrl } from '$lib/mediaUrls.js';
   import { formatMoment } from '$lib/timeText.js';
   import { linkifiedTextSegments } from '$lib/markdown.js';
   import { mountHold } from '$lib/mountHold.js';
@@ -58,6 +59,7 @@
   import CopyButton from '../ui/CopyButton.svelte';
   import MessageContributionSurface from './MessageContributionSurface.svelte';
   import AudioPlayer from '../ui/AudioPlayer.svelte';
+  import AttachmentHoverPreview from './AttachmentHoverPreview.svelte';
   import Button from '../ui/Button.svelte';
   import TextArea from '../ui/TextArea.svelte';
   import ChatCompactionSeparator from './ChatCompactionSeparator.svelte';
@@ -236,17 +238,11 @@
         >
           <img
             class="attachment-thumb"
-            src={mediaUrl}
+            src={attachmentPreviewUrl(mediaUrl)}
             alt={attachmentPreviewLabel(block)}
             loading="lazy"
           />
-          <span
-            class="floating-card attachment-hover-preview"
-            aria-hidden="true"
-            use:floatingHoverCard={{ accessible: false, touch: false }}
-          >
-            <img class="attachment-hover-image" src={mediaUrl} alt="" />
-          </span>
+          <AttachmentHoverPreview src={mediaUrl} touch={false} />
         </a>
         <div class="attachment-meta">
           <span class="attachment-name" use:tooltip={attachmentFilename(block)}

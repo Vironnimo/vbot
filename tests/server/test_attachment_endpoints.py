@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json
+import os
 import threading
 from collections.abc import Callable
+from os import stat_result
 from pathlib import Path
+from random import Random
 from typing import Any, override
 
 import anyio.to_thread
@@ -15,9 +19,11 @@ import pytest
 import starlette.formparsers as formparsers
 from fastapi import HTTPException, Request  # type: ignore[import-not-found]
 from fastapi.testclient import TestClient  # type: ignore[import-not-found]
+from PIL import Image
 from starlette.requests import ClientDisconnect
 
 from core.attachments import AttachmentRecord, AttachmentStore
+from server import _attachment_previews, _upload_routes
 from server._request_bodies import (
     MULTIPART_BODY_OVERHEAD_ALLOWANCE_BYTES,
     _parse_upload_file_with_limit,
@@ -40,14 +46,16 @@ class _RecordingAttachmentStore(AttachmentStore):
         return super().store(filename, data)
 
     @override
-    def get(self, attachment_id: str) -> AttachmentRecord:
+    def _get_record(
+        self, attachment_id: str, *, require_blob: bool
+    ) -> tuple[AttachmentRecord, stat_result | None]:
         try:
             asyncio.get_running_loop()
         except RuntimeError:
             self.reads_on_event_loop.append(False)
         else:
             self.reads_on_event_loop.append(True)
-        return super().get(attachment_id)
+        return super()._get_record(attachment_id, require_blob=require_blob)
 
 
 def test_upload_returns_metadata_serves_the_original_and_blocks_executables(
@@ -83,6 +91,137 @@ def test_upload_returns_metadata_serves_the_original_and_blocks_executables(
     assert unknown.status_code == 404
     assert blocked.status_code == 415
     assert store.reads_on_event_loop == [False, False]
+
+
+@pytest.mark.parametrize("media_type", ["image/png", "image/jpeg"])
+def test_attachment_previews_preserve_shape_orientation_and_original(
+    tmp_path: Path, media_type: str
+) -> None:
+    image = Image.frombytes("L", (960, 480), Random(1337).randbytes(960 * 480)).convert("RGB")
+    if media_type == "image/png":
+        image.putalpha(160)
+        original = _encode(image, "PNG")
+    else:
+        orientation = Image.Exif()
+        orientation[274] = 6  # Rotate 90 degrees clockwise.
+        original = _encode(image, "JPEG", quality=95, exif=orientation)
+
+    store = AttachmentStore(tmp_path / "data")
+    with _client(tmp_path, store) as client:
+        upload = client.post("/api/upload", files={"file": ("sample", original, media_type)})
+        record = store.get(upload.json()["attachment_id"])
+        path = Path(record.file_path)
+        # A restored blob can have different change and modification times.
+        status = path.stat()
+        os.utime(path, ns=(status.st_atime_ns, status.st_mtime_ns - 1_000_000_000))
+        url = f"/api/attachments/{record.id}"
+        full = client.get(url)
+        assert full.content == original
+        assert full.headers["content-type"] == media_type
+        assert full.headers["content-disposition"].startswith("inline;")
+        # Original downloads still support partial retrieval.
+        partial = client.get(url, headers={"Range": "bytes=0-15"})
+        assert partial.status_code == 206 and partial.content == original[:16]
+        validators = {full.headers["etag"]}
+        for width in (320, 640):
+            preview = client.get(url, params={"w": width})
+            assert preview.status_code == 200 and preview.headers["content-type"] == "image/webp"
+            assert preview.headers["content-disposition"] == "inline"
+            assert len(preview.content) < len(original) / 2
+            with Image.open(io.BytesIO(preview.content)) as decoded:
+                if media_type == "image/png":
+                    assert decoded.size == (width, width // 2)
+                    pixel = decoded.getpixel((0, 0))
+                    assert isinstance(pixel, tuple) and pixel[3] == 160
+                else:
+                    assert decoded.size == (width // 2, width)
+            validators.add(preview.headers["etag"])
+        assert len(validators) == 3
+
+
+def test_attachment_revalidates_current_blob_before_preparing_preview(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = AttachmentStore(tmp_path / "data")
+    image = Image.frombytes("L", (640, 320), Random(17).randbytes(640 * 320))
+    record = store.store("sample.png", _encode(image, "PNG"))
+    url = f"/api/attachments/{record.id}?w=320"
+    with _client(tmp_path, store) as client:
+        first = client.get(url)
+        assert first.headers["content-type"] == "image/webp"
+        assert first.headers["cache-control"] == "private, no-cache"
+        tag = first.headers["etag"]
+
+        async def unexpected_preview(*args: object) -> bytes:
+            pytest.fail("A matching validator should skip the preview worker")
+
+        monkeypatch.setattr(_upload_routes, "attachment_preview", unexpected_preview)
+        cached = client.get(url, headers={"If-None-Match": f'"stale", W/{tag}'})
+        assert cached.status_code == 304 and not cached.content
+        assert cached.headers["etag"] == tag
+        assert cached.headers["cache-control"] == "private, no-cache"
+
+        store.delete(record.id)
+        missing = client.get(url, headers={"If-None-Match": tag})
+        assert missing.status_code == 404
+        assert missing.headers["cache-control"] == "no-store"
+
+
+@pytest.mark.parametrize("width", ["1", "320.0", "999999999", "", ["320", "640"]])
+def test_attachment_preview_rejects_unsupported_or_repeated_widths(
+    tmp_path: Path, width: str | list[str]
+) -> None:
+    store = AttachmentStore(tmp_path / "data")
+    record = store.store("photo.jpg", _JPEG)
+    with _client(tmp_path, store) as client:
+        response = client.get(f"/api/attachments/{record.id}", params={"w": width})
+    assert response.status_code == 422
+
+
+@pytest.mark.parametrize("variant", ["text", "animated", "malformed", "too_many_pixels"])
+def test_unconvertible_attachment_previews_share_one_original_cache_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, variant: str
+) -> None:
+    if variant == "text":
+        filename, data = "note.txt", b"sample text " * 400
+    elif variant == "malformed":
+        filename, data = "bad.jpg", _JPEG * 160
+    else:
+        image = Image.frombytes("L", (128, 128), Random(17).randbytes(128 * 128))
+        if variant == "animated":
+            filename = "sample.gif"
+            data = _encode(image, "GIF", save_all=True, append_images=[Image.new("L", image.size)])
+        else:
+            monkeypatch.setattr(_attachment_previews, "_MAX_SOURCE_PIXELS", 100)
+            filename, data = "oversized.png", _encode(image, "PNG")
+        assert len(data) >= 4096
+
+    store = AttachmentStore(tmp_path / "data")
+    record = store.store(filename, data)
+    original = f"/api/attachments/{record.id}"
+    with _client(tmp_path, store) as client:
+        for width in (320, 640):
+            fallback = client.get(
+                f"{original}?w={width}",
+                # The redirect takes precedence over cache preconditions.
+                headers={"If-None-Match": "*"},
+                follow_redirects=False,
+            )
+            assert fallback.status_code == 307 and not fallback.content
+            assert fallback.headers["location"] == original
+            assert fallback.headers["cache-control"] == "no-store"
+        response = client.get(original)
+        cached = client.get(original, headers={"If-None-Match": response.headers["etag"]})
+    assert response.status_code == 200
+    assert response.headers["content-type"].split(";", 1)[0] == record.media_type
+    assert response.content == data
+    assert cached.status_code == 304 and not cached.content
+
+
+def _encode(image: Image.Image, format_name: str, **options: Any) -> bytes:
+    with io.BytesIO() as output:
+        image.save(output, format_name, **options)
+        return output.getvalue()
 
 
 def test_upload_limit_rejects_before_storing(tmp_path: Path) -> None:

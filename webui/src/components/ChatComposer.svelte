@@ -1,5 +1,5 @@
 <script>
-  import { floatingHoverCard, tooltip } from '$lib/tooltip.js';
+  import { tooltip } from '$lib/tooltip.js';
   import ContributionSurface from './extensions/ContributionSurface.svelte';
   import FileAutocomplete from './FileAutocomplete.svelte';
   import ModelAutocomplete from './ModelAutocomplete.svelte';
@@ -18,8 +18,10 @@
     subscribeDraft,
   } from '$lib/composerMemory.js';
   import { isImeComposing } from '$lib/keyboard.js';
+  import { attachmentPreviewUrl } from '$lib/mediaUrls.js';
   import { namesKnownCommand } from '$lib/chatState/submissions.js';
   import ContextUsageRing from './chat/ContextUsageRing.svelte';
+  import AttachmentHoverPreview from './chat/AttachmentHoverPreview.svelte';
   import { createComposerMedia } from './composer/media.svelte.js';
   import { createComposerPicker } from './composer/picker.svelte.js';
   import { createComposerSubmission } from './composer/submission.svelte.js';
@@ -982,21 +984,11 @@
               aria-label={t('chat.attachment.preview')}
             >
               <img
-                src={attachment.preview_url}
+                src={attachmentPreviewUrl(attachment.preview_url)}
                 alt={attachment.filename}
                 class="attachment-thumb"
               />
-              <span
-                class="floating-card attachment-hover-preview"
-                aria-hidden="true"
-                use:floatingHoverCard={{ accessible: false }}
-              >
-                <img
-                  src={attachment.preview_url}
-                  alt=""
-                  class="attachment-hover-image"
-                />
-              </span>
+              <AttachmentHoverPreview src={attachment.preview_url} />
             </button>
           {:else}
             <span class="attachment-file-icon" aria-hidden="true">

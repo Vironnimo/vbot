@@ -1,5 +1,6 @@
 <script>
   import { t } from '$lib/i18n.js';
+  import { attachmentPreviewUrl } from '$lib/mediaUrls.js';
   import { mountHold } from '$lib/mountHold.js';
   import { tooltip } from '$lib/tooltip.js';
   import MediaLightbox from '../MediaLightbox.svelte';
@@ -50,7 +51,7 @@
         <span class="tool-media-preview__frame">
           {#if item.kind === 'image'}
             <img
-              src={item.src}
+              src={attachmentPreviewUrl(item.src)}
               alt=""
               loading="lazy"
               onerror={(event) => {

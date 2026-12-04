@@ -51,7 +51,7 @@ def collect_session_orphans(store: AttachmentStore, sessions: ChatSessionManager
     for attachment_id in candidates:
         try:
             try:
-                record = store._get_record(attachment_id, require_blob=False)
+                record, _ = store._get_record(attachment_id, require_blob=False)
             except AttachmentNotFoundError:
                 # No valid record is not authority to remove a nameless blob or
                 # invalid reservation. A later pass can retry a repaired record.
@@ -92,7 +92,7 @@ def _expired_upload_ids(store: AttachmentStore, referenced: frozenset[str]) -> t
             status = stat_or_none(sidecar, follow_symlinks=False)
             if status is None or is_link_status(status) or not stat.S_ISREG(status.st_mode):
                 continue
-            record = store._get_record(sidecar.stem, require_blob=False)
+            record, _ = store._get_record(sidecar.stem, require_blob=False)
             if parse_timestamp(record.stored_at) <= cutoff:
                 expired.append(record.id)
         except (AttachmentError, OSError, ValueError) as exc:
