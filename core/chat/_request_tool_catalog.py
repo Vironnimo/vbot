@@ -37,7 +37,7 @@ from core.tools import (
     known_edit_dialect,
     offer_edit_dialect,
 )
-from core.tools._shell_definition import project_ssh_process_definitions
+from core.tools._ssh_process_definitions import project_ssh_process_definitions
 from core.tools._tool_readiness import tool_is_ready_async
 from core.tools.availability import TOOL_ACCESS_MODE_NONE
 from core.tools.image import SSH_ANALYSIS_IMAGES_DESCRIPTION

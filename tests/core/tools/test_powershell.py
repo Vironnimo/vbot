@@ -22,7 +22,7 @@ import pytest
 from core.computers.ssh import SshDirectory
 from core.permissions import PermissionBoundary
 from core.sessions import SessionAddress
-from core.tools import _powershell_host
+from core.tools import _powershell, _powershell_host
 from core.tools._command_launch import PipeLauncher
 from core.tools._powershell import (
     OUTPUT_COLUMNS,
@@ -754,6 +754,43 @@ async def test_exit_status_follows_the_last_statement_and_output_is_the_commands
     # command's own paths may name vBot: tests run under <repo>-data/.tmp.
     own_output = output.replace(str(tmp_path), "")
     assert "vBot" not in own_output and "__vbot" not in own_output
+
+
+@pytest.mark.asyncio
+async def test_external_scripts_can_assign_globals_before_a_read(tmp_path: Path) -> None:
+    (tmp_path / "sets.ps1").write_text("$global:zzprobe = 42", encoding="utf-8")
+
+    assert await _run(tmp_path, "& ./sets.ps1; $zzprobe") == (0, "42\n")
+    for command, unknown in (
+        ("& ./sets.ps1 $unknownArgument; $zzprobe", "$unknownArgument"),
+        ("function Unused { & ./sets.ps1 }; $zzprobe", "$zzprobe"),
+        ("if ($false) { & ./sets.ps1 }; $zzprobe", "$zzprobe"),
+    ):
+        code, output = await _run(tmp_path, command)
+        assert code == 1 and "ParserError" in output and unknown in output
+
+
+@pytest.mark.asyncio
+async def test_a_failed_guard_import_refuses_the_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = _powershell._RUNNER_PATH.read_text(encoding="utf-8")
+    import_argument = "'Assembly', [VBotGuard].Assembly"
+    assert import_argument in original
+    runner = tmp_path / "runner.ps1"
+    runner.write_text(
+        original.replace(import_argument, "'Name', 'VBotTestMissingGuardModule'"),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(_powershell, "_RUNNER_PATH", runner)
+    marker = tmp_path / "ran.txt"
+
+    report = await _report(
+        tmp_path, f"Set-Content -LiteralPath {powershell_literal(str(marker))} -Value ran"
+    )
+
+    assert report.not_run == "guards_unavailable"
+    assert report.transcript.total_lines == 0 and not marker.exists()
 
 
 @pytest.mark.asyncio

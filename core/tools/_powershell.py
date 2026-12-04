@@ -33,9 +33,10 @@ PowerShell opened at, and the drive where the shell waited is at its root.
 
 Nothing ran. vBot draws a random code for each request (``PowerShellRequest``).
 A request the bootstrap cannot read ends the shell with that code, a workdir it
-cannot enter with the code after it, and an initially restricted language mode
-with the second code after it, before the command runs and without output;
-the shell Tool reports these as a failure of the call, not as the
+cannot enter with the next code, an initially restricted language mode with
+the second offset, and a failed guard import with the third. The bootstrap
+exits before the command runs and without output in each case.
+The shell Tool reports these as a failure of the call, not as the
 command's result (``CommandReport.not_run``). The command cannot know the code:
 it travels only in the request, which the bootstrap has read from stdin before
 the command runs, and in bootstrap variables removed by then. A coincidental
@@ -100,6 +101,8 @@ parameter name, ``[ref]``, or a ``-...Variable`` parameter with a literal name.
 A command that can create variables the text does not show is not checked: dot
 sourcing, ``Invoke-Expression``, ``Import-Module``, ``Set-Variable``,
 ``New-Variable``, ``using``, the ``Variable:`` drive and ``PSVariable``.
+An external script called by name or through a computed target can assign
+globals. Reads after its pipeline in the same statement sequence are exempt.
 While it runs, the command's ``Remove-Item``, ``Move-Item``, ``Set-Location``,
 ``Push-Location`` and ``Get-ChildItem`` are classes derived from PowerShell's
 own, imported after their module so that they and their aliases resolve first.
@@ -205,9 +208,9 @@ SETUP_STATEMENT = "; ".join(
 # The bootstrap's exit code for a request too short to carry its not-run code:
 # "VB" in the high bytes. A command can exit with it too, so it proves nothing.
 REQUEST_UNREADABLE_EXIT_CODE = 0x56420001
-# A request's not-run code and the two codes after it have nine decimal digits.
+# A request's not-run code and its three offsets have nine decimal digits.
 _NOT_RUN_CODE_FIRST = 100_000_000
-_NOT_RUN_CODES = 899_999_998
+_NOT_RUN_CODES = 899_999_997
 LANGUAGE_MODE_STATEMENT = r"""if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') {
     $__vbotRequest = @($input)
     if ($__vbotRequest.Count -and $__vbotRequest[0] -match '^[0-9]{9}$') {
@@ -364,6 +367,7 @@ def powershell_request(
             code: "request_unreadable",
             code + 1: "workdir_unavailable",
             code + 2: "language_mode_unavailable",
+            code + 3: "guards_unavailable",
         },
     )
 

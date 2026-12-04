@@ -129,6 +129,7 @@ async def test_shell_exit_and_detached_descendant_lifetime_are_independent(
     [
         (b"R\r\nuser bytes", b"user bytes", None),
         (b"1\r\n", b"", "workdir_unavailable"),
+        (b"3\r\n", b"", "guards_unavailable"),
         (b"disconnected", b"disconnected", None),
     ],
 )

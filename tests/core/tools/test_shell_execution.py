@@ -16,6 +16,7 @@ from core.permissions import PermissionBoundary
 from core.sessions import SessionAddress
 from core.storage.temp_files import TemporaryFileManager
 from core.tools import _shell_definition as shell_definition
+from core.tools import _shell_launch
 from core.tools import shell as shell_module
 from core.tools._command_launch import PipeLauncher
 from core.tools._powershell import (
@@ -201,7 +202,7 @@ async def test_a_shell_without_system_ripgrep_searches_ignored_and_hidden_files(
     shell_path.mkdir()
     if sys.platform == "win32":
         pwsh = Path(_HOST_SHELL)
-        monkeypatch.setattr(shell_module, "powershell_executable", lambda _path: pwsh)
+        monkeypatch.setattr(_shell_launch, "powershell_executable", lambda _path: pwsh)
     else:
         (shell_path / "bash").symlink_to(_HOST_SHELL)
     assert shutil.which("rg", path=str(shell_path)) is None

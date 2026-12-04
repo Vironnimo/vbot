@@ -188,7 +188,7 @@ class PipeCommandProcess:
         reader = self._process.stdout
         prefix = request.ssh_prefix
         assert reader is not None and prefix is not None
-        frames = tuple(prefix + status + b"\r\n" for status in (b"R", b"0", b"1", b"2"))
+        frames = tuple(prefix + status + b"\r\n" for status in (b"R", b"0", b"1", b"2", b"3"))
         try:
             while True:
                 try:

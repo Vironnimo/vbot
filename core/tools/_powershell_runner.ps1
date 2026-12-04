@@ -81,23 +81,28 @@ param($__vbotRequestInput, [int]$__vbotNotRun)
         try {
             $guards = [PowerShell]::Create()
             $guards.Runspace = $state.Runspace
+            $management = [IO.Path]::Combine($PSHOME, 'Modules', 'Microsoft.PowerShell.Management')
             $null = $guards.AddCommand('Microsoft.PowerShell.Core\Import-Module').AddParameter(
-                'Name', 'Microsoft.PowerShell.Management').AddStatement().AddCommand(
+                'Name', $management).AddStatement().AddCommand(
                 'Microsoft.PowerShell.Core\Import-Module').AddParameter(
                 'Assembly', [VBotGuard].Assembly).Invoke()
-            $guards.Dispose()
-        } catch {}
+            if ($guards.HadErrors) { return $false }
+        } catch { return $false }
+        finally { if ($null -ne $guards) { $guards.Dispose() } }
         $state.Errors.Clear()
         $state.Pipeline = [PowerShell]::Create()
         $state.Pipeline.Runspace = $state.Runspace
         # ConsoleHost supplies an empty input stream only when the outer script
         # refers to $input. An empty upstream stage gives the command pipeline
         # the same distinction between no input and a standalone invocation.
+        $syntaxErrors = $null
         $ast = [System.Management.Automation.Language.Parser]::ParseInput(
-            $text, [ref]$null, [ref]$null)
-        $state.Refused = [System.Management.Automation.Language.ParseError[]]@(
-            try { [VBotUnwritableVariables]::Find($ast, $state.Variables) } catch {}
-            try { [VBotUnassignedVariables]::Find($ast, $state.Variables) } catch {})
+            $text, [ref]$null, [ref]$syntaxErrors)
+        [System.Management.Automation.Language.ParseError[]]$state.Refused = if ($syntaxErrors) { $syntaxErrors } else {
+            [System.Management.Automation.Language.ParseError[]]@(
+                try { [VBotUnwritableVariables]::Find($ast, $state.Variables) } catch {}
+                try { [VBotUnassignedVariables]::Find($ast, $state.Variables) } catch {})
+        }
         $usesInput = $ast.Find({
             param($node)
             $node -is [System.Management.Automation.Language.VariableExpressionAst] -and
@@ -115,6 +120,7 @@ param($__vbotRequestInput, [int]$__vbotNotRun)
         $null = $state.Pipeline.AddScript($reader, $true).AddArgument($state)
         $state.Runspace.SessionStateProxy.InvokeCommand.PostCommandLookupAction =
             $state.Host.LookupHook
+        return $true
     }.GetNewClosure()
     $climb = {
         [System.Diagnostics.DebuggerHidden()] param($node, $root, $direct)
@@ -367,7 +373,7 @@ if (-not $__vbotSshFrame -and [Environment]::CurrentDirectory -eq [Environment]:
                 'Microsoft.PowerShell.Utility', 'Microsoft.PowerShell.Management')
             $null = [pscustomobject]@{ Name = 1 } | Out-String
             $runner = [AppDomain]::CurrentDomain.GetData('vBot.PowerShell')
-            & $runner.Prepare "[AppDomain]::CurrentDomain.GetData('vBot.PowerShell').Host.RecordCommand()"
+            if (-not (& $runner.Prepare "[AppDomain]::CurrentDomain.GetData('vBot.PowerShell').Host.RecordCommand()")) { return }
             $null = $runner.Pipeline.Invoke($null, $runner.Settings)
             $ExecutionContext.InvokeCommand.PostCommandLookupAction = $null
             & $runner.WarmUp
@@ -425,6 +431,12 @@ if ($PWD.ProviderPath -ne $__vbotWorkdir) {
         exit ($__vbotNotRun + 1)
     }
 }
+# Confirm preparation only once the guarded cmdlets are available. Syntax and
+# variable errors still use PowerShell's own diagnostic after this receipt.
+if (-not (& ([AppDomain]::CurrentDomain.GetData('vBot.PowerShell').Prepare) $__vbotCommand)) {
+    if ($__vbotSshFrame) { Write-Output ($__vbotSshFrame + '3') }
+    exit ($__vbotNotRun + 3)
+}
 if ($__vbotReceipt) {
     try {
         $__vbotEvent = [Threading.EventWaitHandle]::OpenExisting($__vbotReceipt)
@@ -434,21 +446,9 @@ if ($__vbotReceipt) {
 }
 if ($__vbotSshFrame) { Write-Output ($__vbotSshFrame + 'R') }
 
-# Parse the command after the setup: a syntax error is thrown as PowerShell reports
-# its own, and nothing runs. The runner prepares the command's pipeline and its
-# hook, and refuses an assignment to a read-only variable the same way; the
-# bootstrap's variables are removed, without the cmdlet, which would load its
-# module first; and the command runs in the global scope with an empty $Error, as
-# in a new shell. The runner exits with its code.
-$__vbotParseErrors = $null
-$null = [System.Management.Automation.Language.Parser]::ParseInput(
-    $__vbotCommand, [ref]$null, [ref]$__vbotParseErrors)
-if ($__vbotParseErrors) {
-    throw [System.Management.Automation.ParseException]::new($__vbotParseErrors)
-}
+# The bootstrap's variables are removed before the command runs globally.
 [AppDomain]::CurrentDomain.GetData('vBot.PowerShell').Observer = [VBotErrorObservation]::new(
     $PSVersionTable.PSVersion.Major, $__vbotReceipt, $__vbotSshFrame)
-& ([AppDomain]::CurrentDomain.GetData('vBot.PowerShell').Prepare) $__vbotCommand
 if ([AppDomain]::CurrentDomain.GetData('vBot.PowerShell').Refused.Count) {
     throw [System.Management.Automation.ParseException]::new(
         [AppDomain]::CurrentDomain.GetData('vBot.PowerShell').Refused)

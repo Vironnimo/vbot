@@ -304,6 +304,7 @@ public static class VBotUnassignedVariables {
             text.IndexOf("InvokeScript", StringComparison.OrdinalIgnoreCase) >= 0) return none;
         var assigned = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var reads = new List<VariableExpressionAst>();
+        var externalWrites = new Dictionary<Ast, int>();
         foreach (var found in root.FindAll(ast => true, true)) {
             if (found is UsingStatementAst) return none;
             var command = found as CommandAst;
@@ -313,6 +314,19 @@ public static class VBotUnassignedVariables {
                 if (called != null &&
                     Dynamic.Contains(called.Substring(called.LastIndexOf('\\') + 1))) return none;
                 var elements = command.CommandElements;
+                // An external script can assign a global that this AST cannot see.
+                // Only reads after its pipeline in the same statement sequence can rely on it.
+                var pipeline = command.Parent as PipelineAst;
+                var sequence = pipeline == null ? null : pipeline.Parent;
+                if ((sequence is NamedBlockAst || sequence is StatementBlockAst) &&
+                    ((called != null && called.EndsWith(".ps1", StringComparison.OrdinalIgnoreCase)) ||
+                    (called == null && command.InvocationOperator == TokenKind.Ampersand &&
+                        !(elements[0] is ScriptBlockExpressionAst)))) {
+                    var end = pipeline.Extent.EndOffset;
+                    int first;
+                    if (!externalWrites.TryGetValue(sequence, out first) || end < first)
+                        externalWrites[sequence] = end;
+                }
                 for (var index = 1; index < elements.Count; index++) {
                     var option = elements[index] as CommandParameterAst;
                     if (option == null) continue;
@@ -359,12 +373,23 @@ public static class VBotUnassignedVariables {
         var reported = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var node in reads) {
             var name = Name(node);
-            if (assigned.Contains(name) || Runtime.Contains(name) || !reported.Add(name)) continue;
-            if (variables.Get(name) != null) continue;
+            if (assigned.Contains(name) || Runtime.Contains(name) ||
+                CanReadFromScript(node, externalWrites) || !reported.Add(name) ||
+                variables.Get(name) != null) continue;
             errors.Add(new ParseError(node.Extent, "VariableIsUndefined",
                 "The variable '$" + name + "' cannot be retrieved because it has not been set."));
         }
         return errors.ToArray();
+    }
+
+    static bool CanReadFromScript(VariableExpressionAst node, Dictionary<Ast, int> externalWrites) {
+        if (externalWrites.Count == 0) return false;
+        for (Ast scope = node.Parent; scope != null && !(scope is ScriptBlockAst); scope = scope.Parent) {
+            int end;
+            if (externalWrites.TryGetValue(scope, out end) && node.Extent.StartOffset >= end)
+                return true;
+        }
+        return false;
     }
 }
 public static class VBotGuard {
