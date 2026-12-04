@@ -177,6 +177,20 @@ SECRET_USE_HINT: Final = (
     "Write a reference where the value belongs; vBot puts the value there, and output shows "
     "it to you as the reference."
 )
+_REQUEST_DECLINED: Final = (
+    "The user declined the Secret request. Continue without it or ask how to proceed."
+)
+_REQUEST_EXPIRED: Final = (
+    f"The Secret request expired after {int(REQUEST_TIMEOUT_SECONDS // 60)} minutes without "
+    "an answer. No Secret was provided."
+)
+_REQUEST_PRIVATE_CHAT: Final = "No Secret was requested. This private chat cannot show a form."
+_REQUEST_WEBUI_HINT: Final = "Ask the user to open this Session in the WebUI and use /secret there."
+_REQUEST_OUTSIDE_FORM: Final = f"No Secret was requested. {_REQUEST_WEBUI_HINT}"
+_REQUEST_UNATTENDED: Final = (
+    "No Secret was requested. Nobody can answer in this run. Report what you need so the user "
+    "can give it in this Session through the WebUI."
+)
 _ATTENDED_RUN_KINDS: Final = frozenset({RunKind.USER, RunKind.LIVE})
 # Reasons for every sentence: ``.vorch/domain-maps/secrets.md`` -> Agent-facing text.
 SECRETS_PROMPT_BLOCK_HEAD: Final = (
@@ -550,6 +564,33 @@ def _name(arguments: dict[str, Any], action: str) -> str | JsonObject:
         )
 
 
+def _request_followup(status: str, new_kind: SecretKind | None, lifetime: Lifetime) -> str:
+    if new_kind is None:
+        # A command naming a replacement can overwrite a different Secret on replay.
+        return f"{status} {_REQUEST_WEBUI_HINT}"
+    example = secret_command_example("<name>", new_kind, lifetime)
+    return (
+        f"{status} If you still need it, ask the user to choose a new Secret name and send "
+        f"this command as a separate message:\n{example}"
+    )
+
+
+def legacy_secret_request_outcome(body: str) -> str | None:
+    """Recover the public outcome of a named request receipt without replaying its command."""
+    # Older receipts interleaved status and record metadata, and did not distinguish
+    # private from group channels. Replay only their public outcome and a safe next step.
+    if body.startswith("The user declined to give "):
+        return _REQUEST_DECLINED
+    if body.startswith("Nobody answered the request for "):
+        return f"{_REQUEST_EXPIRED} {_REQUEST_WEBUI_HINT}"
+    if body.startswith("Nothing was requested yet: the user is on "):
+        return _REQUEST_OUTSIDE_FORM
+    if body.startswith("Nothing was requested: nobody can answer in this run."):
+        return _REQUEST_UNATTENDED
+
+    return None
+
+
 async def _request(
     secrets: AgentSecrets,
     requests: SecretRequests,
@@ -570,27 +611,19 @@ async def _request(
             kind,
             passed_only=context.subagent_session,
         )
-        example = secret_command_example(
-            name, existing.kind if existing else kind or "token", lifetime
-        )
         if surface is not None and surface.kind == "channel":
+            if surface.conversation_kind == "group":
+                return tool_success({"content": _REQUEST_OUTSIDE_FORM})
             return tool_success(
                 {
-                    "content": (
-                        "Nothing was requested yet: the user is on "
-                        f"{surface.platform_display_name}, where vBot cannot show a form. "
-                        f"Ask them in your reply to send {example} "
-                        "as a message of its own. vBot stores it without showing you the value; "
-                        "you can use it from your next turn."
+                    "content": _request_followup(
+                        _REQUEST_PRIVATE_CHAT,
+                        None if existing else kind or "token",
+                        lifetime,
                     )
                 }
             )
-        return tool_failure(
-            "no_user",
-            f"Nothing was requested: nobody can answer in this run. Say in your reply or report "
-            f"that you need {name} and what for; the user can add it in Settings -> Secrets or "
-            f"send {example} in a chat with you.",
-        )
+        return tool_failure("no_user", _REQUEST_UNATTENDED)
     outcome = await requests.request(
         agent_id=context.agent_id,
         session_id=context.session_id,
@@ -608,21 +641,13 @@ async def _request(
         lines.append(SECRET_USE_HINT)
         return tool_success({"content": "\n".join(lines)})
     if outcome.status == "declined":
-        return tool_success(
-            {
-                "content": (
-                    f"The user declined to give {name}. Continue without it, or ask the user in "
-                    "your reply how to proceed."
-                )
-            }
-        )
-    minutes = int(REQUEST_TIMEOUT_SECONDS // 60)
-    example = secret_command_example(name, outcome.expired_kind or "token", lifetime)
+        return tool_success({"content": _REQUEST_DECLINED})
     return tool_success(
         {
-            "content": (
-                f"Nobody answered the request for {name} within {minutes} minutes, so it was "
-                f"withdrawn. Ask the user in your reply; they can send {example}."
+            "content": _request_followup(
+                _REQUEST_EXPIRED,
+                outcome.expired_new_kind,
+                lifetime,
             )
         }
     )

@@ -745,6 +745,26 @@ def test_request_filters_historical_broker_names_using_current_grants() -> None:
     assert json.loads(remasked[2]["content"])["data"] == {"content": "[redacted]"}
     assert remasked[3]["content"] == projected[0]["content"]
 
+    # Old receipts do not identify a private Channel or the origin of the login fields.
+    old_receipts = [
+        "Nobody answered the request for OLD within 10 minutes, so it was withdrawn. "
+        "Ask the user in your reply; they can send /secret OLD "
+        "--kind login --user <username> <password>.",
+        "Nothing was requested yet: the user is on Telegram, where vBot cannot show a form. "
+        "Ask them in your reply to send /secret KEPT <value> as a message of its own.",
+    ]
+    replayed, _ = model_facing_request(
+        [
+            {**messages[5], "content": json.dumps(tool_success({"content": body}))}
+            for body in old_receipts
+        ],
+        [],
+        masker,
+    )
+    expired, channel = (tool_result_text(msg["content"]) for msg in replayed)
+    assert "expired" in expired and "OLD" not in expired and "<password>" not in expired
+    assert "WebUI" in channel and "KEPT" not in channel and "<value>" not in channel
+
     old_reason = json.loads(messages[8]["content"])["error"]["message"]
     task = {
         "role": "tool",

@@ -529,10 +529,16 @@ def project_secret_result(result: JsonObject, tool: str, masker: SecretMasker) -
     if not isinstance(body := payload.get(field), str):
         return result
     if tool == "secrets":
-        unavailable = _unavailable_rows(body, masker) or any(
-            not masker.allows_name(match[1]) for match in _RESULT_NAME.finditer(body)
-        )
-        projected = REDACTED if unavailable else _diagnostic(body, masker) if not ok else body
+        from core.tools.secrets import legacy_secret_request_outcome
+
+        if _unavailable_rows(body, masker):
+            projected = REDACTED
+        elif (outcome := legacy_secret_request_outcome(body)) is not None:
+            projected = outcome
+        elif any(not masker.allows_name(match[1]) for match in _RESULT_NAME.finditer(body)):
+            projected = REDACTED
+        else:
+            projected = body if ok else _diagnostic(body, masker)
     elif not ok and (
         payload.get("code") == "secret_unavailable"
         or (shell and payload.get("code") == "invalid_arguments")

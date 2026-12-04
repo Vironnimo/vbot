@@ -61,7 +61,8 @@ class SecretRequestOutcome:
     status: RequestStatus
     secret: AgentSecret | None = None
     replaced: bool = False
-    expired_kind: SecretKind | None = None
+    # Only a new request's kind can be repeated after expiry without a current grant.
+    expired_new_kind: SecretKind | None = None
 
 
 @dataclass
@@ -215,7 +216,9 @@ class SecretRequests:
             if pending.outcome.done():
                 return pending.outcome.result()
             _LOGGER.info("Secret request for %s expired unanswered", secret_name)
-            return SecretRequestOutcome("expired", expired_kind=pending.kind)
+            return SecretRequestOutcome(
+                "expired", expired_new_kind=None if pending.replaces else pending.kind
+            )
         finally:
             if self._pending.pop(pending.id, None) is not None:
                 self._changed(pending.id)
