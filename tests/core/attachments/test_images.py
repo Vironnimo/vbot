@@ -86,6 +86,11 @@ def png_chunks(data):
         offset = end
 
 
+def _png_chunk(kind, raw):
+    body = kind + raw
+    return struct.pack(">I", len(raw)) + body + struct.pack(">I", zlib.crc32(body))
+
+
 @pytest.mark.parametrize("mode", ["RGBA", "RGB", "P"])
 def test_lossless_wire_webp_preserves_pixels_transparency_and_profile(mode):
     profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
@@ -117,20 +122,16 @@ def test_lossless_wire_webp_preserves_pixels_transparency_and_profile(mode):
 
 @pytest.mark.parametrize("feature", ["rgb16", "gray16", "gamma", "exif", "signature", "animation"])
 def test_wire_webp_leaves_pngs_with_extra_precision_or_metadata_in_their_native_format(feature):
-    def chunk(kind, raw):
-        body = kind + raw
-        return struct.pack(">I", len(raw)) + body + struct.pack(">I", zlib.crc32(body))
-
     stream = io.BytesIO()
     image = Image.new("I;16" if feature == "gray16" else "RGB", (96, 48))
     options = {}
     if feature == "rgb16":
         # Pillow reports this 16-bit RGB PNG as ordinary RGB after opening.
-        header = chunk(b"IHDR", struct.pack(">IIBBBBB", 96, 48, 16, 2, 0, 0, 0))
+        header = _png_chunk(b"IHDR", struct.pack(">IIBBBBB", 96, 48, 16, 2, 0, 0, 0))
         samples = b"\x00" + struct.pack(">HHH", 123, 12345, 65432) * 96
         stream.write(b"\x89PNG\r\n\x1a\n" + header)
-        stream.write(chunk(b"IDAT", zlib.compress(samples * 48, level=0)))
-        stream.write(chunk(b"IEND", b""))
+        stream.write(_png_chunk(b"IDAT", zlib.compress(samples * 48, level=0)))
+        stream.write(_png_chunk(b"IEND", b""))
     else:
         if feature == "gamma":
             metadata = PngImagePlugin.PngInfo()
@@ -145,7 +146,7 @@ def test_wire_webp_leaves_pngs_with_extra_precision_or_metadata_in_their_native_
         image.save(stream, format="PNG", compress_level=0, **options)
     png = stream.getvalue()
     if feature == "signature":
-        png = png[:33] + chunk(b"dSIG", b"preserve signature bytes") + png[33:]
+        png = png[:33] + _png_chunk(b"dSIG", b"preserve signature bytes") + png[33:]
     assert len(png) > 4096
 
     encoded = base64.b64encode(png).decode("ascii")
@@ -153,6 +154,49 @@ def test_wire_webp_leaves_pngs_with_extra_precision_or_metadata_in_their_native_
     assert converter.compact_png_for_webp(encoded) is None
     with patch.object(base64, "b64decode", side_effect=AssertionError("unexpected decode")):
         assert converter.compact_png_for_webp(encoded) is None
+
+
+def test_inline_png_repacking_caches_trivial_savings_as_a_miss():
+    source = random.Random(152)
+    rows = b"".join(b"\0" + source.randbytes(96 * 3) for _ in range(48))
+    compressed = zlib.compress(rows, level=9)
+    # Combining the two IDAT chunks would save only the second chunk's framing.
+    png = (
+        b"\x89PNG\r\n\x1a\n"
+        + _png_chunk(b"IHDR", struct.pack(">IIBBBBB", 96, 48, 8, 2, 0, 0, 0))
+        + _png_chunk(b"IDAT", compressed[:1000])
+        + _png_chunk(b"IDAT", compressed[1000:])
+        + _png_chunk(b"IEND", b"")
+    )
+    encoded = base64.b64encode(png).decode("ascii")
+    converter = ImageConverter()
+
+    assert converter.repack_inline_png(encoded) is None
+    with patch.object(base64, "b64decode", side_effect=AssertionError("unexpected decode")):
+        assert converter.repack_inline_png(encoded) is None
+
+
+def test_inline_png_cache_reuses_base64_within_its_byte_budget(monkeypatch):
+    def png(color: str) -> str:
+        with io.BytesIO() as data:
+            Image.new("RGB", (96, 48), color).save(data, "PNG", compress_level=0)
+            return base64.b64encode(data.getvalue()).decode("ascii")
+
+    red, green = png("red"), png("green")
+    sizing = ImageConverter()
+    first, second = sizing.repack_inline_png(red), sizing.repack_inline_png(green)
+    assert first is not None and second is not None
+    # One base64 result fits, but retaining both would exceed this budget.
+    monkeypatch.setattr(image_module, "_CACHE_BYTES", len(first) + len(second) - 1)
+    converter = ImageConverter()
+
+    assert converter.repack_inline_png(red) == first
+    with patch.object(base64, "b64encode", side_effect=AssertionError("unexpected encode")):
+        assert converter.repack_inline_png(red) == first
+    assert converter.repack_inline_png(green) == second
+    with patch.object(base64, "b64encode", wraps=base64.b64encode) as encode:
+        assert converter.repack_inline_png(red) == first
+    encode.assert_called_once()
 
 
 @pytest.mark.asyncio

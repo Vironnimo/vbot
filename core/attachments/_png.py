@@ -42,7 +42,9 @@ def _has_only_chunks(data: bytes, chunks: frozenset[bytes]) -> bool:
     return False
 
 
-def recompress_png(data: bytes, *, max_decoded_bytes: int, level: int = 6) -> bytes:
+def recompress_png(
+    data: bytes, *, max_decoded_bytes: int, level: int = 6, max_output_bytes: int | None = None
+) -> bytes:
     """Keep every filtered scanline and non-IDAT byte; return only smaller files.
 
     Animation and signed PNGs stay untouched. Streaming and an independent raw
@@ -71,6 +73,12 @@ def recompress_png(data: bytes, *, max_decoded_bytes: int, level: int = 6) -> by
         return data
 
     max_encoded_bytes = end - start - 12
+    if max_output_bytes is not None:
+        # Account for the new IDAT framing and the original non-IDAT data.
+        unchanged_bytes = len(data) - (end - start) + 12
+        max_encoded_bytes = min(max_encoded_bytes, max_output_bytes - unchanged_bytes + 1)
+        if max_encoded_bytes <= 0:
+            return data
     inflater = zlib.decompressobj()
     compressor = zlib.compressobj(level=level)
     encoded = bytearray()

@@ -598,6 +598,7 @@ async def test_native_in_band_refusal_preserves_its_transport_status(streaming):
     ("base_url", "model_id", "metadata"),
     [
         pytest.param(NETWORK_OLLAMA_URL, "vision-model", False, id="remote-palette"),
+        pytest.param("http://3221225994:11434", "vision-model", False, id="numeric-remote"),
         pytest.param(NETWORK_OLLAMA_URL, "vision-model", True, id="remote-metadata"),
         pytest.param("http://localhost:11434", "vision-cloud", False, id="local-cloud-proxy"),
     ],
@@ -628,7 +629,9 @@ async def test_native_png_repacking_preserves_pixels_and_metadata(
         assert compact.convert("RGBA").tobytes() == source.tobytes()
 
 
-@pytest.mark.parametrize("host", ["localhost", "127.0.0.1", "[::1]"])
+@pytest.mark.parametrize(
+    "host", ["localhost", "127.0.0.1", "[::1]", "127.1", "127.0.1", "2130706433"]
+)
 @pytest.mark.asyncio
 @respx.mock
 async def test_native_loopback_uses_the_prepared_png(host: str) -> None:

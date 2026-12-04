@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import json
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
@@ -69,7 +68,7 @@ def _repack_ollama_pngs(payload: dict[str, Any], converter: ImageConverter) -> d
             if isinstance(image, str) and (smaller := converter.repack_inline_png(image)):
                 if repacked is None:
                     repacked = list(images)
-                repacked[image_index] = base64.b64encode(smaller.data).decode("ascii")
+                repacked[image_index] = smaller
         if repacked is not None:
             if updated is None:
                 updated = list(messages)

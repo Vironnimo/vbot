@@ -31,7 +31,9 @@ _CACHE_BYTES = 32 * 1024 * 1024
 _VALIDATION_CACHE_SIZE = 256
 _PIXEL_LIMIT = 32_000_000
 _MIN_INLINE_PNG_BYTES = 4 * 1024
-_MAX_PALETTE_PIXELS = 4_000_000
+_REPACK_PNG_MAX_BYTES = 2 * 1024 * 1024
+_REPACK_PNG_MAX_PIXELS = 4_000_000
+_REPACK_PNG_MIN_SAVINGS = 1024
 _FORMATS = {"image/png": "PNG", "image/webp": "WEBP", "image/jpeg": "JPEG"}
 _SOURCE_FORMATS = {
     **_FORMATS,
@@ -238,7 +240,7 @@ class ImageConverter:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._cache: OrderedDict[tuple[Any, ...], PreparedImage] = OrderedDict()
+        self._cache: OrderedDict[tuple[Any, ...], PreparedImage | str] = OrderedDict()
         self._cache_bytes = 0
         self._validated: OrderedDict[tuple[bytes, str], _ImageInfo] = OrderedDict()
         self._inline_png_misses: OrderedDict[tuple[bytes, str], None] = OrderedDict()
@@ -291,9 +293,8 @@ class ImageConverter:
         if info.frames != 1:
             raise ImageConversionError("multiple_frames")
         key = target.cache_key(digest, media_type)
-        if key in self._cache:
-            self._cache.move_to_end(key)
-            return self._cache[key]
+        if (cached := self._cached_result(key, PreparedImage)) is not None:
+            return cached
         from PIL import Image, ImageOps
 
         try:
@@ -331,9 +332,8 @@ class ImageConverter:
         self, native: PreparedImage, digest: bytes, info: _ImageInfo
     ) -> PreparedImage:
         key = (digest, "image/png")
-        if key in self._cache:
-            self._cache.move_to_end(key)
-            return self._cache[key]
+        if (cached := self._cached_result(key, PreparedImage)) is not None:
+            return cached
         if info.png_incompressible:
             return native
         # At most 8 bytes per pixel (16-bit RGBA), plus a filter byte per
@@ -355,18 +355,21 @@ class ImageConverter:
         limits and only where both PNG and WebP are supported. Key the lookup by
         the inline text so repeated requests avoid decoding the PNG again.
         """
-        return self._compact_inline_png(encoded, "image/webp", _encode_compact_png)
+        return self._compact_inline_png(encoded, "image/webp", _encode_compact_png, PreparedImage)
 
-    def repack_inline_png(self, encoded: str) -> PreparedImage | None:
-        """Try a smaller lossless inline copy for a wire that needs PNG."""
-        return self._compact_inline_png(encoded, "image/png", _encode_smaller_png)
+    def repack_inline_png(self, encoded: str) -> str | None:
+        """Return a materially smaller base64 PNG, if one fits the work budget."""
+        if len(encoded) > 4 * ((_REPACK_PNG_MAX_BYTES + 2) // 3):
+            return None
+        return self._compact_inline_png(encoded, "image/png", _encode_smaller_png, str)
 
-    def _compact_inline_png(
+    def _compact_inline_png[T: (PreparedImage, str)](
         self,
         encoded: str,
         media_type: str,
-        compact: Callable[[bytes], PreparedImage | None],
-    ) -> PreparedImage | None:
+        compact: Callable[[bytes], T | None],
+        result_type: type[T],
+    ) -> T | None:
         if len(encoded) < 4 * ((_MIN_INLINE_PNG_BYTES + 2) // 3) or not encoded.startswith(
             "iVBORw0KGgo"
         ):
@@ -379,9 +382,8 @@ class ImageConverter:
         key = (digest, "inline_png", media_type)
         miss = (digest, media_type)
         with self._lock:
-            if key in self._cache:
-                self._cache.move_to_end(key)
-                return self._cache[key]
+            if (cached := self._cached_result(key, result_type)) is not None:
+                return cached
             if miss in self._inline_png_misses:
                 self._inline_png_misses.move_to_end(miss)
                 return None
@@ -394,13 +396,23 @@ class ImageConverter:
                 self._remember(key, result)
             return result
 
-    def _remember(self, key: tuple[Any, ...], result: PreparedImage) -> None:
-        if len(result.data) <= _CACHE_BYTES:
-            while self._cache_bytes + len(result.data) > _CACHE_BYTES:
+    def _cached_result[T: (PreparedImage, str)](
+        self, key: tuple[Any, ...], result_type: type[T]
+    ) -> T | None:
+        result = self._cache.get(key)
+        if isinstance(result, result_type):
+            self._cache.move_to_end(key)
+            return result
+        return None
+
+    def _remember(self, key: tuple[Any, ...], result: PreparedImage | str) -> None:
+        size = len(result if isinstance(result, str) else result.data)
+        if size <= _CACHE_BYTES:
+            while self._cache_bytes + size > _CACHE_BYTES:
                 _, evicted = self._cache.popitem(last=False)
-                self._cache_bytes -= len(evicted.data)
+                self._cache_bytes -= len(evicted if isinstance(evicted, str) else evicted.data)
             self._cache[key] = result
-            self._cache_bytes += len(result.data)
+            self._cache_bytes += size
 
     def _validate(self, data: bytes, media_type: str, digest: bytes) -> _ImageInfo:
         from PIL import Image
@@ -542,26 +554,30 @@ def _encode_compact_png(encoded: bytes) -> PreparedImage | None:
         return None
 
 
-def _encode_smaller_png(encoded: bytes) -> PreparedImage | None:
+def _encode_smaller_png(encoded: bytes) -> str | None:
     try:
         from PIL import Image
     except ImportError, OSError:
         return None
     try:
         data = base64.b64decode(encoded, validate=True)
+        if len(data) > _REPACK_PNG_MAX_BYTES:
+            return None
+        max_bytes = min(len(data) * 95 // 100, len(data) - _REPACK_PNG_MIN_SAVINGS)
         with warnings.catch_warnings():
             warnings.simplefilter("error", Image.DecompressionBombWarning)
             width, height = _verify_raster(data, "image/png")
-            indexed = (
-                _indexed_png(data)
-                if width * height <= _MAX_PALETTE_PIXELS and can_encode_exact_palette(data)
-                else None
-            )
+            if width * height > _REPACK_PNG_MAX_PIXELS:
+                return None
+            indexed = _indexed_png(data, max_bytes) if can_encode_exact_palette(data) else None
         compact = indexed or recompress_png(
-            data, max_decoded_bytes=width * height * 8 + height * 7, level=9
+            data,
+            max_decoded_bytes=width * height * 8 + height * 7,
+            level=9,
+            max_output_bytes=max_bytes,
         )
-        if len(compact) < len(data):
-            return PreparedImage(compact, "image/png", (width, height), (width, height))
+        if len(compact) <= max_bytes:
+            return base64.b64encode(compact).decode("ascii")
     except (
         ImageConversionError,
         Image.DecompressionBombWarning,
@@ -572,7 +588,7 @@ def _encode_smaller_png(encoded: bytes) -> PreparedImage | None:
     return None
 
 
-def _indexed_png(data: bytes) -> bytes | None:
+def _indexed_png(data: bytes, max_bytes: int) -> bytes | None:
     from PIL import Image, ImageChops
 
     with open_raster(data) as image:
@@ -592,7 +608,7 @@ def _indexed_png(data: bytes) -> bytes | None:
         with io.BytesIO() as output:
             palette.save(output, format="PNG", bits=depth)
             compact = output.getvalue()
-        if len(compact) < len(data):
+        if len(compact) <= max_bytes:
             # The encoder may merge colors, including under transparent pixels.
             # Only replace the PNG after checking the actual decoded output.
             with open_raster(compact) as decoded:

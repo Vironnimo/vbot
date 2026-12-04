@@ -103,6 +103,7 @@ from core.providers.reasoning_dialects import render_reasoning
 from core.providers.token_getter import StaticTokenGetter, TokenGetter
 from core.providers.tool_schema import render_tool_definitions
 from core.providers.wire_profile import Protocol
+from core.utils.ipv4 import parse_ipv4
 
 if TYPE_CHECKING:
     from core.debug import ProviderDebugRecorder
@@ -126,11 +127,12 @@ def _is_non_loopback_host(host: str) -> bool:
     host = host.rstrip(".").lower()
     if not host or host == "localhost" or host.endswith(".localhost"):
         return False
+    address: ipaddress.IPv4Address | ipaddress.IPv6Address | None
     try:
         address = ipaddress.ip_address(host)
     except ValueError:
-        return True
-    return not (address.is_loopback or address.is_unspecified)
+        address = parse_ipv4(host)
+    return address is None or not (address.is_loopback or address.is_unspecified)
 
 
 class OllamaAdapter(ProviderAdapter):
