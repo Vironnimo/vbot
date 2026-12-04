@@ -4,6 +4,31 @@ import struct
 import zlib
 
 _BLOCK_BYTES = 1024 * 1024
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+_WEBP_COMPATIBLE_CHUNKS = frozenset({b"IHDR", b"PLTE", b"tRNS", b"iCCP", b"IDAT", b"IEND"})
+
+
+def can_encode_exact_webp(data: bytes) -> bool:
+    """Keep PNGs with deeper samples or metadata that WebP cannot preserve."""
+    if len(data) < 33 or not data.startswith(_PNG_SIGNATURE) or data[12:16] != b"IHDR":
+        return False
+    width, height, depth, color_type = struct.unpack_from(">IIBB", data, 16)
+    if depth > 8 or max(width, height) >= 16384:
+        return False
+    offset = 8
+    while offset + 12 <= len(data):
+        length = int(struct.unpack_from(">I", data, offset)[0])
+        kind = data[offset + 4 : offset + 8]
+        chunk_end = offset + length + 12
+        if chunk_end > len(data) or kind not in _WEBP_COMPATIBLE_CHUNKS:
+            return False
+        # A grayscale ICC profile cannot describe WebP's RGB pixels.
+        if kind == b"iCCP" and color_type not in {2, 3, 6}:
+            return False
+        if kind == b"IEND":
+            return chunk_end == len(data)
+        offset = chunk_end
+    return False
 
 
 def recompress_png(data: bytes, *, max_decoded_bytes: int) -> bytes:
@@ -13,7 +38,7 @@ def recompress_png(data: bytes, *, max_decoded_bytes: int) -> bytes:
     byte budget also bound work on excess compressed data a decoder may ignore.
     The caller has already validated the image and its pixel budget.
     """
-    if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+    if not data.startswith(_PNG_SIGNATURE):
         return data
     start = end = 0
     offset = 8
