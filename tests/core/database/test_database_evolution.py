@@ -261,6 +261,12 @@ _LITERAL_SCHEMA_SQL = _replace_table(
             )
         ],
         pytest.param(
+            NOTES_SCHEMA_SQL + "CREATE TABLE bounds(ΟΣ INT, Ος INT, x INT CHECK(ΟΣ > 0));",
+            NOTES_SCHEMA_SQL + "CREATE TABLE bounds(ΟΣ INT, Ος INT, x INT CHECK(Ος > 0));",
+            "declared shape",
+            id="distinct-unicode-identifiers-in-check",
+        ),
+        pytest.param(
             NOTES_SCHEMA_SQL.replace(_TAG, _TAG[:-1] + ",\n  CHECK (tag != 'two  spaces')\n"),
             NOTES_SCHEMA_SQL.replace(_TAG, _TAG[:-1] + ",\n  CHECK (tag != 'two spaces')\n"),
             "constraints",

@@ -98,6 +98,7 @@ def quote_identifier(name: str) -> str:
 
 # Quoted tokens are copied verbatim; only unquoted text is case-folded. A
 # comment and the whitespace on either side count as one token separator.
+_SQLITE_CASE = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 _DDL_TOKENS = re.compile(
     r"""'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]"""
     r"|(?P<space>\s+|--[^\n]*|/\*.*?(?:\*/|\Z))"
@@ -119,7 +120,9 @@ def _normalized_ddl(sql: str, *, fold_case: bool = False) -> str:
             result.append(" ")
             pending_space = False
         value = token.group()
-        result.append(value.lower() if fold_case and token.lastgroup == "bare" else value)
+        result.append(
+            value.translate(_SQLITE_CASE) if fold_case and token.lastgroup == "bare" else value
+        )
     return "".join(result)
 
 
