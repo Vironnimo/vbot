@@ -22,6 +22,10 @@ from dataclasses import dataclass
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
+DEFAULT_HOST = "127.0.0.1"
+# Same as core.utils.config.DEFAULT_PORT; Desktop owns its address policy.
+DEFAULT_PORT = 22332
+
 Scheme = Literal["http", "https"]
 
 HTTPS_DEFAULT_PORT = 443

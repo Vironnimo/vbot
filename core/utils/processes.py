@@ -20,6 +20,16 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol, cast, override
 
 from core.utils.logging import get_logger
+from core.utils.process_flags import (
+    _JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+    _JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
+)
+from core.utils.process_flags import (
+    subprocess_creation_flags as subprocess_creation_flags,
+)
+from core.utils.process_flags import (
+    windows_immediate_job as _windows_immediate_job,
+)
 
 if TYPE_CHECKING:
     from core.utils.workers import OwnerWorkerPools
@@ -33,13 +43,8 @@ class ProcessIdentity(Protocol):
 _LOGGER = get_logger("processes")
 
 HARD_KILL_SIGNAL = getattr(signal, "SIGKILL", 9)
-_JOB_OBJECT_LIMIT_BREAKAWAY_OK = 0x00000800
-_JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK = 0x00001000
 _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
-_JOB_OBJECT_BASIC_LIMIT_INFORMATION_CLASS = 2
-_JOB_OBJECT_BASIC_PROCESS_ID_LIST_CLASS = 3
 _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS = 9
-_ERROR_MORE_DATA = 234
 _WINDOWS_SERVER_JOB_HANDLE: int | None = None
 _POSIX_LIFETIME_READ_FD: int | None = None
 _POSIX_LIFETIME_WRITE_FD: int | None = None
@@ -337,24 +342,6 @@ def _activate_windows_process_job() -> None:
     _WINDOWS_SERVER_JOB_HANDLE = int(job)
 
 
-def subprocess_creation_flags(
-    *,
-    new_process_group: bool = False,
-    breakaway: bool = False,
-    platform_name: str = os.name,
-) -> int:
-    """Return platform flags for a windowless child process."""
-    if platform_name != "nt":
-        return 0
-
-    flags = int(cast(Any, subprocess).CREATE_NO_WINDOW)
-    if new_process_group:
-        flags |= int(cast(Any, subprocess).CREATE_NEW_PROCESS_GROUP)
-    if breakaway and _windows_explicit_breakaway_allowed():
-        flags |= int(cast(Any, subprocess).CREATE_BREAKAWAY_FROM_JOB)
-    return flags
-
-
 def _read_cgroup() -> str:
     try:
         with open("/proc/self/cgroup", encoding="utf-8") as handle:
@@ -637,58 +624,6 @@ def _discard_unattached_process(popen: Any) -> None:
                 stream.close()
 
 
-def _windows_explicit_breakaway_allowed() -> bool:
-    """Return whether the immediate Windows Job permits explicit breakaway."""
-    from ctypes import wintypes
-
-    windows_ctypes = cast(Any, ctypes)
-
-    class BasicLimitInformation(ctypes.Structure):
-        _fields_ = [
-            ("PerProcessUserTimeLimit", ctypes.c_longlong),
-            ("PerJobUserTimeLimit", ctypes.c_longlong),
-            ("LimitFlags", wintypes.DWORD),
-            ("MinimumWorkingSetSize", ctypes.c_size_t),
-            ("MaximumWorkingSetSize", ctypes.c_size_t),
-            ("ActiveProcessLimit", wintypes.DWORD),
-            ("Affinity", ctypes.c_size_t),
-            ("PriorityClass", wintypes.DWORD),
-            ("SchedulingClass", wintypes.DWORD),
-        ]
-
-    kernel32 = windows_ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.GetCurrentProcess.argtypes = []
-    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
-    kernel32.IsProcessInJob.argtypes = [wintypes.HANDLE, wintypes.HANDLE, wintypes.LPBOOL]
-    kernel32.IsProcessInJob.restype = wintypes.BOOL
-    kernel32.QueryInformationJobObject.argtypes = [
-        wintypes.HANDLE,
-        ctypes.c_int,
-        ctypes.c_void_p,
-        wintypes.DWORD,
-        ctypes.POINTER(wintypes.DWORD),
-    ]
-    kernel32.QueryInformationJobObject.restype = wintypes.BOOL
-    in_job = wintypes.BOOL()
-    if not kernel32.IsProcessInJob(kernel32.GetCurrentProcess(), None, ctypes.byref(in_job)):
-        raise windows_ctypes.WinError(windows_ctypes.get_last_error())
-    if not in_job.value:
-        return False
-    limits = BasicLimitInformation()
-    if not kernel32.QueryInformationJobObject(
-        None,
-        _JOB_OBJECT_BASIC_LIMIT_INFORMATION_CLASS,
-        ctypes.byref(limits),
-        ctypes.sizeof(limits),
-        None,
-    ):
-        raise windows_ctypes.WinError(windows_ctypes.get_last_error())
-    limit_flags = int(limits.LimitFlags)
-    if limit_flags & _JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK:
-        return False
-    return bool(limit_flags & _JOB_OBJECT_LIMIT_BREAKAWAY_OK)
-
-
 @dataclass(frozen=True, slots=True)
 class ForeignJob:
     """Another application's Windows Job that holds this process.
@@ -720,6 +655,8 @@ def foreign_job(*, platform_name: str = os.name) -> ForeignJob | None:
     if job is None:
         return None
     members, limit_flags = job
+    if not members.difference((os.getpid(),)):
+        return None
     import psutil  # type: ignore[import-untyped]
 
     current = owner = psutil.Process()
@@ -737,80 +674,6 @@ def foreign_job(*, platform_name: str = os.name) -> ForeignJob | None:
         return None
     escapes = _JOB_OBJECT_LIMIT_BREAKAWAY_OK | _JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK
     return ForeignJob(name, owner.pid, confines_children=not limit_flags & escapes)
-
-
-def _windows_immediate_job() -> tuple[frozenset[int], int] | None:
-    """Return the member pids and limit flags of this process's immediate Job."""
-    from ctypes import wintypes
-
-    windows_ctypes = cast(Any, ctypes)
-
-    class BasicLimitInformation(ctypes.Structure):
-        _fields_ = [
-            ("PerProcessUserTimeLimit", ctypes.c_longlong),
-            ("PerJobUserTimeLimit", ctypes.c_longlong),
-            ("LimitFlags", wintypes.DWORD),
-            ("MinimumWorkingSetSize", ctypes.c_size_t),
-            ("MaximumWorkingSetSize", ctypes.c_size_t),
-            ("ActiveProcessLimit", wintypes.DWORD),
-            ("Affinity", ctypes.c_size_t),
-            ("PriorityClass", wintypes.DWORD),
-            ("SchedulingClass", wintypes.DWORD),
-        ]
-
-    kernel32 = windows_ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.GetCurrentProcess.argtypes = []
-    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
-    kernel32.IsProcessInJob.argtypes = [wintypes.HANDLE, wintypes.HANDLE, wintypes.LPBOOL]
-    kernel32.IsProcessInJob.restype = wintypes.BOOL
-    kernel32.QueryInformationJobObject.argtypes = [
-        wintypes.HANDLE,
-        ctypes.c_int,
-        ctypes.c_void_p,
-        wintypes.DWORD,
-        ctypes.POINTER(wintypes.DWORD),
-    ]
-    kernel32.QueryInformationJobObject.restype = wintypes.BOOL
-    in_job = wintypes.BOOL()
-    if not kernel32.IsProcessInJob(kernel32.GetCurrentProcess(), None, ctypes.byref(in_job)):
-        raise windows_ctypes.WinError(windows_ctypes.get_last_error())
-    if not in_job.value:
-        return None
-    limits = BasicLimitInformation()
-    if not kernel32.QueryInformationJobObject(
-        None,
-        _JOB_OBJECT_BASIC_LIMIT_INFORMATION_CLASS,
-        ctypes.byref(limits),
-        ctypes.sizeof(limits),
-        None,
-    ):
-        raise windows_ctypes.WinError(windows_ctypes.get_last_error())
-    capacity = 256
-    while True:
-
-        class ProcessIdList(ctypes.Structure):
-            _fields_ = [
-                ("NumberOfAssignedProcesses", wintypes.DWORD),
-                ("NumberOfProcessIdsInList", wintypes.DWORD),
-                ("ProcessIdList", ctypes.c_size_t * capacity),
-            ]
-
-        listed = ProcessIdList()
-        if kernel32.QueryInformationJobObject(
-            None,
-            _JOB_OBJECT_BASIC_PROCESS_ID_LIST_CLASS,
-            ctypes.byref(listed),
-            ctypes.sizeof(listed),
-            None,
-        ):
-            count = int(listed.NumberOfProcessIdsInList)
-            return frozenset(int(pid) for pid in listed.ProcessIdList[:count]), int(
-                limits.LimitFlags
-            )
-        error = windows_ctypes.get_last_error()
-        if error != _ERROR_MORE_DATA or capacity >= 65536:
-            raise windows_ctypes.WinError(error)
-        capacity = min(65536, max(capacity * 4, int(listed.NumberOfAssignedProcesses) + 64))
 
 
 TASKKILL_TREE_TIMEOUT_SECONDS = 5

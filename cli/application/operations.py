@@ -25,6 +25,9 @@ from typing import Any
 import psutil  # type: ignore[import-untyped]
 
 from cli.application.state import (
+    HOST_SUCCESSOR_ENV as HOST_SUCCESSOR_ENV,
+)
+from cli.application.state import (
     ApplicationError,
     Installation,
     Operation,
@@ -37,12 +40,13 @@ from cli.application.state import (
     read_json,
     write_json,
 )
+from cli.application.state import (
+    child_environment as child_environment,
+)
 from core.utils.outside_job import confining_job, start_outside_job
 from core.utils.processes import ForeignJob, outside_service_unit, subprocess_creation_flags
 from core.utils.server_control import process_started
 
-#: Set only for a tray host started by its predecessor's restart handoff.
-HOST_SUCCESSOR_ENV = "VBOT_HOST_SUCCESSOR"
 #: Asks the running tray host to start the worker of the named operation.
 DISPATCH_REQUEST = "host-dispatch-request.json"
 #: How long a requester waits for the tray host to start the worker it handed over.
@@ -64,30 +68,6 @@ class ServerRequest:
 
     id: str
     command: str
-
-
-def child_environment(install: Installation) -> dict[str, str]:
-    environment = {
-        key: value
-        for key, value in os.environ.items()
-        if not key.startswith("VBOT_RUN_")
-        and key
-        not in {
-            "VBOT_UPDATE_HANDOFF",
-            HOST_SUCCESSOR_ENV,
-            "PYTHONPATH",
-            "PYTHONHOME",
-            "VIRTUAL_ENV",
-            "VBOT_DATA_DIR",
-        }
-    }
-    environment["VBOT_INSTALL_ROOT"] = str(install.root)
-    environment["PYTHONNOUSERSITE"] = "1"
-    environment["PYTHONDONTWRITEBYTECODE"] = "1"
-    if os.name != "nt":
-        # Native Windows hosts run in UTF-8 mode; a POSIX runtime needs it requested.
-        environment["PYTHONUTF8"] = "1"
-    return environment
 
 
 def worker_alive(operation: Operation) -> bool:

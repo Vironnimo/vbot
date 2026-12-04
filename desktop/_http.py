@@ -17,10 +17,9 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 
-import httpx
-
 _lock = threading.Lock()
 _context: ssl.SSLContext | None = None
+_plain_http_context: ssl.SSLContext | None = None
 _logger = logging.getLogger("vbot.desktop.http")
 
 
@@ -32,8 +31,20 @@ def shared_ssl_context() -> ssl.SSLContext:
         return context
     with _lock:
         if _context is None:
+            import httpx
+
             _context = httpx.create_ssl_context(trust_env=False)
         return _context
+
+
+def ssl_context_for(url: str) -> ssl.SSLContext:
+    """Plain HTTP needs no trust anchors. An unexpected TLS handshake still fails closed."""
+    global _plain_http_context
+    if not url.lower().startswith("http://"):
+        return shared_ssl_context()
+    if _plain_http_context is None:
+        _plain_http_context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    return _plain_http_context
 
 
 def retry_after_seconds(headers: Mapping[str, str]) -> float | None:
@@ -55,13 +66,12 @@ def retry_after_seconds(headers: Mapping[str, str]) -> float | None:
 
 
 def prewarm_outbound_http() -> None:
-    """Prepare HTTP while the window starts, before a dictation opens its client."""
+    """Prepare lazy transports once the window is visible, ahead of the first dictation."""
     threading.Thread(target=_prewarm, name="vbot-desktop-http-prewarm", daemon=True).start()
 
 
 def _prewarm() -> None:
     try:
-        shared_ssl_context()
         # httpx otherwise imports these on the first client and async request.
         importlib.import_module("httpcore")
         importlib.import_module("anyio._backends._asyncio")

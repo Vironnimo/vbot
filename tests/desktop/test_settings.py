@@ -176,10 +176,10 @@ def test_a_section_write_preserves_an_unreadable_document(
     original = b'{"servers": [{"host": "pi.lan", "port": 9000}]}'
     settings_file.write_bytes(original)
 
-    def fail_read(_path: Path, **_kwargs: object) -> str:
+    def fail_read(_path: Path, *args: Any, **kwargs: Any) -> Any:
         raise error_type("test-owned read failure")
 
-    monkeypatch.setattr(Path, "read_text", fail_read)
+    monkeypatch.setattr(Path, "open", fail_read)
     monkeypatch.setattr(desktop_settings.time, "sleep", lambda _delay: None)
 
     # Startup can still fall back, but a later resize/settings save must not
@@ -188,7 +188,8 @@ def test_a_section_write_preserves_an_unreadable_document(
     with pytest.raises(error_type):
         desktop_settings.write_window_size(1280, 800, settings_file)
 
-    assert settings_file.read_bytes() == original
+    with open(settings_file, "rb") as stream:
+        assert stream.read() == original
 
 
 @pytest.mark.parametrize("original", [b"not json", b'{"label": "\xff"}', b"[]", b"null"])
@@ -398,6 +399,11 @@ def test_read_section_returns_an_isolated_copy(tmp_path: Path) -> None:
     assert desktop_settings.read_section("wakeword", settings_file) == {
         "model_sensitivities": {"builtin/hey_nabu": 0.4}
     }
+
+    replacement = tmp_path / "replacement.json"
+    replacement.write_text('{"wakeword": {"model_sensitivities": {}}}', encoding="utf-8")
+    replacement.replace(settings_file)
+    assert desktop_settings.read_section("wakeword", settings_file) == {"model_sensitivities": {}}
 
 
 def test_update_section_mutates_one_section_and_preserves_everything_else(

@@ -98,11 +98,16 @@ def test_native_discovery_never_imports_server_code_or_constructs_handlers(
 
 
 @pytest.mark.parametrize("state", ["disabled", "failed", "server_only"])
-def test_local_identity_prevents_later_native_code_from_loading(tmp_path: Path, state: str) -> None:
+def test_local_identity_prevents_later_native_code_from_loading(
+    tmp_path: Path, state: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     local, bundled = tmp_path / "local", tmp_path / "bundled"
     package = _extension(local, "same", "raise RuntimeError('local broken')")
     if state == "server_only":
         (package / "extension.json").write_text("{}", encoding="utf-8")
+        monkeypatch.setattr(
+            extensions, "_package_revision", lambda _: pytest.fail("server package fingerprinted")
+        )
     _extension(bundled, "same", "raise AssertionError('must not import the later copy')")
     catalog = load_desktop_extensions(
         [local, bundled], disabled=["same"] if state == "disabled" else []

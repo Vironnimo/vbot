@@ -4,16 +4,16 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
-import httpx
+if TYPE_CHECKING:
+    import httpx
 
 from desktop import _http
+from desktop.server_address import DEFAULT_HOST as DEFAULT_HOST
+from desktop.server_address import DEFAULT_PORT as DEFAULT_PORT
 from desktop.server_address import Scheme, ServerAddress, is_loopback_host
 
-DEFAULT_HOST = "127.0.0.1"
-# Same as core.utils.config.DEFAULT_PORT; the Desktop imports nothing from the server side.
-DEFAULT_PORT = 22332
 PROBE_TIMEOUT_SECONDS = 2.0
 # The kernel completes a loopback handshake even while the server's Event Loop is
 # busy; a refused one is what takes long (Windows retries the SYN for about 2 s).
@@ -103,6 +103,7 @@ def probe_target(
     target: DesktopTarget,
     *,
     get: HttpGet | None = None,
+    client: httpx.Client | None = None,
     timeout: float = PROBE_TIMEOUT_SECONDS,
 ) -> DesktopProbeResult:
     """Classify the target using one client and connection for both requests.
@@ -114,16 +115,24 @@ def probe_target(
     if target.configuration_error is not None:
         return DesktopProbeResult(status=PROBE_INVALID_TARGET, target=target)
 
+    import httpx
+
     budget: httpx.Timeout | float = timeout
     if is_loopback_host(target.host):
         budget = httpx.Timeout(timeout, connect=min(timeout, LOOPBACK_CONNECT_TIMEOUT_SECONDS))
     if get is not None:
         return _probe_target(target, lambda url: get(url, timeout=budget, trust_env=False))
-    with httpx.Client(timeout=budget, trust_env=False, verify=_http.shared_ssl_context()) as client:
-        return _probe_target(target, client.get)
+    if client is not None:
+        return _probe_target(target, lambda url: client.get(url, timeout=budget))
+    with httpx.Client(
+        timeout=budget, trust_env=False, verify=_http.ssl_context_for(target.url)
+    ) as probe_client:
+        return _probe_target(target, probe_client.get)
 
 
 def _probe_target(target: DesktopTarget, get: Callable[[str], HttpResponse]) -> DesktopProbeResult:
+    import httpx
+
     base_url = target.url.rstrip("/")
     try:
         health_response = get(f"{base_url}/health")
@@ -156,6 +165,8 @@ def _access_mode(get: Callable[[str], HttpResponse], status_url: str) -> str | N
     modes answers 404; an unreadable answer is treated the same, so the WebUI's
     own sign-in gate stays the fallback.
     """
+    import httpx
+
     try:
         response = get(status_url)
     except httpx.RequestError:

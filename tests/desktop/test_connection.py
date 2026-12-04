@@ -672,13 +672,37 @@ def test_a_server_without_sign_in_opens_directly(tmp_path: Path) -> None:
     assert rig.server.requests == []
 
 
-def test_a_launch_connect_signs_the_window_in_with_the_stored_token(rig: SignInRig) -> None:
+def test_a_launch_connect_signs_the_window_in_with_the_stored_token(
+    rig: SignInRig,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     rig.pair_earlier()
+    # Exercise the same probe and ticket transport the live controller uses.
+    rig.controller = ConnectionController(
+        settings_file=rig.settings_file, window=rig.window, access=rig.access, clock=rig.clock
+    )
+    rig.server.scripted.update(
+        {
+            "/health": [httpx.Response(200, json={"status": "ok"})],
+            "/": [httpx.Response(200, headers={"set-cookie": "anonymous=1"})],
+            "/api/auth/status": [httpx.Response(200, json={"mode": "authenticated"})],
+        }
+    )
+    clients: list[httpx.Client] = []
+    create = rig.access.client
+
+    def client(address: ServerAddress) -> httpx.Client:
+        clients.append(create(address))
+        return clients[-1]
+
+    monkeypatch.setattr(rig.access, "client", client)
     urls: list[str] = []
     rig.controller.set_active_server_listener(urls.append)
 
     rig.controller.launch_connect(CLOUD_HOST, None, "Cloud")
 
+    assert len(clients) == 1 and clients[0].is_closed
+    assert "cookie" not in rig.server.requests[-1].headers
     # The window opens a login ticket first.
     [ticket_url] = rig.window.loaded_urls
     assert TICKET_URL.fullmatch(ticket_url)

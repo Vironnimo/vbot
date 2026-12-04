@@ -43,17 +43,16 @@ import random
 import threading
 import time
 from collections.abc import Callable, Mapping
-from typing import Any, Protocol, Self
+from typing import TYPE_CHECKING, Any, Protocol, Self
 
-import httpx
+if TYPE_CHECKING:
+    import httpx
 
-from desktop._http import retry_after_seconds, shared_ssl_context
+from desktop._http import retry_after_seconds, ssl_context_for
 
 logger = logging.getLogger("vbot.desktop.speech.server_client")
 
 RPC_TIMEOUT_SECONDS = 10.0
-# Keep connection and upload phases bounded apart from a long inference wait.
-INFERENCE_TIMEOUT = httpx.Timeout(600.0, connect=10.0, write=30.0, pool=10.0)
 _CANCELLATION_POLL_SECONDS = 0.05
 _CLOSE_TIMEOUT_SECONDS = 2.0
 MAX_ATTEMPTS = 3
@@ -131,6 +130,13 @@ class ServerAuthorization(Protocol):
         """Report a 401 for ``header``; ``True`` when another credential is worth a retry."""
 
 
+def inference_timeout() -> httpx.Timeout:
+    """Bound connection and upload separately from a long inference wait."""
+    import httpx
+
+    return httpx.Timeout(600.0, connect=10.0, write=30.0, pool=10.0)
+
+
 class SpeechServerClient:
     """Typed, retrying access to one vBot server for speech input.
 
@@ -149,6 +155,8 @@ class SpeechServerClient:
         authorization: ServerAuthorization | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
+        import httpx
+
         base_url = (server_url or "").strip().rstrip("/")
         if not base_url:
             raise ValueError("A server URL is required")
@@ -160,7 +168,7 @@ class SpeechServerClient:
         self._http = httpx.AsyncClient(
             transport=transport,
             trust_env=False,
-            verify=shared_ssl_context(),
+            verify=ssl_context_for(base_url),
             limits=httpx.Limits(max_keepalive_connections=0),
         )
         self._budget_lock = threading.Lock()
@@ -310,10 +318,12 @@ class SpeechServerClient:
         server (``server_unreachable``). A read timeout is not retried: the
         server may still be busy with the first upload.
         """
+        import httpx
+
         response = self._post(
             _TRANSCRIBE_PATH,
             attempts=MAX_ATTEMPTS,
-            timeout=INFERENCE_TIMEOUT,
+            timeout=inference_timeout(),
             retry_transport_error=lambda exc: not isinstance(exc, httpx.ReadTimeout),
             files={"file": (filename, audio, media_type)},
         )
@@ -446,6 +456,8 @@ class SpeechServerClient:
         retryable statuses until ``attempts`` run out; the last attempt's
         retryable status is returned for the caller to interpret.
         """
+        import httpx
+
         url = f"{self._server_url}{path}"
         for attempt in range(attempts):
             self._raise_if_cancelled()

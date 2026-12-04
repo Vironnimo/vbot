@@ -165,11 +165,11 @@ def test_probe_reuses_one_unproxied_client_and_closes_it(
     class ProbeClient(httpx.Client):
         def __init__(self, **kwargs: Any) -> None:
             assert kwargs["trust_env"] is False
-            assert kwargs["verify"] is desktop_probe._http.shared_ssl_context()
+            assert kwargs["verify"] is desktop_probe._http.ssl_context_for(target.url)
             super().__init__(transport=httpx.MockTransport(respond), **kwargs)
             clients.append(self)
 
-    monkeypatch.setattr(desktop_probe.httpx, "Client", ProbeClient)
+    monkeypatch.setattr(httpx, "Client", ProbeClient)
     target = DesktopTarget(host, 8420, f"http://{host}:8420/")
     result = desktop_probe.probe_target(target, timeout=0.75)
 

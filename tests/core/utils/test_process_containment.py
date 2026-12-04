@@ -20,6 +20,7 @@ from typing import Any
 import psutil  # type: ignore[import-untyped]
 import pytest
 
+from core.utils import process_flags
 from core.utils import processes as process_utils
 from core.utils.processes import (
     guarded_process_launch,
@@ -43,7 +44,7 @@ def test_windows_subprocess_creation_flags_hide_console_and_keep_process_group(
     monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
     monkeypatch.setattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200, raising=False)
     monkeypatch.setattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0x01000000, raising=False)
-    monkeypatch.setattr(process_utils, "_windows_explicit_breakaway_allowed", lambda: True)
+    monkeypatch.setattr(process_flags, "_windows_explicit_breakaway_allowed", lambda: True)
 
     assert subprocess_creation_flags(platform_name="nt") == 0x08000000
     assert (
@@ -53,7 +54,7 @@ def test_windows_subprocess_creation_flags_hide_console_and_keep_process_group(
     assert subprocess_creation_flags(new_process_group=True, platform_name="nt") == 0x08000200
     assert subprocess_creation_flags(new_process_group=True, platform_name="posix") == 0
 
-    monkeypatch.setattr(process_utils, "_windows_explicit_breakaway_allowed", lambda: False)
+    monkeypatch.setattr(process_flags, "_windows_explicit_breakaway_allowed", lambda: False)
     assert (
         subprocess_creation_flags(new_process_group=True, breakaway=True, platform_name="nt")
         == 0x08000200
@@ -73,6 +74,9 @@ class _FakeWindowsFunction:
 def _fake_job_kernel(
     monkeypatch: pytest.MonkeyPatch, *, in_job: bool, limit_flags: int, query_ok: bool = True
 ) -> list[tuple[Any, ...]]:
+    monkeypatch.setattr(
+        process_flags, "_immediate_job_api", process_flags._immediate_job_api.__wrapped__
+    )
     queries: list[tuple[Any, ...]] = []
 
     def inspect_job(_process, _job, result) -> int:
@@ -115,14 +119,14 @@ def test_windows_breakaway_queries_immediate_job_policy(
 ) -> None:
     queries = _fake_job_kernel(monkeypatch, in_job=in_job, limit_flags=limit_flags)
 
-    assert process_utils._windows_explicit_breakaway_allowed() is expected
+    assert process_flags._windows_explicit_breakaway_allowed() is expected
     if not in_job:
         assert queries == []
         return
     assert len(queries) == 1
     job, info_class, size, returned = queries[0]
     assert job is None
-    assert info_class == process_utils._JOB_OBJECT_BASIC_LIMIT_INFORMATION_CLASS
+    assert info_class == process_flags._JOB_OBJECT_BASIC_LIMIT_INFORMATION_CLASS
     assert size > 0
     assert returned is None
 
@@ -140,7 +144,7 @@ def test_windows_breakaway_propagates_job_query_failure(
     )
 
     with pytest.raises(PermissionError, match="query denied"):
-        process_utils._windows_explicit_breakaway_allowed()
+        process_flags._windows_explicit_breakaway_allowed()
 
 
 # --- server-lifetime boundary --------------------------------------------------

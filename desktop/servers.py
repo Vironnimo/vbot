@@ -11,7 +11,7 @@ from desktop.server_address import Scheme, ServerAddress, parse_server_address
 from desktop.settings import (
     HTTPS_SCHEME,
     SCHEME_KEY,
-    read_last_used,
+    read_server_selection,
     read_servers,
     write_last_used,
     write_servers,
@@ -191,8 +191,8 @@ def resolve_last_used(settings_file: Path | None = None) -> ServerEntry | None:
     """
 
     with _MUTATIONS_LOCK:
-        servers = list_servers(settings_file)
-        last_used = read_last_used(settings_file)
+        entries, last_used = read_server_selection(settings_file)
+    servers = [ServerEntry.from_storage(entry) for entry in entries]
     if last_used is not None:
         wanted = ServerEntry.from_storage(last_used)
         for entry in servers:

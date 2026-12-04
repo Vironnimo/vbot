@@ -81,6 +81,34 @@ RELEASE_TAG_DOWNLOADS = "https://github.com/Vironnimo/vbot/releases/download"
 _RELEASE_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 
 
+#: Set only for a tray host started by its predecessor's restart handoff.
+HOST_SUCCESSOR_ENV = "VBOT_HOST_SUCCESSOR"
+
+
+def child_environment(install: Installation) -> dict[str, str]:
+    environment = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith("VBOT_RUN_")
+        and key
+        not in {
+            "VBOT_UPDATE_HANDOFF",
+            HOST_SUCCESSOR_ENV,
+            "PYTHONPATH",
+            "PYTHONHOME",
+            "VIRTUAL_ENV",
+            "VBOT_DATA_DIR",
+        }
+    }
+    environment["VBOT_INSTALL_ROOT"] = str(install.root)
+    environment["PYTHONNOUSERSITE"] = "1"
+    environment["PYTHONDONTWRITEBYTECODE"] = "1"
+    if os.name != "nt":
+        # Native Windows hosts run in UTF-8 mode; a POSIX runtime needs it requested.
+        environment["PYTHONUTF8"] = "1"
+    return environment
+
+
 class ApplicationError(ValueError):
     """An installation cannot safely perform the requested operation."""
 

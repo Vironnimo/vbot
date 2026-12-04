@@ -116,7 +116,7 @@ class ConnectionController:
         *,
         settings_file: Path | None = None,
         window: state.WindowProtocol | None = None,
-        probe: Callable[[DesktopTarget], DesktopProbeResult] = probe_target,
+        probe: Callable[[DesktopTarget], DesktopProbeResult] | None = None,
         access: ServerAccess | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -605,16 +605,21 @@ class ConnectionController:
         false (a sign-in right after an approved pairing must not pair again).
         """
 
-        result = self._probe(target)
         address = target.address
-        if (
-            self._access is None
-            or address is None
-            or result.status != PROBE_WEBUI_AVAILABLE
-            or result.access_mode != ACCESS_MODE_AUTHENTICATED
-        ):
-            return state._Attempt(result)
-        sign_in = self._access.sign_in(address, landing)
+        with (
+            self._access.client(address)
+            if self._probe is None and self._access is not None and address is not None
+            else nullcontext(None)
+        ) as client:
+            result = self._probe(target) if self._probe else probe_target(target, client=client)
+            if (
+                self._access is None
+                or address is None
+                or result.status != PROBE_WEBUI_AVAILABLE
+                or result.access_mode != ACCESS_MODE_AUTHENTICATED
+            ):
+                return state._Attempt(result)
+            sign_in = self._access.sign_in(address, landing, client=client)
         if sign_in.ticket_path is not None:
             return state._Attempt(result, ticket_path=sign_in.ticket_path)
         if sign_in.error_code is not None:

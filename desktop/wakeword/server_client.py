@@ -25,12 +25,12 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, override
+from typing import TYPE_CHECKING, Any, override
 
-import httpx
+if TYPE_CHECKING:
+    import httpx
 
 from desktop.speech.server_client import (
-    INFERENCE_TIMEOUT,
     MAX_ATTEMPTS,
     RPC_TIMEOUT_SECONDS,
     SpeechServerClient,
@@ -38,6 +38,7 @@ from desktop.speech.server_client import (
     SpeechServerInvalidResponse,
     SpeechServerRejected,
     SpeechServerUnreachable,
+    inference_timeout,
 )
 from desktop.wakeword.config import SESSION_BEHAVIOR_NEW, SESSION_BEHAVIORS
 
@@ -120,7 +121,7 @@ class VoiceServerClient(SpeechServerClient):
                 {"agent_id": agent_id, "session_id": session_id, "content": text},
                 error_code=ERROR_WAKEWORD_RESULT_UNKNOWN,
                 attempts=1,
-                timeout=INFERENCE_TIMEOUT,
+                timeout=inference_timeout(),
             )
         except SpeechServerRejected as exc:
             if exc.rpc_code == "method_not_found":

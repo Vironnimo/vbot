@@ -72,6 +72,7 @@ _IO_RETRY_BASE_DELAY_SECONDS = 0.05
 # callers that independently resolve the default settings path.
 _SETTINGS_LOCKS_GUARD = threading.Lock()
 _SETTINGS_LOCKS: dict[str, threading.RLock] = {}
+_SETTINGS_CACHE: dict[Path, tuple[tuple[int, ...], dict[str, Any]]] = {}
 
 
 def resolve_config_dir(
@@ -127,17 +128,30 @@ def read_settings(path: Path | None = None) -> dict[str, Any]:
     resolved_path = _resolve_settings_path(path)
     with _settings_lock(resolved_path):
         try:
-            return _read_settings_unlocked(resolved_path)
+            return _read_settings_unlocked(resolved_path, cached_read=True)
         except OSError, ValueError:
             return {}
 
 
-def _read_settings_unlocked(resolved_path: Path) -> dict[str, Any]:
+def _read_settings_unlocked(resolved_path: Path, *, cached_read: bool = False) -> dict[str, Any]:
     """Read under the file lock, retaining read failures for mutation callers."""
 
+    def signature(status: os.stat_result) -> tuple[int, ...]:
+        return status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns, status.st_ctime_ns
+
+    cached = _SETTINGS_CACHE.get(resolved_path)
     for attempt in range(_IO_RETRY_ATTEMPTS):
         try:
-            data = json.loads(resolved_path.read_text(encoding="utf-8"))
+            if cached_read and cached and cached[0] == signature(resolved_path.stat()):
+                return copy.deepcopy(cached[1])
+            # A mutation must establish that the document is still readable, including
+            # when an ACL or an exclusive Windows file lock changed since the last read.
+            with resolved_path.open(encoding="utf-8") as stream:
+                opened = signature(os.fstat(stream.fileno()))
+                if cached and cached[0] == opened:
+                    return copy.deepcopy(cached[1])
+                data = json.load(stream)
+                stable = opened == signature(os.fstat(stream.fileno()))
         except RecursionError as error:
             raise ValueError("Desktop settings exceed the JSON decoder's nesting limit") from error
         except PermissionError:
@@ -151,6 +165,8 @@ def _read_settings_unlocked(resolved_path: Path) -> dict[str, Any]:
             break
     if not isinstance(data, dict):
         raise ValueError("Desktop settings must be a JSON object")
+    if stable:
+        _SETTINGS_CACHE[resolved_path] = (opened, copy.deepcopy(data))
     return data
 
 
@@ -174,6 +190,7 @@ def _write_settings_unlocked(settings: dict[str, Any], resolved_path: Path) -> N
                 temporary_file.write(payload)
                 temporary_file.close()
                 Path(temporary_file.name).replace(resolved_path)
+                _SETTINGS_CACHE.pop(resolved_path, None)
             return
         except OSError:
             if attempt < _IO_RETRY_ATTEMPTS - 1:
@@ -197,7 +214,18 @@ def read_servers(path: Path | None = None) -> list[dict[str, Any]]:
     one bad entry still yields the usable ones.
     """
 
+    return _normalized_servers(read_settings(path))
+
+
+def read_server_selection(
+    path: Path | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    """Read the remembered servers and launch target from the same document."""
     full = read_settings(path)
+    return _normalized_servers(full), _normalize_target_reference(full.get(LAST_USED_KEY))
+
+
+def _normalized_servers(full: dict[str, Any]) -> list[dict[str, Any]]:
     raw_servers = full.get(SERVERS_KEY)
     if not isinstance(raw_servers, list):
         return []
@@ -220,11 +248,14 @@ def write_servers(
     resolved_path = _resolve_settings_path(path)
     with _settings_lock(resolved_path):
         full = _read_settings_unlocked(resolved_path)
+        changed = full.get(SERVERS_KEY) != servers
         full[SERVERS_KEY] = servers
         removed = _normalize_target_reference(clear_last_used_for)
         if removed is not None and removed == _normalize_target_reference(full.get(LAST_USED_KEY)):
             del full[LAST_USED_KEY]
-        _write_settings_unlocked(full, resolved_path)
+            changed = True
+        if changed:
+            _write_settings_unlocked(full, resolved_path)
 
 
 def read_last_used(path: Path | None = None) -> dict[str, Any] | None:
@@ -277,7 +308,7 @@ def read_section(key: str, path: Path | None = None) -> dict[str, Any]:
     section = read_settings(path).get(key)
     if not isinstance(section, dict):
         return {}
-    return copy.deepcopy(section)
+    return section
 
 
 def update_section(
@@ -345,14 +376,15 @@ def _write_section(key: str, value: Any, path: Path | None) -> None:
     resolved_path = _resolve_settings_path(path)
     with _settings_lock(resolved_path):
         full = _read_settings_unlocked(resolved_path)
-        full[key] = value
-        _write_settings_unlocked(full, resolved_path)
+        if full.get(key) != value:
+            full[key] = value
+            _write_settings_unlocked(full, resolved_path)
 
 
 def _resolve_settings_path(path: Path | None) -> Path:
     """Resolve an explicit or default path once for a complete store operation."""
 
-    return path if path is not None else settings_path()
+    return (path if path is not None else settings_path()).absolute()
 
 
 def _settings_lock(resolved_path: Path) -> threading.RLock:
