@@ -82,23 +82,26 @@ class RequestMedia:
                 server_files=inputs.ssh_directory is None,
             )
         image_budget = inputs.image_budget or RequestImageBudget()
-        if not image_budget.restored:
-            if prompt_state is None:
-                prompt_state = await self._sessions.run_async(
-                    self._sessions.prompt_state_snapshot, session.address
-                )
-            await _CHAT_TRANSFORM_WORKERS.run(
-                image_budget.restore,
-                prompt_state.pins.get(PINNED_IMAGE_RETIREMENT_SLOT),
-                prompt_state.pins.get(PINNED_IMAGE_DELIVERY_SLOT),
+        if not image_budget.restored and prompt_state is None:
+            prompt_state = await self._sessions.run_async(
+                self._sessions.prompt_state_snapshot, session.address
             )
-        return await _CHAT_TRANSFORM_WORKERS.run(
-            limit_request_images,
-            request_messages,
-            budget=image_budget,
-            image_limit=inputs.max_request_images,
-            remember=inputs.image_budget is not None,
-        )
+
+        def limit_history() -> list[JsonObject]:
+            if not image_budget.restored:
+                assert prompt_state is not None
+                image_budget.restore(
+                    prompt_state.pins.get(PINNED_IMAGE_RETIREMENT_SLOT),
+                    prompt_state.pins.get(PINNED_IMAGE_DELIVERY_SLOT),
+                )
+            return limit_request_images(
+                request_messages,
+                budget=image_budget,
+                image_limit=inputs.max_request_images,
+                remember=inputs.image_budget is not None,
+            )
+
+        return await _CHAT_TRANSFORM_WORKERS.run(limit_history)
 
     async def restore_tool_results(
         self,

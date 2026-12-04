@@ -39,6 +39,7 @@ from core.providers.adapter import (
     ProviderAdapter,
     TerminalOutcome,
 )
+from core.providers.providers import context_capacity
 from core.runs import (
     Run,
 )
@@ -96,8 +97,8 @@ class ModelStepBoundary:
         context: _RunExecutionContext,
         target: _ModelTarget,
         state: RequestState,
-    ) -> tuple[list[JsonObject], RequestContextEstimate]:
-        """Apply request hooks and count the selected wire's image-limited request."""
+    ) -> tuple[list[JsonObject], RequestContextEstimate, int | None, int | None]:
+        """Apply request hooks, count the selected wire and resolve its current limits."""
         run = context.run
         session = context.session
         messages = state.messages
@@ -167,17 +168,28 @@ class ModelStepBoundary:
 
         if isinstance(target.adapter, ProviderAdapter):
             await target.adapter.refresh_admission_context(target.model_id)
-        messages_for_request, request_estimate = await _CHAT_TRANSFORM_WORKERS.run(
-            _prepare_request_context,
-            messages_for_request,
-            budget=context.image_budget,
-            image_limit=target.max_request_images,
-            accounting=context.context_usage,
-            target=target,
-            tools=tools,
-            scope=context.prompt_cache_affinity_id,
-        )
-        return messages_for_request, request_estimate
+
+        def prepare_context() -> tuple[
+            list[JsonObject], RequestContextEstimate, int | None, int | None
+        ]:
+            prepared, estimate = _prepare_request_context(
+                messages_for_request,
+                budget=context.image_budget,
+                image_limit=target.max_request_images,
+                accounting=context.context_usage,
+                target=target,
+                tools=tools,
+                scope=context.prompt_cache_affinity_id,
+            )
+            window = self._requests.targets.resolve_context_window(context.agent, target)
+            capacity = (
+                context_capacity(window, target.adapter.input_token_limit(target.model_id))
+                if window is not None
+                else None
+            )
+            return prepared, estimate, window, capacity
+
+        return await _CHAT_TRANSFORM_WORKERS.run(prepare_context)
 
     async def finish_response(
         self,
@@ -258,17 +270,6 @@ class ModelStepBoundary:
         request_estimate: RequestContextEstimate,
         request_tools: list[JsonObject],
     ) -> tuple[ChatMessage, JsonObject, list[JsonObject], JsonObject, RequestContextEstimate]:
-        if (
-            not assistant_message.interrupted
-            and _terminal_outcome_error(
-                terminal_outcome, has_tool_calls=bool(assistant_message.tool_calls)
-            )
-            is None
-        ):
-            await _CHAT_TRANSFORM_WORKERS.run(
-                context.image_budget.record_delivered, messages_for_request
-            )
-            await self._requests.persist_image_retirement(context.session, context.image_budget)
         recorder = self._dependencies.usage_recorder
         calibrated = recorder is not None and context.context_usage.calibration is recorder
 
@@ -291,6 +292,29 @@ class ModelStepBoundary:
                 ),
             )
 
+        if (
+            not assistant_message.interrupted
+            and _terminal_outcome_error(
+                terminal_outcome, has_tool_calls=bool(assistant_message.tool_calls)
+            )
+            is None
+        ):
+            budget = context.image_budget
+
+            def record_delivery_and_prepare() -> (
+                tuple[ChatMessage, JsonObject, list[JsonObject], JsonObject, RequestContextEstimate]
+                | None
+            ):
+                budget.record_delivered(messages_for_request)
+                if budget.has_unsaved_pins:
+                    return None
+                return prepare_with_current_capacity()
+
+            prepared = await _CHAT_TRANSFORM_WORKERS.run(record_delivery_and_prepare)
+            if prepared is not None:
+                return prepared
+            # A changed pin keeps its own durable boundary before Context preparation.
+            await self._requests.persist_image_retirement(context.session, budget)
         return await _CHAT_TRANSFORM_WORKERS.run(prepare_with_current_capacity)
 
     def tool_context(

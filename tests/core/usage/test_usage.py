@@ -296,13 +296,14 @@ async def test_token_enrichment_keeps_snapshot_pricing_after_catalog_refresh(tmp
 
 
 @pytest.mark.asyncio
-async def test_accounting_returns_but_never_stores_producer_usage_metadata(recorder):
+@pytest.mark.parametrize("text_size", [20, 8192], ids=["bounded", "large"])
+async def test_accounting_returns_but_never_stores_producer_usage_metadata(recorder, text_size):
     identifier = await recorder.start(model="p/m", kind="chat")
     usage = {
         "input_tokens": 10,
         "output_tokens": 2,
         "context_usage": {"tokens": 8, "estimated": False},
-        "producer_extension": {"text": "not accounting data"},
+        "producer_extension": {"text": "x" * text_size},
     }
     returned = await recorder.finish(identifier, usage)
     assert returned["context_usage"] == usage["context_usage"]

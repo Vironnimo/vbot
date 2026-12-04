@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict, deque
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -122,6 +122,7 @@ from core.sessions import (
 )
 from core.tools import model_tool_name, tool_failure
 from core.usage import request_token_count
+from core.utils.text_memo import TextMemo
 from core.utils.tokens import REPORTED_REASONING_TOKENS_FIELD
 
 INTERRUPTED_TOOL_RESULT_CODE = "result_unavailable"
@@ -259,12 +260,12 @@ def route_effort(
 
 
 class ModelFacingHistory:
-    """Reuse one Run's unchanged, read-only message prefix at the wire boundary."""
+    """Reuse immutable text projections across a Run's outgoing requests."""
 
     def __init__(self) -> None:
-        self._source: list[JsonObject] = []
-        self._projected: list[JsonObject] = []
-        self._shell_name: str | None = None
+        self._masker: SecretMasker | None = None
+        self._memoized_masker = EMPTY_MASKER
+        self._neutralize = TextMemo(neutralize_system_reminder_tags, byte_limit=2 * 1024**2)
 
     def project(
         self,
@@ -274,24 +275,16 @@ class ModelFacingHistory:
         *,
         shell_name: str | None,
     ) -> tuple[list[JsonObject], list[JsonObject]]:
-        if masker:
-            # Masking pairs Tool-call ids across the whole request.
-            self._source = []
-            self._projected = []
-            return model_facing_request(messages, tools, masker, shell_name=shell_name)
-        visible = [message for message in messages if not message.get("programmatic")]
-        shared = 0
-        if shell_name == self._shell_name:
-            for current, previous in zip(visible, self._source, strict=False):
-                if current is not previous:
-                    break
-                shared += 1
-        tail, tools = model_facing_request(visible[shared:], tools, masker, shell_name=shell_name)
-        projected = self._projected[:shared] + tail
-        self._source = visible
-        self._projected = projected
-        self._shell_name = shell_name
-        return projected, tools
+        if masker is not self._masker:
+            self._memoized_masker = masker.memoized_text(byte_limit=4 * 1024**2)
+            self._masker = masker
+        return model_facing_request(
+            messages,
+            tools,
+            self._memoized_masker,
+            shell_name=shell_name,
+            neutralize=self._neutralize,
+        )
 
 
 def model_facing_request(
@@ -300,6 +293,7 @@ def model_facing_request(
     masker: SecretMasker = EMPTY_MASKER,
     *,
     shell_name: str | None = None,
+    neutralize: Callable[[str], str] = neutralize_system_reminder_tags,
 ) -> tuple[list[JsonObject], list[JsonObject]]:
     """Project one Provider request onto what the Model reads.
 
@@ -338,10 +332,10 @@ def model_facing_request(
         changes: JsonObject = {}
         if role == "user":
             if not is_system_reminder_request_message(message):
-                _neutralize_field(message, "content", changes)
+                _neutralize_field(message, "content", changes, neutralize)
         elif role == "assistant":
-            _neutralize_field(message, "content", changes)
-            _neutralize_field(message, "reasoning", changes)
+            _neutralize_field(message, "content", changes, neutralize)
+            _neutralize_field(message, "reasoning", changes, neutralize)
             calls = message.get("tool_calls")
             if isinstance(calls, list):
                 renamed_calls = [
@@ -350,7 +344,7 @@ def model_facing_request(
                 if any(new is not old for new, old in zip(renamed_calls, calls, strict=True)):
                     changes["tool_calls"] = renamed_calls
         elif role == "tool":
-            _neutralize_field(message, TOOL_RESULT_CONTENT_BLOCKS_FIELD, changes)
+            _neutralize_field(message, TOOL_RESULT_CONTENT_BLOCKS_FIELD, changes, neutralize)
             message = renamed(message)
         projected.append({**message, **changes} if changes else message)
     return projected, [masker.mask_value(renamed(tool), include_keys=True) for tool in tools]
@@ -434,16 +428,18 @@ def _masked_text(value: Any, masker: SecretMasker) -> Any:
     return blocks if changed else value
 
 
-def _neutralize_field(message: JsonObject, key: str, changes: JsonObject) -> None:
+def _neutralize_field(
+    message: JsonObject, key: str, changes: JsonObject, neutralize: Callable[[str], str]
+) -> None:
     """Record ``key`` in ``changes`` when neutralizing its readable text changes it."""
 
     value = message.get(key)
-    neutralized = _neutralized_text(value)
+    neutralized = _neutralized_text(value, neutralize)
     if neutralized is not value:
         changes[key] = neutralized
 
 
-def _neutralized_text(value: Any) -> Any:
+def _neutralized_text(value: Any, neutralize: Callable[[str], str]) -> Any:
     """Neutralize a string, or the ``text`` of each block in a content list.
 
     Other blocks, such as media and native documents, stay unchanged. Returns
@@ -451,7 +447,7 @@ def _neutralized_text(value: Any) -> Any:
     """
 
     if isinstance(value, str):
-        neutralized = neutralize_system_reminder_tags(value)
+        neutralized = neutralize(value)
         if neutralized == value:
             return value
         return (
@@ -465,7 +461,7 @@ def _neutralized_text(value: Any) -> Any:
     changed = False
     for index, block in enumerate(blocks):
         if isinstance(block, dict) and isinstance(text := block.get("text"), str):
-            neutralized = neutralize_system_reminder_tags(text)
+            neutralized = neutralize(text)
             if neutralized != text:
                 blocks[index] = {**block, "text": neutralized}
                 changed = True

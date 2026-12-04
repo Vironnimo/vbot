@@ -179,6 +179,10 @@ class RequestImageBudget:
         budget._delivered.update(self._delivered)
         return budget
 
+    @property
+    def has_unsaved_pins(self) -> bool:
+        return self._unsaved or self._unsaved_delivery
+
     def take_unsaved_pin(self) -> JsonObject | None:
         """Return the pin value once new retirements need persisting, else ``None``."""
         if not self._unsaved:

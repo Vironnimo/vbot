@@ -221,6 +221,38 @@ def _price_with_snapshot(usage: Mapping[str, Any], pricing: TokenPricing) -> dic
     return cost
 
 
+def _small_usage_payload(value: Mapping[str, Any]) -> bool:
+    """Keep arbitrary provider evidence on a worker; ordinary responses are bounded."""
+    budget = 96
+    pending: list[Any] = [value]
+    while pending:
+        item = pending.pop()
+        budget -= 1
+        if budget < 0:
+            return False
+        kind = type(item)
+        if kind is dict:
+            if len(item) * 2 > budget or any(
+                type(key) is not str or len(key) > 1024 for key in item
+            ):
+                return False
+            budget -= len(item)
+            pending.extend(item.values())
+        elif kind is list or kind is tuple:
+            if len(item) > budget:
+                return False
+            pending.extend(item)
+        elif kind is str:
+            if len(item) > 4096:
+                return False
+        elif kind is int:
+            if item.bit_length() > 63:
+                return False
+        elif item is not None and kind is not bool and kind is not float:
+            return False
+    return True
+
+
 def _usage_fields(value: Mapping[str, Any] | None) -> dict[str, Any]:
     """Only normalized accounting metadata crosses this persistence boundary."""
     source = value or {}
@@ -700,7 +732,10 @@ class UsageRecorder:
             normalized = normalize_request_usage(value) if value is not None else None
             return normalized, _usage_fields(normalized)
 
-        usage, incoming = await ledger.database.run_async(prepare, usage)
+        if usage is None or _small_usage_payload(usage):
+            usage, incoming = prepare(usage)
+        else:
+            usage, incoming = await ledger.database.run_async(prepare, usage)
 
         def operation(
             connection: sqlite3.Connection,

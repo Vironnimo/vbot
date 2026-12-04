@@ -78,7 +78,6 @@ from core.providers.errors import (
     ProviderImageLimitError,
     ProviderRequestTooLargeError,
 )
-from core.providers.providers import context_capacity as effective_context_capacity
 from core.runs import (
     MODEL_STEP_USAGE_EVENT,
     QueuedRunItem,
@@ -436,19 +435,12 @@ class AgenticProgression:
                 # Descendants have no private input-delivery boundary. Admit their
                 # Run before automatic Compaction can spend on its first request.
                 await admit_model_request()
-            messages_for_request, request_estimate = await self._model_step._prepare_model_request(
-                context, target, state
-            )
-            context_window = await _CHAT_TRANSFORM_WORKERS.run(
-                self._requests.targets.resolve_context_window, agent, target
-            )
-            context_capacity = (
-                effective_context_capacity(
-                    context_window, target.adapter.input_token_limit(target.model_id)
-                )
-                if context_window is not None
-                else None
-            )
+            (
+                messages_for_request,
+                request_estimate,
+                context_window,
+                context_capacity,
+            ) = await self._model_step._prepare_model_request(context, target, state)
             if (
                 self._compaction_service is not None
                 and overflow_recovery_iteration != run.iteration_count + 1
@@ -484,10 +476,9 @@ class AgenticProgression:
                     (
                         messages_for_request,
                         request_estimate,
+                        _,
+                        context_capacity,
                     ) = await self._model_step._prepare_model_request(context, target, state)
-                    context_capacity = await self._requests.targets.resolve_context_capacity_async(
-                        agent, target
-                    )
 
             # The next ordinal is derived from the canonical completed count.
             # Failed requests therefore do not consume an Iteration number.

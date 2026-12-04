@@ -331,8 +331,8 @@ async def test_user_cancel_before_visible_output_does_not_persist_assistant(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "worker",
-    ["resolve_assistant_file_references", "record_delivered", "prepare_with_current_capacity"],
-    ids=["file-verification", "first-preparation-step", "last-preparation-step"],
+    ["resolve_assistant_file_references", "record_delivery_and_prepare"],
+    ids=["file-verification", "request-preparation"],
 )
 async def test_cancel_during_completed_answer_preparation_preserves_visible_answer(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, worker: str
