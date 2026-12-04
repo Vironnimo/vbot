@@ -2,7 +2,7 @@
 
 Why each sentence of the Agent-facing text the Secrets domain owns exists: the `secrets` Tool (`core/tools/secrets.py`: definition, results, errors), the `## Secrets` System Prompt block and the Secret line format it shares with results and notes, the note `/secret` and its form add to a Session (`core/chat/secret_giving.py`), and the substitution refusals of `core/secrets/agent_secrets.py`. Rules for this file: `.vorch/workflows/domain-map-workflow.md` -> Agent-facing text. Failure codes F1-F6: `tools/agent-facing-text.md` -> Failure modes.
 
-The texts were written with the design of 2026-10-21 and have not yet been checked in real Sessions or an eval; the reasons below are the failures each sentence is meant to prevent.
+The initial wording dates to 2026-10-21. The rows below record the failure each sentence is meant to prevent and observations from Sessions where available.
 
 ## `secrets` Tool definition
 
@@ -46,10 +46,12 @@ The texts were written with the design of 2026-10-21 and have not yet been check
 | list, request and generate results end with `Write a reference where the value belongs; vBot puts the value there, and output shows it to you as the reference.` | Results reach Agents whose System Prompt has no block (Session Secrets, Sub-Agents), so the use rule travels with the Secret. |
 | Source line: `It comes from <source>, which is <state>: ask the user to unlock it in Settings -> Secrets.` | A locked password manager fails at use time; the Agent learns the remedy before it tries. |
 | request stored: `The user stored <NAME>:` / `The user replaced the value of <NAME>:` + line | The outcome and the reference to use, without the value. |
-| request declined: `The user declined to give <NAME>. Continue without it, or ask the user in your reply how to proceed.` | Prevents an immediate second request (F5). |
-| request expired: `Nobody answered the request for <NAME> within 10 minutes, so it was withdrawn. Ask the user in your reply; they can send /secret ...` | The user may have stepped away; the command lets them answer later without a new form. |
-| request on a Channel: `Nothing was requested yet: the user is on <platform>, where vBot cannot show a form. Ask them in your reply to send /secret ... as a message of its own. vBot stores it without showing you the value; you can use it from your next turn.` | Channels have no form; the exact command with the right options saves a round trip, and `next turn` keeps the Agent from waiting in this one. |
-| `no_user`: `Nothing was requested: nobody can answer in this run. Say in your reply or report that you need <NAME> and what for; ...` | Scheduled and other unattended Runs would block 10 minutes for nobody. |
+| request declined: `The user declined the Secret request. Continue without it or ask how to proceed.` | A declined request supplies no credential and does not call for another form (F5). |
+| request expired: `The Secret request expired after 10 minutes without an answer. No Secret was provided.` | A Dev Run mistook a completely masked timeout for a successful grant. The outcome stays readable even when there is no granted name. |
+| private Channel: `No Secret was requested. This private chat cannot show a form.` | Explains why the user has to send a separate message. |
+| group Channel: `No Secret was requested. Ask the user to open this Session in the WebUI and use /secret there.` | A group cannot receive a credential privately. Opening the same Session gives the intended recipient the grant. Older Channel receipts lack the conversation kind and use this path on replay. |
+| Follow-up for a new Secret: `If you still need it, ask the user to choose a new Secret name and send this command as a separate message:` | A name placeholder and the caller's requested fields and lifetime let the user provide a new Secret later. For a replacement, the WebUI hint above lets the user choose the intended Secret. Replaying a command with the old name could overwrite a different account. |
+| `no_user`: `No Secret was requested. Nobody can answer in this run. Report what you need so the user can give it in this Session through the WebUI.` | An unattended Run can report its need without waiting for a form. A grant given in some other Session may be unavailable here. |
 | `secret_from_source`: `Nothing was requested. <NAME> comes from <source>; ask the user ... to correct it there or to unlock it ...` | A source-bound value cannot be replaced through vBot. |
 | `secret_exists` (generate): `Nothing was generated. <NAME> already exists. Use another name, such as <NAME>_NEW, or ask the user to delete <NAME> ...` | Preserves the existing credential and points the Agent to a free name. |
 | generate result: `Generated a N-character password and stored it as <NAME>: ... The user can see the password in Settings -> Secrets.` | The Agent can tell the user where to find the password. The Secret line marks a Session login as `(login, this session)` so the Agent can use it before the Session ends. |

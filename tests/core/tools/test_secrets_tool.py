@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -12,6 +13,7 @@ from typing import Any
 import pytest
 
 from core.chat import ReplySurface
+from core.chat.wire_shaping import model_facing_request
 from core.permissions import PermissionBoundary
 from core.providers.adapter import tool_result_text
 from core.runs import RunKind
@@ -21,7 +23,7 @@ from core.secrets.sources import SourceStatus
 from core.sessions import ChatSessionManager, SessionAddress
 from core.storage import initialize_data_directory
 from core.tools.secrets import register_secrets_tool
-from core.tools.tools import ToolContext, ToolRegistry
+from core.tools.tools import ToolContext, ToolRegistry, tool_success
 from tests.core.secrets.secrets_test_support import data_directory, open_store
 from tests.core.secrets.test_agent_secrets import FakeSource
 from tests.core.tools.tools_test_support import dispatch_as_executor
@@ -48,6 +50,7 @@ class _Tool:
         arguments: dict[str, object],
         *,
         surface: ReplySurface | None = None,
+        run_kind: RunKind = RunKind.USER,
         address: SessionAddress = _ADDRESS,
         subagent_session: bool = False,
         generation_id: str | None = None,
@@ -65,12 +68,17 @@ class _Tool:
             workspace=self.tmp_path,
             vbot_root=self.tmp_path,
             data_root=self.tmp_path,
-            run_kind=RunKind.USER,
-            reply_surface=surface or ReplySurface(kind="webui"),
+            run_kind=run_kind,
+            reply_surface=surface,
             permissions=PermissionBoundary.UNRESTRICTED,
         )
         result = await dispatch_as_executor(self.registry, context, arguments)
-        return bool(result["ok"]), str(tool_result_text(json.dumps(result)))
+        messages, _ = model_facing_request(
+            [{"role": "tool", "name": "secrets", "content": json.dumps(result)}],
+            [],
+            self.secrets.masker_for(address, passed_only=subagent_session),
+        )
+        return bool(result["ok"]), str(tool_result_text(messages[0]["content"]))
 
     async def pending(self, project_id: str | None = None) -> dict[str, object]:
         for _ in range(100):
@@ -152,6 +160,9 @@ async def test_a_requested_secret_reaches_the_agent_only_as_a_reference(tmp_path
     assert tool.secrets.usable(SessionAddress("alpha", "main", "s1")) == []
     ok, listed = await tool.call({"action": "list"})
     assert ok and "- GITHUB (login, this session)" in listed and PASSWORD not in listed
+    assert 'env_keys ["GITHUB"]' in text and 'env_keys ["GITHUB"]' in listed
+    environment = tool.secrets.environment(_ADDRESS, "GITHUB")
+    assert environment is not None and environment[0]["GITHUB_PASSWORD"] == PASSWORD
 
 
 async def test_a_request_ends_declined_or_expired_without_a_secret(tmp_path: Path) -> None:
@@ -160,12 +171,42 @@ async def test_a_request_ends_declined_or_expired_without_a_secret(tmp_path: Pat
     tool.requests.decline(str((await tool.pending())["id"]))
     ok, declined = await call
 
-    expiring = _Tool(tmp_path / "other", timeout=0.01)
-    ok_expired, expired = await expiring.call({"action": "request", "name": "API"})
+    expiring = _Tool(tmp_path / "other", timeout=0)
+    ok_expired, expired = await expiring.call(
+        {"action": "request", "name": "API", "kind": "login", "lifetime": "once"}
+    )
 
-    assert ok and "declined" in declined
-    assert ok_expired and "/secret API <value>" in expired
+    assert ok and "declined" in declined and "API" not in declined
+    assert ok_expired and "expired" in expired and "API" not in expired
+    assert "/secret <name> --once --kind login --user <username> <password>" in expired
     assert tool.secrets.all() == [] and expiring.requests.list() == []
+
+    login = expiring.secrets.create(
+        name="API", kind="login", values={"password": PASSWORD}, agents=["main"], actor="user"
+    )
+    ok, replacement = await expiring.call({"action": "request", "name": "API", "lifetime": "once"})
+    assert ok and "expired" in replacement and "WebUI" in replacement
+    assert "/secret API" not in replacement and "--once" not in replacement
+    history = [
+        {
+            "role": "tool",
+            "name": "secrets",
+            "content": json.dumps(tool_success({"content": replacement})),
+        }
+    ]
+    expiring.secrets.delete(login.id, actor="user")
+    for has_namesake in (False, True):
+        if has_namesake:
+            expiring.secrets.create(
+                name="API",
+                kind="login",
+                values={"password": "second-account-password"},
+                agents=["main"],
+                actor="user",
+            )
+        [replayed], _ = model_facing_request(history, [], expiring.secrets.masker_for(_ADDRESS))
+        body = tool_result_text(replayed["content"])
+        assert "expired" in body and "API" not in body and "<username>" not in body
 
 
 async def test_a_channel_user_gets_the_command_instead_of_a_form(tmp_path: Path) -> None:
@@ -182,7 +223,16 @@ async def test_a_channel_user_gets_the_command_instead_of_a_form(tmp_path: Path)
         {"action": "request", "name": "CODE", "lifetime": "once"}, surface=telegram
     )
 
-    assert ok and "/secret CODE --once <value>" in text
+    assert ok and "/secret <name> --once <value>" in text and "CODE" not in text
+    ok, group = await tool.call(
+        {"action": "request", "name": "CODE"}, surface=replace(telegram, conversation_kind="group")
+    )
+    assert ok and "WebUI" in group and "<value>" not in group
+    ok, unattended = await tool.call(
+        {"action": "request", "name": "CODE", "kind": "text"}, run_kind=RunKind.CRON
+    )
+    assert not ok and "no_user" in unattended and "CODE" not in unattended
+    assert "WebUI" in unattended and "<value>" not in unattended
     assert tool.requests.list() == []
 
 
