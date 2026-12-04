@@ -30,6 +30,7 @@ from core.search_config import (
     WEB_SEARCH_PROVIDER_TAVILY,
     fallback_provider_error,
 )
+from core.tools._tool_display import _builtin_display
 from core.tools._web_search_arguments import (
     RECENCY_VALUES,
     normalize_web_search_arguments,
@@ -756,7 +757,7 @@ def register_web_search_tool(
         argument_normalizer=_normalize_web_search_arguments,
         result_schema={"type": "object", "required": ["content"]},
         definition_profile_resolver=_definition_profile_resolver(settings_resolver),
-        display=ToolDisplay(parts_builder=_display_parts),
+        display=_builtin_display(ToolDisplay(parts_builder=_display_parts), "arguments_only"),
         parallel_safe=True,
     )
 

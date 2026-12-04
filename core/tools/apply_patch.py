@@ -30,6 +30,7 @@ from core.tools._patch_requests import (
 from core.tools._patch_syntax import _HEADER, _Operation, _PatchError, quoted
 from core.tools._permission_preflight import authorize_paths
 from core.tools._ssh_files import SshFile, SshFiles, file_access
+from core.tools._tool_display import _builtin_display
 from core.tools.arguments import TEXT_LINE_BREAK, split_text_lines
 from core.tools.contracts import ToolContractError
 from core.tools.file_state import FileReadState
@@ -258,8 +259,13 @@ def register_apply_patch_tool(registry: ToolRegistry, *, file_state: FileReadSta
         unadvertised_parameters=PATCH_HIDDEN_PARAMETERS,
         secret_sinks={"patch": "files", "edits": "files", "content": "files"},
         result_schema={"type": "object", "required": ["content"]},
-        display=ToolDisplay(
-            parts_builder=_display_parts, hidden_argument_keys=_HIDDEN_ARGUMENT_KEYS, details=True
+        display=_builtin_display(
+            ToolDisplay(
+                parts_builder=_display_parts,
+                hidden_argument_keys=_HIDDEN_ARGUMENT_KEYS,
+                details=True,
+            ),
+            "arguments_only",
         ),
     )
 

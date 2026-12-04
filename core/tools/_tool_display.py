@@ -439,12 +439,13 @@ class ToolDisplay:
         return _normalize_display_summary(self.summary_separator.join(parts))
 
 
-type _BuiltinDisplayMode = Literal["memory", "argument_paths"]
+type _BuiltinDisplayMode = Literal["memory", "argument_paths", "arguments_only"]
 # Key by identity: ToolDisplay is a public value type. Replacing a builder on a
 # copied profile (or using its registry name) must never inherit this declaration.
 _builtin_profiles: dict[_BuiltinDisplayMode, WeakValueDictionary[int, ToolDisplay]] = {
     "memory": WeakValueDictionary(),
     "argument_paths": WeakValueDictionary(),
+    "arguments_only": WeakValueDictionary(),
 }
 
 

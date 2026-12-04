@@ -33,6 +33,7 @@ from core.tools import (
     tool_failure,
     tool_success,
 )
+from core.tools._tool_display import _builtin_display
 from core.tools.model_names import SHELL_MODEL_NAME
 from tests.core.chat.tool_dispatch_test_support import (
     ToolDispatchHarness,
@@ -549,7 +550,13 @@ async def test_discovered_keys_in_failures_and_display_are_captured_or_withheld(
     if not store_available:
         monkeypatch.setattr(store, "update", fail)
     tools.register(
-        "probe", "Probe.", {"type": "object"}, handler, display=ToolDisplay(details=True)
+        "probe",
+        "Probe.",
+        {"type": "object"},
+        handler,
+        display=_builtin_display(
+            ToolDisplay(summary_builder=lambda _: "Probe", details=True), "arguments_only"
+        ),
     )
     harness = ToolDispatchHarness(tmp_path, tools)
     dispatched = await harness.dispatch([call("probe")])
