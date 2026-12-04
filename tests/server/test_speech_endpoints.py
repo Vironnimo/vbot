@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import io
 import json
 import struct
+import threading
 from collections.abc import AsyncGenerator, Callable
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, override
+from typing import Any, cast, override
 
 import httpx
 import pytest
+import respx
 from fastapi.testclient import TestClient  # type: ignore[import-not-found]
 from starlette.requests import ClientDisconnect  # type: ignore[import-not-found]
 
@@ -24,21 +27,144 @@ from core.model_tasks import (
     SpeechConfigurationError,
     SpeechError,
     SpeechExecutionError,
+    SpeechService,
     SpeechSynthesisResult,
     SpeechTranscriptionResult,
     SpeechUnsupportedTargetError,
+    TaskModelBinding,
 )
 from core.model_tasks.speech_input import SpeechInputError
 from core.model_tasks.speech_playback import PLAYBACK_MEDIA_TYPE, SpeechPlaybackStore
 from core.model_tasks.speech_types import SpeechAudioChunk, SpeechBusyError
+from core.providers.task_client import TaskClientRuntime
+from desktop.speech.capture import encode_wav
+from desktop.speech.server_client import SpeechServerClient
 from server._request_bodies import JSON_REQUEST_BODY_MAX_BYTES
 from server._speech_routes import _stream_speech, _stream_synthesis
 from server.app import create_app
 from server.events import ServerEventBus
+from tests.core.model_tasks.test_speech_providers import OPENAI_BASE, OPENROUTER_BASE
+from tests.core.model_tasks.test_speech_providers import _client as speech_provider_client
+from tests.core.model_tasks.test_task_execution import _StubModelTasks
+from tests.desktop.speech.speech_test_support import uploaded_audio_part
 from tests.server.app_test_support import ServerStubRuntime
 
 _AUDIO_FILE = {"file": ("clip.webm", b"audio", "audio/webm")}
 _NDJSON = {"Accept": "application/x-ndjson"}
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    ("provider_id", "convert_to", "upload_as", "reject", "formats"),
+    [
+        ("openrouter", "wav", "wav", None, ["wav"]),
+        ("openrouter", "flac", "wav", None, ["flac"]),
+        ("openrouter", "flac", "wav", "flac", ["flac", "wav"]),
+        ("openrouter", "wav", "wav", "wav", ["wav", "flac"]),
+        ("gateway", "flac", "wav", None, ["wav"]),
+        ("openrouter", "wav", "flac", None, ["flac"]),
+    ],
+    ids=["custom-wav", "verified", "flac-retry", "wav-retry", "unverified", "direct-flac"],
+)
+def test_desktop_transcription_preserves_native_audio_across_the_provider_wire(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    provider_id: str,
+    convert_to: str,
+    upload_as: str,
+    reject: str | None,
+    formats: list[str],
+) -> None:
+    import soundfile
+
+    runtime = ServerStubRuntime(tmp_path / "data", speech_upload_max_size_bytes=1_000_000)
+    runtime.storage.update_settings_sections({"debug": {"enabled": True}})
+    debug = SpeechDebugStore(runtime.storage.data_dir, runtime.storage.load_debug_settings)
+    binding = TaskModelBinding("speech_to_text", f"{provider_id}/test-stt::api-key")
+    service = SpeechService(
+        _StubModelTasks(binding),
+        cast(TaskClientRuntime, runtime),
+        runtime.storage.data_dir,
+        transcription_audio_getter=lambda: {
+            "transcription_audio": {
+                "profile": "custom",
+                "format": convert_to,
+                "sample_rate_hz": 16_000,
+            }
+        },
+        debug_recordings=debug,
+    )
+    runtime.speech = service
+    provider = speech_provider_client(provider_id, "test-stt")
+    monkeypatch.setattr(type(provider), "from_runtime", lambda *_args, **_kwargs: provider)
+    forwarded: list[tuple[str, bytes]] = []
+
+    def provider_reply(request: httpx.Request) -> httpx.Response:
+        if provider_id == "openrouter":
+            payload = json.loads(request.content)["input_audio"]
+            audio_format = payload["format"]
+            audio = base64.b64decode(payload["data"])
+        else:
+            media_type, audio = uploaded_audio_part(request)
+            audio_format = media_type.removeprefix("audio/")
+        forwarded.append((audio_format, audio))
+        if audio_format == reject:
+            return httpx.Response(415, json={"error": {"message": "Unsupported audio format"}})
+        return httpx.Response(200, json={"text": "hello"})
+
+    endpoint = OPENROUTER_BASE if provider_id == "openrouter" else OPENAI_BASE
+    respx.post(f"{endpoint}/audio/transcriptions").mock(side_effect=provider_reply)
+
+    pcm = (struct.pack("<4h", -32768, 32767, 241, -132) + bytes(248)) * 750
+    wav = encode_wav(pcm, 48_000)
+    audio = wav
+    if upload_as == "flac":
+        buffer = io.BytesIO()
+        with soundfile.SoundFile(buffer, "w", 48_000, 1, subtype="PCM_16", format="FLAC") as file:
+            file.buffer_write(pcm, dtype="int16")
+        audio = buffer.getvalue()
+
+    with TestClient(create_app(runtime=runtime)) as server:
+        uploads: list[bytes] = []
+
+        def forward(request: httpx.Request) -> httpx.Response:
+            media_type, uploaded = uploaded_audio_part(request)
+            assert media_type == "audio/flac"
+            uploads.append(uploaded)
+            response = server.post(
+                request.url.path,
+                content=request.content,
+                headers={"Content-Type": request.headers["content-type"]},
+            )
+            return httpx.Response(response.status_code, content=response.content)
+
+        assert server.portal is not None
+        try:
+            with SpeechServerClient(
+                "http://remote.test",
+                cancel=threading.Event(),
+                transport=httpx.MockTransport(forward),
+            ) as desktop:
+                transcript = desktop.transcribe(
+                    audio, filename=f"command.{upload_as}", media_type=f"audio/{upload_as}"
+                )
+            assert transcript == "hello"
+            (uploaded,) = uploads
+            assert len(uploaded) < len(wav)
+            assert [audio_format for audio_format, _ in forwarded] == formats
+            for audio_format, provider_audio in forwarded:
+                if audio_format == "flac":
+                    assert provider_audio == uploaded
+                with soundfile.SoundFile(io.BytesIO(provider_audio)) as recording:
+                    assert (recording.samplerate, recording.channels) == (48_000, 1)
+                    assert recording.buffer_read(recording.frames, dtype="int16") == pcm
+
+            (capture,) = server.portal.call(debug.list_async)
+            response = server.get(f"/api/debug/speech/{capture['recording_id']}/audio")
+            assert response.headers["content-type"] == "audio/flac"
+            assert response.content == uploaded
+        finally:
+            server.portal.call(service.aclose)
 
 
 def test_transcription_ticket_recovers_stream_result_without_another_inference(

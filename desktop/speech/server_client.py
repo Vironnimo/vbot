@@ -83,6 +83,7 @@ _UPLOAD_LIMIT_SETTING_PATH = "speech.upload_max_size_bytes"
 _SPEECH_TO_TEXT_TASK = "speech_to_text"
 _RESPONSE_PREVIEW_CHARS = 300
 _MIN_LOSSLESS_UPLOAD_BYTES = 32 * 1024
+_WAV_TRANSPORT_MEDIA_TYPE = "audio/flac; vbot-source=pcm16-wav"
 
 
 class SpeechServerError(RuntimeError):
@@ -336,7 +337,7 @@ class SpeechServerClient:
                 audio, filename, media_type = (
                     compressed,
                     f"{filename.rsplit('.', 1)[0]}.flac",
-                    "audio/flac",
+                    _WAV_TRANSPORT_MEDIA_TYPE,
                 )
         response = self._post(
             _TRANSCRIBE_PATH,

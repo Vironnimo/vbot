@@ -259,7 +259,9 @@ class SpeechService:
                     target_ref,
                     usage_observer=usage,
                 )
-                return await self._transcribe_provider(provider_client, attempt, audio, progress)
+                return await self._transcribe_provider(
+                    provider_client, attempt, audio, media_type, progress
+                )
             except SpeechError:
                 raise
             except ProviderOutcomeUnknownError as exc:
@@ -292,6 +294,7 @@ class SpeechService:
         provider_client: ProviderSpeechClient,
         attempt: TaskAttempt,
         audio: bytes,
+        source_media_type: str,
         progress: SpeechProgress | None,
     ) -> SpeechTranscriptionResult:
         policy = provider_client.transcription_input_policy()
@@ -307,7 +310,7 @@ class SpeechService:
             if progress is not None:
                 progress.update("preparing")
             prepared = await self._prepare_input(
-                audio, replace(policy, rejected_formats=frozenset(rejected))
+                audio, source_media_type, replace(policy, rejected_formats=frozenset(rejected))
             )
             if self._closed:
                 raise SpeechConfigurationError("Speech service is closed")
@@ -339,7 +342,7 @@ class SpeechService:
             return result
 
     async def _prepare_input(
-        self, audio: bytes, policy: TranscriptionInputPolicy
+        self, audio: bytes, source_media_type: str, policy: TranscriptionInputPolicy
     ) -> PreparedTranscriptionAudio:
         cancelled = threading.Event()
 
@@ -353,6 +356,7 @@ class SpeechService:
                 audio,
                 self._transcription_audio_getter(),
                 policy,
+                source_media_type=source_media_type,
                 check_cancel=check_cancel,
             )
         )

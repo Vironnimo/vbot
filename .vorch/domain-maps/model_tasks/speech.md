@@ -67,6 +67,15 @@ Unsupported sources, mixed audio/video containers, and originals over the target
 byte budget use the configured WAV/FLAC conversion. No HTTP request is sent if
 validation or required conversion fails.
 
+Desktop can wrap native PCM16 WAV for upload with the multipart file media type
+`audio/flac; vbot-source=pcm16-wav`. After recognizing a single compatible PCM16
+FLAC stream, Provider preparation applies the original WAV's routing rules.
+It restores WAV with the original rate and channels for Custom WAV, routes without
+automatic FLAC support, or a confirmed FLAC rejection, when the WAV fits the target
+limit. Routes that prefer FLAC can send the compressed upload bytes directly.
+The media-type parameter is an upload hint. Codec and layout recognition still
+come from the audio stream. Ordinary FLAC uploads follow the usual format policy.
+
 When HTTP 400, 415 or 422 explicitly rejects the prepared audio format, the same
 STT target can receive the configured WAV/FLAC conversion and then the remaining
 supported lossless format. A WAV repacked by the server can be retried as the

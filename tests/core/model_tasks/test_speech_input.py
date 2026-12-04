@@ -71,7 +71,8 @@ def test_original_container_is_preserved_only_when_its_actual_type_is_accepted(
     prepared = prepare_transcription_audio(
         original,
         {"transcription_audio": {"format": "flac", "sample_rate_hz": _RATE}},
-        TranscriptionInputPolicy(frozenset({"webm", "m4a", "flac"})),
+        TranscriptionInputPolicy(frozenset({"webm", "m4a", "wav", "flac"})),
+        source_media_type="audio/flac; vbot-source=pcm16-wav",
     )
 
     assert prepared.filename == f"recording.{expected_format}"
@@ -111,7 +112,7 @@ def test_pcm16_transfer_shrinks_only_when_allowed_and_preserves_samples(case: st
         assert (stream.sample_rate, stream.channels) == (44_100, channels)
         assert b"".join(frame.to_ndarray().tobytes() for frame in recording.decode(audio=0)) == pcm
 
-    wav_only = replace(policy, rejected_formats=frozenset({"flac"}))
+    wav_only = replace(policy, max_audio_bytes=len(wav), rejected_formats=frozenset({"flac"}))
     retry = prepare_transcription_audio(prepared.audio, profile, wav_only)
     assert retry.filename == "recording.wav"
     with wave.open(io.BytesIO(retry.audio), "rb") as recording:

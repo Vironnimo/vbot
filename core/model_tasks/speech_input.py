@@ -26,6 +26,7 @@ MAX_TRANSCRIPTION_SECONDS = 30 * 60
 _MAX_FRAME_BYTES = 16 * 1024 * 1024
 _MIN_LOSSLESS_TRANSFER_BYTES = 128 * 1024
 _PCM16_LAYOUTS = {"1 channels": "mono", "2 channels": "stereo", "mono": "mono", "stereo": "stereo"}
+_WAV_TRANSPORT_MEDIA_TYPE = "audio/flac; vbot-source=pcm16-wav"
 
 
 class SpeechInputError(SpeechError, ValueError):
@@ -247,6 +248,7 @@ def prepare_transcription_audio(
     speech_settings: Mapping[str, Any],
     policy: TranscriptionInputPolicy,
     *,
+    source_media_type: str = "",
     check_cancel: Callable[[], None] | None = None,
 ) -> PreparedTranscriptionAudio:
     """Validate the recording and choose a supported Provider representation."""
@@ -262,10 +264,41 @@ def prepare_transcription_audio(
     )
     compatibility = profile.get("profile") == TRANSCRIPTION_AUDIO_PROFILE_COMPATIBILITY
     accepted = policy.accepted_formats - policy.rejected_formats
+    flac_for_wav = (
+        policy.prefer_flac
+        and "flac" in accepted
+        and (compatibility or profile.get("format") != "wav")
+    )
     try:
         with av.open(io.BytesIO(audio), mode="r") as container:
             source_format = _source_format(container, audio)
+            # Desktop wraps native WAV in FLAC for transport. A confirmed PCM16
+            # stream can be sent as native WAV without running the fallback profile.
+            transport_wav = source_media_type.strip().lower() == _WAV_TRANSPORT_MEDIA_TYPE
             if (
+                source_format == "flac"
+                and "wav" in accepted
+                and (
+                    (transport_wav and not flac_for_wav)
+                    or (compatibility and "flac" in policy.rejected_formats)
+                )
+                and (layout := _pcm16_layout(container)) is not None
+            ):
+                try:
+                    with closing(_validated_frames(container, check_cancel)) as frames:
+                        return _encode(
+                            frames,
+                            "wav",
+                            container.streams.audio[0].sample_rate,
+                            layout,
+                            policy.max_audio_bytes,
+                            check_cancel,
+                        )
+                except _ConvertedAudioTooLargeError:
+                    # The exact PCM fits only in FLAC. Start over for the
+                    # configured WAV conversion, which may fit after resampling.
+                    container.seek(0)
+            elif (
                 source_format is not None
                 and source_format in accepted
                 and len(audio) <= policy.max_audio_bytes
@@ -273,10 +306,8 @@ def prepare_transcription_audio(
                 with closing(_validated_frames(container, check_cancel)) as frames:
                     if (
                         source_format == "wav"
-                        and policy.prefer_flac
-                        and "flac" in accepted
+                        and flac_for_wav
                         and len(audio) >= _MIN_LOSSLESS_TRANSFER_BYTES
-                        and (compatibility or profile.get("format") != "wav")
                         and (layout := _pcm16_layout(container)) is not None
                     ):
                         try:
@@ -301,28 +332,6 @@ def prepare_transcription_audio(
                     for _frame in frames:
                         pass
                 return _prepared(audio, source_format)
-
-            if (
-                source_format == "flac"
-                and "flac" in policy.rejected_formats
-                and "wav" in accepted
-                and compatibility
-                and (layout := _pcm16_layout(container)) is not None
-            ):
-                try:
-                    with closing(_validated_frames(container, check_cancel)) as frames:
-                        return _encode(
-                            frames,
-                            "wav",
-                            container.streams.audio[0].sample_rate,
-                            layout,
-                            policy.max_audio_bytes,
-                            check_cancel,
-                        )
-                except _ConvertedAudioTooLargeError:
-                    # The exact PCM fits only in FLAC. Start over for the
-                    # configured WAV conversion, which may fit after resampling.
-                    container.seek(0)
             return _convert(container, profile, policy, check_cancel)
     except _ConvertedAudioTooLargeError as error:
         raise SpeechInputError(str(error), too_large=True) from error
@@ -387,8 +396,10 @@ def _encode(
     import av
 
     output = _LimitedOutput(limit_bytes)
-    # FLAC normally reserves 8 KiB for tags that speech uploads never add.
-    options = {"metadata_header_padding": "0"} if audio_format == "flac" else {}
+    # Omit FLAC tag padding and WAV's encoder tag so they do not consume the upload budget.
+    options = (
+        {"metadata_header_padding": "0"} if audio_format == "flac" else {"fflags": "+bitexact"}
+    )
     try:
         with av.open(output, mode="w", format=audio_format, options=options) as encoded:
             codec = {"wav": "pcm_s16le", "flac": "flac"}[audio_format]

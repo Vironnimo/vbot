@@ -30,6 +30,7 @@ from tests.desktop.speech.speech_test_support import (
     connect_error,
     rpc_error,
     rpc_ok,
+    uploaded_audio_part,
 )
 
 SERVER = "http://127.0.0.1:8421"
@@ -178,14 +179,15 @@ def test_transcribe_uploads_the_recording(make_client: Callable[..., Any], case:
     request = server.requests[0]
     assert str(request.url) == f"{target}/api/speech/transcribe"
     assert request.headers["content-type"].startswith("multipart/form-data")
-    contents = request.content.split(b"\r\n\r\n", 1)[1].rsplit(b"\r\n--", 1)[0]
+    media_type, contents = uploaded_audio_part(request)
     if case != "speech":
         assert b'name="file"; filename="recording.wav"' in request.content
-        assert b"Content-Type: audio/wav" in request.content
+        assert media_type == "audio/wav"
         assert contents == recording
         return
     assert b'name="file"; filename="recording.flac"' in request.content
-    assert b"Content-Type: audio/flac" in request.content
+    assert media_type == "audio/flac"
+    assert b"Content-Type: audio/flac; vbot-source=pcm16-wav\r\n" in request.content
     assert len(request.content) < len(recording)
     with av.open(io.BytesIO(contents), mode="r") as encoded:
         stream = encoded.streams.audio[0]

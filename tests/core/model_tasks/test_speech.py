@@ -294,7 +294,12 @@ async def test_cancelled_audio_preparation_joins_worker_without_sending_to_provi
     loop = asyncio.get_running_loop()
 
     def prepare(
-        audio: bytes, _settings: object, _policy: object, *, check_cancel: Any = None
+        audio: bytes,
+        _settings: object,
+        _policy: object,
+        *,
+        source_media_type: str,
+        check_cancel: Any = None,
     ) -> PreparedTranscriptionAudio:
         loop.call_soon_threadsafe(entered.set)
         try:

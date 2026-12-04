@@ -15,15 +15,16 @@ import io
 import logging
 import threading
 import time
-import wave
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from itertools import pairwise
 from pathlib import Path
 from typing import Any, override
 
+import httpx
 import numpy as np
 import pytest
+import soundfile
 
 from desktop import settings as desktop_settings
 from desktop.speech import server_client as speech_server_client
@@ -45,6 +46,7 @@ from tests.desktop.speech.speech_test_support import (
     Overflow,
     silence,
     tone,
+    uploaded_audio_part,
     wait_until,
 )
 from tests.desktop.wakeword.voice_test_support import (
@@ -314,11 +316,13 @@ class Rig:
         return event
 
 
-def uploaded_wav(content: bytes) -> tuple[int, np.ndarray]:
-    """Return the rate and samples of the WAV inside one multipart upload."""
-    with wave.open(io.BytesIO(content[content.index(b"RIFF") :]), "rb") as wav_file:
-        frames = wav_file.readframes(wav_file.getnframes())
-        return wav_file.getframerate(), np.frombuffer(frames, dtype=np.int16)
+def uploaded_pcm(request: httpx.Request) -> tuple[int, np.ndarray]:
+    """Read the native-rate mono PCM16 samples from a WAV or FLAC upload."""
+    media_type, audio = uploaded_audio_part(request)
+    with soundfile.SoundFile(io.BytesIO(audio)) as recording:
+        assert recording.format == {"audio/wav": "WAV", "audio/flac": "FLAC"}[media_type]
+        assert (recording.channels, recording.subtype) == (1, "PCM_16")
+        return recording.samplerate, recording.read(dtype="int16")
 
 
 def _voice_threads(before: set[threading.Thread]) -> list[str]:
@@ -482,7 +486,7 @@ def test_a_spoken_command_is_recorded_transcribed_and_sent(
     ]
     # The recording start asks the server to load its speech model meanwhile.
     wait_until(lambda: "speech.prepare_transcription" in rig.server.methods)
-    rate, samples = uploaded_wav(rig.server.uploads[0])
+    rate, samples = uploaded_pcm(rig.server.uploads[0])
     assert rate == 16000
     assert int(np.abs(samples.astype(np.int32)).max()) >= 1500
     statuses = rig.sink.statuses
@@ -593,7 +597,7 @@ def test_the_user_stop_ends_the_recording_and_sends_what_was_said(
     rig.sink.wait_for_event("sent")
 
     assert status["state"] == "listening"
-    _, samples = uploaded_wav(rig.server.uploads[0])
+    _, samples = uploaded_pcm(rig.server.uploads[0])
     assert int(np.abs(samples.astype(np.int32)).max()) >= 1500
 
 
@@ -606,7 +610,7 @@ def test_the_upload_budget_ends_a_long_recording(voice_rig: Callable[..., Rig]) 
     rig.sd.feed(tone(2.0, 16000))  # speech without a pause, longer than the budget
     rig.sink.wait_for_event("sent")
 
-    _, samples = uploaded_wav(rig.server.uploads[0])
+    _, samples = uploaded_pcm(rig.server.uploads[0])
     assert budget - 1280 * 3 < samples.nbytes <= budget
 
 
@@ -1388,7 +1392,7 @@ def test_the_echo_stage_is_created_once_and_its_state_is_published(
 
     assert len(stages) == 1
     assert log.count("stage.open:16000") == 2
-    assert uploaded_wav(rig.server.uploads[0])[0] == 48000
+    assert uploaded_pcm(rig.server.uploads[0])[0] == 48000
 
 
 def test_an_unavailable_echo_stage_is_reported_and_not_created_again(
@@ -1456,7 +1460,7 @@ def test_a_slow_echo_stage_does_not_delay_listening(voice_rig: Callable[..., Rig
     rig.sink.wait_for_event("sent")
 
     assert listening["echo_cancellation"] == {"enabled": True, "state": "starting"}
-    assert uploaded_wav(rig.server.uploads[0])[0] == 48000
+    assert uploaded_pcm(rig.server.uploads[0])[0] == 48000
 
 
 # -- Status snapshot -------------------------------------------------------------------------
