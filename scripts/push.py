@@ -50,6 +50,7 @@ if sys.path[:1] != [str(_checkout_root)]:
     sys.path.insert(0, str(_checkout_root))
 
 from cli.application.runtime_sqlite import interpreter_problem  # noqa: E402
+from core.utils.atomic import atomic_write_text  # noqa: E402
 from core.utils.file_lock import acquire_file_lock  # noqa: E402
 from scripts import commit_check  # noqa: E402
 from scripts._worktree_context import WorktreeContext  # noqa: E402
@@ -406,9 +407,10 @@ def run_checks(checkout: Path, log: TextIO) -> list[Step]:
     return steps
 
 
-def _rotate_logs(directory: Path) -> None:
+def _rotate_logs(current: Path) -> None:
     """Keep the newest finished checks. Called under the directory's rotation lock."""
-    finished: list[Path] = []
+    directory = current.parent
+    observed: dict[str, Path] = {}
     for path in directory.glob("push-*.log"):
         if not _PUSH_LOG.fullmatch(path.name):
             continue
@@ -423,8 +425,24 @@ def _rotate_logs(directory: Path) -> None:
         else:
             # Closing the descriptor above releases a dead or finished run's lease.
             marker.unlink()
-        finished.append(path)
-    finished.sort(key=lambda path: (path.stat().st_mtime_ns, path.name))
+        observed[path.name] = path
+    # Two closes can have the same filesystem timestamp, or the clock can move.
+    # Preserve the order observed under the lock across separate push processes.
+    order = directory / "completed"
+    try:
+        previous = order.read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        previous = []
+    latest = observed.pop(current.name, None)
+    finished = [observed.pop(name) for name in previous if name in observed]
+    # These writers ended without recording a finish, e.g. after a process kill.
+    finished.extend(
+        sorted(observed.values(), key=lambda path: (path.stat().st_mtime_ns, path.name))
+    )
+    if latest is not None:
+        finished.append(latest)
+    # Publish before pruning so an interrupted rotation can retry its oldest logs.
+    atomic_write_text(order, "".join(f"{path.name}\n" for path in finished))
     for old in finished[:-LOGS_KEPT]:
         try:
             old.unlink()
@@ -457,10 +475,7 @@ def _push_log(root: Path, commit: str) -> Iterator[tuple[Path, TextIO]]:
             with _held_file_lock(lock_path):
                 files.close()
                 try:
-                    # Retain a long-running check by when it finished, even if its
-                    # last step wrote its output before checkout cleanup.
-                    os.utime(path)
-                    _rotate_logs(directory)
+                    _rotate_logs(path)
                 except OSError as exc:
                     print(f"note: push log cleanup will retry next time: {exc}", file=sys.stderr)
 

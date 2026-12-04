@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import tarfile
 from collections.abc import Callable
+from contextlib import ExitStack
 from pathlib import Path
 from typing import TextIO
 
@@ -91,9 +92,17 @@ def _fake_checks(
 def test_push_log_rotation_preserves_live_checks_and_other_logs(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(push, "LOGS_KEPT", 1)
+    monkeypatch.setattr(push, "LOGS_KEPT", 2)
     commit = _git(repo, "rev-parse", "HEAD")
-    with push._push_log(repo, commit) as (live, writer):
+    with ExitStack() as exits:
+        runs = {}
+        for _ in range(3):
+            lifetime = exits.enter_context(ExitStack())
+            path, log = lifetime.enter_context(push._push_log(repo, commit))
+            runs[path] = (lifetime, log)
+        # Finish in reverse filename order, with identical filesystem timestamps.
+        first, second, live = sorted(runs, reverse=True)
+        writer = runs[live][1]
         writer.write("still checking\n")
         writer.flush()
         # The process that owned this log exited before removing its lease.
@@ -105,8 +114,9 @@ def test_push_log_rotation_preserves_live_checks_and_other_logs(
         ci = live.parent / "push-ci.log"
         legacy.touch()
         ci.touch()
-        with push._push_log(repo, commit) as (first, _log):
-            assert first != live
+        for path in (first, second):
+            runs[path][0].close()
+            os.utime(path, (2, 2))
         assert live.read_text(encoding="utf-8") == "still checking\n"
         assert first.is_file()
         assert not interrupted.exists()
@@ -115,7 +125,7 @@ def test_push_log_rotation_preserves_live_checks_and_other_logs(
         writer.flush()
         os.utime(live, (1, 1))
     assert live.read_text(encoding="utf-8") == "still checking\nfinished\n"
-    assert not first.exists()
+    assert second.exists() and not first.exists()
     assert legacy.exists() and ci.exists()
 
 
