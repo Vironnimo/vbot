@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import os
-import shutil
+import logging
 import sys
 from collections.abc import Awaitable, Callable, Container, Coroutine, Iterable, Mapping
 from dataclasses import dataclass
@@ -25,11 +24,6 @@ from core.secrets.agent_secrets import (
 )
 from core.sessions import SessionAddress
 from core.tools._permission_preflight import authorize_command
-from core.tools._powershell import (
-    PowerShellRequest,
-    powershell_bootstrap,
-    powershell_request,
-)
 from core.tools._shell_arguments import (
     SHELL_UNADVERTISED_PARAMETERS,
     _parse_call,
@@ -45,6 +39,15 @@ from core.tools._shell_arguments import (
 )
 from core.tools._shell_call_result import background_result, shell_result, waited_hint
 from core.tools._shell_display import shell_detail_blocks
+from core.tools._shell_launch import (
+    HostShellMissingError,
+    HostShellStart,
+    PowerShellAccessError,
+    host_shell_start,
+    ssh_shell_start,
+)
+from core.tools._shell_launch import check_ssh_workdir as check_ssh_workdir
+from core.tools._shell_launch import powershell_executable as powershell_executable
 from core.tools._shell_results import (
     COMMAND_STATUS_NOTE_MARKER,
     COMMAND_STATUS_TOOL_NAMES,
@@ -90,12 +93,12 @@ from core.tools.tools import (
     JsonObject,
     ToolContext,
     ToolDisplay,
+    ToolNotAllowedError,
     ToolPromptBlockRegistry,
     ToolRegistry,
     tool_failure,
 )
 from core.tools.update_handoff import UpdateHandoffGrant, UpdateHandoffs, issue_for_tool_context
-from core.utils.file_status import is_file_strict
 from core.utils.logging import get_logger
 from core.utils.surrogates import replace_lone_surrogates
 
@@ -111,7 +114,6 @@ from ._shell_definition import (
 )
 
 if TYPE_CHECKING:
-    from core.computers.ssh import SshDirectory
     from core.subagents import SubAgentTree
     from core.tools.shell_cli import ShellCliAccess, ShellCliGrant
 
@@ -163,156 +165,6 @@ class _ShellPermissionEnvironment:
         )
 
 
-@dataclass(frozen=True)
-class HostShellStart:
-    """How a command's host shell starts, without input or terminal."""
-
-    argv: list[str]
-    env: dict[str, str]
-    # PowerShell reads this request on its execution host before running the command.
-    request: bytes | PowerShellRequest | None = None
-    # Whether a shell started before the call can serve it (``CommandManager.launch``).
-    warm: bool = True
-
-
-class HostShellMissingError(Exception):
-    """This host has no shell to run commands in; the message names it, without a final period."""
-
-
-class PowerShellAccessError(OSError):
-    """No usable pwsh was found and at least one PATH candidate was inaccessible."""
-
-
-def powershell_executable(search_path: str | None) -> Path | None:
-    """The native PowerShell 7 executable in an absolute directory on *search_path*.
-
-    The Shell Tool and Permission Rules use the same lookup. A bare-name
-    lookup on Windows can select a file in the server's working directory.
-    """
-    name = "pwsh.exe" if sys.platform == "win32" else "pwsh"
-    unavailable: OSError | None = None
-    for entry in os.get_exec_path(None if search_path is None else {"PATH": search_path}):
-        directory = Path(entry)
-        if not directory.is_absolute():
-            continue
-        candidate = directory / name
-        try:
-            if not is_file_strict(candidate):
-                continue
-            if os.access(candidate, os.X_OK):
-                return candidate
-            unavailable = PermissionError(f"Cannot execute {candidate}")
-        except OSError as error:
-            unavailable = error
-    if unavailable is not None:
-        raise PowerShellAccessError(
-            "vBot could not access PowerShell 7 on PATH. Ask the user to check that the "
-            f"vBot server account can find and run {name}."
-        ) from unavailable
-    return None
-
-
-def host_shell_start(
-    command: str,
-    workdir: Path,
-    environment: CommandEnvironment,
-    protected: Iterable[str] = (),
-) -> HostShellStart:
-    """The host shell for *command* in *workdir*, without input or terminal; blocking.
-
-    PowerShell 7 on Windows, bash elsewhere. PowerShell's argv and start
-    environment are the same for every call, so a shell started before the call
-    can serve it: the command, its workdir and the call's layer of the
-    environment travel as the request on stdin. The request cannot carry an
-    empty value, which ``SetEnvironmentVariable`` removes on .NET 8 (pwsh 7.4):
-    a call that sets one starts a shell of its own with its whole environment.
-    *protected* are the folders PowerShell's guards keep besides their own
-    (``_powershell.py``, Guards); bash has no such guards.
-    Raises ``HostShellMissingError`` when this host has no such shell.
-    """
-    complete = environment.complete()
-    if sys.platform == "win32":
-        search_path = next(
-            (value for name, value in complete.items() if name.upper() == "PATH"), None
-        )
-        pwsh = powershell_executable(search_path)
-        if pwsh is None:
-            raise HostShellMissingError("PowerShell 7 (pwsh) is not installed on this host")
-        argv = [str(pwsh), "-NoProfile", "-NonInteractive", "-Command", powershell_bootstrap()]
-        if "" in environment.changes.values():
-            request = powershell_request(command, str(workdir), {}, protected)
-            return HostShellStart(argv, complete, request, warm=False)
-        request = powershell_request(command, str(workdir), environment.changes, protected)
-        return HostShellStart(argv, environment.base, request)
-    # exec searches relative and empty PATH entries from the child's cwd.
-    directory = workdir.absolute()
-    for entry in os.get_exec_path(complete):
-        bash = shutil.which(str(directory / entry / "bash"))
-        if bash is not None:
-            return HostShellStart([bash, "-c", command], complete)
-    raise HostShellMissingError("bash is not installed on this host")
-
-
-def ssh_shell_start(
-    directory: SshDirectory, command: str, cwd: str | None = None
-) -> HostShellStart:
-    """Prepare one remote command with no server-side variables or working paths."""
-    from core.computers.ssh import ssh_client_env
-
-    workdir = directory.resolve_workdir(cwd or ".")
-    if directory.platform == "windows":
-        from core.tools._powershell import remote_powershell_command
-
-        launch, request = remote_powershell_command(
-            command, directory.native_path(workdir), directory.display_path
-        )
-        return HostShellStart(
-            directory.powershell_bootstrap_argv(launch),
-            ssh_client_env(),
-            request,
-            warm=False,
-        )
-    return HostShellStart(directory.shell_argv(command, cwd=workdir), ssh_client_env(), warm=False)
-
-
-def check_ssh_workdir(directory: SshDirectory) -> SshDirectory:
-    """Check both the directory transport and the Windows command runner before binding."""
-    from core.computers._ssh_process import probe_output
-    from core.computers.ssh import SshSetupError, ssh_setup_probe
-
-    target = directory.checked()
-    if target.platform == "windows":
-        with ssh_setup_probe(target.host, step="shell"):
-            start = ssh_shell_start(
-                target,
-                "if ((Get-Command Remove-Item).ImplementingType.Name -eq 'VBotRemoveItem') { "
-                "[Console]::Write('vbot-ssh-guards') }",
-            )
-            if not isinstance(start.request, PowerShellRequest) or start.request.ssh_prefix is None:
-                raise SshSetupError(
-                    "shell",
-                    target.host,
-                    hint=(
-                        "vBot could not prepare its Windows SSH guard check. "
-                        "Check the vBot server installation."
-                    ),
-                )
-            prefix = start.request.ssh_prefix
-            marker = prefix + b"R\r\nvbot-ssh-guards"
-            reply = probe_output(start.argv, request=start.request.data)
-            if reply not in (marker, marker + b"\x1e" + prefix + b"C"):
-                raise SshSetupError(
-                    "shell",
-                    target.host,
-                    hint=(
-                        f"vBot could not confirm the PowerShell command guards on {target.host}. "
-                        "Check that the SSH account can use FullLanguage PowerShell with Add-Type "
-                        "to compile the guards, and check for extra shell startup output."
-                    ),
-                )
-    return target
-
-
 def _check_environment_names(variables: Mapping[str, str], opaque_names: set[str]) -> None:
     from core.permissions.commands.commands import (
         controls_command_analysis,
@@ -357,6 +209,35 @@ async def _revalidate_preparation(
         raise ToolContractError(
             "Permission Rules changed while the command was prepared. Call it again."
         )
+
+
+class _SshOutputAccess:
+    """Fail closed on each output check and report the first operational fault."""
+
+    def __init__(self, context: ToolContext) -> None:
+        self._context = context
+        self._reported_fault = False
+
+    async def allows(self, command_id: str, *, final: bool = False) -> bool:
+        try:
+            await self._context.revalidate_permissions(enforce_cancel=False, force_refresh=final)
+        except Exception as error:
+            level = logging.DEBUG
+            if not self._reported_fault and not isinstance(
+                error, (PermissionDenied, ToolNotAllowedError, ToolContractError)
+            ):
+                self._reported_fault = True
+                level = logging.WARNING if isinstance(error, OSError) else logging.ERROR
+            # Refresh exceptions can carry paths and other private context.
+            _LOGGER.log(
+                level,
+                "Withheld SSH command output (command=%s phase=%s error=%s)",
+                command_id,
+                "final" if final else "live",
+                type(error).__name__,
+            )
+            return False
+        return True
 
 
 class ShellTool:
@@ -406,6 +287,7 @@ class ShellTool:
                     "An SSH command uses the remote account's environment. Set task-specific "
                     "variables in the remote command."
                 )
+        ssh_output = _SshOutputAccess(context) if target is not None else None
         secrets = self._secrets
         confined = context.permissions.restricted
         # A confined command gets a credential vBot knows only as a granted one.
@@ -419,32 +301,10 @@ class ShellTool:
             else {}
         )
 
-        def parse() -> _ShellCall:
-            with argument_shell_name.set(shell_name):
-                return _parse_call(
-                    context,
-                    arguments,
-                    self._projects,
-                    terminal_available=names(TERMINAL_TOOL_NAME),
-                    withheld=withheld,
-                    secret_targets=secret_targets,
-                )
-
-        if target is None:
-            call = await run_tool_worker(parse)
-        else:
-            # Home resolution can open SFTP after waiting for a worker slot.
-            try:
-                call = await run_tool_worker_guarded(context.revalidate_permissions, parse)
-            except _NotStartedError as failure:
-                return failure.result
-            except OSError:
-                return tool_failure(
-                    "command_not_started",
-                    f"{shell_name} was not run: vBot could not finish checking the SSH command "
-                    f"for {target.host}. Try again. If the check fails again, tell the user.",
-                    retryable=True,
-                )
+        try:
+            call = await self._prepare_call(context, arguments, names, withheld, secret_targets)
+        except _NotStartedError as failure:
+            return failure.result
         credential_sources = {name: name for name in call.credential_names}
         for key in call.secret_keys:
             for name, labels in secret_targets[key.upper()].items():
@@ -524,6 +384,7 @@ class ShellTool:
                     withheld,
                     cli_grant,
                     checked_environment,
+                    ssh_output=ssh_output,
                     refresh_environment=context.approval_requested
                     or review is True
                     or bool(call.credential_names or call.secret_keys or call.secret_variables),
@@ -539,19 +400,52 @@ class ShellTool:
             )
         else:
             result = await self._wait(context, call, command_id, names, cli_grant)
-        if target is not None:
-            try:
-                await context.revalidate_permissions(enforce_cancel=False, force_refresh=True)
-            except Exception:
-                # Admission succeeded. Losing access now withholds the output
-                # without implying that the original command is safe to repeat.
-                return tool_failure(
-                    "command_output_withheld",
-                    f"SSH command {command_id} was submitted. Its result is hidden because "
-                    "access could not be confirmed. Check its effects before retrying.",
-                    retryable=False,
-                )
+        if ssh_output is not None and not await ssh_output.allows(command_id, final=True):
+            # The command was submitted. Retrying can repeat its effects.
+            return tool_failure(
+                "command_output_withheld",
+                f"SSH command {command_id} was submitted. Its result is hidden because "
+                "access could not be confirmed. Check its effects before retrying.",
+                retryable=False,
+            )
         return result
+
+    async def _prepare_call(
+        self,
+        context: ToolContext,
+        arguments: JsonObject,
+        names: ToolNames,
+        withheld: Container[str],
+        secret_targets: SecretEnvironmentTargets,
+    ) -> _ShellCall:
+        shell_name = context.model_tool_name(SHELL_TOOL_NAME)
+        target = context.ssh_directory
+
+        def parse() -> _ShellCall:
+            with argument_shell_name.set(shell_name):
+                return _parse_call(
+                    context,
+                    arguments,
+                    self._projects,
+                    terminal_available=names(TERMINAL_TOOL_NAME),
+                    withheld=withheld,
+                    secret_targets=secret_targets,
+                )
+
+        if target is None:
+            return await run_tool_worker(parse)
+        # Home resolution can open SFTP after waiting for a worker slot.
+        try:
+            return await run_tool_worker_guarded(context.revalidate_permissions, parse)
+        except OSError as error:
+            raise _NotStartedError(
+                tool_failure(
+                    "command_not_started",
+                    f"{shell_name} was not run: vBot could not finish checking the SSH command "
+                    f"for {target.host}. Try again. If the check fails again, tell the user.",
+                    retryable=True,
+                )
+            ) from error
 
     async def _scratch(self, context: ToolContext) -> ScratchFolder | None:
         if self._scratch_areas is None:
@@ -687,6 +581,7 @@ class ShellTool:
         cli_grant: ShellCliGrant | None,
         checked: _ShellPermissionEnvironment | None,
         *,
+        ssh_output: _SshOutputAccess | None,
         refresh_environment: bool,
     ) -> str:
         shell_name = context.model_tool_name(SHELL_TOOL_NAME)
@@ -792,11 +687,8 @@ class ShellTool:
                     passed_only=context.subagent_session,
                     growing=True,
                 )
-            if target is not None:
-                try:
-                    await context.revalidate_permissions(enforce_cancel=False)
-                except Exception:
-                    return
+            if ssh_output is not None and not await ssh_output.allows(command_id):
+                return
             await context.emit(
                 TOOL_CALL_OUTPUT_EVENT,
                 {"tool_call_id": context.tool_call_id, "command_id": command_id, "output": output},

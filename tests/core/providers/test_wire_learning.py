@@ -1141,30 +1141,40 @@ async def test_learned_image_format_preserves_pixels_animation_and_source_messag
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("path", "tool_result", "carrier"),
+    ("path", "tool_result", "carrier", "status", "rejection"),
     [
         pytest.param(
             paths.CHAT.streaming(paths.chat_sse),
             False,
             ("messages", 0, "content", 0, "image_url", "url"),
-            id="chat-user-image",
+            400,
+            "Unsupported input image",
+            id="chat-generic-image-rejection",
         ),
         pytest.param(
             paths.PLATFORM,
             True,
             ("input", 1, "output", 1, "image_url"),
+            415,
+            "Unsupported image format: image/webp",
             id="responses-tool-image",
         ),
         pytest.param(
             paths.ZEN_GEMINI,
             False,
             ("contents", 0, "parts", 0, "inlineData"),
+            415,
+            "Unsupported image format: image/webp",
             id="gemini-inline-image",
         ),
     ],
 )
 async def test_lossless_webp_wire_retry_replays_the_png_without_changing_retirement(
-    path: paths.RequestPath, tool_result: bool, carrier: tuple[str | int, ...]
+    path: paths.RequestPath,
+    tool_result: bool,
+    carrier: tuple[str | int, ...],
+    status: int,
+    rejection: str,
 ) -> None:
     import base64
     import io
@@ -1204,7 +1214,7 @@ async def test_lossless_webp_wire_retry_replays_the_png_without_changing_retirem
     with respx.mock, caller_owns_retries():
         route = respx.post(path.url).mock(
             side_effect=[
-                _rejection(415, _error("Unsupported image format: image/webp")),
+                _rejection(status, _error(rejection)),
                 path.success(),
                 path.success(),
             ]

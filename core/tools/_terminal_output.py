@@ -11,7 +11,7 @@ from collections.abc import Awaitable, Callable, Coroutine, Sequence
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from core.secrets._references import EMPTY_MASKER
+from core.secrets._references import EMPTY_MASKER, SecretMasker
 from core.tools._terminal_vt_types import EmulatorUpdate, ScreenObservation
 from core.tools.terminal_backend import TerminalAdapter
 from core.utils.logging import get_logger
@@ -126,29 +126,38 @@ class TerminalOutput:
         limit: int,
         capture_keys: bool = False,
         end: int | None = None,
+        masker: SecretMasker | None = None,
     ) -> TerminalUpdate:
         # Pin the right edge of this result. An acknowledgement can arrive
         # while the worker protects it, including during a completion filter.
+        # A supplied masker is revalidated by the caller with the full snapshot.
         end = self.updates.end if end is None else end
         generation = self.attachment_generation
-        while True:
+        for _ in range(3):
             start = self.delivered_offset
             if start >= end:
                 return TerminalUpdate(text="", start=start, end=start, omitted=False)
-            masker = self._services.masker or EMPTY_MASKER
+            protection = masker if masker is not None else self._services.masker or EMPTY_MASKER
             result = await terminal_mask_workers.run(
                 self.updates.read,
                 start,
-                masker=masker,
+                masker=protection,
                 running=running,
                 limit=limit,
                 capture_keys=capture_keys,
                 end=end,
             )
             if generation != self.attachment_generation or (
-                self.delivered_offset == start and (self._services.masker or EMPTY_MASKER) is masker
+                self.delivered_offset == start
+                and (
+                    masker is not None
+                    or protection.same_terminal_protection(self._services.masker or EMPTY_MASKER)
+                )
             ):
                 return result
+        # A continuously changing policy cannot safely advance the output cursor.
+        start = self.delivered_offset
+        return TerminalUpdate(text="", start=start, end=start, omitted=True)
 
     def remember_view(self, view: ScreenObservation, *, alternate: bool) -> None:
         self.last_view = (view.signature, _seen_through(view, alternate=alternate))
@@ -216,6 +225,7 @@ class TerminalOutput:
         start_line: int | None,
         incomplete_output: bool,
         generation: int,
+        masker: SecretMasker,
         incremental: bool = False,
     ) -> dict[str, Any]:
         """Return protected new PTY output or an explicit screen/history observation.
@@ -232,11 +242,13 @@ class TerminalOutput:
         can_acknowledge = incremental or (self.current and self.failure is None)
         signature = None
         seen_line = self.seen_line or 0
-        masker = self._services.masker or EMPTY_MASKER
         display: dict[str, Any]
         if incremental:
             update = await self.read_update(
-                running=not info.finished, limit=_TOOL_UPDATE_CHARS, capture_keys=True
+                running=not info.finished,
+                limit=_TOOL_UPDATE_CHARS,
+                capture_keys=True,
+                masker=masker,
             )
             display = {"update": update}
             end = update.end

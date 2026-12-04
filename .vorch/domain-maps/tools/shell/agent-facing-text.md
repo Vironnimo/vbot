@@ -11,6 +11,7 @@ Eval 2026-11-16 (`vBot-data/dev/evals/shell-guards-20261116`): five goals with o
 | Text | Failure it prevents | Evidence |
 |---|---|---|
 | Output (Windows), ParserError before execution: `The variable '$NAME' cannot be retrieved because it has not been set.` | A never-assigned PowerShell variable expands to an empty target; the command must run nothing (F4). Uses strict mode's own message and the variable's position. | User decision 2026-11-16; real-pwsh regressions in `test_powershell.py`. |
+| `powershell was not run: vBot could not load its PowerShell command guards. Tell the user.` | The command had no effects. Its runner needs operator attention before retrying (F4, F5). | Guard-import fault injection through the real bootstrap. |
 | Guard hints: `Nothing ran.` | The failure happened before every statement, so earlier writes and deletes also had no effect (F4). | Same decision; parser check precedes execution. |
 | Bash assignment hint: `` `NAME=value` assigns nothing in PowerShell: write `$NAME = 'value'`.`` | The Agent must fix the assignment instead of retrying with the same empty variable (F3, F5). | Same decision; correlated `NAME=` and unassigned-variable error. |
 | Environment hint: ``$NAME is not a PowerShell variable: the environment variable is `$env:NAME`.`` | The Agent used an environment variable through bash syntax (F3, F5). Offered when the server environment has that name. | Same decision; hint tests cover inherited environment names. |

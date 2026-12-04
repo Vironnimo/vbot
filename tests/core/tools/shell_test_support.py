@@ -239,7 +239,12 @@ def not_run_code(launcher: FakeLauncher, reason: NotRunReason, index: int = 0) -
     request = launcher.requests[index]
     assert request is not None
     code = int(request.split(b"\n", 1)[0])
-    offsets = {"request_unreadable": 0, "workdir_unavailable": 1, "language_mode_unavailable": 2}
+    offsets = {
+        "request_unreadable": 0,
+        "workdir_unavailable": 1,
+        "language_mode_unavailable": 2,
+        "guards_unavailable": 3,
+    }
     return code + offsets[reason]
 
 

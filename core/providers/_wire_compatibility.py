@@ -34,6 +34,10 @@ _STREAM_REFUSAL = re.compile(
 )
 _IMAGE_FORMATS = ("image/webp", "image/gif")
 _OLLAMA_PNG = "ollama_png"
+_WEBP_SUBSTITUTION = "webp_substitution"
+_GENERIC_IMAGE_REJECTION = re.compile(
+    r"(?:invalid|unsupported) (?:input )?image(?: (?:format|type))?[.!]?"
+)
 
 
 def _field_rejected(detail: str, field: str) -> bool:
@@ -81,6 +85,7 @@ def rejected_shape(
     *,
     plain_available: bool = True,
     repacked_png: bool = False,
+    substituted_webp: bool = False,
 ) -> tuple[str, int] | None:
     if (
         repacked_png
@@ -159,6 +164,10 @@ def rejected_shape(
             detail,
         ) and any(source == kind for _, _, source, _ in _image_parts(payload, protocol)):
             return kind, 1
+    if substituted_webp and _GENERIC_IMAGE_REJECTION.fullmatch(detail):
+        # The request changed a PNG to WebP. A generic rejection proves
+        # less than a rejection naming the format, so retry only that change.
+        return _WEBP_SUBSTITUTION, 1
     return None
 
 
@@ -224,7 +233,8 @@ def apply_shape(
     supported: frozenset[str],
     *,
     repack_png: bool = False,
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], bool]:
+    """Apply learned repairs and report any PNG-to-WebP substitution."""
     if changes.get("stream_options") and payload.get("stream_options") == {"include_usage": True}:
         payload.pop("stream_options")
     if changes.get("service_tier") and payload.get("service_tier") == "priority":
@@ -237,20 +247,25 @@ def apply_shape(
         if type(payload.get(other)) is int and to not in payload:
             payload[to] = payload.pop(other)
     if "image/png" not in supported:
-        return payload
+        return payload, False
     if protocol == "ollama_chat":
         # The local GGUF runner does not have a still-image WebP decoder.
         if repack_png and not changes.get(_OLLAMA_PNG):
-            return _repack_ollama_pngs(payload, _converter())
-        return payload
-    compact_png = "image/webp" in supported and "image/webp" not in changes
+            return _repack_ollama_pngs(payload, _converter()), False
+        return payload, False
+    compact_png = (
+        "image/webp" in supported
+        and "image/webp" not in changes
+        and not changes.get(_WEBP_SUBSTITUTION)
+    )
     transcode = {kind for kind in _IMAGE_FORMATS if kind in changes}
     if compact_png:
         transcode.add("image/png")
     if not transcode:
-        return payload
+        return payload, False
     from core.attachments.images import ImageConversionError, ImageTarget
 
+    substituted_webp = False
     replacements: dict[int, dict[str, Any]] = {}
     for carrier, field, mime, encoded in _image_parts(
         payload, protocol, data=True, selected=transcode
@@ -264,23 +279,28 @@ def apply_shape(
                 raw = base64.b64decode(encoded, validate=True)
                 converted = _converter().prepare(raw, mime, ImageTarget(frozenset({"image/png"})))
             except ImageConversionError, binascii.Error, ValueError:
-                return payload
+                return payload, False
         if converted.lossy or converted.size != converted.original_size:
-            return payload
+            return payload, False
         data = base64.b64encode(converted.data).decode("ascii")
         if field in {"url", "image_url"}:
             replacement = {**carrier, field: f"data:{converted.media_type};base64," + data}
         else:
             replacement = {**carrier, field: converted.media_type, "data": data}
         replacements[id(carrier)] = replacement
+        substituted_webp |= mime == "image/png"
 
     # Use the replacement carriers when copying. On a missed optimization the
     # original request can go straight to serialization without a deep copy.
-    return copy.deepcopy(payload, replacements) if replacements else payload
+    if replacements:
+        return copy.deepcopy(payload, replacements), substituted_webp
+    return payload, False
 
 
 def cached_shapes(wire: WireBinding, model_id: str, protocol: str) -> dict[str, int]:
-    image_shapes = (_OLLAMA_PNG,) if protocol == "ollama_chat" else _IMAGE_FORMATS
+    image_shapes = (
+        (_OLLAMA_PNG,) if protocol == "ollama_chat" else (*_IMAGE_FORMATS, _WEBP_SUBSTITUTION)
+    )
     return {
         name: value
         for name in ("stream_options", "service_tier", "think", "output_field", *image_shapes)

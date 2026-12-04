@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 from core.runs import RunExecutionOwner
+from core.secrets._references import EMPTY_MASKER
 from core.secrets.agent_secrets import SecretMasker
 from core.storage.temp_files import TemporaryFileLease
 from core.tools import terminal_backend
@@ -606,9 +607,9 @@ class TerminalSession:
                 )
 
         async with self._lock:
-            while True:
+            for _ in range(3):
                 check_attachment()
-                masker = self._services.masker
+                masker = self._services.masker or EMPTY_MASKER
                 result = await self._output.snapshot(
                     self.info(),
                     self._activity.idle_reason,
@@ -616,11 +617,13 @@ class TerminalSession:
                     start_line=start_line,
                     incomplete_output=self._incomplete_output(),
                     generation=generation,
+                    masker=masker,
                     incremental=incremental,
                 )
                 check_attachment()
-                if masker is self._services.masker:
+                if masker.same_terminal_protection(self._services.masker or EMPTY_MASKER):
                     return result
+        raise TerminalManagerError("Terminal output protection changed while reading. Try again.")
 
     def _incomplete_output(self) -> bool:
         return self._output.read_failure is not None or (

@@ -183,7 +183,10 @@ class TerminalNotices:
             nonlocal update, complete, guarded_by
             # A Tool result can confirm a prefix while the notice is awaiting
             # submission or queuing. Retain the original boundary on retries.
-            if (
+            # A guarded read can withhold the whole interval without moving the
+            # cursor. Keep its omission when there is no interval to re-project.
+            withheld = pending.update.omitted and pending.update.start == pending.update.end
+            if not withheld and (
                 pending.generation != generation
                 or self._output.delivered_offset != update.start
                 or guarded_by is not (self._services.masker or EMPTY_MASKER)

@@ -420,6 +420,12 @@ class SecretMasker:
         """
         return max(108, self._longest)
 
+    def same_terminal_protection(self, other: SecretMasker) -> bool:
+        """Whether two masks guard the same spans before recipient projection."""
+        return self is other or (
+            self.filters_references == other.filters_references and self._ordered == other._ordered
+        )
+
     def terminal_open_boundary(self, source: str) -> int:
         """First printable character that may still grow into a protected value."""
         from core.secrets.detection import complete_output_prefix

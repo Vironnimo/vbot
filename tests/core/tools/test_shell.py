@@ -7,6 +7,7 @@ import base64
 import contextlib
 import dataclasses
 import errno
+import logging
 import os
 import sys
 import threading
@@ -23,6 +24,7 @@ from core.permissions import PermissionBoundary
 from core.secrets import KeyFileProtection, SecretStore
 from core.secrets.agent_secrets import AgentSecrets
 from core.sessions import ChatSessionManager
+from core.tools import _shell_launch
 from core.tools import _shell_results as shell_results
 from core.tools import shell as shell_module
 from core.tools.background_tasks import BACKGROUND_TASKS_TOOL_NAME, register_background_tasks_tool
@@ -278,18 +280,21 @@ async def test_ssh_home_workdir_survives_review_launch_and_checkpoint(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("change_target", [True, False], ids=["target-changed", "access-revoked"])
+@pytest.mark.parametrize("failure", ["target-changed", "access-revoked", "refresh-failed"])
 async def test_ssh_command_submitted_before_access_changed_withholds_output(
-    shell: Shell, monkeypatch: pytest.MonkeyPatch, change_target: bool
+    shell: Shell, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, failure: str
 ) -> None:
     target = SshDirectory("devbox", "/srv/remote")
     execution = {"computer_id": target.computer_id, "allowed_computer_ids": [target.computer_id]}
     changed = False
     refreshes: list[bool] = []
+    caplog.set_level(logging.DEBUG, logger="vbot.tools.shell")
 
     async def refresh(force: bool) -> tuple[PermissionBoundary, JsonObject]:
         refreshes.append(force)
-        if changed and change_target:
+        if changed and failure == "refresh-failed":
+            raise OSError("private refresh detail")
+        if changed and failure == "target-changed":
             return PermissionBoundary.UNRESTRICTED, {**execution, "computer_id": "another"}
         return (
             restricted(shell.commands.cwd) if changed else PermissionBoundary.UNRESTRICTED
@@ -319,6 +324,21 @@ async def test_ssh_command_submitted_before_access_changed_withholds_output(
     assert result["error"]["retryable"] is False
     assert "private result" not in str(result) and "private result" not in str(shell.live_output)
     assert len(shell.launcher.processes) == 1
+    diagnostics = [
+        record
+        for record in caplog.records
+        if record.name == "vbot.tools.shell" and "Withheld SSH command output" in record.msg
+    ]
+    phases = []
+    for record in diagnostics:
+        assert isinstance(record.args, tuple)
+        phases.append(record.args[1])
+    assert phases == ["live", "final"]
+    assert [record.levelno for record in diagnostics] == [
+        logging.WARNING if failure == "refresh-failed" else logging.DEBUG,
+        logging.DEBUG,
+    ]
+    assert "private refresh detail" not in caplog.text and "private result" not in caplog.text
 
 
 @pytest.mark.asyncio
@@ -676,9 +696,9 @@ async def test_each_shell_start_resolves_its_fresh_environment_off_loop(
         return str(tmp_path / str(path) / "fixture-shell")
 
     monkeypatch.setattr(shell_module, "command_environment", environment)
-    monkeypatch.setattr(shell_module.shutil, "which", executable)
+    monkeypatch.setattr(_shell_launch.shutil, "which", executable)
     monkeypatch.setattr(
-        shell_module, "powershell_executable", lambda path: Path(executable("pwsh", path=path))
+        _shell_launch, "powershell_executable", lambda path: Path(executable("pwsh", path=path))
     )
     for count, path in enumerate(("first-path", "changed-path"), start=1):
         current_path = path
@@ -908,8 +928,9 @@ async def test_a_closed_session_is_identified_when_its_command_cannot_start(tmp_
         # The directory was removed after the call was checked.
         ("workdir_unavailable", True, False, "is no longer an existing directory"),
         ("language_mode_unavailable", False, False, "PowerShell's language mode prevents"),
+        ("guards_unavailable", False, False, "could not load its PowerShell command guards"),
     ],
-    ids=["request-unreadable", "workdir-unavailable", "workdir-removed", "language-mode"],
+    ids=["request-unreadable", "workdir-unavailable", "workdir-removed", "language-mode", "guards"],
 )
 @pytest.mark.asyncio
 async def test_a_shell_that_ran_nothing_fails_the_call(

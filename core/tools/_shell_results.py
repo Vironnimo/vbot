@@ -328,6 +328,8 @@ def _not_run_problem(report: CommandReport) -> tuple[str, bool] | None:
             "PowerShell's language mode prevents vBot from starting the command. Tell the user.",
             False,
         )
+    if report.not_run == "guards_unavailable":
+        return "vBot could not load its PowerShell command guards. Tell the user.", False
     if report.not_run != "workdir_unavailable":
         return None
     path = model_path(report.workdir)

@@ -316,8 +316,12 @@ async def test_model_views_guard_secrets_split_by_the_terminal(tmp_path: Path) -
     raw = "synthetic-terminal-value"
     ref = "{{secret:TERMINAL_PRIVATE}}"
     long_value = "synthetic-length-" + "0123456789" * 120 + "-complete"
-    masker = SecretMasker(dict.fromkeys((raw, long_value), "[redacted]"), filter_references=True)
-    manager = _manager(factory, output_masker=lambda: masker)
+
+    def new_masker() -> SecretMasker:
+        return SecretMasker(dict.fromkeys((raw, long_value), "[redacted]"), filter_references=True)
+
+    masker = new_masker()
+    manager = _manager(factory, output_masker=new_masker)
     manager.start()
     try:
         started = await manager.spawn(

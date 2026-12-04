@@ -549,6 +549,8 @@ def _not_run_problem(code: int, start: HostShellStart, workdir: str, noun: str) 
         return f"The {noun} did not run: PowerShell could not enter {workdir}"
     if reason == "language_mode_unavailable":
         return f"The {noun} did not run: PowerShell runs in a restricted language mode"
+    if reason == "guards_unavailable":
+        return f"The {noun} did not run: vBot could not load its PowerShell command guards"
     if reason is not None:
         return f"The {noun} did not run: PowerShell could not read it"
     return None

@@ -7,9 +7,6 @@ from collections import deque
 from threading import Lock
 from typing import NamedTuple
 
-import regex
-from wcwidth import wcswidth
-
 from core.secrets._references import SecretMasker
 
 from ._terminal_cells import _sgr_parameters
@@ -34,7 +31,6 @@ _PALETTE = re.compile(
 # A new cursor position can separate writes that appear adjacent in a transcript
 # or join writes originally separated by unrelated text on another row.
 _SPATIAL = re.compile(r"(?:\x1b\[|\x9b)[0-9;?]*[@ABCDEFGHJKLMPSTXZ`adef]|\x1b[78DEM]|[\x08\r]\Z")
-_GRAPHEME = regex.compile(r"\X")
 
 
 class TerminalUpdate(NamedTuple):
@@ -94,7 +90,11 @@ class TerminalUpdates:
             if run:
                 for j in range(i, run.end(), _BLOCK):
                     part = text[j : min(j + _BLOCK, run.end())]
-                    shown = " " * max(0, wcswidth(part)) if self._conceal else part
+                    shown = part
+                    if self._conceal:
+                        from wcwidth import wcswidth
+
+                        shown = " " * max(0, wcswidth(part))
                     self._runs.append(
                         _Run(base + j, base + j + len(part), shown, not self._conceal)
                     )
@@ -266,7 +266,9 @@ class TerminalUpdates:
         ):
             # A UTF-8 decoder already keeps code points together. At a budget
             # cut, keep combining accents and multi-codepoint emoji together too.
-            for grapheme in _GRAPHEME.finditer(source):
+            import regex
+
+            for grapheme in regex.finditer(r"\X", source):
                 if grapheme.end() > first:
                     if grapheme.start() < first:
                         first = grapheme.end()
