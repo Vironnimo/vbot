@@ -6,7 +6,7 @@ import errno
 from typing import TYPE_CHECKING
 
 from core.tools._background_tasks_arguments import BACKGROUND_TASKS_TOOL_NAME
-from core.tools._shell_arguments import _missing_workdir, _ShellCall
+from core.tools._shell_arguments import _ShellCall, _workdir_problem
 from core.tools._shell_results import RUN_AGAIN, SHELL_TOOL_NAME, ToolNames
 from core.tools.command_manager import (
     CommandCapacityError,
@@ -15,7 +15,6 @@ from core.tools.command_manager import (
 )
 from core.tools.model_names import SHELL_MODEL_NAME
 from core.tools.tools import JsonObject, ToolContext, tool_failure
-from core.utils.file_status import is_dir_strict
 from core.utils.logging import get_logger
 from core.utils.paths import model_path
 
@@ -91,25 +90,18 @@ def _start_failure(
             f"{shell_name} was not run. {error}.",
             retryable=False,
         )
-    try:
-        directory = context.ssh_directory is not None or is_dir_strict(call.local_workdir)
-    except OSError:
-        directory = True
-    if not directory:
-        # The directory was removed after the call was checked.
-        given = call.workdir != context.effective_cwd
-        return tool_failure(
-            "command_not_started",
-            f"{shell_name} was not run: "
-            + _missing_workdir(
-                call.local_workdir,
-                given=given,
-                cwd=context.effective_cwd,
-                permissions=context.permissions,
-            ),
-            retryable=False,
-        )
     if context.ssh_directory is None:
+        # The directory may have been replaced or removed after validation.
+        problem = _workdir_problem(
+            call.local_workdir,
+            given=call.workdir != context.effective_cwd,
+            cwd=context.effective_cwd,
+            permissions=context.permissions,
+        )
+        if problem:
+            return tool_failure(
+                "command_not_started", f"{shell_name} was not run: {problem}", retryable=False
+            )
         _LOGGER.warning("Starting a shell command failed", exc_info=error)
     problem, retryable = _launch_problem(error, call, names, ssh=context.ssh_directory)
     return tool_failure(

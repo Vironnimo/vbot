@@ -52,13 +52,8 @@ async def shell(tmp_path: Path) -> AsyncIterator[Shell]:
 async def test_a_denied_workdir_is_refused_before_its_status_is_probed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, selection: str
 ) -> None:
-    probed: list[object] = []
-
-    def unavailable(path: object) -> bool:
-        probed.append(path)
-        return False
-
-    monkeypatch.setattr(_shell_arguments, "is_dir_strict", unavailable)
+    unavailable = Mock(side_effect=AssertionError("Probed a denied workdir"))
+    monkeypatch.setattr(_shell_arguments, "stat_or_none", unavailable)
     monkeypatch.setattr(_workdir, "cwd_exists", unavailable)
     arguments: dict[str, object] = {"command": "echo safe"}
     if selection != "default":
@@ -70,7 +65,7 @@ async def test_a_denied_workdir_is_refused_before_its_status_is_probed(
     ) as shell:
         result = await shell.call(arguments)
     assert result["error"]["code"] == "permission_denied"
-    assert probed == []
+    unavailable.assert_not_called()
     assert shell.launcher.processes == []
 
 
@@ -512,14 +507,14 @@ async def test_full_access_runs_commands_without_analyzing_them(
     loop_thread = threading.get_ident()
     confined_environments: list[bool] = []
     environment = shell_module.command_environment
-    directory = _shell_arguments.is_dir_strict
+    directory = _shell_arguments.stat_or_none
 
     def build_environment(*args: Any, **kwargs: Any) -> Any:
         assert threading.get_ident() != loop_thread
         confined_environments.append(kwargs.get("confined", False))
         return environment(*args, **kwargs)
 
-    def check_directory(path: Path) -> bool:
+    def check_directory(path: Path) -> os.stat_result | None:
         assert threading.get_ident() != loop_thread
         return directory(path)
 
@@ -528,7 +523,7 @@ async def test_full_access_runs_commands_without_analyzing_them(
         return "public-value"
 
     monkeypatch.setattr(shell_module, "command_environment", build_environment)
-    monkeypatch.setattr(_shell_arguments, "is_dir_strict", check_directory)
+    monkeypatch.setattr(_shell_arguments, "stat_or_none", check_directory)
     monkeypatch.setattr(_shell_arguments, "inherited_value", inherited)
     call = shell.call({"command": "vbot agent list", "env_keys": ["PUBLIC"]})
     (await shell.started()).exit(0)

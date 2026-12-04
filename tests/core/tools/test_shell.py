@@ -682,11 +682,27 @@ async def test_each_shell_start_resolves_its_fresh_environment_off_loop(
 
 
 @pytest.mark.asyncio
-async def test_calls_refused_before_the_start_run_nothing(shell: Shell) -> None:
+async def test_calls_refused_before_the_start_run_nothing(
+    shell: Shell, monkeypatch: pytest.MonkeyPatch
+) -> None:
     tmp_path = shell.commands.cwd
     missing = await shell.call({"command": "ls", "workdir": "nope"})
-    (tmp_path / "notes.txt").write_text("", encoding="utf-8")
-    a_file = await shell.call({"command": "ls", "workdir": "notes.txt"})
+    file = tmp_path / "notes.txt"
+    file.touch()
+    real_stat = os.stat
+    checked = False
+
+    def losing_access(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        nonlocal checked
+        if isinstance(path, (str, os.PathLike)) and Path(path) == file:
+            if checked:
+                raise PermissionError(errno.EACCES, "Access denied", str(file))
+            checked = True
+        return real_stat(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "stat", losing_access)
+        a_file = await shell.call({"command": "ls", "workdir": "notes.txt"})
     secret = await shell.call({"command": "ls", "env_keys": ["UNKNOWN_SECRET_FOR_TEST"]})
     # No environment variable can hold a NUL character.
     nul = await shell.call({"command": "ls", "env": {"DATA": "a\x00b"}})

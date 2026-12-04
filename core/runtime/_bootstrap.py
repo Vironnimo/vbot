@@ -167,7 +167,7 @@ from core.tools.portal import register_portal_tool
 from core.tools.portal_registry import PortalRegistry
 from core.tools.secrets import register_secrets_tool
 from core.tools.session import register_session_tool
-from core.tools.shell import powershell_executable
+from core.tools.shell import PowerShellAccessError, powershell_executable
 from core.tools.shell_cli import ShellCliAccess
 from core.tools.shell_environment import inherited_value
 from core.tools.show_widget import register_show_widget_tool
@@ -1267,7 +1267,12 @@ def _command_analyzer() -> CommandAnalyzer:
     """The command analyzer of restricted Sessions, parsing with the shell's own PowerShell."""
     from core.permissions.commands.commands import CommandAnalyzer
 
-    return CommandAnalyzer(powershell_executable=powershell_executable(inherited_value("PATH")))
+    try:
+        executable = powershell_executable(inherited_value("PATH"))
+    except PowerShellAccessError:
+        # The optional PowerShell parser is unavailable. Other services can still start.
+        executable = None
+    return CommandAnalyzer(powershell_executable=executable)
 
 
 def _session_ancestors(runtime: Runtime) -> SessionAncestors | None:

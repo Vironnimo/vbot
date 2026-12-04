@@ -161,7 +161,9 @@ async def test_run_in_background_returns_at_once_and_delivers(
 ) -> None:
     # A call in the background does not wait, also with a timeout.
     running = data(
-        await shell.call({"command": "serve", "run_in_background": True, "timeout": 5}, tools=tools)
+        await shell.call(
+            {"command": "serve", "run_in_background": True, "timeout": 120000}, tools=tools
+        )
     )
     command_id = running["command_id"]
     assert (running["status"], shell.clock.now) == ("running", 0)

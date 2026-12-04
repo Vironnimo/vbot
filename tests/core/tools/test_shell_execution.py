@@ -7,7 +7,7 @@ import contextlib
 import os
 import shutil
 import sys
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 
 import pytest
@@ -65,7 +65,7 @@ async def test_explicit_argv_executable_survives_dispatch(
 
 
 def test_powershell_lookup_uses_only_absolute_path_entries(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, deny_access: Callable[[Path], None]
 ) -> None:
     monkeypatch.chdir(tmp_path)
     name = "pwsh.exe" if sys.platform == "win32" else "pwsh"
@@ -82,6 +82,17 @@ def test_powershell_lookup_uses_only_absolute_path_entries(
         shell_module.powershell_executable(os.pathsep.join((relative_entries, str(install))))
         == binary
     )
+    fallback = tmp_path / name
+    path = os.pathsep.join((str(install), str(tmp_path)))
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "access", lambda candidate, mode: candidate == fallback)
+        assert shell_module.powershell_executable(path) == fallback
+        with pytest.raises(shell_module.PowerShellAccessError):
+            shell_module.powershell_executable(str(install))
+    deny_access(binary)
+    assert shell_module.powershell_executable(path) == fallback
+    with pytest.raises(shell_module.PowerShellAccessError):
+        shell_module.powershell_executable(str(install))
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX host shell lookup")

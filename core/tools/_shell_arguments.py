@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import re
 import shlex
+import stat
 import sys
 from collections.abc import Container, Mapping
 from contextvars import ContextVar
@@ -59,7 +60,7 @@ from core.tools.tools import (
     ToolContext,
     ToolDisplayPart,
 )
-from core.utils.file_status import is_dir_strict
+from core.utils.file_status import stat_or_none
 from core.utils.paths import model_path
 from core.utils.surrogates import without_lone_surrogates
 
@@ -795,13 +796,13 @@ def _parse_call(
             arguments.get("timeout_seconds"), field_name="timeout_seconds"
         ),
     )
-    if note is not None:
-        notes.append(f"{note} Set timeout to {SHELL_MAX_WAIT_SECONDS:g} for the maximum wait.")
     if timeout is not None and timeout < 0:
         raise _call_error("timeout must be 0 or more seconds.")
     wait_seconds, timeout_given = SHELL_DEFAULT_WAIT_SECONDS, False
     # A call in the background does not wait: its timeout has nothing to bound.
     if timeout is not None and not background:
+        if note is not None:
+            notes.append(f"{note} Set timeout to {SHELL_MAX_WAIT_SECONDS:g} for the maximum wait.")
         if timeout == 0:
             notes.append(
                 f"timeout 0 was read as omitted, so the call waits up to "
@@ -925,37 +926,30 @@ def validate_workdir(context: ToolContext, arguments: JsonObject, workdir: Path)
         except ProjectWorkdirError as error:
             raise _call_error(str(error)) from error
         return
-    try:
-        directory = is_dir_strict(workdir)
-    except OSError:
-        # Launch owns host failures. Keep an unavailable path distinct from a
-        # missing one, so the manager reports the actual filesystem failure.
-        return
-    if not directory:
-        raise ToolContractError(
-            f"{context.model_tool_name(BASH_TOOL_NAME)} was not run: "
-            + _missing_workdir(
-                workdir, given=bool(raw), cwd=context.effective_cwd, permissions=context.permissions
-            )
-        )
+    problem = _workdir_problem(
+        workdir, given=bool(raw), cwd=context.effective_cwd, permissions=context.permissions
+    )
+    if problem:
+        raise ToolContractError(f"{context.model_tool_name(BASH_TOOL_NAME)} was not run: {problem}")
 
 
-def _missing_workdir(
+def _workdir_problem(
     workdir: Path, *, given: bool, cwd: Path, permissions: PermissionBoundary
-) -> str:
-    """The failure for a missing directory; *given* when the call named it as
-    workdir, *cwd* the working directory a call without workdir uses.
-
-    Its path lets the Agent pass a path relative to it: Agents guessed an
-    absolute path, then ran the command without workdir in the wrong directory.
-    """
+) -> str | None:
+    """Explain a confirmed invalid workdir. Launch owns access and I/O failures."""
+    try:
+        status = stat_or_none(workdir)
+    except OSError:
+        return None
+    if status is not None and stat.S_ISDIR(status.st_mode):
+        return None
     if not given:
         return (
             f"the working directory {model_path(workdir)} is not an existing directory. Pass an "
             "existing directory as workdir."
         )
     fallback = f"omit workdir to use the working directory {model_path(cwd)}."
-    if workdir.exists():
+    if status is not None:
         return (
             f"workdir {model_path(workdir)} is a file, not a directory. Pass the directory it "
             f"is in, or {fallback}"

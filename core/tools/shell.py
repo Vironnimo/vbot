@@ -95,6 +95,7 @@ from core.tools.tools import (
     tool_failure,
 )
 from core.tools.update_handoff import UpdateHandoffGrant, UpdateHandoffs, issue_for_tool_context
+from core.utils.file_status import is_file_strict
 from core.utils.logging import get_logger
 from core.utils.surrogates import replace_lone_surrogates
 
@@ -178,6 +179,10 @@ class HostShellMissingError(Exception):
     """This host has no shell to run commands in; the message names it, without a final period."""
 
 
+class PowerShellAccessError(OSError):
+    """No usable pwsh was found and at least one PATH candidate was inaccessible."""
+
+
 def powershell_executable(search_path: str | None) -> Path | None:
     """The native PowerShell 7 executable in an absolute directory on *search_path*.
 
@@ -185,12 +190,25 @@ def powershell_executable(search_path: str | None) -> Path | None:
     lookup on Windows can select a file in the server's working directory.
     """
     name = "pwsh.exe" if sys.platform == "win32" else "pwsh"
+    unavailable: OSError | None = None
     for entry in os.get_exec_path(None if search_path is None else {"PATH": search_path}):
         directory = Path(entry)
-        if directory.is_absolute():
-            candidate = directory / name
-            if candidate.is_file() and os.access(candidate, os.X_OK):
+        if not directory.is_absolute():
+            continue
+        candidate = directory / name
+        try:
+            if not is_file_strict(candidate):
+                continue
+            if os.access(candidate, os.X_OK):
                 return candidate
+            unavailable = PermissionError(f"Cannot execute {candidate}")
+        except OSError as error:
+            unavailable = error
+    if unavailable is not None:
+        raise PowerShellAccessError(
+            "vBot could not access PowerShell 7 on PATH. Ask the user to check that the "
+            f"vBot server account can find and run {name}."
+        ) from unavailable
     return None
 
 
@@ -321,6 +339,8 @@ def _shell_start(
         return host_shell_start(call.command, call.local_workdir, environment, protected)
     except HostShellMissingError as error:
         raise _cannot_start(f"{error}. Ask the user to install it.") from error
+    except PowerShellAccessError as error:
+        raise _cannot_start(str(error)) from error
     except UnicodeEncodeError:
         raise _cannot_start(
             "The shell request contains an unpaired Unicode surrogate. "
