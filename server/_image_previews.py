@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import io
-import logging
 import struct
 from collections import OrderedDict
 from contextlib import AsyncExitStack
@@ -22,12 +21,13 @@ if TYPE_CHECKING:
 
 from core.attachments.attachments import AttachmentError, AttachmentRecord
 from core.utils.file_status import file_revision
+from core.utils.logging import get_logger
 from core.utils.workers import BoundedWorkerPool
 from server._capability_file import open_canonical_file
 from server._http_dependencies import HTTPException, Request
 from server.file_delivery import CHAT_IMAGE_MEDIA_TYPES, OpenedFile
 
-_LOGGER = logging.getLogger("vbot.server.app")
+_LOGGER = get_logger("server.image_previews")
 _ATTACHMENT_WORKERS = BoundedWorkerPool(name="attachment-previews", max_workers=1)
 _FILE_ENCODERS = BoundedWorkerPool(name="signed-image-encoders", max_workers=2)
 _FILE_SNAPSHOT_LIMIT = 4
