@@ -34,7 +34,9 @@ class Terminal:
 
     def __init__(self, terminal_manager: TerminalManager, tmp_path: Path) -> None:
         self.manager = terminal_manager
-        self.context = make_context(tmp_path)
+        self.context = make_context(
+            tmp_path, result_persisted_hook=lambda acknowledge: acknowledge()
+        )
         self.tmp_path = tmp_path
 
     def details(self, arguments: JsonObject, result: dict[str, Any]) -> list[JsonObject]:
@@ -304,14 +306,9 @@ async def test_input_types_text_keys_and_exact_data_against_the_current_screen(
         retryable=True,
     )
     typed = await send(text="answer", expected_screen_revision=revision())
-    # The result shows the screen and the cursor once the output settled after
-    # the input; the paused output does not show that the program finished.
-    assert list(typed["data"]) == ["terminal_id", "state", "screen", "cursor", "note", "next"]
-    assert (typed["data"]["screen"], typed["data"]["cursor"]) == ("QUESTION>", "row 1, column 11")
-    assert (
-        json.dumps({"action": "input", "terminal_id": terminal_id, "key": "enter"})
-        in (typed["data"]["note"])
-    )
+    assert set(typed["data"]) == {"terminal_id", "state", "output", "note", "next"}
+    assert typed["data"]["output"] == "QUESTION> "
+    assert typed["data"]["note"] == "Sent without Enter."
     submitted = await send(text="submit", key="enter")
     assert "note" not in submitted["data"]
     await send(key="f12")
@@ -326,21 +323,15 @@ async def test_input_types_text_keys_and_exact_data_against_the_current_screen(
             ({"data": raw}, exact),
         )
     ]
-    screen = {
-        "type": "text",
-        "label": "screen",
-        "source": {"from": "result", "path": ["data", "screen"]},
-    }
     assert shown == [
-        [{"type": "text", "label": "input", "text": "submit <enter>"}, screen],
-        [{"type": "text", "label": "input", "text": "\\x1b[200~more\\r\n\\x1b[201~"}, screen],
+        [{"type": "text", "label": "input", "text": "submit <enter>"}],
+        [{"type": "text", "label": "input", "text": "\\x1b[200~more\\r\n\\x1b[201~"}],
     ]
     assert adapter.writes == ["answer", "submit", "\r", "\x1b[24~", raw]
     # When the reply wait ends while the program still works, next says how the
     # reply arrives and how to wait for it now.
     unsettled = await send(key="enter", timeout=0.01)
-    assert "arrives as a new message" in unsettled["data"]["next"]
-    assert json.dumps({"action": "wait", "terminal_id": terminal_id}) in unsettled["data"]["next"]
+    assert "automatically" in unsettled["data"]["next"] and "output" not in unsettled["data"]
 
     # Line breaks go as a terminal sends them, CR: pasted as one block when the
     # program accepts bracketed paste, otherwise each one is Enter.
@@ -418,7 +409,7 @@ async def test_text_typed_before_a_key_that_was_not_sent_is_reported_as_typed(
                 adapter.finish(0)
 
         result, _ = await asyncio.gather(sending, drain_final_output())
-        assert "goodbye" in result["data"]["screen"]
+        assert "goodbye" in result["data"]["output"]
     else:
         result = await sending
 
@@ -819,7 +810,7 @@ async def test_wait_ends_at_the_exit_a_matching_line_or_an_idle_program(
     expected_end = {"input-user": "user", "matched-ascii": "matched"}.get(ending, ending)
     assert data["wait_ended"] == expected_end
     if ending == "exited":
-        assert (data["state"], data["exit_code"], data["screen"]) == ("exited", 4, "bye")
+        assert (data["state"], data["exit_code"], data["output"]) == ("exited", 4, "bye\r\n")
         assert terminal.details(arguments, result)[-1] == {
             "type": "notice",
             "level": "warning",
@@ -887,8 +878,8 @@ async def test_input_returns_the_reply_once_its_output_pauses(
     await responder
 
     data = result["data"]
-    assert data["screen"].splitlines() == [">>> print(6*7)", "42", ">>>"]
-    assert list(data) == ["terminal_id", "state", "screen", "cursor", "next"]
+    assert data["output"] == ">>> print(6*7)\r\n42\r\n>>> "
+    assert set(data) == {"terminal_id", "state", "output", "next"}
 
 
 @pytest.mark.asyncio
@@ -929,56 +920,39 @@ async def test_missing_terminal_id_names_the_attached_terminals(terminal: Termin
 
 
 @pytest.mark.asyncio
-async def test_follow_up_results_show_the_screen_without_repeating_launch_facts(
+async def test_follow_up_results_show_new_output_without_repeating_launch_facts(
     terminal: Terminal, manager: tuple[TerminalManager, AdapterFactory]
 ) -> None:
     started = await terminal({"action": "start", "command": "fake-tui", "args": ["-q"]})
-    # An empty screen has no cursor, and the first screen is still to come.
-    assert list(started["data"]) == [
-        "terminal_id",
-        "call_name",
-        "state",
-        "log",
-        "screen",
-        "next",
-    ]
-    assert started["data"]["next"].startswith("It has shown nothing yet.")
+    assert set(started["data"]) == {"terminal_id", "call_name", "state", "log", "next"}
+    assert "No output yet" in started["data"]["next"]
     terminal_id = started["data"]["terminal_id"]
     manager[1].adapters[0].emit("".join(f"line-{index}\r\n" for index in range(30)) + "ready> ")
     await eventually(lambda: terminal.manager.terminal(terminal_id, OWNER).screen_revision > 0)
 
     wait: JsonObject = {"action": "wait", "terminal_id": terminal_id, "pattern": "ready>"}
     waited = await terminal(wait)
-    # The history holds only the lines no result showed, and no pages (user decision D1).
-    assert list(waited["data"]) == [
-        "terminal_id",
-        "state",
-        "history",
-        "screen",
-        "cursor",
-        "wait_ended",
-        "matched",
-    ]
+    assert set(waited["data"]) == {"terminal_id", "state", "output", "wait_ended", "matched"}
     assert waited["data"]["matched"] == "ready>"
-    # The user sees the lines above the screen and the screen, read from the result.
     assert terminal.details(wait, waited) == [
-        {"type": "text", "label": label, "source": {"from": "result", "path": ["data", key]}}
-        for label, key in (("scrollback", "history"), ("screen", "screen"))
+        {
+            "type": "text",
+            "label": "output",
+            "source": {"from": "result", "path": ["data", "output"]},
+        }
     ]
-    assert waited["data"]["history"].splitlines() == [f"line-{index}" for index in range(7)]
-    text = render_tool_result_envelope(waited)
-    assert "history:\nline-0\nline-1\n" in text
-    assert "attention" not in text
+    assert waited["data"]["output"] == "".join(f"line-{i}\r\n" for i in range(30)) + "ready> "
+    assert render_tool_result_envelope(waited).endswith(waited["data"]["output"])
 
     status = await terminal({"action": "status", "terminal_id": terminal_id})
     assert {"program", "workdir"} <= set(status["data"])
     assert status["data"]["program"] == "fake-tui -q"
     # The log sentence names the file; the file has the raw output.
-    log = re.search(r" (\S+\.log), ", status["data"]["log"])
+    log = re.search(r" (\S+\.log)$", status["data"]["log"])
     assert log is not None, status["data"]["log"]
     assert "line-29\r\nready> " in Path(log[1]).read_bytes().decode("utf-8")
     assert "log_file" not in status["data"]
-    hidden = {"attention", "attention_revision", "screen_revision", "started_at", "columns"}
+    hidden = {"attention", "attention_revision", "screen_revision", "started_at"}
     assert not hidden & set(status["data"])
 
 
@@ -988,7 +962,9 @@ async def test_omitted_action_reads_or_waits_only_when_unambiguous(
 ) -> None:
     terminal_id = await terminal.start()
     observed = await terminal({"terminal_id": terminal_id})
-    assert observed["ok"] and "screen" in observed["data"]
+    assert observed["ok"] and observed["data"]["screen"] == ""
+    assert (observed["data"]["columns"], observed["data"]["rows"]) == (80, 24)
+    assert observed["data"]["cursor"] == "row 1, column 1"
     waited = await terminal({"terminal_id": terminal_id, "timeout": 0.001})
     assert waited["data"]["wait_ended"] == "timeout"
     waited = await terminal({"terminal_id": terminal_id, "pattern": "missing", "timeout": 0.001})

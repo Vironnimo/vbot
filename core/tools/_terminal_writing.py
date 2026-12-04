@@ -87,7 +87,6 @@ class TerminalWriting:
         self.focused = False
         self.origin_run_id: str | None = None
         self.execution_owner = execution_owner
-        self.attachment_generation = 0
         self.last_output_at = services.monotonic()
 
     def observe_modes(self, update: EmulatorUpdate) -> bool:
@@ -119,10 +118,10 @@ class TerminalWriting:
         """
         write_error: BaseException | None = None
         text_sent = 0
-        generation = self.attachment_generation
+        generation = self._output.attachment_generation
 
         def require_attachment() -> None:
-            if self.attachment_generation != generation:
+            if self._output.attachment_generation != generation:
                 raise TerminalInputAttachmentChangedError(text_sent)
 
         def write_attached(chunk: str) -> None:

@@ -3,149 +3,58 @@
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING
+import re
 
-if TYPE_CHECKING:
-    from core.secrets.agent_secrets import SecretMasker
-
-from core.tools._terminal_vt_types import (
-    ScreenObservation,
-)
-
-from ._terminal_activity import (
-    IdleReason,
-)
 from ._terminal_state import (
     TERMINAL_NOTICE_MESSAGE_CAP_CHARS,
     TERMINAL_STATUS_MAX_LINES,
     TerminalAttention,
 )
+from ._terminal_updates import TerminalUpdate
+from ._terminal_vt_types import ScreenObservation
 
 MISSING_OUTPUT_NOTE = "The screen shows the last output received. Some output may be missing."
+OMITTED_OUTPUT_NOTE = "Some output was omitted. Use status for the current screen."
+
+
+def notice_output_limit() -> int:
+    """Reserve room for the terminal identity, outcome and a recovery hint."""
+    return max(1, TERMINAL_NOTICE_MESSAGE_CAP_CHARS - 256)
 
 
 def _attention_body(
     terminal_id: str,
     label: str,
     attention: TerminalAttention,
+    update: TerminalUpdate,
     *,
-    observation: ScreenObservation | None,
-    unseen: str | None,
     idle_seconds: float,
-    behind: str | None = None,
-    masker: SecretMasker | None = None,
+    incomplete_output: bool,
 ) -> tuple[str, bool]:
-    """The attention message and whether it contains the entire observed screen.
-
-    It shows the whole screen; when the message would exceed its cap, the
-    screen's top rows are left out, and the message says how many.
-    """
-    rows = observation.screen.split("\n") if observation is not None and observation.screen else []
-    cursor = observation.cursor if observation is not None else None
-    prefix = observation.ansi_prefix + observation.cursor_ansi if observation else ""
-    left_out = 0
-    # Do not rebuild and fence a dense viewport once for every discarded row.
-    remaining_chars = sum(map(len, rows)) + max(0, len(rows) - 1)
-    while left_out < len(rows) and remaining_chars > TERMINAL_NOTICE_MESSAGE_CAP_CHARS:
-        remaining_chars -= len(rows[left_out]) + 1
-        left_out += 1
-    while True:
-        body = _compose_attention(
-            terminal_id,
-            label,
-            attention,
-            rows=rows[left_out:],
-            readable=observation is not None,
-            prefix=prefix,
-            cursor=cursor,
-            left_out=left_out,
-            unseen=unseen,
-            behind=behind,
-            idle_seconds=idle_seconds,
-        )
-        if len(body) <= TERMINAL_NOTICE_MESSAGE_CAP_CHARS or left_out >= len(rows):
-            break
-        left_out += 1
-    if len(body) <= TERMINAL_NOTICE_MESSAGE_CAP_CHARS:
-        return body, left_out == 0
-    # All rows were removed and the surrounding metadata alone exceeds the cap.
-    suffix = "\n[message cut]"
-    end = max(0, TERMINAL_NOTICE_MESSAGE_CAP_CHARS - len(suffix))
-    return (masker.guard_slice(body, 0, end) if masker else body[:end]) + suffix, False
-
-
-def _compose_attention(
-    terminal_id: str,
-    label: str,
-    attention: TerminalAttention,
-    *,
-    rows: list[str],
-    readable: bool,
-    prefix: str,
-    cursor: tuple[int, int] | None,
-    left_out: int,
-    unseen: str | None,
-    behind: str | None,
-    idle_seconds: float,
-) -> str:
-    if not readable:
-        screen = "(the screen could not be read)"
-    elif rows or (prefix and not left_out):
-        screen = _fenced(prefix + "\n".join(rows))
-    elif left_out:
-        screen = "(screen omitted)"
+    """The notice and whether it shows the complete unread output."""
+    if attention.kind == "exited":
+        code = attention.details.get("exit_code")
+        state = f"exited with code {code}." if code is not None else "exited."
+    elif attention.kind == "error":
+        state = "ended after an output read failure."
+    elif attention.details.get("reason") == "fallback":
+        state = f"has printed nothing for {idle_seconds:g} seconds and can still be working."
+    elif attention.details.get("reason") == "quiet":
+        state = "paused its output and can still be working."
     else:
-        screen = "(the screen is empty)"
-    if attention.kind == "idle":
-        reason: IdleReason | None = attention.details.get("reason")
-        shown = (
-            "Screen"
-            if cursor is None
-            else f"Screen (cursor at row {cursor[0]}, column {cursor[1]})"
-        )
-        if reason == "fallback":
-            headline = (
-                f"Terminal {terminal_id} ({label}) has printed nothing for {idle_seconds:g} "
-                f"seconds; its program still runs and can still be working. {shown}:"
-            )
-        elif reason == "quiet":
-            headline = (
-                f"Terminal {terminal_id} ({label}) paused its output. "
-                f"Its program can still be working. {shown}:"
-            )
-        else:
-            headline = (
-                f"Terminal {terminal_id} ({label}) went idle; its program still runs. {shown}:"
-            )
-        closing = [
-            f'To type into it, call terminal with action "input", terminal_id "{terminal_id}", '
-            'your text as text and key "enter". Its next new screen arrives the same way.'
-        ]
-    elif attention.kind == "exited":
-        headline = (
-            f"The program in terminal {terminal_id} ({label}) exited with code "
-            f"{attention.details.get('exit_code')}. Last screen:"
-        )
-        closing = []
-    else:
-        headline = (
-            f"Terminal {terminal_id} ({label}) could not read the program's output. "
-            "The program has ended. Last screen:"
-        )
-        closing = []
-    lines = [headline, screen]
-    if left_out:
-        status = json.dumps({"action": "status", "terminal_id": terminal_id})
-        lines.append(
-            f"The top {_count(left_out, 'line')} of the screen {_are(left_out)} left out; "
-            f"to read the screen from the top, call terminal {status}."
-        )
-    if behind:
-        lines.append(behind)
-    if unseen:
-        lines.append(unseen)
-    lines.extend(closing)
-    return "\n".join(lines)
+        state = "went idle."
+    heading = f"Terminal {terminal_id} ({label}) {state}"
+    if incomplete_output and attention.kind != "error":
+        heading += " Some output may be missing."
+    if update.omitted:
+        heading += " " + OMITTED_OUTPUT_NOTE
+    if not update.text:
+        return heading, not update.omitted
+    body = heading + "\n" + _fenced(update.text)
+    if len(body) > TERMINAL_NOTICE_MESSAGE_CAP_CHARS:
+        # Very long runs of code fences can exceed the reserved framing space.
+        return (heading if update.omitted else heading + " " + OMITTED_OUTPUT_NOTE), False
+    return body, not update.omitted
 
 
 def revoked_computer_notice(terminal_id: str, label: str, computer: str) -> str:
@@ -295,8 +204,7 @@ def _seen_through(observation: ScreenObservation, *, alternate: bool) -> int:
 
 
 def _fenced(text: str) -> str:
-    """Screen text in a fence that no line of it can close."""
-    fence = "```"
-    while fence in text:
-        fence += "`"
+    """Preserve the PTY text inside a fence its contents cannot close."""
+    longest = max((len(run[0]) for run in re.finditer(r"`+", text)), default=0)
+    fence = "`" * max(3, longest + 1)
     return f"{fence}text\n{text}\n{fence}"

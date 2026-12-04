@@ -21,14 +21,11 @@ from core.tools.arguments import (
 )
 from core.tools.contracts import ToolContractError
 from core.tools.terminal_manager import (
-    TERMINAL_STATUS_DEFAULT_LINES,
     TerminalCapacityError,
     TerminalInfo,
     TerminalManager,
     TerminalNotFoundError,
     TerminalOwner,
-    screen_behind_note,
-    unseen_lines_note,
 )
 from core.tools.tools import (
     JsonObject,
@@ -36,6 +33,7 @@ from core.tools.tools import (
 )
 
 from ._terminal_arguments import TERMINAL_KEY_SUMMARY
+from ._terminal_notices import OMITTED_OUTPUT_NOTE, screen_behind_note, unseen_lines_note
 
 if TYPE_CHECKING:
     from core.secrets.agent_secrets import SecretMasker
@@ -118,11 +116,10 @@ class _UnsentStartInput:
         return f"{unsent} Once the program is ready for it, call terminal {press}."
 
 
-def _unread_screen_result(
+def _unread_output_result(
     terminal_manager: TerminalManager, terminal_id: str, error: Exception, *, done: str
 ) -> JsonObject:
-    """The result of a start or input whose effect happened, when the screen
-    after it could not be read."""
+    """Preserve a confirmed start or input when reading its output failed."""
     _LOGGER.warning(
         "Terminal screen could not be read after %s (terminal=%s)",
         done.lower(),
@@ -145,52 +142,33 @@ def _unread_screen_result(
             done = "The launch remains unconfirmed"
     if info is not None and info.finished and info.exit_code is not None:
         data["exit_code"] = info.exit_code
-    data["note"] = (
-        f"{done}, but its screen could not be read. To try reading it again, call "
-        f"terminal {_call('status', terminal_id)}."
-    )
+    data["note"] = f"{done}, but its output could not be read. Use status for the current screen."
     return data
 
 
 # What an attached interactive program sends on its own; Agents polled for it.
 _DELIVERIES_TEXT = (
-    "While it runs, its screen arrives as a new message each time it goes idle showing something "
-    "new, and so does its exit, so do not poll with status. Continue with other work your task "
-    "still needs. When no such work is left, end your turn: reply with a short status and no "
-    "tool call. Your next turn starts when its next screen arrives."
+    "New output arrives when the program goes idle, and its exit arrives automatically. "
+    "End your turn if no other work remains."
 )
 
 
 # The output after input paused and the program declared no end of its work:
 # a coding agent waiting for its model shows neither output nor CPU time
 # (user decision D5).
-_PAUSED_TEXT = (
-    "It can still be working: unless its screen shows it waiting for input, its next screen "
-    "arrives as a new message once it goes idle."
-)
+_PAUSED_TEXT = "The program may still be working unless it is prompting for input."
+_REPLY_PENDING_TEXT = "Still working. Further output arrives automatically."
 
 
 def _first_screen_pending_text(terminal_id: str) -> str:
     """What comes next for a running program that has shown nothing (user decision D4)."""
-    return (
-        "It has shown nothing yet. Its first screen arrives as a new message once it shows one; "
-        f"to wait for it now, call terminal {_call('wait', terminal_id)}."
-    )
-
-
-def _reply_pending_text(terminal_id: str) -> str:
-    """What to do when an interactive program still works as input's wait ended."""
-    return (
-        "It is still working. Its next idle screen arrives as a new message. End your turn "
-        f"if no other work remains, or wait now with terminal {_call('wait', terminal_id)}."
-    )
+    wait = _call("wait", terminal_id)
+    return f"No output yet. It will arrive automatically, or wait now with terminal {wait}."
 
 
 # Results
 
 
-# Explicit Agent projection: a new internal snapshot field is private by default.
-_SCREEN_FIELDS = ("scrollback", "launch_pending", "note")
 # A normal 100-line history page and even the largest plain viewport fit.
 # Limit dense ANSI on whole rows so a style or grapheme never gets split.
 _TERMINAL_PAGE_CHARS = 30_000
@@ -201,9 +179,6 @@ _ALTERNATE_SCREEN_NOTE = (
 # Launch facts: status shows them; other results do not repeat them, except
 # that start names the log and the computer it started on.
 _COMPUTER_FIELDS = ("computer_id", "computer_name", "computer_online")
-# Results that follow the program: their history holds only lines the Agent
-# has not seen, and they offer no pages (user decision D1).
-_FOLLOWING_VIEWS = frozenset({"start", "input", "wait", "resize"})
 
 
 def _computer_result(result: JsonObject, *, allowed: set[str]) -> JsonObject:
@@ -235,16 +210,11 @@ def _wait_ended_notes(ended: str, *, pattern: bool, seconds: float) -> list[str]
 
 def _log_text(path: str, *, complete: bool, end_line: int | None = None) -> str:
     """What an interactive terminal's log file holds; a bare path did not say."""
-    if not complete:
-        lacks = "later output" if end_line is None else f"the output from line {end_line} on"
-        return (
-            f"The program's output was written to {path}, exactly as the terminal received "
-            f"it, until writing it failed; {lacks} is missing from it."
-        )
-    return (
-        f"Everything the program printed is written live to {path}, exactly as the terminal "
-        "received it, with its control sequences."
-    )
+    if complete:
+        return f"Live raw output, including control sequences: {path}"
+    if end_line is None:
+        return f"Writing the raw output log failed. Later output is missing from {path}."
+    return f"Raw output log {path} is missing output from line {end_line}."
 
 
 def _bounded_rows(text: str, *, newest: bool = False, prefix: str = "") -> tuple[str, int]:
@@ -263,83 +233,71 @@ def _bounded_rows(text: str, *, newest: bool = False, prefix: str = "") -> tuple
     return prefix + "\n".join(rows[-kept:] if newest else rows[:kept]), len(rows) - kept
 
 
-def _set_screen(data: JsonObject, snapshot: Mapping[str, Any]) -> None:
-    screen = snapshot.get("screen") or ""
-    data["screen"], omitted = _bounded_rows(screen)
-    if omitted:
-        # Explicit status pages include visible rows at these same line numbers.
-        first = snapshot["scrollback"]["screen_start_line"]
-        data["next_screen_request"] = {
-            "action": "status",
-            "terminal_id": snapshot["terminal_id"],
-            "start_line": first + screen.count("\n") + 1 - omitted,
-            "lines": omitted,
-        }
-
-
-def _screen_result(
-    snapshot: dict[str, Any],
-    *,
-    view: str,
-    page_lines: int = TERMINAL_STATUS_DEFAULT_LINES,
-    include_screen: bool = True,
-    unseen_from: int | None = None,
-    unseen_by_you: bool = True,
-    requested_start: int | None = None,
-) -> JsonObject:
-    """Shape an interactive terminal's snapshot for one action's result.
-
-    History text becomes its own multi-line ``history`` field; in status,
-    ``scrollback`` keeps the line numbers and the requests for the adjacent
-    pages, and appears only when there is history or another page to read.
-    start, input and wait show history only from *unseen_from* on and no
-    ``scrollback``. ``cursor`` follows a running program's screen that shows
-    something. With *unseen_from* (the first
-    history line the reader has not seen), a note says how many of those
-    lines the page leaves out above it and where to read them;
-    *unseen_by_you* says the reader is the attached Session, whose seen
-    lines are known. *requested_start* is the start_line a status page was
-    asked for; a note says when the page could not start there.
-    """
-    log = snapshot.get("log_file")
-    log = log if isinstance(log, str) else None
-    if str(snapshot.get("computer_id", "")).startswith("ssh_"):
-        log = None
-    log_complete = snapshot.get("log_complete") is not False
-    end = snapshot.get("log_end_line")
-    log_end = end if isinstance(end, int) and not log_complete else None
-    projected: JsonObject = {
-        "terminal_id": snapshot["terminal_id"],
-        "call_name": snapshot.get("call_name") if view in {"start", "status"} else None,
-        "state": _agent_state_of(snapshot),
-    }
-    if not projected["call_name"]:
-        del projected["call_name"]
-    if projected["state"] != "running" and snapshot.get("exit_code") is not None:
-        projected["exit_code"] = snapshot["exit_code"]
-    fields = list(_SCREEN_FIELDS)
-    if view == "status":
-        fields.extend(("program", "title", "workdir"))
-    if view in {"start", "status"}:
-        fields.extend(_COMPUTER_FIELDS)
-        if log:
-            projected["log"] = _log_text(log, complete=log_complete, end_line=log_end)
-    for key in fields:
-        value = snapshot.get(key)
-        if value is not None and value != "":
-            projected[key] = value
+def _observation_facts(snapshot: Mapping[str, Any], *, launch: bool = False) -> JsonObject:
+    """Fields common to stream updates and rendered status results."""
+    data: JsonObject = {"terminal_id": snapshot["terminal_id"], "state": _agent_state_of(snapshot)}
+    if data["state"] != "running" and snapshot.get("exit_code") is not None:
+        data["exit_code"] = snapshot["exit_code"]
+    for key in ("launch_pending", "note"):
+        if snapshot.get(key):
+            data[key] = snapshot[key]
     if change := snapshot.get("size_change"):
-        projected["size_change"] = change["notice"]
-    page = dict(projected.pop("scrollback", None) or {})
+        data["size_change"] = change["notice"]
+    if launch:
+        for key in ("call_name", *_COMPUTER_FIELDS):
+            value = snapshot.get(key)
+            if value is not None and value != "":
+                data[key] = value
+    return data
+
+
+def _log_source(snapshot: Mapping[str, Any]) -> tuple[str | None, bool, int | None]:
+    log = snapshot.get("log_file")
+    if not isinstance(log, str) or str(snapshot.get("computer_id", "")).startswith("ssh_"):
+        log = None
+    complete = snapshot.get("log_complete") is not False
+    end = snapshot.get("log_end_line")
+    return log, complete, end if not complete and isinstance(end, int) else None
+
+
+def _update_result(snapshot: Mapping[str, Any], *, starting: bool = False) -> JsonObject:
+    data = _observation_facts(snapshot, launch=starting)
+    update = snapshot["update"]
+    if update.text:
+        data["output"] = update.text
+    if update.omitted:
+        _with_notes(data, [OMITTED_OUTPUT_NOTE])
+    if starting:
+        log, complete, end = _log_source(snapshot)
+        if log:
+            data["log"] = _log_text(log, complete=complete, end_line=end)
+    return data
+
+
+def _status_result(
+    snapshot: Mapping[str, Any],
+    *,
+    page_lines: int,
+    unseen_from: int | None,
+    unseen_by_you: bool,
+    requested_start: int | None,
+) -> JsonObject:
+    """Render the viewport or one addressed page of retained history."""
+    include_screen = requested_start is None
+    projected = _observation_facts(snapshot, launch=include_screen)
+    log, log_complete, log_end = _log_source(snapshot)
+    if include_screen:
+        for key in ("title", "workdir"):
+            if value := snapshot.get(key):
+                projected[key] = value
+        if program := snapshot.get("program"):
+            projected["program"] = _short_program(program)
+    else:
+        projected.pop("size_change", None)
+    page = dict(snapshot.get("scrollback") or {})
     prefix = page.pop("ansi_prefix", "")
     history = page.pop("text", "").removeprefix(prefix)
     shown_from = page.get("start_line")
-    following = view in _FOLLOWING_VIEWS
-    if following and history and isinstance(shown_from, int) and unseen_from is not None:
-        rows = history.split("\n")
-        seen = max(0, min(len(rows), unseen_from - shown_from))
-        history = "\n".join(rows[seen:])
-        shown_from += seen
     if history and isinstance(shown_from, int):
         history, omitted = _bounded_rows(history, newest=requested_start is None, prefix=prefix)
         if omitted and requested_start is None:
@@ -367,22 +325,16 @@ def _screen_result(
     if history:
         projected["history"] = history
     if include_screen:
-        _set_screen(projected, snapshot)
+        projected["screen"] = snapshot["screen"]
+        projected["columns"], projected["rows"] = snapshot["columns"], snapshot["rows"]
         cursor = snapshot.get("cursor")
-        if (
-            projected["state"] == "running"
-            and projected["screen"]
-            and isinstance(cursor, tuple | list)
-            and cursor
-        ):
+        if projected["state"] == "running" and cursor:
             projected["cursor"] = f"row {cursor[0]}, column {cursor[1]}"
-    if not following and (not include_screen or history or "older_request" in scrollback):
+    if page_lines and (not include_screen or history or "older_request" in scrollback):
         projected["scrollback"] = scrollback
     notes: list[str] = []
     behind = snapshot.get("screen_behind")
-    if include_screen and behind:
-        notes.append(screen_behind_note(log, complete=log_complete))
-    if view == "status" and snapshot.get("alternate_screen"):
+    if include_screen and snapshot.get("alternate_screen"):
         notes.append(_ALTERNATE_SCREEN_NOTE)
     if requested_start is not None and isinstance(page.get("start_line"), int):
         moved = _moved_page_note(requested_start, page, log, complete=log_complete, log_end=log_end)
@@ -401,9 +353,15 @@ def _screen_result(
         )
         if unseen is not None:
             notes.append(unseen)
-            if view == "start" and log is not None and log in unseen:
-                # The note names the log where the Agent needs it.
-                projected.pop("log", None)
+    if include_screen and behind:
+        named = log if log and not any(log in note for note in notes) else None
+        notes.insert(0, screen_behind_note(named, complete=log_complete))
+    if include_screen and log:
+        # Recovery notes already name the raw log and which lines it contains.
+        if not any(log in note for note in notes):
+            projected["log"] = _log_text(log, complete=log_complete, end_line=log_end)
+        elif not log_complete and log_end is not None:
+            notes.append(f"The log ends before line {log_end}.")
     return _with_notes(projected, notes)
 
 

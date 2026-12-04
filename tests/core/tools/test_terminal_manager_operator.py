@@ -361,7 +361,9 @@ async def test_model_views_guard_secrets_split_by_the_terminal(tmp_path: Path) -
             await eventually(
                 lambda incomplete=incomplete: screen_shows(manager, terminal_id, incomplete)
             )
-            assert incomplete not in (await manager.snapshot(terminal_id, owner()))["screen"]
+            status = await manager.snapshot(terminal_id, owner())
+            assert incomplete not in status["screen"]
+            assert manager.acknowledge_screen(terminal_id, owner(), status["observation"])
             live = await manager.read_for_operator(terminal_id, live_masker=masker)
             assert live["screen"].endswith(incomplete)
             assert live["live_screen"].endswith("ready ")
@@ -377,7 +379,17 @@ async def test_model_views_guard_secrets_split_by_the_terminal(tmp_path: Path) -
                 == "matched"
             )
             assert matched == ["ready "]
-            factory.adapters[0].emit(ending)
+            suffix = " FINISHED" if incomplete == raw[:12] else " COMPLETE"
+            factory.adapters[0].emit(ending + suffix)
+            await eventually(lambda suffix=suffix: screen_shows(manager, terminal_id, suffix))
+            delta = await manager.snapshot(terminal_id, owner(), incremental=True)
+            assert delta["update"].text.endswith(suffix)
+            # A complete value, never just its suffix, reaches the recipient's
+            # Secret projection. Its permitted reference stays intact too.
+            assert delta["update"].text == incomplete + ending + suffix
+            if incomplete == raw[:12]:
+                assert masker.mask(delta["update"].text) == "[redacted]" + suffix
+            assert manager.acknowledge_screen(terminal_id, owner(), delta["observation"])
         factory.adapters[0].emit("\r\n" + long_value[:-9])
         await eventually(lambda: screen_shows(manager, terminal_id, "0123456789"))
         assert "0123456789" not in (await manager.snapshot(terminal_id, owner()))["screen"]

@@ -109,6 +109,8 @@ def _terminal_detail_blocks(arguments: JsonObject, result: JsonObject | None) ->
             for item in listed
         ]
         return [*blocks, display_results(items)]
+    if "output" in data:
+        blocks.append(display_text("output", source="result", path=("data", "output")))
     if "history" in data:
         blocks.append(display_text("scrollback", source="result", path=("data", "history")))
     if "screen" in data:

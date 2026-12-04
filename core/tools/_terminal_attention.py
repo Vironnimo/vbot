@@ -4,35 +4,46 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Coroutine
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Any
+from weakref import ReferenceType, ref
 
 from core.runs import RunAdmissionBlockedError, RunExecutionOwner
+from core.secrets._references import EMPTY_MASKER, SecretMasker
 from core.sessions import SessionAddress
-from core.tools._terminal_vt_types import (
-    ScreenObservation,
-)
 from core.utils.logging import get_logger
 
 from ._terminal_notices import (
-    MISSING_OUTPUT_NOTE,
     _attention_body,
     _seen_through,
+    notice_output_limit,
     revoked_computer_notice,
-    screen_behind_note,
-    unseen_lines_note,
 )
 from ._terminal_output import TerminalOutput
 from ._terminal_state import (
     AttentionKind,
     TerminalAttention,
     TerminalInfo,
+    TerminalOwner,
     TerminalSessionServices,
     _utc_now,
 )
+from ._terminal_updates import TerminalUpdate
+from ._terminal_vt_types import ScreenObservation
 
 _NOTICE_LABEL_CHARS = 60
 _LOGGER = get_logger("tools.terminal_manager")
+
+
+@dataclass(frozen=True, slots=True)
+class _NoticeOutput:
+    update: TerminalUpdate
+    generation: int
+    incomplete: bool
+    masker: ReferenceType[SecretMasker]
+    # A partial stream cannot confirm that every history line was delivered.
+    seen_line: int | None
+    clears: int
 
 
 class TerminalNotices:
@@ -59,12 +70,11 @@ class TerminalNotices:
         self._publish_state = publish
         self._signal_change = signal
         self.current: TerminalAttention | None = None
-        self.body = ""
-        self.seen_line = 0
-        self.clears = 0
+        self._pending_output: _NoticeOutput | None = None
         self.revision = 0
         self.acknowledged_revision = 0
         self.task: asyncio.Task[None] | None = None
+        self._submitted: asyncio.Task[None] | None = None
         self.exit_acknowledged = False
         # The attached Session lost this terminal's computer and was told once.
         self.revocation_delivered = False
@@ -77,9 +87,10 @@ class TerminalNotices:
         details: dict[str, Any],
         deliver: bool = True,
         observation: ScreenObservation | None,
+        update: TerminalUpdate,
         incomplete_output: bool = False,
     ) -> None:
-        """Record attention, with the message that brings it and the screen it shows."""
+        """Capture the output up to this idle or exit boundary for possible delivery."""
         self.cancel()
         self.revision += 1
         revision = self.revision
@@ -92,48 +103,25 @@ class TerminalNotices:
             created_at=_utc_now(),
         )
         self.current = attention
-        log = None if self._info().computer_id.startswith("ssh_") else self._output.log_file()
-        behind = None
-        if self._output.failure is not None:
-            behind = screen_behind_note(
-                log,
-                complete=not self._output.log.failed,
-            )
-        if incomplete_output:
-            behind = f"{behind}\n{MISSING_OUTPUT_NOTE}" if behind else MISSING_OUTPUT_NOTE
-        unseen = None
-        if observation is not None:
-            unseen = unseen_lines_note(
-                self.terminal_id,
-                unseen_from=self._output.seen_line or 0,
-                shown_from=observation.screen_start_line,
-                first_line=observation.first_line,
-                log=log,
-                log_complete=not self._output.log.failed,
-                log_end_line=self._output.log.end_line,
-                seen=True,
-            )
-        self.body, screen_complete = _attention_body(
-            self.terminal_id,
-            self._notice_label(),
-            attention,
-            observation=observation,
-            unseen=unseen,
-            behind=behind,
-            idle_seconds=self._services.idle_seconds,
-            masker=self._services.masker,
+        self._pending_output = _NoticeOutput(
+            update=update,
+            generation=self._output.attachment_generation,
+            incomplete=incomplete_output,
+            masker=ref(self._services.masker or EMPTY_MASKER),
+            seen_line=(
+                _seen_through(observation, alternate=self._info().alternate_screen)
+                if observation is not None
+                and not update.omitted
+                and update.end == self._output.updates.end
+                else None
+            ),
+            clears=self._output.clear_count,
         )
-        self.seen_line = (
-            _seen_through(observation, alternate=self._info().alternate_screen)
-            if observation is not None and screen_complete
-            else self._output.seen_line or 0
-        )
-        self.clears = self._output.clear_count
         if kind in {"exited", "error"} and self.exit_acknowledged:
             # A result already showed the end.
             deliver = False
         if deliver:
-            self.schedule(attention, self.body, self.seen_line, self.clears)
+            self.schedule(attention)
         self._publish_state()
         self._signal_change()
 
@@ -147,88 +135,134 @@ class TerminalNotices:
             label = (masker.guard_slice(label, 0, end) if masker else label[:end]) + "..."
         return f"{info.call_name}, {label}" if info.call_name else label
 
-    def schedule(
-        self, attention: TerminalAttention, body: str, seen_line: int, clears: int
-    ) -> None:
-        """Deliver *body*, which shows the screen down to history line *seen_line*
-        as it was after *clears* clears."""
-        if self._services.trigger_service is None or self._info().attachment is None:
+    def schedule(self, attention: TerminalAttention) -> None:
+        """Deliver the recorded boundary to the current attachment, including a transfer."""
+        pending = self._pending_output
+        attachment = self._info().attachment
+        if self._services.trigger_service is None or attachment is None or pending is None:
             return
         self.task = self._background(
-            self._deliver(attention, body, seen_line, clears), f"attention:{attention.revision}"
+            self._deliver(attention, pending, attachment, self._output.attachment_generation),
+            f"attention:{attention.revision}",
         )
 
     async def _deliver(
-        self, attention: TerminalAttention, body: str, seen_line: int, clears: int
+        self,
+        attention: TerminalAttention,
+        pending: _NoticeOutput,
+        attachment: TerminalOwner,
+        generation: int,
     ) -> None:
+        # A completion already claimed by the queue can no longer be withdrawn.
+        # Its receipt establishes the cursor for its successor, even on a retry.
+        preceding = self._submitted
+        if preceding is not None and not preceding.done():
+            await asyncio.shield(asyncio.gather(preceding, return_exceptions=True))
         trigger_service = self._services.trigger_service
-        attachment = self._info().attachment
         origin_run_id, execution_owner = self._origin()
-        if trigger_service is None or attachment is None or origin_run_id is None:
+        if trigger_service is None or origin_run_id is None:
+            return
+
+        def attached() -> bool:
+            return (
+                self._output.attachment_generation == generation
+                and self._info().attachment == attachment
+            )
+
+        if not attached():
             return
         info = self._info()
+        label = self._notice_label()
         granted = self._services.granted(attachment, info.computer_id)
-        if not granted:
-            # Its screen and end stay with the operator; the Agent learns once why.
-            if self.revocation_delivered:
-                return
-            body = revoked_computer_notice(
-                self.terminal_id, self._notice_label(), info.computer_name
-            )
-        else:
-            self.revocation_delivered = False
-        allowed = self._services.output_allowed
-        screen_shown = granted
+        update = pending.update
+        guarded_by = pending.masker()
+        complete = False
+        shown = granted
 
-        async def filter_body(address: SessionAddress, original: str) -> str:
-            nonlocal screen_shown
-            assert allowed is not None
-            # An attachment can change while this notice is queued or while
-            # the current Permission Boundary is being resolved.
-            current = self._info()
-            screen_shown = (
-                address == attachment.address
-                and current.attachment == attachment
-                and await allowed(address, current)
-                and self._info().attachment == attachment
-                and self._services.granted(attachment, current.computer_id)
+        async def render() -> str:
+            nonlocal update, complete, guarded_by
+            # A Tool result can confirm a prefix while the notice is awaiting
+            # submission or queuing. Retain the original boundary on retries.
+            if (
+                pending.generation != generation
+                or self._output.delivered_offset != update.start
+                or guarded_by is not (self._services.masker or EMPTY_MASKER)
+            ):
+                update = await self._output.read_update(
+                    running=attention.kind == "idle",
+                    limit=notice_output_limit(),
+                    end=pending.update.end,
+                )
+                guarded_by = self._services.masker or EMPTY_MASKER
+            body, complete = _attention_body(
+                self.terminal_id,
+                label,
+                attention,
+                update,
+                idle_seconds=self._services.idle_seconds,
+                incomplete_output=pending.incomplete,
             )
-            if screen_shown:
-                return original
+            return body
+
+        async def filter_body(address: SessionAddress, _original: str) -> str:
+            nonlocal shown
+            allowed = self._services.output_allowed
+            shown = (
+                address == attachment.address
+                and attached()
+                and (allowed is None or await allowed(address, self._info()))
+            )
+            if shown:
+                body = await render()
+                shown = attached() and self._services.granted(attachment, info.computer_id)
+                if shown:
+                    return body
             return (
                 f"Terminal {self.terminal_id} reported {attention.kind}. "
-                "Its screen is unavailable under your current permissions. "
+                "Its output is unavailable under your current permissions. "
                 "The user can view or stop the terminal in Terminals."
             )
 
+        if granted:
+            self.revocation_delivered = False
+            body = await render()
+            if not attached():
+                return
+            granted = self._services.granted(attachment, info.computer_id)
+        if not granted:
+            if self.revocation_delivered:
+                return
+            body = revoked_computer_notice(self.terminal_id, label, info.computer_name)
+
+        self._submitted = asyncio.current_task()
         delivery = trigger_service.submit_completion(
             attachment.address,
             notice_id=attention.notice_id,
             origin_run_id=origin_run_id,
             body=body,
             execution_owner=execution_owner,
-            filter_body=filter_body if granted and allowed is not None else None,
+            filter_body=filter_body if granted else None,
         )
         try:
             await delivery
         except RunAdmissionBlockedError:
-            # The activity's execution owner closed (for example its temporary
-            # group): an expected end of its lifecycle, not a delivery fault.
             _LOGGER.debug(
                 "Terminal attention dropped for a closed execution owner (terminal=%s revision=%s)",
                 self.terminal_id,
                 attention.revision,
             )
             return
+        if not attached():
+            return
         if not granted:
             self.revocation_delivered = True
             return
-        if not screen_shown:
+        if not shown:
             return
-        # The Agent received it: a wait ends only at a later attention.
         self.acknowledged_revision = max(self.acknowledged_revision, attention.revision)
-        if self._info().attachment == attachment:
-            self._output.saw_lines(seen_line, clears)
+        self._output.acknowledge_update(update.end, generation)
+        if complete and pending.seen_line is not None:
+            self._output.saw_lines(pending.seen_line, pending.clears)
         if self.current is attention:
             self.current = replace(attention, delivered=True)
 
@@ -254,17 +288,20 @@ class TerminalNotices:
             signal in {"command", "progress"} for signal in signals
         )
 
-    def cancel(self) -> None:
+    def cancel(self, *, abandon: bool = False) -> None:
+        if abandon and self._submitted is not None and not self._submitted.done():
+            self._submitted.cancel()
         task = self.task
         attention = self.current
         attachment = self._info().attachment
         if task is None or task.done() or attention is None or attachment is None:
             return
-        if self._services.trigger_service is not None:
-            self._services.trigger_service.cancel_completion(
-                attachment.address,
-                notice_id=attention.notice_id,
+        if self._services.trigger_service is not None and task is self._submitted:
+            withdrawn = self._services.trigger_service.cancel_completion(
+                attachment.address, notice_id=attention.notice_id
             )
+            if not withdrawn and not abandon:
+                return
         task.cancel()
 
     def acknowledge(self, revision: int) -> None:

@@ -17,7 +17,6 @@ from core.tools.terminal_manager import (
     TERMINAL_INPUT_KEY_SEQUENCES,
     TERMINAL_INPUT_MAX_CHARS,
     TERMINAL_START_WAIT_SECONDS,
-    TERMINAL_STATUS_DEFAULT_LINES,
     TERMINAL_TEMPORARY_CATEGORY,
 )
 from core.tools.tools import (
@@ -88,10 +87,9 @@ TERMINAL_TOOL_PARAMETERS: JsonObject = {
             "type": "string",
             "enum": list(TERMINAL_ACTIONS),
             "description": (
-                "start attaches a new program and returns its first screen. "
-                "input sends text or keys and returns the screen. "
-                "wait ends on exit, timeout, or matching output (without pattern, on a new idle "
-                "screen). resize changes either or both dimensions and returns the screen. "
+                "start attaches a new program. input sends text or keys. resize changes its "
+                "dimensions. wait ends on exit, timeout, or a match (without pattern, on new "
+                "idle output). These actions return new output. status shows the current screen. "
                 "kill stops the program tree. attach claims an unattached terminal. "
                 "detach releases it without stopping it."
             ),
@@ -163,16 +161,14 @@ TERMINAL_TOOL_PARAMETERS: JsonObject = {
         },
         "lines": {
             "type": "integer",
-            "minimum": 1,
-            "default": TERMINAL_STATUS_DEFAULT_LINES,
-            "description": "For status, history lines above the screen.",
+            "minimum": 0,
+            "description": "For status, include this many lines of history above the screen.",
         },
         "pattern": {
             "type": "string",
             "description": (
                 "For wait, case-insensitive Python regex. ^ and $ match line boundaries. "
-                "Earlier output counts, excluding your last input's echo and anything before it. "
-                "Omit to wait for exit or a new idle screen."
+                "Earlier output counts, excluding your last input's echo and anything before it."
             ),
         },
         "timeout": {
@@ -181,7 +177,7 @@ TERMINAL_TOOL_PARAMETERS: JsonObject = {
             "default": TERMINAL_WAIT_DEFAULT_SECONDS,
             "description": (
                 f"For wait, seconds up to {TERMINAL_WAIT_MAX_SECONDS} "
-                f"(0 for {TERMINAL_WAIT_MAX_SECONDS}). Omit for {TERMINAL_WAIT_DEFAULT_SECONDS}. "
+                f"(0 for {TERMINAL_WAIT_MAX_SECONDS}). "
                 "Timeout leaves the program running."
             ),
         },

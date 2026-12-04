@@ -29,6 +29,7 @@ from tests.core.tools.terminal_manager_helpers import (
     TEST_START_WAIT_SECONDS,
     AdapterFactory,
     eventually,
+    screen_shows,
 )
 
 OWNER = TerminalOwner("project-a", "agent-a", "session-a")
@@ -44,10 +45,16 @@ async def _render(
 
 
 async def _start_with_lines(
-    terminal_manager: TerminalManager, factory: AdapterFactory, tmp_path: Path, prefix: str = ""
+    terminal_manager: TerminalManager,
+    factory: AdapterFactory,
+    tmp_path: Path,
+    prefix: str = "",
+    arguments: list[str] | None = None,
 ) -> str:
     started = await call(
-        terminal_manager, make_context(tmp_path), {"action": "start", "command": "fake-tui"}
+        terminal_manager,
+        make_context(tmp_path),
+        {"action": "start", "command": "fake-tui", "args": arguments or []},
     )
     terminal_id = str(cast(dict[str, Any], started["data"])["terminal_id"])
     await _render(
@@ -100,7 +107,9 @@ async def test_status_pages_the_whole_buffer_by_absolute_start_line(
     manager: tuple[TerminalManager, AdapterFactory], tmp_path: Path
 ) -> None:
     terminal_manager, factory = manager
-    terminal_id = await _start_with_lines(terminal_manager, factory, tmp_path)
+    terminal_id = await _start_with_lines(
+        terminal_manager, factory, tmp_path, arguments=["long-" * 1000]
+    )
     context = make_context(tmp_path)
 
     def request(start_line: int, lines: int) -> JsonObject:
@@ -130,8 +139,14 @@ async def test_status_pages_the_whole_buffer_by_absolute_start_line(
         "older_request": request(21, 3),
     }
 
+    screen_only = await status()
+    listed = (await call(terminal_manager, context, {"action": "list"}))["data"]["terminals"][0]
+    assert screen_only["program"] == listed["program"] and screen_only["program"].endswith("...")
+    assert screen_only["screen"] == current["screen"]
+    assert "history" not in screen_only and "scrollback" not in screen_only
+
     first = await status(start_line=0, lines=3)
-    assert "screen" not in first
+    assert not {"screen", "program", "title", "workdir", "call_name", "log"} & first.keys()
     assert first["history"] == "line-0\nline-1\nline-2"
     assert first["scrollback"] == {
         "first_line": 0,
@@ -240,7 +255,7 @@ async def test_results_say_what_they_leave_out_and_where_to_read_it(
         persisted.pop()()
         data = cast(dict[str, Any], started["data"])
         terminal_id = data["terminal_id"]
-        named = re.search(r" (\S+\.log), ", data["log"])
+        named = re.search(r" (\S+\.log)$", data["log"])
         assert named is not None, data["log"]
         log = named[1]
 
@@ -258,7 +273,7 @@ async def test_results_say_what_they_leave_out_and_where_to_read_it(
         first = await status(lines=3)
         assert first["history"] == "line-34\nline-35\nline-36"
         assert re.search(r"\b34\b", first["note"]), first["note"]
-        assert log in first["note"] and request(27, 7) in first["note"]
+        assert log in first["note"] and request(27, 7) in first["note"] and "log" not in first
         persisted.pop()()
 
         # The Agent saw down to line 59; the note counts only the lines after it.
@@ -283,13 +298,12 @@ async def test_results_say_what_they_leave_out_and_where_to_read_it(
 
         # Once writing the log failed at line 90, results say which lines it lacks:
         # 0-89 are in the log, 97-106 are kept, 90-96 are lost.
-        complete = (await status())["log"]
         disk_full = True
         lines = "".join(f"line-{index}\r\n" for index in range(90, 130))
         await _render(terminal_manager, factory, terminal_id, lines)
         assert b"line-90" not in Path(log).read_bytes()
         failed = await status(start_line=0, lines=3)
-        assert failed["log"] != complete and log in failed["log"] and "90" in failed["log"]
+        assert "log" not in failed
         assert log in failed["note"] and "89" in failed["note"]
         current = (await status(lines=3))["note"]
         assert re.search(r"\b44\b", current) and re.search(r"\b30\b", current), current
@@ -309,10 +323,14 @@ async def test_a_screen_that_cannot_be_drawn_says_so_and_catches_up_later(
     from the log shows the output the old one missed, in the size and the modes
     the terminal has now."""
     terminal_manager, factory = manager
-    context = make_context(tmp_path)
+    # Persist results as they would be after delivery to the real Agent.
+    context = make_context(tmp_path, result_persisted_hook=lambda acknowledge: acknowledge())
     started = await call(terminal_manager, context, {"action": "start", "command": "fake"})
     terminal_id = cast(dict[str, Any], started["data"])["terminal_id"]
     await _render(terminal_manager, factory, terminal_id, "\x1b[31mbefore\x1b[m\r\n")
+    status: JsonObject = {"action": "status", "terminal_id": terminal_id}
+    baseline = await call(terminal_manager, context, status)
+    assert "before" in baseline["data"]["screen"]
     feed = TerminalScreen.feed
     # Multibyte text crosses replay pieces; only the final handover flushes
     # an incomplete byte sequence, as the live reader does at EOF.
@@ -324,21 +342,22 @@ async def test_a_screen_that_cannot_be_drawn_says_so_and_catches_up_later(
     monkeypatch.setattr(TerminalScreen, "feed", broken_feed)
     # The output the screen misses turns bracketed paste on.
     factory.adapters[0].emit("missed\r\n\x1b[?2004h")
-    status: JsonObject = {"action": "status", "terminal_id": terminal_id}
 
     async def behind() -> bool:
         data = cast(dict[str, Any], (await call(terminal_manager, context, status))["data"])
         return "out of date" in data.get("note", "")
 
     await eventually(behind)
-    assert (await terminal_manager.read(terminal_id))["screen"] == "\x1b[31mbefore\x1b[m"
+    stale = await terminal_manager.read(terminal_id)
+    assert stale["observation"] is None
+    assert stale["screen"] == "\x1b[31mbefore\x1b[m"
     # The reply ends at a quiet boundary, which a screen behind its output
     # cannot show; the short timeout ends it instead.
     typing: JsonObject = {"action": "input", "terminal_id": terminal_id, "text": "y"}
     typed = await call(terminal_manager, context, {**typing, "timeout": 0.05})
     assert typed["ok"] is True, typed
     assert factory.adapters[0].writes[-1] == "y"
-    assert "out of date" in cast(dict[str, Any], typed["data"])["note"]
+    assert "missed\r\n" in cast(dict[str, Any], typed["data"])["output"]
     assert "renderer broke" not in cast(dict[str, Any], typed["data"])["note"]
     await terminal_manager.resize_for_operator(terminal_id, columns=100, rows=30)
 
@@ -479,8 +498,8 @@ async def test_resize_notice_is_consumed_only_with_a_persisted_screen(
     result = await call(terminal_manager, context, arguments)
     data = cast(dict[str, Any], result["data"])
     change = data["size_change"]
-    assert "80 columns x 24 rows" in change
-    assert "100 columns x 30 rows" in change
+    assert "80x24" in change
+    assert "100x30" in change
     assert "size_change" in await terminal_manager.snapshot(terminal_id, OWNER)
     callbacks.pop()()
     assert "size_change" not in await terminal_manager.snapshot(terminal_id, OWNER)
@@ -504,17 +523,21 @@ async def test_resize_returns_the_screen_the_program_redrew_for_the_new_size(
 
     async def resize(**size: int) -> dict[str, Any]:
         arguments: JsonObject = {"action": "resize", "terminal_id": terminal_id, **size}
-        return await call(terminal_manager, context, arguments)
+        result = await call(terminal_manager, context, arguments)
+        if callbacks:
+            callbacks.pop()()
+        return result
 
     resized = cast(dict[str, Any], (await resize(columns=120, rows=40))["data"])
-    assert resized["screen"] == "drawn at 120x40"
+    assert resized["output"] == "\x1b[2J\x1b[Hdrawn at 120x40"
     # The Agent asked for this size: no notice that the terminal was resized.
     assert "size_change" not in resized and "note" not in resized
     # An omitted dimension keeps its current value.
     narrowed = cast(dict[str, Any], (await resize(columns=100))["data"])
-    assert narrowed["screen"] == "drawn at 100x40"
+    assert narrowed["output"] == "\x1b[2J\x1b[Hdrawn at 100x40"
     unchanged = cast(dict[str, Any], (await resize(columns=100, rows=40))["data"])
     assert unchanged["note"] == f"{terminal_id} already had this size; nothing changed."
+    assert "output" not in unchanged
     assert adapter.resizes == [(40, 120), (40, 100)]
     for persisted in callbacks:
         persisted()
@@ -543,17 +566,14 @@ async def test_resize_after_screen_capture_remains_unseen_after_persistence(
     result = await call(terminal_manager, context, {"action": "status", "terminal_id": terminal_id})
     data = cast(dict[str, Any], result["data"])
     change = data["size_change"]
-    assert "140 columns x 40 rows" in change
-    assert "160 columns x 48 rows" in change
+    assert "140x40" in change
+    assert "160x48" in change
 
 
 @pytest.mark.asyncio
-async def test_input_and_wait_show_only_the_history_no_result_showed(
+async def test_input_and_wait_share_one_persisted_output_position(
     manager: tuple[TerminalManager, AdapterFactory], tmp_path: Path
 ) -> None:
-    """Results that follow the program show the lines above the screen only
-    when no result showed them, the newest 30 at most, and offer no pages; the
-    note names the page of the newest 100 lines they leave out (user decision D1)."""
     terminal_manager, factory = manager
     terminal_id, callbacks = await _start_persisted(terminal_manager, tmp_path)
     wait: JsonObject = {"action": "wait", "terminal_id": terminal_id, "timeout": 0.01}
@@ -564,29 +584,29 @@ async def test_input_and_wait_show_only_the_history_no_result_showed(
         callbacks.pop()()
         return data
 
-    # 30 lines on 24 rows: lines 0-6 scrolled off a screen no result showed.
-    await _render(terminal_manager, factory, terminal_id, "".join(f"a-{i}\r\n" for i in range(30)))
-    first = await follow(wait)
-    assert first["history"] == "\n".join(f"a-{i}" for i in range(7))
-    assert "scrollback" not in first and "note" not in first
-    # The lines that scroll off next were on the screen the result showed.
-    await _render(terminal_manager, factory, terminal_id, "".join(f"b-{i}\r\n" for i in range(10)))
-    second = await follow({"action": "input", "terminal_id": terminal_id, "text": "x"})
-    assert "history" not in second and "scrollback" not in second, second
-    # 250 lines from line 40 on: lines 40-266 scroll off unseen, the result
-    # shows the newest 30 of them and offers the page of the 100 above those.
-    await _render(terminal_manager, factory, terminal_id, "".join(f"c-{i}\r\n" for i in range(250)))
-    third = await follow(wait)
-    assert third["history"].split("\n") == [f"c-{i}" for i in range(197, 227)]
-    assert "scrollback" not in third
-    page = json.dumps(
-        {"action": "status", "terminal_id": terminal_id, "start_line": 137, "lines": 100}
-    )
-    assert re.fullmatch(
-        r"197 earlier lines you have not seen are not shown; to read them, read the log "
-        rf"\S+\.log; the newest 100 of them can also be read with terminal {re.escape(page)}\.",
-        third["note"],
-    ), third["note"]
+    # A burst that scrolls off screen is delivered in stream order, including its line endings.
+    first = "".join(f"a-{i}\r\n" for i in range(30))
+    await _render(terminal_manager, factory, terminal_id, first)
+    assert (await follow(wait))["output"] == first
+    update = "\x1b[2;5H\x1b[31m!\x1b[m"
+    await _render(terminal_manager, factory, terminal_id, update)
+    second = await follow({"action": "input", "terminal_id": terminal_id, "key": "tab"})
+    assert second["output"] == update
+    assert not {"screen", "cursor", "history", "scrollback"} & second.keys()
+    assert "output" not in await follow(wait)
+
+    # Inspecting the full viewport acknowledges what it actually showed.
+    await _render(terminal_manager, factory, terminal_id, "\x1b[Hfresh")
+    current = await follow({"action": "status", "terminal_id": terminal_id})
+    assert current["screen"].startswith("fresh")
+    assert "output" not in await follow(wait)
+    # A status between writes can acknowledge visible glyphs, but not an
+    # unfinished change to the pen that has yet to produce visible output.
+    await _render(terminal_manager, factory, terminal_id, "\r\nanchor\x1b[")
+    status = await follow({"action": "status", "terminal_id": terminal_id})
+    assert "anchor" in status["screen"]
+    await _render(terminal_manager, factory, terminal_id, "31m!\x1b[m")
+    assert (await follow(wait))["output"] == "\x1b[31m!\x1b[m"
 
 
 @pytest.mark.asyncio
@@ -656,24 +676,36 @@ async def test_returning_to_previous_size_still_reports_intermediate_resizes(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("session_id", ["session-a", "session-b"])
 async def test_new_attachment_does_not_inherit_another_sessions_screen_observation(
-    manager: tuple[TerminalManager, AdapterFactory], tmp_path: Path
+    manager: tuple[TerminalManager, AdapterFactory], tmp_path: Path, session_id: str
 ) -> None:
-    terminal_manager, _factory = manager
+    terminal_manager, factory = manager
     terminal_id, callbacks = await _start_persisted(terminal_manager, tmp_path)
     context = make_context(tmp_path, result_persisted_hook=callbacks.append)
     await terminal_manager.resize_for_operator(terminal_id, columns=160, rows=48)
+    factory.adapters[0].emit("before detach")
+    await eventually(lambda: screen_shows(terminal_manager, terminal_id, "before detach"))
     await call(terminal_manager, context, {"action": "status", "terminal_id": terminal_id})
     await call(terminal_manager, context, {"action": "detach", "terminal_id": terminal_id})
-    new_context = make_context(tmp_path, session_id="session-b")
+    factory.adapters[0].emit(" while detached")
+
+    await eventually(lambda: screen_shows(terminal_manager, terminal_id, "while detached"))
+    # Take a full read under the Session lock before the next attachment starts.
+    detached = await terminal_manager.read(terminal_id)
+    new_context = make_context(tmp_path, session_id=session_id)
     await call(terminal_manager, new_context, {"action": "attach", "terminal_id": terminal_id})
     callbacks.pop()()
+    target = TerminalOwner("project-a", "agent-a", session_id)
+    assert not terminal_manager.acknowledge_screen(terminal_id, target, detached["observation"])
+    await terminal_manager.resize_for_operator(terminal_id, columns=140, rows=40)
+    factory.adapters[0].emit(" fresh")
 
-    snapshot = await terminal_manager.snapshot(
-        terminal_id, TerminalOwner("project-a", "agent-a", "session-b")
-    )
+    await eventually(lambda: screen_shows(terminal_manager, terminal_id, "fresh"))
+
+    snapshot = await terminal_manager.snapshot(terminal_id, target, incremental=True)
     assert "size_change" not in snapshot
-    assert (snapshot["columns"], snapshot["rows"]) == (160, 48)
+    assert snapshot["update"].text == " fresh"
 
 
 @pytest.mark.asyncio
@@ -721,7 +753,7 @@ async def test_only_a_persisted_current_screen_acknowledges_resize_and_attention
         context,
         {"action": "input", "terminal_id": terminal_id, "text": "go", "key": "enter"},
     )
-    assert replied["data"]["screen"] == "new prompt"
+    assert "output" not in replied["data"] and "screen" not in replied["data"]
     while callbacks:
         callbacks.pop()()
     assert await terminal_manager.wait(terminal_id, OWNER, seconds=0.2) == "timeout"

@@ -137,7 +137,7 @@ def test_definition_follows_flat_action_conventions_within_its_budget(tmp_path: 
         "name",
     }
     assert properties["action"]["enum"] == list(TERMINAL_ACTIONS)
-    assert (properties["lines"]["default"], properties["timeout"]["default"]) == (30, 60)
+    assert "default" not in properties["lines"] and properties["timeout"]["default"] == 60
     # The cap is stated in the description and applied with a note, not refused.
     assert "maximum" not in properties["timeout"]
     assert "600" in properties["timeout"]["description"]
@@ -223,7 +223,7 @@ def test_definition_fits_the_offered_tools(shell_offered: bool) -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("command", [None, "fake-tui"], ids=["default-shell", "command"])
 @pytest.mark.parametrize("scratch_available", [True, False])
-async def test_start_returns_the_first_screen_once_startup_output_settles(
+async def test_start_returns_the_first_output_once_it_settles(
     manager: tuple[TerminalManager, AdapterFactory],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -266,14 +266,12 @@ async def test_start_returns_the_first_screen_once_startup_output_settles(
         "terminal_id": data["terminal_id"],
         "call_name": "Anna",
         "state": "running",
-        "screen": data["screen"],
-        "cursor": "row 2, column 8",
+        "output": "Welcome\r\nready> ",
         "log": data["log"],
         "next": _DELIVERIES,
     }
-    assert data["screen"].splitlines() == ["Welcome", "ready>"]
     # start names the log, which keeps what scrolls off the screen.
-    assert re.search(r" \S+\.log, ", data["log"]), data["log"]
+    assert re.search(r" \S+\.log$", data["log"]), data["log"]
     assert factory.calls[0][0] == [command or "host-shell"]
     assert factory.calls[0][3:] == (24, 80)
     assert not any(name.startswith("VBOT_TERMINAL_") for name in factory.calls[0][2])
@@ -308,7 +306,7 @@ async def test_start_returns_the_first_screen_once_startup_output_settles(
 
 
 @pytest.mark.asyncio
-async def test_start_of_a_program_that_exits_at_once_shows_its_end_and_last_screen(
+async def test_start_of_a_program_that_exits_at_once_shows_its_end_and_output(
     tmp_path: Path,
 ) -> None:
     class ExitingFactory(AdapterFactory):
@@ -342,10 +340,10 @@ async def test_start_of_a_program_that_exits_at_once_shows_its_end_and_last_scre
         await exiting.aclose()
 
     data = cast(dict[str, Any], result["data"])
-    assert (data["state"], data["exit_code"], data["screen"]) == (
+    assert (data["state"], data["exit_code"], data["output"]) == (
         "exited",
         2,
-        "usage: fake-tui [options]",
+        "usage: fake-tui [options]\r\n",
     )
 
 
@@ -369,7 +367,7 @@ async def clocked() -> AsyncIterator[tuple[TerminalManager, AdapterFactory, Fake
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("program", ["silent", "answers", "keeps-printing"])
-async def test_start_types_nothing_and_returns_the_first_visible_screen(
+async def test_start_types_nothing_and_returns_the_first_output(
     clocked: tuple[TerminalManager, AdapterFactory, FakeClock], tmp_path: Path, program: str
 ) -> None:
     """start returns once the program's first visible output paused, or after ten
@@ -408,10 +406,10 @@ async def test_start_types_nothing_and_returns_the_first_visible_screen(
     assert factory.adapters[0].writes == []
     assert data["terminal_id"] in data["note"]
     if program == "answers":
-        assert data["screen"] == "Ready>"
-        assert data["cursor"] == "row 1, column 8"
+        assert data["output"] == "Ready> "
+        assert "cursor" not in data and "screen" not in data
     elif program == "silent":
-        assert data["screen"] == ""
+        assert "output" not in data and "screen" not in data
 
 
 @pytest.mark.asyncio

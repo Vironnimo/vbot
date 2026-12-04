@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 from core.secrets._references import EMPTY_MASKER
-from core.tools._terminal_vt_types import EmulatorUpdate
+from core.tools._terminal_vt_types import EmulatorUpdate, ScreenObservation
 from core.tools.terminal_backend import TerminalAdapter
 from core.utils.logging import get_logger
 from core.utils.paths import model_path
@@ -28,9 +28,11 @@ from ._terminal_state import (
     TerminalSessionServices,
     _attention_data,
 )
-from ._terminal_workers import TerminalWorkers
+from ._terminal_updates import TerminalUpdate, TerminalUpdates
+from ._terminal_workers import TerminalWorkers, terminal_mask_workers
 
 _READ_CHUNK_CHARS = 4096
+_TOOL_UPDATE_CHARS = 30_000
 _REPLAY_PIECE_BYTES = 1 << 20
 _REPLAY_LOCKED_BYTES = 1 << 16
 _REDRAW_RETRY_MAX_SECONDS = 5.0
@@ -74,6 +76,12 @@ class TerminalOutput:
         self.input_offset: int | None = None
         self._missed_from = 0
         self.redraw_task: asyncio.Task[None] | None = None
+        self.updates = TerminalUpdates()
+        self.delivered_offset = 0
+        self.attachment_generation = 0
+        # Quiet boundaries already have this information. Most Agent calls that
+        # return output finish at one, so no second render is needed for their receipt.
+        self.last_view: tuple[str, int] | None = None
         self.observed: TerminalObservation | None = None
         self.seen_line: int | None = None
         self.clear_count = 0
@@ -88,22 +96,75 @@ class TerminalOutput:
         offset = self.log.size
         if await self.log.append(data):
             self.log.end_line = await self.output_line(alternate=alternate)
+        self.last_view = None
+        self.updates.append(text)
         publish(text)
         return await self.render(text, offset)
 
     async def _replace_screen(self, replay: _LogReplay) -> None:
+        self.last_view = None
         old, self.screen = self.screen, replay.screen
         old.close()
         self.failure = None
         self.current = True
         await self._replaced(replay.update, replay.cleared_line)
 
+    def new_attachment(self) -> None:
+        self.attachment_generation += 1
+        self.delivered_offset = self.updates.end
+        self.observed = None
+        self.seen_line = None
+
+    def acknowledge_update(self, end: int, generation: int) -> None:
+        if generation == self.attachment_generation:
+            self.delivered_offset = max(self.delivered_offset, end)
+
+    async def read_update(
+        self,
+        *,
+        running: bool,
+        limit: int,
+        capture_keys: bool = False,
+        end: int | None = None,
+    ) -> TerminalUpdate:
+        # Pin the right edge of this result. An acknowledgement can arrive
+        # while the worker protects it, including during a completion filter.
+        end = self.updates.end if end is None else end
+        generation = self.attachment_generation
+        while True:
+            start = self.delivered_offset
+            if start >= end:
+                return TerminalUpdate(text="", start=start, end=start, omitted=False)
+            masker = self._services.masker or EMPTY_MASKER
+            result = await terminal_mask_workers.run(
+                self.updates.read,
+                start,
+                masker=masker,
+                running=running,
+                limit=limit,
+                capture_keys=capture_keys,
+                end=end,
+            )
+            if generation != self.attachment_generation or (
+                self.delivered_offset == start and (self._services.masker or EMPTY_MASKER) is masker
+            ):
+                return result
+
+    def remember_view(self, view: ScreenObservation, *, alternate: bool) -> None:
+        self.last_view = (view.signature, _seen_through(view, alternate=alternate))
+
     def acknowledge(self, observation: TerminalObservation) -> bool:
+        self.acknowledge_update(observation.output_end, observation.attachment_generation)
         self.saw_lines(observation.seen_line, observation.clears)
         observed = self.observed
-        if observed is None or (observation.resize_count, observation.screen_revision) >= (
+        if observed is None or (
+            observation.resize_count,
+            observation.screen_revision,
+            observation.output_end,
+        ) >= (
             observed.resize_count,
             observed.screen_revision,
+            observed.output_end,
         ):
             self.observed = observation
             return True
@@ -154,8 +215,10 @@ class TerminalOutput:
         lines: int,
         start_line: int | None,
         incomplete_output: bool,
+        generation: int,
+        incremental: bool = False,
     ) -> dict[str, Any]:
-        """Return the screen, one history page and the facts an Agent result shows.
+        """Return protected new PTY output or an explicit screen/history observation.
 
         ``screen`` includes inline ANSI rendition, ``cursor`` is the visible
         cursor's row and column (``ScreenObservation``); ``seen_line`` is the
@@ -165,18 +228,73 @@ class TerminalOutput:
         ``log_end_line`` the first history line it lacks when known. ``screen_behind``
         is the rendering error while the screen misses output.
         """
+        stream_end = self.updates.end
+        can_acknowledge = incremental or (self.current and self.failure is None)
+        signature = None
+        seen_line = self.seen_line or 0
         masker = self._services.masker or EMPTY_MASKER
-        page = await self.screen.page(
-            start_line=start_line,
-            limit=lines,
-            masker=masker,
-            running=not info.finished,
-            capture_keys=True,
-        )
-        observation = await self.screen.observe(
-            masker, running=not info.finished, capture_keys=True
-        )
-        screen_prefix = observation.ansi_prefix + observation.cursor_ansi
+        display: dict[str, Any]
+        if incremental:
+            update = await self.read_update(
+                running=not info.finished, limit=_TOOL_UPDATE_CHARS, capture_keys=True
+            )
+            display = {"update": update}
+            end = update.end
+            last = self.last_view
+            if end == stream_end and not update.omitted:
+                if last is not None:
+                    signature, seen_line = last
+                elif update.text and self.current:
+                    # No quiet boundary yet. Only the extent of the drawn rows
+                    # is needed for history receipts, never the screen itself.
+                    try:
+                        extent = await self.screen.page(start_line=None, limit=0, masker=masker)
+                    except Exception:
+                        # Raw program output is available even with a broken renderer.
+                        pass
+                    else:
+                        seen_line = extent[
+                            "screen_start_line" if info.alternate_screen else "total_lines"
+                        ]
+        else:
+            view = await self.screen.observe(masker, running=not info.finished, capture_keys=True)
+            if lines:
+                page = await self.screen.page(
+                    start_line=start_line,
+                    limit=lines,
+                    masker=masker,
+                    running=not info.finished,
+                    capture_keys=True,
+                )
+            else:
+                page = {
+                    "text": "",
+                    "first_line": view.first_line,
+                    "start_line": view.screen_start_line,
+                    "end_line": view.screen_start_line,
+                    "screen_start_line": view.screen_start_line,
+                    "total_lines": view.screen_start_line
+                    + (view.screen.count("\n") + 1 if view.screen else 0),
+                }
+            display = {
+                "screen": view.ansi_prefix + view.cursor_ansi + view.screen,
+                "cursor": view.cursor,
+                "scrollback": page,
+            }
+            signature = view.signature
+            seen_line = _seen_through(view, alternate=info.alternate_screen)
+            # A status describes what has already rendered. A CSI or Secret
+            # prefix pending at its right edge still belongs to the next update.
+            end = (
+                stream_end
+                if not can_acknowledge or self.delivered_offset >= stream_end
+                else await terminal_mask_workers.run(
+                    self.updates.baseline,
+                    masker=masker,
+                    running=not info.finished,
+                    end=stream_end,
+                )
+            )
         data: dict[str, Any] = {
             "terminal_id": self.terminal_id,
             "computer_id": info.computer_id,
@@ -195,9 +313,7 @@ class TerminalOutput:
             "screen_revision": info.screen_revision,
             "attention_revision": info.attention_revision,
             "alternate_screen": info.alternate_screen,
-            "screen": screen_prefix + observation.screen,
-            "cursor": observation.cursor,
-            "scrollback": page,
+            **display,
             "attention": _attention_data(info.attention),
             "log_file": self.log_file(),
             "log_complete": not self.log.failed,
@@ -210,10 +326,14 @@ class TerminalOutput:
                 self.resize_count,
                 info.columns,
                 info.rows,
-                observation.signature,
-                _seen_through(observation, alternate=info.alternate_screen),
+                signature,
+                seen_line,
                 self.clear_count,
-            ),
+                end,
+                generation,
+            )
+            if can_acknowledge
+            else None,
         }
         observed = self.observed
         if observed is not None and observed.resize_count < self.resize_count:
@@ -221,10 +341,8 @@ class TerminalOutput:
                 "previous_columns": observed.columns,
                 "previous_rows": observed.rows,
                 "notice": (
-                    "The terminal was resized since your previous screen result. "
-                    f"Previous size: {observed.columns} columns x {observed.rows} rows. "
-                    f"Current size: {info.columns} columns x {info.rows} rows. "
-                    "Use positions from the current screen."
+                    f"Resized from {observed.columns}x{observed.rows} to "
+                    f"{info.columns}x{info.rows}."
                 ),
             }
         data["call_name"] = info.call_name
@@ -236,7 +354,7 @@ class TerminalOutput:
                 "by checking the same process, without starting another one."
             )
         elif incomplete_output:
-            data["note"] = MISSING_OUTPUT_NOTE
+            data["note"] = "Some output may be missing." if incremental else MISSING_OUTPUT_NOTE
         data["program"] = info.program
         data["stopped"] = info.stopped
         return data
