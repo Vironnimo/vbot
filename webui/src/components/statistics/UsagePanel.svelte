@@ -19,6 +19,7 @@
     callCostTooltip,
     costPerMillionTokens,
     costTooltip,
+    expandUsageSeries,
     failureClassLabel,
     failureClassTooltip,
     firstTokenTooltip,
@@ -68,6 +69,7 @@
 
   const locale = $derived(activeLocaleTag());
   const totals = $derived(section.totals ?? {});
+  const series = $derived(expandUsageSeries(section, bucket));
   const activeDimension = $derived(
     USAGE_DIMENSIONS.includes(dimension) ? dimension : 'agent',
   );
@@ -501,7 +503,7 @@
   </section>
 
   <TrendChart
-    series={section.series ?? []}
+    {series}
     metrics={['cost', 'tokens']}
     bind:metric
     bind:granularity

@@ -13,6 +13,7 @@ import {
 
 const EM_DASH = '\u2014';
 const DAY_MS = 86_400_000;
+const HOUR_MS = 3_600_000;
 
 export const RUN_ORIGINS = Object.freeze([
   'user',
@@ -64,6 +65,37 @@ function parseDateKey(dateKey) {
 
 function dateKeyOf(utcMidnight) {
   return new Date(utcMidnight).toISOString().slice(0, 10);
+}
+
+/** Restore the server's contiguous series from its first key and length. */
+export function expandUsageSeries(section, bucket) {
+  const rows = section.series ?? [];
+  const range = section.series_range;
+  if (!range) return rows;
+  // Local date keys are calendar dates. Step through them in UTC to avoid
+  // introducing any zone rules, while hourly keys already are UTC instants.
+  const hourly = bucket === 'hour';
+  const field = hourly ? 'hour_start' : 'date';
+  const step = hourly ? HOUR_MS : DAY_MS;
+  const first = Date.parse(
+    hourly ? `${range.first.slice(0, 19)}Z` : range.first,
+  );
+  const result = [];
+  let next = 0;
+  for (let index = 0; index < range.count; index += 1) {
+    const time = first + index * step;
+    const key = hourly
+      ? `${new Date(time).toISOString().slice(0, 19)}.000000Z`
+      : dateKeyOf(time);
+    const row = rows[next];
+    if (row?.[field] === key) {
+      result.push(row);
+      next += 1;
+    } else {
+      result.push({ ...range.empty, [field]: key });
+    }
+  }
+  return result;
 }
 
 // The first day of the period a local date key belongs to: the Monday of its

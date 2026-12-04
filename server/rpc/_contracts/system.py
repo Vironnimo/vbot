@@ -45,7 +45,10 @@ RPC_ONLY_FIELDS = {
     "settings.update": {
         "include_timezones": "Accessors can request the timezone catalog separately.",
     },
-    "statistics.report": {"usage_detail": "Accessors can load the recent calls on demand."},
+    "statistics.report": {
+        "usage_detail": "Accessors can load the recent calls on demand.",
+        "sparse_usage_series": "Usage charts can fill empty intervals from the series bounds.",
+    },
 }
 
 _STRING = string()

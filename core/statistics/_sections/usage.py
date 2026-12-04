@@ -43,7 +43,9 @@ _DIMENSIONS = {
 }
 
 
-def build(context: ReportContext, *, detail: UsageDetail = "full") -> JsonObject:
+def build(
+    context: ReportContext, *, detail: UsageDetail = "full", sparse_series: bool = False
+) -> JsonObject:
     units = context.units_table
     if detail == "calls":
         return {"recent_calls": _recent_calls(context, units)}
@@ -56,7 +58,7 @@ def build(context: ReportContext, *, detail: UsageDetail = "full") -> JsonObject
         "breakdowns": {
             name: _breakdown(context, key_sql, runs[name]) for name, key_sql in _DIMENSIONS.items()
         },
-        "series": _series(context),
+        **_series(context, sparse=sparse_series),
         "top_runs": context.run_rows("1", RUN_COST_ORDER, TOP_RUNS),
         "top_sessions": _top_sessions(context, units, session_runs),
     }
@@ -170,7 +172,7 @@ def _first_token_percentiles(context: ReportContext, key_sql: str) -> dict[str, 
     }
 
 
-def _series(context: ReportContext) -> list[JsonObject]:
+def _series(context: ReportContext, *, sparse: bool) -> JsonObject:
     buckets = context.buckets
     hourly = grouped_totals(context, "a.hour")
     run_hours: dict[int, int] = dict(
@@ -179,15 +181,35 @@ def _series(context: ReportContext) -> list[JsonObject]:
             f"WHERE {context.instant_condition('r.start_instant')} GROUP BY hour"
         )
     )
-    points = {key: Totals() for key in buckets.keys({*hourly, *run_hours})}
+    active = hourly.keys() | run_hours.keys()
+    extra: JsonObject = {}
+    if sparse and (span := buckets.span(active)) is not None:
+        first, bucket_count = span
+        keys = sorted({buckets.key(hour) for hour in active})
+        if bucket_count - len(keys) >= 2:
+            # One empty row would cost less than the template and its bounds.
+            extra["series_range"] = {
+                "first": first,
+                "count": bucket_count,
+                "empty": {**Totals().json(), "runs": 0},
+            }
+        elif bucket_count != len(keys):
+            keys = buckets.keys(active)
+    else:
+        keys = buckets.keys(active)
+    points = {key: Totals() for key in keys}
     runs = dict.fromkeys(points, 0)
     for hour, totals in hourly.items():
         points[buckets.key(hour)].merge(totals)
     for hour, count in run_hours.items():
         runs[buckets.key(hour)] += count
-    return [
-        {buckets.field: key, **totals.json(), "runs": runs[key]} for key, totals in points.items()
-    ]
+    return {
+        "series": [
+            {buckets.field: key, **totals.json(), "runs": runs[key]}
+            for key, totals in points.items()
+        ],
+        **extra,
+    }
 
 
 def _top_sessions(context: ReportContext, units: str, runs: Counter[int]) -> list[JsonObject]:

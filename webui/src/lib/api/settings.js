@@ -786,7 +786,15 @@ export function setExtensionSecret(params = {}, options = {}) {
 // One Statistics report: the requested `sections` (all without them) over
 // `since`/`until`, with calendar days in the IANA `timezone`.
 export function getStatisticsReport(
-  { since, until, timezone, sections, period, usage_detail } = {},
+  {
+    since,
+    until,
+    timezone,
+    sections,
+    period,
+    usage_detail,
+    sparse_usage_series,
+  } = {},
   options = {},
 ) {
   const params = {};
@@ -794,6 +802,8 @@ export function getStatisticsReport(
   if (until) params.until = until;
   if (period !== undefined) params.period = period;
   if (usage_detail !== undefined) params.usage_detail = usage_detail;
+  if (sparse_usage_series !== undefined)
+    params.sparse_usage_series = sparse_usage_series;
   if (timezone) params.timezone = timezone;
   if (Array.isArray(sections) && sections.length > 0) {
     params.sections = [...sections];

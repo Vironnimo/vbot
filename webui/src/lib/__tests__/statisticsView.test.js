@@ -13,6 +13,7 @@ import {
   compactionStrategyTooltip,
   costTooltip,
   durationColumns,
+  expandUsageSeries,
   errorKindLabel,
   errorKindTooltip,
   firstTokenTooltip,
@@ -330,22 +331,33 @@ describe('statisticsView charts', () => {
   });
 
   it('keeps an hour series by the hour, labelled in the Settings time zone', () => {
-    const hours = [
-      { hour_start: '2026-09-07T22:00:00.000000Z', runs: 1 },
-      { hour_start: '2026-09-07T23:00:00.000000Z', runs: 2 },
-    ];
+    const hours = expandUsageSeries(
+      {
+        series: [{ hour_start: '2026-10-25T01:00:00.000000Z', runs: 2 }],
+        series_range: {
+          first: '2026-10-25T00:00:00.000000Z',
+          count: 3,
+          empty: { runs: 0 },
+        },
+      },
+      'hour',
+    );
+    expect(hours).toEqual([
+      { hour_start: '2026-10-25T00:00:00.000000Z', runs: 0 },
+      { hour_start: '2026-10-25T01:00:00.000000Z', runs: 2 },
+      { hour_start: '2026-10-25T02:00:00.000000Z', runs: 0 },
+    ]);
     expect(rollupSeries(hours, 'hour')).toBe(hours);
     expect(
       trendColumns(hours, 'runs', 'hour').columns.map((column) => column.key),
     ).toEqual(hours.map((row) => row.hour_start));
     setApplicationTimeZone('Europe/Berlin');
     try {
-      expect(formatSeriesDate(hours[1].hour_start, 'hour', 'en')).toBe(
-        '1:00 AM',
-      );
       expect(
-        formatSeriesDate(hours[1].hour_start, 'hour', 'en', { long: true }),
-      ).toBe('Sep 8, 1:00 AM');
+        hours.map(({ hour_start }) =>
+          formatSeriesDate(hour_start, 'hour', 'en'),
+        ),
+      ).toEqual(['2:00 AM', '2:00 AM', '3:00 AM']);
     } finally {
       setApplicationTimeZone('UTC');
     }

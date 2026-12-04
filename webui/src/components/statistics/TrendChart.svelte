@@ -2,8 +2,8 @@
   // A report series over time: one metric (cost, tokens or Runs) per local
   // calendar day, week or month, or per hour in a short window, as stacked
   // columns, with the numbers behind the chart in a collapsed table. The
-  // series comes from the server with every day or hour of the window
-  // filled in; `bucket` says which (the report's `window.bucket`). Rows that
+  // chart receives a series with every day or hour of the window filled in;
+  // `bucket` says which (the report's `window.bucket`). Rows that
   // count the Runs started per period show them beside a cost or token
   // metric, in the tooltip and the table.
   import { t, activeLocaleTag } from '$lib/i18n.js';
