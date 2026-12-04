@@ -21,7 +21,14 @@ export function extensionPageConfig({
     root: dirname(absoluteEntry),
     base: './',
     plugins: [
-      svelte(),
+      svelte({
+        // Keep SDK component CSS hashes stable across package install paths
+        // and the private SDK snapshots used by bundled page builds.
+        dynamicCompileOptions({ filename }) {
+          if (resolve(filename).startsWith(import.meta.dirname + sep))
+            return { rootDir: import.meta.dirname };
+        },
+      }),
       {
         name: 'vbot-extension-font-license',
         generateBundle() {

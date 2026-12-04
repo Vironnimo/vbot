@@ -77,11 +77,11 @@ export function sourceImports(source, extension) {
 }
 
 /** Only declared exports resolve in-tree, to keep test and app state identical. */
-export function extensionSdkAliases({ packaged = false } = {}) {
+export function extensionSdkAliases(packageDirectory) {
   return sourceExports.map(([name, target]) => ({
     find: `${manifest.name}/${name.slice(2)}`,
-    replacement: packaged
-      ? resolve(extensionSdkRoot, target)
+    replacement: packageDirectory
+      ? resolve(packageDirectory, target)
       : resolve(sourceRoot, target.slice('./dist/'.length)),
   }));
 }
