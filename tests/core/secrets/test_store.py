@@ -402,23 +402,22 @@ def test_an_io_error_while_reading_is_retried_and_never_remembered(
 
     # A scanner that holds the file briefly is waited out.
     failures["left"] = 1
-    started = open_store(tmp_path)
-    assert started.entries(CREDENTIALS) == {"OPENAI_API_KEY": "sk-openai"}
+    reader = open_store(tmp_path)
+    assert reader.entries(CREDENTIALS) == {"OPENAI_API_KEY": "sk-openai"}
     assert sleeps
 
-    # One that holds it longer makes this access fail, never a write or a reset.
+    # A longer hold must also block a warm reader from using its cached entries.
     failures["left"] = 1_000
-    busy = open_store(tmp_path)
-    status = busy.status()
-    assert (status.state, busy.entries(CREDENTIALS)) == ("unavailable", {})
+    status = reader.status()
+    assert (status.state, reader.entries(CREDENTIALS)) == ("unavailable", {})
     assert "cannot be read right now" in str(status.reason)
     with pytest.raises(SecretStoreUnavailableError, match="cannot be read right now"):
-        busy.set_entry(CREDENTIALS, "OPENAI_API_KEY", "sk-new")
+        reader.set_entry(CREDENTIALS, "OPENAI_API_KEY", "sk-new")
     with pytest.raises(SecretStoreError, match="cannot be checked right now"):
-        busy.reset()
+        reader.reset()
 
     # Once the file is released, the same process reads it again: nothing was remembered.
     failures["left"] = 0
     assert store.path.read_bytes() == written
-    assert busy.status().state == "available"
-    assert busy.entries(CREDENTIALS) == {"OPENAI_API_KEY": "sk-openai"}
+    assert reader.status().state == "available"
+    assert reader.entries(CREDENTIALS) == {"OPENAI_API_KEY": "sk-openai"}

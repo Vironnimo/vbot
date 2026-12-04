@@ -34,6 +34,7 @@ Entry values are never logged.
 from __future__ import annotations
 
 import copy
+import hmac
 import os
 import re
 import sys
@@ -247,6 +248,7 @@ class _View:
     reason: str | None = None
     document: dict[str, Any] | None = None
     key: bytes | None = field(default=None, repr=False)
+    encrypted_document: bytes | None = field(default=None, repr=False)
     values: dict[str, dict[str, str]] = field(default_factory=dict, repr=False)
     damaged: dict[str, tuple[str, ...]] = field(default_factory=dict)
     #: An I/O failure a later read may not repeat; such a view is never cached.
@@ -709,15 +711,21 @@ class SecretStore:
                 reason=f"secrets.json cannot be read right now: {exc}",
                 transient=True,
             )
-        data, problems = _decode_document(raw)
-        if problems:
-            return _View(
-                "unavailable",
-                stamp=stamp,
-                reason=f"secrets.json failed to load: {problems}",
-                document=data if isinstance(data, dict) else None,
-            )
-        document: dict[str, Any] = data
+        # External key stores must still observe unreadable or replaced files on
+        # every access. Reuse only the work derived from identical file contents.
+        cached = self._view
+        if cached is not None and cached.document is not None and cached.encrypted_document == raw:
+            document = cached.document
+        else:
+            data, problems = _decode_document(raw)
+            if problems:
+                return _View(
+                    "unavailable",
+                    stamp=stamp,
+                    reason=f"secrets.json failed to load: {problems}",
+                    document=data if isinstance(data, dict) else None,
+                )
+            document = data
         key_record = document["key"]
         protection = self._protection(key_record["protection"])
         if protection is None:
@@ -745,6 +753,13 @@ class SecretStore:
             if exc.transient:
                 return _View("unavailable", reason=str(exc), document=document, transient=True)
             return _View("unavailable", stamp=stamp, reason=str(exc), document=document)
+        if (
+            cached is not None
+            and cached.document is document
+            and cached.key is not None
+            and hmac.compare_digest(cached.key, key)
+        ):
+            return cached
         if not key_matches(key, document["store_id"], key_record["id"], key_record["check"]):
             self._keys.clear()
             return _View(
@@ -771,6 +786,7 @@ class SecretStore:
             stamp=stamp,
             document=document,
             key=key,
+            encrypted_document=raw if protection.name == KEY_FILE_PROTECTION else None,
             values=values,
             damaged=damaged,
         )
