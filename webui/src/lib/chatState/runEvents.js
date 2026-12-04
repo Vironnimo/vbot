@@ -19,12 +19,15 @@ export function startRun(sessionState, run) {
     // Enrich the existing projection without resetting its lifecycle or drafts.
     current.sseUrl = run.sse_url ?? current.sseUrl;
     current.startedAt = current.startedAt ?? run.started_at ?? null;
+    current.runKind ??= run.run_kind ?? null;
     applyRunControls(sessionState, run);
     appendRunEvents(sessionState, run.events ?? []);
     return current;
   }
   sessionState.currentRun = {
     runId: run.run_id,
+    // Who started the Run (`RunKind`), when the start named it.
+    runKind: run.run_kind ?? null,
     controls: run.controls ?? {},
     controlsSequence: run.controls_sequence ?? 0,
     sseUrl: run.sse_url,

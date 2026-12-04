@@ -25,9 +25,16 @@ export function createChatViewActivity(context) {
     visibleTimelineItemsForRender(target.activeSessionState),
   );
   // The plan pinned above the composer, from the unflattened Runs.
-  const runPlan = $derived(
-    currentPlan(target.activeSessionState?.timelineItems),
-  );
+  const runPlan = $derived.by(() => {
+    const session = target.activeSessionState;
+    const key = session?.key;
+    return currentPlan(session?.timelineItems, {
+      currentRun: session?.currentRun,
+      waiting:
+        Boolean(key) &&
+        chatState.sessionActivity?.[key]?.state === SESSION_WAITING,
+    });
+  });
   let previousToolRuns = [];
   const toolRuns = $derived.by(() => {
     previousToolRuns = timelineToolRuns(activeTimelineItems, previousToolRuns);

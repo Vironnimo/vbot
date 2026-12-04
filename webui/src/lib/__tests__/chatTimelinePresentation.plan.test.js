@@ -51,41 +51,76 @@ describe('currentPlan', () => {
       expected: { done: 2, current: null, running: true },
     },
     {
-      name: 'an ended Run keeps open steps',
+      name: 'an ended Run hides open steps once the Session is idle',
       runs: [
         assistantRun('one', [planCall('call', [READ, FIX])], {
-          status: 'completed',
-        }),
-      ],
-      expected: { done: 1, current: FIX, running: false },
-    },
-    {
-      name: 'an ended Run hides a finished plan',
-      runs: [
-        assistantRun('one', [planCall('call', [READ, done(TEST)])], {
           status: 'completed',
         }),
       ],
       expected: null,
     },
     {
-      name: 'a later Run keeps the open plan of an earlier one',
+      name: 'an ended Run keeps open steps while the Session waits for work',
+      runs: [
+        assistantRun('one', [planCall('call', [READ, FIX])], {
+          status: 'completed',
+        }),
+      ],
+      options: { waiting: true },
+      expected: { done: 1, current: FIX, running: false },
+    },
+    {
+      name: 'a waiting Session hides a finished plan',
+      runs: [
+        assistantRun('one', [planCall('call', [READ, done(TEST)])], {
+          status: 'completed',
+        }),
+      ],
+      options: { waiting: true },
+      expected: null,
+    },
+    {
+      name: 'a Run vBot started continues the open plan',
       runs: [
         assistantRun('one', [planCall('call', [READ, FIX])], {
           status: 'completed',
         }),
         assistantRun('two', []),
       ],
+      options: { currentRun: { runId: 'two', runKind: 'system' } },
       expected: { done: 1, current: FIX, running: true },
     },
     {
-      name: 'a later Run hides a plan an earlier Run finished',
+      name: 'a Run started otherwise shows no earlier plan',
+      runs: [
+        assistantRun('one', [planCall('call', [READ, FIX])], {
+          status: 'completed',
+        }),
+        assistantRun('two', []),
+      ],
+      options: { currentRun: { runId: 'two', runKind: 'user' } },
+      expected: null,
+    },
+    {
+      name: 'a Run started otherwise shows the plan once it updates it',
+      runs: [
+        assistantRun('one', [planCall('call', [READ, FIX])], {
+          status: 'completed',
+        }),
+        assistantRun('two', [planCall('again', [READ, done(FIX), TEST])]),
+      ],
+      options: { currentRun: { runId: 'two', runKind: 'user' } },
+      expected: { done: 2, current: TEST, running: true },
+    },
+    {
+      name: 'a Run vBot started hides a plan an earlier Run finished',
       runs: [
         assistantRun('one', [planCall('call', [READ, done(FIX)])], {
           status: 'completed',
         }),
         assistantRun('two', []),
       ],
+      options: { currentRun: { runId: 'two', runKind: 'system' } },
       expected: null,
     },
     {
@@ -98,8 +133,8 @@ describe('currentPlan', () => {
       ],
       expected: null,
     },
-  ])('$name', ({ runs, expected }) => {
-    const plan = currentPlan(runs);
+  ])('$name', ({ runs, options, expected }) => {
+    const plan = currentPlan(runs, options);
     if (expected === null) {
       expect(plan).toBeNull();
       return;

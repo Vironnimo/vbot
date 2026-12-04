@@ -3,13 +3,19 @@ import { toolStatus } from './toolFacts.js';
 
 const PLAN_TOOL = 'update_plan';
 
-// The plan pinned above the composer: the steps of the Session's last
-// successful `update_plan` call, across Runs, as Chat reads it too. It shows
-// while steps are open, and a finished plan only while the Run that finished
-// it still runs; a call that cleared the plan hides it. `running` says whether
-// the latest Run runs; `current` is the step in progress, else the first
-// pending one, else null.
-export function currentPlan(timelineItems) {
+// The plan pinned above the composer while the Agent works on it: the steps
+// of the Session's last successful `update_plan` call, across Runs, as Chat
+// reads it too. A running Run shows the plan it set, or the open plan it
+// continues when vBot started it (`system`: background results, goal turns);
+// a Run started otherwise shows a plan only once it updates it. After the
+// Runs end, open steps show only while the Session waits for background work
+// (`waiting`); an idle Session shows none, and a cleared plan shows none.
+// `currentRun` is the Session's live Run (`runId`, `runKind`). `current` is
+// the step in progress, else the first pending one, else null.
+export function currentPlan(
+  timelineItems,
+  { currentRun = null, waiting = false } = {},
+) {
   const runs = (timelineItems ?? []).filter(
     (item) => item?.type === 'assistant_run',
   );
@@ -27,10 +33,17 @@ export function currentPlan(timelineItems) {
     owner = runs[index];
   }
   const steps = call ? toolPlanSteps(call) : [];
-  const running = latest.status === 'running';
   const open = steps.filter((step) => step.status !== 'completed');
+  const running = latest.status === 'running';
   if (steps.length === 0) return null;
-  if (open.length === 0 && !(running && owner === latest)) return null;
+  if (running) {
+    const latestId = latest.runId ?? latest.run_id;
+    const continues =
+      currentRun?.runId === latestId && currentRun?.runKind === 'system';
+    if (owner !== latest && !(continues && open.length > 0)) return null;
+  } else if (!(waiting && open.length > 0)) {
+    return null;
+  }
   return {
     steps,
     done: steps.length - open.length,
