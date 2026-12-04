@@ -16,6 +16,8 @@ The active limit applies to new activations. Exhausted event jobs release their 
 
 New automations receive a `cron_` id. Offline conversion keeps every existing id, including `boot_` and `in_` ids, together with their external credential namespaces. See `triggers.md`.
 
+The offline automation converter publishes `cron/jobs.json` version 2 before removing the old `automation/inputs.json` and `bootstrap/jobs.json` catalogs. An interrupted conversion verifies matching imported records on retry. Snapshots include the old paths for rollback. Conflicting ids or incompatible fields stop conversion before retirement. Existing scheduled rows with job-schema errors stay unchanged for diagnostics instead of receiving an SSH binding. Both entry points (an update's verification start and `vbot data-store convert --yes`) run `core/automation/conversion.py`; while an old source remains, loading the catalog raises `CronConversionRequiredError` naming the command (format rules: `json-documents.md` -> Document rules).
+
 Bootstrap defers a once job's activation when its recorded Run history is unavailable due to a database error. Other eligible jobs proceed, and the next activation reconciles the deferred job before any retry.
 
 ## Validation and schedules
