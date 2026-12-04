@@ -11,14 +11,12 @@ import json
 from collections.abc import Sequence
 from typing import Any
 
-from PIL import Image
-
 from core.tools import ToolContext
 
 from ._access import Access
 from ._actions import CLICKS, KEYBOARD, PRESSES, Action, Point
+from ._imaging import Area, fit, hidden_apps
 from ._screens import (
-    Area,
     Frame,
     app_at,
     choose_display,
@@ -26,8 +24,6 @@ from ._screens import (
     display_area,
     display_of_window,
     find_display,
-    fit,
-    mask,
     overlaps,
     publish_image,
 )
@@ -324,7 +320,7 @@ class Desktop:
         handles = [item.handle for item in windows if visible(item)]
         covered = self.target.capture_region(area, observed, handles, size)
         # Hidden names derive from the same stable observation as the pixels.
-        _, hidden = mask(Image.new("RGB", size), area, windows, visible)
+        hidden = hidden_apps(size, area, windows, visible)
         path = publish_image(self.context, covered)
         if zoom:
             # For looking only: a zoom never becomes a coordinate basis, so Agents keep

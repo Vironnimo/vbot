@@ -6,6 +6,7 @@ import zlib
 _BLOCK_BYTES = 1024 * 1024
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 _WEBP_COMPATIBLE_CHUNKS = frozenset({b"IHDR", b"PLTE", b"tRNS", b"iCCP", b"IDAT", b"IEND"})
+_IMAGE_DATA_CHUNKS = frozenset({b"IHDR", b"IDAT", b"IEND"})
 
 
 def can_encode_exact_webp(data: bytes) -> bool:
@@ -15,15 +16,25 @@ def can_encode_exact_webp(data: bytes) -> bool:
     width, height, depth, color_type = struct.unpack_from(">IIBB", data, 16)
     if depth > 8 or max(width, height) >= 16384:
         return False
+    # A grayscale ICC profile cannot describe WebP's RGB pixels.
+    chunks = _WEBP_COMPATIBLE_CHUNKS
+    if color_type not in {2, 3, 6}:
+        chunks = chunks - {b"iCCP"}
+    return _has_only_chunks(data, chunks)
+
+
+def can_encode_exact_palette(data: bytes) -> bool:
+    """Only change color type for 8-bit RGB(A) with no ancillary chunks."""
+    return data[24:26] in (b"\x08\x02", b"\x08\x06") and _has_only_chunks(data, _IMAGE_DATA_CHUNKS)
+
+
+def _has_only_chunks(data: bytes, chunks: frozenset[bytes]) -> bool:
     offset = 8
     while offset + 12 <= len(data):
         length = int(struct.unpack_from(">I", data, offset)[0])
         kind = data[offset + 4 : offset + 8]
         chunk_end = offset + length + 12
-        if chunk_end > len(data) or kind not in _WEBP_COMPATIBLE_CHUNKS:
-            return False
-        # A grayscale ICC profile cannot describe WebP's RGB pixels.
-        if kind == b"iCCP" and color_type not in {2, 3, 6}:
+        if chunk_end > len(data) or kind not in chunks:
             return False
         if kind == b"IEND":
             return chunk_end == len(data)
@@ -31,7 +42,9 @@ def can_encode_exact_webp(data: bytes) -> bool:
     return False
 
 
-def recompress_png(data: bytes, *, max_decoded_bytes: int) -> bytes:
+def recompress_png(
+    data: bytes, *, max_decoded_bytes: int, level: int = 6, max_output_bytes: int | None = None
+) -> bytes:
     """Keep every filtered scanline and non-IDAT byte; return only smaller files.
 
     Animation and signed PNGs stay untouched. Streaming and an independent raw
@@ -60,8 +73,14 @@ def recompress_png(data: bytes, *, max_decoded_bytes: int) -> bytes:
         return data
 
     max_encoded_bytes = end - start - 12
+    if max_output_bytes is not None:
+        # Account for the new IDAT framing and the original non-IDAT data.
+        unchanged_bytes = len(data) - (end - start) + 12
+        max_encoded_bytes = min(max_encoded_bytes, max_output_bytes - unchanged_bytes + 1)
+        if max_encoded_bytes <= 0:
+            return data
     inflater = zlib.decompressobj()
-    compressor = zlib.compressobj(level=6)
+    compressor = zlib.compressobj(level=level)
     encoded = bytearray()
     raw = bytearray()
     decoded_bytes = 0

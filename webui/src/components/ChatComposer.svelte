@@ -18,7 +18,7 @@
     subscribeDraft,
   } from '$lib/composerMemory.js';
   import { isImeComposing } from '$lib/keyboard.js';
-  import { attachmentPreviewUrl } from '$lib/mediaUrls.js';
+  import { imagePreviewUrl } from '$lib/mediaUrls.js';
   import { namesKnownCommand } from '$lib/chatState/submissions.js';
   import ContextUsageRing from './chat/ContextUsageRing.svelte';
   import AttachmentHoverPreview from './chat/AttachmentHoverPreview.svelte';
@@ -984,7 +984,7 @@
               aria-label={t('chat.attachment.preview')}
             >
               <img
-                src={attachmentPreviewUrl(attachment.preview_url)}
+                src={imagePreviewUrl(attachment.preview_url)}
                 alt={attachment.filename}
                 class="attachment-thumb"
               />

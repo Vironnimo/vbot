@@ -1,4 +1,6 @@
 import { mount, unmount } from 'svelte';
+import { t } from '$lib/i18n.js';
+import { imagePreviewUrl, isSignedFileUrl } from '$lib/mediaUrls.js';
 import { tooltip } from '$lib/tooltip.js';
 import CopyButton from '../ui/CopyButton.svelte';
 
@@ -12,13 +14,24 @@ function createMarkdownDom(target) {
   let prefix = null;
   let previousDocument;
   let previousReferences;
+  let previousPreviewImages;
   const sourceByNode = new WeakMap();
 
-  function parse(html, references) {
+  function parse(html, references, previewImages) {
     if (!html) return [];
     const template = document.createElement('template');
     template.innerHTML = html;
     references?.decorate(template.content);
+    // Rewrite signed image sources before nodes leave the inert template.
+    // Assigning the original to a live image first can start a full transfer.
+    if (previewImages && html.includes('/api/files/')) {
+      for (const image of template.content.querySelectorAll('img[src]')) {
+        const src = image.getAttribute('src');
+        if (!isSignedFileUrl(src)) continue;
+        image.dataset.originalSrc = src;
+        image.setAttribute('src', imagePreviewUrl(src, 640));
+      }
+    }
     const sources = [...template.content.childNodes];
     return sources;
   }
@@ -91,12 +104,14 @@ function createMarkdownDom(target) {
 
   return {
     sourceAttribute: (node, name) => sourceByNode.get(node)?.getAttribute(name),
-    update(rendered, references) {
-      if (rendered === previousDocument && references === previousReferences)
-        return [];
+    update(rendered, references, previewImages) {
+      const sameProjection =
+        references === previousReferences &&
+        previewImages === previousPreviewImages;
+      if (rendered === previousDocument && sameProjection) return [];
       const nextPrefix = rendered.prefix ?? null;
       const reuse =
-        references === previousReferences &&
+        sameProjection &&
         active.every((record) => record.node.parentNode === target) &&
         (prefix === nextPrefix || (nextPrefix && rendered.base === prefix));
       const previous = reuse ? active : [...stable, ...active];
@@ -108,8 +123,13 @@ function createMarkdownDom(target) {
             ? rendered.addedHtml
             : nextPrefix?.html,
         references,
+        previewImages,
       );
-      const tail = parse(rendered.tailHtml ?? rendered.html, references);
+      const tail = parse(
+        rendered.tailHtml ?? rendered.html,
+        references,
+        previewImages,
+      );
       const next = reconcile(target, previous, [...added, ...tail]);
       for (let index = 0; index < added.length; index++)
         stable.push(next[index]);
@@ -117,6 +137,7 @@ function createMarkdownDom(target) {
       prefix = nextPrefix;
       previousDocument = rendered;
       previousReferences = references;
+      previousPreviewImages = previewImages;
       return [...new Set([...previous, ...next].map((record) => record.node))];
     },
   };
@@ -158,6 +179,44 @@ function addressHint(link, dom) {
   };
 }
 
+function signedImageFallback(image) {
+  const original = image.dataset.originalSrc;
+  const filename = image.alt || t('chat.image.alt');
+  return {
+    signature: JSON.stringify(['image', original, filename]),
+    mount() {
+      let fallback;
+      const link = image.closest('a');
+      const replaced =
+        link?.firstChild === image && link.childNodes.length === 1
+          ? link
+          : image;
+      function showFallback() {
+        if (fallback) return;
+        fallback = document.createElement('a');
+        fallback.href = original;
+        fallback.target = '_blank';
+        fallback.rel = 'noopener noreferrer';
+        fallback.dataset.imageFallback = filename;
+        fallback.setAttribute('aria-haspopup', 'dialog');
+        fallback.textContent = t('chat.image.openOriginal', { filename });
+        (link ?? image).after(fallback);
+        replaced.hidden = true;
+      }
+
+      image.addEventListener('error', showFallback);
+      if (image.complete && !image.naturalWidth) showFallback();
+      return () => {
+        image.removeEventListener('error', showFallback);
+        if (fallback) {
+          fallback.remove();
+          replaced.hidden = false;
+        }
+      };
+    },
+  };
+}
+
 // Svelte action: rendering and decoration share one lifetime, so a streaming
 // update only mounts/destroys controls whose own content actually changed.
 export function renderMarkdownDom(target, options) {
@@ -180,7 +239,11 @@ export function renderMarkdownDom(target, options) {
     if (currentReferences && !options.references)
       target.removeEventListener('click', activateReference);
     currentReferences = options.references;
-    const changed = dom.update(options.document, currentReferences);
+    const changed = dom.update(
+      options.document,
+      currentReferences,
+      options.previewImages,
+    );
     // A locale or file-link mode change also refreshes the stable controls.
     const roots =
       previousOptions &&
@@ -219,8 +282,19 @@ export function renderMarkdownDom(target, options) {
   }
 
   function decorateRoot(root, decorations, options) {
-    const { document: rendered, fileLinks, copyLabel, copiedLabel } = options;
+    const {
+      document: rendered,
+      fileLinks,
+      copyLabel,
+      copiedLabel,
+      previewImages,
+    } = options;
     const wanted = new Map();
+    if (previewImages) {
+      for (const image of root.querySelectorAll('img[data-original-src]')) {
+        wanted.set(image, signedImageFallback(image));
+      }
+    }
     for (const slot of root.querySelectorAll('[data-markdown-code-index]')) {
       const block = rendered.codeBlocks[Number(slot.dataset.markdownCodeIndex)];
       if (!block?.copyable || !block.text) continue;
@@ -242,7 +316,9 @@ export function renderMarkdownDom(target, options) {
         },
       });
     }
-    for (const link of root.querySelectorAll('a:not([data-file-external])')) {
+    for (const link of root.querySelectorAll(
+      'a:not([data-file-external], [data-image-fallback])',
+    )) {
       const href = link.getAttribute('href') || '';
       // A link within the page leads nowhere to show; its host owns its hint
       // (Swarm's post, Wiki page and participant references).

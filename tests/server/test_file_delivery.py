@@ -1328,6 +1328,68 @@ def test_extension_build_assets_use_private_gzip_variants_under_the_same_capabil
     assert directly_requested.status_code == retired.status_code == 404
 
 
+def test_bundled_page_font_aliases_only_serve_the_current_pages_declared_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("server.file_delivery._APP_ROOT", tmp_path)
+    bundled = tmp_path / "resources/extensions/fixture/web"
+    standalone = tmp_path / "data/extensions/fixture/web"
+    shared = tmp_path / "webui/dist/assets"
+    font = "geist-sans-variable-9A2zc_Nm.woff2"
+    undeclared = "geist-mono-variable-kA3c2f_V.woff2"
+    shared.mkdir(parents=True)
+    (shared / font).write_bytes(b"wOF2 shared")
+    (shared / undeclared).write_bytes(b"wOF2 other")
+    marker = ".vbot-shared-fonts/" + font + ".ref"
+    for root in (bundled, standalone):
+        (root / "assets").mkdir(parents=True)
+        (root / marker).parent.mkdir()
+        (root / marker).touch()
+        (root / "page.html").write_bytes(b"<!doctype html>")
+
+    runtime = StubRuntime(tmp_path / "data", StubAdapter())
+    app = create_app(runtime=cast(Any, runtime))
+    identity = ExtensionRegistrationIdentity("fixture", "epoch")
+    current = bundled / "page.html"
+    origin = {"Origin": "null"}
+    with TestClient(app) as client:
+        delivery: FileDelivery = cast(Any, client.app).state.file_delivery
+        monkeypatch.setattr(
+            runtime,
+            "extensions",
+            SimpleNamespace(
+                current_page=lambda candidate, name: (None, current) if name == "main" else None,
+                is_registration_current=lambda candidate: candidate == identity,
+            ),
+        )
+        page = delivery.open_extension_page(
+            extension="fixture", page="main", epoch="epoch", entry=current
+        )
+        base = page["url"].removesuffix(current.name)
+        url = base + "assets/" + font
+        response = client.get(url, headers=origin)
+        policy = client.get(page["url"]).headers["content-security-policy"]
+        assert response.status_code == 200 and response.content == b"wOF2 shared"
+        assert response.headers["content-type"] == "font/woff2"
+        assert response.headers["access-control-allow-origin"] == "null"
+        assert response.headers["cache-control"] == "no-store"
+        assert response.headers["content-security-policy"] == policy
+        assert "sandbox allow-scripts;" in policy
+        assert f"font-src http://testserver{base} data:" in policy
+        assert client.head(url, headers=origin).status_code == 200
+        assert client.get(base + "assets/" + undeclared, headers=origin).status_code == 404
+        assert client.get(base + marker, headers=origin).status_code == 404
+        current = standalone / "page.html"
+        assert client.get(url, headers=origin).status_code == 404
+        page = delivery.open_extension_page(
+            extension="fixture", page="main", epoch="epoch", entry=current
+        )
+        own_url = page["url"].removesuffix(current.name) + "assets/" + font
+        assert client.get(own_url, headers=origin).status_code == 404
+        (standalone / "assets" / font).write_bytes(b"wOF2 standalone")
+        assert client.get(own_url, headers=origin).content == b"wOF2 standalone"
+
+
 @pytest.mark.parametrize("timeline", [False, True])
 def test_extension_run_capability_is_short_lived_and_identity_bound(monkeypatch, timeline) -> None:
     delivery = FileDelivery(secret=b"x" * 32)

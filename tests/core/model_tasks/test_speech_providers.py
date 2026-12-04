@@ -11,11 +11,13 @@ import asyncio
 import base64
 import io
 import json
+import threading
 import wave
 from collections.abc import AsyncIterator
 from dataclasses import replace
 from email.parser import BytesParser
 from email.policy import default as default_policy
+from pathlib import Path
 from typing import Any, cast, override
 from unittest.mock import AsyncMock, Mock
 
@@ -23,6 +25,8 @@ import httpx
 import pytest
 import respx
 
+from core.debug import DebugTraceStore, ProviderDebugRecorder
+from core.debug.store import drain_debug_traces
 from core.model_tasks.speech_input import SpeechInputError
 from core.model_tasks.speech_providers import (
     ProviderSpeechClient,
@@ -122,25 +126,27 @@ async def test_transcription_payload_limit_is_checked_before_encoding_or_http(
 async def test_openrouter_request_limit_includes_base64_padding_and_utf8_options(
     budget_delta: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    client = _client("openrouter", "test-stt")
+    client = _client("openrouter", "hör-stt")
     expected = {
-        "model": "test-stt",
-        "input_audio": {"data": "YWJjZA==", "format": "wav"},
-        "note": {"context": "Sprachprüfung 🎙️"},
+        "model": "hör-stt",
+        "input_audio": {"data": "+//+gA==", "format": "wav"},
+        "note": {"data": "", "context": "Sprachprüfung 🎙️"},
     }
     # Use the transport's actual encoding as the independent size oracle.
-    request_size = len(httpx.Request("POST", OPENROUTER_BASE, json=expected).content)
+    expected_body = httpx.Request("POST", OPENROUTER_BASE, json=expected).content
+    request_size = len(expected_body)
     policy = replace(
         client.transcription_input_policy(), max_request_bytes=request_size + budget_delta
     )
     monkeypatch.setattr(ProviderSpeechClient, "transcription_input_policy", lambda self: policy)
+    monkeypatch.setattr("core.model_tasks.speech_providers._INLINE_AUDIO_CHUNK_BYTES", 3)
     encode = Mock(wraps=base64.b64encode)
     monkeypatch.setattr("core.model_tasks.speech_providers.base64.b64encode", encode)
     route = respx.post(f"{OPENROUTER_BASE}/audio/transcriptions").respond(
         200, json={"text": "hello"}
     )
     transcription = client.transcribe(
-        b"abcd",
+        b"\xfb\xff\xfe\x80",
         filename="recording.wav",
         media_type="audio/wav",
         options={"extra_options": {"note": expected["note"]}},
@@ -152,18 +158,36 @@ async def test_openrouter_request_limit_includes_base64_padding_and_utf8_options
         assert route.call_count == encode.call_count == 0
     else:
         assert (await transcription).text == "hello"
-        assert len(route.calls.last.request.content) == request_size
-        assert json.loads(route.calls.last.request.content) == expected
+        request = route.calls.last.request
+        assert request.content == expected_body
+        assert request.headers["content-length"] == str(request_size)
+        assert request.headers.get_list("content-type") == ["application/json"]
+        assert encode.call_count == 2
 
 
 @pytest.mark.asyncio
 @respx.mock
-async def test_openrouter_transcription_sends_base64_json() -> None:
+async def test_openrouter_transcription_reuses_the_captured_body_on_safe_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     route = respx.post(f"{OPENROUTER_BASE}/audio/transcriptions").mock(
-        return_value=httpx.Response(200, json={"text": "hello", "usage": {"seconds": 1.2}})
+        side_effect=[
+            httpx.Response(429, json={"error": {"message": "Test rate limit"}}),
+            httpx.Response(200, json={"text": "hello", "usage": {"seconds": 1.2}}),
+        ]
     )
+    store = DebugTraceStore(tmp_path, trace_limit=10)
+    observer = AsyncMock()
+    observer.start.side_effect = ["first", "second"]
+    encode = Mock(wraps=base64.b64encode)
+    monkeypatch.setattr("core.model_tasks.speech_providers.base64.b64encode", encode)
 
-    result = await _client("openrouter", "openai/gpt-4o-transcribe").transcribe(
+    result = await _client(
+        "openrouter",
+        "openai/gpt-4o-transcribe",
+        usage_observer=observer,
+        debug_recorder=ProviderDebugRecorder(store),
+    ).transcribe(
         b"abc",
         filename="clip.webm",
         media_type="audio/webm",
@@ -180,6 +204,58 @@ async def test_openrouter_transcription_sends_base64_json() -> None:
     }
     assert request.headers["authorization"] == "Bearer sk-test"
     assert (result.text, result.usage) == ("hello", {"seconds": 1.2})
+    assert route.call_count == 2 and encode.call_count == 1
+    assert route.calls[0].request.content == request.content
+    assert [
+        (call.args[0], call.kwargs["status"], call.kwargs["usage"])
+        for call in observer.finish.await_args_list
+    ] == [("first", "failed", None), ("second", "completed", {"seconds": 1.2})]
+    await drain_debug_traces()
+    traces = store.get_traces()
+    assert len(traces) == 2
+    for entry in traces:
+        trace = store.get_trace(entry["trace_id"])
+        assert trace["request"]["body"] == request.content.decode("utf-8")
+
+
+@pytest.mark.asyncio
+@respx.mock(assert_all_called=False)
+async def test_cancelled_inline_transcription_preparation_creates_no_http_attempt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    loop = asyncio.get_running_loop()
+    loop_thread = threading.get_ident()
+    started = asyncio.Event()
+    release = threading.Event()
+    encode = base64.b64encode
+
+    def blocked_encode(audio: memoryview) -> bytes:
+        loop.call_soon_threadsafe(started.set)
+        assert threading.get_ident() != loop_thread
+        assert release.wait(timeout=5)
+        return encode(audio)
+
+    monkeypatch.setattr("core.model_tasks.speech_providers.base64.b64encode", blocked_encode)
+    route = respx.post(f"{OPENROUTER_BASE}/audio/transcriptions").respond(200, json={"text": "hi"})
+    observer = AsyncMock()
+    pending = asyncio.create_task(
+        _client("openrouter", "test-stt", usage_observer=observer).transcribe(
+            b"audio", filename="clip.webm", media_type="audio/webm", options={}
+        )
+    )
+    try:
+        await asyncio.wait_for(started.wait(), timeout=5)
+        pending.cancel()
+        await asyncio.sleep(0)
+        assert not pending.done()
+    finally:
+        release.set()
+        if not pending.done():
+            pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+    observer.start.assert_not_awaited()
+    assert route.call_count == 0
 
 
 @pytest.mark.parametrize(

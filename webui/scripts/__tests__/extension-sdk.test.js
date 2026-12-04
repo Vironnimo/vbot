@@ -126,7 +126,26 @@ it('builds an external Extension from the shipped SDK tarball', async () => {
     expect(
       gunzipSync(readFileSync(output + '.gz')).equals(readFileSync(output)),
     ).toBe(true);
-    expect(html).toMatch(/href="\.\/assets\/[^"/]+\.css"/);
+    const stylesheets = Array.from(
+      html.matchAll(/href="(\.\/assets\/[^"/]+\.css)"/g),
+      ([, stylesheet]) => stylesheet,
+    );
+    const fonts = new Set(
+      stylesheets.flatMap((stylesheet) =>
+        Array.from(
+          readFileSync(join(consumer, 'web', stylesheet), 'utf8').matchAll(
+            /url\((?:["']?)([^)"']+\.woff2)(?:["']?)\)/g,
+          ),
+          ([, font]) => font,
+        ),
+      ),
+    );
+    expect(fonts.size).toBe(3);
+    for (const font of fonts)
+      expect(existsSync(join(consumer, 'web/assets', font))).toBe(true);
+    expect(readFileSync(join(consumer, 'web/fonts/OFL.txt'))).toEqual(
+      readFileSync(join(installed, 'dist/fonts/OFL.txt')),
+    );
   } finally {
     rmSync(temporary, { recursive: true, force: true });
   }

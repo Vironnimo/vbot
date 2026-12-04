@@ -12,9 +12,11 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
+from itertools import chain, groupby
 from typing import TYPE_CHECKING, Any
 
 from core.chat.errors import ChatSessionError
@@ -564,6 +566,18 @@ def run_messages(
     expected_generation_id: str | None = None,
 ) -> Callable[[], list[ChatMessage]]:
     """Load the current entries one Run wrote in the requested Session generation."""
+    ranges, key = _run_view(connection, address, run_id, expected_generation_id)
+    if key is None:
+        return list
+    return view_batch(connection, ranges, where="e.run_key = ?", params=(key,)).messages
+
+
+def _run_view(
+    connection: sqlite3.Connection,
+    address: SessionAddress,
+    run_id: str,
+    expected_generation_id: str | None,
+) -> tuple[tuple[ViewRange, ...], int | None]:
     state, ranges = current_view(connection, address, expected_generation_id=expected_generation_id)
     session_key = int(state["session_key"])
     own = connection.execute(
@@ -574,9 +588,82 @@ def run_messages(
         if own is not None
         else _store_lineage.inherited_run_key(connection, session_key, run_id)
     )
+    return ranges, key
+
+
+def run_tool_call(
+    connection: sqlite3.Connection,
+    address: SessionAddress,
+    run_id: str,
+    tool_id: str,
+    *,
+    expected_generation_id: str | None = None,
+) -> Callable[[], JsonObject | None]:
+    """Resolve the current Tool row before reading its stored arguments and result."""
+    from core.chat.timeline import history_tool_call
+
+    ranges, key = _run_view(connection, address, run_id, expected_generation_id)
     if key is None:
-        return list
-    return view_batch(connection, ranges, where="e.run_key = ?", params=(key,)).messages
+        return lambda: None
+    sql, params = _store_lineage.view_query(
+        ranges,
+        "e.entry_key, e.entry_id, e.role, e.programmatic, e.parent_tool_call_id, "
+        "t.external_history_json IS NOT NULL AS external, declaration.call_key, "
+        "COALESCE(declaration.call_id, result.call_id) AS call_id, "
+        "COALESCE(declaration.name, result.name) AS name",
+        joins=(
+            "LEFT JOIN entry_text AS t ON t.entry_key = e.entry_key "
+            "LEFT JOIN tool_calls AS declaration ON e.role = 'assistant' "
+            "AND declaration.entry_key = e.entry_key "
+            "LEFT JOIN tool_calls AS result ON e.role = 'tool' "
+            "AND result.result_entry_key = e.entry_key"
+        ),
+        where=(
+            "e.run_key = ? AND (e.role IN ('assistant', 'tool', 'agent_takeover') "
+            "OR (e.role NOT IN ('note', 'history_edit') AND t.external_history_json IS NOT NULL))"
+        ),
+        tail="ORDER BY e.seq, declaration.ordinal",
+    )
+    records = _tool_timeline_records(connection.execute(sql, (*params, key)))
+    raw = history_tool_call(records, run_id, tool_id)
+    if raw is None:
+        return lambda: None
+    arguments, result = connection.execute(
+        "SELECT (SELECT arguments_json FROM tool_call_payloads WHERE call_key = ?), "
+        "(SELECT content FROM entry_text WHERE entry_key = ?)",
+        (raw["arguments"], raw["result"]),
+    ).fetchone()
+    return lambda: {
+        "name": raw["name"],
+        "arguments": json.loads(arguments) if arguments is not None else None,
+        "result": result,
+    }
+
+
+def _tool_timeline_records(rows: Iterable[sqlite3.Row]) -> Iterator[JsonObject]:
+    """Supply identity and storage keys in History order, without payloads."""
+    for _, entries in groupby(rows, key=lambda row: row["entry_key"]):
+        entry = next(entries)
+        role = entry["role"]
+        record: JsonObject = {
+            "id": entry["entry_id"],
+            "role": role,
+            "programmatic": bool(entry["programmatic"]),
+            "parent_tool_call_id": entry["parent_tool_call_id"],
+        }
+        if entry["external"]:
+            record["external_history"] = True
+        elif role == "assistant":
+            record["tool_calls"] = [
+                {"id": call["call_id"], "name": call["name"], "arguments": call["call_key"]}
+                for call in chain((entry,), entries)
+                if call["call_key"] is not None
+            ]
+        elif role == "tool":
+            record.update(
+                tool_call_id=entry["call_id"], name=entry["name"], content=entry["entry_key"]
+            )
+        yield record
 
 
 def _summary_batch(connection: sqlite3.Connection, run: sqlite3.Row) -> _store_codec.EntryBatch:

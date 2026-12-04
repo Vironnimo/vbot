@@ -584,6 +584,16 @@ class ChatSession:
             expected_generation_id=self.generation_id,
         )
 
+    async def load_run_tool_call_async(self, run_id: str, tool_id: str) -> JsonObject | None:
+        """Read one Tool timeline row's full call from this Session generation."""
+        return await self._store.run_async(
+            self._store.run_tool_call,
+            self.address,
+            run_id,
+            tool_id,
+            expected_generation_id=self.generation_id,
+        )
+
     def find_run_summary(
         self,
         *,

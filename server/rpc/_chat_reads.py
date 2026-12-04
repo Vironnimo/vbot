@@ -783,7 +783,7 @@ def _project_chat_history(
     child_limit: int | None,
     newest: bool,
 ) -> _ChatHistoryProjection:
-    from server.rpc.payloads import remove_opaque_provider_metadata, windowed_history_message
+    from server.rpc.payloads import windowed_history_message
     from server.timeline import project_timeline_history
 
     page = history.page
@@ -811,10 +811,10 @@ def _project_chat_history(
     if timeline:
         semantic = project_timeline_history(
             {"messages": messages, "runs": list(history.runs), "incremental": history.incremental},
-            remove_opaque_provider_metadata(active_snapshot, file_delivery=file_delivery),
+            active_snapshot,
             child_limit,
             context_messages=history.context_messages if newest else (),
-            deferred_files=file_delivery if child_limit else None,
+            file_delivery=file_delivery,
         )
     return _ChatHistoryProjection(
         timeline=semantic,

@@ -1,4 +1,4 @@
-"""What a timeline Tool row carries of its call, and what it leaves for a raw read.
+"""Tool row identity and presentation for the timeline and raw lookup.
 
 A Tool row is presentation: its display, status and times, plus bounded previews
 of the call's arguments and result that hold the small fields rows are built from
@@ -12,9 +12,98 @@ from __future__ import annotations
 
 import copy
 import json
+from dataclasses import dataclass
 from typing import Any
 
 JsonObject = dict[str, Any]
+
+# Canonical History has no provisional ids. Its existing matcher passes this
+# default previous key, which can still match a stored call literally named "None".
+_HISTORY_PREVIOUS_KEY = "id-None"
+
+
+@dataclass(frozen=True, slots=True)
+class ToolOccurrence:
+    position: int
+    row: JsonObject
+
+
+class HistoryToolRows:
+    """Find the last matching durable Tool row in creation order.
+
+    Once a row has an Assistant id, only that Assistant can declare it again.
+    Rows under the historical previous key can move to another key on a match.
+    """
+
+    def __init__(self) -> None:
+        self._position = 0
+        self._by_key: dict[str, ToolOccurrence] = {}
+        self._by_assistant: dict[tuple[str, str], ToolOccurrence] = {}
+        self._unassigned: dict[str, list[ToolOccurrence]] = {}
+        self._alias_rows: list[ToolOccurrence] = []
+
+    def find(self, key: str, assistant_id: str | None) -> ToolOccurrence | None:
+        current = self._candidate(key, assistant_id)
+        if key == _HISTORY_PREVIOUS_KEY or not self._alias_rows:
+            return current
+        return _later(current, self._candidate(_HISTORY_PREVIOUS_KEY, assistant_id))
+
+    def _candidate(self, key: str, assistant_id: str | None) -> ToolOccurrence | None:
+        if assistant_id:
+            unassigned = self._unassigned.get(key)
+            if unassigned is not None:
+                # A declaration can claim an orphan result. Remove it from the
+                # unassigned lookup when it next reaches the end of the list.
+                while unassigned and (
+                    unassigned[-1].row.get("assistantMessageId") or unassigned[-1].row["key"] != key
+                ):
+                    unassigned.pop()
+            return _later(
+                self._by_assistant.get((key, assistant_id)), unassigned[-1] if unassigned else None
+            )
+        if key == _HISTORY_PREVIOUS_KEY:
+            while self._alias_rows and self._alias_rows[-1].row["key"] != key:
+                self._alias_rows.pop()
+            return self._alias_rows[-1] if self._alias_rows else None
+        return self._by_key.get(key)
+
+    def record(
+        self,
+        child: JsonObject,
+        occurrence: ToolOccurrence | None,
+        key: str,
+        assistant_id: str | None,
+    ) -> None:
+        """Record a match before the caller updates the row's key and owner."""
+        old_key = child["key"] if occurrence is not None else None
+        old_assistant = child.get("assistantMessageId")
+        if old_key == key and (old_assistant or not assistant_id):
+            return
+        if occurrence is None:
+            occurrence = ToolOccurrence(self._position, child)
+            self._position += 1
+        if old_key != key:
+            if key == _HISTORY_PREVIOUS_KEY:
+                self._alias_rows.append(occurrence)
+            else:
+                previous = self._by_key.get(key)
+                if previous is None or occurrence.position > previous.position:
+                    self._by_key[key] = occurrence
+            if old_key == _HISTORY_PREVIOUS_KEY and old_assistant:
+                del self._by_assistant[old_key, old_assistant]
+        if owner := assistant_id or old_assistant:
+            self._by_assistant[key, owner] = occurrence
+        elif old_key != key:
+            # Only a result can add an ownerless row. It always takes the last
+            # candidate, so these rows enter each key in creation order.
+            self._unassigned.setdefault(key, []).append(occurrence)
+
+
+def _later(first: ToolOccurrence | None, second: ToolOccurrence | None) -> ToolOccurrence | None:
+    if first is None or (second is not None and second.position > first.position):
+        return second
+    return first
+
 
 # A preview keeps every field, but each string to this many characters, each
 # list to this many entries and nesting to this depth.

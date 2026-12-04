@@ -66,6 +66,9 @@ async def _statistics_report(state: Any, params: JsonObject) -> JsonObject:
         raise RpcError(
             RPC_ERROR_INVALID_REQUEST, "params.usage_detail must be full, summary or calls"
         )
+    sparse_usage_series = params.get("sparse_usage_series", False)
+    if not isinstance(sparse_usage_series, bool):
+        raise RpcError(RPC_ERROR_INVALID_REQUEST, "params.sparse_usage_series must be a boolean")
     try:
         return await statistics_service(state).report_async(
             since=since,
@@ -74,6 +77,7 @@ async def _statistics_report(state: Any, params: JsonObject) -> JsonObject:
             sections=sections,
             period=period,
             usage_detail=cast(UsageDetail, usage_detail),
+            sparse_usage_series=sparse_usage_series,
         )
     except StatisticsWindowBoundsError as exc:
         raise RpcError(RPC_ERROR_INVALID_REQUEST, str(exc)) from exc

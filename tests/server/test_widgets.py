@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, cast
@@ -12,7 +13,7 @@ from fastapi.testclient import TestClient  # type: ignore[import-not-found]
 
 from core.tools.show_widget import register_show_widget_tool
 from server.app import create_app
-from server.widget_document import widget_document
+from server.widget_document import _escape_library, widget_document
 from tests.server.rpc_test_support import StubAdapter, StubRuntime
 
 _CODE = '<input type="range" name="line_height" min="1" max="2" step="0.1" value="1.4">'
@@ -152,3 +153,54 @@ def test_only_a_leading_html_tag_makes_a_whole_document(code: str, shell_after: 
         assert document.startswith(prefix + "<style>")
         assert document.endswith(code[len(prefix) :])
         assert shell > len(prefix)
+
+
+def test_inline_widget_library_reuses_escaped_source_until_its_file_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assets = tmp_path / "assets/widgets"
+    assets.mkdir(parents=True)
+    mermaid = assets / "mermaid-a1b2c3d4.js"
+    original = "const text = 'α</ScRiPt>';"
+    updated = original.replace("α", "β")
+    mermaid.write_text(original, encoding="utf-8")
+    before = mermaid.stat()
+    replacement = assets / "replacement"
+    replacement.write_text(updated, encoding="utf-8")
+    os.utime(replacement, ns=(before.st_atime_ns, before.st_mtime_ns))
+    (tmp_path / "widget-libraries.json").write_text(
+        json.dumps({"chart": "chart-a1b2c3d4.js", "mermaid": mermaid.name}), encoding="utf-8"
+    )
+    (assets / "chart-a1b2c3d4.js").write_text("const chart = 1;", encoding="utf-8")
+    monkeypatch.setattr("server.widget_document._WEBUI_DIST", tmp_path)
+    encoded = []
+
+    def observe_escape(source: bytes) -> str:
+        encoded.append(source)
+        return _escape_library(source)
+
+    monkeypatch.setattr("server.widget_document._escape_library", observe_escape)
+
+    def embedded() -> dict[str, str]:
+        document = widget_document(
+            "Diagram",
+            '<pre class="mermaid">graph TD;</pre>',
+            components=True,
+            inline_libraries=True,
+        ).decode()
+        data = document.split('id="vbot-local-libraries">', 1)[1].split("</script>", 1)[0]
+        assert "<" not in data
+        return cast(dict[str, str], json.loads(data))
+
+    assert embedded() == embedded() == {"mermaid": original}
+    assert encoded == [original.encode()]
+    replacement.replace(mermaid)
+    after = mermaid.stat()
+    assert (after.st_mtime_ns, after.st_size) == (before.st_mtime_ns, before.st_size)
+    assert embedded() == {"mermaid": updated}
+    mermaid.write_bytes(original.encode())
+    os.utime(mermaid, ns=(after.st_atime_ns, after.st_mtime_ns))
+    assert embedded() == {"mermaid": original}
+    assert encoded == [original.encode(), updated.encode(), original.encode()]
+    mermaid.unlink()
+    assert embedded() == {}

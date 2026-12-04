@@ -8,11 +8,13 @@ reports the widget's state and height to the WebUI frame host
 
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 import re
 from functools import cache
 from pathlib import Path
+from threading import Lock
 
 # The WebUI's dark theme, as the plain names the Tool description promises.
 _BASE_STYLE = """<style>
@@ -54,6 +56,11 @@ a { color: var(--accent); }
 </style>"""
 
 _ROOT = Path(__file__).resolve().parents[1]
+_WEBUI_DIST = _ROOT / "webui/dist"
+_LIBRARY_MARKERS = {"chart": "data-vega-lite", "mermaid": "mermaid", "icons": "data-lucide"}
+_INLINE_CACHE_MAX_FILE_SIZE = 8 * 1024 * 1024
+_INLINE_CACHE: dict[str, tuple[bytes, str]] = {}
+_INLINE_LOCKS = {name: Lock() for name in _LIBRARY_MARKERS}
 
 
 @cache
@@ -63,7 +70,7 @@ def _asset(name: str) -> str:
 
 def _manifest() -> dict[str, str]:
     try:
-        manifest = json.loads((_ROOT / "webui/dist/widget-libraries.json").read_bytes())
+        manifest = json.loads((_WEBUI_DIST / "widget-libraries.json").read_bytes())
     except OSError, ValueError:
         return {}
     return manifest if isinstance(manifest, dict) else {}
@@ -73,7 +80,8 @@ def _libraries(manifest: dict[str, str]) -> dict[str, str]:
     return {
         name: "/assets/widgets/" + filename
         for name, filename in manifest.items()
-        if name in {"chart", "mermaid", "icons"}
+        if name in _LIBRARY_MARKERS
+        and isinstance(filename, str)
         and re.fullmatch(r"[a-z]+-[a-f0-9]{8}\.js", filename)
     }
 
@@ -102,19 +110,43 @@ _UNAVAILABLE = (
 )
 
 
+def _escape_library(source: bytes) -> str:
+    # Match the universal newlines of the widget's UTF-8 text assets.
+    code = source.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    return json.dumps(code, ensure_ascii=False).replace("<", "\\u003c")
+
+
+def _inline_library(name: str, path: Path) -> str:
+    source = path.read_bytes()
+    if len(source) > _INLINE_CACHE_MAX_FILE_SIZE:
+        return _escape_library(source)
+    # Some filesystems give two writes the same stat revision. Reuse an
+    # escaped fragment only after comparing the actual content revision.
+    revision = hashlib.sha256(source).digest()
+    with _INLINE_LOCKS[name]:
+        cached = _INLINE_CACHE.get(name)
+        if cached is not None and cached[0] == revision:
+            return cached[1]
+        fragment = _escape_library(source)
+        _INLINE_CACHE[name] = (revision, fragment)
+        return fragment
+
+
 def _inline_libraries(code: str, libraries: dict[str, str]) -> str:
     # CSP cannot express an IPv6 literal as a host source. Embed only declared
     # libraries in that case. Inert JSON keeps execution lazy in hidden panels.
-    markers = {"chart": "data-vega-lite", "mermaid": "mermaid", "icons": "data-lucide"}
-    source = {}
+    entries = []
     lowered = code.lower()
     for name, url in libraries.items():
-        if markers[name] in lowered:
-            try:
-                source[name] = (_ROOT / "webui/dist" / url.lstrip("/")).read_text(encoding="utf-8")
-            except OSError:
-                continue  # A stale build: the runtime reports the library as missing.
-    data = json.dumps(source, ensure_ascii=False).replace("<", "\\u003c")
+        if _LIBRARY_MARKERS[name] not in lowered:
+            continue
+        path = _WEBUI_DIST / url.lstrip("/")
+        try:
+            fragment = _inline_library(name, path)
+        except OSError, UnicodeError:
+            continue  # A stale build: the runtime reports the library as missing.
+        entries.append(f'"{name}": {fragment}')
+    data = "{" + ", ".join(entries) + "}"
     return f'<script type="application/json" id="vbot-local-libraries">{data}</script>'
 
 

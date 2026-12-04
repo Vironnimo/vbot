@@ -27,7 +27,7 @@ from server.rpc.event_bridge import publish_resource_changed
 from server.rpc.payloads import (
     history_message,
     projected_file_urls,
-    remove_opaque_provider_metadata,
+    windowed_history_message,
 )
 from server.rpc.validation import _reject_unsupported, _required_string, rpc_request_fields
 
@@ -769,6 +769,7 @@ def _temporary_history_projection(
     """Use the ordinary client projection while withholding internal Session records."""
     from server.timeline import project_timeline_history
 
+    project_record = windowed_history_message if child_limit else history_message
     messages = [
         {
             **record,
@@ -776,7 +777,7 @@ def _temporary_history_projection(
             "history_run_id": snapshot.page.record_run_ids[index],
         }
         for index, message in enumerate(snapshot.page.messages)
-        if (record := history_message(message, file_delivery=delivery)) is not None
+        if (record := project_record(message, file_delivery=delivery)) is not None
     ]
     response: JsonObject = {
         "messages": messages,
@@ -792,22 +793,18 @@ def _temporary_history_projection(
     }
     if snapshot.page.before_cursor is not None:
         response["next_before"] = snapshot.page.before_cursor
-    active = (
-        remove_opaque_provider_metadata(active_snapshot, file_delivery=delivery)
-        if active_snapshot is not None
-        else None
-    )
-    if active is not None:
+    if active_snapshot is not None:
         response["active_run"] = {
-            "run_id": active["run_id"],
-            "status": active["state"]["status"],
-            "started_at": active["state"]["started_at"],
+            "run_id": active_snapshot["run_id"],
+            "status": active_snapshot["state"]["status"],
+            "started_at": active_snapshot["state"]["started_at"],
         }
     projection = project_timeline_history(
         response,
-        active,
+        active_snapshot,
         child_limit or None,
         context_messages=snapshot.context_messages if newest else (),
+        file_delivery=delivery,
     )
     # Grant only the files of what the page receives; steps outside a Run's
     # window are granted with the page that loads them.

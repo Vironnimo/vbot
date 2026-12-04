@@ -20,6 +20,7 @@ if __package__ in {None, ""}:
 from cli.application.payload import APP_FILES, SHAPES, app_paths, copy_application
 from cli.application.runtime_sqlite import RuntimeSQLiteError, provision_runtime_sqlite
 from cli.application.state import package_name
+from core.utils.file_status import is_file_strict
 from core.utils.processes import subprocess_creation_flags
 from scripts.package_build import (
     CHANNELS,
@@ -77,6 +78,11 @@ def _copy_tree(
 
 def _site_packages(runtime: Path) -> Path:
     return runtime / "Lib" / "site-packages"
+
+
+def _has_proxy_tools(runtime: Path) -> bool:
+    # The source-only requirement can yield a wheel containing just metadata.
+    return is_file_strict(_site_packages(runtime) / "proxy_tools" / "__init__.py")
 
 
 @contextmanager
@@ -162,6 +168,8 @@ def copy_runtime(source: Path, destination: Path, *, app_source: Path, shape: st
                 "--no-input",
                 "--target",
                 str(site),
+                # The builder compiles with final package-relative filenames.
+                "--no-compile",
                 "--require-hashes",
                 "--only-binary=:all:",
                 "--no-build-isolation",
@@ -170,6 +178,8 @@ def copy_runtime(source: Path, destination: Path, *, app_source: Path, shape: st
                 str(lock),
             ]
         )
+    if shape != "server" and not _has_proxy_tools(destination):
+        raise BuildError("the locked proxy-tools source build did not install its Python module")
     # Only shared feature models ship in the dependency. The app supplies
     # Hey Nabu; all other phrase heads are installed from its pinned catalog.
     model_directory = site / "pyopen_wakeword" / "models"
@@ -216,17 +226,24 @@ def prepare_runtime(
         return
     key = _runtime_key(source, app_source=app_source, shape=shape)
     entry = cache / shape
+    cached_runtime = entry / "runtime"
     stamp = entry / "key"
-    if not stamp.is_file() or stamp.read_text(encoding="ascii") != key:
-        partial = cache / f"{shape}.partial"
-        for stale in (partial, entry):
-            if stale.exists():
-                shutil.rmtree(stale)
-        copy_runtime(source, partial / "runtime", app_source=app_source, shape=shape)
-        remove_bytecode_caches(partial / "runtime")
-        (partial / "key").write_text(key, encoding="ascii")
-        partial.rename(entry)
-    _copy_tree(entry / "runtime", destination)
+    if (
+        is_file_strict(stamp)
+        and stamp.read_text(encoding="ascii") == key
+        and (shape == "server" or _has_proxy_tools(cached_runtime))
+    ):
+        _copy_tree(cached_runtime, destination)
+        return
+    partial = cache / f"{shape}.partial"
+    for stale in (partial, entry):
+        if stale.exists():
+            shutil.rmtree(stale)
+    copy_runtime(source, partial / "runtime", app_source=app_source, shape=shape)
+    remove_bytecode_caches(partial / "runtime")
+    (partial / "key").write_text(key, encoding="ascii")
+    partial.rename(entry)
+    _copy_tree(cached_runtime, destination)
 
 
 def _runtime_python(runtime: Path) -> Path:
@@ -284,7 +301,18 @@ def build(args: argparse.Namespace) -> Path:
         runtime, version_root / "runtime", app_source=source, shape=args.shape, cache=runtime_cache
     )
     compile_hosts(source, version_root / "runtime", version=args.version)
-    compile_bytecode(version_root, version_root / "runtime" / "vBot.Python.exe")
+    python_host = version_root / "runtime" / "vBot.Python.exe"
+    if args.shape != "server":
+        # The Python host reads the packaged paths without opening a native error dialog.
+        run_tool(
+            [
+                str(python_host),
+                "-c",
+                "from desktop.main import load_webview; load_webview()",
+            ],
+            timeout=30,
+        )
+    compile_bytecode(version_root, python_host)
     for filename in ("vBot.exe", "vBot.GUI.exe"):
         shutil.copy2(version_root / "runtime" / filename, package / filename)
     manifest = write_manifest(

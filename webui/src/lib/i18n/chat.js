@@ -182,6 +182,8 @@ export default Object.freeze({
   'chat.attachment.transcription': 'Transcription',
   'chat.image.alt': 'Image',
   'chat.image.unavailable': 'Image not available',
+  'chat.image.previewUnavailable': 'Preview unavailable',
+  'chat.image.openOriginal': 'Preview unavailable. Open {filename}',
   'chat.image.zoomIn': 'Click to view full size',
   'chat.image.zoomOut': 'Click to fit',
   'chat.voice.startRecording': 'Start voice input',

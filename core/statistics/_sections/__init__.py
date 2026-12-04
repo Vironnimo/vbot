@@ -38,12 +38,18 @@ SECTION_NAMES = tuple(_BUILDERS)
 
 
 def build_sections(
-    context: ReportContext, names: Iterable[str], *, usage_detail: UsageDetail = "full"
+    context: ReportContext,
+    names: Iterable[str],
+    *,
+    usage_detail: UsageDetail = "full",
+    sparse_usage_series: bool = False,
 ) -> JsonObject:
     """Build the named sections, in ``SECTION_NAMES`` order."""
     wanted = set(names)
     return {
-        name: usage.build(context, detail=usage_detail) if name == "usage" else build(context)
+        name: usage.build(context, detail=usage_detail, sparse_series=sparse_usage_series)
+        if name == "usage"
+        else build(context)
         for name, build in _BUILDERS.items()
         if name in wanted
     }

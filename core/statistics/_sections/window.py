@@ -16,6 +16,7 @@ from __future__ import annotations
 from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta, tzinfo
+from itertools import chain
 from zoneinfo import ZoneInfoNotFoundError
 
 from core.statistics._projection import MICROSECONDS_PER_HOUR, datetime_instant
@@ -24,6 +25,9 @@ from core.utils.timestamps import format_canonical_timestamp, named_timezone
 JsonObject = dict[str, object]
 
 _HOUR = timedelta(hours=1)
+# UTC offsets fit strictly within +/- 24 hours. An offset change can move
+# a bucket outside the endpoint dates only within this distance of an edge.
+_LOCAL_DATE_EDGE_HOURS = 48
 # The longest window whose series have one point per hour instead of per day.
 HOUR_BUCKET_SPAN = timedelta(hours=48)
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
@@ -204,17 +208,6 @@ class LocalCalendar:
     def date(self, hour: int) -> str:
         return self.local(hour)[0]
 
-    def days(self, hours: range | None) -> list[str]:
-        """Every local date from the first to the last hour of ``hours``, gaps included."""
-        if hours is None or not hours:
-            return []
-        first = date.fromisoformat(self.date(hours[0]))
-        last = date.fromisoformat(self.date(hours[-1]))
-        return [
-            (first + timedelta(days=offset)).isoformat()
-            for offset in range((last - first).days + 1)
-        ]
-
 
 class SeriesBuckets:
     """The points of one report's time series: hours of a short window, else local days.
@@ -233,10 +226,39 @@ class SeriesBuckets:
 
     def keys(self, active: Collection[int]) -> list[str]:
         """Every bucket key of the series around the ``active`` hour numbers, in order."""
-        hours = self._window.series_hours(min(active, default=None), max(active, default=None))
-        if not self._hourly:
-            return self._calendar.days(hours)
-        return [self.key(hour) for hour in hours or ()]
+        hours = self._hours(active)
+        if hours is None:
+            return []
+        if self._hourly:
+            return [self.key(hour) for hour in hours]
+        first, count = self._day_span(hours, active)
+        return [(first + timedelta(days=offset)).isoformat() for offset in range(count)]
+
+    def span(self, active: Collection[int]) -> tuple[str, int] | None:
+        """A series' first key and bucket count without enumerating its gaps."""
+        hours = self._hours(active)
+        if hours is None:
+            return None
+        if self._hourly:
+            return self.key(hours[0]), len(hours)
+        first, count = self._day_span(hours, active)
+        return first.isoformat(), count
+
+    def _hours(self, active: Collection[int]) -> range | None:
+        return self._window.series_hours(min(active, default=None), max(active, default=None))
+
+    def _day_span(self, hours: range, active: Collection[int]) -> tuple[date, int]:
+        first = self._calendar.date(hours[0])
+        last = self._calendar.date(hours[-1])
+        # A zone can briefly return to the previous date after midnight.
+        # Include every date with activity, even when it lies past an edge.
+        for hour in chain(hours[:_LOCAL_DATE_EDGE_HOURS], hours[-_LOCAL_DATE_EDGE_HOURS:]):
+            if hour in active:
+                day = self._calendar.date(hour)
+                first = min(first, day)
+                last = max(last, day)
+        start = date.fromisoformat(first)
+        return start, (date.fromisoformat(last) - start).days + 1
 
     def key(self, hour: int) -> str:
         """The key of the bucket holding hour number ``hour``."""

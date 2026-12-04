@@ -16,7 +16,7 @@ from time import monotonic
 from typing import Any, cast, override
 
 from core.chat.messages import ChatMessage
-from core.chat.timeline import history_timeline, history_tool_call
+from core.chat.timeline import history_timeline
 from core.runs import Run, RunStatus, RunTimeline
 from core.sessions import SessionAddress
 from core.utils.workers import finish_despite_cancel
@@ -29,6 +29,7 @@ from server.rpc.payloads import (
     remove_opaque_provider_metadata,
     remove_opaque_provider_metadata_async,
     verified_file_urls,
+    windowed_history_message,
 )
 
 JsonObject = dict[str, Any]
@@ -175,7 +176,7 @@ def project_timeline_history(
     child_limit: int | None = None,
     *,
     context_messages: Sequence[ChatMessage] = (),
-    deferred_files: Any | None = None,
+    file_delivery: Any | None = None,
 ) -> JsonObject:
     """Add complete semantic elements to an already public History response."""
     response = {**history_response, "timeline_version": TIMELINE_VERSION}
@@ -216,12 +217,17 @@ def project_timeline_history(
             if "tool_call_count" in row
         },
     )
+    if child_limit:
+        items = window_timeline_items(items, child_limit)
     if active_run_snapshot is not None:
+        active_state = remove_opaque_provider_metadata(
+            active_run_snapshot.get("state", {}), file_delivery=file_delivery
+        )
         for field in ("output_speed", "output_latency", "run_usage"):
-            if field in active_run_snapshot.get("state", {}):
-                response[field] = active_run_snapshot["state"][field]
-        if "usage" in active_run_snapshot.get("state", {}):
-            response["last_usage"] = active_run_snapshot["state"]["usage"]
+            if field in active_state:
+                response[field] = active_state[field]
+        if "usage" in active_state:
+            response["last_usage"] = active_state["usage"]
         run_id = active_run_snapshot["run_id"]
         positions = [index for index, item in enumerate(items) if item.get("run_id") == run_id]
         position = positions[0] if positions else len(items)
@@ -230,8 +236,11 @@ def project_timeline_history(
             for index in positions
             if items[index]["type"] == "message"
         }
+        captured = active_run_snapshot["items"]
+        if child_limit:
+            captured = window_timeline_items(captured, child_limit)
         live_items = []
-        for item in active_run_snapshot["items"]:
+        for item in remove_opaque_provider_metadata(captured, file_delivery=file_delivery):
             stored = stored_messages.get(item["id"])
             if stored is not None and stored["id"] == (item.get("message") or {}).get("id"):
                 item = {**item, "message": {**item["message"], **stored}}
@@ -239,12 +248,9 @@ def project_timeline_history(
         items = [item for item in items if item.get("run_id") != run_id]
         items[position:position] = live_items
         response["timeline_sequence"] = active_run_snapshot["sequence"]
-    if child_limit:
-        # Only the delivered steps need their public text.
-        items = window_timeline_items(items, child_limit)
-        if deferred_files is not None:
-            items = project_window_files(items, deferred_files)
     compact = child_limit is not None
+    if child_limit and file_delivery is not None:
+        items = project_window_files(items, file_delivery)
     response["items"] = _synchronize_public_text(items, compact=compact)
     response["replace_run_ids"] = list(
         dict.fromkeys(
@@ -273,7 +279,10 @@ async def timeline_snapshot(state: Any, run: Run, *, child_limit: int = 0) -> Js
 
 async def _timeline_snapshot(state: Any, run: Run, *, child_limit: int) -> JsonObject:
     snapshot = capture_run_timeline(run)
-    if snapshot is None:
+    if snapshot is not None:
+        if child_limit:
+            snapshot["items"] = window_timeline_items(snapshot["items"], child_limit)
+    else:
         address = SessionAddress(run.project_id, run.agent_id, run.session_id)
         session = await state.runtime.chat_sessions.get_async(address)
         messages = await session.load_run_messages_async(run.id)
@@ -281,12 +290,6 @@ async def _timeline_snapshot(state: Any, run: Run, *, child_limit: int) -> JsonO
         def project() -> tuple[list[JsonObject], JsonObject]:
             from core.chat import output_measurements
 
-            records = [
-                {**record, "history_run_id": run.id}
-                for message in messages
-                if (record := history_message(message, file_delivery=state.file_delivery))
-                is not None
-            ]
             output: JsonObject = {}
             for message in messages:
                 if message.role == "assistant":
@@ -297,7 +300,18 @@ async def _timeline_snapshot(state: Any, run: Run, *, child_limit: int) -> JsonO
                             message_id=message.id,
                         )
                     )
-            return history_timeline(records, run_statuses={run.id: run.status.value}), output
+            items = _run_history_items(
+                messages,
+                run.id,
+                state.file_delivery,
+                defer_files=bool(child_limit),
+                status=run.status.value,
+            )
+            if child_limit:
+                items = window_timeline_items(items, child_limit)
+                if state.file_delivery is not None:
+                    items = project_window_files(items, state.file_delivery)
+            return items, output
 
         items, output = await RUN_PROJECTION_WORKERS.for_owner(run.id).run(project)
         if not any(item["type"] == "assistant_run" for item in items):
@@ -316,7 +330,7 @@ async def _timeline_snapshot(state: Any, run: Run, *, child_limit: int) -> JsonO
                             "Could not project retained terminal event for Run %s", run.id
                         )
             fallback.finish_history(run.status.value)
-            items.extend(fallback.snapshot())
+            items.extend(window_timeline_items(fallback.snapshot(), child_limit))
         snapshot = {
             "run_id": run.id,
             "sequence": run.last_sequence,
@@ -335,12 +349,27 @@ async def _timeline_snapshot(state: Any, run: Run, *, child_limit: int) -> JsonO
     snapshot["timeline_version"] = TIMELINE_VERSION
     snapshot["history_generation"] = run.expected_session_generation_id
     if child_limit:
-        snapshot = {
-            **snapshot,
-            "items": window_timeline_items(snapshot["items"], child_limit),
-            "windowed": True,
-        }
+        snapshot["windowed"] = True
     return snapshot
+
+
+def _run_history_items(
+    messages: Sequence[ChatMessage],
+    run_id: str,
+    file_delivery: Any,
+    *,
+    defer_files: bool,
+    status: str | None = None,
+) -> list[JsonObject]:
+    project = windowed_history_message if defer_files else history_message
+    return history_timeline(
+        [
+            {**record, "history_run_id": run_id}
+            for message in messages
+            if (record := project(message, file_delivery=file_delivery)) is not None
+        ],
+        run_statuses={run_id: status} if status is not None else None,
+    )
 
 
 async def timeline_children(
@@ -367,21 +396,31 @@ async def timeline_children(
     if active is not None and active.id == run_id:
         captured = capture_run_timeline(active)
         assert captured is not None
-        items = captured["items"]
+        page = _child_page(captured["items"], before, limit)
     else:
         messages = await session.load_run_messages_async(run_id)
 
         def project() -> list[JsonObject]:
-            return history_timeline(
-                [
-                    {**record, "history_run_id": run_id}
-                    for message in messages
-                    if (record := history_message(message, file_delivery=state.file_delivery))
-                    is not None
-                ]
-            )
+            delivery = state.file_delivery
+            items = _run_history_items(messages, run_id, delivery, defer_files=True)
+            page = _child_page(items, before, limit)
+            return project_window_files(page, delivery) if delivery is not None else page
 
-        items = await RUN_PROJECTION_WORKERS.for_owner(run_id).run(project)
+        page = await RUN_PROJECTION_WORKERS.for_owner(run_id).run(project)
+    return await _public_frame(
+        state,
+        {
+            "run_id": run_id,
+            "history_generation": generation,
+            "items": page,
+            "before": before,
+            "has_more": bool(page and page[0]["type"] == "history_gap"),
+        },
+        include_file_urls=include_file_urls,
+    )
+
+
+def _child_page(items: list[JsonObject], before: str, limit: int) -> list[JsonObject]:
     run = next((item for item in items if item.get("type") == "assistant_run"), None)
     children = [] if run is None else run.get("items", [])
     end = next((index for index, child in enumerate(children) if child["id"] == before), None)
@@ -391,17 +430,7 @@ async def timeline_children(
     page = [{**child, "position": index} for index, child in enumerate(children[start:end], start)]
     if start:
         page.insert(0, history_gap(run, children[start]["id"], start))
-    return await _public_frame(
-        state,
-        {
-            "run_id": run_id,
-            "history_generation": generation,
-            "items": page,
-            "before": before,
-            "has_more": start > 0,
-        },
-        include_file_urls=include_file_urls,
-    )
+    return page
 
 
 async def timeline_tool_call(
@@ -429,20 +458,11 @@ async def timeline_tool_call(
     if active is not None and active.id == run_id and active.timeline is not None:
         raw = active.timeline.raw_tool_call(tool_id)
     if raw is None:
-        messages = await session.load_run_messages_async(run_id)
-
-        def project() -> JsonObject | None:
-            return history_tool_call(
-                [
-                    {**record, "history_run_id": run_id}
-                    for message in messages
-                    if (record := history_message(message, file_delivery=state.file_delivery))
-                    is not None
-                ],
-                tool_id,
+        raw = await session.load_run_tool_call_async(run_id, tool_id)
+        if raw is not None:
+            raw = await remove_opaque_provider_metadata_async(
+                raw, run_id=run_id, file_delivery=state.file_delivery
             )
-
-        raw = await RUN_PROJECTION_WORKERS.for_owner(run_id).run(project)
     if raw is None:
         raise ValueError("The Tool call is unavailable; reload the conversation.")
     if raw.pop("name", None) == "bash" and isinstance(raw["arguments"], dict):

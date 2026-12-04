@@ -6,7 +6,9 @@ import asyncio
 import base64
 import io
 import json
+import logging
 import shutil
+import threading
 import wave
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,7 +24,7 @@ from core.database import DatabaseUnavailableError, write_bootstrap_marker
 from core.model_tasks.decision_pricing import price_decision_usage, pricing_for_decision
 from core.model_tasks.decision_profile import decision_profile
 from core.model_tasks.decisions import DecisionService
-from core.model_tasks.embeddings import EmbeddingService
+from core.model_tasks.embeddings import EmbeddingExecutionError, EmbeddingService
 from core.model_tasks.embeddings_providers import EmbeddingUsage
 from core.model_tasks.image import ImageService
 from core.model_tasks.image_profile import build_image_profile
@@ -37,7 +39,6 @@ from core.models.models import ModelRegistry
 from core.models.pricing import TokenPricing, TokenRates
 from core.providers.errors import ProviderError
 from core.providers.providers import AuthConfig, ConnectionConfig, ProviderConfig
-from core.providers.task_client import ProviderTaskClient
 from core.providers.token_getter import StaticTokenGetter
 from core.providers.wire_profile import DecisionWire
 from core.sessions import ChatSessionManager
@@ -243,37 +244,147 @@ async def test_task_services_record_consumption_before_artifacts_or_experiment_h
 
 @pytest.mark.asyncio
 @respx.mock
-async def test_retry_and_rejected_result_keep_separate_usage_records(
+@pytest.mark.parametrize("final_vector", [[0.1], [True]], ids=["valid", "non-numeric"])
+async def test_embedding_retry_and_rejected_vectors_keep_separate_usage_records(
     recorder: UsageRecorder,
     monkeypatch: pytest.MonkeyPatch,
+    final_vector: list[float | bool],
 ) -> None:
-    target = parse_task_model_target_id("openrouter/test/model::api-key")
-    observer = TaskUsage(recorder, "text_embedding", target)
-    client = ProviderTaskClient.from_runtime(_runtime(), target, usage_observer=observer)
-    route = respx.post(BASE + "/task").mock(
+    decode = httpx.Response.json
+    loop_thread = threading.get_ident()
+    decodes: list[tuple[int, bool]] = []
+
+    def observe_decode(response: httpx.Response, **kwargs: Any) -> Any:
+        decodes.append((response.status_code, threading.get_ident() == loop_thread))
+        return decode(response, **kwargs)
+
+    monkeypatch.setattr(httpx.Response, "json", observe_decode)
+    route = respx.post(BASE + "/embeddings").mock(
         side_effect=[
-            httpx.Response(503),
-            httpx.Response(200, json={"usage": {"input_tokens": 4}}),
-            httpx.Response(200, json={"usage": {"input_tokens": 6}}),
+            httpx.Response(503, json={"usage": {"input_tokens": 2}}),
+            httpx.Response(200, json={"data": [], "usage": {"input_tokens": 4}}),
+            httpx.Response(
+                200,
+                json={
+                    "data": [{"embedding": final_vector}],
+                    "usage": {"input_tokens": 6, "cost": 0.02},
+                    "metadata": "x" * (64 * 1024),
+                },
+            ),
         ]
     )
 
-    def parse(response: httpx.Response) -> dict[str, Any]:
-        if len(route.calls) == 2:
-            raise ProviderError("retryable unusable result", retryable=True)
-        return dict(response.json())
-
-    await client.post_and_parse("/task", timeout=1, parse=parse, json={})
+    service = EmbeddingService(
+        cast(TaskModelService, _Bindings()), _runtime(), usage_recorder=recorder
+    )
+    invalid = final_vector == [True]
+    if invalid:
+        with pytest.raises(EmbeddingExecutionError):
+            await service.embed(["text"])
+    else:
+        assert (await service.embed(["text"])).vectors == ([0.1],)
+    assert route.call_count == 3
+    assert decodes == [(503, True), (200, True), (200, False)]
     _, records = read_ledger(recorder)
     assert [
         (record.status, record.usage.get("input_tokens"), record.failure_class, record.http_status)
         for record in records
     ] == [
-        ("failed", None, "server", 503),
+        ("failed", 2, "server", 503),
         ("failed", 4, "provider", None),
-        ("completed", 6, None, None),
+        ("failed", 6, "provider", None) if invalid else ("completed", 6, None, None),
     ]
+    assert records[-1].usage["reported_cost_usd"] == 0.02
     assert all(record.duration_ms is not None for record in records)
+
+
+@pytest.mark.asyncio
+@respx.mock
+@pytest.mark.parametrize(
+    "late_failure", [None, "decode", "settlement"], ids=["ok", "decode", "save"]
+)
+async def test_cancelled_embedding_settles_usage_from_its_buffered_response(
+    recorder: UsageRecorder,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    late_failure: str | None,
+) -> None:
+    loop = asyncio.get_running_loop()
+    loop_thread = threading.get_ident()
+    decode_started = asyncio.Event()
+    release_decode = threading.Event()
+    settlement_started = asyncio.Event()
+    release_settlement = asyncio.Event()
+    decode = httpx.Response.json
+    settle = recorder.finish
+    decode_threads: list[int] = []
+
+    def blocked_decode(response: httpx.Response, **kwargs: Any) -> Any:
+        decode_threads.append(threading.get_ident())
+        loop.call_soon_threadsafe(decode_started.set)
+        assert threading.get_ident() != loop_thread
+        assert release_decode.wait(timeout=5)
+        if late_failure == "decode":
+            raise RuntimeError("test response decode failed")
+        return decode(response, **kwargs)
+
+    async def blocked_settlement(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        settlement_started.set()
+        await release_settlement.wait()
+        result = await settle(*args, **kwargs)
+        if late_failure == "settlement":
+            raise RuntimeError("test response settlement failed")
+        return result
+
+    monkeypatch.setattr(httpx.Response, "json", blocked_decode)
+    monkeypatch.setattr(recorder, "finish", blocked_settlement)
+    route = respx.post(BASE + "/embeddings").respond(
+        200,
+        json={
+            "data": [{"embedding": [0.125] * 20_000}],
+            "usage": {"prompt_tokens": 17, "cost": 0.012},
+        },
+    )
+    service = EmbeddingService(
+        cast(TaskModelService, _Bindings()), _runtime(), usage_recorder=recorder
+    )
+    pending = asyncio.create_task(service.embed(["text"]))
+    try:
+        await asyncio.wait_for(decode_started.wait(), timeout=5)
+        pending.cancel("first interruption")
+        await asyncio.sleep(0)
+        pending.cancel("while decoding")
+        await asyncio.sleep(0)
+        assert not pending.done()
+        release_decode.set()
+        await asyncio.wait_for(settlement_started.wait(), timeout=5)
+        pending.cancel("while settling")
+        await asyncio.sleep(0)
+        assert not pending.done()
+    finally:
+        release_decode.set()
+        release_settlement.set()
+        if pending.cancelling() == 0:
+            pending.cancel()
+        with pytest.raises(asyncio.CancelledError) as raised:
+            await pending
+
+    assert raised.value.args == ("first interruption",)
+    assert len(decode_threads) == route.call_count == 1
+    _, records = read_ledger(recorder)
+    [record] = records
+    assert record.status == "cancelled"
+    if late_failure == "decode":
+        assert "input_tokens" not in record.usage and "reported_cost_usd" not in record.usage
+    else:
+        assert record.usage["input_tokens"] == 17
+        assert record.usage["reported_cost_usd"] == 0.012
+    late_errors = [
+        entry
+        for entry in caplog.records
+        if entry.name == "vbot.utils.workers" and entry.levelno == logging.ERROR
+    ]
+    assert len(late_errors) == int(late_failure is not None)
 
 
 @pytest.mark.asyncio

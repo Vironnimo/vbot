@@ -189,6 +189,7 @@ export class StatisticsReportQuery {
       ...(Object.hasOwn(USAGE_DETAILS, this.tab)
         ? { usage_detail: USAGE_DETAILS[this.tab] }
         : {}),
+      ...(this.tab === 'usage' ? { sparse_usage_series: true } : {}),
     };
   }
 }

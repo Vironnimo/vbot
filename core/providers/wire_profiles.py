@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import functools
 import threading
+from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, cast, override
+from weakref import ReferenceType, ref
 
 from core.providers._wire_profile_files import (
     PROFILE_SCHEMA,
@@ -59,6 +61,7 @@ if TYPE_CHECKING:
     from core.models.models import Model
 
 _LOGGER = get_logger("providers.wire_profiles")
+_MAX_UNLISTED_PROFILES = 512
 
 ModelResolver = Callable[[str, str], "Model | None"]
 """``(provider_id, model_id) -> Model | None`` from the live Model DB."""
@@ -227,13 +230,21 @@ class _RoutedBinding(WireBinding):
         return self.endpoint, self.account_id
 
 
-@dataclass(frozen=True)
+type _ProfileKey = tuple[str, str, str]
+
+
+@dataclass(frozen=True, slots=True)
 class _CacheEntry:
-    model: Model | None
+    model: ReferenceType[Model] | None
     protocols: tuple[Protocol, ...] | None
-    files_generation: int
-    observations_generation: int
+    observed: ObservedFacts | None
     profile: WireProfile
+
+
+class _ProfileCache:
+    def __init__(self) -> None:
+        self.catalog: dict[_ProfileKey, _CacheEntry] = {}
+        self.unlisted: OrderedDict[_ProfileKey, _CacheEntry] = OrderedDict()
 
 
 class WireProfiles:
@@ -253,22 +264,20 @@ class WireProfiles:
         self._model_resolver = model_resolver
         self._report = report
         self._observations = observations
-        self._files_generation = 0
-        self._cache: dict[tuple[str, str, str], _CacheEntry] = {}
-        self._lock = threading.Lock()
+        self._cache = _ProfileCache()
+        self._lock = threading.RLock()
 
     def replace_files(self, files: Mapping[str, WireProfileFile]) -> None:
         """Swap the profile data (bundled files plus Custom Provider blocks)."""
 
         with self._lock:
             self._files = MappingProxyType(dict(files))
-            self._files_generation += 1
-            self._cache.clear()
+            self._cache = _ProfileCache()
 
     def set_observations(self, observations: WireObservations | None) -> None:
         with self._lock:
             self._observations = observations
-            self._cache.clear()
+            self._cache = _ProfileCache()
 
     @property
     def files(self) -> Mapping[str, WireProfileFile]:
@@ -285,16 +294,25 @@ class WireProfiles:
         model = self._model_resolver(provider_id, bare_id)
         supported = self._protocol_support(provider_id)
         protocols = tuple(supported) if supported is not None else None
-        observations = self._observations
-        observations_generation = observations.generation if observations is not None else 0
         key = (provider_id, connection_id, bare_id)
-        cached = self._cache.get(key)
+        with self._lock:
+            file = self._files.get(provider_id)
+            observations = self._observations
+            cache = self._cache
+            entries = cache.unlisted if model is None else cache.catalog
+            cached = entries.get(key)
+            if model is None and cached is not None:
+                cache.unlisted.move_to_end(key)
+        observed = (
+            observations.facts_for(provider_id, connection_id, bare_id)
+            if observations is not None
+            else None
+        )
         if (
             cached is not None
-            and cached.model is model
+            and (cached.model() if cached.model is not None else None) is model
             and cached.protocols == protocols
-            and cached.files_generation == self._files_generation
-            and cached.observations_generation == observations_generation
+            and cached.observed is observed
         ):
             return cached.profile
         profile = _Resolution(
@@ -302,23 +320,41 @@ class WireProfiles:
             connection_id=connection_id,
             model_id=bare_id,
             model=model,
-            file=self._files.get(provider_id),
+            file=file,
             protocols=protocols,
-            observed=(
-                observations.facts_for(provider_id, connection_id, bare_id)
-                if observations is not None
-                else None
-            ),
+            observed=observed,
             report=self._report,
         ).resolve()
-        self._cache[key] = _CacheEntry(
-            model=model,
-            protocols=protocols,
-            files_generation=self._files_generation,
-            observations_generation=observations_generation,
-            profile=profile,
-        )
+        with self._lock:
+            # Keep a replacement cache or another resolution's entry published while we worked.
+            if self._cache is cache and entries.get(key) is cached:
+                model_ref = self._catalog_model_ref(key, model) if model is not None else None
+                if model is not None and model_ref is None:
+                    return profile
+                entries[key] = _CacheEntry(model_ref, protocols, observed, profile)
+                if len(cache.unlisted) > _MAX_UNLISTED_PROFILES:
+                    cache.unlisted.popitem(last=False)
         return profile
+
+    def _catalog_model_ref(self, key: _ProfileKey, model: Model) -> ReferenceType[Model] | None:
+        """Release profiles when their catalog Model leaves use."""
+
+        owner_ref = ref(self)
+
+        def discard(model_ref: ReferenceType[Model]) -> None:
+            owner = owner_ref()
+            if owner is None:
+                return
+            with owner._lock:
+                current = owner._cache.catalog.get(key)
+                if current is not None and current.model is model_ref:
+                    del owner._cache.catalog[key]
+
+        try:
+            return ref(model, discard)
+        except TypeError:
+            # Standalone resolvers may return structurally compatible Model records.
+            return None
 
     def status(
         self, provider_id: str, connection_id: str, model_id: str

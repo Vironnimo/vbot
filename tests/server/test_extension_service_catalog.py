@@ -305,6 +305,7 @@ async def test_custom_resources_refresh_browser_pages_without_exporting_private_
             ["provider", "models", "model", "context_window"],
         ),
         ("statistics.report", {"sections": ["not-a-section"]}, ["sections"]),
+        ("statistics.report", {"sparse_usage_series": True}, []),
         (
             "calendar.create",
             {"title": "Event", "start": "2026-11-15", "timeznoe": "UTC"},

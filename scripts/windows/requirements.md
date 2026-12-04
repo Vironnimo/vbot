@@ -19,5 +19,8 @@ choose a setuptools version, verify its wheel digest against its PyPI release me
 update `requirements-build.lock`; the prepared runtime cache includes this lock in its key.
 Desktop dependency installs disable pip's wheel cache so a wheel built previously with a
 different backend cannot bypass this preparation.
+The prepared Desktop runtime must contain the Python module as well as its distribution
+metadata. A cache entry missing the module is rebuilt. The packaged Python host runs the
+WebView startup import before either Desktop shape produces a package archive.
 Optional local speech dependencies belong to their managed user-data environments, not these
 runtime locks.

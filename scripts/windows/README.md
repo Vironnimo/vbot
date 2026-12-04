@@ -48,6 +48,8 @@ the updater to outlive its requester while the CI runner still contains every
 disposable process. It does not rely on WMI creating processes outside the
 runner's restrictive Job. The detached-update check retains its separate inner
 Job and verifies that ending the requester does not end the updater.
+For `server-desktop` and `desktop-client`, the smoke checks WebView startup, the native
+Computer Use target and UI Automation worker, and lossless FLAC from the installed payload.
 
 The workflow file shows the `ISCC.exe` definitions that compile
 [vbot.iss](vbot.iss) into the installer. `smoke_installer.ps1` installs and

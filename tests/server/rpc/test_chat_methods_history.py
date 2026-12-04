@@ -19,6 +19,7 @@ from core.automation.cron import CronJobNotFoundError
 from core.automation.inputs import ProgramTasks
 from core.chat import ChatMessage, ChatSessionManager, ToolCall
 from core.chat.messages import GoalEvent, ModelFallback, SubAgentMessage, WidgetState
+from core.chat.output_files import AssistantFileReference
 from core.database import write_bootstrap_marker
 from core.extensions import ExtensionRegistrationIdentity
 from core.extensions.services import ExtensionServiceCatalog
@@ -1052,10 +1053,18 @@ async def test_history_cursor_is_positional_when_message_ids_repeat(
 
 @pytest.mark.asyncio
 async def test_timeline_zero_requests_compact_full_run_on_both_public_entrances(
-    history: _History,
+    history: _History, tmp_path: Path
 ) -> None:
     usage = {"input_tokens": 64, "output_tokens": 12}
-    answer = ChatMessage.assistant(model="test/model", content="An answer", usage=usage)
+    original = tmp_path / "answer.txt"
+    original.write_text("original answer", encoding="utf-8")
+    marker = "file:answer.txt"
+    answer = ChatMessage.assistant(
+        model="test/model",
+        content=f"An answer\n{marker}",
+        usage=usage,
+        output_files=[AssistantFileReference(1, str(original), 0, len(marker))],
+    )
     seed_history(
         history.session(),
         [
@@ -1104,10 +1113,13 @@ async def test_timeline_zero_requests_compact_full_run_on_both_public_entrances(
     ]
     assert [step["type"] for step in compact_run["items"]] == ["tool_call", "assistant_output"]
     legacy_answer, compact_answer = legacy_run["items"][-1], compact_run["items"][-1]
-    assert legacy_answer["content"] == compact_answer["content"] == answer.content
+    signed_answer = legacy["messages"][3]["content"]
+    assert signed_answer.startswith("An answer\n[answer.txt](/api/files/")
+    assert legacy_answer["content"] == compact_answer["content"] == signed_answer
     assert legacy_answer["messages"] == [
-        {**compact_answer["messages"][0], "content": answer.content}
+        {**compact_answer["messages"][0], "content": signed_answer}
     ]
+    assert "output_files" not in legacy["messages"][3]
     assert "content" not in compact_answer["messages"][0]
 
 
@@ -1149,7 +1161,7 @@ async def test_timeline_bounds_run_delivery_and_pages_the_same_durable_children(
     projected_widgets = []
 
     def track_projection(record: dict[str, Any]) -> dict[str, Any]:
-        if widget := record.get("widget_reference"):
+        if (widget := record.get("widget_reference")) and widget["id"].startswith("widget-"):
             projected_widgets.append(widget["id"])
         return cast(dict[str, Any], project_message(record))
 
@@ -1180,6 +1192,7 @@ async def test_timeline_bounds_run_delivery_and_pages_the_same_durable_children(
     pages: list[dict[str, Any]] = []
     before = gap["before"]
     while before:
+        projected_widgets.clear()
         page = await history.read(
             method="chat.timeline_children",
             session_id="session-one",
@@ -1189,6 +1202,11 @@ async def test_timeline_bounds_run_delivery_and_pages_the_same_durable_children(
             limit=3,
         )
         steps_page = [child for child in page["items"] if child["type"] != "history_gap"]
+        assert projected_widgets == [
+            widget["id"]
+            for child in steps_page
+            if (widget := (child.get("display") or {}).get("widget"))
+        ]
         pages = steps_page + pages
         before = page["items"][0]["before"] if page["has_more"] else None
     assert [(child["id"], child["position"]) for child in pages] == [
@@ -1208,7 +1226,7 @@ async def test_timeline_bounds_run_delivery_and_pages_the_same_durable_children(
 
 @pytest.mark.asyncio
 async def test_timeline_previews_a_tool_call_and_reads_it_whole_on_request(
-    history: _History,
+    history: _History, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     content = "line\n" * 2_000
     argv = ["program", "two words", *(letter * 950 for letter in "abcdefghijklmnopqr")]
@@ -1233,12 +1251,37 @@ async def test_timeline_previews_a_tool_call_and_reads_it_whole_on_request(
             ChatMessage.tool(
                 tool_call_id="call-two", name="bash", content=json.dumps(tool_success({}))
             ),
+            replace(
+                ChatMessage.assistant(
+                    model="test/model",
+                    content=None,
+                    tool_calls=[ToolCall(id="child", name="read", arguments={"path": "b.txt"})],
+                ),
+                programmatic=True,
+                parent_tool_call_id="program",
+            ),
+            replace(
+                ChatMessage.tool(tool_call_id="child", name="read", content="programmatic result"),
+                programmatic=True,
+                parent_tool_call_id="program",
+            ),
+            ChatMessage.assistant(
+                model="test/model",
+                content=None,
+                tool_calls=[
+                    ToolCall(id="program", name="execute_code", arguments={}),
+                    ToolCall(id="call-one", name="read", arguments={"path": "retry.txt"}),
+                ],
+            ),
+            ChatMessage.tool(tool_call_id="call-one", name="read", content="later result"),
             _summary("run-one", "summary"),
         ],
     )
     timeline = await history.read(method="chat.timeline", child_limit=10)
     run = next(item for item in timeline["items"] if item["type"] == "assistant_run")
-    tool, shell = [child for child in run["items"] if child["type"] == "tool_call"]
+    tool, shell, program, child, repeated = [
+        step for step in run["items"] if step["type"] == "tool_call"
+    ]
     # The row carries a preview: small fields whole, long ones shortened.
     assert tool["rawTruncated"] is True
     assert tool["arguments"] == {"path": "a.txt"}
@@ -1246,25 +1289,36 @@ async def test_timeline_previews_a_tool_call_and_reads_it_whole_on_request(
     assert len(tool["result"]["data"]["content"]) < len(content)
     assert content not in json.dumps(timeline)
 
-    raw = await history.read(
-        method="chat.tool_call",
-        session_id="session-one",
-        run_id="run-one",
-        tool_id=tool["id"],
-        history_generation=timeline["history_generation"],
-    )
+    async def unavailable(*_args: Any) -> list[ChatMessage]:
+        pytest.fail("A raw Tool lookup cannot hydrate the entire Run")
+
+    monkeypatch.setattr(ChatSession, "load_run_messages_async", unavailable)
+
+    async def read_call(step: dict[str, Any]) -> dict[str, Any]:
+        return await history.read(
+            method="chat.tool_call",
+            session_id="session-one",
+            run_id="run-one",
+            tool_id=step["id"],
+            history_generation=timeline["history_generation"],
+        )
+
+    raw = await read_call(tool)
     assert raw["arguments"] == {"path": "a.txt"}
     assert json.loads(raw["result"])["data"]["content"] == content
-    shell_raw = await history.read(
-        method="chat.tool_call",
-        session_id="session-one",
-        run_id="run-one",
-        tool_id=shell["id"],
-        history_generation=timeline["history_generation"],
-    )
+    shell_raw = await read_call(shell)
     assert shell_raw["arguments"] == shell_args
     assert shell["rawTruncated"] is False
     assert shell_raw["shell_command"] == " ".join(["program", "'two words'", *argv[2:]])
+    assert repeated["toolCallId"] == tool["toolCallId"] and repeated["id"] != tool["id"]
+    assert child["parentToolCallId"] == program["toolCallId"]
+    for step, arguments, result in (
+        (repeated, {"path": "retry.txt"}, "later result"),
+        (child, {"path": "b.txt"}, "programmatic result"),
+        (program, {}, None),
+    ):
+        detail = await read_call(step)
+        assert (detail["arguments"], detail["result"]) == (arguments, result)
     for tool_id, generation in (
         ("unknown", timeline["history_generation"]),
         (tool["id"], "stale"),
@@ -1503,17 +1557,33 @@ async def test_timeline_rejects_invalid_child_limits(history: _History, child_li
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("method", ["chat.history", "chat.timeline"])
+@pytest.mark.parametrize(
+    ("method", "child_limit"),
+    [("chat.history", None), ("chat.timeline", None), ("chat.timeline", 1)],
+)
 async def test_history_includes_the_active_run_descriptor(
-    history: _History, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, method: str
+    history: _History,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    method: str,
+    child_limit: int | None,
 ) -> None:
     session = history.session()
     started = asyncio.Event()
     release = asyncio.Event()
     image = tmp_path / "active.png"
     image.write_bytes(b"\x89PNG\r\n\x1a\nimage")
+    older = tmp_path / "earlier.txt"
+    older.write_text("original bytes", encoding="utf-8")
+    marker = "file:earlier.txt"
+    answer = ChatMessage.assistant(
+        model="test/model",
+        content=marker,
+        output_files=[AssistantFileReference(0, str(older), 0, len(marker))],
+    )
 
     async def execute(run: Any) -> str:
+        run.emit("assistant_output", {"message": answer.to_dict()})
         run.emit(
             "tool_call_result",
             {"display": {"media_files": [{"path": str(image), "kind": "image"}]}},
@@ -1528,6 +1598,7 @@ async def test_history_includes_the_active_run_descriptor(
     event_loop_thread = get_ident()
     project_message = history.state.file_delivery.project_message
     projected = False
+    projected_answers = []
 
     async def finish_run() -> None:
         release.set()
@@ -1535,6 +1606,8 @@ async def test_history_includes_the_active_run_descriptor(
 
     def checked_projection(value: dict[str, Any]) -> dict[str, Any]:
         nonlocal projected
+        if value.get("output_files"):
+            projected_answers.append(value["id"])
         if value.get("media_files"):
             assert get_ident() != event_loop_thread
             # The Run ends while the worker projects its earlier snapshot;
@@ -1545,11 +1618,13 @@ async def test_history_includes_the_active_run_descriptor(
 
     monkeypatch.setattr(history.state.file_delivery, "project_message", checked_projection)
     try:
-        result = await history.read(method=method)
+        params = {"child_limit": child_limit} if child_limit else {}
+        result = await history.read(method=method, **params)
     finally:
         release.set()
         await active_run.wait()
     assert projected
+    assert projected_answers == ([] if child_limit else [answer.id])
 
     descriptor = result["active_run"]
     assert descriptor["run_id"] == active_run.id
@@ -1560,17 +1635,28 @@ async def test_history_includes_the_active_run_descriptor(
     if method == "chat.history":
         assert [event["type"] for event in descriptor["events"]] == [
             "run_started",
+            "assistant_output",
             "tool_call_result",
         ]
-        assert descriptor["events"][1]["payload"]["display"]["media"][0]["url"].startswith(
+        assert descriptor["events"][-1]["payload"]["display"]["media"][0]["url"].startswith(
             "/api/files/"
         )
     else:
         assert "events" not in descriptor
-        assert descriptor["timeline_url"] == f"/api/runs/{active_run.id}/timeline"
+        suffix = "?child_limit=1" if child_limit else ""
+        assert descriptor["timeline_url"] == f"/api/runs/{active_run.id}/timeline{suffix}"
         [row] = result["items"]
         assert row["status"] == "running"
-        assert row["items"][0]["display"]["media"][0]["url"].startswith("/api/files/")
+        assert row["items"][-1]["display"]["media"][0]["url"].startswith("/api/files/")
+        if child_limit:
+            gap = row["items"][0]
+            assert (gap["type"], gap["before"], gap["remaining"]) == (
+                "history_gap",
+                row["items"][-1]["id"],
+                1,
+            )
+        else:
+            assert row["items"][0]["content"].startswith("[earlier.txt](/api/files/")
         assert result["replace_run_ids"] == [active_run.id]
 
 

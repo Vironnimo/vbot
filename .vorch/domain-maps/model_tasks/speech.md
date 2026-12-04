@@ -101,9 +101,11 @@ It therefore also bounds internal transcription callers, not just multipart
 uploads. Provider preparation and sending additionally enforce vBot's conservative
 25,000,000-byte audio-file ceiling; the encoder refuses output beyond that ceiling.
 OpenRouter also has a vBot-owned 36,000,000-byte serialized JSON request ceiling,
-counting UTF-8 options and the exact Base64 expansion before allocating the Base64
-string. These are vBot policy limits, not a claim that every routed upstream has
-the same maximum (Provider Wire Behavior below).
+counting UTF-8 options and the exact Base64 expansion before encoding the audio.
+Google and OpenRouter serialize the JSON envelope and encode the inline audio
+on the shared Provider request-body worker. Transient and OAuth retries reuse
+the finished bytes. A repair that selects another audio format builds a new
+body (Provider Wire Behavior below).
 
 `SpeechService` keeps at most four pending STT requests: two executing (including
 preparation) and two waiting. A further request fails with `SpeechBusyError` before
@@ -559,7 +561,7 @@ Callers of `SpeechService` should see expected speech errors as `SpeechError` su
 - `SpeechOutcomeUnknownError` for TTS requests that may have completed but cannot be safely replayed; the `generate_speech` Tool returns `provider_outcome_unknown`, `retryable: false`, plus the operation key in its message.
 - After synthesis succeeds, a filesystem failure in `synthesize_artifact` raises the shared `OutputWriteError` with the audio directory and an English cause. This distinguishes a failed recording save from a failed synthesis.
 
-Missing STT bindings and Provider request failures are logged through `vbot.speech` without credentials. Provider/network failures during client preparation or execution become `SpeechExecutionError` for both STT and TTS, with the TTS unknown-outcome subtype preserved for Tool/UI/log correlation; rejected source audio remains `SpeechInputError`. The server maps invalid audio to HTTP 400, exceeded input limits to 413, full STT admission to 429, `SpeechArtifactNotFoundError` to 404, `SpeechConfigurationError` to 409, `SpeechUnsupportedTargetError` to 422, and `SpeechExecutionError` to 502. STT retains the shared historical provider retry policy; only TTS opts into the stricter non-idempotent policy.
+Missing STT bindings and Provider request failures are logged through `vbot.speech` without credentials. Provider/network failures during client preparation or execution become `SpeechExecutionError` for both STT and TTS, with the unknown-outcome subtype preserved. Rejected source audio remains `SpeechInputError`. The server maps invalid audio to HTTP 400, exceeded input limits to 413, full STT admission to 429, `SpeechArtifactNotFoundError` to 404, `SpeechConfigurationError` to 409, `SpeechUnsupportedTargetError` to 422, and `SpeechExecutionError` to 502.
 
 ## Constraints & Gotchas
 

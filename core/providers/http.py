@@ -416,6 +416,8 @@ class RequestPlan:
     compression: RequestBodyCompression | None = None
     # Minimum safe local load window for this complete rendered payload, if knowable.
     local_load_floor: Callable[[Mapping[str, Any]], int | None] | None = None
+    # Keep PNG format and try a smaller copy on a networked native Ollama request.
+    repack_png: bool = False
 
 
 ZSTD_BODY_LEVEL = 3
@@ -567,6 +569,21 @@ async def prepare_request(plan: RequestPlan) -> PreparedRequest:
     )
     assert prepared is not None  # only a revision can decline
     return prepared
+
+
+async def prepare_json_body(
+    build_envelope: Callable[[], dict[str, Any]], *, finish_body: Callable[[bytes], bytes]
+) -> bytes:
+    """Render a JSON body that incorporates a value already in its wire representation.
+
+    The request-body worker renders and serializes the envelope with the same
+    encoder as PreparedRequest, then completes the bytes in the same hop.
+    """
+
+    def render() -> bytes:
+        return finish_body(_encode_json_body(build_envelope()))
+
+    return await _REQUEST_BODY_WORKERS.run(contextvars.copy_context().run, render)
 
 
 async def revise_request(plan: RequestPlan, revise: PayloadRevision) -> PreparedRequest | None:

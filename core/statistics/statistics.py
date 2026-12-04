@@ -167,6 +167,7 @@ class StatisticsService:
         sections: Iterable[str] | None = None,
         period: bool = False,
         usage_detail: UsageDetail = "full",
+        sparse_usage_series: bool = False,
     ) -> JsonObject:
         """``report`` on the index database's worker pool."""
         return await self._index.run_async(
@@ -177,6 +178,7 @@ class StatisticsService:
             sections=sections,
             period=period,
             usage_detail=usage_detail,
+            sparse_usage_series=sparse_usage_series,
         )
 
     async def run_activity_async(
@@ -196,6 +198,7 @@ class StatisticsService:
         sections: Iterable[str] | None = None,
         period: bool = False,
         usage_detail: UsageDetail = "full",
+        sparse_usage_series: bool = False,
     ) -> JsonObject:
         """Reconcile all Session scopes once and return the requested report sections.
 
@@ -205,6 +208,8 @@ class StatisticsService:
         ``measurement_period: {started_at}`` to the result. ``sections`` names
         sections from ``REPORT_SECTIONS`` (default: all). The result is
         ``{generated_at, window: {since, until, timezone}, <section>: {...}}``.
+        ``sparse_usage_series=True`` can replace empty Usage buckets with
+        one shared empty row and the first key and length of the series.
         Unknown sections, an unknown zone or ``since`` after ``until`` raise
         ``ValueError``.
         """
@@ -234,7 +239,9 @@ class StatisticsService:
                 _live_sessions(view),
                 skill_inventory=inventory,
             )
-            return build_sections(context, names, usage_detail=usage_detail)
+            return build_sections(
+                context, names, usage_detail=usage_detail, sparse_usage_series=sparse_usage_series
+            )
 
         built = self._read_all(consume, discover=discover)
         return {

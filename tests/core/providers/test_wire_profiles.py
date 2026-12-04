@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from weakref import ref
 
 import pytest
 
@@ -536,6 +537,12 @@ def test_profiles_are_cached_until_the_model_adapter_or_files_change() -> None:
     profiles.replace_files({"acme": parsed})
     assert _resolve(profiles, "m").request.output_limit_cap == 5
 
+    retired_profile = ref(_resolve(profiles, "m"))
+    retired_model = ref(models.pop("m"))
+    assert retired_model() is None
+    assert retired_profile() is None
+    assert _resolve(profiles, "m").known_model is False
+
 
 def test_bundled_wire_profile_files_are_valid(tmp_path: Path) -> None:
     """Every bundled file parses and names only its Provider's Connections and protocols."""
@@ -917,13 +924,18 @@ def test_learned_facts_shape_unconfigured_profiles_and_survive_a_restart(tmp_pat
     profiles, _ = _profiles(None, models)
     profiles.set_observations(store)
     before = _resolve(profiles, "m")
+    other_provider = profiles.resolve("other", "api-key", "m")
     assert _resolve(profiles, "unknown").reasoning.supported is None
 
     store.record_reasoning_returned("acme", "api-key", "unknown")
+    assert _resolve(profiles, "m") is before
+    learned_unknown = _resolve(profiles, "unknown")
+    assert learned_unknown.reasoning.supported is True
+    store.record_rejected_parameter("acme", "other", "m", "top_p")
+    learned_other_connection = _resolve(profiles, "m", "other")
     store.record_reasoning_field("acme", "api-key", "m", "reasoning_content")
     store.record_rejected_effort("acme", "api-key", "m::pinned", "xhigh")
     store.record_rejected_parameter("acme", "api-key", "m", "temperature")
-    store.record_rejected_parameter("acme", "other", "m", "top_p")
     store.record_exclusive_parameters("acme", "api-key", "m", ("temperature", "top_p"))
     store.record_off_ignored("acme", "api-key", "m")
     store.record_effort_updates_rejected("acme", "api-key", "m")
@@ -949,19 +961,35 @@ def test_learned_facts_shape_unconfigured_profiles_and_survive_a_restart(tmp_pat
     assert after.request.exclusive_parameters == (("temperature", "top_p"),)
     assert (before.request.output_limit_cap, after.request.output_limit_cap) == (None, 4000)
     assert (before.media.request_max_images, after.media.request_max_images) == (None, 30)
-    assert _resolve(profiles, "m", "other").media.request_max_images is None
-    assert _resolve(profiles, "unknown").reasoning.supported is True
+    assert learned_other_connection.media.request_max_images is None
+    assert _resolve(profiles, "m", "other") is learned_other_connection
+    assert _resolve(profiles, "unknown") is learned_unknown
+    store.record_request_max_images("acme", "api-key", "m", 30)
+    assert _resolve(profiles, "m::pinned") is after
+    assert profiles.resolve("other", "api-key", "m") is other_provider
 
     reloaded = WireObservations.load(path, save_delay=None)
+    profiles.set_observations(reloaded)
     assert reloaded.facts_for("acme", "api-key", "m") == store.facts_for("acme", "api-key", "m")
     assert reloaded.facts_for("acme", "api-key", "m").effort_updates_rejected
     assert reloaded.facts_for("acme", "api-key", "m").context_window == 65536
     assert reloaded.facts_for("acme", "api-key", "m").request_max_images == 30
-    assert reloaded.forget("acme", model_id="unknown") == 1
-    assert reloaded.facts_for("acme", "api-key", "m").reasoning_field == "reasoning_content"
+    loaded_m = _resolve(profiles, "m")
+    loaded_other_connection = _resolve(profiles, "m", "other")
+    loaded_other_provider = profiles.resolve("other", "api-key", "m")
+    assert _resolve(profiles, "unknown").reasoning.supported is True
+    assert reloaded.forget("acme", model_id="unknown::pinned") == 1
+    assert _resolve(profiles, "m") is loaded_m
+    assert _resolve(profiles, "unknown").reasoning.supported is None
     assert reloaded.forget("acme", "api-key") == 1
-    assert reloaded.facts_for("acme", "api-key", "m").is_empty()
-    assert reloaded.facts_for("acme", "other", "m").rejected_parameters == ("top_p",)
+    assert _resolve(profiles, "m") == before
+    assert _resolve(profiles, "m", "other") is loaded_other_connection
+    reloaded.record_reasoning_returned("acme", "api-key", "unknown")
+    assert _resolve(profiles, "unknown").reasoning.supported is True
+    assert reloaded.forget("acme") == 2
+    assert "top_p" not in _resolve(profiles, "m", "other").request.parameters
+    assert _resolve(profiles, "unknown").reasoning.supported is None
+    assert profiles.resolve("other", "api-key", "m") is loaded_other_provider
 
 
 def test_learned_rejections_expire_and_the_profile_follows(tmp_path: Path) -> None:
@@ -980,6 +1008,8 @@ def test_learned_rejections_expire_and_the_profile_follows(tmp_path: Path) -> No
     store.record_request_max_images("acme", "api-key", "m", 30)
     now[0] += timedelta(days=10)
     store.record_rejected_parameter("acme", "api-key", "m", "top_p")
+    store.record_rejected_parameter("acme", "other", "m", "top_p")
+    other_connection = _resolve(profiles, "m", "other")
     store.flush()
     assert set(_resolve(profiles, "m").request.parameters) == {"temperature", "top_p"}
     assert _resolve(profiles, "m").request.exclusive_parameters == (("temperature", "top_k"),)
@@ -998,6 +1028,7 @@ def test_learned_rejections_expire_and_the_profile_follows(tmp_path: Path) -> No
     assert _resolve(profiles, "m").reasoning.off == "auto"
     assert _resolve(profiles, "m").request.output_limit_cap is None
     assert _resolve(profiles, "m").media.request_max_images is None
+    assert _resolve(profiles, "m", "other") is other_connection
     assert store.facts_for("acme", "api-key", "m") == remaining
     store.flush()
     assert (
@@ -1179,27 +1210,30 @@ def test_exclusive_parameter_groups_send_one_parameter_of_each_group(
 
 
 def test_route_observations_expire_and_reset_with_endpoint_account_and_protocol_scope(tmp_path):
-    from dataclasses import replace
-
     now = [datetime(2026, 10, 1, tzinfo=UTC)]
     path = tmp_path / "wire-observations.json"
     store = WireObservations.load(path, save_delay=None, clock=lambda: now[0])
     profiles, _ = _profiles(None, {"m": _model("m")})
     profiles.set_observations(store)
     binding = profiles.bind("acme", "api-key").for_route("endpoint", "account")
+    profile = binding.profile("m")
     binding.remember_route("m", "stream")
     binding.remember_route("m", "image/gif")
     binding.remember_route("m", "load_window", 2048, setting=4096)
+    assert binding.profile("m") is profile
     assert binding.for_route("new", "account").route_fact("m", "stream") is None
     assert binding.for_route("endpoint", "new").route_fact("m", "stream") is None
     assert binding.route_fact("m", "stream", protocol="messages") is None
     assert binding.route_fact("m::label", "stream") == 1
     store.flush()
     loaded = WireObservations.load(path, save_delay=None, clock=lambda: now[0])
-    after = replace(binding, observations=loaded)
+    profiles.set_observations(loaded)
+    after = profiles.bind("acme", "api-key").for_route("endpoint", "account")
+    loaded_profile = after.profile("m")
     assert after.route_fact("m", "load_window", setting=4096) is None
     assert after.route_fact("m", "stream") == 1
     now[0] += timedelta(minutes=15)
     assert after.route_fact("m", "stream") is None and after.route_fact("m", "image/gif") == 1
     assert loaded.forget("acme", "api-key", "m") == 1
     assert after.route_fact("m", "image/gif") is None
+    assert after.profile("m") is loaded_profile

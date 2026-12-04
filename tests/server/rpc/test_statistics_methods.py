@@ -28,7 +28,7 @@ from core.utils.timestamps import format_canonical_timestamp
 from server.events import ServerEventBus
 from server.rpc.methods import dispatch_rpc
 from server.rpc.statistics_methods import _RuntimeSkillInventory
-from tests.core.sessions.history_fixtures import complete_run
+from tests.core.sessions.history_fixtures import complete_run, settle_run
 
 BASE = datetime(2026, 6, 1, 12, 0, 0, tzinfo=UTC)
 JsonObject = dict[str, Any]
@@ -221,8 +221,16 @@ async def test_usage_summary_and_calls_are_independent_projections(
         call = await usage.start(model="tasks/model", kind="text_embedding")
         await usage.finish(call, {"input_tokens": 10})
         full = await _result(state, "statistics.report", request)
-        summary = await _result(state, "statistics.report", {**request, "usage_detail": "summary"})
-        calls = await _result(state, "statistics.report", {**request, "usage_detail": "calls"})
+        summary = await _result(
+            state,
+            "statistics.report",
+            {**request, "usage_detail": "summary", "sparse_usage_series": True},
+        )
+        calls = await _result(
+            state,
+            "statistics.report",
+            {**request, "usage_detail": "calls", "sparse_usage_series": True},
+        )
 
     assert summary["window"] == calls["window"] == full["window"]
     expected = dict(full["usage"])
@@ -230,6 +238,164 @@ async def test_usage_summary_and_calls_are_independent_projections(
     assert recent_calls
     assert summary["usage"] == expected
     assert calls["usage"] == {"recent_calls": recent_calls}
+
+
+def _assert_same_usage_series(sparse: JsonObject, dense: JsonObject, field: str) -> None:
+    usage = dict(sparse["usage"])
+    series = usage["series"]
+    extent = usage.pop("series_range")
+    dense_rows = dense["usage"]["series"]
+    assert extent["first"] == dense_rows[0][field]
+    assert extent["count"] == len(dense_rows)
+    assert len(series) < len(dense_rows)
+    assert all(point["calls"] > 0 or point["runs"] > 0 for point in series)
+    by_key = {point[field]: point for point in series}
+    usage["series"] = [
+        by_key.get(row[field], {field: row[field], **extent["empty"]}) for row in dense_rows
+    ]
+    assert usage == dense["usage"]
+    assert sparse["window"] == dense["window"]
+    assert sparse.get("overview") == dense.get("overview")
+
+
+@pytest.mark.asyncio
+async def test_sparse_usage_series_keeps_cost_and_runs_across_time_windows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state, manager = _state(tmp_path, ["main"])
+    midnight = datetime(2026, 10, 25, tzinfo=UTC)
+    start = midnight + timedelta(minutes=37, microseconds=123456)
+    now = start
+    state.event_bus = ServerEventBus()
+
+    with closing(UsageRecorder(tmp_path / "model-usage.db")) as usage:
+        state.runtime.usage_recorder = usage
+        await _result(state, "statistics.period", {})
+        monkeypatch.setattr(state.statistics_service, "_clock", lambda: now)
+        period = await _result(state, "statistics.period.start", {})
+        assert period["started_at"] == format_canonical_timestamp(start)
+        for at, model, consumption in (
+            (start - timedelta(microseconds=1), "tasks/earlier", {"reported_cost_usd": 1}),
+            (start, "tasks/free", {"input_tokens": 0, "reported_cost_usd": 0}),
+            (midnight + timedelta(hours=1, minutes=15), "tasks/unknown", {"input_tokens": 3}),
+        ):
+            timestamp = format_canonical_timestamp(at)
+            monkeypatch.setattr(
+                "core.usage.usage.utc_now_timestamp",
+                lambda stamp=timestamp: stamp,
+            )
+            call = await usage.start(model=model, kind="text_embedding")
+            await usage.finish(call, consumption)
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        state.runtime.projects.create("vbot", "vBot", repo)
+        address = manager.create("builder", project_id="vbot").address
+        settle_run(
+            manager,
+            address,
+            "run-only",
+            completed_at=format_canonical_timestamp(midnight + timedelta(hours=2, minutes=10)),
+        )
+        now = midnight + timedelta(hours=6, minutes=37)
+
+        async def report(window: JsonObject, *, sparse: bool = False) -> JsonObject:
+            return await _result(
+                state,
+                "statistics.report",
+                {
+                    "sections": ["usage", "overview"],
+                    "usage_detail": "summary",
+                    **window,
+                    **({"sparse_usage_series": True} if sparse else {}),
+                },
+            )
+
+        hour_window = {
+            "since": "2026-10-24T23:10:00Z",
+            "until": "2026-10-25T04:10:00Z",
+            "timezone": "Europe/Berlin",
+        }
+        hourly = await report(hour_window, sparse=True)
+        _assert_same_usage_series(hourly, await report(hour_window), "hour_start")
+        # The two local 02:00 hours remain distinct and the Run-only hour stays present.
+        assert [
+            (row["hour_start"], row["calls"], row["runs"]) for row in hourly["usage"]["series"]
+        ] == [
+            ("2026-10-25T00:00:00.000000Z", 2, 0),
+            ("2026-10-25T01:00:00.000000Z", 1, 0),
+            ("2026-10-25T02:00:00.000000Z", 0, 1),
+        ]
+        assert hourly["usage"]["series"][1]["cost_usd"] is None
+
+        current = await report({"period": True}, sparse=True)
+        _assert_same_usage_series(current, await report({"period": True}), "hour_start")
+        assert current["window"]["since"] == period["started_at"]
+        assert current["usage"]["series_range"]["count"] == 7
+        free = current["usage"]["series"][0]
+        assert (free["calls"], free["reported_calls"], free["cost_usd"]) == (1, 1, 0)
+
+        dates = {
+            "since": "2026-10-23T18:35:00Z",
+            "until": "2026-10-27T18:01:00Z",
+            "timezone": "Asia/Kolkata",
+        }
+        daily = await report(dates, sparse=True)
+        _assert_same_usage_series(daily, await report(dates), "date")
+        assert daily["usage"]["series_range"]["first"] == "2026-10-23"
+        assert daily["usage"]["series_range"]["count"] == 5
+        assert [row["date"] for row in daily["usage"]["series"]] == ["2026-10-25"]
+
+        now += timedelta(days=7)
+        all_time = await report({}, sparse=True)
+        _assert_same_usage_series(all_time, await report({}), "date")
+        assert all_time["usage"]["series_range"]["first"] == "2026-10-25"
+        assert all_time["usage"]["series_range"]["count"] == 8
+
+
+@pytest.mark.asyncio
+async def test_usage_series_includes_activity_on_a_repeated_local_date(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state, _manager = _state(tmp_path, [])
+    # 02:00 UTC maps to Oct 30 midnight, then the offset moves back by two
+    # hours, so a call after the lower bound belongs to Oct 29.
+    monkeypatch.setattr("core.usage.usage.utc_now_timestamp", lambda: "1988-10-30T03:30:00.000000Z")
+    with closing(UsageRecorder(tmp_path / "model-usage.db")) as usage:
+        state.runtime.usage_recorder = usage
+        call = await usage.start(model="tasks/model", kind="text_embedding")
+        await usage.finish(call, {"input_tokens": 1})
+        params = {
+            "sections": ["usage"],
+            "timezone": "America/Goose_Bay",
+            "since": "1988-10-30T02:00:00Z",
+            "until": "1988-11-04T00:00:00Z",
+        }
+        dense = await _result(state, "statistics.report", params)
+        sparse = await _result(state, "statistics.report", {**params, "sparse_usage_series": True})
+
+    _assert_same_usage_series(sparse, dense, "date")
+    assert sparse["usage"]["series"][0]["date"] == "1988-10-29"
+    assert sparse["usage"]["series_range"]["first"] == "1988-10-29"
+
+
+@pytest.mark.asyncio
+async def test_sparse_usage_series_distinguishes_empty_series_from_a_window_without_activity(
+    tmp_path: Path,
+) -> None:
+    state, _manager = _state(tmp_path, [])
+    request = {"sections": ["usage"], "sparse_usage_series": True}
+    at = "2026-06-01T12:00:00Z"
+    for window in ({}, {"since": at, "until": at}):
+        empty = await _result(state, "statistics.report", {**request, **window})
+        assert empty["usage"]["series"] == []
+        assert "series_range" not in empty["usage"]
+
+    window = {"since": at, "until": "2026-06-01T16:00:00Z"}
+    bounded = await _result(state, "statistics.report", {**request, **window})
+    assert bounded["usage"]["series"] == []
+    assert bounded["usage"]["series_range"]["count"] == 4
+    dense = await _result(state, "statistics.report", {"sections": ["usage"], **window})
+    _assert_same_usage_series(bounded, dense, "hour_start")
 
 
 @pytest.mark.asyncio
@@ -311,6 +477,12 @@ _INVERTED = {"since": "2026-06-10T00:00:00Z", "until": "2026-06-01T00:00:00Z"}
     [
         pytest.param("statistics.report", {"bogus": 1}, "bogus", id="unknown-field"),
         pytest.param("statistics.report", {"period": "true"}, "period", id="period-type"),
+        pytest.param(
+            "statistics.report",
+            {"sparse_usage_series": "true"},
+            "sparse_usage_series",
+            id="sparse-series-type",
+        ),
         pytest.param(
             "statistics.report",
             {"period": True, "since": "2026-06-01T12:00:00Z"},

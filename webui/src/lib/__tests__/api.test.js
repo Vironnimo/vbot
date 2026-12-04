@@ -369,6 +369,15 @@ describe('RPC wrappers', () => {
       (o) => api.getStatisticsReport(statisticsWindow, o),
       statisticsWindow,
     ],
+    [
+      'statistics.report with sparse Usage intervals',
+      (o) =>
+        api.getStatisticsReport(
+          { sections: ['usage'], sparse_usage_series: true },
+          o,
+        ),
+      { sections: ['usage'], sparse_usage_series: true },
+    ],
     ['log.list', (o) => api.listLogs(o), {}],
     [
       'log.read',

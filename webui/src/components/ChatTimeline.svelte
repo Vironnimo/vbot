@@ -501,25 +501,26 @@
   });
 
   function handleTimelineClick(event) {
-    const image = event.target;
-    if (!(image instanceof HTMLImageElement)) {
+    const target = event.target;
+    const image = target instanceof HTMLImageElement ? target : null;
+    const fallback = target.closest?.('a[data-image-fallback]');
+    const attachment = image?.closest('a.inline-attachment');
+    if (!fallback && !attachment && !image?.closest('.msg-markdown')) {
       return;
     }
-    // Both rendered Markdown images and user attachment thumbnails open the
-    // lightbox. Modifier clicks fall through so the attachment link can still
-    // open the raw image in a new tab.
-    const attachment = image.closest('a.inline-attachment');
-    if (!attachment && !image.closest('.msg-markdown')) {
-      return;
-    }
+    // Let modifier clicks follow the original attachment or fallback link.
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
       return;
     }
     event.preventDefault();
     lightboxImage = {
       kind: 'image',
-      src: attachment?.href ?? (image.currentSrc || image.src),
-      filename: image.alt,
+      src:
+        fallback?.getAttribute('href') ??
+        attachment?.href ??
+        image.dataset.originalSrc ??
+        (image.currentSrc || image.src),
+      filename: fallback?.dataset.imageFallback ?? image.alt,
     };
   }
 

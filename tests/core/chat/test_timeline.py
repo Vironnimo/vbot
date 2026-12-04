@@ -202,10 +202,66 @@ def test_history_keeps_reused_tool_ids_separate_and_matches_live_child_ids() -> 
     assert [item["id"] for item in history["items"]] == [item["id"] for item in live["items"]]
     assert len({item["id"] for item in history["items"]}) == 2
     # The whole call of each row reads back by its row id.
-    assert [history_tool_call(messages, item["id"]) for item in history["items"]] == [
+    assert [history_tool_call(messages, "run", item["id"]) for item in history["items"]] == [
         {"name": "read", "arguments": {"path": step}, "result": step} for step in ("one", "two")
     ]
-    assert history_tool_call(messages, "unknown") is None
+    assert history_tool_call(messages, "run", "unknown") is None
+
+
+def test_history_keeps_the_latest_occurrence_when_an_older_declaration_reappears() -> None:
+    records = [
+        message(
+            assistant_id,
+            "assistant",
+            tool_calls=[{"id": "shared", "name": "read", "arguments": {"path": path}}],
+        )
+        for assistant_id, path in (("earlier", "a"), ("later", "b"), ("earlier", "c"))
+    ]
+    records.append(message("tool", "tool", tool_call_id="shared", name="read", content="result"))
+    children = run_block(history_timeline(records))["items"]
+    assert [history_tool_call(records, "run", child["id"]) for child in children] == [
+        {"name": "read", "arguments": {"path": "c"}, "result": None},
+        {"name": "read", "arguments": {"path": "b"}, "result": "result"},
+    ]
+    assert [(child["arguments"], child["result"]) for child in children] == [
+        ({"path": "c"}, None),
+        ({"path": "b"}, "result"),
+    ]
+
+
+def test_history_keeps_creation_order_when_a_legacy_alias_moves() -> None:
+    # A result can survive without its declaration in one visible Run segment.
+    # The legacy previous key can also match an actual call id of "None".
+    records = [message("early", "tool", tool_call_id="call", name="read", content="orphan")]
+    for assistant_id, call_id, path in (
+        ("alias-owner", "None", "alias"),
+        ("alias-owner", "call", "rebound"),
+        ("orphan-owner", "call", "claimed"),
+        ("other-alias-owner", "None", "other alias"),
+        ("latest-owner", "call", "newest"),
+        ("other-alias-owner", "call", "other rebound"),
+    ):
+        records.append(
+            message(
+                assistant_id,
+                "assistant",
+                tool_calls=[{"id": call_id, "name": "read", "arguments": {"path": path}}],
+            )
+        )
+    records.append(message("late", "tool", tool_call_id="call", name="read", content="latest"))
+    children = run_block(history_timeline(records))["items"]
+    assert [child["id"] for child in children] == [
+        "assistant-run-run-tool_call-0",
+        "assistant-run-run-tool_call-1",
+        "assistant-run-run-tool_call-2",
+        "assistant-run-run-tool_call-3",
+    ]
+    assert [history_tool_call(records, "run", child["id"]) for child in children] == [
+        {"name": "read", "arguments": {"path": "claimed"}, "result": "orphan"},
+        {"name": "read", "arguments": {"path": "rebound"}, "result": None},
+        {"name": "read", "arguments": {"path": "other rebound"}, "result": None},
+        {"name": "read", "arguments": {"path": "newest"}, "result": "latest"},
+    ]
 
 
 @pytest.mark.parametrize("parent_first", [False, True])
@@ -308,7 +364,7 @@ def test_programmatic_calls_keep_parent_grouping_and_identity_after_reload(
     for child in children:
         if child.get("programmatic"):
             assert child["parentToolCallId"] == "parent"
-            raw = history_tool_call(records, child["id"])
+            raw = history_tool_call(records, "run", child["id"])
             assert raw is not None and raw["arguments"] == child["arguments"]
 
 

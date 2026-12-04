@@ -35,6 +35,8 @@ WebUI tabs: `StatisticsView.svelte` asks `statistics.report` per tab for only th
 
 The Costs & tokens tab requests the `usage` section with `usage_detail: "summary"`, which skips the recent-call query. Opening its Recent calls disclosure requests the same window and measurement selection with `usage_detail: "calls"`, which builds only `usage.recent_calls`. The report cache keys those projections independently. Default requests continue to include both.
 
+The Costs & tokens summary sets the HTTP-only `sparse_usage_series: true` option. With at least two empty buckets, `usage.series` contains only buckets with a Model request or Run start, in key order. The accompanying `usage.series_range` gives the first bucket key, the full bucket count and one empty row without a key. The server derives the range from the same hours and local calendar dates as the dense series. Both forms include a neighboring active date if an offset change around midnight puts in-window activity beyond an endpoint's local date. The chart fills UTC hours or local date keys before calculating its granularity, rollups and table. Unpriced requests, free requests, and Runs without requests keep their rows. A window with no buckets has an empty list and no range, while an entirely inactive bounded window can have an empty list and a range. The default RPC output, the CLI and the Extension Service use the dense series. The option only affects responses that include a Usage series.
+
 ## Measurement period
 
 Invalidation revalidates the active Statistics queries and the Extension tab's availability even when the measurement start and cache keys stay the same. A superseded reply cannot replace the refreshed report.

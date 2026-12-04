@@ -179,7 +179,10 @@ describe('StatisticsView', () => {
       expect(navigation.place).toEqual([tab]);
       expect(reportCalls().at(-1).sections).toEqual(sections);
       if (tab === 'usage') {
-        expect(reportCalls().at(-1).usage_detail).toEqual('summary');
+        expect(reportCalls().at(-1)).toMatchObject({
+          usage_detail: 'summary',
+          sparse_usage_series: true,
+        });
         expect(
           reportCalls().some((params) => params.usage_detail === 'calls'),
         ).toBe(false);
@@ -187,6 +190,7 @@ describe('StatisticsView', () => {
         openRecentCalls();
         await waitForCondition(() => panel().textContent.includes(failure));
         expect(reportCalls().at(-1).usage_detail).toEqual('calls');
+        expect(reportCalls().at(-1)).not.toHaveProperty('sparse_usage_series');
       }
       if (failure) expect(panel().textContent).toContain(failure);
     }
@@ -614,17 +618,29 @@ describe('StatisticsView', () => {
     ).toHaveLength(1);
   });
 
-  it('lists the Runs started per period beside the Costs & tokens trend', async () => {
+  it('shows empty periods and unknown costs beside Runs in the sparse Usage trend', async () => {
     rpcMock.mockImplementation(
       routedRpc(undefined, (params) => {
         const report = makeReport(params.sections);
         if (report.usage) {
-          report.usage.series = report.usage.series.map((row) => ({
+          report.usage.series = report.usage.series.map((row, index) => ({
             ...row,
+            date: index === 0 ? '2026-06-12' : '2026-06-14',
             cost_usd: null,
             reported_cost_usd: null,
             estimated_cost_usd: null,
           }));
+          report.usage.series_range = {
+            first: '2026-06-11',
+            count: 5,
+            empty: {
+              calls: 0,
+              cost_usd: 0,
+              reported_cost_usd: null,
+              estimated_cost_usd: null,
+              runs: 0,
+            },
+          };
         }
         return report;
       }),
@@ -642,15 +658,24 @@ describe('StatisticsView', () => {
     );
     expect(headers.at(-1)).toBe(t('statistics.chart.metric.runs'));
     expect(table.closest('details').open).toBe(true);
-    expect(
-      table.querySelector('tbody tr td:nth-last-child(2)').textContent.trim(),
-    ).toBe(t('statistics.cost.unknown'));
-    // Newest period first: Jun 13 started 4 Runs, Jun 12 six.
-    expect(
+    const values = () =>
       [...table.querySelectorAll('tbody tr')].map((row) =>
-        row.lastElementChild.textContent.trim(),
-      ),
-    ).toEqual(['4', '6']);
+        [...row.cells].slice(-2).map((cell) => cell.textContent.trim()),
+      );
+    const unknown = t('statistics.cost.unknown');
+    expect(values()).toEqual([
+      ['$0.00', '0'],
+      [unknown, '4'],
+      ['$0.00', '0'],
+      [unknown, '6'],
+      ['$0.00', '0'],
+    ]);
+    buttonNamed('statistics.granularity.week').click();
+    flushSync();
+    expect(values()).toEqual([
+      ['$0.00', '0'],
+      [unknown, '10'],
+    ]);
   });
 
   it('keeps distinct report rows that share a Session address or timestamp', async () => {

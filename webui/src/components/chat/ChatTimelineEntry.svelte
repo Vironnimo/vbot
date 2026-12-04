@@ -3,7 +3,7 @@
   import { formatMentionToken } from '$lib/fileMentions.js';
   import { isImeComposing } from '$lib/keyboard.js';
   import { tooltip } from '$lib/tooltip.js';
-  import { attachmentPreviewUrl } from '$lib/mediaUrls.js';
+  import { imagePreviewUrl } from '$lib/mediaUrls.js';
   import { formatMoment } from '$lib/timeText.js';
   import { linkifiedTextSegments } from '$lib/markdown.js';
   import { mountHold } from '$lib/mountHold.js';
@@ -238,7 +238,7 @@
         >
           <img
             class="attachment-thumb"
-            src={attachmentPreviewUrl(mediaUrl)}
+            src={imagePreviewUrl(mediaUrl)}
             alt={attachmentPreviewLabel(block)}
             loading="lazy"
           />
@@ -504,6 +504,7 @@
               {:else}
                 <MarkdownContent
                   source={textFromMessage(item.message)}
+                  previewImages
                   class="msg-markdown"
                 />
               {/if}

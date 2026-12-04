@@ -32,8 +32,6 @@ from time import monotonic
 from typing import Any, Literal, cast, override
 from urllib.parse import quote
 
-import httpx
-
 from core.model_tasks.options import (
     TaskModelOptionValidationError,
     validate_text_embedding_options,
@@ -216,9 +214,7 @@ class ProviderEmbeddingClient(ProviderTaskClient):
             return await self.post_and_parse(
                 EMBEDDINGS_ENDPOINT,
                 timeout=DEFAULT_EMBEDDING_TIMEOUT,
-                parse=lambda response: _parse_embeddings_response(
-                    response.json(), expected_count=len(inputs)
-                ),
+                parse_json=partial(_parse_embeddings_response, expected_count=len(inputs)),
                 json=payload,
             )
 
@@ -265,7 +261,7 @@ class ProviderEmbeddingClient(ProviderTaskClient):
             response = await self.post_and_parse(
                 endpoint,
                 timeout=DEFAULT_EMBEDDING_TIMEOUT,
-                parse=partial(_parse_google_http_response, expected_count=len(chunk)),
+                parse_json=partial(_parse_google_response, expected_count=len(chunk)),
                 json=payload,
             )
             if vectors and len(response.vectors[0]) != len(vectors[0]):
@@ -278,13 +274,9 @@ class ProviderEmbeddingClient(ProviderTaskClient):
         return ProviderEmbeddingResponse(vectors=tuple(vectors), model_id=None, usage=usage)
 
     @override
-    async def _observe_response_usage(self, response: httpx.Response) -> Mapping[str, Any] | None:
+    def _observe_json_response_usage(self, payload: Any) -> Mapping[str, Any] | None:
         if self._provider.adapter != "google":
-            return await super()._observe_response_usage(response)
-        try:
-            payload = response.json()
-        except ValueError, UnicodeError:
-            return None
+            return super()._observe_json_response_usage(payload)
         metadata = payload.get("usageMetadata") if isinstance(payload, Mapping) else None
         tokens = metadata.get("promptTokenCount") if isinstance(metadata, Mapping) else None
         return {"input_tokens": tokens} if request_token_count(tokens) is not None else None
@@ -371,12 +363,6 @@ def _build_google_payload(
         merge_extra_options(request, options)
         requests.append(request)
     return {"requests": requests}
-
-
-def _parse_google_http_response(
-    response: httpx.Response, *, expected_count: int
-) -> ProviderEmbeddingResponse:
-    return _parse_google_response(response.json(), expected_count=expected_count)
 
 
 def _parse_google_response(payload: Any, *, expected_count: int) -> ProviderEmbeddingResponse:

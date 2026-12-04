@@ -26,6 +26,11 @@ import sys
 _MISSING = (FileNotFoundError, NotADirectoryError, ValueError)
 
 
+def file_revision(status: os.stat_result) -> tuple[int, int, int, int, int]:
+    """Identity and observed content revision of one filesystem entry."""
+    return status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns, status.st_ctime_ns
+
+
 def stat_or_none(
     path: str | os.PathLike[str], *, follow_symlinks: bool = True
 ) -> os.stat_result | None:
@@ -83,6 +88,7 @@ def is_windows_link_tag(tag: int) -> bool:
 
 __all__ = [
     "exists_strict",
+    "file_revision",
     "is_dir_strict",
     "is_file_strict",
     "is_link_status",

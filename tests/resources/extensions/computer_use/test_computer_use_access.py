@@ -21,6 +21,7 @@ from tests.resources.extensions.computer_use.computer_use_test_support import (
     color,
     images,
     model_text,
+    window,
 )
 
 pytestmark = pytest.mark.asyncio
@@ -289,6 +290,9 @@ async def test_asking_refuses_input_unless_the_foreground_app_and_each_point_are
 async def test_asking_hides_every_window_of_apps_not_approved(computer: Harness) -> None:
     computer.ask_per_app()
     await computer.grant("Notepad")
+    windows = computer.target.windows_
+    windows.insert(0, window(8, CHROME, (150, 150, 250, 250)))
+    windows.insert(2, window(9, PAINT, (400, 300, 500, 400)))
     context = computer.context_for("computer")
     result = await computer.call("computer", {"action": "screenshot", "view": "display"}, context)
     assert model_text(result).endswith(
@@ -297,7 +301,8 @@ async def test_asking_hides_every_window_of_apps_not_approved(computer: Harness)
     )
     (image,) = images(context)
     assert image.getpixel((300, 300)) == color(1)  # Notepad
-    for point in ((800, 300), (300, 600), (800, 600), (1250, 50), (650, 50)):
+    assert image.getpixel((450, 350)) == color(1)  # Notepad fully covers Paint
+    for point in ((200, 200), (800, 300), (300, 600), (800, 600), (1250, 50), (650, 50)):
         assert image.getpixel(point) == GRAY
 
 

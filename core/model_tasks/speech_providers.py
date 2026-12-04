@@ -9,6 +9,7 @@ import math
 import re
 import wave
 from collections.abc import AsyncGenerator, AsyncIterator, Collection, Mapping
+from functools import partial
 from pathlib import Path
 from typing import Any, override
 from urllib.parse import quote
@@ -25,7 +26,7 @@ from core.model_tasks.speech_types import (
 from core.providers._gemini_wire import _gemini_finish_reason, _normalize_gemini_usage
 from core.providers.adapter import TERMINAL_OUTCOME_CONTENT_FILTERED
 from core.providers.errors import ProviderContentRefusedError, ProviderError
-from core.providers.http import iter_sse_data, parse_sse_json_data
+from core.providers.http import iter_sse_data, parse_sse_json_data, prepare_json_body
 from core.providers.task_client import (
     EXTRA_OPTIONS_KEY,
     NON_IDEMPOTENT_TASK_REQUEST_RETRY_POLICY,
@@ -39,6 +40,9 @@ OPENROUTER_TRANSCRIPTIONS_ENDPOINT = "/audio/transcriptions"
 OPENAI_TRANSCRIPTIONS_ENDPOINT = "/audio/transcriptions"
 SPEECH_ENDPOINT = "/audio/speech"
 DEFAULT_SPEECH_TIMEOUT = 120.0
+# A multiple of three keeps Base64 padding at the end of the audio. The
+# worker can release the GIL between chunks of audio encoding.
+_INLINE_AUDIO_CHUNK_BYTES = 3 * 256 * 1024
 # Gemini answers TTS and transcription only once the whole result exists; a
 # transcript of up to an hour of audio or minutes of speech take longer.
 GOOGLE_SPEECH_TIMEOUT = 600.0
@@ -255,22 +259,29 @@ class ProviderSpeechClient(ProviderTaskClient):
     ) -> SpeechTranscriptionResult:
         """Transcribe inline audio through ``generateContent``; no prompt is needed."""
 
-        audio_format = audio_format_from(filename=filename, media_type=media_type)
-        inline: JsonObject = {
-            "mimeType": _GOOGLE_TRANSCRIPTION_MEDIA_TYPES.get(audio_format, "audio/wav"),
-            "data": "",
-        }
-        payload: JsonObject = {"contents": [{"role": "user", "parts": [{"inlineData": inline}]}]}
-        if config := _google_transcription_config(options):
-            payload["generationConfig"] = {"audioTranscriptionConfig": config}
-        merge_extra_options(payload, options)
-        inline["data"] = base64.b64encode(audio).decode("ascii")
+        def build() -> JsonObject:
+            audio_format = audio_format_from(filename=filename, media_type=media_type)
+            inline: JsonObject = {
+                "mimeType": _GOOGLE_TRANSCRIPTION_MEDIA_TYPES.get(audio_format, "audio/wav"),
+                "data": "",
+            }
+            payload: JsonObject = {
+                "contents": [{"role": "user", "parts": [{"inlineData": inline}]}]
+            }
+            if config := _google_transcription_config(options):
+                payload["generationConfig"] = {"audioTranscriptionConfig": config}
+            merge_extra_options(payload, options)
+            return payload
+
+        body = await prepare_json_body(
+            build, finish_body=partial(_insert_inline_audio, audio=audio)
+        )
         return await self.post_and_parse(
             self._google_endpoint("generateContent"),
             retry_policy=NON_IDEMPOTENT_TASK_REQUEST_RETRY_POLICY,
             timeout=GOOGLE_SPEECH_TIMEOUT,
             parse=lambda response: _google_transcription_result(response.json()),
-            json=payload,
+            json_body=body,
         )
 
     async def _synthesize_google(
@@ -464,37 +475,33 @@ class ProviderSpeechClient(ProviderTaskClient):
         media_type: str,
         options: JsonObject,
     ) -> SpeechTranscriptionResult:
-        audio_format = audio_format_from(filename=filename, media_type=media_type)
-        payload: JsonObject = {
-            "model": self._model_id,
-            "input_audio": {
-                "data": "",
-                "format": audio_format,
-            },
-        }
-        payload.update(_normalized_stt_options(options, provider_id=self._provider.id))
-        merge_extra_options(payload, options)
-        max_request_bytes = self.transcription_input_policy().max_request_bytes
-        if max_request_bytes is not None:
-            # Match httpx's JSON encoding, counting every option and UTF-8
-            # byte before allocating the base64 string. Base64 needs no JSON
-            # escaping, so its exact contribution is known from the byte count.
-            encoder = json.JSONEncoder(ensure_ascii=False, separators=(",", ":"), allow_nan=False)
-            request_bytes = sum(len(part.encode("utf-8")) for part in encoder.iterencode(payload))
-            request_bytes += 4 * ((len(audio) + 2) // 3)
-            if request_bytes > max_request_bytes:
-                raise SpeechInputError(
-                    f"Transcription request exceeds the limit of {max_request_bytes} bytes",
-                    too_large=True,
-                )
-        payload["input_audio"]["data"] = base64.b64encode(audio).decode("ascii")
+        def build() -> JsonObject:
+            audio_format = audio_format_from(filename=filename, media_type=media_type)
+            payload: JsonObject = {
+                "model": self._model_id,
+                "input_audio": {
+                    "data": "",
+                    "format": audio_format,
+                },
+            }
+            payload.update(_normalized_stt_options(options, provider_id=self._provider.id))
+            merge_extra_options(payload, options)
+            return payload
 
+        body = await prepare_json_body(
+            build,
+            finish_body=partial(
+                _insert_inline_audio,
+                audio=audio,
+                max_request_bytes=self.transcription_input_policy().max_request_bytes,
+            ),
+        )
         return await self.post_and_parse(
             OPENROUTER_TRANSCRIPTIONS_ENDPOINT,
             retry_policy=NON_IDEMPOTENT_TASK_REQUEST_RETRY_POLICY,
             timeout=DEFAULT_SPEECH_TIMEOUT,
             parse=lambda response: _transcription_result(response.json()),
-            json=payload,
+            json_body=body,
         )
 
     async def _transcribe_openai_compatible(
@@ -595,6 +602,31 @@ class ProviderSpeechClient(ProviderTaskClient):
             json=payload,
             retry_policy=NON_IDEMPOTENT_TASK_REQUEST_RETRY_POLICY,
         )
+
+
+def _insert_inline_audio(
+    envelope: bytes, *, audio: bytes, max_request_bytes: int | None = None
+) -> bytes:
+    if max_request_bytes is not None:
+        request_bytes = len(envelope) + 4 * ((len(audio) + 2) // 3)
+        if request_bytes > max_request_bytes:
+            raise SpeechInputError(
+                f"Transcription request exceeds the limit of {max_request_bytes} bytes",
+                too_large=True,
+            )
+
+    # Both wires put the authored audio data field before extra_options.
+    # Its Base64 bytes need no escaping, so encode the rest as ordinary JSON.
+    prefix, empty_data, suffix = envelope.partition(b'"data":""')
+    assert empty_data
+    view = memoryview(audio)
+    parts = [prefix, b'"data":"']
+    parts.extend(
+        base64.b64encode(view[start : start + _INLINE_AUDIO_CHUNK_BYTES])
+        for start in range(0, len(view), _INLINE_AUDIO_CHUNK_BYTES)
+    )
+    parts.extend((b'"', suffix))
+    return b"".join(parts)
 
 
 def _speech_content_type(response: httpx.Response, response_format: str) -> str:

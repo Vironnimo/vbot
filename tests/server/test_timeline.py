@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from contextlib import aclosing
 from dataclasses import replace
 from pathlib import Path
@@ -118,9 +119,21 @@ def test_live_overlay_keeps_each_stored_message_at_its_own_position() -> None:
 @pytest.mark.parametrize("live", [False, True])
 async def test_windowed_run_stream_and_child_pages_preserve_positions_and_generation(
     live: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     active = run()
-    messages = [ChatMessage.assistant(model="test/model", content=f"step {i}") for i in range(30)]
+    original = tmp_path / "answer.txt"
+    original.write_text("original answer", encoding="utf-8")
+    marker = "file:answer.txt"
+    messages = [
+        ChatMessage.assistant(
+            model="test/model",
+            content=f"step {i}\n{marker}",
+            output_files=[AssistantFileReference(1, str(original), 0, len(marker))],
+        )
+        for i in range(30)
+    ]
     active.tool_call_count = 5
     speed = {"output_tokens_per_second": 50, "first_token_ms": 900, "basis": "effective"}
     latency = {"first_token_ms": 20, "duration_ms": 25}
@@ -140,8 +153,17 @@ async def test_windowed_run_stream_and_child_pages_preserve_positions_and_genera
             assert address == SessionAddress(None, "coder", "session-one")
             return Session()
 
+    delivery = FileDelivery()
+    mint = delivery._mint_token
+    signings: list[Path] = []
+
+    def track_mint(path: Path, status: os.stat_result | None) -> str:
+        signings.append(path)
+        return mint(path, status)
+
+    monkeypatch.setattr(delivery, "_mint_token", track_mint)
     state = SimpleNamespace(
-        file_delivery=None,
+        file_delivery=delivery,
         runtime=SimpleNamespace(chat_sessions=Sessions()),
         chat_runs=SimpleNamespace(active_run=lambda **_kwargs: active if live else None),
     )
@@ -166,6 +188,9 @@ async def test_windowed_run_stream_and_child_pages_preserve_positions_and_genera
         gap = children[0]
         assert gap["type"] == "history_gap"
         assert [child["position"] for child in children[1:]] == [27, 28, 29]
+        assert signings == [original] * 3
+        assert children[-1]["content"].startswith("step 29\n[answer.txt](/api/files/")
+        signings.clear()
         page = await timeline_children(
             state,
             SessionAddress(None, "coder", "session-one"),
@@ -175,6 +200,8 @@ async def test_windowed_run_stream_and_child_pages_preserve_positions_and_genera
             "generation",
         )
         assert [child["position"] for child in page["items"][1:]] == [23, 24, 25, 26]
+        assert signings == [original] * 4
+        assert page["items"][-1]["content"].startswith("step 26\n[answer.txt](/api/files/")
         assert (
             len(
                 {

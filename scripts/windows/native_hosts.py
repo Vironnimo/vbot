@@ -101,19 +101,23 @@ def require_tool(name: str) -> str:
     return path
 
 
-def run_tool(command: Sequence[str]) -> None:
+def run_tool(command: Sequence[str], *, timeout: float | None = None) -> None:
     """Run one build tool without a console window, raising its output on failure."""
 
     environment = os.environ.copy()
     environment.update(PYTHONDONTWRITEBYTECODE="1", PYTHONNOUSERSITE="1")
-    result = subprocess.run(
-        command,
-        check=False,
-        text=True,
-        capture_output=True,
-        env=environment,
-        creationflags=subprocess_creation_flags(),
-    )
+    try:
+        result = subprocess.run(
+            command,
+            check=False,
+            text=True,
+            capture_output=True,
+            env=environment,
+            creationflags=subprocess_creation_flags(),
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise PayloadError(f"command timed out after {error.timeout:g} s ({command[0]})") from error
     if result.returncode:
         detail = (result.stderr or result.stdout).strip()
         raise PayloadError(f"command failed ({command[0]}): {detail}")
