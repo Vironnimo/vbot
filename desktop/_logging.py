@@ -5,17 +5,15 @@ from __future__ import annotations
 import logging
 import os
 import time
-from collections.abc import Callable
-from datetime import date
 from pathlib import Path
 from typing import override
 
 from core.utils.crash_logging import enable_crash_log
+from core.utils.logging import DailyFileHandler
 from desktop.settings import config_dir
 
 logger = logging.getLogger("vbot.desktop")
 DESKTOP_LOG_DIRECTORY_NAME = "logs"
-DESKTOP_LOG_FILE_SUFFIX = ".log"
 _DESKTOP_LOG_HANDLER_FLAG = "_vbot_desktop_log_handler"
 _DESKTOP_LOG_FORMAT = "%(asctime)s [%(vbot_level)s] %(name)s - %(message)s"
 _DESKTOP_LOG_DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
@@ -40,49 +38,20 @@ class _DesktopLogFormatter(logging.Formatter):
                 record.vbot_level = original_label
 
 
-class _DesktopDailyFileHandler(logging.FileHandler):
-    """Write the standalone Desktop process to per-user daily log files."""
+class _DesktopDailyFileHandler(DailyFileHandler):
+    """Retain the logger settings to restore when Desktop detaches its daily output."""
 
-    def __init__(
-        self,
-        logs_directory: Path,
-        *,
-        current_date_provider: Callable[[], date] = date.today,
-    ) -> None:
-        self._logs_directory = logs_directory
-        self._logs_directory.mkdir(parents=True, exist_ok=True)
-        self._current_date_provider = current_date_provider
-        self._active_date = current_date_provider()
-        self.original_logger_level = logging.NOTSET
-        self.original_logger_propagate = True
-        super().__init__(self._path_for(self._active_date), encoding="utf-8")
+    original_logger_level = logging.NOTSET
+    original_logger_propagate = True
 
-    @override
-    def emit(self, record: logging.LogRecord) -> None:
-        try:
-            self._rotate_if_needed()
-            super().emit(record)
-        except OSError:
-            self.handleError(record)
-
-    def _rotate_if_needed(self) -> None:
-        current_date = self._current_date_provider()
-        if current_date == self._active_date:
-            return
+    def open_now(self) -> None:
+        """Open at Desktop startup so an unwritable log restores the original logger."""
         self.acquire()
         try:
-            if current_date == self._active_date:
-                return
-            previous_stream, self.stream = self.stream, None
-            if previous_stream is not None:
-                previous_stream.close()
-            self._active_date = current_date
-            self.baseFilename = os.path.abspath(self._path_for(current_date))
+            if self.stream is None:
+                self.stream = self._open()
         finally:
             self.release()
-
-    def _path_for(self, target_date: date) -> Path:
-        return self._logs_directory / f"{target_date.isoformat()}{DESKTOP_LOG_FILE_SUFFIX}"
 
 
 def configure_desktop_logging(
@@ -110,6 +79,11 @@ def configure_desktop_logging(
     vbot_logger.setLevel(logging.INFO)
     vbot_logger.propagate = False
     vbot_logger.addHandler(handler)
+    try:
+        handler.open_now()
+    except OSError:
+        close_desktop_logging(handler)
+        return None
     return handler
 
 
@@ -119,6 +93,8 @@ def close_desktop_logging(handler: logging.Handler | None) -> None:
     if handler is None:
         return
     vbot_logger = logging.getLogger("vbot")
+    if isinstance(handler, DailyFileHandler):
+        handler.wait_for_retention()
     vbot_logger.removeHandler(handler)
     handler.close()
     original_level = getattr(handler, "original_logger_level", logging.NOTSET)

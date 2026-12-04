@@ -16,21 +16,23 @@ from desktop import _logging as desktop_logging
 
 
 def test_desktop_logging_writes_structured_daily_file(tmp_path: Path) -> None:
+    expired = tmp_path / "logs" / "2000-01-01.log"
+    expired.parent.mkdir()
+    expired.touch()
     handler = desktop_logging.configure_desktop_logging(tmp_path)
     assert handler is not None
     try:
         logging.getLogger("vbot.desktop.wakeword.controller").warning(
             "Voice state: error (speech_to_text_unconfigured)"
         )
-        handler.flush()
-
-        log_files = list((tmp_path / "logs").glob("*.log"))
-        assert len(log_files) == 1
-        content = log_files[0].read_text(encoding="utf-8")
-        assert "[WARN] vbot.desktop.wakeword.controller" in content
-        assert "error (speech_to_text_unconfigured)" in content
     finally:
         desktop_logging.close_desktop_logging(handler)
+    assert not expired.exists()
+    (daily,) = (tmp_path / "logs").glob("*.log")
+    content = daily.read_text(encoding="utf-8")
+    assert "[WARN] vbot.desktop.wakeword.controller" in content
+    assert "error (speech_to_text_unconfigured)" in content
+    assert "reason=age" in content
 
 
 def test_daily_logging_retries_a_failed_rollover(
