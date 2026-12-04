@@ -138,7 +138,7 @@ python server/main.py                 # Server foreground
 python cli/main.py server start       # Server background (managed)
 python desktop/main.py                # Desktop shell
 ```
-A git-ignored checkout marker selects dev data `vBot-data/dev` beside the repository root and port `22333`; the installed CLI outside the checkout uses `~/.vbot` and `22332`; managed worktrees get `vBot-data/<name>` (why outside the profile and the repository: `scripts/README-worktree.md` -> Basic model). Never target the installed instance with development commands (the one exception is Local deploy below), including its runtime interpreter (`versions/<id>/runtime/python.exe`, `runtime/bin/python3` on Linux), which writes `__pycache__` into the verified version (`cli/application.md` -> Update operation).
+A git-ignored checkout marker selects `vBot-data/dev` and port `22333`; the installed CLI uses `~/.vbot` and `22332`; worktrees get `vBot-data/<name>` (`scripts/README-worktree.md`). To let the user try a change, start the server and run `python cli/main.py desktop` in the background: its window "vBot dev" runs beside the installed one. Never target the installed instance with development commands (except Local deploy below), including its runtime interpreter (`versions/<id>/runtime/python.exe`, `runtime/bin/python3` on Linux), which writes `__pycache__` into the verified version (`cli/application.md` -> Update operation).
 
 **Data store:** `python cli/main.py data-store status|snapshot|config-backup|incident|unregister` reports and manages every canonical database (`cli/data-store.md`). A data directory from before Generation 1 (vBot 0.4.4 and earlier) has no converter and is refused at startup (`database.md` -> Evolution contract, item 6).
 

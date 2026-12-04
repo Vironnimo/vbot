@@ -86,6 +86,20 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--config-dir",
+        type=Path,
+        help=(
+            "Keep this Desktop's settings, sign-ins, WebView profile and logs in this "
+            "directory instead of the per-user config directory, so it can run beside "
+            "another Desktop. vbot desktop passes it in a development checkout."
+        ),
+    )
+    parser.add_argument(
+        "--label",
+        type=_parse_label,
+        help="Text after 'vBot' in the window title, to tell this Desktop from another one.",
+    )
+    parser.add_argument(
         "--mock-wakeword",
         action="store_true",
         help="Use a mock wakeword engine for UI validation without a real microphone.",
@@ -165,6 +179,8 @@ def launch_desktop(
     args = parse_args(argv)
     override = _resolve_launch_override(args)
     session_link = _resolve_session_link(args)
+    if settings_file is None and args.config_dir is not None:
+        settings_file = args.config_dir / SETTINGS_FILE_NAME
     desktop_config_directory = settings_file.parent if settings_file is not None else config_dir()
     contract = restart.relaunch_contract()
     # A packaged launch may be the successor of a Desktop restarting into this
@@ -427,7 +443,7 @@ def _run_desktop(
             maximized=placement.state == "maximized",
         )
     window = webview.create_window(
-        WINDOW_TITLE,
+        f"{WINDOW_TITLE} {args.label}" if args.label else WINDOW_TITLE,
         html=initial_html,
         background_color=APP_BACKGROUND_COLOR,
         text_select=True,
@@ -718,8 +734,9 @@ def _resolve_session_link(args: argparse.Namespace) -> desktop_window.SessionLin
 def main(argv: list[str] | None = None) -> None:
     """Open the vBot Desktop shell, routing target selection through the window."""
 
-    log_handler = desktop_logging.configure_desktop_logging()
-    desktop_logging.enable_desktop_crash_log()
+    config_directory = parse_args(argv).config_dir
+    log_handler = desktop_logging.configure_desktop_logging(config_directory)
+    desktop_logging.enable_desktop_crash_log(config_directory)
     try:
         opened = launch_desktop(argv)
     except Exception:
@@ -739,6 +756,20 @@ def _parse_port(value: str) -> int:
         return validate_port(value, source="--port")
     except ValueError as exc:
         raise argparse.ArgumentTypeError(str(exc)) from exc
+
+
+LABEL_MAX_LENGTH = 64
+
+
+def _parse_label(value: str) -> str:
+    """Argparse adapter for the window-title ``--label``."""
+
+    label = value.strip()
+    if not label or len(label) > LABEL_MAX_LENGTH or not label.isprintable():
+        raise argparse.ArgumentTypeError(
+            f"--label needs 1 to {LABEL_MAX_LENGTH} printable characters"
+        )
+    return label
 
 
 def _parse_session_link_part(value: str) -> str:

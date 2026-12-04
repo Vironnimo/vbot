@@ -154,6 +154,56 @@ def test_desktop_forwards_only_the_supplied_target_flags(
     assert capsys.readouterr().out.strip()
 
 
+@pytest.mark.parametrize(
+    ("name", "flags", "target", "label"),
+    [
+        pytest.param("dev", (), ["--host", "127.0.0.1", "--port", "22399"], "dev", id="primary"),
+        pytest.param(
+            "my-task",
+            ("--port", "8500"),
+            ["--port", "8500"],
+            "dev · my-task",
+            id="worktree-explicit-target",
+        ),
+    ],
+)
+def test_desktop_in_a_development_checkout_opens_its_own_server_beside_the_installed_one(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    flags: tuple[str, ...],
+    target: list[str],
+    label: str,
+) -> None:
+    data_dir = tmp_path / name
+    data_dir.mkdir()
+    (data_dir / "settings.json").write_text(
+        '{"format_version": 1, "server_port": 22399}', encoding="utf-8"
+    )
+    monkeypatch.setenv("VBOT_DATA_DIR", str(data_dir))
+    monkeypatch.setattr("cli._dispatch_lifecycle.checkout_data_dir", lambda: data_dir)
+    launches: list[list[str]] = []
+
+    def launch(launch_argv: Sequence[str]) -> None:
+        launches.append(list(launch_argv))
+
+    exit_code = cli_main.run(["desktop", *flags], launch_desktop_fn=launch)
+
+    assert exit_code == 0
+    resolved = data_dir.resolve()
+    assert launches == [
+        [
+            *target,
+            "--server-data-dir",
+            str(resolved),
+            "--config-dir",
+            str(resolved / "desktop"),
+            "--label",
+            label,
+        ]
+    ]
+
+
 def test_desktop_reports_a_launcher_failure(capsys: pytest.CaptureFixture[str]) -> None:
     def launch(launch_argv: Sequence[str]) -> None:
         raise RuntimeError("pywebview is required to run vBot Desktop")

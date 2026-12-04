@@ -70,6 +70,22 @@ def _find_worktree_file_from_cwd() -> Path | None:
     return None
 
 
+def checkout_data_dir() -> Path | None:
+    """Return the data directory a development checkout's marker selects, if any.
+
+    The marker in the current directory applies first, then the running
+    checkout's own marker unless it applies only from its root. ``None``
+    outside a development checkout; ``VBOT_DATA_DIR`` is not considered.
+    """
+
+    cwd_worktree_file = _find_worktree_file_from_cwd()
+    if cwd_worktree_file is not None:
+        result = _read_worktree_data_dir(cwd_worktree_file)
+        if result is not None:
+            return result
+    return _read_worktree_data_dir(allow_cwd_only=False)
+
+
 def _resolve_default_data_dir() -> Path:
     """Resolve the default data directory from env, worktree marker, or home."""
 
@@ -77,13 +93,7 @@ def _resolve_default_data_dir() -> Path:
     if isinstance(val, str) and val:
         return Path(val).expanduser()
 
-    cwd_worktree_file = _find_worktree_file_from_cwd()
-    if cwd_worktree_file is not None:
-        result = _read_worktree_data_dir(cwd_worktree_file)
-        if result is not None:
-            return result
-
-    result = _read_worktree_data_dir(allow_cwd_only=False)
+    result = checkout_data_dir()
     if result is not None:
         return result
 

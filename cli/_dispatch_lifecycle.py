@@ -11,7 +11,7 @@ from cli._output import (
     SUCCESS_EXIT_CODE,
 )
 from cli._server_target import CommandResult, ServerInstance
-from core.utils.config import Config
+from core.utils.config import DEFAULT_HOST, Config, checkout_data_dir, resolve_port
 
 
 def _launch_desktop(argv: Sequence[str]) -> None:
@@ -79,9 +79,11 @@ def dispatch_desktop_command(
 
     This is a local GUI-launch action, not an RPC management command: it
     branches before the shared ``resolve(...)`` and never builds a
-    ``ServerInstance``. Only the target flags the user actually supplied are
-    forwarded, so a bare ``vbot desktop`` reaches the launcher's last-used
-    auto-connect path instead of a silent localhost target. The Desktop also gets
+    ``ServerInstance``. Outside a development checkout only the target flags the
+    user actually supplied are forwarded, so a bare ``vbot desktop`` reaches the
+    launcher's last-used auto-connect path instead of a silent localhost target;
+    in a checkout the Desktop opens that checkout's server (see
+    :func:`_desktop_launch_argv`). The Desktop also gets
     the data directory every ``vbot`` command uses by default as
     ``--server-data-dir``: it signs in to that server on this computer with its
     local access token, as the CLI does. The call blocks until the window
@@ -100,15 +102,31 @@ def dispatch_desktop_command(
 
 
 def _desktop_launch_argv(args: argparse.Namespace) -> list[str]:
-    """Build the Desktop launcher argv from the supplied target flags."""
+    """Build the Desktop launcher argv from the supplied target flags.
 
+    In a development checkout whose own data directory is the selected one, the
+    Desktop belongs to that checkout's server: it keeps its config in
+    ``<data dir>/desktop`` (so it runs beside the installed Desktop and goes
+    away with a Worktree's data), shows ``dev`` in its title, and connects to
+    that server unless a target was supplied.
+    """
+
+    config = Config()
+    data_dir = config.data_dir.expanduser().resolve()
+    checkout = checkout_data_dir()
+    development = checkout is not None and checkout.expanduser().resolve() == data_dir
+    host, port = args.host, args.port
+    if development and host is None and port is None:
+        host, port = DEFAULT_HOST, resolve_port(config)
     launch_argv: list[str] = []
-    if args.host is not None:
-        launch_argv.extend(["--host", args.host])
-    if args.port is not None:
-        launch_argv.extend(["--port", str(args.port)])
-    data_dir = Config().data_dir.expanduser().resolve()
+    if host is not None:
+        launch_argv.extend(["--host", host])
+    if port is not None:
+        launch_argv.extend(["--port", str(port)])
     launch_argv.extend(["--server-data-dir", str(data_dir)])
+    if development:
+        label = "dev" if data_dir.name.casefold() == "dev" else f"dev · {data_dir.name}"
+        launch_argv.extend(["--config-dir", str(data_dir / "desktop"), "--label", label])
     return launch_argv
 
 

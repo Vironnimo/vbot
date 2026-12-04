@@ -425,6 +425,9 @@ def test_parse_args_reads_the_target_the_session_and_the_mock_wakeword_flag(
         ["--open-session", "", "session-1"],
         ["--open-session", "builder", "session 1"],
         ["--open-session", "builder", "x" * 513],
+        ["--label", " "],
+        ["--label", "dev\nx"],
+        ["--label", "x" * 65],
     ],
 )
 def test_parse_args_rejects_invalid_values(argv: list[str]) -> None:
@@ -441,9 +444,9 @@ def test_main_reports_a_normal_shutdown_only_after_its_own_window(
 ) -> None:
     """A launch that only focused an already running Desktop stops silently."""
 
-    monkeypatch.setattr(desktop_logging, "configure_desktop_logging", lambda: None)
+    monkeypatch.setattr(desktop_logging, "configure_desktop_logging", lambda _directory: None)
     monkeypatch.setattr(desktop_logging, "close_desktop_logging", lambda _handler: None)
-    monkeypatch.setattr(desktop_logging, "enable_desktop_crash_log", lambda: None)
+    monkeypatch.setattr(desktop_logging, "enable_desktop_crash_log", lambda _directory: None)
     monkeypatch.setattr(desktop_main, "launch_desktop", lambda _argv: opened)
 
     with caplog.at_level("INFO", logger="vbot.desktop"):
@@ -702,6 +705,29 @@ def test_launch_creates_the_window_before_one_gui_loop(tmp_path: Path, icon_exis
     assert start.get("icon") == (str(icon) if icon_exists else None)
     # A page's new window opens in the default browser, never in this window.
     assert fake_webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] is True
+
+
+def test_a_config_dir_launch_runs_apart_from_the_per_user_desktop_under_its_label(
+    tmp_path: Path, launch_seams: LaunchSeams
+) -> None:
+    config_directory = tmp_path / "dev" / "desktop"
+    fake_webview = FakeWebview()
+
+    opened = desktop_main.launch_desktop(
+        ["--config-dir", str(config_directory), "--label", "dev · my-task"],
+        probe=_available,
+        webview_module=fake_webview,
+        app_icon_path=tmp_path / "missing-icon.png",
+    )
+
+    assert opened is True
+    # Its own single-instance scope and WebView profile, so it never meets the
+    # per-user Desktop; the label tells the windows apart.
+    assert launch_seams.claimed == [config_directory]
+    [(title, _kwargs)] = fake_webview.created_windows
+    assert title == "vBot dev · my-task"
+    [start] = fake_webview.start_calls
+    assert start["storage_path"] == str(config_directory / desktop_main.WEBVIEW_STORAGE_DIR_NAME)
 
 
 @pytest.mark.parametrize("state", ["normal", "minimized", "maximized", "restored"])
