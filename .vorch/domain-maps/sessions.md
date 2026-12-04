@@ -14,10 +14,7 @@ Data snapshots, quarantine, restore, recovery incidents and the data-store marke
 
 ## Terms
 
-Core terms (Session, Agent, Run, Project, Working Project) live in `.vorch/GLOSSARY.md`.
-
-### Session generation
-One incarnation of a public Session address: archiving ends the live generation, and recreating the address starts a new one that neither collides with nor inherits derived state from the archived one (Storage Contract). Not the public Session id or its history revision.
+Core terms (Session, Session generation, Agent, Run, Project, Working Project) live in `.vorch/GLOSSARY.md`.
 
 ### Entry
 One stored history item at a dense per-Session sequence number; every role is an entry, Tool results, Run summaries and history-edit markers included (`sessions/storage.md` -> Tables). Not an Archive Entry (GLOSSARY), although both expose an `entry_id`.

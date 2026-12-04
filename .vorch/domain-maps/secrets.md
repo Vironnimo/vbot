@@ -17,10 +17,7 @@ Agent Secrets (`agent_secrets.py` and its helpers) decide which values exist, wh
 
 ## Terms
 
-Agent Secret is a shared term (`.vorch/GLOSSARY.md`); Secret reference, Sink, Secret Source and Secret request: `secrets/agent-secrets.md` -> Terms.
-
-### Secret Store
-The encrypted document of a data directory plus its data key (Data Model). Not the OS keychain: on Windows only the key is wrapped by DPAPI; the entries live in the data directory.
+Secret Store and Agent Secret are shared terms (`.vorch/GLOSSARY.md`); Secret reference, Sink, Secret Source and Secret request: `secrets/agent-secrets.md` -> Terms.
 
 ### Data key
 The one random AES key per store that encrypts its entries; created with the store, never rotated in place (Keys, States).

@@ -8,10 +8,7 @@ The Projects domain turns a repository location into a persistent vBot execution
 
 ## Terms
 
-Core terms such as Project, Project Agent, Project Context, Team and Working Project live in `.vorch/GLOSSARY.md`.
-
-### Project Anchor
-The vBot-owned directory of one Project in the data directory, holding its `project.json`: the Project's durable identity on disk (`projects/configuration.md` -> Anchor Layout). Not the repository at the Project's `cwd`; changing `cwd` does not move or replace it.
+Core terms such as Project, Project Anchor, Project Agent, Project Context, Team and Working Project live in `.vorch/GLOSSARY.md`.
 
 ### Project Skill Whitelist
 The Project-owned selection of bundled, global and discovered Project Skills that bounds every Project Agent: resolution may narrow it for one Agent but never widen it (`projects/resolution.md` -> Effective Capabilities).
