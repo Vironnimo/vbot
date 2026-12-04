@@ -1,6 +1,6 @@
 # Memory History
 
-The per-owner Memory revision log and revert (`core/memory/_history.py`, the history methods of `MemoryService`) and the `memory.history`, `memory.show`, `memory.diff` and `memory.revert` RPCs. Storage rules of the Memory files themselves: `memory.md` -> Storage contract.
+The per-owner Memory revision log and revert (`core/memory/_history.py`, revert links and ambiguous revision ids in `_revision_links.py`, the history methods of `MemoryService`) and the `memory.history`, `memory.show`, `memory.diff` and `memory.revert` RPCs. Storage rules of the Memory files themselves: `memory.md` -> Storage contract.
 
 ## Log and revert
 

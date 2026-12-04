@@ -82,7 +82,7 @@ Write scope (v1 is data-dir only - vBot never writes the repo as runtime state):
 
 - `allowed_skills=['*']` or missing/`None` exposes all loaded Skills - real behavior, not test convenience; `[]` exposes none. Explicit lists match exact names; unknown entries ignore. No in-app compatibility for older `allowed_skills` formats.
 - Skill dependencies never bypass allowlists: a disallowed dependency, including one withheld by an Agent Skill Exclusion, makes the dependent unavailable.
-- Duplicate names resolve first-found-wins with rejected-duplicate diagnostics. Global scan order (`core/skills/runtime.py::_global_roots`, user decision): `<data_dir>/skills` > `skill_directories` (listed order) > loaded Extension `skills/` folders (load order) > bundled `resources/skills/`, so every global source outranks bundled (`test_global_skill_sources_follow_the_documented_precedence`). In merged registries the Project dir scans first, so a Project Skill wins over a same-named global or bundled one.
+- Duplicate names resolve first-found-wins with rejected-duplicate diagnostics. Global scan order (`core/skills/_global_scanning.py::_global_roots`, user decision): `<data_dir>/skills` > `skill_directories` (listed order) > loaded Extension `skills/` folders (load order) > bundled `resources/skills/`, so every global source outranks bundled (`test_global_skill_sources_follow_the_documented_precedence`). In merged registries the Project dir scans first, so a Project Skill wins over a same-named global or bundled one.
 - `skill` and `skill_manage` are ordinary Tools under Tool Access Policy, neither gated on owning a Skill; `skill_manage` carries the `identity_agent` constraint.
 - `/skill-name` and `$skill-name` preserve the user message; unknown, non-loadable or unavailable triggers become internal reminders, not activations. `$` autocomplete lists only available Skills; `/` may also list Commands, which dispatch first, so a same-named Skill stays reachable via `$name`.
 
@@ -113,5 +113,4 @@ Read these only when your task matches - not by default.
 - Changing `skill.inventory` or `skill.inspect` payloads, manager availability, the Project scan preview's Skill pool, or a client that reads them -> `skills/manager.md`
 - Changing the bundled `pdf` Skill (commands, environment, browser discovery, templates, text) -> `skills/pdf-skill.md`
 - Changing how Skill writes are recorded, reverted, archived, restored, purged or pinned, their surfaces, or the `skill` Tool's answer for an archived name -> `skills/history.md`
-
 - The bundled read-only Skill for external coding-agent Sessions and Memories -> `external-history.md`
