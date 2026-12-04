@@ -1,6 +1,14 @@
 # Built-in Agents
 
-Read when changing how vBot creates its built-in Agents and reports their problems, the Librarian's Skill subject binding, or the Live Agents' Tools, Models and Sessions. Fixed capabilities, lifecycle refusals and hidden surfaces are in `../agent.md` -> Built-in Agents.
+Read when changing how vBot creates its built-in Agents and reports their problems, the Librarian's Skill subject binding, or the Live Agents' Tools, Models and Sessions. Lifecycle refusals and hidden surfaces are in `../agent.md` -> Built-in Agents.
+
+## Fixed capabilities
+
+Every load (`_agent_from_dict`) and create forces `memory_prompt_mode` `off` and `project_memory_enabled` false, no custom System Prompt, no Project root, no Tool settings, no `tool_loading` and `librarian_enabled` false, whatever `agent.json` says, and sets `fixed` on `tool_access` (`tools/access-policy.md` -> Policy resolution: no Memory or Session-grant Tool activates unless listed; followers still follow listed Tools). The Librarian's Tools are always `selected` `skill`/`skill_manage`, an app chat profile supplies its own fixed Tools and Skills, and a Live Agent keeps its stored policy (Live Agents below). Other built-ins keep their stored Skills. Compaction policy and Model settings stay as stored.
+
+## Surface refusals
+
+A Sub-Agent call naming one fails `agent_not_found` like an unknown Agent; Channels refuse one as `agent_id`; `/handoff` to one and `/agent` moves to or from one are refused with a notice naming it; Reflection never reviews one (`callable_review_dimensions` reports no dimension); a Librarian pass is refused for the Librarian (`gets no pass itself`) and fails `AgentNotFoundError` for a Live Agent. Automations are not refused: their pickers read the roster.
 
 ## Creation and problems
 

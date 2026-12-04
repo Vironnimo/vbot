@@ -18,6 +18,8 @@ Cancellation suppression (`runs.md` -> Interfaces, `Run.emit`) never removes eve
 
 A live subscription also closes without replay when the terminal event is at or below its cursor.
 
+`Run.watch_approvals` exposes live waits independently of event retention; `claim_approval_notice` permits one Channel notice per pending request. Details: `channels/reply-delivery.md`.
+
 ## Shared event stream
 
 `core/event_stream.py` owns the shared replay/live handoff, sequence de-duplication, bounded subscriber queues, and lag eviction used by Run timelines, the server event bus and Terminal streams. Its producers publish contiguous sequences. A subscription's first event may start beyond the requested cursor (replay head); after that, a sequence gap - events that left retention while a slow subscriber replayed or caught up - evicts the subscriber exactly like a live-queue overflow, so SSE/WebSocket clients reconnect instead of silently skipping events (`tests/core/test_event_stream.py`). Run remains the owner of event creation, Run-local sequencing, cancellation suppression, and terminal-event semantics; do not move those domain rules into the generic stream.
