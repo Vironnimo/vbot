@@ -2,38 +2,48 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import Any
 
 from pyte.screens import wcwidth
 
 from ._terminal_vt_types import (
     _ANSI_COLOR_CODES,
+    _ANSI_PALETTE,
+    _UNDERLINE_STYLES,
     HIGHLIGHT_END,
     HIGHLIGHT_START,
     SUGGESTION_END,
     SUGGESTION_START,
     TERMINAL_TITLE_MAX_CHARS,
+    VisualRun,
 )
 
 
-def _sgr_attributes(groups: list[list[int]]) -> list[int]:
-    """SGR attributes with colon sub-parameters in the semicolon form pyte reads."""
-    attributes: list[int] = []
-    for values in groups:
-        head = values[0]
-        if len(values) == 1:
-            attributes.append(head)
-        elif head in (38, 48):
-            if values[1] == 5 and len(values) >= 3:
-                attributes.extend((head, 5, values[2]))
-            elif values[1] == 2 and len(values) >= 5:
-                # 38:2:<colorspace>:R:G:B or 38:2:R:G:B
-                attributes.extend((head, 2, *values[-3:]))
-        elif head == 4:
-            attributes.append(24 if values[1] == 0 else 4)
-        elif head != 58:  # 58: underline color, not rendered
-            attributes.append(head)
-    return attributes
+def _sgr_parameters(groups: list[list[int]]) -> Iterator[tuple[int, list[int]]]:
+    """Yield each SGR with its operands. Extended colors accept colons or semicolons."""
+    rest = iter(groups)
+    for code, *operands in rest:
+        if code in (38, 48, 58) and not operands:
+            mode = next(rest, [0])[0]
+            count = 1 if mode == 5 else 3 if mode == 2 else 0
+            operands = [mode]
+            for _ in range(count):
+                group = next(rest, None)
+                if group is None:
+                    break
+                operands.append(group[0])
+        yield code, operands
+
+
+def _sgr_color(operands: list[int]) -> str | None:
+    if operands[0] == 5 and len(operands) >= 2:
+        index = operands[1] & 255
+        return _ANSI_PALETTE[index] if index < 16 else f"index:{index}"
+    if operands[0] == 2 and len(operands) >= 4:
+        # Colon form can include a colorspace slot before the three RGB components.
+        return bytes(v & 255 for v in operands[-3:]).hex()
+    return None
 
 
 def _is_wide(data: str) -> bool:
@@ -64,7 +74,10 @@ def _visible_cells(line: Any, columns: int, *, conceal: bool) -> list[tuple[int,
             cells.append((column, cell, " "))
             continue
         wide = not data.isascii() and wcwidth(data[0]) == 2
-        if conceal and getattr(cell, "conceal", False):
+        if wide and column == columns - 1:
+            # Resizing can cut the second cell of a wide glyph off the right edge.
+            data = " "
+        elif conceal and getattr(cell, "conceal", False):
             data = "  " if wide else " "
         cells.append((column, cell, data))
     return cells
@@ -138,11 +151,68 @@ def _cell_style(cell: Any) -> tuple[Any, ...]:
         cell.blink,
         getattr(cell, "dim", False),
         getattr(cell, "conceal", False),
+        cell.underline_style,
+        cell.underline_color,
+        cell.overline,
     )
 
 
+def _visual_color(value: str) -> int | str | None:
+    if value == "default":
+        return None
+    if value.startswith("index:"):
+        return int(value[6:])
+    named = _ANSI_COLOR_CODES.get(value)
+    if named is not None:
+        return named - 30 if named < 90 else named - 90 + 8
+    return "#" + value
+
+
+def _visual_row(line: Any, columns: int) -> tuple[VisualRun, ...]:
+    """Only styled ranges cross the renderer boundary, including colored trailing blanks."""
+    cells = _visible_cells(line, columns, conceal=True)
+    runs = []
+    index = 0
+    while index < len(cells):
+        start, cell, _ = cells[index]
+        index += 1
+        if not cell.has_visible_style():
+            continue
+        style = _cell_style(cell)
+        while index < len(cells) and _cell_style(cells[index][1]) == style:
+            index += 1
+        end = cells[index][0] if index < len(cells) else columns
+        attributes = tuple(
+            name
+            for name, enabled in (
+                ("bold", cell.bold),
+                ("dim", cell.dim),
+                ("italic", cell.italics),
+                ("underline", cell.underscore),
+                ("overline", cell.overline),
+                ("strikethrough", cell.strikethrough),
+                ("reverse", cell.reverse),
+                ("blink", cell.blink),
+                ("conceal", cell.conceal),
+            )
+            if enabled
+        )
+        runs.append(
+            VisualRun(
+                start + 1,
+                end - start,
+                _visual_color(cell.fg),
+                _visual_color(cell.bg),
+                attributes,
+                _UNDERLINE_STYLES[cell.underline_style] if cell.underscore else None,
+                _visual_color(cell.underline_color) if cell.underscore else None,
+            )
+        )
+    return tuple(runs)
+
+
 def _style_sequence(cell: Any) -> str:
-    codes = [0]
+    codes: list[int | str] = [0]
     codes.extend(_ansi_color(cell.fg, background=False))
     codes.extend(_ansi_color(cell.bg, background=True))
     if cell.bold:
@@ -152,7 +222,12 @@ def _style_sequence(cell: Any) -> str:
     if cell.italics:
         codes.append(3)
     if cell.underscore:
-        codes.append(4)
+        codes.append(4 if cell.underline_style <= 1 else f"4:{cell.underline_style}")
+    underline_color = _visual_color(cell.underline_color)
+    if isinstance(underline_color, int):
+        codes.extend((58, 5, underline_color))
+    elif isinstance(underline_color, str):
+        codes.extend((58, 2, *bytes.fromhex(underline_color[1:])))
     if cell.blink:
         codes.append(5)
     if cell.reverse:
@@ -161,6 +236,8 @@ def _style_sequence(cell: Any) -> str:
         codes.append(8)
     if cell.strikethrough:
         codes.append(9)
+    if cell.overline:
+        codes.append(53)
     return f"\x1b[{';'.join(str(code) for code in codes)}m"
 
 
@@ -170,6 +247,8 @@ def _ansi_color(value: Any, *, background: bool) -> list[int]:
     named = _ANSI_COLOR_CODES.get(value)
     if named is not None:
         return [named + 10 if background else named]
+    if value.startswith("index:"):
+        return [48 if background else 38, 5, int(value[6:])]
     if len(value) == 6:
         try:
             red = int(value[0:2], 16)

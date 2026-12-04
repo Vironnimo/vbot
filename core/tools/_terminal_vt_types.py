@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from typing import Literal, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 _ALTERNATE_SCREEN_MODES = frozenset({47, 1047, 1049})
 _BRACKETED_PASTE_MODE = 2004
@@ -38,8 +38,8 @@ _STRING_ESCAPES = {"P": "\x90", "X": "\x98", "^": "\x9e", "_": "\x9f"}
 # CSI parameters beyond this many are ignored; values are capped like pyte's.
 _MAX_CSI_PARAMETERS = 32
 _MAX_CSI_VALUE = 9999
-# An OSC payload is kept up to this many characters (a title needs far fewer).
-_OSC_PAYLOAD_MAX_CHARS = 4096
+# Enough for all 256 palette indices and their 16-bit rgb:rrrr/gggg/bbbb values.
+_OSC_PAYLOAD_MAX_CHARS = 8192
 # What the signal scanner looks for between control strings: a whole CSI
 # (read in one step), a bell, or the start of another escape sequence.
 _SCAN_GROUND = re.compile(r"\x1b\[([0-?]*[ -/]*)([@-~])|\x07|\x1b")
@@ -97,6 +97,9 @@ _ANSI_COLOR_CODES = {
     "brightcyan": 96,
     "brightwhite": 97,
 }
+_ANSI_PALETTE = tuple(_ANSI_COLOR_CODES)
+_UNDERLINE_STYLES = (None, None, "double", "curly", "dotted", "dashed")
+_CURSOR_SHAPES = ("block", "block", "block", "underline", "underline", "bar", "bar")
 
 
 class _Cell(NamedTuple):
@@ -113,6 +116,24 @@ class _Cell(NamedTuple):
     blink: bool = False
     dim: bool = False
     conceal: bool = False
+    underline_style: int = 0
+    underline_color: str = "default"
+    overline: bool = False
+
+    def has_visible_style(self) -> bool:
+        return (
+            self.fg != "default"
+            or self.bg != "default"
+            or self.bold
+            or self.dim
+            or self.italics
+            or self.underscore
+            or self.overline
+            or self.strikethrough
+            or self.reverse
+            or self.blink
+            or self.conceal
+        )
 
 
 ViewChange = Literal["same", "returned", "new"]
@@ -168,6 +189,42 @@ class ScreenObservation(NamedTuple):
     screen_start_line: int
     first_line: int
     cursor_line: int
+    has_styles: bool = False
+    styles: dict[str, Any] | None = None
+
+
+class VisualRun(NamedTuple):
+    """Adjacent cells with the same style. Colors are palette indices, #rrggbb or default."""
+
+    column: int  # 1-based
+    width: int  # terminal cells, including a wide glyph's second column
+    foreground: int | str | None
+    background: int | str | None
+    attributes: tuple[str, ...]
+    underline_style: str | None = None
+    underline_color: int | str | None = None
+
+
+class VisualColors(NamedTuple):
+    """Terminal-wide color overrides set by OSC. Missing slots use the viewer theme."""
+
+    palette: tuple[tuple[int, str], ...] = ()
+    foreground: str | None = None
+    background: str | None = None
+    cursor: str | None = None
+
+
+class VisualScreen(NamedTuple):
+    """Styled ranges of each visible row, including styled blanks, starting at (1, 1)."""
+
+    columns: int
+    rows: int
+    cursor: tuple[int, int] | None
+    reverse_screen: bool
+    lines: tuple[tuple[VisualRun, ...], ...]
+    colors: VisualColors = VisualColors()
+    cursor_shape: str = "block"
+    cursor_blink: bool | None = None
 
 
 QueryResponder = Callable[[str, tuple[int, ...], str, str], None]

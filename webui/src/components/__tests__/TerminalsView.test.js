@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest';
+import terminalColors from '../../../../core/tools/terminal_colors.json';
+import foundation from '../../styles/app/foundation.css?raw';
 import { t } from '../../lib/i18n.js';
 import {
   flushSync,
@@ -739,7 +741,13 @@ describe('TerminalsView launch and close', () => {
 describe('TerminalsView rendering and input', () => {
   const view = setupTerminalsViewSuite();
 
-  it('renders tiles with title, owner and compact actions from the live snapshot without owning their lifetime', async () => {
+  it('renders tiles with title, owner and compact actions from the live snapshot without owning their lifetime', async ({
+    onTestFinished,
+  }) => {
+    const style = document.createElement('style');
+    style.textContent = foundation;
+    document.head.append(style);
+    onTestFinished(() => style.remove());
     const shell = terminal({
       terminal_id: 'term-2',
       command: 'pwsh.exe',
@@ -792,7 +800,7 @@ describe('TerminalsView rendering and input', () => {
     ).toBeNull();
 
     // The DOM renderer only: FitAddon is the single addon, fitting the host.
-    expect(terminalInstances[0].options.theme.background).toBe('#0E0D0B');
+    expect(terminalInstances[0].options.theme).toEqual(terminalColors);
     expect(terminalInstances[0].loadAddon.mock.calls).toEqual([[fitAddons[0]]]);
     expect(fitAddons[0].fit).toHaveBeenCalled();
     expect([terminalInstances[0].cols, terminalInstances[0].rows]).toEqual([

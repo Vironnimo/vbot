@@ -629,6 +629,15 @@ def test_action_spellings_name_the_action(action: str, canonical: str) -> None:
     assert normalized["action"] == canonical
 
 
+def test_status_style_page_accepts_recent_history_alongside_the_screen() -> None:
+    assert normalize_terminal_arguments({"terminal_id": "term_a", "row": "2", "lines": 10}) == {
+        "action": "status",
+        "terminal_id": "term_a",
+        "row": 2,
+        "lines": 10,
+    }
+
+
 @pytest.mark.parametrize("action", ["cancel", "Abort", "interrupt"])
 def test_cancelling_names_both_calls_it_can_mean(action: str) -> None:
     """Cancelling can mean interrupting the program's work or stopping the
@@ -700,8 +709,30 @@ async def test_fields_another_action_owns_fail_with_the_call_that_uses_them(
         }
     )
     assert _error(commanded)["code"] == "invalid_arguments"
+    mixed = await terminal({"action": "input", "terminal_id": terminal_id, "text": "x", "row": 2})
+    assert _error(mixed)["code"] == "invalid_arguments"
+    assert (
+        json.dumps({"action": "status", "terminal_id": terminal_id, "row": 2})
+        in (_error(mixed)["message"])
+    )
     assert manager[1].adapters[0].writes == []
     assert manager[1].adapters[0].resizes == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    [
+        ({"row": 2, "start_line": 0}, "current screen"),
+        ({"row": 0}, "row"),
+    ],
+)
+async def test_status_refuses_conflicting_or_invalid_viewport_requests(
+    terminal: Terminal, fields: JsonObject, message: str
+) -> None:
+    result = await terminal({"action": "status", "terminal_id": "term_a", **fields})
+    assert _error(result)["code"] == "invalid_arguments"
+    assert message in _error(result)["message"]
 
 
 @pytest.mark.asyncio

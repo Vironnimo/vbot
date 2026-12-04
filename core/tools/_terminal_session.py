@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 from core.runs import RunExecutionOwner
+from core.secrets._references import EMPTY_MASKER
 from core.secrets.agent_secrets import SecretMasker
 from core.storage.temp_files import TemporaryFileLease
 from core.tools import terminal_backend
@@ -143,6 +144,7 @@ class TerminalSession:
             lock=self._lock,
             services=services,
             finished=lambda: self.finished,
+            visual_available=self._visual_available,
             background=self._background,
             replaced=self._screen_replaced,
         )
@@ -587,11 +589,22 @@ class TerminalSession:
 
     # Observation
 
-    async def snapshot(self, *, lines: int, start_line: int | None) -> dict[str, Any]:
+    async def snapshot(self, *, lines: int, start_line: int | None, row: int = 1) -> dict[str, Any]:
         async with self._lock:
             return await self._output.snapshot(
-                self.info(), self._activity.idle_reason, lines=lines, start_line=start_line
+                self.info(),
+                self._activity.idle_reason,
+                lines=lines,
+                start_line=start_line,
+                row=row,
             )
+
+    def _visual_available(self) -> bool:
+        if isinstance(self._adapter, RemoteTerminalAdapter):
+            if self.finished:
+                return self._adapter.output_complete
+            return self._adapter.online and not self._adapter.launch_pending
+        return True
 
     def acknowledge_screen(self, observation: TerminalObservation) -> None:
         """Remember a durably delivered screen without consuming a later resize.
@@ -804,7 +817,7 @@ class TerminalSession:
                     return
                 self._settles += 1
                 self._waits.signal_change()
-                if observation.screen and not self._waits.screen_shown:
+                if (observation.screen or observation.has_styles) and not self._waits.screen_shown:
                     # The first screen also shows when the program's first
                     # output came right after a resize and counts as a redraw.
                     self._waits.screen_shown = True
@@ -812,7 +825,7 @@ class TerminalSession:
                 if settled == "activity":
                     self._waits.quiet_boundaries += 1
                     self._waits.signal_change()
-                if settled == "repaint" or self._settle_idle(generation, observation):
+                if settled == "repaint" or await self._settle_idle(generation, observation):
                     return
             # Process samples can end the cycle earlier; without them, nothing
             # but the fallback can.
@@ -823,7 +836,7 @@ class TerminalSession:
             async with self._lock:
                 observation = await self._observe_unchanged(generation)
                 if observation is not None:
-                    self._settle_idle(generation, observation)
+                    await self._settle_idle(generation, observation)
         except asyncio.CancelledError:
             return
 
@@ -846,12 +859,12 @@ class TerminalSession:
                         continue
                     generation = activity.generation
                     observation = await self._observe_unchanged(generation)
-                    if observation is not None and self._settle_idle(generation, observation):
+                    if observation is not None and await self._settle_idle(generation, observation):
                         return
         except asyncio.CancelledError:
             return
 
-    def _settle_idle(self, generation: int, observation: ScreenObservation) -> bool:
+    async def _settle_idle(self, generation: int, observation: ScreenObservation) -> bool:
         """End the cycle of *generation* if its program is idle; the lock is held.
 
         Records and delivers the idle screen when the Agent has not seen it.
@@ -862,11 +875,14 @@ class TerminalSession:
             self._services.monotonic(),
             observation.signature,
             seen=observed is not None and observed.screen_revision == self._output.revision,
-            blank=not observation.screen,
+            blank=not (observation.screen or observation.has_styles),
         )
         if effect is None:
             return False
         if effect.record:
+            observation = await self._output.styled_observation(
+                observation, self._services.masker, running=True
+            )
             self._notices.set(
                 kind="idle",
                 summary="The program is idle.",
@@ -931,7 +947,9 @@ class TerminalSession:
             if self._snapshot_on_settle:
                 self._snapshot_on_settle = False
                 await self._publish_snapshot()
-            return await self._output.screen.observe(self._services.masker, running=True)
+            return await self._output.screen.observe(
+                self._services.masker or EMPTY_MASKER, running=True
+            )
         except Exception as error:
             self._output.render_failed(error, self._output.log.size)
             return None
@@ -988,7 +1006,11 @@ class TerminalSession:
             else:
                 observation: ScreenObservation | None = None
                 with contextlib.suppress(Exception):
-                    observation = await self._output.screen.observe(self._services.masker)
+                    masker = self._services.masker or EMPTY_MASKER
+                    observation = await self._output.screen.observe(masker)
+                    observation = await self._output.styled_observation(
+                        observation, masker, running=False
+                    )
                 if error is None:
                     self._notices.set(
                         kind="exited",

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from core.secrets.agent_secrets import SecretMasker
@@ -48,12 +48,24 @@ def _attention_body(
             attention,
             rows=rows[left_out:],
             readable=observation is not None,
+            styled=bool(observation is not None and observation.styles),
             cursor=cursor,
             left_out=left_out,
             unseen=unseen,
             behind=behind,
             idle_seconds=idle_seconds,
         )
+        if (
+            observation is not None
+            and observation.styles
+            and len(body) <= TERMINAL_NOTICE_MESSAGE_CAP_CHARS
+        ):
+            body += "\n" + _notice_styles(
+                observation.styles,
+                terminal_id,
+                TERMINAL_NOTICE_MESSAGE_CAP_CHARS - len(body) - 1,
+                first_row=left_out + 1,
+            )
         if len(body) <= TERMINAL_NOTICE_MESSAGE_CAP_CHARS or left_out >= len(rows):
             break
         left_out += 1
@@ -63,6 +75,35 @@ def _attention_body(
     return (masker.guard_slice(body, 0, end) if masker else body[:end]) + "\n[message cut]"
 
 
+def _notice_styles(styles: dict[str, Any], terminal_id: str, room: int, *, first_row: int) -> str:
+    """Show the full style page if it fits beside the text, otherwise a bounded excerpt."""
+    request: dict[str, Any] = {"action": "status", "terminal_id": terminal_id}
+    if first_row > 1:
+        request["row"] = first_row
+        styles = styles.copy()
+        visible = {}
+        cells = styles.pop("cells", {})
+        for style, positions in cells.items():
+            rows = [pos for pos in positions if int(pos.split(" ", 1)[0][1:]) >= first_row]
+            if rows:
+                visible[style] = rows
+        if visible:
+            styles["cells"] = visible
+        elif cells or "next_request" in styles:
+            styles["next_request"] = request
+    full = "Screen styles: " + json.dumps(styles, separators=(",", ":"))
+    if len(full) <= max(room, 512):
+        return full
+    sample = {key: value for key, value in styles.items() if key not in {"cells", "next_request"}}
+    cells = styles.get("cells", {})
+    if cells:
+        sample["cells"] = {
+            style: [positions[0].split(",")[0]] for style, positions in list(cells.items())[:3]
+        }
+    sample["next_request"] = request
+    return "Screen styles (excerpt): " + json.dumps(sample, separators=(",", ":"))
+
+
 def _compose_attention(
     terminal_id: str,
     label: str,
@@ -70,6 +111,7 @@ def _compose_attention(
     *,
     rows: list[str],
     readable: bool,
+    styled: bool,
     cursor: tuple[int, int] | None,
     left_out: int,
     unseen: str | None,
@@ -80,6 +122,8 @@ def _compose_attention(
         screen = "(the screen could not be read)"
     elif rows:
         screen = _fenced("\n".join(rows))
+    elif styled:
+        screen = "(the screen has styles and no text)"
     else:
         screen = "(the screen is empty)"
     if attention.kind == "idle":

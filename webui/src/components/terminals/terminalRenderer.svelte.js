@@ -1,3 +1,4 @@
+import terminalColors from '../../../../core/tools/terminal_colors.json';
 import { SvelteMap } from 'svelte/reactivity';
 import { t } from '$lib/i18n.js';
 import {
@@ -448,27 +449,22 @@ export function createTerminalRenderer({
 
   function terminalTheme() {
     return {
-      background: cssToken('--terminal-surface', '#0E0D0B'),
-      foreground: cssToken('--text-hi', '#F1EDE6'),
-      cursor: cssToken('--accent', '#E8870A'),
-      cursorAccent: cssToken('--terminal-surface', '#0E0D0B'),
-      selectionBackground: cssToken('--border-2', '#423C35'),
-      black: cssToken('--terminal-surface', '#0E0D0B'),
-      red: cssToken('--red', '#F28B82'),
-      green: cssToken('--green', '#5FCF8F'),
-      yellow: cssToken('--amber', '#E5B53E'),
-      blue: cssToken('--blue', '#74ADF2'),
-      magenta: '#D8A4E2',
-      cyan: '#67D4C1',
-      white: cssToken('--text-hi', '#F1EDE6'),
-      brightBlack: cssToken('--text-lo', '#9D9387'),
-      brightRed: '#FFA0A0',
-      brightGreen: '#7AE7A4',
-      brightYellow: '#FBC45B',
-      brightBlue: '#8EC0FF',
-      brightMagenta: '#E7BDEE',
-      brightCyan: '#8DE1D2',
-      brightWhite: '#FFF9F0',
+      ...terminalColors,
+      background: cssToken('--terminal-surface', terminalColors.background),
+      foreground: cssToken('--text-hi', terminalColors.foreground),
+      cursor: cssToken('--accent', terminalColors.cursor),
+      cursorAccent: cssToken('--terminal-surface', terminalColors.cursorAccent),
+      selectionBackground: cssToken(
+        '--border-2',
+        terminalColors.selectionBackground,
+      ),
+      black: cssToken('--terminal-surface', terminalColors.black),
+      red: cssToken('--red', terminalColors.red),
+      green: cssToken('--green', terminalColors.green),
+      yellow: cssToken('--amber', terminalColors.yellow),
+      blue: cssToken('--blue', terminalColors.blue),
+      white: cssToken('--text-hi', terminalColors.white),
+      brightBlack: cssToken('--text-lo', terminalColors.brightBlack),
     };
   }
 

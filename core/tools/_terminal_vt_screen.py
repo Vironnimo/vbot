@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import re
 import unicodedata
 from collections.abc import Callable, Mapping
 from typing import Any, cast, override
@@ -12,10 +13,11 @@ from pyte import charsets, graphics
 from pyte import modes as screen_modes
 from pyte.screens import Cursor, Savepoint, wcwidth
 
-from ._terminal_cells import _is_wide
+from ._terminal_cells import _is_wide, _sgr_color, _sgr_parameters
 from ._terminal_vt_types import (
     _ALTERNATE_SCREEN_MODES,
     _BRACKETED_PASTE_MODE,
+    _CURSOR_SHAPES,
     _ERASE_SAVED_LINES,
     _FOCUS_REPORTING_MODE,
     _MAX_CELL_MARKS,
@@ -23,8 +25,35 @@ from ._terminal_vt_types import (
     _REVERSE_SCREEN_MODE,
     _SCREEN_STATE_FIELDS,
     _SOFT_RESET_MODES,
+    _UNDERLINE_STYLES,
+    VisualColors,
     _Cell,
 )
+
+
+def _x_color(spec: str) -> str | None:
+    """Parse xterm's two XParseColor forms into an 8-bit RGB color."""
+    spec = spec.lower()
+    if spec.startswith("rgb:"):
+        parts = spec[4:].split("/")
+        if len(parts) != 3 or len({len(part) for part in parts}) != 1:
+            return None
+        if not all(re.fullmatch("[0-9a-f]{1,4}", part) for part in parts):
+            return None
+        # rgb:r/g/b scales each component to its full range.
+        maximum = 16 ** len(parts[0]) - 1
+        channels = [round(int(part, 16) * 255 / maximum) for part in parts]
+        return "#" + bytes(channels).hex()
+    if spec.startswith("#") and len(spec) in (4, 7, 10, 13):
+        digits = spec[1:]
+        if re.fullmatch("[0-9a-f]+", digits):
+            # #rgb puts four-bit components in the high bits; longer forms truncate.
+            width = len(digits) // 3
+            return "#" + "".join(
+                digits[start : start + width][:2].ljust(2, "0")
+                for start in range(0, len(digits), width)
+            )
+    return None
 
 
 class _EmulatorScreen(pyte.Screen):
@@ -54,6 +83,8 @@ class _EmulatorScreen(pyte.Screen):
         self._alternate_modes: set[int] = set()
         self._private_modes: set[int] = set()
         self._last_graphic = ""
+        # xterm's palette is terminal-wide and survives a hard reset and buffer switches.
+        self.colors = VisualColors()
         self._drawing = False
         self.alternate_exit_revision = 0
         self.bracketed_paste_enabled = False
@@ -69,6 +100,7 @@ class _EmulatorScreen(pyte.Screen):
     def reset(self) -> None:
         """RIS: a full reset, which also leaves the alternate screen and every mode."""
         super().reset()
+        self.cursor_style = 0
         self.cursor.attrs = self.default_char
         self.g1_charset = charsets.LAT1_MAP
         self.savepoints = []
@@ -83,6 +115,7 @@ class _EmulatorScreen(pyte.Screen):
     def soft_reset(self) -> None:
         """DECSTR, as xterm does it: modes and attributes reset, the screen stays."""
         self.cursor.hidden = False
+        self.cursor_style = 0
         self.margins = None
         self.cursor.attrs = self.default_char
         self.mode.difference_update({screen_modes.IRM, *(mode << 5 for mode in _SOFT_RESET_MODES)})
@@ -101,6 +134,45 @@ class _EmulatorScreen(pyte.Screen):
                 True,
             )
         ]
+
+    def set_cursor_style(self, value: int) -> None:
+        if 0 <= value < len(_CURSOR_SHAPES):
+            self.cursor_style = value
+
+    def set_colors(self, code: str, data: str) -> None:
+        """Track OSC palette/default changes exactly as the shared WebUI handles them."""
+        parts = data.split(";")
+        if code in {"4", "10", "11", "12"} and "?" in parts:
+            # The passive WebUI consumes this whole query without changing colors or replying.
+            return
+        if code in {"4", "104"}:
+            palette = dict(self.colors.palette)
+            if code == "104" and not data:
+                palette.clear()
+            else:
+                count = 2 if code == "4" else 1
+                for i in range(0, len(parts) - count + 1, count):
+                    index = parts[i]
+                    if not index.isascii() or not index.isdecimal():
+                        continue
+                    index = index.lstrip("0") or "0"
+                    if len(index) > 3 or int(index) > 255:
+                        continue
+                    if code == "104":
+                        palette.pop(int(index), None)
+                    elif (color := _x_color(parts[i + 1])) is not None:
+                        palette[int(index)] = color
+            self.colors = self.colors._replace(palette=tuple(sorted(palette.items())))
+            return
+        defaults = [self.colors.foreground, self.colors.background, self.colors.cursor]
+        if code in {"110", "111", "112"}:
+            defaults[int(code) - 110] = None
+        else:
+            offset = int(code) - 10
+            for slot, spec in enumerate(parts[: 3 - offset], start=offset):
+                if (color := _x_color(spec)) is not None:
+                    defaults[slot] = color
+        self.colors = VisualColors(self.colors.palette, defaults[0], defaults[1], defaults[2])
 
     def next_line(self) -> None:
         """NEL: the start of the next line."""
@@ -347,41 +419,42 @@ class _EmulatorScreen(pyte.Screen):
         )
         self.draw(self._last_graphic * count)
 
-    @override
-    def select_graphic_rendition(self, *attrs: int, **kwargs: Any) -> None:
-        if kwargs.get("private"):
-            return
-        # pyte has no dim or concealed attribute. Find 2 (dim), 22 (normal
-        # intensity), 8 (conceal) and 28 (reveal) outside the operands of
-        # extended colors, apply them here and pass every other attribute
-        # to pyte.
-        changes: dict[str, bool] = {}
-        remaining: list[int] = []
-        index = 0
-        while index < len(attrs):
-            attr = attrs[index]
-            if attr in (graphics.FG_256, graphics.BG_256):
-                mode = attrs[index + 1] if index + 1 < len(attrs) else None
-                operands = 2 if mode == 5 else 4 if mode == 2 else 1
-                remaining.extend(attrs[index : index + 1 + operands])
-                index += 1 + operands
-                continue
-            if attr in (2, 8):
-                changes["dim" if attr == 2 else "conceal"] = True
-            elif attr == 28:
-                changes["conceal"] = False
-            else:
-                if attr == 0:
-                    changes.update(dim=False, conceal=False)
-                elif attr == 22:
+    def set_renditions(self, groups: list[list[int]]) -> None:
+        """Apply SGR attributes in order, keeping palette indices and underline styles."""
+        base = self.cursor.attrs
+        changes: dict[str, Any] = {}
+        for attr, operands in _sgr_parameters(groups):
+            if attr == 0:
+                base = self.default_char
+                changes.clear()
+            elif attr in (38, 48, 58):
+                color = _sgr_color(operands)
+                if color is not None:
+                    changes[{38: "fg", 48: "bg", 58: "underline_color"}[attr]] = color
+            elif attr == 59:
+                changes["underline_color"] = "default"
+            elif attr in (4, 21, 24):
+                style = {4: 1, 21: 2, 24: 0}[attr]
+                if attr == 4 and operands:
+                    style = operands[0] if operands[0] < len(_UNDERLINE_STYLES) else 1
+                changes.update(underscore=bool(style), underline_style=style)
+            elif attr in graphics.FG_ANSI or attr in graphics.FG_AIXTERM:
+                changes["fg"] = graphics.FG_ANSI.get(attr) or graphics.FG_AIXTERM[attr]
+            elif attr in graphics.BG_ANSI or attr in graphics.BG_AIXTERM:
+                # Use the matching foreground name: pyte misspells bright magenta for 105.
+                changes["bg"] = graphics.FG_ANSI.get(attr - 10) or graphics.FG_AIXTERM[attr - 10]
+            elif attr in graphics.TEXT:
+                flag = graphics.TEXT[attr]
+                changes[flag[1:]] = flag.startswith("+")
+                if attr == 22:
                     changes["dim"] = False
-                remaining.append(attr)
-            index += 1
-        if remaining or not attrs:
-            super().select_graphic_rendition(*remaining)
-        if changes:
-            # The cursor attributes are always a _Cell (see default_char).
-            self.cursor.attrs = cast(Any, self.cursor.attrs)._replace(**changes)
+            elif attr == 2:
+                changes["dim"] = True
+            elif attr in (8, 28):
+                changes["conceal"] = attr == 8
+            elif attr in (53, 55):
+                changes["overline"] = attr == 53
+        self.cursor.attrs = cast(Any, base)._replace(**changes)
 
     @override
     def set_mode(self, *modes: int, **kwargs: Any) -> None:

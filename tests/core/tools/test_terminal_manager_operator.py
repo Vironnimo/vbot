@@ -381,6 +381,25 @@ async def test_model_views_guard_secrets_split_by_the_terminal(tmp_path: Path) -
         factory.adapters[0].emit("\r\n" + long_value[:-9])
         await eventually(lambda: screen_shows(manager, terminal_id, "0123456789"))
         assert "0123456789" not in (await manager.snapshot(terminal_id, owner()))["screen"]
+
+        token = "ghp_" + "0123456789abcdefghijklmnopqrstuvwxyz"
+        # The first key wraps at column 40; a marked run breaks the second in
+        # half. Cell coordinates and partial text expose neither value.
+        for prefix, value, suffix in (
+            ("wrapped ", token, "DONE1"),
+            ("", token[:12] + "\x1b[7m" + token[12:] + "\x1b[27m", "DONE2"),
+        ):
+            factory.adapters[0].emit("\x1bc\x1b[31m" + prefix + value + " " + suffix)
+            await eventually(lambda suffix=suffix: screen_shows(manager, terminal_id, suffix))
+            captured = await manager.read(terminal_id)
+            assert suffix in captured["screen"]
+            assert token[:8] not in captured["screen"] and token[-8:] not in captured["screen"]
+        # A complete marked key survives as one string for ToolRegistry's
+        # capture step; styles on its row do not expose its extent.
+        factory.adapters[0].emit("\x1bc\x1b[7m" + token + "\x1b[m DONE3")
+        await eventually(lambda: screen_shows(manager, terminal_id, "DONE3"))
+        captured = await manager.read(terminal_id)
+        assert token in captured["screen"] and "styles" not in captured
     finally:
         await manager.aclose()
 
