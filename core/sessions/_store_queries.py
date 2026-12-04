@@ -190,7 +190,7 @@ def subagent_child_links(
             "WITH wanted(project_id, agent_id, session_id) AS (VALUES "
             + ", ".join("(?, ?, ?)" for _ in batch)
             + "), parents AS MATERIALIZED ("
-            "SELECT wanted.*, parent.generation_id "
+            "SELECT wanted.project_id, wanted.agent_id, wanted.session_id, parent.generation_id "
             "FROM wanted LEFT JOIN sessions AS parent "
             "ON parent.state = 'live' AND parent.project_id = COALESCE(wanted.project_id, '') "
             "AND parent.agent_id = wanted.agent_id AND parent.session_id = wanted.session_id) "
