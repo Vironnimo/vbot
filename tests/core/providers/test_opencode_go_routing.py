@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import json
 from copy import deepcopy
 from typing import Any
@@ -586,7 +587,9 @@ async def test_responses_route_budgets_output_against_the_rendered_responses_req
         await adapter.send(messages, model_id=model_id, tools=[CLOSED_TOOL])
 
     assert estimated == estimate_responses_input_tokens(messages, tools=[CLOSED_TOOL])
-    max_output = json.loads(route.calls.last.request.content)["max_output_tokens"]
+    request = route.calls.last.request
+    assert request.headers["Content-Encoding"] == "gzip"
+    max_output = json.loads(gzip.decompress(request.content))["max_output_tokens"]
     assert 0 < max_output <= 20_000 - estimated < 16_000
 
 

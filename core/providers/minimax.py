@@ -67,6 +67,7 @@ class MiniMaxAdapter(OpenAICompatibleAdapter):
             model_lookup=model_lookup,
             debug_recorder=debug_recorder,
             client=self._client,
+            http_transport=http_transport,
             stamp_output_limit=self._apply_model_output_limit,
         )
         self._messages.bind_wire_profiles(self.wire)

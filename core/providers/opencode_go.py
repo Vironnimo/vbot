@@ -281,6 +281,7 @@ class OpenCodeGoAdapter(OpenCodeSessionRouting, OpenAICompatibleAdapter):
             model_lookup=model_lookup,
             debug_recorder=debug_recorder,
             client=self._client,
+            http_transport=http_transport,
             api_version=ANTHROPIC_VERSION,
             extra_retryable_statuses=frozenset({ANTHROPIC_OVERLOADED_STATUS}),
             stamp_output_limit=self._apply_model_output_limit,
@@ -294,6 +295,7 @@ class OpenCodeGoAdapter(OpenCodeSessionRouting, OpenAICompatibleAdapter):
             model_lookup=model_lookup,
             debug_recorder=debug_recorder,
             client=self._client,
+            http_transport=http_transport,
         )
         self._gemini.bind_wire_profiles(self.wire)
 
@@ -530,7 +532,7 @@ class OpenCodeGoAdapter(OpenCodeSessionRouting, OpenAICompatibleAdapter):
         return await post_json_with_retry(
             self._client,
             OPENCODE_GO_RESPONSES_ENDPOINT,
-            request.body,
+            request,
             build_headers=lambda: self._responses_attempt_headers(request, request_headers),
             handle_error_status=self._handle_responses_error_status,
             provider_context="OpenCode Go Responses",
@@ -560,7 +562,7 @@ class OpenCodeGoAdapter(OpenCodeSessionRouting, OpenAICompatibleAdapter):
         return await connect_streaming_with_retry(
             self._client,
             OPENCODE_GO_RESPONSES_ENDPOINT,
-            request.body,
+            request,
             build_headers=lambda: self._responses_attempt_headers(request, request_headers),
             handle_error_status=self._handle_responses_error_status,
         )

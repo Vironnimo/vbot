@@ -941,6 +941,7 @@ def _build_request(values: Mapping[str, Any]) -> RequestRules:
         key: values[key]
         for key in (
             "input_token_limit",
+            "body_encoding",
             "output_limit_field",
             "output_limit_default",
             "output_limit_cap",

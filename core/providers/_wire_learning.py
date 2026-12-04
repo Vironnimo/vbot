@@ -413,7 +413,9 @@ async def _wire_attempts(
                     options["num_ctx"] = window
         return payload
 
-    soft_limit = None if plan.lazy_body or plan.may_compress else recoverable_body_limit(model_id)
+    soft_limit = (
+        None if plan.lazy_body or plan.compression is not None else recoverable_body_limit(model_id)
+    )
     body_limit = (
         min(soft_limit, plan.body_limit)
         if soft_limit and plan.body_limit
@@ -434,7 +436,7 @@ async def _wire_attempts(
                 isinstance(error, ProviderRequestTooLargeError)
                 and error.status_code == 413
                 and not plan.lazy_body
-                and not plan.may_compress
+                and plan.compression is None
                 and _request_image_count(request.payload, profile.protocol)
             ):
                 error.size_bytes = len(request.body)

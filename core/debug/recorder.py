@@ -15,7 +15,9 @@ not pass through httpx.
 
 from __future__ import annotations
 
+import gzip
 import time
+import zlib
 from compression import zstd
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -316,16 +318,19 @@ def _decode_content(body: bytes, content_encoding: str | None) -> bytes:
 
 
 def _decode_request_content(body: bytes, content_encoding: str | None) -> bytes:
-    """Undo a request ``Content-Encoding`` vBot sends (zstd); other bodies stay as sent.
+    """Undo the request encodings vBot sends, retaining bodies we cannot decode.
 
     Bytes that fail to decode are kept raw, so the trace shows what was sent.
     """
-    if (content_encoding or "").strip().lower() != "zstd":
-        return body
+    encoding = (content_encoding or "").strip().lower()
     try:
-        return zstd.decompress(body)
-    except zstd.ZstdError:
-        return body
+        if encoding == "gzip":
+            return gzip.decompress(body)
+        if encoding == "zstd":
+            return zstd.decompress(body)
+    except OSError, EOFError, zlib.error, zstd.ZstdError:
+        pass
+    return body
 
 
 def _omitted_note(omitted: int) -> str:

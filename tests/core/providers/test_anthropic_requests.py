@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import copy
+import gzip
 import io
 import json
 from dataclasses import replace
@@ -20,7 +21,11 @@ from core.providers.adapter import (
     request_input_budget,
 )
 from core.providers.errors import ProviderError, ProviderRequestTooLargeError
-from core.providers.http import PROVIDER_NON_STREAMING_READ_TIMEOUT_SECONDS, ProviderHTTPTransports
+from core.providers.http import (
+    COMPRESSED_BODY_MIN_BYTES,
+    PROVIDER_NON_STREAMING_READ_TIMEOUT_SECONDS,
+    ProviderHTTPTransports,
+)
 from core.providers.providers import GLOBAL_CONTEXT_WINDOW_FLOOR, RequestInput
 from core.providers.reasoning import REASONING_REPLAY_FULL_HISTORY
 
@@ -37,12 +42,15 @@ from .anthropic_test_support import (
     NO_DEFAULTS_CONFIG,
     SAMPLE_MESSAGES,
     SAMPLE_TOOLS,
+    SUCCESS_RESPONSE,
     THINKING_BLOCK,
     claude_model,
     make_adapter,
     sampling_model,
     send_request,
     sent_payload,
+    sse,
+    sse_response,
 )
 
 EPHEMERAL = {"type": "ephemeral"}
@@ -81,19 +89,45 @@ async def test_documented_limits_bound_requests_and_oversized_bodies_fail_before
     large = make_adapter(model=claude_model(context_window=1_000_000))
     assert [adapter.request_image_limit(MODEL_ID) for adapter in (small, large)] == [100, 600]
     assert small.request_body_limit(MODEL_ID) == 32_000_000
-    monkeypatch.setattr(small, "request_body_limit", lambda model_id: 10)
 
-    with respx.mock:
-        route = respx.post(ANTHROPIC_URL).mock(return_value=httpx.Response(200))
-        with pytest.raises(ProviderRequestTooLargeError) as failure:
-            if streaming:
-                async for _ in small.stream(SAMPLE_MESSAGES, model_id=MODEL_ID):
-                    pass
-            else:
-                await small.send(SAMPLE_MESSAGES, model_id=MODEL_ID)
+    text = "a" * COMPRESSED_BODY_MIN_BYTES
+    messages = [{"role": "user", "content": text}]
+    reply = (
+        sse_response(
+            sse(
+                {"type": "message_delta", "delta": {"stop_reason": "end_turn"}},
+                {"type": "message_stop"},
+            )
+        )
+        if streaming
+        else httpx.Response(200, json=SUCCESS_RESPONSE)
+    )
 
-    assert route.call_count == 0
-    assert failure.value.max_bytes == 10
+    async def request() -> None:
+        if streaming:
+            async for _ in small.stream(messages, model_id=MODEL_ID):
+                pass
+        else:
+            await small.send(messages, model_id=MODEL_ID)
+
+    try:
+        with respx.mock:
+            route = respx.post(ANTHROPIC_URL).mock(return_value=reply)
+            await request()
+            sent = route.calls.last.request
+            assert sent.headers["content-encoding"] == "gzip"
+            body = gzip.decompress(sent.content)
+            assert json.loads(body)["messages"][0]["content"][0]["text"] == text
+
+            monkeypatch.setattr(small, "request_body_limit", lambda model_id: len(body) - 1)
+            with pytest.raises(ProviderRequestTooLargeError) as failure:
+                await request()
+    finally:
+        await small.aclose()
+        await large.aclose()
+
+    assert route.call_count == 1
+    assert (failure.value.size_bytes, failure.value.max_bytes) == (len(body), len(body) - 1)
 
 
 @pytest.mark.asyncio

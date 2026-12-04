@@ -14,6 +14,8 @@ OpenAI-compatible Provider with OpenRouter-specific reasoning, per-Model Chat Co
 
 The 2026-09-22 refresh adds `openai/gpt-6-sol` and `openai/gpt-6-luna` plus OpenRouter's Pro and batch variants. The base ids are selectable through the existing Chat Completions route. Synthetic live calls through the actual Adapter returned one Tool Call for each base id both at Provider-default reasoning and with explicit `none`; this does not establish the same result for Pro or batch variants.
 
+The `openrouter:api-key` Chat Completions and Responses routes use gzip request bodies. Synthetic 2026-12-04 gzip and plain probes completed with identical input accounting on both completed and streaming requests for `openai/gpt-4o-mini` (Chat Completions) and `openai/gpt-5.6-sol` (Responses). Both routes also succeeded with gzip through the vBot Adapter. [Chat Completions API](https://openrouter.ai/docs/api/api-reference/chat/send-chat-completion-request), [Responses API](https://openrouter.ai/docs/api/api-reference/responses/create-a-response)
+
 ## Gemini 4 Neon and batch-only entries (2026-11-19)
 
 The 2026-11-19 [catalog](https://openrouter.ai/api/v1/models) lists Gemini 4 Neon on both the interactive and the asynchronous Batch API. A production `api-key` smoke on `google/gemini-4-neon` passed streaming and a correlated Tool continuation. The 92 entries that advertised only `/api/v1/batches` were omitted on this refresh.

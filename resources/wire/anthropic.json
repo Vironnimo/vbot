@@ -16,6 +16,9 @@
       "many_images_max_dimension": 3000
     }
   },
+  "connections": {
+    "api-key": {"request": {"body_encoding": "gzip"}}
+  },
   "rules": [
     {
       "when": {"metadata": {"supports_temperature": false}},

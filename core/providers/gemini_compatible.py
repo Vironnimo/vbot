@@ -34,16 +34,15 @@ from core.providers.http import (
     PreparedRequest,
     RequestPlan,
     connect_streaming_with_retry,
-    decode_response_json,
+    format_http_error_detail,
     iter_sse_events,
-    json_body_headers,
     parse_sse_json_data,
+    post_json_with_retry,
     wrap_network_error,
 )
 from core.providers.openai_compatible import OpenAICompatibleAdapter
 from core.providers.token_getter import OAuthRequestRecovery
 from core.providers.wire_profile import Protocol
-from core.utils.retry import retry_async
 from core.utils.tokens import estimate_structured_tokens
 
 
@@ -92,27 +91,18 @@ class GeminiCompatibleAdapter(OpenAICompatibleAdapter):
         auth_recovery = self._gemini_auth_recovery()
 
         async def _request(request: PreparedRequest) -> dict[str, Any]:
-            headers = await self._gemini_headers({**request.headers, **request_headers})
-            try:
-                response = await self._client.post(
-                    f"{self._api_base}/models/{model_id}:generateContent",
-                    content=request.body,
-                    headers=json_body_headers(headers),
-                )
-            except httpx.TransportError as exc:
-                raise wrap_network_error(exc) from exc
-            auth_recovery.record_response(
-                response.status_code, headers, response.text if response.status_code >= 400 else ""
+            return await post_json_with_retry(
+                self._client,
+                f"{self._api_base}/models/{model_id}:generateContent",
+                request,
+                build_headers=partial(self._gemini_headers, {**request.headers, **request_headers}),
+                handle_error_status=self._handle_gemini_error_status,
+                provider_context="Gemini provider",
+                auth_recovery=auth_recovery,
             )
-            self._classify_http_status(
-                response.status_code,
-                detail=_response_detail(response),
-                response_headers=response.headers,
-            )
-            return dict(decode_response_json(response, "Gemini provider"))
 
         reply = await execute_learning_from_rejections(
-            lambda request: auth_recovery.run(lambda: retry_async(lambda: _request(request))),
+            _request,
             self._gemini_request_plan(messages, model_id, kwargs),
             wire=self.wire,
             model_id=model_id,
@@ -153,20 +143,13 @@ class GeminiCompatibleAdapter(OpenAICompatibleAdapter):
         auth_recovery: OAuthRequestRecovery,
         request_headers: Mapping[str, str],
     ) -> AsyncGenerator[dict[str, Any]]:
-        def _handle_error_status(status: int, body: str, headers: httpx.Headers) -> None:
-            self._classify_http_status(
-                status,
-                detail=f"{status} {body}".strip(),
-                response_headers=headers,
-            )
-
         attempt_headers = {**request.headers, **request_headers}
         response = await connect_streaming_with_retry(
             self._client,
             f"{self._api_base}/models/{model_id}:streamGenerateContent?alt=sse",
-            request.body,
+            request,
             build_headers=lambda: self._gemini_headers(attempt_headers),
-            handle_error_status=_handle_error_status,
+            handle_error_status=self._handle_gemini_error_status,
             auth_recovery=auth_recovery,
         )
         decoder = GeminiStreamDecoder()
@@ -320,6 +303,11 @@ class GeminiCompatibleAdapter(OpenAICompatibleAdapter):
         profile.request.apply_body(payload)
         return payload
 
-
-def _response_detail(response: httpx.Response) -> str:
-    return f"{response.status_code} {response.text}".strip()
+    def _handle_gemini_error_status(
+        self, status_code: int, error_body: str, response_headers: httpx.Headers
+    ) -> None:
+        self._classify_http_status(
+            status_code,
+            detail=format_http_error_detail(status_code, error_body),
+            response_headers=response_headers,
+        )

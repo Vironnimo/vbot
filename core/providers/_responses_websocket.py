@@ -10,9 +10,8 @@ not on the server. A socket remembers the request it continues by its
 :class:`ResponsesRequestDigest`, never the request itself, so an idle socket does
 not hold a Session's screenshots. :class:`ResponsesTransports` is the Runtime-wide owner that keeps
 a Session's socket and its continuation open between Runs (each Run has its own
-Adapter), bounds how many stay open and for how long, and remembers per
-Connection whether the WebSocket or request compression currently works and
-which message size the backend refuses.
+Adapter), bounds how many stay open and for how long, and tracks WebSocket
+availability and the backend's message size refusals per Connection.
 :class:`ResponsesWebSocket` streams one Adapter's requests over those sockets.
 """
 
@@ -109,7 +108,7 @@ _EMPTY_UNCOMPRESSED_BLOCK = b"\x00\x00\xff\xff"
 
 type ResponsesConnectionKey = tuple[str, str]
 """``(provider id, local Connection id)``: the unit of WebSocket availability,
-request compression and credential-change closing."""
+message size and credential-change closing."""
 
 type _SocketKey = tuple[ResponsesConnectionKey, str]
 """A Connection and a Session's conversation id."""
@@ -281,9 +280,8 @@ class ResponsesTransports:
         self._failures: dict[ResponsesConnectionKey, int] = {}
         self._websocket_retry_at: dict[ResponsesConnectionKey, float] = {}
         self._message_limits: dict[ResponsesConnectionKey, int] = {}
-        self._uncompressed: set[ResponsesConnectionKey] = set()
 
-    # -- WebSocket availability and request compression ------------------------
+    # -- WebSocket availability and message size --------------------------------
 
     def websocket_available(self, connection: ResponsesConnectionKey) -> bool:
         """Whether ``connection``'s requests try the WebSocket (not SSE) now."""
@@ -347,14 +345,6 @@ class ResponsesTransports:
             size,
             *connection,
         )
-
-    def compresses_requests(self, connection: ResponsesConnectionKey) -> bool:
-        """Whether ``connection``'s HTTP request bodies are sent zstd-compressed."""
-        return connection not in self._uncompressed
-
-    def stop_compressing_requests(self, connection: ResponsesConnectionKey) -> None:
-        """Send ``connection``'s request bodies uncompressed from now on."""
-        self._uncompressed.add(connection)
 
     # -- Sockets ----------------------------------------------------------------
 
@@ -642,15 +632,6 @@ def _abort_websocket(websocket: Any) -> None:
 
 class _DeflatedText(bytes):
     """A text message's UTF-8 payload, already deflated for the negotiated window."""
-    def compress_message(self, data: bytes) -> _DeflatedText:
-        compressor = (
-            zlib.compressobj(DEFLATE_LEVEL, zlib.DEFLATED, -self.local_max_window_bits)
-            if self.local_no_context_takeover
-            else self.encoder
-        )
-        compressed = compressor.compress(data) + compressor.flush(zlib.Z_SYNC_FLUSH)
-        return _DeflatedText(compressed.removesuffix(_EMPTY_UNCOMPRESSED_BLOCK))
-
 
 
 class _PrecompressedDeflate(PerMessageDeflate):
@@ -660,6 +641,15 @@ class _PrecompressedDeflate(PerMessageDeflate):
     checked out exclusively. The Event Loop only sets RSV1 on precompressed
     messages. The inbound decoder keeps its own state.
     """
+
+    def compress_message(self, data: bytes) -> _DeflatedText:
+        compressor = (
+            zlib.compressobj(DEFLATE_LEVEL, zlib.DEFLATED, -self.local_max_window_bits)
+            if self.local_no_context_takeover
+            else self.encoder
+        )
+        compressed = compressor.compress(data) + compressor.flush(zlib.Z_SYNC_FLUSH)
+        return _DeflatedText(compressed.removesuffix(_EMPTY_UNCOMPRESSED_BLOCK))
 
     @override
     def encode(self, frame: Frame) -> Frame:
@@ -680,7 +670,6 @@ class _PrecompressingDeflateFactory(ClientPerMessageDeflateFactory):
 
     @override
     def process_response_params(
-            compress_settings={"level": DEFLATE_LEVEL},
         self,
         params: Sequence[ExtensionParameter],
         accepted_extensions: Sequence[Extension],
@@ -691,6 +680,7 @@ class _PrecompressingDeflateFactory(ClientPerMessageDeflateFactory):
             negotiated.local_no_context_takeover,
             negotiated.remote_max_window_bits,
             negotiated.local_max_window_bits,
+            compress_settings={"level": DEFLATE_LEVEL},
         )
 
 

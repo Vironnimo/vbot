@@ -1071,8 +1071,12 @@ async def test_a_message_refused_as_too_big_sends_only_requests_that_large_over_
     smaller ones keep it."""
 
     too_big = Close(CloseCode.MESSAGE_TOO_BIG, "message too big")
-    refusing = FakeCodexWebSocket([[ConnectionClosedError(too_big, too_big, True)]])
-    websocket = FakeCodexWebSocket([_final_turn("resp_small")])
+    refusing = FakeCodexWebSocket(
+        [[ConnectionClosedError(too_big, too_big, True)]], deflate_params=[]
+    )
+    websocket = FakeCodexWebSocket(
+        [_final_turn("resp_small"), _final_turn("resp_small_again")], deflate_params=[]
+    )
     connector = FakeCodexWebSocketConnector([refusing, websocket])
     adapter = codex_adapter(responses_websocket_connect=connector)
     large = _screenshot_history(screenshot="aW1hZ2U=" * 1000)
@@ -1084,6 +1088,7 @@ async def test_a_message_refused_as_too_big_sends_only_requests_that_large_over_
             )
         )
         assert (await _send(adapter, large))["content"] == "Done"
+        assert (await _send(adapter, _screenshot_history()))["content"] == "Done"
         assert (await _send(adapter, large))["content"] == "Done"
         assert sse.call_count == 2
         assert (await _send(adapter, _screenshot_history()))["content"] == "Done"
@@ -1091,8 +1096,9 @@ async def test_a_message_refused_as_too_big_sends_only_requests_that_large_over_
 
     assert len(refusing.sent_payloads) == 1
     assert len(connector.calls) == 2
-    [small] = websocket.sent_payloads
+    small, small_again = websocket.sent_payloads
     assert small["input"][-1]["content"][-1]["image_url"].endswith("aW1hZ2U=")
+    assert small_again == small
     await adapter.aclose()
 
 
@@ -1569,18 +1575,12 @@ async def test_codex_websocket_messages_arrive_deflated_from_the_request_worker(
     [offer] = connect_kwargs["extensions"]
     assert offer.name == "permessage-deflate"
     assert websocket.sent_payloads[1]["previous_response_id"] == "resp_1"
+    assert len(thread_names) == 2
+    assert all(name.startswith("vbot-provider-request-body") for name in thread_names)
     for sent, frame in zip(websocket.sent_data, websocket.sent_frames, strict=True):
         assert frame.rsv1 is True
         assert isinstance(sent, bytes) and not sent.startswith(b"{")
         assert frame.data == sent
-    await adapter.aclose()
-
-    assert len(thread_names) == 2
-    assert all(name.startswith("vbot-provider-request-body") for name in thread_names)
-
-@pytest.mark.asyncio
-async def test_codex_websocket_requests_never_build_the_http_body(
-    monkeypatch: pytest.MonkeyPatch,
     second_frame = bytes(websocket.sent_frames[1].data) + b"\x00\x00\xff\xff"
     fresh_decoder = zlib.decompressobj(wbits=-12)
     if takeover:
@@ -1588,9 +1588,9 @@ async def test_codex_websocket_requests_never_build_the_http_body(
             fresh_decoder.decompress(second_frame)
     else:
         assert json.loads(fresh_decoder.decompress(second_frame)) == websocket.sent_payloads[1]
-) -> None:
-    """A WebSocket request is digested once in its preparation hop, off the Event
-    Loop, however often it is sent, and rendered as its message; neither a full
+    await adapter.aclose()
+
+
 @pytest.mark.asyncio
 async def test_cancelling_a_precompressed_continuation_retires_its_checkout(
     monkeypatch: pytest.MonkeyPatch,
@@ -1636,6 +1636,12 @@ async def test_cancelling_a_precompressed_continuation_retires_its_checkout(
         await adapter.aclose()
 
 
+@pytest.mark.asyncio
+async def test_codex_websocket_requests_never_build_the_http_body(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A WebSocket request is digested once in its preparation hop, off the Event
+    Loop, however often it is sent, and rendered as its message; neither a full
     request nor a continuation also serializes the HTTP body."""
 
     encoded: list[None] = []

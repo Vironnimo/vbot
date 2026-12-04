@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import json
 from pathlib import Path
 from typing import Any
@@ -23,6 +24,7 @@ from core.providers.errors import (
     ProviderRateLimitError,
 )
 from core.providers.google import GoogleAdapter
+from core.providers.http import COMPRESSED_BODY_MIN_BYTES
 from core.providers.providers import ProviderRegistry
 from core.providers.wire_profile import DecisionWire
 from core.utils.retry import caller_owns_retries
@@ -272,8 +274,10 @@ def test_catalog_skips_entries_without_a_vbot_task(model_id: str, methods: tuple
         GoogleAdapter.normalize_catalog_entry(_entry(model_id, methods))
 
 
+@pytest.mark.parametrize("large", [False, True], ids=["plain", "gzip"])
 @pytest.mark.asyncio
-async def test_stream_uses_native_gemini_with_the_google_key_header() -> None:
+async def test_stream_uses_native_gemini_with_the_google_key_header(large: bool) -> None:
+    text = "hello " * (COMPRESSED_BODY_MIN_BYTES // 6 + 1) if large else "hello"
     chunk = {
         "candidates": [
             {"content": {"role": "model", "parts": [{"text": "hi"}]}, "finishReason": "STOP"}
@@ -287,15 +291,16 @@ async def test_stream_uses_native_gemini_with_the_google_key_header() -> None:
         deltas = [
             delta
             async for delta in _adapter().stream(
-                [{"role": "user", "content": "hello"}], model_id=_MODEL, reasoning_effort="high"
+                [{"role": "user", "content": text}], model_id=_MODEL, reasoning_effort="high"
             )
         ]
 
     request = route.calls.last.request
     assert request.headers["x-goog-api-key"] == "google-secret"
     assert "authorization" not in request.headers
-    body = json.loads(request.content)
-    assert body["contents"] == [{"role": "user", "parts": [{"text": "hello"}]}]
+    assert request.headers.get("content-encoding") == ("gzip" if large else None)
+    body = json.loads(gzip.decompress(request.content) if large else request.content)
+    assert body["contents"] == [{"role": "user", "parts": [{"text": text}]}]
     assert body["generationConfig"]["thinkingConfig"] == {
         "includeThoughts": True,
         "thinkingLevel": "high",

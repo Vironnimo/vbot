@@ -207,6 +207,7 @@ class OpenCodeZenAdapter(OpenCodeSessionRouting, OpenAIAdapter):
             model_lookup=model_lookup,
             debug_recorder=debug_recorder,
             client=self._client,
+            http_transport=http_transport,
             api_version=ANTHROPIC_VERSION,
             extra_retryable_statuses=frozenset({ANTHROPIC_OVERLOADED_STATUS}),
         )
@@ -219,6 +220,7 @@ class OpenCodeZenAdapter(OpenCodeSessionRouting, OpenAIAdapter):
             model_lookup=model_lookup,
             debug_recorder=debug_recorder,
             client=self._client,
+            http_transport=http_transport,
         )
         self._gemini.bind_wire_profiles(self.wire)
 

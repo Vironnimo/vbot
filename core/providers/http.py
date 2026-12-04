@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import codecs
 import contextvars
+import gzip
 import json
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
@@ -42,13 +43,17 @@ from core.utils.http_status import (
     parse_rate_limit_retry_after,
     parse_retry_after,
 )
-from core.utils.retry import retry_async
+from core.utils.logging import get_logger
+from core.utils.retry import request_attempt_restarted, retry_async
 from core.utils.tls import shared_ssl_context
 from core.utils.workers import BoundedWorkerPool
 
 if TYPE_CHECKING:
     from core.debug import ProviderDebugRecorder
     from core.providers.token_getter import OAuthRequestRecovery
+    from core.providers.wire_profile import RequestBodyEncoding
+
+_LOGGER = get_logger("providers.http")
 
 
 # ---------------------------------------------------------------------------
@@ -409,22 +414,34 @@ class RequestPlan:
     lazy_body: bool = False
     digest: Callable[[Mapping[str, Any]], object] | None = None
     plain_available: bool = True
-    # A proxy can enforce either compressed or uncompressed bytes.
-    may_compress: bool = False
+    compression: RequestBodyCompression | None = None
     # Minimum safe local load window for this complete rendered payload, if knowable.
     local_load_floor: Callable[[Mapping[str, Any]], int | None] | None = None
 
 
 ZSTD_BODY_LEVEL = 3
 """The zstd level of a compressed request body; OpenAI's Codex client uses it too."""
+GZIP_BODY_LEVEL = 3
+COMPRESSED_BODY_MIN_BYTES = 32 * 1024
+
+
+@dataclass(frozen=True)
+class RequestBodyCompression:
+    """Encoding and rejection policy for one HTTP request route."""
+
+    encoding: RequestBodyEncoding
+    scope: ProviderHTTPTransportScope
+    max_ratio: int | None = None
+    retry_uncompressed_header: str | None = None
 
 
 class PreparedRequest:
     """One rendered request: its payload, exact JSON body and payload headers.
 
-    Every attempt of the request sends the same body bytes. A lazily planned
-    request encodes its body on first use, off the Event Loop, and keeps it
-    for every later attempt; so does its zstd-compressed variant. An
+    Ordinary retries send the same bytes. A lazily planned request encodes
+    its body on first use off the Event Loop. The prepared request retains
+    the JSON bytes for an encoding fallback and the compressed variant for
+    retries. An
     established stream never sends its request again, so the stream owner
     calls :meth:`release` and the payload and bodies need not live as long as
     the stream; reading any of them afterwards is a programming error.
@@ -432,7 +449,15 @@ class PreparedRequest:
     and outlives :meth:`release`.
     """
 
-    __slots__ = ("_body", "_payload", "_released", "_zstd_body", "digest", "headers")
+    __slots__ = (
+        "_body",
+        "_compressed_bodies",
+        "_payload",
+        "_released",
+        "compression",
+        "digest",
+        "headers",
+    )
 
     def __init__(
         self,
@@ -440,13 +465,15 @@ class PreparedRequest:
         body: bytes | None,
         headers: dict[str, str],
         digest: object | None = None,
+        compression: RequestBodyCompression | None = None,
     ) -> None:
         self._payload: dict[str, Any] | None = payload
         self._body: bytes | None = body
-        self._zstd_body: bytes | None = None
+        self._compressed_bodies: dict[RequestBodyEncoding, bytes] = {}
         self._released = False
         self.headers = headers
         self.digest = digest
+        self.compression = compression
 
     @property
     def payload(self) -> dict[str, Any]:
@@ -469,22 +496,26 @@ class PreparedRequest:
             self._body = await _REQUEST_BODY_WORKERS.run(_encode_json_body, self.payload)
         return self._body
 
-    async def zstd_body(self) -> bytes:
-        """Return the JSON body compressed with zstd, compressed once off the Event Loop.
-
-        It is sent with ``Content-Encoding: zstd``; every attempt reuses it.
-        """
-        if self._zstd_body is None:
+    async def compressed_body(self, encoding: RequestBodyEncoding) -> bytes:
+        """Compress the exact JSON bytes off the Event Loop once per encoding."""
+        compressed = self._compressed_bodies.get(encoding)
+        if compressed is None:
             body = await self.encode_body()
-            self._zstd_body = await _REQUEST_BODY_WORKERS.run(_zstd_compress, body)
-        return self._zstd_body
+            compress = _gzip_compress if encoding == "gzip" else _zstd_compress
+            compressed = await _REQUEST_BODY_WORKERS.run(compress, body)
+            self._compressed_bodies[encoding] = compressed
+        return compressed
 
     def release(self) -> None:
         """Drop the payload and bodies; the headers stay for diagnostics."""
         self._released = True
         self._payload = None
         self._body = None
-        self._zstd_body = None
+        self._compressed_bodies.clear()
+
+
+def _gzip_compress(body: bytes) -> bytes:
+    return gzip.compress(body, compresslevel=GZIP_BODY_LEVEL, mtime=0)
 
 
 def _zstd_compress(body: bytes) -> bytes:
@@ -541,7 +572,7 @@ def _render_request(
         raise ProviderRequestTooLargeError(len(body), plan.body_limit)
     headers = context.run(plan.payload_headers, payload) if plan.payload_headers is not None else {}
     digest = plan.digest(payload) if plan.digest is not None else None
-    return PreparedRequest(payload, body, headers, digest)
+    return PreparedRequest(payload, body, headers, digest, plan.compression)
 
 
 # Receives (status_code, error_body, response_headers) for every HTTP >= 400
@@ -560,12 +591,96 @@ def format_http_error_detail(status_code: int, body: str | None = None) -> str:
     return f"{status_code} {body}".strip() if body else str(status_code)
 
 
+_ENCODING_REJECTION = re.compile(
+    r"content[- _]encoding|unsupported (?:request )?(?:encoding|compression)|"
+    r"\b(?:gzip|zstd|decompress\w*|(?:request|body) compression)\b",
+    re.IGNORECASE,
+)
+
+
+class _RequestEncodingRejectedError(Exception):
+    def __init__(self, status_code: int) -> None:
+        super().__init__(status_code)
+        self.status_code = status_code
+
+
+def _check_encoding_rejection(
+    compression: RequestBodyCompression | None,
+    status_code: int,
+    error_body: str,
+    headers: httpx.Headers,
+) -> None:
+    if compression is None:
+        return
+    hint = compression.retry_uncompressed_header
+    if (
+        status_code == 415
+        or (status_code == 400 and _ENCODING_REJECTION.search(error_body))
+        or (hint is not None and headers.get(hint, "").strip().lower() == "true")
+    ):
+        raise _RequestEncodingRejectedError(status_code)
+
+
+def _attempt_body_headers(
+    headers: Mapping[str, str], body: bytes, compression: RequestBodyCompression | None
+) -> httpx.Headers:
+    prepared = json_body_headers(headers)
+    if compression is not None:
+        prepared["Content-Encoding"] = compression.encoding
+        prepared["Content-Length"] = str(len(body))
+        if "Transfer-Encoding" in prepared:
+            del prepared["Transfer-Encoding"]
+    return prepared
+
+
+async def _send_request_body[T](
+    request: bytes | PreparedRequest,
+    send: Callable[[bytes, RequestBodyCompression | None], Awaitable[T]],
+    auth_recovery: OAuthRequestRecovery | None,
+) -> T:
+    """Send an encoded body, replaying it once as plain JSON if the wire rejects compression."""
+
+    async def attempt(body: bytes, compression: RequestBodyCompression | None) -> T:
+        async def retry() -> T:
+            return await retry_async(lambda: send(body, compression))
+
+        return await auth_recovery.run(retry) if auth_recovery is not None else await retry()
+
+    if isinstance(request, bytes):
+        return await attempt(request, None)
+
+    body = await request.encode_body()
+    compression = request.compression
+    if (
+        compression is not None
+        and len(body) >= COMPRESSED_BODY_MIN_BYTES
+        and compression.scope.allows_request_encoding(compression.encoding)
+    ):
+        encoded = await request.compressed_body(compression.encoding)
+        if (
+            len(encoded) < len(body)
+            and (compression.max_ratio is None or len(body) <= len(encoded) * compression.max_ratio)
+            and compression.scope.allows_request_encoding(compression.encoding)
+        ):
+            try:
+                return await attempt(encoded, compression)
+            except _RequestEncodingRejectedError as rejected:
+                if compression.scope.reject_request_encoding(compression.encoding):
+                    _LOGGER.warning(
+                        "Provider rejected request encoding (encoding=%s status=%s)",
+                        compression.encoding,
+                        rejected.status_code,
+                    )
+                request_attempt_restarted()
+    return await attempt(body, None)
+
+
 async def connect_streaming_with_retry(
     client: httpx.AsyncClient,
     endpoint_path: str,
-    body: bytes,
+    body: bytes | PreparedRequest,
     *,
-    build_headers: Callable[[], Awaitable[dict[str, str]]],
+    build_headers: Callable[[], Awaitable[Mapping[str, str]]],
     handle_error_status: HttpErrorStatusHandler,
     auth_recovery: OAuthRequestRecovery | None = None,
     wrap_transport_error: TransportErrorWrapper = wrap_network_error,
@@ -577,16 +692,19 @@ async def connect_streaming_with_retry(
     error response is fully read and closed before ``handle_error_status``
     classifies it — this frees the connection for the next attempt.
     Mid-stream failures are out of scope: once this returns the response,
-    Chat owns preservation and recovery. Every attempt sends the same bytes.
+    Chat owns preservation and recovery. Attempts reuse the prepared body,
+    with an uncompressed retry on explicit rejection of its encoding.
     """
 
-    async def _connect() -> httpx.Response:
-        headers = json_body_headers(await build_headers())
+    async def _connect(
+        body_bytes: bytes, compression: RequestBodyCompression | None
+    ) -> httpx.Response:
+        headers = _attempt_body_headers(await build_headers(), body_bytes, compression)
         request = build_streaming_request(
             client,
             "POST",
             endpoint_path,
-            content=body,
+            content=body_bytes,
             headers=headers,
         )
         try:
@@ -606,23 +724,24 @@ async def connect_streaming_with_retry(
                 raise wrap_transport_error(exc) from exc
             if auth_recovery is not None:
                 auth_recovery.record_response(response.status_code, headers, error_body)
+            _check_encoding_rejection(
+                compression, response.status_code, error_body, response.headers
+            )
             handle_error_status(response.status_code, error_body, response.headers)
             # handle_error_status always raises for >= 400; unreachable but
             # satisfies type checkers.
             raise ProviderError(f"Provider error: {response.status_code}", retryable=False)
         return response
 
-    if auth_recovery is not None:
-        return await auth_recovery.run(lambda: retry_async(_connect))
-    return await retry_async(_connect)
+    return await _send_request_body(body, _connect, auth_recovery)
 
 
 async def post_json_with_retry(
     client: httpx.AsyncClient,
     endpoint_path: str,
-    body: bytes,
+    body: bytes | PreparedRequest,
     *,
-    build_headers: Callable[[], Awaitable[dict[str, str]]],
+    build_headers: Callable[[], Awaitable[Mapping[str, str]]],
     handle_error_status: HttpErrorStatusHandler,
     provider_context: str,
     auth_recovery: OAuthRequestRecovery | None = None,
@@ -630,16 +749,19 @@ async def post_json_with_retry(
 ) -> dict[str, Any]:
     """POST one encoded JSON ``body`` and decode the object reply under shared retry.
 
-    ``Content-Type`` defaults to JSON and every attempt sends the same bytes.
+    ``Content-Type`` defaults to JSON and attempts reuse the prepared body,
+    with an uncompressed retry on explicit rejection of its encoding.
     Non-streaming responses arrive fully buffered, so the error hook receives
     ``response.text`` as the body. ``provider_context`` names the provider in
     malformed-body errors (e.g. ``"OpenAI provider"``).
     """
 
-    async def _do_request() -> dict[str, Any]:
-        headers = json_body_headers(await build_headers())
+    async def _do_request(
+        body_bytes: bytes, compression: RequestBodyCompression | None
+    ) -> dict[str, Any]:
+        headers = _attempt_body_headers(await build_headers(), body_bytes, compression)
         try:
-            response = await client.post(endpoint_path, content=body, headers=headers)
+            response = await client.post(endpoint_path, content=body_bytes, headers=headers)
         except httpx.TransportError as exc:
             raise wrap_transport_error(exc) from exc
 
@@ -648,13 +770,15 @@ async def post_json_with_retry(
                 response.status_code, headers, response.text if response.status_code >= 400 else ""
             )
         if response.status_code >= 400:
-            handle_error_status(response.status_code, response.text, response.headers)
+            error_body = response.text
+            _check_encoding_rejection(
+                compression, response.status_code, error_body, response.headers
+            )
+            handle_error_status(response.status_code, error_body, response.headers)
             raise ProviderError(f"Provider error: {response.status_code}", retryable=False)
         return decode_response_json(response, provider_context)
 
-    if auth_recovery is not None:
-        return await auth_recovery.run(lambda: retry_async(_do_request))
-    return await retry_async(_do_request)
+    return await _send_request_body(body, _do_request, auth_recovery)
 
 
 # SSE (WHATWG HTML event-stream grammar) and NDJSON end lines only with CRLF,

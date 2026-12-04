@@ -35,7 +35,6 @@ import json
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import aclosing
 from dataclasses import replace
-from functools import partial
 from typing import TYPE_CHECKING, Any, ClassVar, Self, override
 
 import httpx
@@ -90,10 +89,9 @@ from core.providers.http import (
     build_async_client,
     classify_http_status,
     connect_streaming_with_retry,
-    decode_response_json,
     iter_stream_lines,
-    json_body_headers,
     parse_sse_json_data,
+    post_json_with_retry,
     wrap_network_error,
 )
 from core.providers.providers import AuthConfig, ConnectionConfig, ProviderConfig
@@ -104,7 +102,6 @@ from core.providers.reasoning_dialects import render_reasoning
 from core.providers.token_getter import StaticTokenGetter, TokenGetter
 from core.providers.tool_schema import render_tool_definitions
 from core.providers.wire_profile import Protocol
-from core.utils.retry import retry_async
 
 if TYPE_CHECKING:
     from core.debug import ProviderDebugRecorder
@@ -163,7 +160,9 @@ class OllamaAdapter(ProviderAdapter):
         self._auth_config = auth_config or config.connections[0].auth
         self._local_context_resolver = local_context_resolver
         self._connection_mode = connection_mode or OLLAMA_LOCAL_MODE
-        super().__init__(model_lookup=model_lookup, debug_recorder=debug_recorder)
+        super().__init__(
+            model_lookup=model_lookup, debug_recorder=debug_recorder, http_transport=http_transport
+        )
         self._base_url = base_url or config.base_url
         self._client = build_async_client(
             base_url=self._base_url,
@@ -443,6 +442,7 @@ class OllamaAdapter(ProviderAdapter):
         return RequestPlan(
             build=build,
             body_limit=self.request_body_limit(model_id),
+            compression=self._request_body_compression(model_id),
             local_load_floor=lambda rendered: request_floor(
                 self, model_id, messages, kwargs, rendered
             ),
@@ -505,6 +505,17 @@ class OllamaAdapter(ProviderAdapter):
 
         return self.wire_profile(model_id or "").response.reasoning_fields
 
+    @staticmethod
+    def _handle_chat_error_status(
+        status_code: int, error_body: str, response_headers: httpx.Headers
+    ) -> None:
+        classify_http_status(
+            status_code,
+            idempotent=False,
+            detail=_build_error_detail(status_code, error_body),
+            response_headers=response_headers,
+        )
+
     # ------------------------------------------------------------------
     # send() — non-streaming
     # ------------------------------------------------------------------
@@ -526,24 +537,21 @@ class OllamaAdapter(ProviderAdapter):
         request_headers = self._stable_request_headers(model_id, kwargs)
         reasoning_fields = self._reasoning_fields(model_id)
 
-        async def _do_request(request: PreparedRequest) -> dict[str, Any]:
+        async def _attempt_headers() -> dict[str, str]:
             headers = await self._build_headers()
             headers.update(request_headers)
-            try:
-                response = await self._client.post(
-                    CHAT_ENDPOINT, content=request.body, headers=json_body_headers(headers)
-                )
-            except httpx.TransportError as exc:
-                raise self._wrap_transport_error(exc) from exc
-            if response.status_code >= 400:
-                detail = _build_error_detail(response.status_code, response.text)
-                classify_http_status(
-                    response.status_code,
-                    idempotent=False,
-                    detail=detail,
-                    response_headers=response.headers,
-                )
-            parsed = dict(decode_response_json(response, "Ollama provider"))
+            return headers
+
+        async def _do_request(request: PreparedRequest) -> dict[str, Any]:
+            parsed = await post_json_with_retry(
+                self._client,
+                CHAT_ENDPOINT,
+                request,
+                build_headers=_attempt_headers,
+                handle_error_status=self._handle_chat_error_status,
+                provider_context="Ollama provider",
+                wrap_transport_error=self._wrap_transport_error,
+            )
             if error := parsed.get("error"):
                 raise ProviderInBandError(str(error), retryable=False)
             message = parsed.get("message")
@@ -556,11 +564,8 @@ class OllamaAdapter(ProviderAdapter):
                 self.wire.observe_reasoning_field(model_id, found[0])
             return parsed
 
-        async def attempt(request: PreparedRequest) -> dict[str, Any]:
-            return await retry_async(partial(_do_request, request))
-
         return await execute_learning_from_rejections(
-            attempt,
+            _do_request,
             self._request_plan(messages, model_id, kwargs, stream=False),
             wire=self.wire,
             model_id=model_id,
@@ -609,24 +614,12 @@ class OllamaAdapter(ProviderAdapter):
             headers.update(request_headers)
             return headers
 
-        def _handle_error_status(
-            status_code: int,
-            error_body: str,
-            response_headers: httpx.Headers,
-        ) -> None:
-            classify_http_status(
-                status_code,
-                idempotent=False,
-                detail=_build_error_detail(status_code, error_body),
-                response_headers=response_headers,
-            )
-
         response = await connect_streaming_with_retry(
             self._client,
             CHAT_ENDPOINT,
-            request.body,
+            request,
             build_headers=_build_headers,
-            handle_error_status=_handle_error_status,
+            handle_error_status=self._handle_chat_error_status,
             wrap_transport_error=self._wrap_transport_error,
         )
         reasoning_fields = self._reasoning_fields(model_id)

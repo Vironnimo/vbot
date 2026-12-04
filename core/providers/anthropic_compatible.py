@@ -84,10 +84,9 @@ from core.providers.http import (
     build_async_client,
     classify_http_status,
     connect_streaming_with_retry,
-    decode_response_json,
     iter_sse_data,
-    json_body_headers,
     parse_sse_json_data,
+    post_json_with_retry,
     wrap_network_error,
 )
 from core.providers.providers import (
@@ -104,7 +103,6 @@ from core.providers.reasoning_dialects import (
 )
 from core.providers.token_getter import OAuthRequestRecovery, StaticTokenGetter, TokenGetter
 from core.providers.wire_profile import Protocol, WireProfile
-from core.utils.retry import retry_async
 from core.utils.tokens import estimate_structured_tokens
 
 if TYPE_CHECKING:
@@ -194,7 +192,9 @@ class AnthropicCompatibleAdapter(ProviderAdapter):
         # ``connection_mode`` is accepted for parity with the unified
         # ``get_adapter`` call site but is not used by the Messages wire.
         del connection_mode
-        super().__init__(model_lookup=model_lookup, debug_recorder=debug_recorder)
+        super().__init__(
+            model_lookup=model_lookup, debug_recorder=debug_recorder, http_transport=http_transport
+        )
         self._owns_client = client is None
         self._client = client or build_async_client(
             base_url=base_url or config.base_url,
@@ -659,37 +659,28 @@ class AnthropicCompatibleAdapter(ProviderAdapter):
         request_headers = self._stable_request_headers(model_id, kwargs)
         auth_recovery = OAuthRequestRecovery(self._token_getter, self._auth_config)
 
-        async def _do_request(request: PreparedRequest) -> dict[str, Any]:
+        async def _attempt_headers() -> dict[str, str]:
             headers = await self._build_headers()
             headers.update(request_headers)
-            try:
-                response = await self._client.post(
-                    self._messages_endpoint,
-                    content=request.body,
-                    headers=json_body_headers(headers),
-                )
-            except httpx.TransportError as exc:
-                raise wrap_network_error(exc) from exc
-
-            auth_recovery.record_response(
-                response.status_code, headers, response.text if response.status_code >= 400 else ""
-            )
-            detail = self._build_error_detail(response.status_code, response.text)
-            self._classify_http_status(
-                response.status_code,
-                detail=detail,
-                response_headers=response.headers,
-            )
-            return dict(decode_response_json(response, f"{self._config.name} provider"))
+            return headers
 
         async def _execute(request: PreparedRequest) -> dict[str, Any]:
-            return await auth_recovery.run(lambda: retry_async(lambda: _do_request(request)))
+            return await post_json_with_retry(
+                self._client,
+                self._messages_endpoint,
+                request,
+                build_headers=_attempt_headers,
+                handle_error_status=self._handle_messages_error_status,
+                provider_context=f"{self._config.name} provider",
+                auth_recovery=auth_recovery,
+            )
 
         response = await execute_learning_from_rejections(
             _execute,
             RequestPlan(
                 build=partial(self._build_payload, messages, model_id, **kwargs),
                 body_limit=self.request_body_limit(model_id),
+                compression=self._request_body_compression(model_id),
             ),
             wire=self.wire,
             model_id=model_id,
@@ -746,6 +737,7 @@ class AnthropicCompatibleAdapter(ProviderAdapter):
         plan = RequestPlan(
             build=partial(self._build_stream_payload, messages, model_id, kwargs),
             body_limit=self.request_body_limit(model_id),
+            compression=self._request_body_compression(model_id),
         )
         auth_recovery = OAuthRequestRecovery(self._token_getter, self._auth_config)
 
@@ -754,24 +746,13 @@ class AnthropicCompatibleAdapter(ProviderAdapter):
             headers.update(request_headers)
             return headers
 
-        def _handle_error_status(
-            status_code: int,
-            error_body: str,
-            response_headers: httpx.Headers,
-        ) -> None:
-            self._classify_http_status(
-                status_code,
-                detail=self._build_error_detail(status_code, error_body),
-                response_headers=response_headers,
-            )
-
         async def _stream_request(request: PreparedRequest) -> AsyncGenerator[dict[str, Any]]:
             response = await connect_streaming_with_retry(
                 self._client,
                 self._messages_endpoint,
-                request.body,
+                request,
                 build_headers=_build_headers,
-                handle_error_status=_handle_error_status,
+                handle_error_status=self._handle_messages_error_status,
                 auth_recovery=auth_recovery,
             )
             async with aclosing(self._stream_response_deltas(response)) as deltas:
@@ -789,6 +770,15 @@ class AnthropicCompatibleAdapter(ProviderAdapter):
         ) as deltas:
             async for delta in deltas:
                 yield delta
+
+    def _handle_messages_error_status(
+        self, status_code: int, error_body: str, response_headers: httpx.Headers
+    ) -> None:
+        self._classify_http_status(
+            status_code,
+            detail=self._build_error_detail(status_code, error_body),
+            response_headers=response_headers,
+        )
 
     def _build_stream_payload(
         self,

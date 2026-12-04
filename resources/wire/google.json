@@ -35,6 +35,7 @@
   },
   "connections": {
     "api-key": {
+      "request": {"body_encoding": "gzip"},
       "decision": {"protocol": "google_decisions", "endpoint": "/v1beta/decisions"}
     }
   }
