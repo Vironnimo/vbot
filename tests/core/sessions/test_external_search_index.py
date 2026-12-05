@@ -9,7 +9,12 @@ from pathlib import Path
 import pytest
 
 from core.chat import ChatMessage
-from core.database import create_data_snapshot, data_store_status, restore_data_snapshot
+from core.database import (
+    create_data_snapshot,
+    data_store_status,
+    open_database,
+    restore_data_snapshot,
+)
 from core.sessions import ChatSessionManager, _search_postings, _store_fts
 from core.sessions._store_schema import session_database_spec
 from core.sessions.errors import SessionStoreCorruptError
@@ -62,6 +67,29 @@ def test_search_checks_both_wal_commits_and_falls_back_to_the_current_view(
         assert _search(sessions, "old").hits == ()
     finally:
         sessions.close()
+
+
+def test_upgrading_the_search_ledger_repairs_overcounts_once(tmp_path: Path) -> None:
+    with closing(ChatSessionManager(tmp_path)) as sessions:
+        path = sessions.database.path
+        with closing(sqlite3.connect(path)) as legacy:
+            legacy.execute("DROP TRIGGER search_change_replacement")
+            legacy.execute(
+                "DELETE FROM kernel_migrations WHERE name = 'sessions.0031_search_pending_keys'"
+            )
+            legacy.commit()
+        sessions.create("agent", session_id="search").append(ChatMessage.user("old corpus"))
+        with sessions.database.read() as connection:
+            assert connection.execute("SELECT pending FROM search_source_state").fetchone()[0] > 1
+
+    spec = session_database_spec(path)
+    with closing(open_database(spec)) as upgraded, upgraded.read() as connection:
+        assert connection.execute("SELECT pending FROM search_source_state").fetchone()[0] == 1
+    # An ordinary open can read the reconciled ledger while another writer is active.
+    with closing(sqlite3.connect(path)) as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        with closing(open_database(spec)) as reopened, reopened.read() as connection:
+            assert connection.execute("SELECT pending FROM search_source_state").fetchone()[0] == 1
 
 
 def test_resume_catches_up_a_scanned_row_and_preserves_a_byte_bounded_tail(

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import sqlite3
 import subprocess
@@ -89,6 +90,17 @@ def test_health_reports_failed_pending_update_until_verified(
         fault.setattr("core.database.snapshots._make_room", lambda *args, **kwargs: False)
         with pytest.raises(DatabaseUnavailableError):
             finalize_update_snapshot(data_dir, captured.snapshot_id, specs=(spec,))
+
+    def disk_full(_destination: Path) -> None:
+        raise OSError(errno.ENOSPC, "staging volume is full")
+
+    # A staging write can still fail after the raw contents have passed verification.
+    with monkeypatch.context() as fault:
+        fault.setattr("core.database._update_finalization.fsync_file", disk_full)
+        with pytest.raises(DatabaseUnavailableError) as failure:
+            finalize_update_snapshot(data_dir, captured.snapshot_id, specs=(spec,))
+        assert isinstance(failure.value.__cause__, OSError)
+        assert failure.value.__cause__.errno == errno.ENOSPC
     pending = data_store_status(data_dir)
     assert pending["state"] == ("healthy" if prior_snapshot else "snapshot_degraded")
     [item] = pending["snapshot_health"]["pending_update_checkpoints"]

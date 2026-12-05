@@ -12,7 +12,7 @@ Source: `core/sessions/_search_events.py` records canonical invalidations, `_sto
 
 ## Upkeep
 
-Canonical triggers record changed searchable entry keys and a revision token in the same commit as entry, text or lineage changes. The ledger contains integer keys and coalesces repeated changes. The bound is 32,768 distinct pending keys. Replacing a key updates its revision, and exceeding the bound records a rebuild floor. Opening the database reconciles its pending count with the ledger. Lossless offline payload reencoding leaves the searchable text and coverage unchanged.
+Canonical triggers record changed searchable entry keys and a revision token in the same commit as entry, text or lineage changes. The ledger contains integer keys and coalesces repeated changes. The bound is 32,768 distinct pending keys. Replacing a key updates its revision, and exceeding the bound records a rebuild floor. The migration that installs replacement counting reconciles the existing pending count once. Lossless offline payload reencoding leaves the searchable text and coverage unchanged.
 
 A dedicated Session search worker starts asynchronously. It reads canonical data through the Session kernel handle and applies committed windows to the disposable database, with one cross-process lease per file. Each saved window and its scan or delta cursor commit together. Slow backfills check later deltas even for previously scanned keys. A restored canonical identity, an unsupported projection version or a lost delta window causes a rebuild. No candidate verification start builds or writes the search database. Canonical mutation never waits for the index write.
 

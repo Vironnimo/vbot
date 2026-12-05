@@ -36,10 +36,10 @@ def release_changes(connection: sqlite3.Connection, revision: int) -> None:
 
 
 def reconcile_pending(connection: sqlite3.Connection) -> None:
-    """Repair the bounded ledger count on open, including databases from older writers."""
+    """Recount existing keys when installing replacement-aware ledger triggers."""
     connection.execute(
         "UPDATE search_source_state SET pending = (SELECT COUNT(*) FROM search_source_changes) "
-        "WHERE singleton = 1 AND pending != (SELECT COUNT(*) FROM search_source_changes)"
+        "WHERE singleton = 1"
     )
 
 

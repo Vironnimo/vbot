@@ -365,6 +365,9 @@ export function createChatHistory({
         sessionState.currentRun.runId !== staleRunId &&
         history?.active_run?.run_id !== sessionState.currentRun.runId
       );
+      // A History reset can discard the observed Run inside loadHistory.
+      const heldReadRun =
+        staleRunId && sessionState.currentRun?.runId === staleRunId;
       loadHistory(
         sessionState,
         history?.messages ?? [],
@@ -376,8 +379,9 @@ export function createChatHistory({
       sessionState.markReadFailedRunId = '';
       if (
         !history?.active_run &&
-        sessionState.currentRun?.runId === staleRunId &&
-        (isRunActive(sessionState) ||
+        heldReadRun &&
+        (!sessionState.currentRun ||
+          isRunActive(sessionState) ||
           sessionState.currentRun?.status === CHAT_STATUS_IDLE ||
           sessionState.historyRuns?.[staleRunId]?.complete === true)
       ) {

@@ -10,8 +10,8 @@ import re
 import sqlite3
 import stat
 import time
-from collections.abc import Iterable, Iterator, Mapping
-from contextlib import closing, contextmanager, suppress
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
+from contextlib import AbstractContextManager, closing, contextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
 
@@ -124,33 +124,49 @@ def _read_redactions(checkpoint_dir: Path, checkpoint: RawUpdateCheckpoint) -> f
     return frozenset(redacted)
 
 
+type _Verification = Callable[[], AbstractContextManager[None]]
+
+
+def _verified_document_blocks(
+    root: Path, path: str, member: DocumentMember, permissions: int, verifying: _Verification
+) -> Generator[bytes]:
+    """Read and verify the captured bytes while the caller writes them to staging."""
+    with verifying():
+        source = _contained_file(root, path.split("/"))
+        if source is None:
+            raise DatabaseCorruptError(f"update checkpoint document {path} is missing")
+        digest = hashlib.sha256()
+        size = 0
+        with source.open("rb") as reader:
+            if stat.S_IMODE(os.fstat(reader.fileno()).st_mode) != permissions:
+                raise DatabaseCorruptError(f"update checkpoint document {path} mode mismatch")
+            for block in iter(lambda: reader.read(_BLOCK), b""):
+                digest.update(block)
+                size += len(block)
+                yield block
+        if size != member.file_size or digest.hexdigest() != member.sha256:
+            raise DatabaseCorruptError(f"update checkpoint document {path} hash mismatch")
+
+
 def _copy_verified_documents(
-    checkpoint_dir: Path, staging: Path, checkpoint: RawUpdateCheckpoint
+    checkpoint_dir: Path, staging: Path, checkpoint: RawUpdateCheckpoint, verifying: _Verification
 ) -> dict[str, DocumentMember]:
     """Verify captured document bytes as they are copied under the operation lock."""
-    redacted = _read_redactions(checkpoint_dir, checkpoint)
+    with verifying():
+        redacted = _read_redactions(checkpoint_dir, checkpoint)
     source_root = checkpoint_dir / DOCUMENTS_DIRECTORY_NAME
     destination_root = staging / DOCUMENTS_DIRECTORY_NAME
     documents = {}
     for path, member in checkpoint.documents.items():
         if path in redacted:
             continue
-        parts = path.split("/")
-        source = _contained_file(source_root, parts)
-        if source is None:
-            raise DatabaseCorruptError(f"update checkpoint document {path} is missing")
-        destination = destination_root.joinpath(*parts)
+        destination = destination_root.joinpath(*path.split("/"))
         destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        digest = hashlib.sha256()
         permissions = checkpoint.document_modes[path]
-        with source.open("rb") as input_file, destination.open("xb") as output_file:
-            if stat.S_IMODE(os.fstat(input_file.fileno()).st_mode) != permissions:
-                raise DatabaseCorruptError(f"update checkpoint document {path} mode mismatch")
-            for block in iter(lambda: input_file.read(_BLOCK), b""):
-                digest.update(block)
-                output_file.write(block)
-            if output_file.tell() != member.file_size or digest.hexdigest() != member.sha256:
-                raise DatabaseCorruptError(f"update checkpoint document {path} hash mismatch")
+        blocks = _verified_document_blocks(source_root, path, member, permissions, verifying)
+        with destination.open("xb") as writer, closing(blocks):
+            for block in blocks:
+                writer.write(block)
         destination.chmod(permissions)
         documents[path] = member
     sync_documents(staging, documents)
@@ -162,27 +178,29 @@ def _compact_members(
     staging: Path,
     checkpoint: RawUpdateCheckpoint,
     specs: Mapping[str, DatabaseSpec],
+    verifying: _Verification,
 ) -> dict[str, SnapshotMember]:
     members = {}
     for name, raw in sorted(checkpoint.members.items()):
         source = checkpoint_dir / raw.file
-        initial = source.lstat()
-        if (
-            is_link_status(initial)
-            or not stat.S_ISREG(initial.st_mode)
-            or initial.st_size != raw.file_size
-            or stat.S_IMODE(initial.st_mode) != raw.mode
-            or sha256_file(source) != raw.sha256
-        ):
-            raise DatabaseCorruptError(
-                f"update checkpoint database {name} hash or metadata mismatch"
+        with verifying():
+            initial = source.lstat()
+            if (
+                is_link_status(initial)
+                or not stat.S_ISREG(initial.st_mode)
+                or initial.st_size != raw.file_size
+                or stat.S_IMODE(initial.st_mode) != raw.mode
+                or sha256_file(source) != raw.sha256
+            ):
+                raise DatabaseCorruptError(
+                    f"update checkpoint database {name} hash or metadata mismatch"
+                )
+            spec = specs.get(name)
+            evidence = verify_database_file(
+                source, name=name, spec=spec, expected_database_id=raw.database_id, immutable=True
             )
-        spec = specs.get(name)
-        evidence = verify_database_file(
-            source, name=name, spec=spec, expected_database_id=raw.database_id, immutable=True
-        )
-        if evidence.format_generation != raw.format_generation:
-            raise DatabaseCorruptError(f"update checkpoint database {name} generation mismatch")
+            if evidence.format_generation != raw.format_generation:
+                raise DatabaseCorruptError(f"update checkpoint database {name} generation mismatch")
         destination = staging / raw.file
         with closing(
             sqlite3.connect(
@@ -190,11 +208,12 @@ def _compact_members(
             )
         ) as connection:
             copy_database(connection, destination)
-        compacted = verify_database_file(
-            destination, name=name, spec=spec, expected_database_id=raw.database_id
-        )
-        if compacted != evidence or _identity(source.lstat()) != _identity(initial):
-            raise DatabaseCorruptError(f"compact update snapshot database {name} changed")
+        with verifying():
+            compacted = verify_database_file(
+                destination, name=name, spec=spec, expected_database_id=raw.database_id
+            )
+            if compacted != evidence or _identity(source.lstat()) != _identity(initial):
+                raise DatabaseCorruptError(f"compact update snapshot database {name} changed")
         destination.chmod(raw.mode)
         fsync_file(destination)
         members[name] = SnapshotMember(
@@ -259,21 +278,25 @@ def _settle_published_checkpoint_documents(
     checkpoint_dir: Path,
     checkpoint: RawUpdateCheckpoint,
     manifest: SnapshotManifest,
+    verifying: _Verification,
 ) -> SnapshotManifest:
     """Recheck the captured document set and finish any redaction under the operation lock."""
-    redacted = _read_redactions(checkpoint_dir, checkpoint)
-    remaining = {
-        path: member for path, member in checkpoint.documents.items() if path not in redacted
-    }
-    if not remaining.keys() <= manifest.documents.keys() or any(
-        checkpoint.documents.get(path) != member for path, member in manifest.documents.items()
-    ):
-        raise DatabaseCorruptError(
-            "the published update snapshot documents do not match the capture"
-        )
-    verified = verify_documents(destination, remaining, include_unknown=True)
-    if any(mode != checkpoint.document_modes[path] for path, (_digest, mode) in verified.items()):
-        raise DatabaseCorruptError("the published update snapshot document permissions changed")
+    with verifying():
+        redacted = _read_redactions(checkpoint_dir, checkpoint)
+        remaining = {
+            path: member for path, member in checkpoint.documents.items() if path not in redacted
+        }
+        if not remaining.keys() <= manifest.documents.keys() or any(
+            checkpoint.documents.get(path) != member for path, member in manifest.documents.items()
+        ):
+            raise DatabaseCorruptError(
+                "the published update snapshot documents do not match the capture"
+            )
+        verified = verify_documents(destination, remaining, include_unknown=True)
+        if any(
+            mode != checkpoint.document_modes[path] for path, (_digest, mode) in verified.items()
+        ):
+            raise DatabaseCorruptError("the published update snapshot document permissions changed")
     # Retirement may have stopped after durably recording its intent. Finish
     # removing those bytes before discarding the only copy of that record.
     _remove_documents(destination, redacted)
@@ -360,9 +383,9 @@ def finalize_update_snapshot(
                             raise DatabaseCorruptError(
                                 "the published update snapshot changed during verification"
                             )
-                        manifest = _settle_published_checkpoint_documents(
-                            destination, checkpoint_dir, checkpoint, manifest
-                        )
+                    manifest = _settle_published_checkpoint_documents(
+                        destination, checkpoint_dir, checkpoint, manifest, verifying
+                    )
                     _finish_publication(data_dir, destination, checkpoint_dir, retired_raw)
                 _remove_retired_raw(retired_raw)
                 return manifest
@@ -378,8 +401,9 @@ def finalize_update_snapshot(
                     raise DatabaseUnavailableError("insufficient compact update snapshot reserve")
             staging.mkdir(mode=0o700)
             try:
-                with verifying():
-                    members = _compact_members(checkpoint_dir, staging, checkpoint, known_specs)
+                members = _compact_members(
+                    checkpoint_dir, staging, checkpoint, known_specs, verifying
+                )
                 with operation_lock(data_dir):
                     require_no_maintenance(data_dir)
                     if snapshot_id not in retained_snapshot_ids(data_dir):
@@ -388,8 +412,9 @@ def finalize_update_snapshot(
                         raise DatabaseUnavailableError(
                             "the update snapshot destination was occupied"
                         )
-                    with verifying():
-                        documents = _copy_verified_documents(checkpoint_dir, staging, checkpoint)
+                    documents = _copy_verified_documents(
+                        checkpoint_dir, staging, checkpoint, verifying
+                    )
                     manifest = SnapshotManifest(
                         snapshot_id=snapshot_id,
                         reason=update_snapshot_reason(checkpoint.operation_id),

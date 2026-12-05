@@ -547,7 +547,7 @@ def test_local_status_recognizes_sessions_with_an_older_search_format(
         spec,
         schema_sql=spec.schema_sql.removesuffix(SEARCH_EVENTS_SCHEMA),
         migrations=tuple(
-            m for m in spec.migrations if m.name != "sessions.0030_external_search_index"
+            m for m in spec.migrations if m.name < "sessions.0030_external_search_index"
         ),
     )
     with closing(open_database(older)) as database, database.read() as connection:
