@@ -40,7 +40,12 @@ UPDATE_PLAN_TOOL_PARAMETERS: Final[JsonObject] = {
             "items": {
                 "type": "object",
                 "properties": {
-                    "step": {"type": "string"},
+                    "step": {
+                        "type": "string",
+                        "description": (
+                            'A short imperative phrase of at most 7 words, such as "Run the tests".'
+                        ),
+                    },
                     "status": {"type": "string", "enum": list(PLAN_STATUSES)},
                 },
                 "required": ["step", "status"],
@@ -51,11 +56,12 @@ UPDATE_PLAN_TOOL_PARAMETERS: Final[JsonObject] = {
 }
 UPDATE_PLAN_PROMPT_BLOCK: Final = (
     "## Plans\n\n"
-    "When a task takes several steps, call update_plan with all of them before you "
-    "start the first. The user follows your progress in this plan, so mark each step "
-    "completed as soon as it is done and the next one in_progress, in the same response "
-    "as the first tool call of that next step. Skip the plan for questions and one-step "
-    "tasks."
+    "When a task needs more than two tool calls, call update_plan with all its steps, in "
+    "the same response as the task's first tool call. If you must look around first, make "
+    "that the first step and refine the plan once you know more. The user sees this plan "
+    "while you work, so mark each step completed as soon as it is done and the next one "
+    "in_progress, in the same response as the first tool call of that next step. Do not "
+    "repeat the plan as a list in your reply. Questions you answer at once need no plan."
 )
 
 _CONTRACT = compile_tool_contract(
