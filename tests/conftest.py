@@ -296,9 +296,7 @@ def _isolate_vbot_loggers() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
-def _close_test_session_stores(
-    monkeypatch: pytest.MonkeyPatch, _isolate_vbot_loggers: None
-) -> Iterator[None]:
+def _close_test_session_stores(_isolate_vbot_loggers: None) -> Iterator[None]:
     """Close test-owned stores that would otherwise leave a search worker alive."""
     from core.sessions.store import SessionStore
 
@@ -310,13 +308,14 @@ def _close_test_session_stores(
 
     # Higher-scoped fixtures create their stores before this function fixture.
     # Retain only stores opened in the test's own scope and close them in reverse.
-    with contextlib.ExitStack() as stores:
+    with contextlib.ExitStack() as stores, pytest.MonkeyPatch.context() as tracker:
 
         def tracked_init(store: SessionStore, *args: Any, **kwargs: Any) -> None:
             initialize(store, *args, **kwargs)
             stores.callback(close, store)
 
-        monkeypatch.setattr(SessionStore, "__init__", tracked_init)
+        # A test can undo its own patches and then open another store.
+        tracker.setattr(SessionStore, "__init__", tracked_init)
         yield
 
 
