@@ -679,6 +679,9 @@
   const activity = createChatViewActivity({
     chatState,
     target,
+    get storedPlan() {
+      return sessionSettings.view?.plan ?? null;
+    },
     get approvalRequests() {
       return permissionApprovals?.requests ?? [];
     },

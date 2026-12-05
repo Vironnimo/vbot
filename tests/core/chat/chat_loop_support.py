@@ -116,6 +116,7 @@ def build_chat_loop(runtime: Any, **kwargs: Any) -> ChatLoop:
         subagent_reply_to_user=getattr(runtime, "subagent_reply_to_user", None),
         subagent_tool_usable=getattr(runtime, "subagent_tool_usable", None),
         work_pending=getattr(runtime, "work_pending", None),
+        plans=getattr(runtime, "plans", None),
     )
     return ChatLoop(dependencies, **kwargs)
 

@@ -46,6 +46,7 @@ from core.sessions import (
 )
 from core.sessions.errors import SessionNotFoundError
 from core.subagents.links import descendants
+from core.tools.update_plan import PLAN_META_KEY
 from core.utils.errors import StorageError
 from core.utils.logging import get_logger
 from core.utils.ssh_authority import ssh_work_allowed, ssh_work_scope
@@ -821,7 +822,7 @@ async def _get_session(state: Any, params: JsonObject) -> JsonObject:
         chat_sessions = state.runtime.chat_sessions
 
         def read() -> JsonObject | None:
-            summary = chat_sessions.summary(address, metadata_keys=("execution",))
+            summary = chat_sessions.summary(address, metadata_keys=("execution", PLAN_META_KEY))
             if summary is None:
                 return None
             summary["execution"] = describe_session_execution(state, summary)

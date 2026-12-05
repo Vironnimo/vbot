@@ -126,23 +126,6 @@ class AgenticProgression:
         self._tool_results = ToolResultPersistence(dependencies, requests)
         self._model_step = ModelStepBoundary(dependencies, requests)
 
-    async def _work_pending(self, address: SessionAddress) -> bool:
-        """Whether background work will still wake the Session; unreadable counts as pending."""
-        pending = self._dependencies.work_pending
-        if pending is None:
-            return False
-        try:
-            return await pending(address)
-        except Exception:
-            # A reminder the Agent did not need costs more than one it misses.
-            _LOGGER.warning(
-                "Pending work unavailable; open plan reminder skipped (agent=%s session=%s)",
-                address.agent_id,
-                address.session_id,
-                exc_info=True,
-            )
-            return True
-
     async def _send_until_final(
         self,
         context: _RunExecutionContext,
@@ -932,11 +915,16 @@ class AgenticProgression:
                         # open gets one more request to finish or explain them,
                         # unless work the Agent waits for will wake it anyway.
                         plan_note = open_plan_note(
-                            context.session_snapshot.active_messages,
+                            await self._dependencies.stored_plan(session_address),
                             run.id,
                             continues_work=run.run_kind == RunKind.SYSTEM,
                         )
-                        if plan_note is not None and not await self._work_pending(session_address):
+                        if (
+                            plan_note is not None
+                            and not await self._dependencies.background_work_pending(
+                                session_address
+                            )
+                        ):
                             progress.plan_reminded = True
                             await session.add_note_async(plan_note)
                             await context.session_snapshot.refresh(session)

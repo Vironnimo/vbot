@@ -32,7 +32,7 @@ import {
 //   across navigation like the draft text. Its first message sends them as
 //   the new Session's `working_project_id` and `agent_overrides`; the next
 //   draft starts from the remembered values.
-// - An existing Session reads its Project, overrides and goal from its
+// - An existing Session reads its Project, overrides, goal and plan from its
 //   `session.get` row and writes a Model or effort change through
 //   `session.set_agent_overrides` with `remember`. Opening a Session only reads
 //   its choices. Autosave serializes edits, retains failed saves, and flushes
@@ -172,7 +172,7 @@ export function createSessionSettings(context) {
   // `workingProjectId` is the Agent's default Project; `null` the Workspace.
   let drafts = $state({});
   let draftAccessRead = $state.raw(null);
-  // Session key -> { workingProjectId, projectKnown, overrides, goal, fastMode,
+  // Session key -> { workingProjectId, projectKnown, overrides, goal, plan, fastMode,
   // execution? } as last read or written. Missing execution remains unknown
   // until a Session read succeeds; only a successfully read legacy row gets
   // the server default.
@@ -350,6 +350,7 @@ export function createSessionSettings(context) {
         isRunActive(context.target.activeSessionState) ||
         (context.target.activeSessionState?.queue?.length ?? 0) > 0,
       goal: row?.goal ?? null,
+      plan: row?.plan ?? null,
     };
   });
 
@@ -518,6 +519,7 @@ export function createSessionSettings(context) {
             ? session.agent_overrides
             : {},
           goal: isRecord(session.goal) ? session.goal : null,
+          plan: isRecord(session.plan) ? session.plan : null,
           fastMode: session.fast_mode === true,
           execution: normalizeExecution(session.execution),
         },
@@ -577,6 +579,7 @@ export function createSessionSettings(context) {
           projectKnown: row?.projectKnown === true,
           overrides: saved,
           goal: row?.goal ?? null,
+          plan: row?.plan ?? null,
           fastMode: fastMode ?? row?.fastMode ?? false,
           execution: executionResult
             ? normalizeExecution(executionResult.execution)

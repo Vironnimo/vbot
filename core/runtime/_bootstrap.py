@@ -179,7 +179,7 @@ from core.tools.status import register_status_tool
 from core.tools.subagent import register_subagent_tools
 from core.tools.tools import ToolPromptBlockRegistry, ToolRegistry
 from core.tools.update_goal import register_update_goal_tool
-from core.tools.update_plan import register_update_plan_tool
+from core.tools.update_plan import SessionPlans, register_update_plan_tool
 from core.tools.vbot import register_vbot_tool
 from core.tools.watch_checks import WatchCheckRunner
 from core.usage import UsageRecorder
@@ -332,6 +332,7 @@ def bootstrap(runtime: Runtime, *, defer_background: bool = False) -> None:
             maintain_search=runtime.safe_startup_mode != "verification",
         )
         runtime._agent_secrets.bind_session_generations(runtime._chat_sessions.live_generations())
+        runtime._session_plans = SessionPlans(runtime._chat_sessions)
         if runtime.safe_startup_mode == "verification":
             # Only live Project documents are covered by the update's snapshot.
             # An archive may keep an older document until the user restores it.
@@ -863,6 +864,7 @@ def bootstrap(runtime: Runtime, *, defer_background: bool = False) -> None:
                 or runtime._subagent_coordinator.subagent_tool_usable(address)
             ),
             work_pending=partial(_session_work_pending, runtime),
+            plans=runtime._session_plans,
         )
         runtime._chat_loop = ChatLoop(
             chat_dependencies,
@@ -1109,7 +1111,9 @@ def bootstrap(runtime: Runtime, *, defer_background: bool = False) -> None:
             runtime._tool_prompt_blocks,
         )
         register_update_goal_tool(runtime._tools, runtime._goal_service)
-        register_update_plan_tool(runtime._tools, runtime._tool_prompt_blocks)
+        register_update_plan_tool(
+            runtime._tools, runtime._tool_prompt_blocks, runtime._session_plans
+        )
         register_secrets_tool(
             runtime._tools,
             runtime._agent_secrets,

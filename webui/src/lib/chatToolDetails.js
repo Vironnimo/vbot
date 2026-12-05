@@ -597,14 +597,6 @@ function planSteps(block) {
   );
 }
 
-// The steps of the plan a Tool call's display carries (`update_plan`), or an
-// empty list when it carries none, such as a call that cleared the plan.
-export function toolPlanSteps(tool) {
-  const blocks = toolDisplay(tool)?.details;
-  if (!Array.isArray(blocks)) return [];
-  return planSteps(blocks.find((block) => block?.type === 'plan'));
-}
-
 function sourceText(source, { args, result }) {
   if (!isPlainObject(source) || !Array.isArray(source.path)) return '';
   let value =

@@ -244,7 +244,7 @@ def _unregister_session_activity_bridge(state: Any) -> None:
 
 
 def _register_session_title_bridge(state: Any) -> Any:
-    """Publish Session changes the Runtime makes on its own: titles and goals."""
+    """Publish Session changes the Runtime makes on its own: titles, goals and plans."""
 
     def publish(address: SessionAddress) -> None:
         publish_session_changed(state, address)
@@ -262,6 +262,12 @@ def _register_session_title_bridge(state: Any) -> Any:
         goals = None  # A Runtime without goals, such as a test double.
     if goals is not None:
         unsubscribers.append(goals.add_changed_callback(publish_goal))
+    try:
+        plans = state.runtime.plans
+    except AttributeError, RuntimeError:
+        plans = None  # A Runtime without plans, such as a test double.
+    if plans is not None:
+        unsubscribers.append(plans.add_changed_callback(publish))
 
     def unsubscribe() -> None:
         for remove in unsubscribers:

@@ -190,6 +190,8 @@ _RECALL_USER_FACING_RUN_KINDS = ("user", "session_message", "channel", "cron", "
 # Summary values a Session list may add on request, by name.
 _SUMMARY_METADATA_COLUMNS = {
     "execution": "s.metadata_json -> '$.execution'",
+    # The plan the Agent keeps with update_plan (owner: ``core/tools/update_plan.py``).
+    "plan": "s.metadata_json -> '$.plan'",
     "generation_id": "json_quote(s.generation_id)",
     "seen_skills": (
         "CASE WHEN s.seen_skills_initialized = 1 THEN "

@@ -6,8 +6,15 @@ from typing import Any
 import pytest
 
 from core.providers.adapter import tool_result_text
+from core.sessions import SessionAddress
 from core.tools.tools import ToolRegistry
-from core.tools.update_plan import PlanStep, plan_steps, register_update_plan_tool
+from core.tools.update_plan import (
+    PLAN_META_KEY,
+    PlanStep,
+    SessionPlans,
+    plan_steps,
+    register_update_plan_tool,
+)
 from tests.core.tools.tools_test_support import dispatch_as_executor, make_context
 
 pytestmark = pytest.mark.asyncio
@@ -68,6 +75,57 @@ async def test_update_plan_reports_progress(arguments: Any, expected: str) -> No
     ok, text, _ = await _call(arguments)
 
     assert ok and expected in text
+
+
+class _Sessions:
+    """The metadata part of ``ChatSessionManager`` for one Session."""
+
+    def __init__(self) -> None:
+        self.metadata: dict[str, Any] = {}
+
+    async def run_async(self, function: Any, *args: Any) -> Any:
+        return function(*args)
+
+    def mutate_metadata(self, _address: SessionAddress, mutation: Any) -> dict[str, Any]:
+        mutation(self.metadata)
+        return self.metadata
+
+    async def metadata_value_async(self, _address: SessionAddress, key: str) -> Any:
+        return self.metadata.get(key)
+
+
+async def test_each_call_stores_the_plan_until_it_is_cleared_or_closed() -> None:
+    sessions = _Sessions()
+    plans = SessionPlans(sessions)  # type: ignore[arg-type]
+    changed: list[SessionAddress] = []
+    plans.add_changed_callback(changed.append)
+    registry = ToolRegistry()
+    register_update_plan_tool(registry, plans=plans)
+    address = SessionAddress(None, "agent-1", "session-1")
+
+    async def call(call_id: str, plan: list[Any]) -> None:
+        context = make_context("update_plan", tool_call_id=call_id)
+        await dispatch_as_executor(registry, context, {"plan": plan})
+
+    await call("call_1", [{"step": "Fix the bug", "status": "in_progress"}])
+    first = await plans.get(address)
+    assert sessions.metadata[PLAN_META_KEY] == {
+        "run_id": "run-1",
+        "tool_call_id": "call_1",
+        "steps": [{"step": "Fix the bug", "status": "in_progress"}],
+    }
+    await call("call_2", [{"step": "Fix the bug", "status": "completed"}])
+    assert first is not None
+    # Closing a plan a later call replaced keeps the later one.
+    await plans.close(address, first)
+    second = await plans.get(address)
+    assert second is not None and second.tool_call_id == "call_2"
+    await plans.close(address, second)
+    assert await plans.get(address) is None
+    await call("call_3", [{"step": "Ship", "status": "pending"}])
+    await call("call_4", [])
+    assert PLAN_META_KEY not in sessions.metadata
+    assert changed == [address] * 5
 
 
 async def test_dialects_set_the_same_plan() -> None:

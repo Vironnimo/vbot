@@ -28,7 +28,7 @@ from core.tools import (
     tool_failure,
     tool_success,
 )
-from core.tools.update_plan import register_update_plan_tool
+from core.tools.update_plan import SessionPlans, register_update_plan_tool
 from tests.core.chat.chat_loop_support import (
     StubModels,
     StubStorage,
@@ -797,7 +797,7 @@ async def test_tool_requested_completion_waits_for_the_full_batch(
         (True, "waiting", RunKind.USER, 0, "Fixed the bug."),
         (True, "waiting", RunKind.SYSTEM, 1, "The tests need the user's database."),
         (True, "answer", RunKind.SYSTEM, 1, "Fixed the bug."),
-        (True, "replan", RunKind.SYSTEM, 2, "The tests need the user's database."),
+        (True, "replan", RunKind.SYSTEM, 1, "Fixed the bug."),
         (True, "cancelled", RunKind.SYSTEM, 0, "Fixed the bug."),
     ],
     ids=[
@@ -826,7 +826,6 @@ async def test_answer_with_open_plan_steps_gets_one_reminder_per_run(
         await asyncio.Event().wait()
 
     tools = ToolRegistry()
-    register_update_plan_tool(tools)
     tools.register("hold", "Run until cancelled.", {"type": "object"}, hold)
     plan = [
         {"step": "Fix the bug", "status": "completed"},
@@ -850,6 +849,8 @@ async def test_answer_with_open_plan_steps_gets_one_reminder_per_run(
         responses.append(final("Waiting for the build."))
     responses += [final("Fixed the bug."), final("The tests need the user's database.")]
     runtime = tool_runtime(tmp_path, tools, responses)
+    runtime.plans = SessionPlans(runtime.chat_sessions)
+    register_update_plan_tool(tools, plans=runtime.plans)
     pending = {"value": first_end == "waiting"}
 
     async def work_pending(_address: SessionAddress) -> bool:
@@ -873,9 +874,10 @@ async def test_answer_with_open_plan_steps_gets_one_reminder_per_run(
         )
         assistant = await run.wait()
 
-    # A second answer that leaves the step open still ends the Run, and a plan
-    # whose open steps were already reminded of, or whose Run was cancelled,
-    # never comes back.
+    # A second answer that leaves the step open still ends the Run. A plan
+    # outlives its Run only while background work will wake the Session; a
+    # closed plan, also one updated after the reminder or whose Run was
+    # cancelled, never comes back.
     assert assistant.content == answer
     assert [
         "2. Run the tests" in json.dumps(request["messages"][-1])
@@ -913,7 +915,6 @@ async def test_compaction_inside_a_run_keeps_its_open_plan_visible(
             )
 
     tools = ToolRegistry()
-    register_update_plan_tool(tools)
     plan = [
         {"step": "Fix the bug", "status": "completed"},
         {"step": "Run the tests", "status": last_status},
@@ -930,6 +931,8 @@ async def test_compaction_inside_a_run_keeps_its_open_plan_visible(
         ),
         models=StubModels({("openai", "gpt-5.2"): 100}),
     )
+    runtime.plans = SessionPlans(runtime.chat_sessions)
+    register_update_plan_tool(tools, plans=runtime.plans)
 
     await build_chat_loop(runtime, compaction_service=cast(Any, CompactAfterPlan())).send(
         "coder", "Fix it", session_id="session-one"

@@ -93,6 +93,7 @@ from core.tools.scratch_areas import ScratchAreas
 from core.tools.shell_cli import ShellCliAccess
 from core.tools.terminal_manager import TerminalManager
 from core.tools.tools import ToolPromptBlockRegistry, ToolRegistry
+from core.tools.update_plan import SessionPlans
 from core.tools.watch_checks import WatchCheckRunner
 from core.tools.web_fetch import PageBrowser
 from core.usage import UsageRecorder
@@ -180,6 +181,7 @@ class RuntimeServiceGraph:
         self._config_backups: ConfigBackupSchedule | None = None
         self._trigger_service: TriggerService | None = None
         self._goal_service: GoalService | None = None
+        self._session_plans: SessionPlans | None = None
         self._reflection_service: ReflectionService | None = None
         self._learning_changes: LearningChanges | None = None
         self._librarian_service: LibrarianService | None = None
@@ -427,6 +429,10 @@ class RuntimeServiceGraph:
 
     goals: _StartedService[GoalService] = _StartedService(
         lambda runtime: runtime._goal_service, "Goal service not available"
+    )
+
+    plans: _StartedService[SessionPlans] = _StartedService(
+        lambda runtime: runtime._session_plans, "Session plans not available"
     )
 
     reflection: _StartedService[ReflectionService] = _StartedService(

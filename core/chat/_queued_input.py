@@ -143,6 +143,7 @@ async def persist_steering_input(
     reply_to_user = await switches_subagent_reply_to_user(
         context, reply_target, dependencies.sessions
     )
+    plan = await dependencies.stored_plan(session.address)
     # Transcription, lock acquisition and the history reads above can all yield
     # to Stop all. Leave the selected item for the successor until we commit it.
     if item not in dependencies.run_manager.pending_steering(context.run):
@@ -162,7 +163,7 @@ async def persist_steering_input(
                 PARENT_AGENT_STEERING_SYSTEM_REMINDER
                 if request.parent_agent_input
                 else STEERING_SYSTEM_REMINDER,
-                context.session_snapshot.active_messages,
+                plan,
                 context.run.id,
                 continues_work=context.run.run_kind == RunKind.SYSTEM,
             )
