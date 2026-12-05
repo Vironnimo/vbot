@@ -34,6 +34,9 @@ def test_search_checks_both_wal_commits_and_falls_back_to_the_current_view(
     try:
         message = ChatMessage.user("old corpus")
         sessions.create("agent", session_id="search").append(message)
+        # The entry and its text share one pending key.
+        with sessions.database.read() as connection:
+            assert connection.execute("SELECT pending FROM search_source_state").fetchone()[0] == 1
         cold = _search(sessions, "old")
         assert cold.method == "scan" and [hit.message_id for hit in cold.hits] == [message.id]
         sessions._store.reconcile_search()

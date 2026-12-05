@@ -35,6 +35,14 @@ def release_changes(connection: sqlite3.Connection, revision: int) -> None:
     )
 
 
+def reconcile_pending(connection: sqlite3.Connection) -> None:
+    """Repair the bounded ledger count on open, including databases from older writers."""
+    connection.execute(
+        "UPDATE search_source_state SET pending = (SELECT COUNT(*) FROM search_source_changes) "
+        "WHERE singleton = 1 AND pending != (SELECT COUNT(*) FROM search_source_changes)"
+    )
+
+
 def _trigger(name: str, event: str, condition: str, keys: str) -> str:
     # Changes are in canonical transactions and contain only integer keys. A
     # large or long-unconsumed change set becomes a rebuild obligation instead
@@ -84,6 +92,14 @@ CREATE TABLE search_source_changes (
 ) STRICT;
 
 CREATE INDEX search_source_changes_by_revision ON search_source_changes (revision, entry_key);
+
+-- Source triggers add every inserted or replaced key to pending via changes().
+-- Offset that increment when a replacement only updates an existing key's revision.
+CREATE TRIGGER search_change_replacement BEFORE INSERT ON search_source_changes
+WHEN EXISTS (SELECT 1 FROM search_source_changes WHERE entry_key = NEW.entry_key)
+BEGIN
+  UPDATE search_source_state SET pending = pending - 1 WHERE singleton = 1;
+END;
 """
     + _trigger(
         "search_entry_add",
