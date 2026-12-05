@@ -29,25 +29,26 @@ escapes:
 
 A process that cannot be tracked is killed and not started.
 
-Warm shell (Windows). Starting PowerShell takes about a quarter of a second, and
-it reads its command only from the request. ``PipeLauncher`` therefore keeps one
-shell started ahead of time, created and contained exactly like a command's,
-in a directory no user deletes, waiting for its request. A launch whose
-program, arguments, environment and tracker equal the warm shell's claims it
-once its process exists: the request goes to that shell, and its process tree
-becomes the command's. Any other launch, and every launch while the warm shell
-is claimed or still being created, starts its own shell. A shell serves one
-command and exits with it; nothing of one command reaches the next. After every
-launch with a request the launcher starts the next warm shell for the same
-program and environment unless one exists, so the first call of a server starts
-cold, and a burst of parallel calls starts no more shells at once than it has
-calls. A warm shell nobody claims for ``WARM_SHELL_IDLE_SECONDS`` ends, and so
-does one whose launch no longer matches. A launch whose environment holds
-values of its own call (``warm=False``) starts its own shell and leaves the
-warm shell as it is. One that exited or could not start is passed over: the
-launch starts its own shell, and a warning is logged once per kind of failure.
-The warm shell is never a command: no list, count or limit of commands
-includes it.
+Warm shells (Windows). Starting PowerShell takes about half a second, and it
+reads its command only from the request. ``PipeLauncher`` therefore keeps shells
+started ahead of time, created and contained exactly like a command's, in a
+directory no user deletes, waiting for their request. A launch whose program,
+arguments, environment and tracker equal the warm shells' claims the oldest one
+whose process exists: the request goes to that shell, and its process tree
+becomes the command's. Any other launch, and every launch while no warm shell is
+created, starts its own shell. A shell serves one command and exits with it;
+nothing of one command reaches the next. After every launch with a request the
+launcher refills the warm shells for the same program and environment, one
+start at a time: ``WARM_SHELLS`` while launches keep coming, so a follow-up call
+and a pair of parallel calls find a prepared shell. The first call of a server
+starts cold, and a burst of parallel calls starts at most one warm shell at a
+time beside its own. ``WARM_SPARE_IDLE_SECONDS`` after the last launch only one
+warm shell remains, and after ``WARM_SHELL_IDLE_SECONDS`` none; a launch that no
+longer matches ends them all. A launch whose environment holds values of its own
+call (``warm=False``) starts its own shell and leaves the warm shells as they
+are. One that exited or could not start is passed over, and a warning is logged
+once per kind of failure. A warm shell is never a command: no list, count or
+limit of commands includes it.
 """
 
 from __future__ import annotations
@@ -61,7 +62,7 @@ import subprocess
 import sys
 import threading
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from typing import Any, Protocol, cast
@@ -83,7 +84,11 @@ from .process_tree import ProcessTree, ProcessTreeTracker
 
 _LOGGER = get_logger("tools.command_launch")
 
-# A warm shell no launch claimed for this long ends.
+# While launches keep coming, this many warm shells wait (about 49 MB each).
+WARM_SHELLS = 2
+# This long after the last launch, one warm shell remains.
+WARM_SPARE_IDLE_SECONDS = 60.0
+# This long after the last launch, no warm shell remains.
 WARM_SHELL_IDLE_SECONDS = 10 * 60.0
 
 _CREATE_SUSPENDED = 0x00000004
@@ -464,7 +469,6 @@ class _WarmShell:
     env: dict[str, str]
     tracker: ProcessTreeTracker
     task: asyncio.Future[ShellProcess]
-    expiry: asyncio.Future[None] | None = field(default=None)
 
     def serves(self, argv: Sequence[str], env: Mapping[str, str], tracker: object) -> bool:
         return self.argv == tuple(argv) and self.env == env and self.tracker == tracker
@@ -483,10 +487,10 @@ def _neutral_directory() -> Path:
 
 
 class PipeLauncher:
-    """Start command processes on pipes; on Windows keep one warm shell ready.
+    """Start command processes on pipes; on Windows keep warm shells ready.
 
     ``CommandManager``'s launcher (``CommandLauncher``). *warm* turns the warm
-    shell on (by default on Windows); *start* starts a process
+    shells on (by default on Windows); *start* starts a process
     (``launch_pipe_process``) and *sleep* measures the idle time; both are seams
     for tests.
     """
@@ -498,12 +502,18 @@ class PipeLauncher:
         start: ShellStart = launch_pipe_process,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         idle_seconds: float = WARM_SHELL_IDLE_SECONDS,
+        spare_idle_seconds: float = WARM_SPARE_IDLE_SECONDS,
     ) -> None:
         self._warm_enabled = sys.platform == "win32" if warm is None else warm
         self._start = start
         self._sleep = sleep
         self._idle_seconds = idle_seconds
-        self._warm: _WarmShell | None = None
+        self._spare_idle_seconds = min(spare_idle_seconds, idle_seconds)
+        # Oldest first; all share one program, environment and tracker.
+        self._warm: list[_WarmShell] = []
+        # How many warm shells to keep: WARM_SHELLS while active, fewer when quiet.
+        self._wanted = 0
+        self._quiet: asyncio.Future[None] | None = None
         self._warned: set[str] = set()
         self._closed = False
 
@@ -520,11 +530,11 @@ class PipeLauncher:
         """Start *argv* in *cwd* with exactly *env*, tracked by *tracker* from creation.
 
         *request*, when given, is written to the process's stdin, which then
-        ends. The process can be the warm shell, started earlier with the same
+        ends. The process can be a warm shell, started earlier with the same
         *argv*, *env* and *tracker* in another directory: the request carries
         everything the call adds to the shell, the workdir included. With
         *warm* False, *env* holds values of this call: the launch starts its own
-        shell, and the warm shell neither serves it nor ends or starts for it.
+        shell, and the warm shells neither serve it nor end or start for it.
         Raises OSError (or the tracker's error) when the process cannot be
         started or tracked; nothing then keeps running.
         """
@@ -535,91 +545,110 @@ class PipeLauncher:
         if shell is None:
             shell = await self._start(argv, cwd, env, tracker, request_pipe=True)
         shell.send(request)
-        if shared:
-            self._prepare(argv, env, tracker)
+        if shared and not self._closed:
+            self._wanted = WARM_SHELLS
+            self._restart_quiet()
+            self._fill(argv, env, tracker)
         return shell
 
     async def aclose(self) -> None:
-        """End the warm shell without delay; no launch starts another one."""
-        self._closed = True
-        warm, self._warm = self._warm, None
-        if warm is None:
-            return
-        self._end(warm)
-        waits = [warm.task] if warm.expiry is None else [warm.task, warm.expiry]
+        """End the warm shells without delay; no launch starts another one."""
+        waits = self._close()
         await asyncio.gather(*waits, return_exceptions=True)
 
     def close(self) -> None:
         """``aclose`` without an Event Loop: a warm shell still starting ends with its start."""
+        self._close()
+
+    def _close(self) -> list[asyncio.Future[Any]]:
         self._closed = True
-        warm, self._warm = self._warm, None
-        if warm is not None:
-            self._end(warm)
+        waits: list[asyncio.Future[Any]] = []
+        quiet, self._quiet = self._quiet, None
+        if quiet is not None:
+            # A closed Event Loop refuses the cancellation; its tasks never run again.
+            with contextlib.suppress(RuntimeError):
+                quiet.cancel()
+            waits.append(quiet)
+        warm, self._warm = self._warm, []
+        for shell in warm:
+            self._end(shell)
+            waits.append(shell.task)
+        return waits
 
     def _claim(
         self, argv: Sequence[str], env: Mapping[str, str], tracker: ProcessTreeTracker
     ) -> ShellProcess | None:
-        warm = self._warm
-        if warm is None:
+        if self._warm and not self._warm[0].serves(argv, env, tracker):
+            self._trim(0)
             return None
-        if not warm.serves(argv, env, tracker):
-            self._warm = None
-            self._end(warm)
-            return None
-        if not warm.task.done():
-            # Still being created: its start is no further than a new one, and
-            # claiming it would start the next warm shell beside the launches
-            # of a burst, slowing each of them. It stays for a later launch.
-            return None
-        self._warm = None
-        if warm.expiry is not None:
-            warm.expiry.cancel()
-        if warm.task.cancelled() or warm.task.exception() is not None:
-            # Its start failed; ``_started`` logged why.
-            return None
-        shell = warm.task.result()
-        if not shell.running():
-            self._warn("exited", "The warm shell %s exited before a command claimed it", shell.pid)
-            shell.kill()
-            return None
-        return shell
+        for warm in list(self._warm):
+            if not warm.task.done():
+                # Still being created: its start is no further than a new one, and
+                # claiming it would start the next warm shell beside the launches
+                # of a burst, slowing each of them. It stays for a later launch.
+                continue
+            self._warm.remove(warm)
+            if warm.task.cancelled() or warm.task.exception() is not None:
+                # Its start failed; ``_started`` logged why.
+                continue
+            shell = warm.task.result()
+            if not shell.running():
+                self._warn(
+                    "exited", "The warm shell %s exited before a command claimed it", shell.pid
+                )
+                shell.kill()
+                continue
+            return shell
+        return None
 
-    def _prepare(
+    def _fill(
         self, argv: Sequence[str], env: Mapping[str, str], tracker: ProcessTreeTracker
     ) -> None:
-        """Start the next warm shell in the background, unless one is ready or starting."""
-        if self._closed or self._warm is not None:
+        """Start the next warm shell in the background, unless enough wait or one is starting."""
+        if (
+            self._closed
+            or len(self._warm) >= self._wanted
+            or any(not warm.task.done() for warm in self._warm)
+        ):
             return
         task = asyncio.ensure_future(
             self._start(list(argv), _neutral_directory(), dict(env), tracker, request_pipe=True)
         )
         warm = _WarmShell(tuple(argv), dict(env), tracker, task)
-        self._warm = warm
+        self._warm.append(warm)
         task.add_done_callback(partial(self._started, warm))
-        warm.expiry = asyncio.ensure_future(self._expire(warm))
 
     def _started(self, warm: _WarmShell, task: asyncio.Future[ShellProcess]) -> None:
-        if task.cancelled() or task.exception() is None:
+        if task.cancelled() or warm not in self._warm:
+            return
+        if task.exception() is None:
+            self._fill(warm.argv, warm.env, warm.tracker)
             return
         self._warn("start", "A warm shell could not start: %s", task.exception())
-        if self._warm is warm:
-            self._warm = None
-            if warm.expiry is not None:
-                warm.expiry.cancel()
+        self._warm.remove(warm)
 
-    async def _expire(self, warm: _WarmShell) -> None:
-        await self._sleep(self._idle_seconds)
-        if self._warm is warm:
-            self._warm = None
-            self._end(warm)
+    def _restart_quiet(self) -> None:
+        if self._quiet is not None:
+            self._quiet.cancel()
+        self._quiet = asyncio.ensure_future(self._wind_down())
+
+    async def _wind_down(self) -> None:
+        """After the last launch keep one warm shell for a while, then none."""
+        await self._sleep(self._spare_idle_seconds)
+        self._trim(1)
+        await self._sleep(self._idle_seconds - self._spare_idle_seconds)
+        self._trim(0)
+
+    def _trim(self, count: int) -> None:
+        """Keep at most *count* warm shells, the oldest; end the others."""
+        self._wanted = min(self._wanted, count)
+        while len(self._warm) > count:
+            self._end(self._warm.pop())
 
     def _end(self, warm: _WarmShell) -> None:
-        # A closed Event Loop refuses the cancellations; its tasks never run again.
-        if warm.expiry is not None:
-            with contextlib.suppress(RuntimeError):
-                warm.expiry.cancel()
         if not warm.task.done():
-            # A cancelled start ends the process it created.
+            # A cancelled start ends the process it created. A closed Event
+            # Loop refuses the cancellation; its tasks never run again.
             with contextlib.suppress(RuntimeError):
                 warm.task.cancel()
             return
@@ -633,7 +662,9 @@ class PipeLauncher:
 
 
 __all__ = [
+    "WARM_SHELLS",
     "WARM_SHELL_IDLE_SECONDS",
+    "WARM_SPARE_IDLE_SECONDS",
     "PipeCommandProcess",
     "PipeLauncher",
     "ShellProcess",
