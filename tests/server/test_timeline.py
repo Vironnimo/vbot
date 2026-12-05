@@ -135,7 +135,7 @@ async def test_windowed_run_stream_and_child_pages_preserve_positions_and_genera
         for i in range(30)
     ]
     active.tool_call_count = 5
-    speed = {"output_tokens_per_second": 50, "first_token_ms": 900, "basis": "effective"}
+    speed = {"output_tokens_per_second": 50, "first_token_ms": 900, "basis": "streaming"}
     latency = {"first_token_ms": 20, "duration_ms": 25}
     messages[0] = replace(messages[0], usage={"speed": speed})
     messages[-1] = replace(messages[-1], usage={"speed": latency})
@@ -174,7 +174,11 @@ async def test_windowed_run_stream_and_child_pages_preserve_positions_and_genera
     ) as stream:
         initial = data(await anext(stream))
         assert initial["items"][0]["toolCallCount"] == 5
-        assert initial["state"]["output_speed"] is None
+        assert initial["state"]["output_speed"] == {
+            **speed,
+            "model": "test/model",
+            "message_id": messages[0].id,
+        }
         assert initial["state"]["output_latency"] == {
             **latency,
             "model": "test/model",

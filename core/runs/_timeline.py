@@ -294,8 +294,6 @@ class RunTimeline:
         ):
             if key in payload:
                 self.state[key] = copy.deepcopy(payload[key])
-        if kind == "provider_request_status" and payload.get("state") in {"waiting", "retrying"}:
-            self.state.update(output_speed=None, output_latency=None)
         if kind == "model_step_usage" or (
             kind == "assistant_output" and not message.get("programmatic")
         ):
@@ -307,10 +305,7 @@ class RunTimeline:
                 model=source.get("model"),
                 message_id=source.get("id" if message else "message_id"),
             )
-            self.state.update(
-                output_speed=measurements.get("output_speed"),
-                output_latency=measurements.get("output_latency"),
-            )
+            self.state.update(measurements)
         if "controls" in payload:
             self.state["controls_sequence"] = self.sequence
         if "iteration_count" in payload:

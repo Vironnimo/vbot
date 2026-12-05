@@ -847,7 +847,6 @@ class AgenticProgression:
                 await _finish_visible_boundary(
                     persist_assistant(assistant_message), run, preserve_after_cancel
                 )
-                run.model_response_pending = False
                 session.assistant_message_id = assistant_message.id
                 record_span(
                     "chat.persist",

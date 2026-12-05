@@ -258,9 +258,10 @@ export function ensureSessionState(state, agentId, sessionId) {
       streamError: '',
       streamStatus: CHAT_STATUS_IDLE,
       usage: null,
-      // Current Model step's streaming rate and first-output latency.
+      // Latest valid measurements in this Session's current history.
       outputSpeed: null,
       outputLatency: null,
+      outputMeasurementCursor: null,
       sessionUsage: null,
       runUsage: null,
       contextUsage: null,
@@ -534,37 +535,40 @@ export function applyRunOutputMeasurements(
   sequence,
   projection,
 ) {
+  const current = session.currentRun;
+  if (current && current.runId !== runId) return;
   if (
     !Object.hasOwn(projection, 'output_speed') &&
     !Object.hasOwn(projection, 'output_latency')
   )
     return;
-  const current = session.currentRun;
-  if (current && current.runId !== runId) return;
-  if (current && Number.isInteger(sequence)) {
-    if (sequence < (current.outputMeasurementSequence ?? 0)) return;
-    current.outputMeasurementSequence = sequence;
+  let cursor = session.outputMeasurementCursor;
+  if (Number.isInteger(sequence) && cursor?.runId !== runId) {
+    cursor = session.outputMeasurementCursor = { runId };
   }
-  if (Object.hasOwn(projection, 'output_speed'))
-    session.outputSpeed = projection.output_speed;
-  if (Object.hasOwn(projection, 'output_latency'))
-    session.outputLatency = projection.output_latency;
+  for (const [field, target] of [
+    ['output_speed', 'outputSpeed'],
+    ['output_latency', 'outputLatency'],
+  ]) {
+    if (!Object.hasOwn(projection, field)) continue;
+    if (Number.isInteger(sequence)) {
+      if (sequence < (cursor[field] ?? 0)) continue;
+      cursor[field] = sequence;
+    }
+    session[target] = projection[field];
+  }
 }
 
 export function stepOutputMeasurements({ usage, model, message_id }) {
   const speed = usage?.speed;
   const measurement = speed && identifiedMeasurement(speed, model, message_id);
   const rate = speed?.output_tokens_per_second;
-  return {
-    output_speed:
-      speed?.basis === 'streaming' && Number.isFinite(rate) && rate > 0
-        ? measurement
-        : null,
-    output_latency:
-      Number.isFinite(speed?.first_token_ms) && speed.first_token_ms >= 0
-        ? measurement
-        : null,
-  };
+  const result = {};
+  if (speed?.basis === 'streaming' && Number.isFinite(rate) && rate > 0)
+    result.output_speed = measurement;
+  if (Number.isFinite(speed?.first_token_ms) && speed.first_token_ms >= 0)
+    result.output_latency = measurement;
+  return result;
 }
 
 function identifiedMeasurement(speed, model, messageId) {
