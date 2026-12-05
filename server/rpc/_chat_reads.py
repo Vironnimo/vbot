@@ -495,28 +495,6 @@ async def _chat_tool_call(state: Any, params: JsonObject) -> JsonObject:
         raise _map_expected_error(exc) from exc
 
 
-def _historical_output_speed(
-    state: Any, candidates: Iterable[tuple[str, str, str, int]]
-) -> JsonObject | None:
-    from core.chat._output_speed import effective_output_speed
-
-    recorder = state.runtime.usage_recorder
-    if recorder is None:
-        return None
-    record = recorder.latest_historical_output(candidates)
-    if record is None:
-        return None
-    message_id, model, tokens, duration_ms, prior = record
-    speed = effective_output_speed(tokens, duration_ms)
-    if prior.get("basis") == "provider" and prior.get("output_tokens_per_second"):
-        speed["provider"] = {
-            key: prior[key]
-            for key in ("basis", "tokens", "window_ms", "output_tokens_per_second")
-            if key in prior
-        }
-    return {**speed, "message_id": message_id, "model": model}
-
-
 def _read_chat_history(
     state: Any,
     address: SessionAddress,
@@ -546,7 +524,6 @@ def _read_chat_history(
         include_summary_state=include_summary_state,
         background_tool_names=COMMAND_STATUS_TOOL_NAMES if before is None else (),
         background_note_marker=COMMAND_STATUS_NOTE_MARKER if before is None else None,
-        lookup_historical_output=lambda candidates: _historical_output_speed(state, candidates),
         skip_unchanged=True,
     )
     subagent_sessions = _subagent_sessions(state, address) if subagent_walk else None

@@ -472,12 +472,8 @@ async def test_completed_response_fallback_normalizes_off_event_loop(
     answer = await build_chat_loop(runtime).send("coder", "Hi", session_id="session-one")
     assert answer.usage is not None
     speed = answer.usage["speed"]
-    assert (
-        speed["tokens"],
-        speed["window_ms"],
-        speed["first_token_ms"],
-        speed["output_tokens_per_second"],
-    ) == (90, 3000, 3000, 30)
+    assert speed["first_token_ms"] == 3000
+    assert "output_tokens_per_second" not in speed
     assert adapter.send_threads == [loop_thread]
     assert adapter.normalize_threads and adapter.normalize_threads != [loop_thread]
 

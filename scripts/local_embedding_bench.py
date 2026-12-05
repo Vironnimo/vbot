@@ -122,7 +122,7 @@ async def _install(executor: LocalEmbeddingExecutor, model: LocalEmbeddingModel)
     if setup.available():
         return {"state": "ready", "seconds": 0.0}
     started = time.perf_counter()
-    status = setup.install()
+    status = await setup.install()
     last = ""
     while status["state"] == "installing":
         progress = status.get("progress")

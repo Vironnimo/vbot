@@ -987,7 +987,7 @@ describe('ChatView Session settings', () => {
         output_tokens_per_second: 75.9,
         tokens: 6707,
         window_ms: 88366,
-        basis: 'effective',
+        basis: 'streaming',
         estimated: true,
         model: 'provider/older',
       };
@@ -1004,7 +1004,7 @@ describe('ChatView Session settings', () => {
       );
       expect(document.querySelector('#app-tooltip').childElementCount).toBe(1);
       expect(tooltipFields()).toEqual([
-        'Effective tokens per second',
+        'Streaming tokens per second',
         '≈75.9',
         'TTFT (Time to First Token)',
         '0.4s',

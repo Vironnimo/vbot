@@ -14,9 +14,8 @@ import json
 import sqlite3
 import threading
 import time
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
 
@@ -38,7 +37,6 @@ from core.usage._repair import next_revision as _revision
 from core.usage._request_usage import (
     TOKEN_COUNTERS,
     bounded_usage_count,
-    historical_output_window,
     last_request_usage,
     normalize_request_usage,
     request_token_count,
@@ -279,7 +277,7 @@ def _usage_fields(value: Mapping[str, Any] | None) -> dict[str, Any]:
 
 
 _SPEED_COUNTS = ("first_token_ms", "first_answer_ms", "duration_ms", "tokens", "window_ms")
-_SPEED_BASES = ("effective", "output", "answer", "provider")
+_SPEED_BASES = ("streaming", "effective", "output", "answer", "provider")
 
 
 def _speed_fields(value: Any) -> dict[str, Any]:
@@ -352,7 +350,7 @@ def _retain_historical_speed(
     if merged.get("historical_request_message_id") not in (None, record["message_id"]):
         return
     speed = merged.get("speed")
-    if isinstance(speed, dict) and speed.get("basis") == "effective":
+    if isinstance(speed, dict) and speed.get("basis") in ("effective", "streaming"):
         return
     if record.get("interrupted") or record.get("terminal_tool_failure"):
         # Some older incomplete answers were settled as completed and even
@@ -989,45 +987,6 @@ class UsageRecorder:
             if len(records) < page_size:
                 return
             position = records[-1].revision
-
-    def latest_historical_output(
-        self, candidates: Iterable[tuple[str, str, str, int]]
-    ) -> tuple[str, str, int, int, dict[str, Any]] | None:
-        """Verified legacy window for the newest eligible visible (call, message, Model)."""
-        database = self.opened_database
-        if database is None or self._protected_history is not None:
-            return None
-        # The newest candidate usually matches. Avoid reading older Session entries
-        # just to fill its batch, then group misses into bounded primary-key lookups.
-        remaining = iter(candidates)
-        batch_size = 1
-        while batch := tuple(islice(remaining, batch_size)):
-            batch_size = 64
-            try:
-                with database.read() as connection:
-                    rows = {
-                        row["id"]: row
-                        for row in connection.execute(
-                            "SELECT id,model,usage_json,duration_ms FROM usage_calls "
-                            "WHERE id IN (SELECT value FROM json_each(?)) "
-                            "AND kind='chat' AND status='completed' AND duration_ms>0",
-                            (json.dumps([call_id for call_id, _, _, _ in batch]),),
-                        )
-                    }
-            except DatabaseUnavailableError:
-                return None
-            for call_id, message_id, model, output_tokens in batch:
-                row = rows.get(call_id)
-                if row is None or row["model"] != model.split("::", 1)[0]:
-                    continue
-                usage = _stored_usage(row["usage_json"])
-                if usage.get("historical_request_message_id") != message_id:
-                    continue
-                window = historical_output_window(usage, row["duration_ms"])
-                if window is not None and window[0] == output_tokens:
-                    prior = usage.get("speed")
-                    return message_id, model, *window, prior if isinstance(prior, dict) else {}
-        return None
 
     def prepare_session_history(self, sessions: ChatSessionManager, *, strict: bool) -> None:
         """Catch up before admitting work, preserving the source if the startup import fails."""

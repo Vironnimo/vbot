@@ -225,7 +225,7 @@ async def test_incremental_maintenance_equals_a_full_rebuild(
     usage = {
         "input_tokens": 100,
         "output_tokens": 10,
-        "speed": {"first_token_ms": 300, "tokens": 8, "window_ms": 200, "basis": "effective"},
+        "speed": {"first_token_ms": 300, "tokens": 8, "window_ms": 200, "basis": "streaming"},
     }
     await _call(ledger, usage, address=alpha.address, run_id="a1", connection_id="chat:plan")
     await _call(ledger, {"input_tokens": 7, "output_tokens": 1}, address=alpha.address)
@@ -410,7 +410,7 @@ async def test_incremental_maintenance_equals_a_full_rebuild(
                 "tokens": 20,
                 "window_ms": 500,
                 "estimated": True,
-                "basis": "effective",
+                "basis": "streaming",
             },
         },
     )

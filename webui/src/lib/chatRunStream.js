@@ -17,7 +17,7 @@ import {
 } from './chatState.js';
 import {
   applyRunContextUsage,
-  updateSessionOutputMeasurements,
+  applyRunOutputMeasurements,
   applyRunTokenUsage,
   CHAT_STATUS_IDLE,
   CHAT_STATUS_RUNNING,
@@ -217,7 +217,7 @@ export function createChatRunStream({
       });
     // The independent semantic projections also win over terminal Usage,
     // which may repeat an earlier step after a failed or cancelled attempt.
-    updateSessionOutputMeasurements(session, state);
+    applyRunOutputMeasurements(session, data.run_id, data.sequence, state);
   }
 
   function attachRunStream(session, run) {

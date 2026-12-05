@@ -44,7 +44,7 @@ from core.utils.http_status import (
     parse_retry_after,
 )
 from core.utils.logging import get_logger
-from core.utils.retry import request_attempt_restarted, retry_async
+from core.utils.retry import request_attempt_restarted, retry_async, stream_packet_received
 from core.utils.tls import shared_ssl_context
 from core.utils.workers import BoundedWorkerPool
 
@@ -906,6 +906,7 @@ async def iter_stream_lines(response: httpx.Response) -> AsyncIterator[str]:
     text_decoder = codecs.getincrementaldecoder("utf-8-sig")(errors="replace")
     line_decoder = _StreamLineDecoder()
     async for chunk in response.aiter_bytes():
+        stream_packet_received()
         for line in line_decoder.decode(text_decoder.decode(chunk)):
             yield line
     for line in line_decoder.decode(text_decoder.decode(b"", final=True)):

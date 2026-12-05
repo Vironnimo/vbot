@@ -1,6 +1,10 @@
 """Disposable aggregate tables maintained by the Statistics rollup owner."""
 
-_SPEED_COLUMNS = """    provider_speed_calls INTEGER NOT NULL,
+_SPEED_COLUMNS = """    effective_speed_calls INTEGER NOT NULL,
+    effective_estimated_speed_calls INTEGER NOT NULL,
+    effective_speed_tokens INTEGER NOT NULL,
+    effective_speed_window_ms INTEGER NOT NULL,
+    provider_speed_calls INTEGER NOT NULL,
     provider_speed_tokens INTEGER NOT NULL,
     provider_speed_window_ms INTEGER NOT NULL,"""
 _COST_COLUMNS = """    reported_nusd INTEGER NOT NULL,

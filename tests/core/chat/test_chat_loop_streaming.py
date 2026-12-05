@@ -334,8 +334,17 @@ async def test_streaming_mode_malformed_tool_arguments_return_tool_failure_and_c
 
 @pytest.mark.asyncio
 async def test_transport_error_after_a_finish_delta_keeps_the_completed_step(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from itertools import count
+    from types import SimpleNamespace
+
+    from core.chat import _output_speed
+
+    ticks = count()
+    monkeypatch.setattr(
+        _output_speed, "time", SimpleNamespace(monotonic=lambda: float(next(ticks)))
+    )
     late_error = NetworkError("missing transport terminator")
     adapter = StubAdapter(
         [],
@@ -351,7 +360,8 @@ async def test_transport_error_after_a_finish_delta_keeps_the_completed_step(
                 late_error,
             ],
             [
-                {"type": "content_delta", "text": "Sunny"},
+                {"type": "content_delta", "text": "Sun"},
+                {"type": "content_delta", "text": "ny"},
                 {"type": "finish", "reason": "stop"},
                 late_error,
             ],
@@ -371,6 +381,7 @@ async def test_transport_error_after_a_finish_delta_keeps_the_completed_step(
 
     messages = history(runtime)
     assert (assistant.content, assistant.interrupted) == ("Sunny", False)
+    assert assistant.usage is not None and assistant.usage["speed"]["output_tokens_per_second"] > 0
     assert persisted_roles(messages) == ["user", "assistant", "tool", "assistant"]
     assert not any(message.interrupted for message in messages if message.role == "assistant")
     assert last_run(runtime).status == RunStatus.COMPLETED

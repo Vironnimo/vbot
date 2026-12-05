@@ -288,6 +288,7 @@ async def consume_stream_response(
             tools_started=tools_started,
         )
         if action is StreamRecoveryAction.ACCEPT_COMPLETE:
+            accumulator.response_completed()
             # The Run keeps the completed response; its terminal line reports the outcome.
             _LOGGER.debug(
                 "Provider stream transport failed after a finish delta; accepted the "
@@ -500,8 +501,6 @@ async def consume_stream_response(
     )
     output_timing = accumulator.output_timing
     if output_timing is not None:
-        # Only a complete response has a speed; the step's preparation turns
-        # these marks into ``usage.speed`` once its output tokens are known.
         assistant_message = replace(
             assistant_message,
             usage={**(assistant_message.usage or {}), STREAM_TIMING_FIELD: output_timing},

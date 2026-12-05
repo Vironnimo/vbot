@@ -215,7 +215,11 @@ class Totals:
         window_ms = self["speed_window_ms"]
         first_token_calls = self["first_token_calls"]
         by_basis = []
-        for basis, prefix in (("effective", ""), ("provider", "provider_")):
+        for basis, prefix in (
+            ("streaming", ""),
+            ("effective", "effective_"),
+            ("provider", "provider_"),
+        ):
             window = self[f"{prefix}speed_window_ms"]
             if window:
                 tokens = self[f"{prefix}speed_tokens"]
@@ -223,8 +227,8 @@ class Totals:
                     {
                         "basis": basis,
                         "calls": self[f"{prefix}speed_calls"],
-                        "estimated_calls": self["estimated_speed_calls"]
-                        if basis == "effective"
+                        "estimated_calls": self[f"{prefix}estimated_speed_calls"]
+                        if basis != "provider"
                         else 0,
                         "tokens": tokens,
                         "window_ms": window,

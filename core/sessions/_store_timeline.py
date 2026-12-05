@@ -6,21 +6,18 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import closing
 from typing import TYPE_CHECKING, Any
 
 from core.chat.errors import ChatSessionError
 from core.sessions import _store_codec, _store_history, _store_lineage, _store_values
 from core.sessions._io import _encode_chat_history_cursor
 from core.sessions._types import (
-    HistoricalOutputLookup,
     JsonObject,
     SessionBackgroundRecord,
     SessionChatHistorySnapshot,
     SessionMessagePage,
 )
 from core.sessions.errors import SessionPageCursorError
-from core.usage import MAX_REQUEST_TOKENS
 
 if TYPE_CHECKING:
     from core.sessions._store_lineage import ViewRange
@@ -61,76 +58,34 @@ def _can_append(state: sqlite3.Row, after: tuple[str, int] | None) -> bool:
     )
 
 
-def _output_measurement_rows(
+def _latest_output_row(
     connection: sqlite3.Connection, ranges: Sequence[ViewRange]
-) -> dict[str, sqlite3.Row]:
-    """Read the latest speed and latency independently from the full current view.
-
-    Select only identity and Usage extras, never Assistant bodies or Tool
-    payloads. The JSON predicates narrow candidates; Chat owns their public
-    measurement projection.
-    """
-    rate = "json_extract(a.usage_extra_json, '$.speed.output_tokens_per_second')"
-    latency = "json_extract(a.usage_extra_json, '$.speed.first_token_ms')"
-    speed_valid = (
-        "json_type(a.usage_extra_json, '$.speed.output_tokens_per_second') IN ('integer', 'real') "
-        "AND json_extract(a.usage_extra_json, '$.speed.basis') = 'effective' "
-        "AND NOT (COALESCE(json_type(a.usage_extra_json, '$.speed.tokens'), '') "
-        "IN ('integer','real') "
-        f"AND json_extract(a.usage_extra_json, '$.speed.tokens') > {MAX_REQUEST_TOKENS}) "
-        f"AND {rate} > 0 AND {rate} < 1e999"
-    )
-    latency_valid = (
-        "json_type(a.usage_extra_json, '$.speed.first_token_ms') IN ('integer', 'real') "
-        f"AND {latency} >= 0 AND {latency} < 1e999"
-    )
-    # Read each Assistant record at most once until both independent measurements
-    # have a source; other message roles never enter the scan.
-    sql = (
-        "SELECT e.seq, e.model, e.entry_id, a.usage_extra_json, "
-        f"({speed_valid}) AS has_speed, ({latency_valid}) AS has_latency "
-        "FROM entries AS e INDEXED BY entries_by_role "
-        "CROSS JOIN assistant_entries AS a ON a.entry_key = e.entry_key "
-        f"WHERE {_store_lineage.range_predicate()} AND e.role = 'assistant' "
-        f"AND a.usage_present = 1 AND (({speed_valid}) OR ({latency_valid})) "
-        "ORDER BY e.seq DESC"
-    )
-    result: dict[str, sqlite3.Row] = {}
+) -> sqlite3.Row | None:
     for span in reversed(ranges):
-        with closing(connection.execute(sql, _store_lineage.range_params(span))) as rows:
-            for row in rows:
-                if row["has_speed"]:
-                    result.setdefault("output_speed", row)
-                if row["has_latency"]:
-                    result.setdefault("output_latency", row)
-                if len(result) == 2:
-                    return result
-    return result
-
-
-def _historical_output_candidates(
-    connection: sqlite3.Connection,
-    ranges: Sequence[ViewRange],
-    measured: sqlite3.Row | None,
-) -> Iterator[tuple[str, str, str, int]]:
-    """Visit eligible visible identities newest first, stopping when the ledger finds a match."""
-    from core.chat._output_speed import MIN_FOOTER_OUTPUT_TOKENS
-
-    lower = int(measured["seq"]) + 1 if measured is not None else 0
-    for span in reversed(_store_lineage.clip(ranges, lower, _store_lineage.MAX_SEQ)):
-        rows = connection.execute(
-            "SELECT e.entry_id,e.model,a.output_tokens,json_extract(a.usage_extra_json,'$.usage_call_id') AS call_id "
-            "FROM entries e CROSS JOIN assistant_entries a ON a.entry_key=e.entry_key "
-            f"WHERE {_store_lineage.range_predicate()} AND e.role='assistant' AND e.model IS NOT NULL "
-            "AND a.interrupted=0 AND a.output_tokens BETWEEN ? AND ? "
-            "AND a.output_tokens_estimated IS NOT 1 "
-            "AND json_type(a.usage_extra_json,'$.last_request_usage') IS NULL "
-            "AND json_extract(a.usage_extra_json,'$.speed.basis') IS NOT 'effective' "
-            "AND json_type(a.usage_extra_json,'$.usage_call_id')='text' ORDER BY e.seq DESC",
-            (*_store_lineage.range_params(span), MIN_FOOTER_OUTPUT_TOKENS, MAX_REQUEST_TOKENS),
-        )
-        for row in rows:
-            yield row["call_id"], row["entry_id"], row["model"], row["output_tokens"]
+        row = connection.execute(
+            "SELECT e.seq, e.model, e.entry_id, a.usage_extra_json FROM entries AS e INDEXED BY entries_by_role "
+            "JOIN assistant_entries AS a ON a.entry_key=e.entry_key "
+            f"WHERE {_store_lineage.range_predicate()} AND e.role='assistant' AND e.programmatic=0 "
+            "ORDER BY e.seq DESC LIMIT 1",
+            _store_lineage.range_params(span),
+        ).fetchone()
+        if row is not None:
+            # A later Run can end while waiting for its Model, without writing
+            # an Assistant entry. Its terminal timing closes the previous sample.
+            later = _store_lineage.ordered_rows(
+                connection,
+                ranges,
+                columns="e.seq",
+                lower=int(row["seq"]) + 1,
+                where="e.role='run_summary' AND EXISTS (SELECT 1 FROM runs AS r "
+                "WHERE r.run_key=e.run_key AND (r.completion_reason='process_restart' OR "
+                "json_extract(r.timing_extra_json,'$.last_model_request_unanswered')=1))",
+                descending=True,
+                limit=1,
+                role_index=True,
+            )
+            return None if later else row
+    return None
 
 
 def _editable(batch: _store_codec.EntryBatch, row: sqlite3.Row, takeover_seq: int) -> bool:
@@ -403,7 +358,6 @@ def chat_history_snapshot(
     skip_unchanged: bool = False,
     include_inherited: bool = True,
     include_summary_state: bool = True,
-    lookup_historical_output: HistoricalOutputLookup | None = None,
 ) -> Callable[[], SessionChatHistorySnapshot]:
     """Read one WebUI history projection of the current view from a single snapshot.
 
@@ -518,25 +472,13 @@ def chat_history_snapshot(
                 complete_runs=complete_runs,
                 include_inherited=include_inherited,
                 include_summary_state=include_summary_state,
-                lookup_historical_output=lookup_historical_output,
             )
     editable = _editable_sequences(connection, full_view, batch)
     if include_summary_state:
         usage = _store_history.session_usage(connection, state)
         context = _store_history.context_batch(connection, full_view)
         run_usage = _store_history.latest_run_usage(connection, full_view, context)
-        output_rows = _output_measurement_rows(connection, full_view)
-        historical_speed = (
-            lookup_historical_output(
-                _historical_output_candidates(
-                    connection, full_view, output_rows.get("output_speed")
-                )
-            )
-            if lookup_historical_output is not None
-            and before_message_id is None
-            and before_sequence is None
-            else None
-        )
+        output_row = _latest_output_row(connection, full_view)
         background = _background_records(
             connection,
             ranges,
@@ -546,22 +488,23 @@ def chat_history_snapshot(
             upper=through,
         )
     else:
-        usage, run_usage, historical_speed = {}, None, None
-        context, output_rows, background = _store_codec.EntryBatch([]), {}, []
+        usage, run_usage = {}, None
+        context, output_row, background = _store_codec.EntryBatch([]), None, []
     has_newer = through < int(state["next_seq"])
     runs = _page_runs(connection, ranges, batch, through=through, incremental=incremental)
 
     def decode() -> SessionChatHistorySnapshot:
         from core.chat import output_measurements
 
-        output = {
-            name: output_measurements(
-                json.loads(row["usage_extra_json"]),
-                model=row["model"],
-                message_id=row["entry_id"],
-            ).get(name)
-            for name, row in output_rows.items()
-        }
+        output = (
+            output_measurements(
+                json.loads(output_row["usage_extra_json"] or "{}"),
+                model=output_row["model"],
+                message_id=output_row["entry_id"],
+            )
+            if output_row is not None
+            else {}
+        )
         return SessionChatHistorySnapshot(
             page=SessionMessagePage(
                 messages=tuple(batch.messages()),
@@ -587,7 +530,7 @@ def chat_history_snapshot(
             incremental=incremental,
             has_newer=has_newer,
             runs=runs,
-            output_speed=historical_speed or output.get("output_speed"),
+            output_speed=output.get("output_speed"),
             output_latency=output.get("output_latency"),
         )
 

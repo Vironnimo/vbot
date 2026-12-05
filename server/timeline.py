@@ -291,15 +291,22 @@ async def _timeline_snapshot(state: Any, run: Run, *, child_limit: int) -> JsonO
             from core.chat import output_measurements
 
             output: JsonObject = {}
-            for message in messages:
-                if message.role == "assistant":
-                    output.update(
-                        output_measurements(
-                            message.usage,
-                            model=message.model,
-                            message_id=message.id,
-                        )
+            for message in reversed(messages):
+                if message.role == "run_summary" and (
+                    (message.timing or {}).get("last_model_request_unanswered")
+                    or message.completion_reason == "process_restart"
+                ):
+                    output.update(output_speed=None, output_latency=None)
+                    break
+                if message.role == "assistant" and not message.programmatic:
+                    measurement = output_measurements(
+                        message.usage, model=message.model, message_id=message.id
                     )
+                    output.update(
+                        output_speed=measurement.get("output_speed"),
+                        output_latency=measurement.get("output_latency"),
+                    )
+                    break
             items = _run_history_items(
                 messages,
                 run.id,

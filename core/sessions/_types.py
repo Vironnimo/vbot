@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import timedelta
 from enum import Enum
@@ -18,7 +18,6 @@ if TYPE_CHECKING:
 
 JsonObject = dict[str, Any]
 # Visible candidates, newest first: (Usage call id, message id, Model, reported output count).
-HistoricalOutputLookup = Callable[[Iterable[tuple[str, str, str, int]]], JsonObject | None]
 
 
 @dataclass(frozen=True)

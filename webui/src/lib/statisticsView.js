@@ -442,6 +442,7 @@ export function formatOutputSpeed(rate, locale = 'en') {
 }
 
 export function outputSpeedBasisLabel(basis) {
+  if (basis === 'streaming') return t('statistics.usage.speedStreaming');
   if (basis === 'effective') return t('statistics.usage.speedEffective');
   if (basis === 'provider') return t('statistics.usage.speedProvider');
   return t('statistics.usage.speedUnknown');
@@ -449,7 +450,7 @@ export function outputSpeedBasisLabel(basis) {
 
 export function formatMeasuredOutputSpeed(measurement, locale = 'en') {
   if (
-    !['effective', 'provider'].includes(measurement?.basis) ||
+    !['streaming', 'effective', 'provider'].includes(measurement?.basis) ||
     finite(measurement?.output_tokens_per_second) === null
   )
     return EM_DASH;
@@ -489,7 +490,9 @@ export function outputSpeedTooltip(measurement, locale = 'en') {
         ? t('statistics.usage.providerSpeedHint')
         : measurement.basis === 'effective'
           ? t('statistics.usage.effectiveSpeedHint')
-          : t('statistics.usage.unknownSpeedHint'),
+          : measurement.basis === 'streaming'
+            ? t('statistics.usage.streamingSpeedHint')
+            : t('statistics.usage.unknownSpeedHint'),
     rows,
   };
 }

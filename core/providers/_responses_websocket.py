@@ -59,7 +59,7 @@ from core.providers.errors import (
 )
 from core.providers.http import _REQUEST_BODY_WORKERS
 from core.utils.logging import get_logger
-from core.utils.retry import request_attempt_restarted
+from core.utils.retry import request_attempt_restarted, stream_packet_received
 from core.utils.tls import shared_ssl_context
 
 if TYPE_CHECKING:
@@ -1182,6 +1182,7 @@ class ResponsesWebSocket:
                 await send_result
             while True:
                 raw_frame = await pooled.websocket.recv()
+                stream_packet_received()
                 if isinstance(raw_frame, bytes):
                     frame_text = raw_frame.decode("utf-8", errors="replace")
                 elif isinstance(raw_frame, str):

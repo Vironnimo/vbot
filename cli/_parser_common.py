@@ -438,8 +438,8 @@ STATISTICS_HELP = {
     "overview": "Show cost, tokens, cache, Run outcomes, leaders, and insights",
     "usage": (
         "Show cost and tokens by Model, Provider, Agent, Project, origin, and kind; "
-        "Model and Provider rows include effective speed, Provider decode speed and first-token "
-        "median, p95, and average"
+        "Model and Provider rows include streaming speed, throughput including wait, "
+        "Provider decode speed and first-token median, p95, and average"
     ),
     "runs": "Show Run outcomes, duration and cost percentiles, and notable Runs",
     "compactions": "Show checkpoint counts, reclaimed context, Strategies, and top Sessions",

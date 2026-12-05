@@ -272,7 +272,7 @@ function makeUsageSection(overrides = {}) {
           output_tokens_per_second: 40,
           speed_by_basis: [
             {
-              basis: 'effective',
+              basis: 'streaming',
               calls: 10,
               estimated_calls: 1,
               tokens: 20_000,
@@ -298,7 +298,7 @@ function makeUsageSection(overrides = {}) {
           output_tokens_per_second: 50,
           speed_by_basis: [
             {
-              basis: 'effective',
+              basis: 'streaming',
               output_tokens_per_second: 50,
               calls: 1,
               estimated_calls: 0,

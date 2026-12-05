@@ -575,7 +575,7 @@ describe('StatisticsView', () => {
     expect(breakdown().textContent).toContain('≈40 tok/s');
     expect(breakdown().textContent).toContain('80 tok/s');
     expect(breakdown().textContent).toContain(
-      t('statistics.usage.speedEffective'),
+      t('statistics.usage.speedStreaming'),
     );
     expect(breakdown().textContent).toContain(
       t('statistics.usage.speedProvider'),
