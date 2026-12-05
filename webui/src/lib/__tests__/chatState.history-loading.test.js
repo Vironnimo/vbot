@@ -1244,7 +1244,12 @@ describe('Run recovery', () => {
     ).resolves.toBe(true);
 
     expect(sessionState.status).toBe('idle');
-    // History now carries the Run; no live projection remains.
+    // Complete idle History owns the Run and its measurements. Late stream
+    // callbacks can no longer replace them with an older snapshot.
+    expect(runStream.closeSubscriptionFor).toHaveBeenCalledWith(
+      sessionState.key,
+    );
+    expect(sessionState.currentRun).toBeNull();
     expect(
       visibleTimelineItemsForRender(sessionState).some(
         (item) => item.source === 'live',
