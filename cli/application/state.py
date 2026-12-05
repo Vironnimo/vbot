@@ -466,6 +466,8 @@ class Operation:
     worker_created: float | None = None
     release_version: str | None = None
     reviewed_version_id: str | None = None
+    candidate_manifest_sha256: str | None = None
+    candidate_receipt_sha256: str | None = None
     rollback: bool = False
     rollback_source: str | None = None
     restore_snapshot: str | None = None
@@ -483,6 +485,8 @@ class Operation:
         # Admission prevents predecessor hosts from rewriting this sidecar.
         labels = {name: value.pop(name) for name in _OPERATION_DETAILS}
         labels["reviewed_version_id"] = value.pop("reviewed_version_id")
+        labels["candidate_manifest_sha256"] = value.pop("candidate_manifest_sha256")
+        labels["candidate_receipt_sha256"] = value.pop("candidate_receipt_sha256")
         write_json(contained(install.root, f"operations/details/{safe_id(self.id)}.json"), labels)
         # Ordinary updates retain the original record shape. Explicit switches
         # also mark their target intent in the root record's schema version.
@@ -608,6 +612,16 @@ def load_operation(install: Installation, operation_id: str) -> Operation:
             value[name] = label
         if labels.get("reviewed_version_id") is not None:
             value["reviewed_version_id"] = safe_id(labels["reviewed_version_id"])
+        manifest_sha256 = labels.get("candidate_manifest_sha256")
+        if manifest_sha256 is not None:
+            if not isinstance(manifest_sha256, str) or not re.fullmatch(
+                r"[0-9a-f]{64}", manifest_sha256
+            ):
+                raise ApplicationError("Invalid update candidate manifest digest")
+            value["candidate_manifest_sha256"] = manifest_sha256
+        receipt_sha256 = labels.get("candidate_receipt_sha256")
+        if isinstance(receipt_sha256, str) and re.fullmatch(r"[0-9a-f]{64}", receipt_sha256):
+            value["candidate_receipt_sha256"] = receipt_sha256
         release_version = labels.get("release_version")
         if release_version is not None:
             if not isinstance(release_version, str):

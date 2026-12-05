@@ -218,23 +218,47 @@ def test_a_prepared_version_is_selected_in_place_and_a_repeat_joins_it(
     monkeypatch.setattr(operations, "worker_alive", lambda _operation: True)
 
     accepted = operations.request_update(
-        install, prepared_version="rel_prepared", release_version=release_version
+        install,
+        prepared_version="rel_prepared",
+        release_version=release_version,
+        prepared_manifest_sha256="b" * 64,
+        prepared_receipt_sha256="d" * 64,
     )
 
     assert (accepted.package, accepted.local_package) == (str(prepared.resolve()), True)
     assert load_operation(install, accepted.id).release_version == release_version
+    assert load_operation(install, accepted.id).candidate_manifest_sha256 == "b" * 64
+    assert load_operation(install, accepted.id).candidate_receipt_sha256 == "d" * 64
     assert not (tmp_path / "staging").exists()
     assert (
         operations.request_update(
-            install, prepared_version="rel_prepared", release_version=release_version
+            install,
+            prepared_version="rel_prepared",
+            release_version=release_version,
+            prepared_manifest_sha256="b" * 64,
+            prepared_receipt_sha256="d" * 64,
         ).id
         == accepted.id
     )
     with pytest.raises(ApplicationError, match="different options"):
         operations.request_update(install)
+    with pytest.raises(ApplicationError, match="different options"):
+        operations.request_update(
+            install,
+            prepared_version="rel_prepared",
+            release_version=release_version,
+            prepared_manifest_sha256="c" * 64,
+        )
     assert spawned == [accepted.id]
     with pytest.raises(ApplicationError):
         operations.request_update(install, prepared_version="rel_retired")
+    details = install.root / "operations" / "details" / f"{accepted.id}.json"
+    record = json.loads(details.read_text(encoding="utf-8"))
+    record["candidate_receipt_sha256"] = "unreadable"
+    details.write_text(json.dumps(record), encoding="utf-8")
+    persisted = load_operation(install, accepted.id)
+    assert persisted.candidate_manifest_sha256 == "b" * 64
+    assert persisted.candidate_receipt_sha256 is None
 
 
 @pytest.mark.parametrize("release_version", [None, "v1.2.3"])

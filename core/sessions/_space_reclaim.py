@@ -3,11 +3,20 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import sqlite3
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from core.database import DatabaseUnavailableError, is_wal_reset_vulnerable
-from core.database.space import passive_checkpoint
+from core.database.space import (
+    compaction_needed,
+    compaction_needed_on_disk,
+    compaction_pending,
+    passive_checkpoint,
+)
+from core.database.spec import SPACE_COMPACTION_VERSION_KEY
+from core.utils.atomic import atomic_write_text
 from core.utils.logging import get_logger
 
 if TYPE_CHECKING:
@@ -18,6 +27,64 @@ _IDLE_SECONDS = 60.0
 _BETWEEN_BATCHES_SECONDS = 0.5
 _WRITER_PATIENCE_SECONDS = 0.05
 _BATCH_BYTES = 1024**2
+
+
+def update_compaction_needed(connection: sqlite3.Connection) -> bool:
+    if not compaction_needed(connection):
+        return False
+    if (
+        compaction_pending(connection)
+        or connection.execute("PRAGMA auto_vacuum").fetchone()[0] != 2
+    ):
+        return True
+    if connection.execute(
+        "SELECT 1 FROM kernel_meta WHERE key = ?", (SPACE_COMPACTION_VERSION_KEY,)
+    ).fetchone():
+        return True
+    # Before activation tracked it, this combination came from creating a
+    # current database or completing the one-time manual conversion. Startup
+    # alone did not set incremental mode or remove the former embedded index.
+    migrations = connection.execute(
+        "SELECT COUNT(*) FROM kernel_migrations WHERE name IN "
+        "('sessions.0029_zstd_payloads', 'sessions.0030_external_search_index')"
+    ).fetchone()[0]
+    legacy_search = connection.execute(
+        "SELECT 1 FROM sqlite_schema WHERE name IN "
+        "('entries_fts', 'entries_fts_trigram', 'entries_fts_folded') LIMIT 1"
+    ).fetchone()
+    return migrations != 2 or legacy_search is not None
+
+
+def update_compaction_needed_on_disk(data_dir: Path) -> bool:
+    """Inspect Session SQLite metadata without opening the database for writing."""
+    return compaction_needed_on_disk(data_dir / "sessions.db", update_compaction_needed)
+
+
+def _update_compaction_path(data_dir: Path) -> Path:
+    return data_dir / "runtime" / "session-compaction.json"
+
+
+def record_update_compaction(data_dir: Path, operation_id: str, message: str) -> None:
+    """Keep the last activation's outcome outside the data it may roll back."""
+    atomic_write_text(
+        _update_compaction_path(data_dir),
+        json.dumps({"operation_id": operation_id, "message": message}, ensure_ascii=False) + "\n",
+    )
+
+
+def last_update_compaction(data_dir: Path, operation_id: str | None = None) -> str | None:
+    """Read the last outcome, optionally scoped to the operation reporting it."""
+    try:
+        with _update_compaction_path(data_dir).open("rb") as stream:
+            value = json.loads(stream.read(4096))
+    except OSError, ValueError, RecursionError:
+        return None
+    if not isinstance(value, dict) or (
+        operation_id is not None and value.get("operation_id") != operation_id
+    ):
+        return None
+    message = value.get("message")
+    return message if isinstance(message, str) else None
 
 
 async def reclaim_session_space(database: Database) -> None:

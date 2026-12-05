@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from cli.application import worker
+from cli.application import session_compaction, worker
 from cli.application.state import (
     ApplicationError,
     Installation,
@@ -362,8 +362,9 @@ def test_a_server_the_update_cannot_stop_normally_fails_it_before_anything_chang
     assert calls == []
 
 
+@pytest.mark.parametrize("compaction_due", [False, True])
 def test_a_stopped_server_is_neither_stopped_nor_started_by_the_update(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, compaction_due: bool
 ):
     install = _install(tmp_path)
     _server_data(install)
@@ -373,12 +374,29 @@ def test_a_stopped_server_is_neither_stopped_nor_started_by_the_update(
     calls: list[object] = []
     _patch_server_update(monkeypatch, install)
     monkeypatch.setattr(worker.processes, "server_state", lambda _install, **_kwargs: "absent")
+    expected_timeout = (
+        session_compaction.EXTENDED_VERIFICATION_SECONDS
+        if compaction_due
+        else session_compaction.NORMAL_VERIFICATION_SECONDS
+    )
+    monkeypatch.setattr(session_compaction, "verification_timeout", lambda *_args: expected_timeout)
 
     def stop(_install, **_kwargs):
         calls.append("stop")
         return _ok()
 
-    def start(_install, *, version_id=None, verification=False, breakaway=True):
+    def start(
+        _install,
+        *,
+        version_id=None,
+        verification=False,
+        breakaway=True,
+        timeout=session_compaction.NORMAL_VERIFICATION_SECONDS,
+    ):
+        progress = load_operation(install, operation.id)
+        assert progress.phase == "activating"
+        assert ("Session database" in progress.message) is compaction_due
+        assert timeout == expected_timeout
         calls.append((version_id, verification))
         return _ok()
 

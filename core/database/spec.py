@@ -23,6 +23,10 @@ HELD_CAPTURE: SnapshotCapture = "held"
 ANCHOR_CAPTURE: SnapshotCapture = "anchor"
 TRAILING_CAPTURE: SnapshotCapture = "trailing"
 
+# The physical compaction contract of specs that opt into incremental vacuum.
+SPACE_COMPACTION_VERSION = "1"
+SPACE_COMPACTION_VERSION_KEY = "space_compaction_version"
+
 #: The SQLite ``application_id`` of every vBot database family: "VB" plus two
 #: letters. Every Extension database shares one id; ``kernel_meta`` names it.
 #: Retired ids are never reused: 0x56425256 (VBRV) named the separate Recall

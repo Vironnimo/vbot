@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import replace
 from pathlib import Path
@@ -104,11 +105,18 @@ def test_prepared_release_activation_keeps_the_explicit_selection(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     install = _install(tmp_path)
+    root = install.version("rel_selected")
+    root.mkdir()
+    content = b'{"version":"1.2.2"}'
+    (root / "release.json").write_bytes(content)
+    manifest_sha256 = hashlib.sha256(content).hexdigest()
     prepared = Operation(
         id="upd_prepared",
         phase="prepared",
         candidate_version="rel_selected",
         release_version="1.2.2",
+        candidate_manifest_sha256=manifest_sha256,
+        candidate_receipt_sha256="c" * 64,
     )
     prepared.save(install)
     captured: list[dict[str, object]] = []
@@ -125,6 +133,8 @@ def test_prepared_release_activation_keeps_the_explicit_selection(
     assert run(["update", "activate", prepared.id, "--detach"]) == 0
     assert len(captured) == 1
     assert captured[0]["prepared_version"] == "rel_selected"
+    assert captured[0]["prepared_manifest_sha256"] == manifest_sha256
+    assert captured[0]["prepared_receipt_sha256"] == "c" * 64
     assert captured[0]["release_version"] == "1.2.2"
     assert captured[0]["package"] is None
     assert captured[0]["restart"] is True

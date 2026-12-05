@@ -141,13 +141,14 @@ _PAYLOAD_TABLES = (
 
 
 def compress_legacy_batch(
-    connection: sqlite3.Connection, cursor: CompressionCursor | None = None, *, limit: int = 64
+    connection: sqlite3.Connection, cursor: CompressionCursor | None = None, *, limit: int = 256
 ) -> tuple[CompressionCursor | None, int]:
     """Compress up to ``limit`` existing rows in the caller's offline transaction.
 
-    The cursor is a scan position. A null result finishes the scan, including
-    tables whose legacy rows were small or incompressible. It can start again
-    after interruption without rewriting already compressed fields.
+    Stop early when one batch reaches the text budget. The cursor is a scan
+    position. A null result finishes the scan, including tables whose legacy
+    rows were small or incompressible. It can start again after interruption
+    without rewriting already compressed fields.
     """
     if limit <= 0:
         raise ValueError("the compression batch size must be positive")
@@ -157,8 +158,9 @@ def compress_legacy_batch(
     predicates = []
     args = []
     if table.name == "entry_text":
-        source += " JOIN entries AS e ON e.entry_key = t.entry_key"
-        predicates.append("e.role = 'tool'")
+        # Walk the narrow entry keys first and look up payload rows for Tools.
+        source = "entries AS t CROSS JOIN entry_text AS payload ON payload.entry_key = t.entry_key"
+        predicates.append("t.role = 'tool'")
     if current.after_key is not None:
         predicates.append(f"t.{table.key} > ?")
         args.append(current.after_key)

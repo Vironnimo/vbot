@@ -12,6 +12,7 @@ from core.database import DatabaseHealth
 from core.database.recovery import latest_restore_id
 from core.database.space import compaction_pending
 from core.sessions import _store_fts
+from core.sessions._space_reclaim import last_update_compaction, update_compaction_needed
 from core.sessions.errors import FtsHealth, SessionStoreCorruptError
 from core.utils.timestamps import utc_now_timestamp
 
@@ -106,6 +107,8 @@ class SessionHealth:
                 "free_bytes": int(connection.execute("PRAGMA freelist_count").fetchone()[0])
                 * int(connection.execute("PRAGMA page_size").fetchone()[0]),
                 "compaction_pending": compaction_pending(connection),
+                "update_compaction_needed": update_compaction_needed(connection),
+                "last_update_compaction": last_update_compaction(self._data_dir),
                 "fts": {
                     "state": reported.state,
                     "reason": reported.reason,

@@ -174,6 +174,14 @@ def main(argv: list[str] | None = None) -> None:
     # Before containment, which nests this process in a Job of its own.
     enclosing_job = _enclosing_foreign_job()
     activate_process_containment()
+    if args.verification_only:
+        from cli.application.session_compaction import compact_during_verification
+        from cli.application.state import ApplicationError
+
+        try:
+            compact_during_verification(config.data_dir, server_bind["listen_port"])
+        except (ApplicationError, OSError, ValueError) as exc:
+            _refuse_start(str(exc))
     with (
         ExitStack() as after_server_exit,
         server_control_claim(config.data_dir, server_bind["listen_port"]) as previous,

@@ -14,14 +14,21 @@ from core.database import (
     DatabaseCorruptError,
     DatabaseUnavailableError,
     capture_update_checkpoint,
+    create_update_snapshot,
     find_update_snapshot,
     list_data_snapshots,
     open_database,
+    read_marker,
+    snapshot_root,
 )
 from core.database import _snapshot_source as snapshot_source
 from core.database import _update_checkpoint as checkpoint_module
 from core.database._snapshot_retention import retained_snapshot_id
-from core.database.update_rollback import data_changed_since, has_raw_update_checkpoint
+from core.database.update_rollback import (
+    data_changed_since,
+    has_raw_update_checkpoint,
+    update_checkpoint_member_identity,
+)
 from tests.core.database.database_test_support import add_note, notes_spec, write_document
 
 
@@ -30,6 +37,37 @@ def _closed_database(data_dir: Path, name: str = "notes") -> Path:
     with closing(open_database(spec)) as database:
         add_note(database, f"before update in {name}")
     return spec.path
+
+
+@pytest.mark.parametrize("raw", [False, True], ids=["verified", "raw"])
+def test_activation_requires_an_intact_checkpoint_member(data_dir: Path, raw: bool) -> None:
+    _closed_database(data_dir)
+    capture = capture_update_checkpoint if raw else create_update_snapshot
+    snapshot = capture(data_dir, operation_id="upd_candidate")
+    assert snapshot is not None and snapshot.raw is raw
+    marker = read_marker(data_dir)
+    assert marker is not None
+    assert (
+        update_checkpoint_member_identity(
+            data_dir, snapshot.operation_id, snapshot.snapshot_id, "notes"
+        )
+        == marker.databases["notes"].database_id
+    )
+
+    directory = (
+        checkpoint_module.raw_update_checkpoint_path(data_dir, snapshot.snapshot_id)
+        if raw
+        else snapshot_root(data_dir) / snapshot.snapshot_id
+    )
+    member = directory / "notes.db"
+    with member.open("r+b") as stream:
+        stream.truncate(member.stat().st_size - 1)
+    assert (
+        update_checkpoint_member_identity(
+            data_dir, snapshot.operation_id, snapshot.snapshot_id, "notes"
+        )
+        is None
+    )
 
 
 @pytest.mark.durable

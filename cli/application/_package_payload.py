@@ -118,7 +118,7 @@ def zip_members(
     return members, size
 
 
-def unpack_manifest(bundle: ZipFile, member: ZipInfo, target: Path) -> None:
+def unpack_manifest(bundle: ZipFile, member: ZipInfo, target: Path) -> bytes:
     if member.file_size > MAX_MANIFEST_BYTES:
         raise ApplicationError("Release manifest exceeds the size limit")
     content = bundle.read(member)
@@ -129,6 +129,7 @@ def unpack_manifest(bundle: ZipFile, member: ZipInfo, target: Path) -> None:
             output.write(content)
     except OSError as exc:
         raise PackageWriteError(target, exc) from exc
+    return content
 
 
 def _mkdir(target: Path) -> None:

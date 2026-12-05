@@ -22,8 +22,8 @@ from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from cli.application.packages import (
-    digest,
     newer_published_release,
+    read_bound_manifest,
     selected_published_release,
     version_label,
 )
@@ -216,6 +216,7 @@ def review(
     *,
     selected: str | None = None,
     prepared: str | None = None,
+    prepared_manifest_sha256: str | None = None,
     offered: str | None = None,
     activation: bool = True,
 ) -> tuple[list[changelog.Release], str | None]:
@@ -223,6 +224,19 @@ def review(
     install = _current(install)
     if offered is not None:
         return _review_offer(install, offered, read(install), activation=activation), offered
+    if prepared is not None and prepared_manifest_sha256 is not None:
+        root = install.version(prepared)
+        manifest = read_bound_manifest(root, prepared_manifest_sha256)
+        if not install.release_public_key or manifest.get("channel") != "release":
+            return [], None
+        try:
+            return _verified_bundled_notes(install, root, False, manifest=manifest), None
+        except ApplicationError:
+            raise
+        except (KeyError, OSError, TypeError, ValueError) as error:
+            raise ApplicationError(
+                "Could not verify the prepared update's release notes"
+            ) from error
     if not install.release_public_key:
         return [], None
     if prepared or selected:
@@ -307,29 +321,51 @@ def _bundled_offer_notes(
 
 
 def _verified_bundled_notes(
-    install: Installation, root: Path, notes_expected: bool
+    install: Installation,
+    root: Path,
+    notes_expected: bool,
+    *,
+    manifest: dict[str, Any] | None = None,
 ) -> list[changelog.Release]:
-    manifest = read_json(root / "release.json", limit=32 * 1024**2)
-    active = read_json(install.version() / "release.json", limit=32 * 1024**2)
-    lower = changelog.version_key(active["version"])
-    upper = changelog.version_key(manifest["version"])
+    if manifest is None:
+        manifest = read_json(root / "release.json", limit=32 * 1024**2)
     prefix = "app/changelog/"
+    members = {
+        member: expected
+        for member, expected in manifest.get("files", {}).items()
+        if member.startswith(prefix) and member.endswith(".md")
+    }
+    if not members and not notes_expected:
+        return []
+    active = read_json(install.version() / "release.json", limit=32 * 1024**2)
+    lower = _notice_version(active.get("version"))
+    upper = _notice_version(manifest.get("version"))
     notes: list[changelog.Release] = []
-    for member, expected in manifest["files"].items():
-        if not member.startswith(prefix) or not member.endswith(".md"):
-            continue
+    for member, expected in members.items():
         version = member.removeprefix(prefix).removesuffix(".md")
-        if not lower < changelog.version_key(version) <= upper:
+        key = changelog.version_key(version)
+        if (lower is not None and key <= lower) or (upper is not None and key > upper):
             continue
         path = contained(root, member)
-        if digest(path) != expected:
+        with path.open("rb") as handle:
+            data = handle.read(changelog.MAX_BYTES + 1)
+        if len(data) > changelog.MAX_BYTES or hashlib.sha256(data).hexdigest() != expected:
             raise ApplicationError("The prepared update's release notes changed after verification")
-        notes.append(changelog.read_release(path.parent, version))
-    if notes_expected and not any(note["version"] == manifest["version"] for note in notes):
+        notes.append(changelog.parse_release(data.decode("utf-8"), version))
+    if notes_expected and not any(note["version"] == manifest.get("version") for note in notes):
         raise ApplicationError("The prepared release is missing its advertised release notes")
     return sorted(
         notes, key=lambda release: changelog.version_key(release["version"]), reverse=True
     )
+
+
+def _notice_version(version: object) -> tuple[int, ...] | None:
+    if isinstance(version, str):
+        try:
+            return changelog.version_key(version)
+        except ValueError:
+            return None
+    return None
 
 
 def _notes_for_version(install: Installation, version: str) -> list[changelog.Release]:

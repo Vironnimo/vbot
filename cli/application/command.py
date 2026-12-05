@@ -532,6 +532,8 @@ def _dispatch_installed(
             return 1 if failed else 0
         package: Path | None = None
         prepared_version: str | None = None
+        prepared_manifest_sha256: str | None = None
+        prepared_receipt_sha256: str | None = None
         release_version = (
             args.update_action if args.update_action not in {None, "status", "activate"} else None
         )
@@ -540,6 +542,8 @@ def _dispatch_installed(
             if prepared is None or prepared.phase != "prepared" or not prepared.candidate_version:
                 raise ApplicationError("Select a prepared update operation to activate")
             prepared_version = prepared.candidate_version
+            prepared_manifest_sha256 = prepared.candidate_manifest_sha256
+            prepared_receipt_sha256 = prepared.candidate_receipt_sha256
             release_version = prepared.release_version
         elif args.package:
             package = Path(args.package)
@@ -555,6 +559,7 @@ def _dispatch_installed(
                 install,
                 selected=release_version,
                 prepared=prepared_version,
+                prepared_manifest_sha256=prepared_manifest_sha256,
                 activation=not args.no_restart,
             )
             if reviewed is not None:
@@ -566,6 +571,8 @@ def _dispatch_installed(
             install,
             package=package,
             prepared_version=prepared_version,
+            prepared_manifest_sha256=prepared_manifest_sha256,
+            prepared_receipt_sha256=prepared_receipt_sha256,
             restart=not args.no_restart,
             handoff_token=handoff,
             **options,
