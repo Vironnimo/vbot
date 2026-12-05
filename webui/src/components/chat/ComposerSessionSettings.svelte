@@ -13,9 +13,9 @@
   //   the row names the Model by its catalog name, the tooltip by its id.
   // - Thinking effort: Provider default or a level the effective Model
   //   offers; hidden for a Model without reasoning.
-  // - Output speed: the row shows the rate, its tooltip also the request
-  //   latency. Both are independent server projections, so latency alone
-  //   takes the rate's place until a step has a measurable rate.
+  // - Output speed: keep the last measured rate across requests. Until the
+  //   first rate, show the latest first-token latency. The tooltip describes
+  //   the same sample as the row.
   // - More menu: rarely needed Session settings, so they do not crowd the
   //   row; its dot says one of them differs from the default.
   import { onDestroy } from 'svelte';
@@ -66,7 +66,6 @@
     active = true,
     uiContext = {},
     commands = {},
-    // The Session's newest measured `usage.speed`; null hides it.
     outputSpeed = null,
     outputLatency = null,
     projects = [],

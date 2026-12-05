@@ -1381,7 +1381,21 @@ describe('Run recovery', () => {
       sse_url: '/new',
     });
     applyOutputSnapshot(session, 'successor', 1, 'New answer');
+    const speed = {
+      basis: 'streaming',
+      output_tokens_per_second: 50,
+      first_token_ms: 20,
+    };
+    appendRunEvent(session, {
+      type: 'model_step_usage',
+      run_id: 'successor',
+      sequence: 2,
+      payload: { usage: { speed }, message_id: 'new-answer' },
+    });
     resolveHistory({
+      timeline_sequence: 99,
+      output_speed: { message_id: 'old-answer', output_tokens_per_second: 5 },
+      output_latency: { message_id: 'old-answer', first_token_ms: 95 },
       active_run: { run_id: 'predecessor', status: 'running' },
       runs: [{ run_id: 'predecessor', status: 'completed', complete: true }],
       items: [
@@ -1410,6 +1424,25 @@ describe('Run recovery', () => {
       runId: 'successor',
       status: 'running',
       sseUrl: '/new',
+    });
+    expect(session.outputSpeed).toMatchObject({
+      ...speed,
+      message_id: 'new-answer',
+    });
+    expect(session.outputLatency).toMatchObject({
+      ...speed,
+      message_id: 'new-answer',
+    });
+    // A predecessor's sequence cannot order the successor's next sample.
+    appendRunEvent(session, {
+      type: 'model_step_usage',
+      run_id: 'successor',
+      sequence: 3,
+      payload: { usage: { speed: { first_token_ms: 15 } }, message_id: 'next' },
+    });
+    expect(session.outputLatency).toMatchObject({
+      first_token_ms: 15,
+      message_id: 'next',
     });
     expect(session.historyRuns.predecessor).toMatchObject({ complete: true });
     const timeline = visibleTimelineItemsForRender(session);
