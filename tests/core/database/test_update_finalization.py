@@ -14,6 +14,7 @@ import core.json_documents as json_documents
 from core.database import (
     DatabaseCorruptError,
     DatabaseUnavailableError,
+    data_store_status,
     open_database,
     remove_retired_document_copies,
     snapshot_root,
@@ -165,6 +166,8 @@ def test_finalizer_cannot_reclaim_a_released_checkpoint(
 
     assert raw_update_checkpoint_path(data_dir, captured.snapshot_id).is_dir()
     assert not (snapshot_root(data_dir) / captured.snapshot_id).exists()
+    [pending] = data_store_status(data_dir)["snapshot_health"]["pending_update_checkpoints"]
+    assert pending["state"] == "pending_verification"
 
 
 def test_startup_reclaims_raw_bytes_from_an_interrupted_finalizer(
