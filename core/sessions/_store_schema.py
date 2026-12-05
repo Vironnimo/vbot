@@ -32,7 +32,7 @@ from core.sessions._store_health import SessionHealth
 from core.sessions.schema import APPLICATION_ID, DATABASE_NAME, FORMAT_GENERATION, SCHEMA_SQL
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
 
     from core.database.space import DatabaseCompaction
 
@@ -151,13 +151,20 @@ def session_database_spec(
     )
 
 
-def compact_session_database(data_dir: Path) -> DatabaseCompaction:
+def compact_session_database(
+    data_dir: Path,
+    *,
+    admit: Callable[[str], None] | None = None,
+    cancelled: Callable[[], bool] | None = None,
+) -> DatabaseCompaction:
     """Prune derived search rows and compact the Session database while stopped."""
     from core.database.space import compact_database
 
     return compact_database(
         session_database_spec(data_dir / "sessions.db"),
         prepare=_prepare_compaction,
+        admit=admit,
+        cancelled=cancelled,
     )
 
 

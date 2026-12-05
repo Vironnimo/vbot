@@ -76,6 +76,8 @@ from core.database.spec import (
     CANONICAL,
     DISPOSABLE,
     HELD_CAPTURE,
+    SPACE_COMPACTION_VERSION,
+    SPACE_COMPACTION_VERSION_KEY,
     DatabaseHealth,
     DatabaseSpec,
     canonical_data_dir,
@@ -589,6 +591,8 @@ def _create_database_file(spec: DatabaseSpec) -> None:
     }
     if spec.projection_version is not None:
         meta["projection_version"] = str(spec.projection_version)
+    if spec.incremental_vacuum:
+        meta[SPACE_COMPACTION_VERSION_KEY] = SPACE_COMPACTION_VERSION
     try:
         connection = sqlite3.connect(temporary, isolation_level=None)
         try:

@@ -400,21 +400,23 @@ def _belongs_to_update(data_dir: Path, manifest: SnapshotManifest, operation_id:
 def find_update_snapshot(data_dir: Path, operation_id: str) -> str | None:
     """The checkpoint captured or retained for ``operation_id``, if any."""
     with operation_lock(data_dir):
-        retained = retained_snapshot_id(data_dir, operation_id)
-        if retained is not None:
-            manifest = read_manifest(data_dir, snapshot_root(data_dir) / retained)
-            if manifest is not None and _belongs_to_update(data_dir, manifest, operation_id):
-                return retained
-            retained_raw = read_raw_update_checkpoint(data_dir, retained)
-            if retained_raw is not None and retained_raw.operation_id == operation_id:
-                return retained
-        raw = [
-            item
-            for item in list_raw_update_checkpoints(data_dir)
-            if item.operation_id == operation_id
-        ]
-        if raw:
-            return max(raw, key=lambda item: item.created_at).snapshot_id
+        return _find_update_snapshot_locked(data_dir, operation_id)
+
+
+def _find_update_snapshot_locked(data_dir: Path, operation_id: str) -> str | None:
+    retained = retained_snapshot_id(data_dir, operation_id)
+    if retained is not None:
+        manifest = read_manifest(data_dir, snapshot_root(data_dir) / retained)
+        if manifest is not None and _belongs_to_update(data_dir, manifest, operation_id):
+            return retained
+        retained_raw = read_raw_update_checkpoint(data_dir, retained)
+        if retained_raw is not None and retained_raw.operation_id == operation_id:
+            return retained
+    raw = [
+        item for item in list_raw_update_checkpoints(data_dir) if item.operation_id == operation_id
+    ]
+    if raw:
+        return max(raw, key=lambda item: item.created_at).snapshot_id
     reason = update_snapshot_reason(operation_id)
     return next(
         (
@@ -424,6 +426,51 @@ def find_update_snapshot(data_dir: Path, operation_id: str) -> str | None:
         ),
         None,
     )
+
+
+def update_checkpoint_member_identity(
+    data_dir: Path,
+    operation_id: str,
+    snapshot_id: str,
+    name: str,
+    *,
+    operation_locked: bool = False,
+) -> str | None:
+    """Check which database the admitted update can recover from its saved checkpoint."""
+    from contextlib import nullcontext
+    from stat import S_ISREG
+
+    from core.database._snapshot_manifest import member_path
+    from core.database._update_checkpoint import raw_update_checkpoint_path
+    from core.utils.file_status import is_link_status, stat_or_none
+
+    with nullcontext() if operation_locked else operation_lock(data_dir):
+        if _find_update_snapshot_locked(data_dir, operation_id) != snapshot_id:
+            return None
+        raw = read_raw_update_checkpoint(data_dir, snapshot_id)
+        if raw is not None:
+            raw_member = raw.members.get(name)
+            if raw.operation_id != operation_id or raw_member is None:
+                return None
+            path = raw_update_checkpoint_path(data_dir, snapshot_id) / raw_member.file
+            database_id, size = raw_member.database_id, raw_member.file_size
+        else:
+            directory = snapshot_root(data_dir) / snapshot_id
+            manifest = read_manifest(data_dir, directory)
+            member = None if manifest is None else manifest.members.get(name)
+            if member is None or (safe_path := member_path(directory, member)) is None:
+                return None
+            path = safe_path
+            database_id, size = member.database_id, member.file_size
+        status = stat_or_none(path, follow_symlinks=False)
+        if (
+            status is None
+            or is_link_status(status)
+            or not S_ISREG(status.st_mode)
+            or status.st_size != size
+        ):
+            return None
+        return database_id
 
 
 def release_obsolete_update_claims(data_dir: Path, owners: Collection[str]) -> None:

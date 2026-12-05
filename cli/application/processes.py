@@ -174,6 +174,12 @@ def start(
     # The server writes its log lines to its daily log; the startup log keeps
     # only output that bypasses logging, such as a crash before logging starts.
     environment = {**child_environment(install), CONSOLE_LOGGING_ENV_VAR: "0"}
+    if verification:
+        from cli.application.session_compaction import EXTENDED_VERIFICATION_SECONDS, TIMEOUT_ENV
+
+        environment.pop(TIMEOUT_ENV, None)
+        if timeout == EXTENDED_VERIFICATION_SECONDS:
+            environment[TIMEOUT_ENV] = str(EXTENDED_VERIFICATION_SECONDS)
     startup_log = install.root / "logs" / "server-startup.log"
 
     def spawn() -> subprocess.Popen[bytes]:

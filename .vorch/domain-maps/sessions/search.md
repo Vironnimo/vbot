@@ -8,7 +8,7 @@ Source: `core/sessions/_search_events.py` records canonical invalidations, `_sto
 
 - `entries_fts` uses `unicode61` over conversation text and searchable User Content Block text. `entries_fts_trigram` covers `user`, `assistant`, and `compaction_checkpoint` so large Tool results do not occupy both indexes. SQLite without trigram supports the standard index and bounded substring scans.
 - An entry belongs while it is searchable and current in its owner's Session or admitted by a descendant's lineage. `_store_lineage` defines this predicate for both projection and search scope. Entries with only Assistant reasoning or Tool calls, programmatic Tool activity, persisted Recall results and `[skill-context]` Notes do not become searchable. Imported conversation text requires the original speaker and `kind=message`. `search_content.py` owns these rules and the literal text policy shared with Recall.
-- The current writer never maintains the legacy embedded FTS tables. `vbot data-store compact sessions --yes` drops those derived objects and reclaims their pages offline. Untouched legacy databases and older snapshots can still carry embedded postings. New projections are always outside the snapshot.
+- The one-time Session database compaction during an application update or explicit offline maintenance drops the legacy embedded FTS tables and reclaims their pages. Until then an older database or snapshot can still carry embedded postings. The current writer updates the external projection.
 
 ## Upkeep
 

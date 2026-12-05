@@ -22,8 +22,14 @@ from core.database._runtime import configure_writer
 from core.database.database import _declared, _evolve, _require_generation, _verify_identity
 from core.database.errors import DatabaseFormatError, DatabaseUnavailableError
 from core.database.marker import operation_lock, read_marker, require_no_maintenance
-from core.database.spec import CANONICAL, DatabaseSpec, canonical_data_dir
-from core.utils.file_status import is_link_status, stat_or_none
+from core.database.spec import (
+    CANONICAL,
+    SPACE_COMPACTION_VERSION,
+    SPACE_COMPACTION_VERSION_KEY,
+    DatabaseSpec,
+    canonical_data_dir,
+)
+from core.utils.file_status import is_file_strict, is_link_status, stat_or_none
 from core.utils.logging import get_logger
 
 _LOGGER = get_logger("database.space")
@@ -38,8 +44,16 @@ class DatabaseCompaction:
     bytes_after: int
 
 
+class CompactionSpaceError(DatabaseUnavailableError):
+    """The safe headroom for database compaction is unavailable."""
+
+
 def compact_database(
-    spec: DatabaseSpec, *, prepare: Callable[[sqlite3.Connection], Iterator[int]] | None = None
+    spec: DatabaseSpec,
+    *,
+    prepare: Callable[[sqlite3.Connection], Iterator[int]] | None = None,
+    admit: Callable[[str], None] | None = None,
+    cancelled: Callable[[], bool] | None = None,
 ) -> DatabaseCompaction:
     """Compact an offline canonical member and enable incremental vacuum.
 
@@ -75,10 +89,14 @@ def compact_database(
                 connect_tracked(spec.path, existing=True, isolation_level=None, timeout=0)
             ) as connection:
                 configure_writer(connection, spec.connection_setup)
+                if cancelled is not None:
+                    connection.set_progress_handler(lambda: int(cancelled()), 10_000)
                 connection.execute("PRAGMA locking_mode=EXCLUSIVE")
                 connection.execute("PRAGMA synchronous=FULL")
                 connection.execute("BEGIN EXCLUSIVE")
                 _verify_identity(connection, spec, entry.database_id, data_dir)
+                if admit is not None:
+                    admit(entry.database_id)
                 # The connection retains its exclusive lock after COMMIT.
                 connection.execute("COMMIT")
                 _evolve(
@@ -87,7 +105,9 @@ def compact_database(
                     _declared(spec),
                     preflight=lambda: _require_disk_space(spec.path, _database_bytes(connection)),
                 )
-                result = _compact_locked(connection, spec, entry.database_id, data_dir, prepare)
+                result = _compact_locked(
+                    connection, spec, entry.database_id, data_dir, prepare, cancelled
+                )
         except sqlite3.Error as exc:
             if is_busy_error(exc):
                 raise DatabaseUnavailableError(
@@ -115,12 +135,41 @@ def compaction_pending(connection: sqlite3.Connection) -> bool:
     )
 
 
+def compaction_needed(connection: sqlite3.Connection) -> bool:
+    """Cheaply tell whether an update still owes this database its one-time compaction."""
+    if int(connection.execute("PRAGMA auto_vacuum").fetchone()[0]) != 2:
+        return True
+    row = connection.execute(
+        "SELECT value FROM kernel_meta WHERE key = ?", (SPACE_COMPACTION_VERSION_KEY,)
+    ).fetchone()
+    return row is None or row[0] != SPACE_COMPACTION_VERSION or compaction_pending(connection)
+
+
+def compaction_needed_on_disk(path: Path, check: Callable[[sqlite3.Connection], bool]) -> bool:
+    """Inspect an existing database's maintenance state without evolving it."""
+    if not is_file_strict(path):
+        return False
+    with contextlib.closing(connect_tracked(path, readonly=True, timeout=0)) as connection:
+        connection.execute("BEGIN")
+        return check(connection)
+
+
+def _record_completed_compaction(connection: sqlite3.Connection) -> None:
+    connection.execute(
+        "INSERT INTO kernel_meta(key, value) VALUES (?, ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE value != excluded.value",
+        (SPACE_COMPACTION_VERSION_KEY, SPACE_COMPACTION_VERSION),
+    )
+    connection.execute("DELETE FROM kernel_meta WHERE key = ?", (_COMPACTION_PENDING_KEY,))
+
+
 def _compact_locked(
     connection: sqlite3.Connection,
     spec: DatabaseSpec,
     database_id: str,
     data_dir: Path,
     prepare: Callable[[sqlite3.Connection], Iterator[int]] | None,
+    cancelled: Callable[[], bool] | None,
 ) -> DatabaseCompaction:
     connection.execute("BEGIN EXCLUSIVE")
     mode = int(connection.execute("PRAGMA auto_vacuum").fetchone()[0])
@@ -132,6 +181,8 @@ def _compact_locked(
         _require_disk_space(spec.path, before)
     if prepare is not None:
         for changed in prepare(connection):
+            if cancelled is not None and cancelled():
+                raise DatabaseUnavailableError("Database compaction was interrupted")
             if not changed:
                 continue
             if not needs_rebuild:
@@ -144,6 +195,8 @@ def _compact_locked(
             connection.execute("COMMIT")
             connection.execute("BEGIN EXCLUSIVE")
     if not needs_rebuild:
+        _record_completed_compaction(connection)
+        connection.execute("COMMIT")
         return DatabaseCompaction(False, False, before, before)
     connection.execute("COMMIT")
     _truncate_wal(connection)
@@ -153,7 +206,9 @@ def _compact_locked(
     _verify_identity(connection, spec, database_id, data_dir)
     if int(connection.execute("PRAGMA auto_vacuum").fetchone()[0]) != 2:
         raise DatabaseUnavailableError(f"{spec.name}: incremental vacuum is unavailable")
-    connection.execute("DELETE FROM kernel_meta WHERE key = ?", (_COMPACTION_PENDING_KEY,))
+    connection.execute("BEGIN EXCLUSIVE")
+    _record_completed_compaction(connection)
+    connection.execute("COMMIT")
     _truncate_wal(connection)
     return DatabaseCompaction(True, mode != 2, before, spec.path.stat().st_size)
 
@@ -196,7 +251,7 @@ def _require_disk_space(path: Path, size: int) -> None:
     for directory, required in ((path.parent, 2 * size), (Path(tempfile.gettempdir()), size)):
         free = shutil.disk_usage(directory).free
         if free < required:
-            raise DatabaseUnavailableError(
+            raise CompactionSpaceError(
                 f"Compaction needs {required:,} free bytes on {directory} "
                 f"and only {free:,} are available"
             )

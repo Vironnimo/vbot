@@ -791,8 +791,22 @@ def execute(install: Installation, operation: Operation) -> None:
         # owns no Job itself, so server children outlive it without requesting
         # a second breakaway from an unrelated ambient Windows Job.
         try:
+            from cli.application.session_compaction import (
+                NORMAL_VERIFICATION_SECONDS,
+                verification_timeout,
+            )
+
+            timeout = verification_timeout(install, candidate, operation)
+            timing = {}
+            if timeout > NORMAL_VERIFICATION_SECONDS:
+                operation.transition(
+                    install, "activating", "Compacting the Session database before verification"
+                )
+                timing["timeout"] = timeout
             require_ok(
-                processes.start(install, version_id=candidate, verification=True, breakaway=False)
+                processes.start(
+                    install, version_id=candidate, verification=True, breakaway=False, **timing
+                )
             )
         except (ApplicationError, OSError) as exc:
             operation.error = str(exc)
@@ -842,9 +856,7 @@ def execute(install: Installation, operation: Operation) -> None:
     if install.owns_server and operation.server_was_running:
         require_ok(processes.start(install, breakaway=False))
     validate_release(install.version(), shape=install.install_shape, remove_bytecode_caches=True)
-    operation.transition(
-        install,
-        "completed",
+    message = (
         (
             f"Previous installation restored. Data restored from {operation.restore_snapshot}; "
             f"the prior current data is saved in {operation.data_snapshot}"
@@ -856,8 +868,15 @@ def execute(install: Installation, operation: Operation) -> None:
         if not install.owns_server
         else "Application update completed and startup verified"
         if operation.server_was_running
-        else "Application update completed; server remains stopped",
+        else "Application update completed; server remains stopped"
     )
+    if install.owns_server and not operation.rollback:
+        from core.sessions._space_reclaim import last_update_compaction
+
+        note = last_update_compaction(_data_dir(install), operation.id)
+        if note is not None:
+            message = f"{message}. {note}"
+    operation.transition(install, "completed", message)
 
 
 def run(install: Installation, operation_id: str) -> None:
