@@ -589,7 +589,7 @@ class PipeLauncher:
                 continue
             self._warm.remove(warm)
             if warm.task.cancelled() or warm.task.exception() is not None:
-                # Its start failed; ``_started`` logged why.
+                # The done callback reports a failed start, even after removal.
                 continue
             shell = warm.task.result()
             if not shell.running():
@@ -619,13 +619,14 @@ class PipeLauncher:
         task.add_done_callback(partial(self._started, warm))
 
     def _started(self, warm: _WarmShell, task: asyncio.Future[ShellProcess]) -> None:
-        if task.cancelled() or warm not in self._warm:
+        if task.cancelled():
             return
-        if task.exception() is None:
+        if (error := task.exception()) is not None:
+            self._warn("start", "A warm shell could not start: %s", error)
+            if warm in self._warm:
+                self._warm.remove(warm)
+        elif warm in self._warm:
             self._fill(warm.argv, warm.env, warm.tracker)
-            return
-        self._warn("start", "A warm shell could not start: %s", task.exception())
-        self._warm.remove(warm)
 
     def _restart_quiet(self) -> None:
         if self._quiet is not None:
@@ -658,7 +659,7 @@ class PipeLauncher:
     def _warn(self, kind: str, message: str, *args: object) -> None:
         if kind not in self._warned:
             self._warned.add(kind)
-            _LOGGER.warning(message + "; commands start their own shell", *args)
+            _LOGGER.warning(message, *args)
 
 
 __all__ = [

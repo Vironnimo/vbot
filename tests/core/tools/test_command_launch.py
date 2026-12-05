@@ -446,7 +446,10 @@ async def test_a_warm_shell_that_exited_or_failed_to_start_is_passed_over_with_o
     exited = exit_waiting()
     # Start 4 is the warm shell after the second launch, which starts its own (3).
     starts.errors[4] = OSError("access denied")
-    second = await _launch(launcher, tmp_path, b"2")
+    second = await launcher.launch(ARGV, tmp_path, BASE, _tracker, b"2")
+    assert isinstance(second, FakeShell)
+    # Let the warm start fail, then claim before its done callback is scheduled to run.
+    await asyncio.sleep(0)
     third = await _launch(launcher, tmp_path, b"3")
     exited += exit_waiting()
     fourth = await _launch(launcher, tmp_path, b"4")
@@ -455,10 +458,9 @@ async def test_a_warm_shell_that_exited_or_failed_to_start_is_passed_over_with_o
     for shell, request in ((second, b"2"), (third, b"3"), (fourth, b"4")):
         assert shell.requests == [request] and starts.cwd_of(shell) == tmp_path
     assert len(exited) == 4 and all(shell.killed for shell in exited)
-    warnings = [record.getMessage() for record in caplog.records if "warm shell" in record.msg]
-    assert warnings == [
-        "The warm shell 20001 exited before a command claimed it; commands start their own shell",
-        "A warm shell could not start: access denied; commands start their own shell",
+    assert [record.args for record in caplog.records if record.levelno == logging.WARNING] == [
+        (exited[0].pid,),
+        (starts.errors[4],),
     ]
     await launcher.aclose()
 
