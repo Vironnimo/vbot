@@ -59,9 +59,14 @@ Tolerance (`argument_normalizer`, `call_syntax.normalize_call_arguments`):
 - `todos`, `steps`, `tasks`, `items` mean `plan`; a step's text can come as
   `step`, `content`, `title`, `task`, `text`, `description` or `name`, matched
   across spellings. `activeForm` and other extra fields are ignored.
-- A plan sent as a JSON string is parsed; plain text becomes one pending step
-  per non-empty line. A plain string item is a pending step. A missing, null or
-  empty status is `pending`.
+- A plan string starting with `[` or `{` after whitespace goes through shared
+  JSON decoding and quote repair (`tools/call-repair.md`). A list or a single
+  step object supplies the steps. Unreadable JSON fails before replacement.
+- Other plan text supplies one pending step per non-empty line. The result
+  reports how many steps it read. A blank string is refused; `[]` clears the
+  plan. Line splitting applies only to the whole field: a plain string item
+  in a list is one pending step, including its internal line breaks. A
+  missing, null or empty status is `pending`.
 - Status aliases (case, spaces, dashes and underscores ignored): todo, open,
   not started, planned -> pending; in progress, active, doing, current,
   started, working -> in_progress; complete, done, finished -> completed.
@@ -100,6 +105,9 @@ definition keeps what a call does.
 | Block `The user follows your progress in this plan, so mark each step completed as soon as it is done and the next one in_progress, in the same response as the first tool call of that next step.` | Keeps the shown plan current. Its earlier form (`Keep the step you work on in_progress and mark each step completed as soon as it is done.`) left 3 of 4 planned eval runs ticking everything off only at the end (2026-12-04), and a stale plan then triggered the open-steps note. The reason (the user watches the plan) and the same-response call, which costs no extra round trip, follow the Claude desktop app's own task-list guidance. |
 | Block `Skip the plan for questions and one-step tasks.` | Without a scope the first sentence triggers plans for trivial turns, costing a round trip and display noise (F6). |
 | Results `Plan updated: ...` / `Plan cleared.` | Confirm the effect with the progress count, so the Agent need not reread or repeat the call (F4). |
+| `Read as <n> steps, one per line.` | Tells the Agent how plain text was divided into steps (F4). |
+| `plan holds JSON that does not parse. Send the steps as a list of objects, such as ...` | A broken JSON list otherwise became one pending step and replaced the plan. The example gives the shape for the retry (F3, F5). |
+| `plan is blank. Send [] to clear it.` | Empty text supplies no steps and the Agent needs an explicit way to clear the plan (F5). |
 | `Left out as cancelled: "<step>".` | Reports the interpretation of a cancelled status, so the Agent knows the step is gone rather than open. |
 | `explanation has no effect; tell the user in your reply.` | Codex-trained Models send `explanation`; the note keeps them from assuming the user saw it. |
 | Refusals start `Nothing was changed.` and name the step and the valid statuses | Gives the repair in one round trip (F5). |

@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import Any, Final
 
 from core.tools.call_syntax import normalize_call_arguments, spelling
-from core.tools.contracts import ToolContractError, compile_tool_contract, load_json_value
+from core.tools.contracts import ToolContractError, compile_tool_contract, decode_json_argument
 from core.tools.tools import (
     JsonObject,
     ToolContext,
@@ -66,6 +66,13 @@ _CONTRACT = compile_tool_contract(
 _PLAN_ALIASES: Final = {"todos": "plan", "steps": "plan", "tasks": "plan", "items": "plan"}
 _STEP_KEYS: Final = ("step", "content", "title", "task", "text", "description", "name")
 _CANCELLED: Final = "cancelled"
+_READ_AS_LINES: Final = "read_as_lines"
+_UNADVERTISED_PARAMETERS: Final[JsonObject] = {
+    "explanation": {"type": "string"},
+    # Interpretation details supplied to the result by the normalizer.
+    _CANCELLED: {"type": "array", "items": {"type": "string"}},
+    _READ_AS_LINES: {"type": "boolean"},
+}
 _STATUS_ALIASES: Final = {
     "pending": "pending",
     "todo": "pending",
@@ -117,11 +124,7 @@ def register_update_plan_tool(
         summary=UPDATE_PLAN_TOOL_SUMMARY,
         open_input_schema=True,
         argument_normalizer=_normalize,
-        unadvertised_parameters={
-            "explanation": {"type": "string"},
-            # Filled by the normalizer with the steps a cancelled status left out.
-            _CANCELLED: {"type": "array", "items": {"type": "string"}},
-        },
+        unadvertised_parameters=_UNADVERTISED_PARAMETERS,
         announce_changes=("description", "parameters"),
         result_schema={"type": "object"},
         display=ToolDisplay(summary_builder=_summary, detail_builder=_details),
@@ -131,7 +134,9 @@ def register_update_plan_tool(
 def plan_steps(arguments: Any) -> list[PlanStep] | None:
     """The plan one persisted ``update_plan`` call set, or ``None`` when it set none."""
     try:
-        fields = _normalize(arguments)
+        fields = _normalize(
+            _CONTRACT.read_name_value_pair(arguments, unadvertised=_UNADVERTISED_PARAMETERS)
+        )
     except ToolContractError, ValueError:
         return None
     if not isinstance(fields, dict):
@@ -140,7 +145,21 @@ def plan_steps(arguments: Any) -> list[PlanStep] | None:
 
 
 def _normalize(arguments: Any) -> Any:
-    fields = normalize_call_arguments(_CONTRACT, arguments, field_aliases=_PLAN_ALIASES)
+    read_as_lines = False
+
+    def read_plan(value: Any) -> list[JsonObject]:
+        nonlocal read_as_lines
+        if isinstance(value, str) and not value.lstrip().startswith(("[", "{")):
+            read_as_lines = True
+            lines = [line.strip() for line in value.splitlines() if line.strip()]
+            if not lines:
+                raise ToolContractError("Nothing was changed. plan is blank. Send [] to clear it.")
+            return [{"step": line, "status": "pending"} for line in lines]
+        return _structured_steps(value)
+
+    fields = normalize_call_arguments(
+        _CONTRACT, arguments, field_aliases=_PLAN_ALIASES, field_normalizers={"plan": read_plan}
+    )
     if not isinstance(fields, dict):
         return fields
     # Cursor's todo_write merges a partial list into the plan; replacing the
@@ -152,15 +171,8 @@ def _normalize(arguments: Any) -> Any:
         )
     if "plan" not in fields:
         return fields
-    plan = fields["plan"]
-    if isinstance(plan, str):
-        plan = _json_list(plan)
-    if not isinstance(plan, list):
-        raise ToolContractError(
-            "Nothing was changed. plan must be a list of steps, such as "
-            '[{"step": "Run the tests", "status": "pending"}].'
-        )
-    items = [_item(entry, index) for index, entry in enumerate(plan)]
+    items = fields["plan"]
+    fields[_READ_AS_LINES] = read_as_lines
     fields["plan"] = [item for item in items if item["status"] != _CANCELLED]
     cancelled = [str(item["step"]) for item in items if item["status"] == _CANCELLED]
     if cancelled:
@@ -168,12 +180,29 @@ def _normalize(arguments: Any) -> Any:
     return fields
 
 
-def _json_list(text: str) -> Any:
-    try:
-        return load_json_value(text)
-    except ValueError:
-        # A plain text plan: one step per non-empty line.
-        return [line.strip() for line in text.splitlines() if line.strip()]
+def _structured_steps(value: Any) -> list[JsonObject]:
+    if isinstance(value, str):
+        schema = UPDATE_PLAN_TOOL_PARAMETERS["properties"]["plan"]
+        if value.lstrip().startswith("{"):
+            schema = schema["items"]
+        try:
+            value = decode_json_argument(value, schema)
+        except ToolContractError:
+            raise
+        except (ValueError, RecursionError) as error:
+            raise ToolContractError(
+                "Nothing was changed. plan holds JSON that does not parse. Send the steps as a "
+                'list of objects, such as [{"step": "Run the tests", "status": "pending"}].'
+            ) from error
+    if isinstance(value, dict):
+        value = [value]
+    plan = _CONTRACT.normalize_arguments({"plan": value})["plan"]
+    if not isinstance(plan, list):
+        raise ToolContractError(
+            "Nothing was changed. plan must be a list of steps, such as "
+            '[{"step": "Run the tests", "status": "pending"}].'
+        )
+    return [_item(entry, index) for index, entry in enumerate(plan)]
 
 
 def _item(entry: Any, index: int) -> JsonObject:
@@ -228,6 +257,9 @@ def _update_plan(arguments: JsonObject) -> JsonObject:
         text = "Plan updated: all steps completed."
     else:
         text = f"Plan updated: {done} of {len(steps)} steps completed."
+    if arguments.get(_READ_AS_LINES):
+        unit = "step" if len(steps) == 1 else "steps"
+        text += f" Read as {len(steps)} {unit}, one per line."
     cancelled = arguments.get(_CANCELLED)
     if isinstance(cancelled, list) and cancelled:
         names = ", ".join(f'"{name}"' for name in cancelled)

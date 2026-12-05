@@ -101,8 +101,18 @@ async def test_dialects_set_the_same_plan() -> None:
         ({"plan": [{"step": "Read", "status": "pending"}, {"status": "pending"}]}, ["Step 2"]),
         # Cursor's merge would replace the plan with a partial list.
         ({"todos": [{"content": "Fix", "status": "completed"}], "merge": True}, ["merge"]),
+        ({"plan": '  [{"step":"Read"}, {"step":"Fix"'}, ["plan", "list of objects"]),
+        ({"steps": '{"step":'}, ["plan", "list of objects"]),
+        ({"plan": " \r\n "}, ["[]"]),
     ],
-    ids=["unknown-status", "step-without-text", "merge"],
+    ids=[
+        "unknown-status",
+        "step-without-text",
+        "merge",
+        "cut-off-array",
+        "cut-off-object",
+        "blank",
+    ],
 )
 async def test_unclear_plans_are_refused_before_any_change(
     arguments: Any, expected: list[str]
@@ -115,19 +125,44 @@ async def test_unclear_plans_are_refused_before_any_change(
     assert plan_steps(arguments) is None
 
 
-async def test_display_shows_each_step_with_its_status() -> None:
-    arguments = {
-        "plan": [
-            {"step": "Read the code", "status": "completed"},
-            {"step": "Fix the bug", "status": "in_progress"},
-            {"step": "Run the tests", "status": "pending"},
-        ]
-    }
-    _, _, registry = await _call(arguments)
+@pytest.mark.parametrize(
+    ("arguments", "steps", "read_as_lines"),
+    [
+        (
+            {"plan": '[{"step":"Read",status":"completed"},{"step":"Fix","status":"in_progress"}]'},
+            [PlanStep("Read", "completed"), PlanStep("Fix", "in_progress")],
+            False,
+        ),
+        ({"plan": '{"content":"Ship","status":null}'}, [PlanStep("Ship", "pending")], False),
+        (
+            {"name": "plan", "value": '  Read \r\n\n {"step":"Ship","status":"completed"} '},
+            [
+                PlanStep("Read", "pending"),
+                PlanStep('{"step":"Ship","status":"completed"}', "pending"),
+            ],
+            True,
+        ),
+        (
+            {"plan": ["[QA] Read\nthen review"]},
+            [PlanStep("[QA] Read\nthen review", "pending")],
+            False,
+        ),
+    ],
+    ids=["repaired-json-list", "json-step", "plain-lines", "explicit-list-item"],
+)
+async def test_display_shows_each_step_with_its_status(
+    arguments: Any, steps: list[PlanStep], read_as_lines: bool
+) -> None:
+    ok, text, registry = await _call(arguments)
+    assert ok
+    assert ("one per line" in text) == read_as_lines
+    assert plan_steps(arguments) == steps
     display = registry.get("update_plan").display
     assert display is not None
 
     payload = display.to_payload(arguments)
 
-    assert payload["summary"] == "1/3 done"
-    assert payload["details"] == [{"type": "plan", "steps": arguments["plan"]}]
+    assert payload["summary"] == f"{sum(s.status == 'completed' for s in steps)}/{len(steps)} done"
+    assert payload["details"] == [
+        {"type": "plan", "steps": [{"step": s.step, "status": s.status} for s in steps]}
+    ]
