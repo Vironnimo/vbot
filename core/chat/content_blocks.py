@@ -5,8 +5,39 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import Any, Literal
 
+from core.attachments import AttachmentError, canonical_extension_for_media_type
 from core.secrets.agent_secrets import SecretMasker
 from core.utils.errors import VBotError
+
+
+def direct_inputs_suffix(input_modalities: frozenset[str], wire_media_types: frozenset[str]) -> str:
+    """Describe the inputs Chat can deliver directly on one resolved Model route."""
+    kinds: set[str] = set()
+    documents: set[str] = set()
+    for mime in wire_media_types:
+        family = mime.partition("/")[0]
+        try:
+            extension = canonical_extension_for_media_type(mime)
+        except AttachmentError:
+            # Chat cannot deliver this format as an attachment.
+            continue
+        if family in {"image", "audio", "video"} and family in input_modalities:
+            kinds.add(family)
+        elif mime == "application/pdf" and "pdf" in input_modalities:
+            kinds.add("pdf")
+        elif family == "application" and mime != "application/pdf" and "file" in input_modalities:
+            documents.add(extension.removeprefix(".").upper())
+
+    labels = ["text"]
+    for kind, label in (
+        ("image", "images"),
+        ("audio", "audio"),
+        ("video", "video"),
+        ("pdf", "PDFs"),
+    ):
+        if kind in kinds:
+            labels.append(label)
+    return f" (direct inputs: {', '.join([*labels, *sorted(documents)])})"
 
 
 class ContentBlockError(VBotError):

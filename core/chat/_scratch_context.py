@@ -58,11 +58,16 @@ def scratch_note(folder: ScratchFolder) -> ChatMessage:
 
 
 def preserve_notes(
-    checkpoint: ChatMessage, session_messages: list[ChatMessage], note_ids: Collection[object]
+    checkpoint: ChatMessage,
+    session_messages: list[ChatMessage],
+    note_ids: Collection[object],
+    *,
+    run_id: str | None,
 ) -> ChatMessage:
     """Keep the named notes verbatim, including across mid-Run Compaction.
 
-    The Scratch folder announcement and an open goal's note survive this way.
+    Keep the current Run's Model switches as well: successive switches can
+    inherit the direct inputs announced by the preceding one.
     """
     if checkpoint.projection is None:
         return checkpoint
@@ -70,7 +75,16 @@ def preserve_notes(
     kept = [
         message.to_dict()
         for message in effective_compaction_messages(session_messages)
-        if message.role == "note" and message.id in note_ids and message.id not in projected
+        if message.role == "note"
+        and message.id not in projected
+        and (
+            message.id in note_ids
+            or (
+                run_id is not None
+                and message.run_id == run_id
+                and message.model_fallback is not None
+            )
+        )
     ]
     if not kept:
         return checkpoint

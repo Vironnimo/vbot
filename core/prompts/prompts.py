@@ -262,6 +262,7 @@ class SystemPromptManager:
         request_block_definitions: Sequence[BlockDefinition] = (),
         block_details: list[JsonObject] | None = None,
         thinking_effort: str | None = None,
+        model_direct_inputs: str = "",
     ) -> str:
         """Build the complete system prompt for an agent (the block-model path).
 
@@ -395,7 +396,7 @@ class SystemPromptManager:
             override_resolver=self._catalog.override_resolver(prompt_scope),
             producers=producers,
             replacements=self._inputs._runtime_replacements(
-                agent, thinking_effort, context.ssh_directory
+                agent, thinking_effort, context.ssh_directory, model_direct_inputs
             ),
             block_details=block_details,
         )
@@ -421,6 +422,7 @@ class SystemPromptManager:
         skill_registry: SkillPromptRegistry | None = None,
         skill_catalog: PinnedSkillCatalog | None = None,
         thinking_effort: str | None = None,
+        model_direct_inputs: str = "",
         request_block_definitions: Sequence[BlockDefinition] = (),
         static_contributions_only: bool = False,
         workspace_includes: dict[str, str] | None = None,
@@ -537,7 +539,7 @@ class SystemPromptManager:
             if definition.render is None:
                 if replacements is None:
                     replacements = self._inputs._runtime_replacements(
-                        agent, thinking_effort, context.ssh_directory
+                        agent, thinking_effort, context.ssh_directory, model_direct_inputs
                     )
                 text = resolve_block_text(
                     block,

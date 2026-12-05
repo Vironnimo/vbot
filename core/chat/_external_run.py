@@ -543,7 +543,7 @@ async def start_external_run(
             project_inputs.skills, skill_project_id, identity_agent_id
         )
         grants = app_chat_tool_grants(agent, ())
-        definitions = await requests.tool_catalog.preview_tool_definitions(
+        definitions, _ = await requests.tool_catalog.preview_prompt_inputs(
             agent,
             session_tool_grants=grants,
             ssh_directory=prompt_project.ssh_directory if prompt_project else None,

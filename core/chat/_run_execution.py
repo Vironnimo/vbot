@@ -972,6 +972,7 @@ class RunExecution:
                 return candidate, target
             return None
 
+        previous_inputs = context.configured_model_inputs
         previous: _ChainRoute | None = None
         first_failure: ProviderError | RunInterruptedError | None = None
         last_failure: ProviderError | RunInterruptedError | None = None
@@ -996,9 +997,12 @@ class RunExecution:
                             from_route=previous
                             or (primary_route if primary.public_model == agent.model else None),
                             to_route=route,
+                            previous_inputs=previous_inputs,
                             target=target,
                             failure=last_failure,
                         )
+                    previous = route
+                    previous_inputs = target.direct_inputs
                     if (reset := health.account_reset(route.connection_scope)) is not None:
                         known_reset = min(known_reset, reset) if known_reset is not None else reset
                         continue
@@ -1025,7 +1029,6 @@ class RunExecution:
                             isinstance(failure, RunInterruptedError) or failure.retryable
                         ):
                             health.failed(route.reference)
-                        previous = route
                         continue
                     except (ChatError, ConfigError, VBotError) as failure:
                         await _persist_run_error(run, session, failure)
@@ -1058,6 +1061,7 @@ class RunExecution:
         *,
         from_route: _ChainRoute | None,
         to_route: _ChainRoute,
+        previous_inputs: str,
         target: _ModelTarget,
         failure: ProviderError | RunInterruptedError | None,
     ) -> None:
@@ -1098,8 +1102,10 @@ class RunExecution:
                 **({"retry_at": retry_at_text} if retry_at_text is not None else {}),
             },
         )
+        direct_inputs = target.direct_inputs
+        suffix = direct_inputs if direct_inputs != previous_inputs else ""
         await session.add_note_async(
-            f"Model {from_model} unavailable. Switched to {to_route.binding} for this run.",
+            f"Model {from_model} unavailable. Switched to {to_route.binding} for this run{suffix}.",
             model_fallback=ModelFallback(
                 from_model=from_model,
                 to_model=to_route.binding,

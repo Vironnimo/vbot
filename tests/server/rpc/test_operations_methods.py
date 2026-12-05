@@ -95,7 +95,7 @@ class StubStorage:
                 "Root {vbot_root}\n"
                 "Data {data_root}"
             ),
-            "runtime.md": "## Runtime\nOS {operating_system}",
+            "runtime.md": "## Runtime\nOS {operating_system}\nModel {model}{model_direct_inputs}",
             "working_project.md": (
                 "## Working Project\n"
                 "Project {project_name}\n"
@@ -269,15 +269,15 @@ def _preview_state(
     ``route_on_demand`` is true.
     """
 
-    async def preview_tool_definitions(
+    async def preview_prompt_inputs(
         _agent: Any, *, ssh_directory: Any = None
-    ) -> list[dict[str, Any]]:
+    ) -> tuple[list[dict[str, Any]], str]:
         definitions = await manager.provider_tool_definitions_async(_agent)
         if not route_on_demand:
             definitions.append(
                 {"name": "call_tool", "description": "test proxy", "parameters": {"type": "object"}}
             )
-        return definitions
+        return definitions, " (direct inputs: text, audio)"
 
     def resolve_agent(
         _project_id: str | None, agent_id: str, *, session_id: str | None = None
@@ -306,7 +306,7 @@ def _preview_state(
             "usage_recorder": SimpleNamespace(input_estimate_factor=lambda _model: estimate_factor),
         },
     )
-    state.chat_loop = SimpleNamespace(preview_tool_definitions=preview_tool_definitions)
+    state.chat_loop = SimpleNamespace(preview_prompt_inputs=preview_prompt_inputs)
     return state
 
 
@@ -666,6 +666,7 @@ async def test_preview_includes_extension_block_and_token_estimates(tmp_path: Pa
     result = await _preview_prompt(state, {"agent_id": "coder"})
 
     assert "EXTENSION-BLOCK-MARKER" in result["text"]
+    assert "text, audio" in result["text"]
     # Corrected by the Agent's Model factor, like every Context estimate.
     assert result["tokens"] == round(estimate_tokens(result["text"])[0] * 1.5)
     # The provider tool-definition array is reported beside the prompt text.

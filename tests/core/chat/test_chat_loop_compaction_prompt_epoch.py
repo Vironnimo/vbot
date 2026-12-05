@@ -18,7 +18,7 @@ from core.chat._run_state import RequestBuildInputs, _RunRequest
 from core.chat._tool_epoch import ToolEpochPin
 from core.chat.compaction_host import ChatCompactionHost
 from core.chat.content_blocks import MediaBlock
-from core.chat.messages import ToolCall
+from core.chat.messages import ModelFallback, ToolCall
 from core.chat.wire_shaping import PINNED_IMAGE_DELIVERY_SLOT, PINNED_IMAGE_RETIREMENT_SLOT
 from core.compaction.errors import CompactionPromptChangedError
 from core.extensions import ExtensionAPI, ExtensionRecord, ExtensionRegistry
@@ -326,6 +326,14 @@ async def test_compaction_pins_the_current_tools_for_the_new_epoch(
     context = await run_context(
         loop, Run(run_id="run-1", agent_id="coder", session_id=session.id), session
     )
+    if on_fallback:
+        switch = ChatMessage.note(
+            "fallback inputs sentinel",
+            model_fallback=ModelFallback(from_model="primary", to_model="backup"),
+        )
+        context.session = session.start_run(context.run.id)
+        context.session.append(switch)
+        await context.session_snapshot.refresh(context.session)
     old_epoch = context.request_state.tool_epoch.pin.epoch
     retired = {"images": [["tool", "call-1", 0]]}
     runtime.chat_sessions.ensure_prompt_pin(
@@ -373,6 +381,8 @@ async def test_compaction_pins_the_current_tools_for_the_new_epoch(
     }
     assert pin.names == ("get_weather", "added", ANALYZE_IMAGE_TOOL_NAME, "kept")
     assert rebuilt.tool_epoch.pin == pin
+    if on_fallback:
+        assert "fallback inputs sentinel" in json.dumps(rebuilt.messages)
     # The new epoch's first request already sends the bytes a restarted runtime's next
     # Run reads back from the pin, with the author's key order.
     runtime.chat_sessions.close()

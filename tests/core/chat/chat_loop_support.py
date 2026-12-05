@@ -509,6 +509,7 @@ class StubPrompts:
         pinned_block_order: Any = (),
         request_block_definitions: Any = (),
         thinking_effort: str | None = None,
+        model_direct_inputs: str = "",
     ) -> str:
         del agent_project_id, pinned_blocks, pinned_block_order
         self.effective_tool_name_calls.append(
@@ -521,6 +522,7 @@ class StubPrompts:
                 "working_project_context": working_project_context,
                 "soul_context": soul_context,
                 "thinking_effort": thinking_effort,
+                "model_direct_inputs": model_direct_inputs,
                 "memory_files_context": memory_files_context,
             }
         )

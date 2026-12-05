@@ -1103,11 +1103,17 @@ class ExtensionHostFactory:
             for tool in record.declarations.tools
             if tool.session_scoped and tool.name not in config.tool_access.denied
         )
-        definitions = await self.chat_loop.preview_tool_definitions(
+        definitions, model_direct_inputs = await self.chat_loop.preview_prompt_inputs(
             agent, session_tool_grants=grants
         )
         result = await _RUNTIME_WORKERS.run(
-            self._extension_prompt_projection, config, project_id, agent, definitions, grants
+            self._extension_prompt_projection,
+            config,
+            project_id,
+            agent,
+            definitions,
+            grants,
+            model_direct_inputs,
         )
         if self._extensions is None or not self._extensions.is_registration_current(identity):
             raise ValueError("Extension registration is no longer current")
@@ -1120,6 +1126,7 @@ class ExtensionHostFactory:
         agent: Any,
         definitions: list[dict[str, Any]],
         grants: tuple[str, ...],
+        model_direct_inputs: str,
     ) -> dict[str, Any]:
         self._ensure_started()
         project = self.projects.get(project_id) if project_id else None
@@ -1147,6 +1154,7 @@ class ExtensionHostFactory:
             ),
             effective_tool_definitions=definitions,
             session_tool_grants=grants,
+            model_direct_inputs=model_direct_inputs,
             block_details=blocks,
         )
         return {

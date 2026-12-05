@@ -24,7 +24,7 @@ from core.chat._step_outcomes import _ToolProgress
 from core.chat._stream_draft import StreamDraft
 from core.chat._tool_epoch import LiveToolCatalog, ToolChange, ToolEpochView
 from core.chat._workers import _CHAT_TRANSFORM_WORKERS
-from core.chat.content_blocks import ContentBlock
+from core.chat.content_blocks import ContentBlock, direct_inputs_suffix
 from core.chat.errors import ChatError
 from core.chat.events import _close_adapter
 from core.chat.messages import (
@@ -452,6 +452,10 @@ class _ModelTarget:
     # route it decides the file edit Tools a new Tool pin offers.
     model_family: str = ""
 
+    @property
+    def direct_inputs(self) -> str:
+        return direct_inputs_suffix(self.input_modalities, self.wire_media_types)
+
 
 @dataclass
 class _RunExecutionContext:
@@ -525,6 +529,13 @@ class _RunExecutionContext:
 
     def __post_init__(self) -> None:
         self.stream_draft = StreamDraft(self.session)
+
+    @property
+    def configured_model_inputs(self) -> str:
+        # A denied primary can leave an explicit fallback as the first accessible target.
+        if self.primary_target.public_model != self.agent.model:
+            return ""
+        return self.primary_target.direct_inputs
 
     def fallback_lists_all_tools(self, target: _ModelTarget) -> bool:
         """Return whether *target* is a fallback whose Model calls only listed Tools."""
@@ -880,6 +891,8 @@ class RequestBuildInputs:
     tool_route_wire_media_types: frozenset[str] | None = None
     tool_route_model_family: str | None = None
     tool_route_on_demand_tools: bool = True
+    # The configured Model's description stays with its name on fallback requests.
+    model_direct_inputs: str = ""
     # Pinned prompt-epoch state; replaced wholesale by a Compaction refresh.
     agent_body: str = ""
     project_context: ProjectPromptContext | None = None
@@ -939,6 +952,7 @@ class RequestBuildInputs:
             wire_media_types=target.wire_media_types,
             max_image_bytes=target.max_image_bytes,
             max_request_images=target.max_request_images,
+            model_direct_inputs=context.configured_model_inputs,
             tool_route_input_modalities=context.primary_target.input_modalities,
             tool_route_wire_media_types=context.primary_target.wire_media_types,
             tool_route_model_family=context.primary_target.model_family,
