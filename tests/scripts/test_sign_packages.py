@@ -28,7 +28,7 @@ def test_signing_covers_archive_bytes_with_the_installers_key(
         sign_packages.KEY_ENVIRONMENT, base64.b64encode(key.private_bytes_raw()).decode("ascii")
     )
     archives = sign_packages.ARCHIVES[platform]
-    assert archives <= release_assets.expected_assets("1.2.3")
+    assert archives <= release_assets.expected_assets("1.2.3", split_packages=True)
     for name in archives:
         # The signer must never unpack or run a package, even to inspect it.
         (tmp_path / name).write_bytes(b"opaque archive bytes\x00" + name.encode())
@@ -68,7 +68,7 @@ def test_signing_refuses_before_writing_for_a_wrong_identity_or_archive_set(
             Ed25519PrivateKey.generate().public_key().public_bytes_raw()
         ).decode()
     elif problem == "missing_archive":
-        (tmp_path / "vbot-linux-aarch64-server.zip").unlink()
+        (tmp_path / "vbot-linux-aarch64-server-app.zip").unlink()
     else:
         (tmp_path / "unexpected.zip").write_bytes(b"archive")
 

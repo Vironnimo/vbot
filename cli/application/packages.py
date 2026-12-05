@@ -13,11 +13,24 @@ import shutil
 import stat
 import zipfile
 from collections.abc import Callable, Iterable
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from cli.application._package_payload import (
+    MAX_FILES,
+    MAX_MANIFEST_BYTES,
+    MAX_PAYLOAD_BYTES,
+    PackageWriteError,
+    concurrently,
+    copy_runtime,
+    relative_path,
+    require_inventory,
+    unpack_files,
+    unpack_manifest,
+    zip_members,
+)
+from cli.application.package_parts import SPLIT_PACKAGE_PROTOCOL, is_runtime_member, part_name
 from cli.application.state import (
     CHANNEL_DOWNLOADS,
     RELEASE_TAG_DOWNLOADS,
@@ -33,15 +46,12 @@ from cli.application.state import (
 from core.access.config import AccessConfig
 from core.utils.atomic import atomic_write_text
 from core.utils.file_status import exists_strict, is_link_status
-from core.utils.ids import is_reserved_name
 from core.utils.timestamps import parse_timestamp
 
 if TYPE_CHECKING:
     import httpx
 
 MAX_ARCHIVE_BYTES = 4 * 1024**3
-MAX_PAYLOAD_BYTES = 12 * 1024**3
-MAX_FILES = 100_000
 #: The persisted Access Mode and request-authentication contract this updater admits.
 SERVER_ACCESS_PROTOCOL = 1
 #: Shared startup and rollback contract, present from the first supported target.
@@ -54,13 +64,10 @@ RELEASE_IDENTITY_ASSET = "vbot-release.json"
 MAX_IDENTITY_BYTES = 4096
 # CPython's bytecode cache files and the temporaries of its atomic cache writes.
 _BYTECODE_CACHE = re.compile(r"[^/]+\.pyc(?:\.[0-9]+)?")
-#: Concurrent readers for payload files. Windows scans every newly written file
-#: on its first open; overlapping those scans cuts hashing a fresh 11k-file
-#: version from about 45 s to 7 s. Reads and hashing release the GIL.
-FILE_WORKERS = 16
 _LOGGER = logging.getLogger("vbot.application.packages")
 # The numeric release part of a version (`0.4.25` of `0.4.25` or `1.1.0.dev3`).
 _RELEASE_NUMBERS = re.compile(r"[0-9]+(?:\.[0-9]+)*")
+_SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
 class ReleaseOfferChangedError(ApplicationError):
@@ -91,42 +98,9 @@ def digest(path: Path) -> str:
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
-def _concurrently[Item, Result](
-    function: Callable[[Item], Result], items: Iterable[Item]
-) -> list[Result]:
-    """Apply ``function`` to payload files concurrently; the first failure is raised."""
-    items = list(items)
-    if len(items) < 2:
-        return [function(item) for item in items]
-    pool = ThreadPoolExecutor(max_workers=min(FILE_WORKERS, len(items)))
-    try:
-        return list(pool.map(function, items))
-    finally:
-        # After a failure, queued files are skipped instead of processed.
-        pool.shutdown(cancel_futures=True)
-
-
 def digest_files(paths: Iterable[Path]) -> list[str]:
     """Return the SHA256 digests of ``paths`` in order."""
-    return _concurrently(digest, paths)
-
-
-def relative_path(name: str) -> str:
-    path = PurePosixPath(name)
-    if (
-        not name
-        or "\\" in name
-        or ":" in name
-        or path.is_absolute()
-        or any(part in {"", ".", ".."} or part.endswith((".", " ")) for part in name.split("/"))
-    ):
-        raise ApplicationError("Unsafe release archive path")
-    # Device names such as CON, COM0 or COM¹, also with an extension or trailing
-    # spaces ("nul .txt"), and characters Windows cannot store.
-    for part in path.parts:
-        if is_reserved_name(part):
-            raise ApplicationError(f"Reserved Windows filename in release: {part!r}")
-    return path.as_posix()
+    return concurrently(digest, paths)
 
 
 def verify_signature(archive: Path, signature: bytes, public_key: str) -> None:
@@ -143,14 +117,6 @@ def verify_signature(archive: Path, signature: bytes, public_key: str) -> None:
         )
     except (ValueError, InvalidSignature) as exc:
         raise ApplicationError("Release signature verification failed") from exc
-
-
-def _shown(names: set[str]) -> str:
-    listed = ", ".join(
-        "".join(character if character.isprintable() else "?" for character in name[:160])
-        for name in sorted(names)[:3]
-    )
-    return listed + (f" and {len(names) - 3} more" if len(names) > 3 else "")
 
 
 def _remove_bytecode_caches(root: Path, names: list[str]) -> None:
@@ -211,6 +177,84 @@ def _require_matching_identity(release: dict[str, Any], identity: dict[str, Any]
         raise ApplicationError("The signed package does not match its release identity.")
 
 
+def _release_files(
+    release: dict[str, Any],
+    *,
+    shape: str | None,
+    platform: str | None,
+    access: AccessConfig | None,
+) -> dict[str, str]:
+    if release.get("schema_version") != 1 or type(release.get("bootstrap_protocol")) is not int:
+        raise ApplicationError("Unsupported release manifest")
+    if release["bootstrap_protocol"] != 1:
+        raise ApplicationError("Release requires an incompatible application bootstrap")
+    require_access_compatible_release(release, access)
+    safe_id(release.get("version_id"))
+    if shape is not None and release.get("install_shape") != shape:
+        raise ApplicationError("Release does not match the installed application shape")
+    if platform is not None and release.get("platform") != platform:
+        raise ApplicationError("Release is built for a different platform")
+    inventory = release.get("files")
+    if not isinstance(inventory, dict) or not inventory or len(inventory) > MAX_FILES:
+        raise ApplicationError("Release file inventory is missing or invalid")
+    files: dict[str, str] = {}
+    folded: set[str] = set()
+    for name, expected in inventory.items():
+        if not isinstance(name, str) or not name.startswith(("app/", "runtime/")):
+            raise ApplicationError("Unexpected release payload root")
+        relative_path(name)
+        if name.casefold() in folded:
+            raise ApplicationError("Case-colliding release filenames")
+        folded.add(name.casefold())
+        if not isinstance(expected, str) or not _SHA256.fullmatch(expected):
+            raise ApplicationError(f"Release file verification failed: {name}")
+        files[name] = expected
+    directories: dict[str, str] = {}
+    for name in files:
+        directory = name.rpartition("/")[0]
+        while directory:
+            key = directory.casefold()
+            prior = directories.get(key)
+            if key in folded or (prior is not None and prior != directory):
+                raise ApplicationError("Conflicting release file and directory names")
+            if prior is not None:
+                break
+            directories[key] = directory
+            directory = directory.rpartition("/")[0]
+    required = {"app/cli/main.py", "app/pyproject.toml"}
+    if release.get("install_shape") != "desktop-client":
+        required |= {"app/server/main.py", "app/webui/dist/index.html"}
+    if not required <= files.keys():
+        raise ApplicationError("Release is missing required application entrypoints")
+    return files
+
+
+def _runtime_executables(release: dict[str, Any], files: dict[str, str]) -> set[str] | None:
+    platform = release.get("platform")
+    if (
+        not _split_offered(release)
+        or not isinstance(platform, str)
+        or not platform.startswith("linux-")
+    ):
+        return None
+    names = release.get("runtime_executables")
+    if not isinstance(names, list) or len(names) > len(files):
+        raise ApplicationError("Release executable runtime inventory is missing or invalid")
+    executables: set[str] = set()
+    for name in names:
+        if (
+            not isinstance(name, str)
+            or name not in files
+            or not is_runtime_member(name)
+            or name in executables
+        ):
+            raise ApplicationError("Release executable runtime inventory is invalid")
+        executables.add(name)
+    if "runtime/bin/python3" not in executables:
+        raise ApplicationError("Release Python runtime must be executable")
+    return executables
+
+
 def validate_release(
     root: Path,
     *,
@@ -225,21 +269,28 @@ def validate_release(
     inventory, which running their python.exe directly writes; payloads being
     built or staged stay exact.
     """
-    contained(root, "release.json")
-    release = read_json(root / "release.json", limit=32 * 1024**2)
-    if release.get("schema_version") != 1 or type(release.get("bootstrap_protocol")) is not int:
-        raise ApplicationError("Unsupported release manifest")
-    if release["bootstrap_protocol"] != 1:
-        raise ApplicationError("Release requires an incompatible application bootstrap")
-    require_access_compatible_release(release, access)
-    safe_id(release.get("version_id"))
-    if shape is not None and release.get("install_shape") != shape:
-        raise ApplicationError("Release does not match the installed application shape")
-    if platform is not None and release.get("platform") != platform:
-        raise ApplicationError("Release is built for a different platform")
-    files = release.get("files")
-    if not isinstance(files, dict) or not files or len(files) > MAX_FILES:
-        raise ApplicationError("Release file inventory is missing or invalid")
+    release = read_json(contained(root, "release.json"), limit=MAX_MANIFEST_BYTES)
+    files = _release_files(release, shape=shape, platform=platform, access=access)
+    actual = _payload_paths(
+        root,
+        set(files) | {"release.json"},
+        executables=_runtime_executables(release, files),
+        remove_bytecode_caches=remove_bytecode_caches,
+    )
+    digests = digest_files(actual[name] for name in files)
+    for name, actual_digest in zip(files, digests, strict=True):
+        if actual_digest != files[name]:
+            raise ApplicationError(f"Release file verification failed: {name}")
+    return release
+
+
+def _payload_paths(
+    root: Path,
+    expected: set[str],
+    *,
+    executables: set[str] | None,
+    remove_bytecode_caches: bool = False,
+) -> dict[str, Path]:
     actual: dict[str, Path] = {}
     caches: list[str] = []
     pending = [root]
@@ -260,50 +311,27 @@ def validate_release(
                     name = path.relative_to(root).as_posix()
                     if (
                         remove_bytecode_caches
-                        and name not in files
+                        and name not in expected
                         and path.parent.name == "__pycache__"
                         and _BYTECODE_CACHE.fullmatch(entry.name)
                     ):
                         caches.append(name)
                     else:
+                        if (
+                            executables is not None
+                            and is_runtime_member(name)
+                            and bool(info.st_mode & 0o111) != (name in executables)
+                        ):
+                            raise ApplicationError(
+                                f"Release executable mode does not match: {name}"
+                            )
                         actual[name] = path
                 else:
                     raise ApplicationError("Release payload contains special files")
     if caches:
         _remove_bytecode_caches(root, caches)
-    expected_names = set(files) | {"release.json"}
-    if set(actual) != expected_names:
-        mismatch = [
-            f"{label}: {_shown(names)}"
-            for label, names in (
-                ("unexpected", set(actual) - expected_names),
-                ("missing", expected_names - set(actual)),
-            )
-            if names
-        ]
-        raise ApplicationError(
-            f"Release file inventory does not match its payload ({'; '.join(mismatch)})"
-        )
-    folded: set[str] = set()
-    for name, expected in files.items():
-        if not isinstance(name, str) or not name.startswith(("app/", "runtime/")):
-            raise ApplicationError("Unexpected release payload root")
-        relative_path(name)
-        if name.casefold() in folded:
-            raise ApplicationError("Case-colliding release filenames")
-        folded.add(name.casefold())
-        if not isinstance(expected, str) or len(expected) != 64:
-            raise ApplicationError(f"Release file verification failed: {name}")
-    digests = digest_files(actual[name] for name in files)
-    for name, actual_digest in zip(files, digests, strict=True):
-        if actual_digest != files[name]:
-            raise ApplicationError(f"Release file verification failed: {name}")
-    required = {"app/cli/main.py", "app/pyproject.toml"}
-    if release.get("install_shape") != "desktop-client":
-        required |= {"app/server/main.py", "app/webui/dist/index.html"}
-    if not required <= set(files):
-        raise ApplicationError("Release is missing required application entrypoints")
-    return release
+    require_inventory(expected, set(actual))
+    return actual
 
 
 def stage_package(
@@ -312,6 +340,8 @@ def stage_package(
     *,
     local: bool = False,
     release_version: str | None = None,
+    progress: Callable[[str, str | None], None] | None = None,
+    staging_name: str | None = None,
 ) -> str:
     """Install the package *archive* as a version and return its version id.
 
@@ -323,71 +353,81 @@ def stage_package(
     archive = archive.expanduser().resolve()
     if archive.is_dir():
         return _verify_installed_version(install, archive, release_version=release_version)
-    if archive.stat().st_size > MAX_ARCHIVE_BYTES:
-        raise ApplicationError("Release archive exceeds the size limit")
-    if not local:
-        signature_path = archive.with_suffix(archive.suffix + ".sig")
-        if not signature_path.is_file() or signature_path.stat().st_size > 1024:
-            raise ApplicationError("Release signature is missing or invalid")
-        verify_signature(archive, signature_path.read_bytes(), install.release_public_key)
-    staging = contained(install.root, "staging")
+    _require_archive(archive, public_key=None if local else install.release_public_key)
+    identity = (
+        None if local else _downloaded_identity(archive, required=release_version is not None)
+    )
+    full_name = package_name(install.install_shape)
+    app_name = part_name(full_name, "app")
+    split = archive.name == app_name if local else _split_offered(identity)
+    if split and archive.name != app_name:
+        raise ApplicationError("The package does not match the advertised split release format")
+    staging_path = "staging" if staging_name is None else f"staging/{safe_id(staging_name)}"
+    staging = contained(install.root, staging_path)
     staging.mkdir(parents=True, exist_ok=True)
     import tempfile
 
     temporary = Path(tempfile.mkdtemp(prefix="release-", dir=staging))
     try:
         with zipfile.ZipFile(archive) as bundle:
-            entries = bundle.infolist()
-            if (
-                len(entries) > MAX_FILES
-                or sum(item.file_size for item in entries) > MAX_PAYLOAD_BYTES
-            ):
-                raise ApplicationError("Release payload exceeds extraction limits")
-            seen: set[str] = set()
-            for item in entries:
-                name = relative_path(item.filename.rstrip("/") if item.is_dir() else item.filename)
-                if name.casefold() in seen:
-                    raise ApplicationError("Duplicate release archive entry")
-                seen.add(name.casefold())
-                mode = item.external_attr >> 16
-                if stat.S_ISLNK(mode) or (stat.S_IFMT(mode) not in {0, stat.S_IFREG, stat.S_IFDIR}):
-                    raise ApplicationError("Release archive contains special files")
-                if item.flag_bits & 1:
-                    raise ApplicationError("Encrypted release entries are not supported")
-                target = contained(temporary, name)
-                if item.is_dir():
-                    target.mkdir(parents=True, exist_ok=True)
-                    continue
-                target.parent.mkdir(parents=True, exist_ok=True)
-                with bundle.open(item) as source, target.open("xb") as output:
-                    shutil.copyfileobj(source, output, 1024 * 1024)
-                if os.name != "nt" and mode & 0o111:
-                    target.chmod(0o755)
-        manifest = validate_release(
-            temporary,
-            shape=install.install_shape,
-            platform=current_platform(),
-            access=install.access,
-        )
-        if release_version is not None:
-            _require_selected_release(manifest, release_version)
-        selected_channel = "release" if release_version is not None else install.channel
-        if not local and manifest.get("channel") != selected_channel:
-            raise ApplicationError(
-                f"Release package does not match the selected update channel '{selected_channel}'."
+            members, size = zip_members(bundle)
+            member = members.pop("release.json", None)
+            if member is None:
+                raise ApplicationError("Release manifest is missing from the package")
+            unpack_manifest(bundle, member, temporary / "release.json")
+            manifest = read_json(temporary / "release.json", limit=MAX_MANIFEST_BYTES)
+            files = _release_files(
+                manifest,
+                shape=install.install_shape,
+                platform=current_platform(),
+                access=install.access,
             )
-        if not local:
-            identity_path = archive.parent / RELEASE_IDENTITY_ASSET
-            try:
-                identity = read_json(identity_path, limit=MAX_IDENTITY_BYTES)
-            except ApplicationError as exc:
-                if release_version is not None or not isinstance(exc.__cause__, FileNotFoundError):
-                    raise
-            else:
+            expected = set(files) | {"release.json"}
+            executables = _runtime_executables(manifest, files)
+            if release_version is not None:
+                _require_selected_release(manifest, release_version)
+            selected_channel = "release" if release_version is not None else install.channel
+            if not local and manifest.get("channel") != selected_channel:
+                raise ApplicationError(
+                    "Release package does not match the selected "
+                    f"update channel '{selected_channel}'."
+                )
+            if identity is not None:
                 _require_matching_identity(manifest, identity)
+            runtime = None
+            if split:
+                if not _split_offered(manifest):
+                    raise ApplicationError(
+                        "Release manifest does not declare split package support"
+                    )
+                runtime = {name: value for name, value in files.items() if is_runtime_member(name)}
+                files = {name: value for name, value in files.items() if name not in runtime}
+                if not runtime or len(runtime) + len(bundle.infolist()) > MAX_FILES:
+                    raise ApplicationError("Split release runtime inventory is missing or invalid")
+            require_inventory(set(files), set(members))
+            if runtime is not None:
+                _stage_runtime(
+                    install,
+                    archive,
+                    temporary,
+                    runtime,
+                    manifest=manifest,
+                    local=local,
+                    release_version=release_version,
+                    progress=progress,
+                    executables=executables,
+                    max_bytes=MAX_PAYLOAD_BYTES - size,
+                    max_entries=MAX_FILES - len(bundle.infolist()),
+                )
+                if progress:
+                    progress("Unpacking and verifying the app package", version_label(manifest))
+            unpack_files(bundle, members, temporary, files)
+        # File names on disk must also match (including on filesystems with
+        # filename aliases). The bytes were already verified during each write.
+        _payload_paths(temporary, expected, executables=executables)
         version_id = manifest["version_id"]
         destination = install.version(version_id)
-        if destination.exists():
+        if exists_strict(destination, follow_symlinks=False):
             old = validate_release(
                 destination, shape=install.install_shape, remove_bytecode_caches=True
             )
@@ -397,15 +437,134 @@ def stage_package(
             destination.parent.mkdir(parents=True, exist_ok=True)
             temporary.rename(destination)
         return str(version_id)
-    except (zipfile.BadZipFile, OSError) as exc:
+    except (zipfile.BadZipFile, NotImplementedError, OSError) as exc:
         raise ApplicationError("Could not stage application package") from exc
     finally:
         try:
             if exists_strict(temporary, follow_symlinks=False):
                 # Recheck the private tree before recursively removing it.
-                shutil.rmtree(contained(install.root, f"staging/{temporary.name}"))
+                shutil.rmtree(contained(install.root, f"{staging_path}/{temporary.name}"))
         except (ApplicationError, OSError) as exc:
             _LOGGER.warning("Release staging cleanup failed (path=%s error=%s)", temporary, exc)
+
+
+def _split_offered(release: dict[str, Any] | None) -> bool:
+    protocol = None if release is None else release.get("split_package_protocol")
+    return type(protocol) is int and protocol == SPLIT_PACKAGE_PROTOCOL
+
+
+def _require_archive(archive: Path, *, public_key: str | None) -> None:
+    status = archive.lstat()
+    if is_link_status(status) or not stat.S_ISREG(status.st_mode):
+        raise ApplicationError("Release archive is not a regular file")
+    if status.st_size > MAX_ARCHIVE_BYTES:
+        raise ApplicationError("Release archive exceeds the size limit")
+    if public_key is not None:
+        signature_path = contained(archive.parent, archive.name + ".sig")
+        if not signature_path.is_file() or signature_path.stat().st_size > 1024:
+            raise ApplicationError("Release signature is missing or invalid")
+        verify_signature(archive, signature_path.read_bytes(), public_key)
+
+
+def _downloaded_identity(archive: Path, *, required: bool) -> dict[str, Any] | None:
+    try:
+        return read_json(
+            contained(archive.parent, RELEASE_IDENTITY_ASSET), limit=MAX_IDENTITY_BYTES
+        )
+    except ApplicationError as exc:
+        if required or not isinstance(exc.__cause__, FileNotFoundError):
+            raise
+        return None
+
+
+def _reuse_runtime(
+    install: Installation,
+    target: Path,
+    files: dict[str, str],
+    max_bytes: int,
+    executables: set[str],
+) -> bool:
+    try:
+        source = install.version()
+        manifest_path = contained(source, "release.json")
+        if not manifest_path.is_file():
+            return False
+        active = read_json(manifest_path, limit=MAX_MANIFEST_BYTES)
+        inventory = active.get("files")
+        if not isinstance(inventory, dict) or files != {
+            name: value for name, value in inventory.items() if is_runtime_member(name)
+        }:
+            return False
+        copy_runtime(source, target, files, max_bytes, executables)
+    except PackageWriteError:
+        raise
+    except (ApplicationError, OSError) as exc:
+        _LOGGER.info("Cannot reuse the installed runtime: %s", exc)
+        runtime = target / "runtime"
+        if exists_strict(runtime, follow_symlinks=False):
+            shutil.rmtree(runtime)
+        return False
+    return True
+
+
+def _stage_runtime(
+    install: Installation,
+    app_archive: Path,
+    target: Path,
+    files: dict[str, str],
+    *,
+    manifest: dict[str, Any],
+    local: bool,
+    release_version: str | None,
+    progress: Callable[[str, str | None], None] | None,
+    executables: set[str] | None,
+    max_bytes: int,
+    max_entries: int,
+) -> None:
+    label = version_label(manifest)
+    if progress:
+        progress("Preparing the Python runtime", label)
+    if _reuse_runtime(install, target, files, max_bytes, executables or set()):
+        return
+    name = part_name(package_name(install.install_shape), "runtime")
+    archive = contained(app_archive.parent, name)
+    if local:
+        if not archive.is_file():
+            raise ApplicationError(f"The selected app package needs its runtime package ({name})")
+        _require_archive(archive, public_key=None)
+    else:
+        base = (
+            f"{RELEASE_TAG_DOWNLOADS}/v{release_version}"
+            if release_version is not None
+            else install.asset_base(manifest.get("version"))
+        )
+        if progress:
+            progress("Downloading the Python runtime", label)
+        _download_runtime(install, base, archive)
+    if progress:
+        progress("Unpacking and verifying the Python runtime", label)
+    with zipfile.ZipFile(archive) as bundle:
+        members, _size = zip_members(bundle, max_bytes=max_bytes, max_entries=max_entries)
+        require_inventory(set(files), set(members))
+        if executables is not None and executables != {
+            name for name, member in members.items() if (member.external_attr >> 16) & 0o111
+        }:
+            raise ApplicationError("Release runtime archive executable modes do not match")
+        unpack_files(bundle, members, target, files)
+
+
+def _download_runtime(install: Installation, base: str, archive: Path) -> None:
+    # A worker can be interrupted after downloading the runtime. Trust a retained
+    # archive only after checking its signature and later its target inventory.
+    public_key = install.release_public_key
+    try:
+        _require_archive(archive, public_key=public_key)
+    except ApplicationError, FileNotFoundError:
+        import httpx
+
+        with httpx.Client(timeout=60, follow_redirects=True, trust_env=False) as client:
+            _download_archive(client, base, archive)
+        _require_archive(archive, public_key=public_key)
 
 
 def _verify_installed_version(
@@ -482,6 +641,8 @@ def download_release(
             )
         if release_version is None:
             base = install.asset_base(identity.get("version"))
+        if _split_offered(identity):
+            expected = part_name(expected, "app")
         if progress:
             progress("Downloading the application package", label)
         directory.mkdir(parents=True, exist_ok=True)
@@ -491,10 +652,15 @@ def download_release(
             directory / RELEASE_IDENTITY_ASSET,
             json.dumps(identity, ensure_ascii=False, separators=(",", ":")),
         )
-        for name in (expected, expected + ".sig"):
-            limit = 1024 if name.endswith(".sig") else MAX_ARCHIVE_BYTES
-            _download(client, f"{base}/{name}", directory / name, limit)
-    return directory / expected
+        archive = contained(directory, expected)
+        _download_archive(client, base, archive)
+    return archive
+
+
+def _download_archive(client: httpx.Client, base: str, archive: Path) -> None:
+    signature = contained(archive.parent, archive.name + ".sig")
+    _download(client, f"{base}/{archive.name}", archive, MAX_ARCHIVE_BYTES)
+    _download(client, f"{base}/{signature.name}", signature, 1024)
 
 
 def selected_published_release(client: httpx.Client, version: str) -> tuple[str, dict[str, Any]]:

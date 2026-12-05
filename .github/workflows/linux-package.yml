@@ -82,6 +82,7 @@ jobs:
             --channel "${{ inputs.channel || 'release' }}"
             --cache "${RUNNER_TEMP}/vbot-runtime-cache"
           )
+          if [ "${{ inputs.release_mode }}" = "true" ]; then arguments+=(--split-packages); fi
           python scripts/build_linux.py "${arguments[@]}"
       - name: Smoke packaged install, update, lifecycle and uninstall
         run: python scripts/linux/smoke.py --package "build/linux/${{ matrix.platform }}/server"
@@ -89,14 +90,19 @@ jobs:
         run: |
           files=build/linux/release-files
           mkdir -p "$files"
-          cp "build/linux/artifacts/vbot-${{ matrix.platform }}-server.zip" "$files/"
-          cp "build/linux/artifacts/vbot-${{ matrix.platform }}-server-runtime-inventory.json" "$files/"
+          stem="build/linux/artifacts/vbot-${{ matrix.platform }}-server"
+          cp "$stem.zip" "$files/"
+          if [ "${{ inputs.release_mode }}" = "true" ]; then
+            cp "$stem-app.zip" "$stem-runtime.zip" "$files/"
+          fi
+          cp "$stem-runtime-inventory.json" "$files/"
           cp build/linux/artifacts/vbot-release.json "$files/"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: unsigned-${{ matrix.platform }}
           path: build/linux/release-files/*
           if-no-files-found: error
+          compression-level: 0
 
   sign:
     name: Sign Linux archives
@@ -133,3 +139,4 @@ jobs:
           name: vbot-linux
           path: assets/*
           if-no-files-found: error
+          compression-level: 0

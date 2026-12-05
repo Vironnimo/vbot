@@ -54,6 +54,7 @@ server-access-protocol = 1
 # Supported targets share the update, rollback and restart contract.
 version-switch-protocol = 1
 first-install-recovery-protocol = 1
+split-package-protocol = 1
 
 [tool.vbot.native-dependencies]
 ripgrep = "resources/ripgrep.lock.json"

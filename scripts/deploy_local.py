@@ -1,8 +1,10 @@
 """Install the committed HEAD into a local Windows installation, without a push.
 
-Builds the same package CI builds for the installation's shape from an exact
-export of HEAD (``git archive``, so ignored and untracked files of the
-checkout never ship), then installs it with ``vBot.exe update --package``: the
+Builds an update package for the installation's shape from an exact export of
+HEAD (``git archive``, so ignored and untracked files never ship). Installations
+that support split packages get an app archive and an uncompressed sibling
+runtime archive for when the installed runtime cannot be reused. Older
+installations get the full archive. ``vBot.exe update --package`` runs the
 installation's own transactional update, with server stop, data snapshot,
 verification start and rollback. The package reports channel ``main``; once CI
 publishes the same commit, the installation's ``vbot update`` finds it already
@@ -26,7 +28,8 @@ from pathlib import Path
 if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from cli.application.state import ApplicationError, load_installation, package_name
+from cli.application.package_parts import SPLIT_PACKAGE_PROTOCOL, part_name
+from cli.application.state import ApplicationError, load_installation, package_name, read_json
 from core.utils.processes import foreign_job
 from scripts.package_build import version_id
 
@@ -154,45 +157,62 @@ def deploy(install_root: Path, *, keep_build: bool) -> int:
     step(f"Exporting HEAD {revision[:12]}")
     _export_head(source)
     with (source / "pyproject.toml").open("rb") as stream:
-        version = str(tomllib.load(stream)["project"]["version"])
+        project = tomllib.load(stream)
+    version = str(project["project"]["version"])
     target = version_id(version, revision)
-    active = (install.root / "active-version").read_text(encoding="utf-8").strip()
-    if target == active:
+    try:
+        active = install.version()
+    except ApplicationError as error:
+        raise DeployError(str(error)) from error
+    if target == active.name:
         _remove(source)
         step(f"{target} is already the active version of {install.root}")
         return 0
 
+    declarations = project.get("tool", {}).get("vbot", {}).get("package", {})
+    target_protocol = declarations.get("split-package-protocol")
+    split = False
+    if type(target_protocol) is int and target_protocol == SPLIT_PACKAGE_PROTOCOL:
+        try:
+            manifest = read_json(active / "release.json", limit=32 * 1024**2)
+        except ApplicationError as error:
+            raise DeployError(str(error)) from error
+        active_protocol = manifest.get("split_package_protocol")
+        split = type(active_protocol) is int and active_protocol == SPLIT_PACKAGE_PROTOCOL
+
     if install.install_shape != "desktop-client":
         step("Building the WebUI")
         _build_webui(source)
-    step(f"Building the {install.install_shape} package {target}")
-    _run(
-        [
-            sys.executable,
-            source / "scripts" / "build_windows.py",
-            "--source",
-            source,
-            "--runtime",
-            sys.base_prefix,
-            "--output",
-            output,
-            "--shape",
-            install.install_shape,
-            "--version",
-            version,
-            "--revision",
-            revision,
-            # The exported source has no Git history to read it from.
-            "--committed-at",
-            _git("show", "-s", "--format=%cI", revision).strip(),
-            "--channel",
-            "main",
-            "--runtime-cache",
-            RUNTIME_CACHE,
-        ],
-        cwd=source,
-    )
-    archive = output / "artifacts" / package_name(install.install_shape, PLATFORM)
+    name = package_name(install.install_shape, PLATFORM)
+    command: list[str | Path] = [
+        sys.executable,
+        source / "scripts" / "build_windows.py",
+        "--source",
+        source,
+        "--runtime",
+        sys.base_prefix,
+        "--output",
+        output,
+        "--shape",
+        install.install_shape,
+        "--version",
+        version,
+        "--revision",
+        revision,
+        # The exported source has no Git history to read it from.
+        "--committed-at",
+        _git("show", "-s", "--format=%cI", revision).strip(),
+        "--channel",
+        "main",
+        "--runtime-cache",
+        RUNTIME_CACHE,
+    ]
+    if split:
+        command.append("--update-parts-only")
+        name = part_name(name, "app")
+    archive = output / "artifacts" / name
+    step(f"Building the {install.install_shape} {'split ' if split else ''}package {target}")
+    _run(command, cwd=source)
 
     step(f"Installing into {install.root}")
     warning = confinement_warning()
@@ -223,7 +243,9 @@ def parser() -> argparse.ArgumentParser:
         help="Installation root (default: %%LOCALAPPDATA%%\\Programs\\vBot)",
     )
     value.add_argument(
-        "--keep-build", action="store_true", help=f"Keep the export and package in {WORK_ROOT}"
+        "--keep-build",
+        action="store_true",
+        help=f"Keep the export and package files in {WORK_ROOT}",
     )
     return value
 

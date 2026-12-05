@@ -36,9 +36,10 @@ jobs:
             exit 1
           fi
           gh release view "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" --json assets --jq '.assets[].name' > assets.txt
+          gh release download "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" --pattern vbot-release.json
           channel=()
           if [[ -f "changelog/${RELEASE_TAG#v}.md" ]]; then channel=(--channel release); fi
-          python scripts/release_assets.py --names assets.txt --version "${RELEASE_TAG#v}" "${channel[@]}"
+          python scripts/release_assets.py --names assets.txt --identity vbot-release.json --version "${RELEASE_TAG#v}" "${channel[@]}"
 
   linux:
     name: linux (${{ matrix.architecture }})

@@ -89,6 +89,7 @@ jobs:
             "--revision", $revision,
             "--channel", "${{ inputs.channel || 'release' }}"
           )
+          if ("${{ inputs.release_mode }}" -eq "true") { $arguments += "--split-packages" }
           python scripts/build_windows.py @arguments
       - name: Smoke packaged lifecycle
         shell: pwsh
@@ -144,8 +145,12 @@ jobs:
         run: |
           $releaseFiles = "build/windows/release-files"
           New-Item -ItemType Directory -Force $releaseFiles | Out-Null
-          Copy-Item "build/windows/artifacts/vbot-windows-x86_64-${{ matrix.shape }}.zip" $releaseFiles
-          Copy-Item "build/windows/artifacts/vbot-windows-x86_64-${{ matrix.shape }}-runtime-inventory.json" $releaseFiles
+          $stem = "vbot-windows-x86_64-${{ matrix.shape }}"
+          Copy-Item "build/windows/artifacts/$stem.zip" $releaseFiles
+          if ("${{ inputs.release_mode }}" -eq "true") {
+            Copy-Item "build/windows/artifacts/$stem-app.zip", "build/windows/artifacts/$stem-runtime.zip" $releaseFiles
+          }
+          Copy-Item "build/windows/artifacts/$stem-runtime-inventory.json" $releaseFiles
           Copy-Item "build/windows/installers/vBot-*-windows-x86_64-${{ matrix.shape }}.exe" $releaseFiles
           Copy-Item "build/windows/artifacts/vbot-release.json" $releaseFiles
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -153,6 +158,7 @@ jobs:
           name: unsigned-windows-${{ matrix.shape }}
           path: build/windows/release-files/*
           if-no-files-found: error
+          compression-level: 0
 
   sign:
     name: Sign Windows archives
@@ -189,3 +195,4 @@ jobs:
           name: vbot-windows
           path: assets/*
           if-no-files-found: error
+          compression-level: 0

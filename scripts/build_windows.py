@@ -32,10 +32,10 @@ from scripts.package_build import (
     remove_bytecode_caches,
     sign_archive,
     verify_release_source,
-    write_archive,
     write_inventory,
     write_manifest,
     write_release_identity,
+    write_update_archives,
 )
 from scripts.package_build import version_id as safe_version_id
 from scripts.windows.native_hosts import compile_hosts, run_tool
@@ -262,7 +262,7 @@ def _sign_with_packaged_runtime(
         "from cryptography.hazmat.primitives import serialization;"
         "from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey;"
         "key=Ed25519PrivateKey.from_private_bytes(base64.b64decode(os.environ[sys.argv[3]],"
-        "validate=True));digest=hashlib.sha256(open(sys.argv[1],'rb').read()).digest();"
+        "validate=True));digest=hashlib.file_digest(open(sys.argv[1],'rb'),'sha256').digest();"
         "open(sys.argv[2],'w',encoding='ascii').write(base64.b64encode(key.sign(digest)).decode()+'\\n');"
         "print(base64.b64encode(key.public_key().public_bytes(serialization.Encoding.Raw,"
         "serialization.PublicFormat.Raw)).decode())"
@@ -285,6 +285,8 @@ def build(args: argparse.Namespace) -> Path:
     source = Path(str(args.source)).resolve()
     runtime = Path(str(args.runtime)).resolve()
     output = Path(str(args.output)).resolve()
+    if args.update_parts_only and args.release_mode:
+        raise BuildError("--update-parts-only is for unsigned local updates")
     if args.release_mode:
         if not os.environ.get(args.signing_key_env):
             raise BuildError(
@@ -331,17 +333,27 @@ def build(args: argparse.Namespace) -> Path:
         artifacts / f"vbot-{PLATFORM}-{args.shape}-runtime-inventory.json",
     )
     archive = artifacts / package_name(args.shape, PLATFORM)
-    write_archive(version_root, archive)
-    write_release_identity(artifacts, manifest)
+    archives = write_update_archives(
+        version_root,
+        archive,
+        manifest,
+        release_mode=args.release_mode,
+        split_packages=args.split_packages,
+        update_parts_only=args.update_parts_only,
+    )
     public_key = ""
     if args.release_mode:
-        public_key = sign_archive(
-            archive,
-            args.signing_key_env,
-            fallback=lambda archive, signature, key_environment: _sign_with_packaged_runtime(
-                version_root / "runtime" / "vBot.Python.exe", archive, signature, key_environment
-            ),
-        )
+        for item in archives:
+            public_key = sign_archive(
+                item,
+                args.signing_key_env,
+                fallback=lambda archive, signature, key_environment: _sign_with_packaged_runtime(
+                    python_host, archive, signature, key_environment
+                ),
+            )
+    write_release_identity(
+        artifacts, manifest, split_packages=not args.update_parts_only and len(archives) > 1
+    )
     (artifacts / "release-public-key.txt").write_text(public_key + "\n", encoding="ascii")
     return package
 
@@ -359,6 +371,15 @@ def parser() -> argparse.ArgumentParser:
         help="The revision's commit time (ISO 8601); read from --source's Git history by default",
     )
     value.add_argument("--release-mode", action="store_true")
+    format_group = value.add_mutually_exclusive_group()
+    format_group.add_argument(
+        "--split-packages", action="store_true", help="Build split archives alongside the full ZIP"
+    )
+    format_group.add_argument(
+        "--update-parts-only",
+        action="store_true",
+        help="Build only split archives for an unsigned local update",
+    )
     value.add_argument("--channel", choices=CHANNELS, default="release")
     value.add_argument("--signing-key-env", default="VBOT_RELEASE_SIGNING_KEY")
     value.add_argument(

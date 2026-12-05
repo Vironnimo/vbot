@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tomllib
+import zipfile
 from pathlib import Path
 from types import CodeType
 
@@ -26,6 +27,7 @@ from scripts.package_build import (
     write_archive,
     write_manifest,
 )
+from scripts.windows.native_hosts import HOSTS
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -135,7 +137,12 @@ def test_backend_locks_refuse_stale_inputs_and_runtime_replacements(
 @pytest.mark.parametrize("protocol", [None, 1, True])
 @pytest.mark.parametrize(
     "contract",
-    ["server-access-protocol", "version-switch-protocol", "first-install-recovery-protocol"],
+    [
+        "server-access-protocol",
+        "version-switch-protocol",
+        "first-install-recovery-protocol",
+        "split-package-protocol",
+    ],
 )
 @pytest.mark.parametrize("shape", ["server", "desktop-client"])
 def test_manifest_declares_only_the_packaged_sources_contracts(
@@ -184,19 +191,100 @@ def test_manifest_declares_only_the_packaged_sources_contracts(
             assert field not in identity
 
 
+@pytest.mark.parametrize("local", [False, True])
+def test_split_archives_preserve_the_full_inventory_and_runtime_modes(
+    tmp_path: Path, local: bool
+) -> None:
+    root = tmp_path / "v1_2_3_abcdef"
+    platform = "windows-x86_64" if local else "linux-x86_64"
+    site = "runtime/Lib/site-packages" if local else "runtime/lib/python3.14/site-packages"
+    interpreter = "runtime/python.exe" if local else "runtime/bin/python3"
+    uv = f"{site}/bin/uv.exe" if local else f"{site}/bin/uv"
+    launchers = {f"runtime/{host}" for host in HOSTS} if local else {"runtime/vbot"}
+    app_files = launchers | {
+        "app/pyproject.toml",
+        "app/cli/main.py",
+        f"{site}/bin/tool",
+        f"{site}/tool-1.0.dist-info/RECORD",
+    }
+    runtime_files = {interpreter, uv, f"{site}/tool.py", f"{site}/tool-1.0.dist-info/METADATA"}
+    for member in app_files | runtime_files:
+        path = root / member
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(member, encoding="utf-8")
+    (root / "app/pyproject.toml").write_text(
+        "[tool.vbot.package]\nsplit-package-protocol = 1\n", encoding="utf-8"
+    )
+    (root / interpreter).chmod(0o755)
+    (root / uv).chmod(0o755)
+    if not local:
+        (root / "runtime/vbot").chmod(0o755)
+    manifest = write_manifest(
+        root, version="1.2.3", revision="abcdef", platform=platform, shape="server", channel="main"
+    )
+    if local:
+        assert "runtime_executables" not in manifest
+    else:
+        assert set(manifest["runtime_executables"]) == {
+            name for name in (interpreter, uv) if (root / name).stat().st_mode & 0o111
+        }
+    full = tmp_path / f"vbot-{platform}-server.zip"
+
+    def build() -> tuple[Path, ...]:
+        return package_build.write_update_archives(
+            root,
+            full,
+            manifest,
+            release_mode=False,
+            split_packages=not local,
+            update_parts_only=local,
+        )
+
+    archives = build()
+    app = tmp_path / f"vbot-{platform}-server-app.zip"
+    runtime = tmp_path / f"vbot-{platform}-server-runtime.zip"
+    assert archives == ((app, runtime) if local else (full, app, runtime))
+    with zipfile.ZipFile(app) as application, zipfile.ZipFile(runtime) as reusable:
+        assert set(application.namelist()) == app_files | {"release.json"}
+        assert set(reusable.namelist()) == runtime_files
+        assert json.loads(application.read("release.json")) == manifest
+        for bundle in (application, reusable):
+            for name in bundle.namelist():
+                assert bundle.read(name) == (root / name).read_bytes()
+        if local:
+            assert reusable.getinfo(interpreter).compress_type == zipfile.ZIP_STORED
+        else:
+            assert application.getinfo("runtime/vbot").external_attr >> 16 & 0o777 == (
+                (root / "runtime/vbot").stat().st_mode & 0o777
+            )
+            assert reusable.getinfo(interpreter).external_attr >> 16 & 0o777 == (
+                (root / interpreter).stat().st_mode & 0o777
+            )
+            with zipfile.ZipFile(full) as legacy:
+                assert set(legacy.namelist()) == app_files | runtime_files | {"release.json"}
+
+    first = app.read_bytes(), runtime.read_bytes()
+    for name in app_files | runtime_files | {"release.json"}:
+        os.utime(root / name, times=(946684800, 946684800))
+    assert build() == archives
+    assert (app.read_bytes(), runtime.read_bytes()) == first
+
+
 def test_packaged_bytecode_is_deterministic_verified_and_loads_after_extraction(
     tmp_path: Path,
 ) -> None:
     root = tmp_path / "build" / "version"
+    runtime_lib = (
+        "runtime/Lib" if sys.platform == "win32" else f"runtime/lib/python{PYTHON_VERSION}"
+    )
     sources = {
         "app/cli/main.py": "def value():\n    return 42\n",
         "app/server/main.py": "value = 43\n",
         "app/resources/extensions/example/main.py": "value = 44\n",
-        "runtime/Lib/example.py": "value = 45\n",
-        f"runtime/lib/python{PYTHON_VERSION}/example.py": "value = 46\n",
+        f"{runtime_lib}/example.py": "value = 45\n",
         # These belong to other interpreters or deliberately invalid fixtures.
         "app/resources/skills/example/scripts/old.py": "print 'python 2'\n",
-        "runtime/Lib/test/bad.py": "invalid syntax\n",
+        f"{runtime_lib}/test/bad.py": "invalid syntax\n",
     }
     for name, source in sources.items():
         path = root / name
@@ -214,7 +302,7 @@ def test_packaged_bytecode_is_deterministic_verified_and_loads_after_extraction(
     compile_bytecode(root, Path(sys.executable))
     assert not stale.exists()
     caches = {path.relative_to(root): path.read_bytes() for path in root.rglob("*.pyc")}
-    assert len(caches) == 5
+    assert len(caches) == 4
     for data in caches.values():
         assert data[:4] == importlib.util.MAGIC_NUMBER
         assert int.from_bytes(data[4:8], "little") == 1  # unchecked hash

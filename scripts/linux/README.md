@@ -22,6 +22,14 @@ public identity already published in `scripts/install.sh`. Publishers select
 only the resulting `vbot-linux` artifact; intermediate `unsigned-linux-*`
 artifacts never reach a release.
 
+CI enables `--split-packages` for publication. The full ZIP still serves the
+installer and older updaters. The `-app.zip` contains the complete release file
+inventory, application files, the `runtime/vbot` bootstrap and build-dependent
+pip scripts and records. The `-runtime.zip` contains the remaining runtime
+files, including `runtime/bin/python3`. Both split archives carry a detached
+signature. The app archive's inventory binds the runtime files and their
+executable permissions to its release.
+
 When `scripts/install.sh` finds an existing application record, it checks the
 active pointer, the launcher and its runtime before reporting that vBot is
 already installed. An incomplete installation is left in place and reported as
@@ -44,4 +52,4 @@ an error before downloading a package.
   `--server` that version's server, which is how the systemd user unit `vbot.service`
   starts it.
 - `smoke.py` installs a built package into disposable directories and exercises the CLI,
-  the server, an update and the uninstall.
+  the server, an app-only update that reuses the installed runtime, and the uninstall.
