@@ -8,7 +8,7 @@ How the recorder learns the per-Model ratio between Provider-measured input and 
   estimated)` are the input estimate calibration (`_calibration.py`). vBot counts
   every Model with one local encoding (`providers/request-policy.md`), while
   Providers tokenize privately, so local estimates miss by a stable per-Model
-  ratio. Chat's Context accounting records each step whose Provider measured its
+  ratio. Chat's Context accounting records each image-free step whose Provider measured its
   input together with the uncorrected local estimate of exactly that request
   (`chat/usage.md` -> One Context rule), through that step's `update`;
   `record_input_estimate` writes
@@ -21,7 +21,7 @@ How the recorder learns the per-Model ratio between Provider-measured input and 
   Model in `input_estimate_calibration`, loaded once when the recorder opens;
   reading the factor touches no database. It is an average over recent
   requests: it also absorbs Provider framing and fixed estimator reserves, and
-  varies with the content mix (code, prose, languages). Each row records the
+  varies with the content mix (code, prose, languages). Chat and Compaction exclude requests carrying images in User input or Tool results from learning: the total input cannot identify how much came from the image. These requests still record Usage and anchor Chat Context. Learning resumes with the first image-free request, including after image retirement. Estimator version 3 retires factors that may have learned from images and anchors based on older image counts. Each row records the
   `ESTIMATOR_VERSION` it was learned against (`estimator_version`, NULL before
   2026-10-19); rows of another version are ignored and the next sample starts
   that Model afresh, because a factor learned against a different estimate

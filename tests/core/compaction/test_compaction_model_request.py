@@ -316,28 +316,34 @@ class _SummaryCalibration(RecordingUsageRecorder):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("strategy", "context_tokens", "measured"),
+    ("strategy", "context_tokens", "measured", "has_image"),
     [
-        ("summary_tail", None, 4_321),
-        ("continuation", None, 4_321),
-        ("continuation", 50_000, 4_321),
-        ("summary_tail", None, None),
-        ("summary_tail", None, 10**400),
+        ("summary_tail", None, 4_321, False),
+        ("continuation", None, 4_321, False),
+        ("continuation", 50_000, 4_321, False),
+        ("continuation", 50_000, 4_321, True),
+        ("summary_tail", None, None, False),
+        ("summary_tail", None, 10**400, False),
     ],
     ids=[
         "summary-model",
         "continuation-estimated",
         "continuation-measured",
+        "continuation-image",
         "unmeasured",
         "oversized",
     ],
 )
 async def test_compaction_request_reads_and_teaches_its_input_estimate_calibration(
-    strategy: str, context_tokens: int | None, measured: int | None
+    strategy: str, context_tokens: int | None, measured: int | None, has_image: bool
 ) -> None:
     summary, active = _BudgetAdapter(measured), _BudgetAdapter(measured)
     messages = [user("u1", "old"), assistant("a1", "old answer"), user("u2", "now")]
     recorder = _SummaryCalibration()
+    request = provider_request(messages)
+    if has_image:
+        first_user = next(message for message in request if message["role"] == "user")
+        first_user["content"] = [{"type": "media", "media_type": "image/png", "base64": "AAAA"}]
 
     checkpoint = await compact(
         messages,
@@ -350,7 +356,7 @@ async def test_compaction_request_reads_and_teaches_its_input_estimate_calibrati
         active_model_reference="openai/active",
         active_tools=[{"type": "function", "function": {"name": "read", "parameters": {}}}],
         settings=CompactionSettings(strategy=strategy, tail_tokens=1),
-        request_messages=provider_request(messages),
+        request_messages=request,
         estimate_factor=2.0,
         active_context=None if context_tokens is None else RequestInput.measured(context_tokens),
     )
@@ -375,7 +381,7 @@ async def test_compaction_request_reads_and_teaches_its_input_estimate_calibrati
         assert not recorder.input_estimates
         return
     assert recorder.input_estimates == (
-        [] if measured is None else [(reference, measured, 10 * sent + 5)]
+        [] if measured is None or has_image else [(reference, measured, 10 * sent + 5)]
     )
 
 
@@ -670,9 +676,9 @@ async def test_compaction_reduces_only_rejected_requests_and_preserves_tool_cycl
     ]
     expected_statuses = ["completed" if outcome == "stop" else "failed" for outcome in outcomes]
     assert [call["status"] for call in recorder.calls] == expected_statuses
-    assert recorder.input_estimates == [
-        ("openai/model", count, count) for count in adapter.estimates
-    ]
+    assert [call["usage"]["input_tokens"] for call in recorder.calls] == adapter.estimates
+    # Every attempted view retained the Tool image.
+    assert not recorder.input_estimates
     for previous, current, outcome in zip(
         adapter.estimates, adapter.estimates[1:], outcomes, strict=False
     ):

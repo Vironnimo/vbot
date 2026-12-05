@@ -2,7 +2,7 @@
 
 vBot counts every Model's text with one shared local encoding, while Providers
 tokenize privately (Claude, Gemini and others count the same text differently).
-Each request whose Provider reports its input (a Chat step, a Compaction or
+Each image-free request with Provider-measured input (a Chat step, a Compaction or
 Decision Model request) yields one sample: the measured input and the local
 estimate of exactly that request. The ratio of their
 exponentially decayed, size-weighted sums corrects later estimates for the same

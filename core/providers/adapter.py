@@ -101,6 +101,7 @@ __all__ = [
     "close_inactive_adapter",
     "estimate_wire_request_input_tokens",
     "is_request_context_message",
+    "message_has_image_input",
     "neutralize_system_reminder_tags",
     "normalize_tool_call_candidate",
     "normalize_tool_call_candidates",
@@ -259,6 +260,28 @@ def resolve_request_input_budget(
     if budget is not None and budget[0] == model_id:
         return budget[1]
     return RequestInput.estimate(local_estimate() if callable(local_estimate) else local_estimate)
+
+
+def message_has_image_input(message: Mapping[str, Any]) -> bool:
+    """Whether the request includes an image block in User input or Tool results."""
+    role = message.get("role")
+    if role == "user":
+        blocks = message.get("content")
+    elif role == "tool":
+        blocks = message.get(TOOL_RESULT_CONTENT_BLOCKS_FIELD)
+    else:
+        return False
+    if not isinstance(blocks, list):
+        return False
+    for block in blocks:
+        if not isinstance(block, Mapping):
+            continue
+        kind = block.get("type")
+        if kind in ("image", "image_url", "input_image"):
+            return True
+        if kind == "media" and str(block.get("media_type", "")).startswith("image/"):
+            return True
+    return False
 
 
 def estimate_wire_request_input_tokens(

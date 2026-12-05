@@ -494,7 +494,7 @@ class CompactionService:
         *active_context* is Chat's Context of *request_messages* with
         *active_tools* (its measurement plus the corrected change), when known.
         The Model request's input budget builds on them like a Chat request's,
-        and every attempt whose Provider measures its input teaches the target
+        and every image-free attempt with measured input teaches the target
         Model's input estimate calibration, as a Chat step does.
         """
         if trigger not in COMPACTION_TRIGGERS:

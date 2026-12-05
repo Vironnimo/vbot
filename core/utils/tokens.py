@@ -82,7 +82,7 @@ REPORTED_REASONING_TOKENS_FIELD = "reported_reasoning_tokens"
 REPLAYED_REASONING_FRAMING_TOKENS = 3
 # Changes whenever the estimate of the same request changes, so measured
 # anchors and learned calibration of an older estimator are not mixed with it.
-ESTIMATOR_VERSION = 2
+ESTIMATOR_VERSION = 3
 REASONING_TEXT_FIELD = "text"
 # Gateways such as OpenRouter stream ``reasoning.text`` details as one tiny
 # fragment per delta (observed 2026-08-25 on stealth/ox-alpha: ~4-character
@@ -546,6 +546,27 @@ def _image_dimensions(payload: str) -> tuple[int, int] | None:
     return dimensions
 
 
+# Model ids sharing the same image sizing, detail defaults and multiplier.
+# GPT-6 Subscription measurements are recorded in providers/request-policy.md.
+_OPENAI_PATCH_PROFILES = {
+    "gpt-6.2-astra": "gpt-6-astra",
+    "gpt-6.2-sol": "gpt-6-astra",
+    "gpt-6.1-sol": "gpt-6-astra",
+    "gpt-6.1-terra": "gpt-6-astra",
+    "gpt-6-luna": "gpt-6-astra",
+    "gpt-6-astra": "gpt-6-astra",
+    "gpt-5.6-sol": "gpt-5.6",
+    "gpt-5.6-terra": "gpt-5.6",
+    "gpt-5.6-luna": "gpt-5.6",
+    "gpt-5.5": "gpt-5.5",
+    "gpt-5.4": "gpt-5.4",
+    "gpt-5.4-mini": "gpt-5.4",
+    "gpt-5.4-nano": "gpt-5.4",
+    "gpt-5.2": "gpt-5.2",
+    "gpt-4.1-mini": "gpt-4.1-mini",
+}
+
+
 def _image_tokens(payload: str, *, model_id: str | None, detail: str) -> int:
     """Apply documented image rules; other Models estimate from the image size.
 
@@ -564,10 +585,7 @@ def _image_tokens(payload: str, *, model_id: str | None, detail: str) -> int:
         r"(gpt-4o-mini|gpt-4o|gpt-4\.1|gpt-5\.1|gpt-5|o1-pro|o1|o3)(?:-\d{4}-\d{2}-\d{2})?",
         model,
     )
-    patch = re.fullmatch(
-        r"(gpt-6-astra|gpt-5\.6-(?:sol|terra|luna)|gpt-5\.5|gpt-5\.4(?:-mini|-nano)?|gpt-5\.2|gpt-4\.1-mini)(?:-\d{4}-\d{2}-\d{2})?",
-        model,
-    )
+    patch = _OPENAI_PATCH_PROFILES.get(re.sub(r"-\d{4}-\d{2}-\d{2}$", "", model))
     claude = re.fullmatch(
         r"claude-(?:(?:opus|sonnet|haiku)-(\d+)(?:[.-](\d+))?|(\d+)[.-](\d+)-(?:opus|sonnet|haiku))(?:-\d{8}|-latest)?",
         model,
@@ -599,23 +617,22 @@ def _image_tokens(payload: str, *, model_id: str | None, detail: str) -> int:
         width, height = max(1, math.floor(width * scale)), max(1, math.floor(height * scale))
         return base + per_tile * math.ceil(width / 512) * math.ceil(height / 512)
     if patch:
-        family = patch[1]
-        multiplier = 1.62 if family == "gpt-4.1-mini" else 1.2
+        multiplier = 1.62 if patch == "gpt-4.1-mini" else 1.2
         budget: int | None
-        if family in {"gpt-5.2", "gpt-4.1-mini"}:
+        if patch in {"gpt-5.2", "gpt-4.1-mini"}:
             if detail == "original":
                 return NATIVE_MEDIA_TOKEN_RESERVE
             edge, budget = 2048, 6144
         else:
-            modern = family in {"gpt-6-astra", "gpt-5.5"} or family.startswith("gpt-5.6-")
+            modern = patch in {"gpt-6-astra", "gpt-5.6", "gpt-5.5"}
             if detail == "auto":
                 detail = "original" if modern else "high"
             if detail == "low":
                 edge, budget = (512, None) if modern else (2048, 6144)
             elif detail == "original":
-                edge, budget = (65535, None) if family != "gpt-5.5" and modern else (6000, 10000)
+                edge, budget = (65535, None) if patch != "gpt-5.5" and modern else (6000, 10000)
             else:
-                edge, budget = (65535 if family == "gpt-6-astra" else 2048), 2500
+                edge, budget = (65535 if patch == "gpt-6-astra" else 2048), 2500
         return math.ceil(_patch_count(width, height, edge=edge, budget=budget) * multiplier)
     if claude:
         version = (int(claude[1] or claude[3]), int(claude[2] or claude[4] or 0))
