@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 
 from core.chat.errors import ChatSessionError
 from core.sessions import _store_codec, _store_lineage, _store_values
+from core.sessions._store_compression import decode_payload
 from core.sessions._types import (
     SKILL_CONTEXT_NOTE_PREFIX,
     SKILL_TOOL_MESSAGE_NAME,
@@ -658,16 +659,23 @@ def run_tool_call(
     raw = history_tool_call(records, run_id, tool_id)
     if raw is None:
         return lambda: None
-    arguments, result = connection.execute(
-        "SELECT (SELECT arguments_json FROM tool_call_payloads WHERE call_key = ?), "
-        "(SELECT content FROM entry_text WHERE entry_key = ?)",
+    arguments, arguments_frame, result, result_frame = connection.execute(
+        "SELECT p.arguments_json, p.arguments_json_zstd, t.content, t.content_zstd "
+        "FROM (SELECT ? AS call_key, ? AS entry_key) AS selected "
+        "LEFT JOIN tool_call_payloads AS p ON p.call_key = selected.call_key "
+        "LEFT JOIN entry_text AS t ON t.entry_key = selected.entry_key",
         (raw["arguments"], raw["result"]),
     ).fetchone()
-    return lambda: {
-        "name": raw["name"],
-        "arguments": json.loads(arguments) if arguments is not None else None,
-        "result": result,
-    }
+
+    def decode() -> JsonObject:
+        arguments_text = decode_payload(arguments, arguments_frame)
+        return {
+            "name": raw["name"],
+            "arguments": json.loads(arguments_text) if arguments_text is not None else None,
+            "result": decode_payload(result, result_frame),
+        }
+
+    return decode
 
 
 def _tool_timeline_records(rows: Iterable[sqlite3.Row]) -> Iterator[JsonObject]:
@@ -821,7 +829,7 @@ def reflection_runs(connection: sqlite3.Connection, address: SessionAddress) -> 
 # -- Recall ------------------------------------------------------------------------
 
 _RECALL_TEXT = (
-    "(SELECT COALESCE(t.content, t.search_text, '') FROM entry_text AS t "
+    "(SELECT COALESCE(session_text(t.content, t.content_zstd), t.search_text, '') FROM entry_text AS t "
     "WHERE t.entry_key = e.entry_key)"
 )
 _RECALL_HAS_TEXT = (

@@ -40,10 +40,16 @@ WITH target AS (
 PREVIEW_BEFORE = 300
 PREVIEW_LENGTH = 2000
 ARGUMENTS_LENGTH = 200
+_MAX_TEXT_BYTES = 1_000_000_000
+_ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
 
 
 class UsageError(Exception):
     """A wrong or missing input; the message names the corrected call."""
+
+
+class SessionReadError(Exception):
+    """Stored Session content could not be decoded."""
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -61,6 +67,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     except UsageError as error:
         print(f"[ERROR] {error}", file=sys.stderr)
         return 2
+    except SessionReadError as error:
+        print(f"[ERROR] {error}", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -198,10 +207,53 @@ def _require_session(database: sqlite3.Connection, scope: dict[str, str | None])
         )
 
 
+def _zstd_column(database: sqlite3.Connection, table: str, column: str, alias: str) -> str:
+    """Project a compressed value if this database's schema has the column."""
+    compressed = f"{column}_zstd"
+    if any(row["name"] == compressed for row in database.execute(f"PRAGMA table_info({table})")):
+        return f"{alias}.{compressed}"
+    return "NULL"
+
+
+def _session_text(row: sqlite3.Row, name: str) -> str | None:
+    frame = row[f"{name}_zstd"]
+    plain: str | None = row[name]
+    if frame is None:
+        return plain
+    try:
+        from compression import zstd
+    except ImportError as error:
+        raise UsageError(
+            "Compressed Session content requires Python 3.14 or later with Zstd support. "
+            "Run this command again with a supported interpreter."
+        ) from error
+    invalid = "Stored compressed Session text is invalid."
+    # Match the runtime's single checksummed frame format without importing vBot.
+    if (
+        plain not in (None, "{}")
+        or not isinstance(frame, bytes)
+        or len(frame) < 5
+        or not frame.startswith(_ZSTD_MAGIC)
+        or not frame[4] & 0x04
+    ):
+        raise SessionReadError(invalid)
+    try:
+        size = zstd.get_frame_info(frame).decompressed_size
+        if size is None or not 0 <= size <= _MAX_TEXT_BYTES:
+            raise SessionReadError(invalid)
+        decoder = zstd.ZstdDecompressor(options={zstd.DecompressionParameter.window_log_max: 27})
+        decoded = decoder.decompress(frame, max_length=size + 1)
+        if not decoder.eof or decoder.unused_data or len(decoded) != size:
+            raise SessionReadError(invalid)
+        return decoded.decode("utf-8")
+    except (UnicodeDecodeError, zstd.ZstdError):
+        raise SessionReadError(invalid) from None
+
+
 def _content(row: sqlite3.Row) -> Any:
     if row["blocks_json"] is not None:
         return json.loads(row["blocks_json"])
-    return row["content"]
+    return _session_text(row, "content")
 
 
 def _transcript(
@@ -209,11 +261,12 @@ def _transcript(
 ) -> Iterator[str]:
     _require_session(database, scope)
     view, parameters = _view(scope)
+    content_zstd = _zstd_column(database, "entry_text", "content", "x")
     rows = database.execute(
         view
-        + """
+        + f"""
 SELECT v.generation_id, v.entry_key, v.seq, v.entry_id, v.role, v.created_at,
-       x.content, x.blocks_json
+       x.content, {content_zstd} AS content_zstd, x.blocks_json
 FROM view AS v LEFT JOIN entry_text AS x ON x.entry_key = v.entry_key
 WHERE v.role IN ('user', 'assistant') AND v.seq > ?
 ORDER BY v.seq LIMIT ?
@@ -254,10 +307,12 @@ def _tool_calls(
     if not entry_keys:
         return calls
     view, parameters = _view(scope)
+    arguments_zstd = _zstd_column(database, "tool_call_payloads", "arguments_json", "p")
     rows = database.execute(
         view
         + f"""
-SELECT c.entry_key, c.name, p.arguments_json, r.seq AS result_seq
+SELECT c.entry_key, c.name, p.arguments_json,
+       {arguments_zstd} AS arguments_json_zstd, r.seq AS result_seq
 FROM tool_calls AS c
 LEFT JOIN tool_call_payloads AS p ON p.call_key = c.call_key
 LEFT JOIN view AS r ON r.entry_key = c.result_entry_key
@@ -267,7 +322,7 @@ ORDER BY c.entry_key, c.ordinal
         (*parameters, *entry_keys),
     )
     for row in rows:
-        arguments = row["arguments_json"] or "{}"
+        arguments = _session_text(row, "arguments_json") or "{}"
         if len(arguments) > ARGUMENTS_LENGTH:
             arguments = arguments[:ARGUMENTS_LENGTH] + "..."
         calls.setdefault(row["entry_key"], []).append(
@@ -282,11 +337,12 @@ def _search(
     _require_session(database, scope)
     roles = arguments.role or ["user", "assistant", "tool"]
     view, parameters = _view(scope)
+    content_zstd = _zstd_column(database, "entry_text", "content", "x")
     rows = database.execute(
         view
         + f"""
 SELECT v.generation_id, v.session_id, v.seq, v.entry_id, v.role, v.created_at,
-       COALESCE(x.content, x.search_text, '') AS text
+       x.content, {content_zstd} AS content_zstd, x.search_text
 FROM view AS v JOIN entry_text AS x ON x.entry_key = v.entry_key
 WHERE v.role IN ({", ".join("?" for _ in roles)})
 ORDER BY v.session_id, v.seq
@@ -297,7 +353,10 @@ ORDER BY v.session_id, v.seq
     hits: list[dict[str, Any]] = []
     more = False
     for row in rows:
-        position = row["text"].casefold().find(needle)
+        text = _session_text(row, "content")
+        if text is None:
+            text = row["search_text"] or ""
+        position = text.casefold().find(needle)
         if position < 0:
             continue
         if len(hits) == arguments.limit:
@@ -312,7 +371,7 @@ ORDER BY v.session_id, v.seq
                 "message_id": row["entry_id"],
                 "role": row["role"],
                 "timestamp": row["created_at"],
-                "preview": row["text"][start : start + PREVIEW_LENGTH],
+                "preview": text[start : start + PREVIEW_LENGTH],
             }
         )
     summary = f"search: {len(hits)} matches"
@@ -344,10 +403,11 @@ def _result(
         scope = _generation_scope(database, arguments.generation)
     _require_session(database, scope)
     view, parameters = _view(scope)
+    content_zstd = _zstd_column(database, "entry_text", "content", "x")
     row = database.execute(
         view
-        + """
-SELECT v.seq, v.entry_id, c.name, x.content
+        + f"""
+SELECT v.seq, v.entry_id, c.name, x.content, {content_zstd} AS content_zstd
 FROM view AS v JOIN tool_calls AS c ON c.result_entry_key = v.entry_key
 LEFT JOIN entry_text AS x ON x.entry_key = v.entry_key
 WHERE v.generation_id = ? AND v.seq = ?
@@ -359,13 +419,14 @@ WHERE v.generation_id = ? AND v.seq = ?
             f"No Tool Result at seq {arguments.seq} of generation {arguments.generation}: "
             "run search again and use the seq and generation_id it prints."
         )
+    content = _session_text(row, "content")
     yield f"result: Tool {row['name']} at seq {row['seq']}"
     yield _json(
         {
             "seq": row["seq"],
             "message_id": row["entry_id"],
             "name": row["name"],
-            "content": row["content"],
+            "content": content,
         }
     )
 

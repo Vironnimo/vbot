@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Callable
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -20,6 +20,7 @@ from cli.parser import parse_args
 from cli.rpc_client import RpcPayload
 from cli.server_management import CommandResult, HealthProbeResult, ServerInstance, ServerState
 from core.chat import ChatMessage
+from core.chat.messages import ToolCall
 from core.database import (
     SnapshotRestore,
     capture_config_backup,
@@ -33,7 +34,9 @@ from core.database.marker import begin_maintenance, read_maintenance
 from core.database.recovery import incident_path
 from core.projects import PROJECT_FORMAT_VERSION
 from core.secrets import CREDENTIALS, KeyFileProtection, SecretStore
-from core.sessions import ChatSessionManager, SessionAddress
+from core.sessions import ChatSessionManager, SessionAddress, session_database_spec
+from core.sessions._search_events import SEARCH_EVENTS_SCHEMA, SESSION_PAYLOAD_REENCODING_KEY
+from core.sessions._store_fts import search_index_path
 from core.utils.server_control import server_control_claim
 from tests.cli.cli_test_support import FakeRpc, RunCli
 from tests.core.database.database_test_support import notes_spec
@@ -67,6 +70,123 @@ def _failed_payload(instance: ServerInstance, message: str) -> RpcPayload:
     return RpcPayload(
         ok=False, instance=instance, message=message, failure=RpcFailure("test", "not_sent")
     )
+
+
+def test_compact_is_explicit_local_offline_maintenance(
+    instance: ServerInstance, run_cli: RunCli
+) -> None:
+    instance.data_dir.mkdir()
+    write_bootstrap_marker(instance.data_dir)
+    spec = session_database_spec(instance.data_dir / "sessions.db")
+    with closing(open_database(replace(spec, incremental_vacuum=False))):
+        pass
+    command = ("data-store", "compact", "sessions", "--data-dir", str(instance.data_dir), "--json")
+    code, _output, _stderr = run_cli(*command)
+    assert code == 2
+    code, output, _stderr = run_cli(*command, "--yes")
+    assert code == 0, output
+    result = json.loads(output)["result"]
+    assert result["database"] == "sessions"
+    assert result["converted"] is True
+
+
+def test_compact_reclaims_legacy_payload_and_search_storage_on_an_incremental_database(
+    instance: ServerInstance, run_cli: RunCli
+) -> None:
+    instance.data_dir.mkdir()
+    write_bootstrap_marker(instance.data_dir)
+    reasoning = "older reasoning " * 8192
+    tool_text = "repeatable Tool result " * 8192
+    with closing(ChatSessionManager(instance.data_dir, maintain_search=False)) as manager:
+        session = manager.create("agent", "legacy-search-storage")
+        session.append(ChatMessage.user("LEGACY search " * 8192))
+        answer = ChatMessage.assistant(
+            model="test",
+            content="retained",
+            reasoning=reasoning,
+            tool_calls=[ToolCall("call_a", "read", {})],
+        )
+        session.append(answer)
+        session.assistant_message_id = answer.id
+        tool = ChatMessage.tool(tool_call_id="call_a", name="read", content=tool_text)
+        session.append(tool)
+        path = manager.database.path
+    # Older writers stored reasoning in plaintext and search overrides in sessions.db.
+    with closing(sqlite3.connect(path)) as connection, connection:
+        connection.execute(
+            "UPDATE assistant_reasoning SET reasoning = ?, reasoning_zstd = NULL", (reasoning,)
+        )
+        connection.execute(
+            "UPDATE entry_text SET content = ?, content_zstd = NULL "
+            "WHERE entry_key IN (SELECT entry_key FROM entries WHERE role = 'tool')",
+            (tool_text,),
+        )
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS entries_fts_folded "
+            "(entry_key INTEGER PRIMARY KEY, content TEXT, search_text TEXT) STRICT"
+        )
+        connection.execute(
+            "INSERT OR REPLACE INTO entries_fts_folded(entry_key, content) "
+            "SELECT entry_key, lower(content) FROM entry_text WHERE content IS NOT NULL"
+        )
+    with closing(ChatSessionManager(instance.data_dir)) as index_builder:
+        index_builder._store.reconcile_search()  # noqa: SLF001 - deterministic projection seed.
+    with closing(ChatSessionManager(instance.data_dir, maintain_search=False)) as reopened:
+        assert reopened.get(session.address).load()[-2].reasoning == reasoning
+        warm = reopened.fts_health()
+        assert warm.state == "healthy" and warm.generation is not None
+    with closing(sqlite3.connect(path)) as connection:
+        assert connection.execute(
+            "SELECT reasoning_zstd IS NULL FROM assistant_reasoning"
+        ).fetchone() == (1,)
+        search_token = connection.execute(
+            "SELECT revision, token FROM search_source_state WHERE singleton = 1"
+        ).fetchone()
+    before = path.stat().st_size
+
+    command = ("data-store", "compact", "sessions", "--yes", "--json")
+    code, output, _stderr = run_cli(*command)
+    assert code == 0, output
+    result = json.loads(output)["result"]
+    assert result["compacted"] is True and result["converted"] is False
+    assert result["bytes_after"] == path.stat().st_size < before
+    with closing(sqlite3.connect(path)) as connection:
+        assert (
+            connection.execute(
+                "SELECT name FROM sqlite_schema WHERE name = 'entries_fts_folded'"
+            ).fetchone()
+            is None
+        )
+        assert connection.execute(
+            "SELECT reasoning IS NULL, reasoning_zstd IS NOT NULL FROM assistant_reasoning"
+        ).fetchone() == (1, 1)
+        assert connection.execute(
+            "SELECT content IS NULL, content_zstd IS NOT NULL FROM entry_text "
+            "WHERE entry_key IN (SELECT entry_key FROM entries WHERE role = 'tool')"
+        ).fetchone() == (1, 1)
+        assert (
+            connection.execute(
+                "SELECT revision, token FROM search_source_state WHERE singleton = 1"
+            ).fetchone()
+            == search_token
+        )
+        assert (
+            connection.execute(
+                "SELECT value FROM kernel_meta WHERE key = ?", (SESSION_PAYLOAD_REENCODING_KEY,)
+            ).fetchone()
+            is None
+        )
+
+    code, output, _stderr = run_cli(*command)
+    assert code == 0, output
+    assert json.loads(output)["result"]["compacted"] is False
+    with closing(ChatSessionManager(instance.data_dir, maintain_search=False)) as reopened:
+        loaded = reopened.get(session.address).load()
+        assert loaded[-2].id == answer.id and loaded[-2].reasoning == reasoning
+        assert loaded[-1] == tool
+        verified = reopened.fts_health()
+        assert verified.state == "healthy" and verified.generation == warm.generation
+        assert len(reopened.search_messages("legacy", project_id=None, agent_id="agent").hits) == 1
 
 
 def test_remote_data_store_commands_never_inspect_local_data(tmp_path: Path, monkeypatch) -> None:
@@ -385,16 +505,21 @@ def test_local_status_reports_invalid_recovery_evidence_without_changing_it(
 def test_local_search_verification_is_opt_in_and_read_only(tmp_path: Path, monkeypatch) -> None:
     instance = _instance(tmp_path)
     write_bootstrap_marker(tmp_path)
-    sessions = ChatSessionManager(tmp_path)
-    try:
-        sessions.create("agent", session_id="check").append(ChatMessage.user("stored history"))
-    finally:
-        sessions.close()
     database_path = tmp_path / "sessions.db"
-    with sqlite3.connect(database_path) as connection:
-        connection.execute("INSERT INTO entries_fts(entries_fts) VALUES('delete-all')")
-    before = database_path.read_bytes()
+    index_path = search_index_path(database_path)
+    with closing(ChatSessionManager(tmp_path)) as sessions:
+        sessions.create("agent", session_id="check").append(ChatMessage.user("stored history"))
+        sessions._store.reconcile_search()  # noqa: SLF001 - deterministic projection seed.
     _stopped_server(monkeypatch, instance)
+    healthy = json.loads(
+        data_store_management.data_store_status(instance, verify_search=True).message
+    )["databases"]["sessions"]
+    assert healthy["state"] == "healthy"
+    assert healthy["details"]["fts"]["last_coverage_check"]["state"] == "healthy"
+
+    with closing(sqlite3.connect(index_path)) as connection, connection:
+        connection.execute("INSERT INTO entries_fts(entries_fts) VALUES('delete-all')")
+    before = {path: path.read_bytes() for path in (database_path, index_path)}
 
     quick = json.loads(data_store_management.data_store_status(instance).message)
     verified = json.loads(
@@ -402,9 +527,47 @@ def test_local_search_verification_is_opt_in_and_read_only(tmp_path: Path, monke
     )
 
     assert quick["source"] == verified["source"] == "local"
-    assert quick["databases"]["sessions"]["state"] == "healthy"
-    assert verified["databases"]["sessions"]["state"] == "degraded"
+    quick_member = quick["databases"]["sessions"]
+    checked_member = verified["databases"]["sessions"]
+    assert quick_member["state"] == "healthy"
+    assert quick_member["details"]["fts"]["last_coverage_check"] is None
+    assert checked_member["state"] == "degraded"
+    assert checked_member["details"]["fts"]["last_coverage_check"]["state"] == "degraded"
+    assert {path: path.read_bytes() for path in before} == before
+
+
+def test_local_status_recognizes_sessions_with_an_older_search_format(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    instance = _instance(tmp_path)
+    write_bootstrap_marker(tmp_path)
+    database_path = tmp_path / "sessions.db"
+    spec = session_database_spec(database_path)
+    older = replace(
+        spec,
+        schema_sql=spec.schema_sql.removesuffix(SEARCH_EVENTS_SCHEMA),
+        migrations=tuple(
+            m for m in spec.migrations if m.name != "sessions.0030_external_search_index"
+        ),
+    )
+    with closing(open_database(older)) as database, database.read() as connection:
+        assert (
+            connection.execute(
+                "SELECT name FROM sqlite_schema WHERE name = 'search_source_state'"
+            ).fetchone()
+            is None
+        )
+    before = database_path.read_bytes()
+    _stopped_server(monkeypatch, instance)
+
+    result = data_store_management.data_store_status(instance, verify_search=True)
+
+    assert result.ok
+    member = json.loads(result.message)["databases"]["sessions"]
+    assert member["state"] == "healthy"
+    assert member["details"]["fts"]["state"] == "rebuilding"
     assert database_path.read_bytes() == before
+    assert not search_index_path(database_path).exists()
 
 
 # A busy server runs too: it must be started again, never left stopped. The server

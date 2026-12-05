@@ -121,6 +121,19 @@ def _untrack(path: str) -> None:
         _live_connections.pop(path, None)
 
 
+def reserve_read_attachment(path: Path) -> str:
+    """Track an attached file until its reader detaches or closes."""
+    key = _key(path)
+    with _live_lock:
+        _track(key)
+    return key
+
+
+def release_read_attachment(key: str) -> None:
+    with _live_lock:
+        _untrack(key)
+
+
 class _TrackingMixin:
     _vbot_tracked_path: str | None = None
     _vbot_close_lock: threading.Lock | None = None
@@ -176,17 +189,18 @@ def connect_tracked(
     path: Path | str,
     *,
     readonly: bool = False,
+    existing: bool = False,
     **kwargs: Any,
 ) -> sqlite3.Connection:
     """Reserve the file before opening it, keeping unrelated files available."""
-    if not readonly and os.fspath(path) in ("", ":memory:"):
+    if not readonly and not existing and os.fspath(path) in ("", ":memory:"):
         private_connection: sqlite3.Connection = sqlite3.connect(path, **kwargs)
         return private_connection
     filename = Path(path).resolve()
     resolved = os.path.normcase(filename)
     target = str(filename)
-    if readonly:
-        target = f"{filename.as_uri()}?mode=ro"
+    if readonly or existing:
+        target = f"{filename.as_uri()}?mode={'ro' if readonly else 'rw'}"
         kwargs["uri"] = True
     kwargs["factory"] = _tracking_factory(kwargs.get("factory", sqlite3.Connection))
     conn: sqlite3.Connection | None = None

@@ -14,6 +14,7 @@ from cli.agent_management import PermissionEdit, agent_soul
 from cli.archive_management import archive_list, archive_purge, archive_restore, archive_show
 from cli.chat_management import ChatRequest, chat
 from cli.data_store_management import (
+    data_store_compact,
     data_store_config_backup_list,
     data_store_config_backup_restore,
     data_store_config_backup_show,
@@ -672,6 +673,8 @@ def dispatch_data_store_command(
 
     if args.command == "status":
         return status_fn(instance, verify_search=args.verify_search)
+    if args.command == "compact":
+        return data_store_compact(instance, args.name, args.yes)
     if args.command == "snapshot":
         if args.snapshot_command == "list":
             return snapshot_list_fn(instance)

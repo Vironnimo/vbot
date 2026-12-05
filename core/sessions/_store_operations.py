@@ -14,7 +14,6 @@ from typing import TYPE_CHECKING
 from core.chat.errors import ChatSessionError
 from core.sessions import (
     _store_codec,
-    _store_fts,
     _store_history,
     _store_lineage,
     _store_mutations,
@@ -139,18 +138,6 @@ def apply_edit(
         connection.execute("UPDATE runs SET history_edit = 1 WHERE run_key = ?", (run_key,))
     marker_seq = int(state["next_seq"])
 
-    # Forget every entry whose search membership the edit may end, then re-index
-    # the same set: only those a view still holds come back.
-    own_sql = (
-        "SELECT entry_key FROM entries WHERE session_key = ? AND seq >= ? "
-        "AND superseded_at_seq IS NULL"
-    )
-    candidates = [int(row[0]) for row in connection.execute(own_sql, (session_key, target))]
-    truncated = _store_lineage.truncated_ranges(connection, session_key, target)
-    if truncated:
-        sql, params = _store_lineage.superseded_candidates(truncated)
-        candidates.extend(int(row[0]) for row in connection.execute(sql, params))
-    _store_fts.fts_forget_keys(connection, candidates)
     connection.execute(
         "UPDATE entries SET superseded_at_seq = ? WHERE session_key = ? AND seq >= ? "
         "AND superseded_at_seq IS NULL",
@@ -182,7 +169,6 @@ def apply_edit(
         (marker_seq + 1, marker_seq + 1, session_key),
     )
     _store_mutations.append_messages(connection, address, messages, run_id=run_id)
-    _store_fts.fts_index_keys(connection, candidates)
 
     if seen_skills is not None:
         _store_prompts.record_seen_skills(connection, session_key, seen_skills)

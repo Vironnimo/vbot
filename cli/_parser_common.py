@@ -243,6 +243,7 @@ PERMANENT_DELETE_HELP = "Delete now instead of archiving; cannot be undone (requ
 
 DATA_STORE_HELP = {
     "status": "Show database health, data snapshots, configuration backups, and recovery incidents",
+    "compact": "Reclaim disk space and enable ongoing space reclamation for the Session database",
     "snapshot": "Manage verified data snapshots of every canonical database",
     "config-backup": (
         "List, inspect and restore the automatic backups of the configuration files "

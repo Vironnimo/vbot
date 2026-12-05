@@ -220,6 +220,17 @@ class Database:
         """
         return self._runtime.read_ctx()
 
+    def read_with_attachment(
+        self, name: str, path: Path
+    ) -> contextlib.AbstractContextManager[sqlite3.Connection]:
+        """One pooled read transaction with a read-only database attached.
+
+        A caller comparing independent WAL databases must read a consistency
+        token from each before relying on data from both. The attachment lives
+        only for this reader checkout and is never visible to a writer.
+        """
+        return self._runtime.read_ctx(attachment=(name, path))
+
     def write[Result](
         self,
         operation: Callable[[sqlite3.Connection], Result],
@@ -584,6 +595,8 @@ def _create_database_file(spec: DatabaseSpec) -> None:
             # The file is fsynced once below before it is published under its name;
             # a crash before that leaves only an unpublished temporary file.
             connection.execute("PRAGMA synchronous=OFF")
+            if spec.incremental_vacuum:
+                connection.execute("PRAGMA auto_vacuum=INCREMENTAL")
             connection.execute("BEGIN IMMEDIATE")
             for _kind, _name, sql in declared.objects:
                 connection.execute(sql)
@@ -764,13 +777,22 @@ def _refuse_unknown_breaking_migrations(spec: DatabaseSpec, ledger: list[Any]) -
         )
 
 
-def _evolve(writer: sqlite3.Connection, spec: DatabaseSpec, declared: DeclaredSchema) -> None:
+def _evolve(
+    writer: sqlite3.Connection,
+    spec: DatabaseSpec,
+    declared: DeclaredSchema,
+    *,
+    preflight: Callable[[], None] | None = None,
+) -> None:
     """Apply the additive reconcile, retired-index drops and pending migrations atomically.
 
     A planned statement the existing rows reject raises
     ``DatabaseSchemaMismatchError`` and a failing migration ``DatabaseFormatError``;
     either rolls back every change. Classified corruption and unavailability
     propagate as SQLite errors for the caller to classify.
+
+    A physical maintenance command can check its capacity before any write and
+    again before publishing the expanded schema and migration ledger.
     """
     planned = schema_changes(
         writer, declared, database=spec.name, retired_indexes=spec.retired_indexes
@@ -780,6 +802,8 @@ def _evolve(writer: sqlite3.Connection, spec: DatabaseSpec, declared: DeclaredSc
         return
     writer.execute("BEGIN IMMEDIATE")
     try:
+        if preflight is not None:
+            preflight()
         planned = schema_changes(
             writer, declared, database=spec.name, retired_indexes=spec.retired_indexes
         )
@@ -818,6 +842,8 @@ def _evolve(writer: sqlite3.Connection, spec: DatabaseSpec, declared: DeclaredSc
                 "VALUES (?, ?, ?, ?)",
                 (migration.name, now, version, int(migration.breaks_older)),
             )
+        if preflight is not None:
+            preflight()
         writer.execute("COMMIT")
     except BaseException:
         with contextlib.suppress(BaseException):

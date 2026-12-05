@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -21,6 +22,7 @@ from core.database import snapshots as snapshots_module
 from core.database.recovery import incident_path, write_incident
 from core.secrets import SecretStore
 from core.sessions import ChatSessionManager
+from core.sessions._store_fts import SearchIndex
 from server.events import ServerEventBus
 from tests.core.database.database_test_support import notes_spec
 from tests.server.rpc_test_support import resource_changes, rpc_error, rpc_result
@@ -66,6 +68,7 @@ async def test_status_snapshot_and_incident_acknowledgement_are_operator_safe(
     tmp_path: Path, sessions: ChatSessionManager, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     state = _state(tmp_path, sessions)
+    await sessions.run_async(sessions._store.reconcile_search)
     hashed: list[Path] = []
     verified: list[Path] = []
     real_sha256 = snapshots_module._sha256
@@ -127,6 +130,33 @@ async def test_status_snapshot_and_incident_acknowledgement_are_operator_safe(
     partial = await rpc_result(state, "data_store.status", notices_only=True)
     assert partial == {"secrets": status["secrets"]}
     assert resource_changes(state) == [_DATA_STORE_CHANGED, _DATA_STORE_CHANGED]
+
+
+@pytest.mark.asyncio
+async def test_cold_keyword_index_keeps_snapshot_health_visible(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(SearchIndex, "kick", lambda _index: None)
+    write_bootstrap_marker(tmp_path)
+    with closing(ChatSessionManager(tmp_path)) as sessions:
+        state = _state(tmp_path, sessions)
+        cold = await rpc_result(state, "data_store.status", verify_search=True)
+        assert cold["state"] == "snapshot_degraded"
+        cold_sessions = cold["databases"]["sessions"]
+        assert cold_sessions["state"] == "healthy"
+        cold_fts = cold_sessions["details"]["fts"]
+        assert cold_fts["state"] == "rebuilding"
+        assert cold_fts["last_coverage_check"]["state"] == "rebuilding"
+
+        await rpc_result(state, "data_store.snapshot_create", reason="manual")
+        backed_up = await rpc_result(state, "data_store.status")
+        assert backed_up["state"] == "healthy"
+
+        await sessions.run_async(sessions._store.reconcile_search)
+        caught_up = await rpc_result(state, "data_store.status")
+        latest_fts = caught_up["databases"]["sessions"]["details"]["fts"]
+        assert latest_fts["state"] == "healthy"
+        assert latest_fts["last_coverage_check"] == cold_fts["last_coverage_check"]
 
 
 @pytest.mark.asyncio

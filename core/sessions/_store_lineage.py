@@ -11,8 +11,8 @@ indexes and the search candidates share one definition:
     AND (superseded_at_seq IS NULL OR superseded_at_seq >= as_of_seq)
 
 Own ranges use ``as_of_seq = MAX_SEQ``, which admits only non-superseded rows
-(:func:`own_current`). This module has no store dependencies, so the schema's
-search views can build on it.
+(:func:`own_current`). This module has no store dependencies, so canonical
+search triggers can build on it.
 """
 # ruff: noqa: E501
 
@@ -245,21 +245,6 @@ def create_fork_lineage(
     )
 
 
-def truncated_ranges(
-    connection: sqlite3.Connection, session_key: int, target_seq: int
-) -> tuple[ViewRange, ...]:
-    """Return the inherited ranges an edit at *target_seq* removes from the view."""
-    return clip(
-        tuple(
-            view_range
-            for view_range in view_ranges(connection, session_key)
-            if view_range.source_key != session_key
-        ),
-        target_seq,
-        MAX_SEQ,
-    )
-
-
 def truncate(connection: sqlite3.Connection, session_key: int, target_seq: int) -> None:
     """Drop every inherited seq at or after *target_seq* from one Session's view."""
     connection.execute(
@@ -270,8 +255,3 @@ def truncate(connection: sqlite3.Connection, session_key: int, target_seq: int) 
         "UPDATE session_lineage SET upto_seq = ? WHERE session_key = ? AND upto_seq > ?",
         (target_seq, session_key, target_seq),
     )
-
-
-def superseded_candidates(ranges: Sequence[ViewRange]) -> tuple[str, list[Any]]:
-    """Select superseded entries *ranges* admit: their search membership may hang on them."""
-    return view_query(ranges, "e.entry_key", where="e.superseded_at_seq IS NOT NULL")

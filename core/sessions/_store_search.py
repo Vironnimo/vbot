@@ -18,8 +18,9 @@ from dataclasses import dataclass
 from functools import partial
 from typing import Any
 
-from core.sessions import _store_fts, _store_lineage, _store_values
+from core.sessions import _store_lineage, _store_values
 from core.sessions._search_request import SessionSearchRequest
+from core.sessions._store_compression import decode_payload
 from core.sessions._types import SessionSearchHit, SessionSearchOrder, SessionSearchResult
 from core.sessions.schema import FTS_TABLE, FTS_TRIGRAM_ROLES, FTS_TRIGRAM_TABLE
 from core.sessions.search_content import RECALL_SOURCE_SQL
@@ -27,12 +28,15 @@ from core.sessions.search_content import RECALL_SOURCE_SQL
 # ruff: noqa: E501
 
 
-# Candidates are checked in batches whose text is read by key; the first batch
-# is sized to the request so a typical page reads only the rows it returns.
+# The first metadata batch is sized to the request. Text is fetched by key in
+# groups bounded by stored bytes, then decoded in rank order one body at a time.
 _MIN_FIRST_BATCH = 16
 _CHECK_BATCH = 256
+_CHECK_PAYLOAD_BYTES = 4 * 1024**2
+SEARCH_INDEX_SCHEMA = "search_index"
 
 _Batch = builtins.list[tuple[int, float]]
+_RankedRows = builtins.list[tuple[int, float, sqlite3.Row | None]]
 
 # The entries current in an eligible Session's view: its own non-superseded
 # entries, and the ancestor entries its lineage segments admit.
@@ -107,11 +111,29 @@ class _Filter:
         )
 
 
+@dataclass(frozen=True, slots=True)
+class SearchIndexView:
+    """The attached search snapshot certified against this canonical transaction."""
+
+    has_trigram: bool
+    standard_rank_revision: str | None
+    trigram_rank_revision: str | None
+
+    def rank_revision(self, table: str) -> str:
+        revision = (
+            self.trigram_rank_revision
+            if table == FTS_TRIGRAM_TABLE
+            else (self.standard_rank_revision)
+        )
+        return revision or ""
+
+
 def search(
     connection: sqlite3.Connection,
     request: SessionSearchRequest,
     *,
     use_fts: bool = True,
+    index: SearchIndexView | None = None,
     fallback_reason: str | None = None,
 ) -> SessionSearchResult:
     """Return up to ``limit`` exactly matching current Messages in ``order``.
@@ -121,8 +143,8 @@ def search(
     so the result is full whenever enough matches exist. At most
     ``_SEARCH_CANDIDATE_LIMIT`` candidates are checked; a result cut short by
     that budget is marked incomplete. Scans order by Message time, newest first
-    for relevance. ``fallback_reason`` labels a scan the caller forced with
-    ``use_fts=False``. All SQL runs in the caller's read transaction.
+    for relevance. The caller supplies an attached read-only index snapshot only
+    when it matches the canonical read transaction.
     """
     empty = SessionSearchResult((), True, "fts" if use_fts else "scan", fallback_reason)
     if request.empty:
@@ -142,51 +164,27 @@ def search(
         page_timeline=request.page_timeline,
     )
 
-    if use_fts:
-        if _store_fts._fts_health_from_connection(connection, verify_coverage=False).available:
-            tool_inclusive = request.tool_inclusive
-            # SQLite builds without the trigram tokenizer have no trigram index.
-            has_trigram = conversation and _store_fts._fts_table_exists(
-                connection, FTS_TRIGRAM_TABLE
-            )
-            query = request.timeline_index_query if request.timeline_only else literal
-            parts = query.index_expressions(FTS_TABLE, FTS_TRIGRAM_TABLE if has_trigram else None)
-            if request.timeline_only and (not has_trigram or not parts):
-                hits, complete = check.run(
-                    _scan_candidates(connection, search_filter, request.order)
-                )
-                return SessionSearchResult(
-                    tuple(hits),
-                    complete,
-                    "scan",
-                    "timeline_substring",
-                    next_candidate=check.next_candidate,
-                )
-            if (
-                conversation
-                and not has_trigram
-                and any(len(term) >= 3 for term in literal.compact.casefold().split())
-            ):
-                hits, complete = check.run(
-                    _scan_candidates(connection, search_filter, request.order)
-                )
-                return SessionSearchResult(
-                    tuple(hits),
-                    complete,
-                    "scan",
-                    "fts_unavailable",
-                    next_candidate=check.next_candidate,
-                )
+    if use_fts and index is not None:
+        has_trigram = conversation and index.has_trigram
+        query = request.timeline_index_query if request.timeline_only else literal
+        parts = query.index_expressions(FTS_TABLE, FTS_TRIGRAM_TABLE if has_trigram else None)
+        if request.timeline_only and (not has_trigram or not parts):
+            fallback_reason = "timeline_substring"
+        elif (
+            conversation
+            and not has_trigram
+            and any(len(term) >= 3 for term in literal.compact.casefold().split())
+        ):
+            fallback_reason = "fts_unavailable"
+        else:
             hits, complete = check.run(
                 _fts_candidates(connection, parts, search_filter, request.order, request.match_mode)
             )
             # The trigram index omits Tool rows, so a Tool-inclusive search uses
             # whole-token FTS; when that finds nothing, substrings are scanned.
-            if hits or not tool_inclusive:
+            if hits or not request.tool_inclusive:
                 revision = (
-                    ".".join(
-                        _store_fts.rank_revision(connection, table) or "" for table, _ in parts
-                    )
+                    ".".join(index.rank_revision(table) for table, _ in parts)
                     if request.order == "relevance"
                     else None
                 )
@@ -198,8 +196,8 @@ def search(
                     next_candidate=check.next_candidate,
                 )
             fallback_reason = "tool_inclusive"
-        else:
-            fallback_reason = "fts_unavailable"
+    elif use_fts and fallback_reason is None:
+        fallback_reason = "fts_unavailable"
     hits, complete = check.run(_scan_candidates(connection, search_filter, request.order))
     return SessionSearchResult(
         tuple(hits), complete, "scan", fallback_reason, next_candidate=check.next_candidate
@@ -280,7 +278,7 @@ def _fts_candidates(
         for table, expression in parts:
             score = f"bm25({table})" if order == "relevance" else "0.0"
             selects.append(
-                f"SELECT e.entry_key, {score}, e.created_at FROM {table} "
+                f"SELECT e.entry_key, {score}, e.created_at FROM {SEARCH_INDEX_SCHEMA}.{table} "
                 f"JOIN entries AS e ON e.entry_key = {table}.rowid "
                 f"WHERE {table} MATCH ? AND {current_sql}"
             )
@@ -309,7 +307,8 @@ def _fts_candidates(
     return connection.execute(
         f"WITH {with_sql} "
         "SELECT e.entry_key, 0.0 FROM entries AS e "
-        f"WHERE e.entry_key IN (SELECT rowid FROM {fts_table} WHERE {fts_table} MATCH ?) "
+        f"WHERE e.entry_key IN (SELECT rowid FROM {SEARCH_INDEX_SCHEMA}.{fts_table} "
+        f"WHERE {fts_table} MATCH ?) "
         f"AND {current_sql} "
         f"ORDER BY e.created_at {direction}, e.entry_key {direction} LIMIT ?",
         (*search_filter.eligible_params, expression, *current_params, budget),
@@ -368,20 +367,22 @@ class _Check:
         hits: builtins.list[SessionSearchHit] = []
         last_scanned: tuple[str, int] | None = None
         with closing(cursor):
-            for batch in _batches(cursor, first=self._limit):
-                rows = self._rows(key for key, _ in batch)
-                for key, rank in batch:
+            for group, payload_keys in self._payload_groups(cursor):
+                if budget == 0 or len(hits) == self._limit:
+                    self.next_candidate = last_scanned
+                    return hits, False
+                payloads = self._payloads(payload_keys)
+                for key, rank, row in group:
                     if budget == 0 or len(hits) == self._limit:
                         self.next_candidate = last_scanned
                         return hits, False
                     budget -= 1
-                    row = rows.get(key)
                     if row is None:
                         continue
                     if self._page_timeline:
                         last_scanned = (str(row["created_at"]), key)
-                    text = self._text(row)
-                    if not text or not self._matches(text):
+                    text = self._matching_text(row, payloads.get(key))
+                    if text is None:
                         continue
                     hits.append(
                         SessionSearchHit(
@@ -397,10 +398,30 @@ class _Check:
                     )
                     if len(hits) == self._limit and not self._page_timeline:
                         return hits, True
+                del payloads
         return hits, True
 
+    def _payload_groups(self, candidates: Iterable[Any]) -> Iterator[tuple[_RankedRows, list[int]]]:
+        for batch in _batches(candidates, first=self._limit):
+            rows = self._rows(key for key, _ in batch)
+            group: _RankedRows = []
+            keys: list[int] = []
+            total = 0
+            for key, rank in batch:
+                row = rows.get(key)
+                searchable = row if row is not None and self._searchable_text_role(row) else None
+                size = int(searchable["text_bytes"]) if searchable is not None else 0
+                if keys and total + size > _CHECK_PAYLOAD_BYTES:
+                    yield group, keys
+                    group, keys, total = [], [], 0
+                group.append((key, rank, row))
+                if searchable is not None:
+                    keys.append(key)
+                    total += size
+            yield group, keys
+
     def _rows(self, keys: Iterable[int]) -> dict[int, sqlite3.Row]:
-        """Read each candidate's text and the Session its hit is reported for."""
+        """Read attribution and stored text sizes without loading the texts."""
         return {
             int(row["entry_key"]): row
             for row in self._connection.execute(
@@ -408,7 +429,9 @@ class _Check:
                 f"candidates (entry_key, reported_key) AS (SELECT e.entry_key, {_REPORTED_SESSION} "
                 "FROM entries AS e WHERE e.entry_key IN (SELECT value FROM json_each(?))) "
                 "SELECT e.entry_key, e.entry_id, e.seq, e.role, e.created_at, r.run_id, "
-                "COALESCE(t.content, t.search_text) AS text, c.name AS tool_name, "
+                "COALESCE(octet_length(t.content), 0) + COALESCE(octet_length(t.content_zstd), 0) "
+                "+ COALESCE(octet_length(t.search_text), 0) AS text_bytes, "
+                "c.name AS tool_name, "
                 "t.external_history_json IS NOT NULL AS imported, s.project_id, s.agent_id, s.session_id "
                 "FROM candidates AS k JOIN entries AS e ON e.entry_key = k.entry_key "
                 "JOIN sessions AS s ON s.session_key = k.reported_key "
@@ -419,21 +442,37 @@ class _Check:
             )
         }
 
-    def _text(self, row: sqlite3.Row) -> str:
-        """Return an entry's conversation text, or ``""`` when search ignores it.
+    def _payloads(self, keys: list[int]) -> dict[int, sqlite3.Row]:
+        if not keys:
+            return {}
+        return {
+            int(row["entry_key"]): row
+            for row in self._connection.execute(
+                "SELECT entry_key, content, content_zstd, search_text FROM entry_text "
+                "WHERE entry_key IN (SELECT value FROM json_each(?))",
+                (_store_values._key_list(keys),),
+            )
+        }
 
-        Search reads only conversation roles, never notes or Skill contexts,
-        and never the persisted results of earlier Recall searches.
-        """
+    def _searchable_text_role(self, row: sqlite3.Row) -> bool:
         role = row["role"]
-        if self._timeline_only and not row["imported"] and role == "assistant":
+        return role in self._roles and not (
+            role == "tool" and row["tool_name"] in self._artifact_tools
+        )
+
+    def _matching_text(self, row: sqlite3.Row, payload: sqlite3.Row | None) -> str | None:
+        if payload is None:
+            return None
+        decoded = decode_payload(payload["content"], payload["content_zstd"])
+        text = payload["search_text"] if decoded is None else decoded
+        if not text:
+            return None
+        if self._timeline_only and not row["imported"] and row["role"] == "assistant":
             from core.runs import is_silent_answer
 
-            if is_silent_answer(row["text"]):
-                return ""
-        if role not in self._roles or (role == "tool" and row["tool_name"] in self._artifact_tools):
-            return ""
-        return str(row["text"] or "")
+            if is_silent_answer(text):
+                return None
+        return str(text) if self._matches(text) else None
 
 
 def _batches(rows: Iterable[Any], *, first: int) -> Iterator[_Batch]:

@@ -40,7 +40,7 @@ from core.runtime._recall import RecallIntegration
 from core.runtime.databases import canonical_database_specs
 from core.runtime.keep_awake import KeepAwakeController
 from core.runtime.runtime import Runtime
-from core.sessions import SessionAddress
+from core.sessions import ChatSessionManager, SessionAddress
 from core.statistics.index import StatisticsIndex
 from core.storage.layout import DataDirectoryLayout
 from core.storage.storage import StorageManager
@@ -133,6 +133,9 @@ async def test_startup_policy_keeps_catalog_loading_separate_from_producers(
         "_start_librarian",
     ):
         monkeypatch.setattr(runtime, name, Mock(side_effect=AssertionError(name)))
+    monkeypatch.setattr(
+        ChatSessionManager, "start_space_reclaim", Mock(side_effect=AssertionError("space reclaim"))
+    )
 
     reset_for_tests()
     runtime.start()
@@ -182,7 +185,6 @@ async def test_start_modes_split_staging_cleanup_conversion_and_database_release
         ARCHIVE_TREE_PROJECT,
         ArchiveScope,
         ArchiveTree,
-        ChatSessionManager,
     )
     from tests.core.database.database_test_support import notes_spec
 
@@ -942,6 +944,7 @@ _ASYNC_SHUTDOWN = (
     "channels.aclose",
     "cron.aclose",
     "archive_retention.aclose",
+    "session_space_reclaim.aclose",
     "commands.shutdown",
     "video_collection.aclose",
     "triggers.aclose",
@@ -1113,6 +1116,8 @@ async def test_runtime_shutdown_runs_every_step_before_reporting_failures(
         service_stub = service(label)
         if attribute == "_video":
             service_stub.recovery = SimpleNamespace(close=service("video_collection").aclose)
+        if attribute == "_chat_sessions":
+            service_stub.stop_space_reclaim = service("session_space_reclaim").aclose
         fakes[attribute] = service_stub
     for attribute, fake in fakes.items():
         setattr(runtime, attribute, fake)

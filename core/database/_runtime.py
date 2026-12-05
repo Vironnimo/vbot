@@ -23,7 +23,10 @@ from core.database._connections import (
     connect_tracked,
     copy_database,
     database_files,
+    readonly_sqlite_uri,
+    release_read_attachment,
     remove_database_files,
+    reserve_read_attachment,
     tracked_connection_count,
 )
 from core.database.errors import (
@@ -54,6 +57,19 @@ PERFORMANCE_TRACK = "sqlite"
 _LOCK_WAIT_SPAN_MIN_MS = 1.0
 
 Synchronous = Literal["FULL", "NORMAL", "OFF"]
+
+
+def configure_writer(
+    connection: sqlite3.Connection, setup: Callable[[sqlite3.Connection], None] | None
+) -> None:
+    """Set connection invariants shared by Runtime and offline migrations."""
+    connection.row_factory = sqlite3.Row
+    if setup is not None:
+        setup(connection)
+    connection.execute("PRAGMA foreign_keys=ON")
+    # Admission and retry own the wait budget, rather than a native SQLite wait.
+    connection.execute("PRAGMA busy_timeout=0")
+    connection.execute(f"PRAGMA cache_size=-{WRITER_CACHE_KIB}")
 
 
 class _ReadBusyError(DatabaseUnavailableError):
@@ -135,14 +151,7 @@ class ConnectionRuntime:
                     check_same_thread=False,
                     timeout=BUSY_TIMEOUT_MS / 1000,
                 )
-                connection.row_factory = sqlite3.Row
-                if self._connection_setup is not None:
-                    self._connection_setup(connection)
-                connection.execute("PRAGMA foreign_keys=ON")
-                # Runtime retry owns the complete wait budget, including local
-                # lock admission. SQLite must not add an unbudgeted native wait.
-                connection.execute("PRAGMA busy_timeout=0")
-                connection.execute(f"PRAGMA cache_size=-{WRITER_CACHE_KIB}")
+                configure_writer(connection, self._connection_setup)
                 verify(connection)
                 wal_active = apply_wal_with_fallback(connection, db_label=self.label) == "wal"
                 connection.execute(f"PRAGMA synchronous={self._synchronous}")
@@ -289,7 +298,9 @@ class ConnectionRuntime:
         return True
 
     @contextlib.contextmanager
-    def read_ctx(self) -> Iterator[sqlite3.Connection]:
+    def read_ctx(
+        self, *, attachment: tuple[str, Path] | None = None
+    ) -> Iterator[sqlite3.Connection]:
         """Yield one bounded read connection without waiting for contention.
 
         Caller errors pass through, except a connection closed during the read
@@ -298,7 +309,7 @@ class ConnectionRuntime:
         try:
             with (
                 measure(self._read_metric, track=PERFORMANCE_TRACK, name=f"{self.name} read"),
-                self._read_transaction() as connection,
+                self._read_transaction(attachment=attachment) as connection,
             ):
                 yield connection
         except sqlite3.Error as exc:
@@ -307,9 +318,14 @@ class ConnectionRuntime:
             raise
 
     @contextlib.contextmanager
-    def _read_transaction(self) -> Iterator[sqlite3.Connection]:
+    def _read_transaction(
+        self, *, attachment: tuple[str, Path] | None = None
+    ) -> Iterator[sqlite3.Connection]:
         connection = self._checkout_reader()
         if connection is None:
+            if attachment is not None:
+                # Never attach a disposable projection to the canonical writer.
+                raise _ReadBusyError(f"{self.label} read attachment is busy")
             if not self._lock.acquire(blocking=False):
                 raise _ReadBusyError(f"{self.label} read is busy")
             try:
@@ -335,16 +351,25 @@ class ConnectionRuntime:
                 self._lock.release()
             return
         healthy = True
+        reservation = None
         try:
             with self._reader_lock:
                 if self._reader_access_closed:
                     raise DatabaseUnavailableError(f"{self.label} is closed")
-                connection.execute("BEGIN")
+            alias = None
+            if attachment is not None:
+                name, path = attachment
+                alias = '"' + name.replace('"', '""') + '"'
+                reservation = reserve_read_attachment(path)
+                connection.execute(f"ATTACH DATABASE ? AS {alias}", (readonly_sqlite_uri(path),))
+            connection.execute("BEGIN")
             yield connection
             with self._reader_lock:
                 if self._reader_access_closed:
                     raise DatabaseUnavailableError(f"{self.label} is closed")
                 connection.execute("COMMIT")
+            if alias is not None:
+                connection.execute(f"DETACH DATABASE {alias}")
         except BaseException as exc:
             healthy = False
             with contextlib.suppress(BaseException):
@@ -354,8 +379,12 @@ class ConnectionRuntime:
                 raise DatabaseUnavailableError(f"{self.label} is closed") from exc
             raise
         finally:
-            if not (healthy and self._return_reader(connection)):
-                self._close_reader(connection)
+            try:
+                if not (healthy and self._return_reader(connection)):
+                    self._close_reader(connection)
+            finally:
+                if reservation is not None:
+                    release_read_attachment(reservation)
 
     def _checkout_reader(self) -> sqlite3.Connection | None:
         with self._reader_lock:

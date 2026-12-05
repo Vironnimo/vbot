@@ -1,0 +1,212 @@
+"""Offline conversion of a registered database to incremental vacuum."""
+
+from __future__ import annotations
+
+import contextlib
+import shutil
+import sqlite3
+import stat
+import tempfile
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from pathlib import Path
+
+from core.database._connections import (
+    classified_error,
+    connect_tracked,
+    has_live_connection,
+    is_busy_error,
+    is_wal_reset_vulnerable,
+)
+from core.database._runtime import configure_writer
+from core.database.database import _declared, _evolve, _require_generation, _verify_identity
+from core.database.errors import DatabaseFormatError, DatabaseUnavailableError
+from core.database.marker import operation_lock, read_marker, require_no_maintenance
+from core.database.spec import CANONICAL, DatabaseSpec, canonical_data_dir
+from core.utils.file_status import is_link_status, stat_or_none
+from core.utils.logging import get_logger
+
+_LOGGER = get_logger("database.space")
+_COMPACTION_PENDING_KEY = "space_compaction_pending"
+
+
+@dataclass(frozen=True, slots=True)
+class DatabaseCompaction:
+    compacted: bool
+    converted: bool
+    bytes_before: int
+    bytes_after: int
+
+
+def compact_database(
+    spec: DatabaseSpec, *, prepare: Callable[[sqlite3.Connection], Iterator[int]] | None = None
+) -> DatabaseCompaction:
+    """Compact an offline canonical member and enable incremental vacuum.
+
+    The server-admission and data-store operation locks exclude startup and
+    snapshot/restore. SQLite's exclusive lock also excludes an independent
+    SQLite connection and stays held from identity check through the rebuild.
+    SQLite journals the rebuild in place, keeping the file and restore identity.
+    The owner's ``prepare`` yields a changed-row count after each unpublished
+    batch. Every batch must preserve logical data on its own and leave no
+    active cursors. The kernel commits each changed batch together with a
+    pending marker, then clears the marker once the physical rebuild succeeds.
+    """
+    from core.database.recovery import pending_restore
+    from core.utils.server_control import offline_data_change
+
+    if spec.profile != CANONICAL or not spec.incremental_vacuum:
+        raise ValueError(f"{spec.name} does not support incremental vacuum")
+    if is_link_status(spec.path.lstat()):
+        raise DatabaseFormatError(f"{spec.name}: database path is a link: {spec.path}")
+    data_dir = canonical_data_dir(spec)
+    with offline_data_change(data_dir), operation_lock(data_dir):
+        require_no_maintenance(data_dir)
+        marker = read_marker(data_dir)
+        entry = None if marker is None else marker.databases.get(spec.name)
+        if entry is None:
+            raise DatabaseFormatError(f"{spec.name} is absent from the data-store marker")
+        _require_generation(spec, entry, data_dir)
+        if pending_restore(data_dir, spec.name) or has_live_connection(spec.path):
+            raise DatabaseUnavailableError(f"{spec.name} is open or has a pending restore")
+        _require_regular_files(spec.path)
+        try:
+            with contextlib.closing(
+                connect_tracked(spec.path, existing=True, isolation_level=None, timeout=0)
+            ) as connection:
+                configure_writer(connection, spec.connection_setup)
+                connection.execute("PRAGMA locking_mode=EXCLUSIVE")
+                connection.execute("PRAGMA synchronous=FULL")
+                connection.execute("BEGIN EXCLUSIVE")
+                _verify_identity(connection, spec, entry.database_id, data_dir)
+                # The connection retains its exclusive lock after COMMIT.
+                connection.execute("COMMIT")
+                _evolve(
+                    connection,
+                    spec,
+                    _declared(spec),
+                    preflight=lambda: _require_disk_space(spec.path, _database_bytes(connection)),
+                )
+                result = _compact_locked(connection, spec, entry.database_id, data_dir, prepare)
+        except sqlite3.Error as exc:
+            if is_busy_error(exc):
+                raise DatabaseUnavailableError(
+                    f"{spec.path.name} is busy. Close other database connections and retry."
+                ) from exc
+            message = f"{spec.name}: SQLite could not compact the database ({exc})"
+            raise (classified_error(exc, message) or DatabaseUnavailableError(message)) from exc
+    if result.compacted:
+        _LOGGER.info(
+            "Compacted database (database=%s bytes_before=%s bytes_after=%s)",
+            spec.name,
+            result.bytes_before,
+            result.bytes_after,
+        )
+    return result
+
+
+def compaction_pending(connection: sqlite3.Connection) -> bool:
+    """Whether an offline maintenance batch committed before its final rebuild."""
+    return (
+        connection.execute(
+            "SELECT 1 FROM kernel_meta WHERE key = ?", (_COMPACTION_PENDING_KEY,)
+        ).fetchone()
+        is not None
+    )
+
+
+def _compact_locked(
+    connection: sqlite3.Connection,
+    spec: DatabaseSpec,
+    database_id: str,
+    data_dir: Path,
+    prepare: Callable[[sqlite3.Connection], Iterator[int]] | None,
+) -> DatabaseCompaction:
+    connection.execute("BEGIN EXCLUSIVE")
+    mode = int(connection.execute("PRAGMA auto_vacuum").fetchone()[0])
+    size = _database_bytes(connection)
+    before = max(size, spec.path.stat().st_size)
+    free = int(connection.execute("PRAGMA freelist_count").fetchone()[0])
+    needs_rebuild = mode != 2 or compaction_pending(connection) or free > 0 or before > size
+    if needs_rebuild:
+        _require_disk_space(spec.path, before)
+    if prepare is not None:
+        for changed in prepare(connection):
+            if not changed:
+                continue
+            if not needs_rebuild:
+                _require_disk_space(spec.path, before)
+                needs_rebuild = True
+            connection.execute(
+                "INSERT OR IGNORE INTO kernel_meta(key, value) VALUES (?, '1')",
+                (_COMPACTION_PENDING_KEY,),
+            )
+            connection.execute("COMMIT")
+            connection.execute("BEGIN EXCLUSIVE")
+    if not needs_rebuild:
+        return DatabaseCompaction(False, False, before, before)
+    connection.execute("COMMIT")
+    _truncate_wal(connection)
+    connection.execute("PRAGMA auto_vacuum=INCREMENTAL")
+    _vacuum(connection)
+    _truncate_wal(connection)
+    _verify_identity(connection, spec, database_id, data_dir)
+    if int(connection.execute("PRAGMA auto_vacuum").fetchone()[0]) != 2:
+        raise DatabaseUnavailableError(f"{spec.name}: incremental vacuum is unavailable")
+    connection.execute("DELETE FROM kernel_meta WHERE key = ?", (_COMPACTION_PENDING_KEY,))
+    _truncate_wal(connection)
+    return DatabaseCompaction(True, mode != 2, before, spec.path.stat().st_size)
+
+
+def _vacuum(connection: sqlite3.Connection) -> None:
+    connection.execute("VACUUM")
+
+
+def _truncate_wal(connection: sqlite3.Connection) -> None:
+    busy, _frames, _copied = connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+    if busy:
+        raise DatabaseUnavailableError("Could not finish the database WAL checkpoint")
+
+
+def passive_checkpoint(path: Path) -> bool:
+    """Try to catch up a WAL without borrowing its domain writer's connection."""
+    if is_wal_reset_vulnerable(sqlite3.sqlite_version_info):
+        raise DatabaseUnavailableError("Concurrent checkpoints require a corrected SQLite build")
+    try:
+        with contextlib.closing(
+            connect_tracked(path, existing=True, isolation_level=None, timeout=0)
+        ) as connection:
+            busy, frames, copied = connection.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
+            return not busy and int(frames) == int(copied)
+    except sqlite3.Error as exc:
+        message = f"Could not checkpoint {path.name} ({exc})"
+        raise (classified_error(exc, message) or DatabaseUnavailableError(message)) from exc
+
+
+def _database_bytes(connection: sqlite3.Connection) -> int:
+    pages = int(connection.execute("PRAGMA page_count").fetchone()[0])
+    page_size = int(connection.execute("PRAGMA page_size").fetchone()[0])
+    return pages * page_size
+
+
+def _require_disk_space(path: Path, size: int) -> None:
+    # SQLite's VACUUM may need both a full temporary database and a journal.
+    # Account for the original file if an existing WAL has yet to shrink it.
+    size = max(size, path.stat().st_size)
+    for directory, required in ((path.parent, 2 * size), (Path(tempfile.gettempdir()), size)):
+        free = shutil.disk_usage(directory).free
+        if free < required:
+            raise DatabaseUnavailableError(
+                f"Compaction needs {required:,} free bytes on {directory} "
+                f"and only {free:,} are available"
+            )
+
+
+def _require_regular_files(path: Path) -> None:
+    sidecars = (path.with_name(path.name + suffix) for suffix in ("-wal", "-shm", "-journal"))
+    for file in (path, *sidecars):
+        status = stat_or_none(file, follow_symlinks=False)
+        if status is None and file != path:
+            continue
+        if status is None or is_link_status(status) or not stat.S_ISREG(status.st_mode):
+            raise DatabaseFormatError(f"Database file is missing or is not a regular file: {file}")

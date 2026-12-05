@@ -6,7 +6,6 @@ import builtins
 import sqlite3
 import threading
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -37,7 +36,9 @@ from core.sessions import (
 from core.sessions._archive_types import ArchiveEntryRef
 from core.sessions._execution_store import TRANSCRIPT_WRITE_PATIENCE_S, SessionExecutionStore
 from core.sessions._live_generations import LiveSessionGenerations
+from core.sessions._search_events import source_state
 from core.sessions._search_request import SessionSearchRequest
+from core.sessions._store_compression import session_payload_sql_errors
 from core.sessions._store_health import SessionHealth
 from core.sessions._store_schema import session_database_spec
 from core.sessions._types import (
@@ -51,7 +52,12 @@ from core.sessions._types import (
     SessionSearchResult,
     TimelineSearchView,
 )
-from core.sessions.errors import FtsHealth, SessionNotFoundError, SessionPageCursorError
+from core.sessions.errors import (
+    FtsHealth,
+    SessionNotFoundError,
+    SessionPageCursorError,
+    SessionStoreCorruptError,
+)
 from core.utils.surrogates import replace_lone_surrogates
 
 if TYPE_CHECKING:
@@ -81,44 +87,32 @@ if TYPE_CHECKING:
 
 WRITE_PATIENCE_S = 20.0
 
-_FTS_ERROR_MARKERS = ("fts",)
-
-
-def _is_fts_failure(exc: BaseException) -> bool:
-    """Whether a failed statement failed in the derived search index.
-
-    The search indexes are the store's only virtual tables, so a corrupt
-    virtual table is always theirs, even though SQLite reports it as a
-    malformed database image.
-    """
-    cause = exc if isinstance(exc, sqlite3.Error) else exc.__cause__
-    if not isinstance(cause, sqlite3.Error):
-        return False
-    if getattr(cause, "sqlite_errorcode", None) == sqlite3.SQLITE_CORRUPT_VTAB:
-        return True
-    message = str(cause).lower()
-    return any(marker in message for marker in _FTS_ERROR_MARKERS)
-
 
 class SessionStore:
     """The canonical Session database, served by the shared database kernel.
 
     Opening goes through the kernel's canonical profile: marker authorization,
     identity and format checks, additive reconcile, automatic restore from a
-    data snapshot, then the search index readiness hook. Reads use pooled read
+    data snapshot. Search uses a disposable projection. Reads use pooled read
     transactions; writes run as whole ``BEGIN IMMEDIATE`` transactions, each
     one complete domain step.
     """
 
-    def __init__(self, path: Path, *, secrets: SecretStore | None = None) -> None:
+    def __init__(
+        self, path: Path, *, secrets: SecretStore | None = None, maintain_search: bool = True
+    ) -> None:
         self.execution = SessionExecutionStore(self)
         self.path = Path(path)
         self._secrets = secrets if secrets is not None else SecretStore(self.path.parent)
-        self._health = SessionHealth()
+        self._health = SessionHealth(self.path)
         self._database = open_database(session_database_spec(self.path, health=self._health))
+        self._index = _store_fts.SearchIndex(self._database, maintain=maintain_search)
+        self._health.history_id = self._index.history_id
+        self._maintain_search = maintain_search
         self._metadata_revision = 0
         self._metadata_revision_lock = threading.Lock()
         self._live_generations: LiveSessionGenerations | None = None
+        self._index.kick()
 
     def live_generations(self) -> LiveSessionGenerations:
         """Initialize identities before the Runtime starts serving."""
@@ -165,7 +159,7 @@ class SessionStore:
         )
 
     def _read[Decoded](self, select: Callable[[sqlite3.Connection], Decoded]) -> Decoded:
-        with self._database.read() as connection:
+        with self._database.read() as connection, session_payload_sql_errors(connection):
             return select(connection)
 
     def _read_decoded[Decoded](
@@ -176,7 +170,7 @@ class SessionStore:
         A rollback-journal store serves reads under its runtime lock, so Message
         reconstruction outside the transaction never delays a writer.
         """
-        with self._database.read() as connection:
+        with self._database.read() as connection, session_payload_sql_errors(connection):
             decode = select(connection)
         return decode()
 
@@ -185,38 +179,31 @@ class SessionStore:
         func: Callable[[sqlite3.Connection], WriteResult],
         patience_s: float = WRITE_PATIENCE_S,
     ) -> WriteResult:
-        fts_retried = False
         generations = self._live_generations
+        changed_search = False
 
         def tracked_write(connection: sqlite3.Connection) -> WriteResult:
+            nonlocal changed_search
+            previous = source_state(connection).revision if self._maintain_search else None
             result = func(connection)
-            assert generations is not None
-            generations.fence()
+            if generations is not None:
+                generations.fence()
+            changed_search = previous is not None and source_state(connection).revision != previous
             return result
 
         try:
-            while True:
-                try:
-                    if generations is None:
-                        return self._database.write(func, patience_s=patience_s)
-                    return self._database.write(
-                        tracked_write,
-                        patience_s=patience_s,
-                        transaction_finished=generations.publish,
-                    )
-                except (sqlite3.Error, DatabaseError) as exc:
-                    if (
-                        isinstance(exc, sqlite3.IntegrityError)
-                        and str(exc) == _store_usage.HISTORY_DELETE_BLOCKED
-                    ):
-                        raise DatabaseUnavailableError(str(exc)) from exc
-                    if fts_retried or not _is_fts_failure(exc):
-                        raise
-                    # The derived search index failed, not canonical storage:
-                    # detach it and retry the write without it.
-                    fts_retried = True
-                    with suppress(Exception):
-                        self._database.write(_store_fts._detach_fts, patience_s=patience_s)
+            result = self._database.write(
+                tracked_write,
+                patience_s=patience_s,
+                transaction_finished=generations.publish if generations is not None else None,
+            )
+            if changed_search:
+                self._index.kick()
+            return result
+        except sqlite3.IntegrityError as exc:
+            if str(exc) == _store_usage.HISTORY_DELETE_BLOCKED:
+                raise DatabaseUnavailableError(str(exc)) from exc
+            raise
         finally:
             # After the transaction ended, so a reader that sees the new
             # revision also reads the committed metadata.
@@ -226,6 +213,7 @@ class SessionStore:
 
     def close(self) -> None:
         try:
+            self._index.close()
             self._database.close()
         finally:
             if self._live_generations is not None:
@@ -1389,26 +1377,45 @@ class SessionStore:
 
     def fts_health(self) -> FtsHealth:
         """Return operator-facing FTS state with explicit canonical coverage checks."""
-        return self._health.check(
+        result = self._health.check(
             lambda: self._read(
-                lambda connection: _store_fts._fts_health_from_connection(
-                    connection, verify_coverage=True
+                lambda connection: _store_fts.fts_health(
+                    connection, self._index.path, self._index.history_id, verify_coverage=True
                 )
             )
         )
+        if result.generation is not None:
+            trusted = self._health.trusts(result.generation)
+            if result.state == "degraded" and not trusted:
+                self._index.mark_damaged(result.generation)
+            elif result.available and trusted:
+                self._index.confirm(result.generation)
+        return result
 
     def is_fts_available(self) -> bool:
         """Return cheap marker-backed availability; rebuild verification owns coverage scans."""
         try:
-            return self._read(
-                lambda connection: (
-                    _store_fts._fts_health_from_connection(
-                        connection, verify_coverage=False
-                    ).available
+            health = self._read(
+                lambda connection: _store_fts.fts_health(
+                    connection, self._index.path, self._index.history_id
                 )
+            )
+            return (
+                health.available
+                and self._health.trusts(health.generation)
+                and self._index.trusts(health.generation)
             )
         except Exception:
             return False
+
+    def reconcile_search(self) -> None:
+        """Drain the disposable index to its current canonical revision."""
+        self._index.reconcile()
+
+    def search_index_view(
+        self, connection: sqlite3.Connection
+    ) -> _store_search.SearchIndexView | None:
+        return self._index.view(connection, self._health.trusts)
 
     def search_messages(self, request: SessionSearchRequest) -> SessionSearchResult:
         def select(*, use_fts: bool, fallback_reason: str | None = None) -> SessionSearchResult:
@@ -1435,8 +1442,16 @@ class SessionStore:
                         state["cursor_floor_revision"],
                         end,
                     )
+                index = self.search_index_view(connection) if use_fts else None
+                if use_fts and index is None:
+                    self._index.kick()
                 result = _store_search.search(
-                    connection, selection, use_fts=use_fts, fallback_reason=fallback_reason
+                    connection,
+                    selection,
+                    use_fts=request.use_fts and self._maintain_search,
+                    index=index,
+                    fallback_reason=fallback_reason
+                    or ("fts_unavailable" if use_fts and index is None else None),
                 )
                 if view is not None:
                     result = replace(result, timeline_view=view)
@@ -1448,17 +1463,25 @@ class SessionStore:
                 )
                 return replace(result, agent_revisions=tuple(revisions))
 
+            if use_fts:
+                with self._database.read_with_attachment(
+                    _store_search.SEARCH_INDEX_SCHEMA, self._index.path
+                ) as connection:
+                    return read(connection)
             return self._read(read)
 
-        if not request.use_fts:
+        if not request.use_fts or not self._maintain_search:
             return select(use_fts=False)
+        if not self._index.path.is_file():
+            self._index.kick()
+            return select(use_fts=False, fallback_reason="fts_unavailable")
         try:
             return select(use_fts=True)
-        except sqlite3.Error as exc:
-            if _is_fts_failure(exc):
-                error_message = str(exc)
-                with suppress(Exception):
-                    self._execute_write(
-                        lambda connection: _store_fts._detach_fts(connection, error_message)
-                    )
+        except SessionStoreCorruptError:
+            raise
+        except (sqlite3.Error, DatabaseError) as exc:
+            if _store_fts.projection_failure(exc) == "rebuild":
+                self._index.mark_damaged()
+            else:
+                self._index.kick()
             return select(use_fts=False, fallback_reason="fts_error")

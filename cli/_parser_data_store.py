@@ -39,6 +39,22 @@ def _add_data_store_parsers(
         ),
     )
 
+    compact_parser = _add_command_parser(
+        commands,
+        "compact",
+        DATA_STORE_HELP["compact"],
+        example="data-store compact sessions --yes",
+        remote=False,
+    )
+    compact_parser.epilog = (
+        "Run on the server computer while the server is stopped. The rebuild needs free space "
+        "for twice the database size and reports the database size before and after."
+    )
+    compact_parser.add_argument("name", choices=("sessions",), help="Canonical database name")
+    compact_parser.add_argument(
+        "--yes", action="store_true", help="Confirm the offline database rebuild"
+    )
+
     snapshot_parser = commands.add_parser(
         "snapshot",
         help=DATA_STORE_HELP["snapshot"],

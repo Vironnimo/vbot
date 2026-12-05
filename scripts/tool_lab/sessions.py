@@ -25,7 +25,9 @@ from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
+
+from core.sessions._store_compression import decode_payload
 
 DATABASE_NAME = "sessions.db"
 _BACKUP_PAGES_PER_STEP = 4000
@@ -43,24 +45,12 @@ _NUMBER = re.compile(r"\d+")
 
 _CALLS_SQL = """
 SELECT c.call_key, c.name, c.status, c.result_ok, c.error_code, c.rejection_code,
-       p.arguments_json, p.rejection_message,
+       p.arguments_json, {arguments_zstd} AS arguments_zstd,
+       p.rejection_message, {rejection_zstd} AS rejection_zstd,
        e.session_key, e.run_key, e.seq, c.ordinal, e.created_at, e.model,
-       s.agent_id, s.project_id, s.is_subagent, r.run_kind,
-       length(rt.content) AS result_chars, e.programmatic,
-       CASE WHEN json_valid(rt.content) THEN json_extract(rt.content, '$.data.exit_code') END
-         AS exit_code,
-       CASE WHEN json_valid(rt.content)
-            THEN json_array_length(rt.content, '$.data.failed_programs') END
-         AS failed_programs,
-       CASE WHEN json_valid(rt.content)
-            THEN json_type(rt.content, '$.data.powershell_error') = 'true' END AS powershell_error,
-       EXISTS (SELECT 1 FROM json_each(p.display_json, '$.details') AS d
-               WHERE d.type = 'object' AND json_extract(d.value, '$.type') = 'notice'
-               AND json_extract(d.value, '$.level') = 'error') AS partial,
-       CASE WHEN json_valid(rt.content) THEN json_extract(rt.content, '$.error.message') END
-         AS error_message,
-       CASE WHEN json_valid(rt.content) THEN json_extract(rt.content, '$.data.status') END
-         AS data_status
+       s.agent_id, s.project_id, s.is_subagent, r.run_kind, e.programmatic,
+       rt.content AS result, {result_zstd} AS result_zstd,
+       p.display_json AS display, {display_zstd} AS display_zstd
 FROM tool_calls AS c
 JOIN entries AS e ON e.entry_key = c.entry_key
 JOIN sessions AS s ON s.session_key = e.session_key
@@ -69,6 +59,23 @@ LEFT JOIN runs AS r ON r.run_key = e.run_key
 LEFT JOIN entry_text AS rt ON rt.entry_key = c.result_entry_key
 WHERE e.created_at >= ? AND e.created_at < ?
 ORDER BY e.session_key, e.seq, c.ordinal
+"""
+
+# Keep the existing SQLite JSON behavior, using only the current row's decoded text.
+_OUTCOME_SQL = """
+WITH payloads(body, display) AS (VALUES (?, ?))
+SELECT length(body) AS result_chars,
+       CASE WHEN json_valid(body) THEN json_extract(body, '$.data.exit_code') END AS exit_code,
+       CASE WHEN json_valid(body)
+            THEN json_array_length(body, '$.data.failed_programs') END AS failed_programs,
+       CASE WHEN json_valid(body)
+            THEN json_type(body, '$.data.powershell_error') = 'true' END AS powershell_error,
+       EXISTS (SELECT 1 FROM json_each(display, '$.details') AS d
+               WHERE d.type = 'object' AND json_extract(d.value, '$.type') = 'notice'
+               AND json_extract(d.value, '$.level') = 'error') AS partial,
+       CASE WHEN json_valid(body) THEN json_extract(body, '$.error.message') END AS error_message,
+       CASE WHEN json_valid(body) THEN json_extract(body, '$.data.status') END AS data_status
+FROM payloads
 """
 
 
@@ -203,24 +210,48 @@ def load_calls(
     connection = sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True)
     connection.row_factory = sqlite3.Row
     try:
-        return [
-            _record(row)
-            for row in connection.execute(_CALLS_SQL, (since or "", until or "9999-12-31T24"))
-        ]
+        query = _CALLS_SQL.format(
+            arguments_zstd=compressed_column(
+                connection, "tool_call_payloads", "p", "arguments_json"
+            ),
+            rejection_zstd=compressed_column(
+                connection, "tool_call_payloads", "p", "rejection_message"
+            ),
+            display_zstd=compressed_column(connection, "tool_call_payloads", "p", "display_json"),
+            result_zstd=compressed_column(connection, "entry_text", "rt", "content"),
+        )
+        records = []
+        outcome_cursor = connection.cursor()
+        for row in connection.execute(query, (since or "", until or "9999-12-31T24")):
+            body = decode_payload(row["result"], row["result_zstd"])
+            display = decode_payload(row["display"], row["display_zstd"])
+            outcome = outcome_cursor.execute(_OUTCOME_SQL, (body, display)).fetchone()
+            records.append(_record(row, outcome))
+        return records
     finally:
         connection.close()
 
 
-def _record(row: sqlite3.Row) -> CallRecord:
-    message = row["error_message"] if row["error_message"] is not None else row["rejection_message"]
+def compressed_column(connection: sqlite3.Connection, table: str, alias: str, column: str) -> str:
+    """Project the optional compressed column in current or older Session schemas."""
+    compressed = f"{column}_zstd"
+    if any(row[1] == compressed for row in connection.execute(f"PRAGMA table_info({table})")):
+        return f"{alias}.{compressed}"
+    return "NULL"
+
+
+def _record(row: sqlite3.Row, outcome: sqlite3.Row) -> CallRecord:
+    message = outcome["error_message"]
+    if message is None:
+        message = decode_payload(row["rejection_message"], row["rejection_zstd"])
     return CallRecord(
         name=row["name"],
         status=row["status"],
         ok=None if row["result_ok"] is None else bool(row["result_ok"]),
         error_code=row["error_code"] or row["rejection_code"],
         error_message=message,
-        data_status=row["data_status"] if isinstance(row["data_status"], str) else None,
-        arguments_json=row["arguments_json"],
+        data_status=outcome["data_status"] if isinstance(outcome["data_status"], str) else None,
+        arguments_json=cast("str", decode_payload(row["arguments_json"], row["arguments_zstd"])),
         session=row["session_key"],
         run=row["run_key"],
         seq=row["seq"],
@@ -231,12 +262,12 @@ def _record(row: sqlite3.Row) -> CallRecord:
         project_id=row["project_id"],
         subagent=bool(row["is_subagent"]),
         run_kind=row["run_kind"],
-        result_chars=row["result_chars"] or 0,
+        result_chars=outcome["result_chars"] or 0,
         programmatic=bool(row["programmatic"]),
-        exit_code=row["exit_code"] if type(row["exit_code"]) is int else None,
-        failed_programs=bool(row["failed_programs"]),
-        powershell_error=bool(row["powershell_error"]),
-        partial=bool(row["partial"]),
+        exit_code=outcome["exit_code"] if type(outcome["exit_code"]) is int else None,
+        failed_programs=bool(outcome["failed_programs"]),
+        powershell_error=bool(outcome["powershell_error"]),
+        partial=bool(outcome["partial"]),
     )
 
 

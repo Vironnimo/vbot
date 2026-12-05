@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from core.database import (
     ANCHOR_CAPTURE,
@@ -22,8 +23,18 @@ from core.sessions import (
     _store_values,
     _store_working_projects,
 )
+from core.sessions._store_compression import (
+    CompressionCursor,
+    compress_legacy_batch,
+    register_session_text,
+)
 from core.sessions._store_health import SessionHealth
 from core.sessions.schema import APPLICATION_ID, DATABASE_NAME, FORMAT_GENERATION, SCHEMA_SQL
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    from core.database.space import DatabaseCompaction
 
 # Owner facts every data snapshot records for the Session member and
 # re-verifies on its copy: row counts and revision watermarks.
@@ -42,7 +53,7 @@ def session_database_spec(
 ) -> DatabaseSpec:
     """Declare the canonical Session database at ``path`` (``<data-dir>/sessions.db``)."""
     data_dir = Path(path).parent
-    index_health = health if health is not None else SessionHealth()
+    index_health = health if health is not None else SessionHealth(Path(path))
 
     def report_health(connection: sqlite3.Connection) -> DatabaseHealth:
         return index_health.status(connection, verify_search=verify_search)
@@ -127,14 +138,37 @@ def session_database_spec(
             # Older takeover workers retry every optional task with unrestricted SSH.
             Migration("sessions.0020_takeover_ssh_authority", breaks_older=True),
             Migration("sessions.0021_attachment_delivery_scopes", apply=_adopt_attachment_scopes),
+            Migration("sessions.0029_zstd_payloads", breaks_older=True),
+            Migration("sessions.0030_external_search_index", breaks_older=True),
         ),
-        after_open=_store_fts._ensure_fts_schema,
+        connection_setup=register_session_text,
         snapshot_facts=_SNAPSHOT_FACTS,
         health=report_health,
         # Session writes, and so Runs, go on while a data snapshot is taken; the
         # snapshot stands for the instant this database is copied.
         snapshot_capture=ANCHOR_CAPTURE,
+        incremental_vacuum=True,
     )
+
+
+def compact_session_database(data_dir: Path) -> DatabaseCompaction:
+    """Prune derived search rows and compact the Session database while stopped."""
+    from core.database.space import compact_database
+
+    return compact_database(
+        session_database_spec(data_dir / "sessions.db"),
+        prepare=_prepare_compaction,
+    )
+
+
+def _prepare_compaction(connection: sqlite3.Connection) -> Iterator[int]:
+    yield _store_fts.drop_legacy_search(connection)
+    cursor: CompressionCursor | None = None
+    while True:
+        cursor, changed = compress_legacy_batch(connection, cursor)
+        yield changed
+        if cursor is None:
+            return
 
 
 def _adopt_attachment_scopes(connection: sqlite3.Connection) -> None:

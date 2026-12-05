@@ -137,10 +137,12 @@ async def test_side_chat_freezes_live_history_and_finds_the_latest_live_fork(man
     assert [r["status"] for r in whole.runs] == ["interrupted"]
     assert [m.id for m in whole.page.messages] == [earlier.id, assistant.id, note.id]
     assert earlier.id in whole.page.editable_message_ids
-    hits = manager.search_messages(
+    await manager.run_async(manager._store.reconcile_search)
+    result = manager.search_messages(
         "Unique active", project_id="work", agent_id="coder", session_id=side.id
-    ).hits
-    assert [hit.message_id for hit in hits] == [assistant.id]
+    )
+    assert result.method == "fts"
+    assert [hit.message_id for hit in result.hits] == [assistant.id]
     assert manager.fts_health().state == "healthy"
 
     question = ChatMessage.user("Side question")
@@ -539,21 +541,19 @@ def _table_counts(path: Path) -> dict[str, int]:
             table: int(connection.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0])
             for table in tables
         }
-        for table in ("entries_fts", "entries_fts_trigram"):
-            counts[f"{table} rows"] = int(
-                connection.execute(f"SELECT COUNT(*) FROM {table}_docsize").fetchone()[0]
-            )
     return counts
 
 
 def test_deleting_a_session_removes_exactly_what_it_owns(manager: ChatSessionManager) -> None:
     _populate(manager, "kept")
+    manager._store.reconcile_search()
     before = _table_counts(manager._store.path)
     removed = _populate(manager, "removed")
+    manager._store.reconcile_search()
     populated = _table_counts(manager._store.path)
     # The second Session owns rows in every Session-owned table the first
     # one does, and shares one prompt blob with it.
-    shared_tables = {"store_meta", "prompt_blobs"}
+    shared_tables = {"store_meta", "prompt_blobs", "search_source_state"}
     owned = {
         table
         for table, count in before.items()
@@ -572,6 +572,9 @@ def test_deleting_a_session_removes_exactly_what_it_owns(manager: ChatSessionMan
 
     manager.delete(removed.address)
 
+    # Search changes are transaction evidence until the disposable index
+    # consumes them. Compare snapshots after the same maintenance boundary.
+    manager._store.reconcile_search()
     assert _table_counts(manager._store.path) == before
     with sqlite3.connect(manager._store.path) as connection:
         assert _rows(connection, "PRAGMA foreign_key_check") == []
@@ -611,8 +614,10 @@ async def test_deleting_an_owner_group_removes_exactly_its_sessions(
         )
 
     await populate("kept")
+    manager._store.reconcile_search()
     before = _table_counts(manager._store.path)
     await populate("removed")
+    manager._store.reconcile_search()
     populated = _table_counts(manager._store.path)
     assert {
         "temporary_session_bindings",
@@ -623,6 +628,7 @@ async def test_deleting_an_owner_group_removes_exactly_its_sessions(
 
     assert await manager.delete_temporary_group(owner_name="swarm", group_id="removed") == 1
 
+    manager._store.reconcile_search()
     assert _table_counts(manager._store.path) == before
     with sqlite3.connect(manager._store.path) as connection:
         assert _rows(connection, "PRAGMA foreign_key_check") == []

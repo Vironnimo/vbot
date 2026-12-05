@@ -15,6 +15,7 @@ import re
 import shutil
 import sqlite3
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from typing import Any, cast
@@ -22,6 +23,7 @@ from typing import Any, cast
 import pytest
 
 from core.chat.messages import ChatMessage, ToolCall
+from core.database._connections import readonly_sqlite_uri
 from core.runs import RunExecutionOwner
 from core.sessions import (
     ArchiveEntryCursor,
@@ -31,6 +33,7 @@ from core.sessions import (
     ChatSessionManager,
     _store_archive,
     _store_archive_backfill,
+    _store_fts,
     _store_history,
     _store_mutations,
     _store_owned,
@@ -40,6 +43,7 @@ from core.sessions import (
     _store_values,
 )
 from core.sessions._search_request import SessionSearchRequest
+from core.sessions._store_compression import register_session_text
 from core.sessions._types import (
     SessionAddress,
     SessionListFilters,
@@ -52,6 +56,8 @@ from core.utils.timestamps import utc_now_timestamp
 from tests.core.sessions.history_fixtures import complete_run
 
 _ALIAS = re.compile(r"\b(?:FROM|JOIN)\s+([A-Za-z_]\w*)(?:\s+AS\s+([A-Za-z_]\w*))?", re.IGNORECASE)
+_SEARCH_INDEX = _store_search.SearchIndexView(True, "words", "trigrams")
+_TOOL_TEXT = "decodedpayload " + "needle " * 256 + "\n" * (256 * 1024)
 
 
 class _RecordingConnection:
@@ -144,7 +150,7 @@ def history(
             )
             run.append_many([question, assistant])
             run.assistant_message_id = assistant.id
-            run.append(ChatMessage.tool(tool_call_id="call", name="read", content="needle result"))
+            run.append(ChatMessage.tool(tool_call_id="call", name="read", content=_TOOL_TEXT))
             answer = ChatMessage.assistant(model="test", content="needle answer")
             run.append(answer)
             complete_run(
@@ -179,10 +185,17 @@ def history(
             )
         )
         fork.append(ChatMessage.user("needle fork question"))
+        manager._store.reconcile_search()
     finally:
         manager.close()
-    connection = sqlite3.connect(directory / "sessions.db")
+    session_path = directory / "sessions.db"
+    connection = sqlite3.connect(readonly_sqlite_uri(session_path), uri=True)
     connection.row_factory = sqlite3.Row
+    register_session_text(connection)
+    connection.execute(
+        f"ATTACH DATABASE ? AS {_store_search.SEARCH_INDEX_SCHEMA}",
+        (readonly_sqlite_uri(_store_fts.search_index_path(session_path)),),
+    )
     connection.execute("PRAGMA query_only = ON")
     try:
         yield fork.address, anchor, connection
@@ -220,6 +233,7 @@ def test_scoped_search_pushes_the_eligible_sessions_into_every_branch(
             recorder,
             SessionSearchRequest(query, project_id="project", order=order, **scope, **filters),
             use_fts=use_fts,
+            index=_SEARCH_INDEX if use_fts else None,
         )
         if query == "absent":
             assert result.hits == ()
@@ -237,6 +251,7 @@ def test_inherited_search_hits_are_reported_once_for_the_eligible_fork(history) 
             session_id=address.session_id,
             match_mode="phrase",
         ),
+        index=_SEARCH_INDEX,
     )
     assert [(hit.message_id, hit.address) for hit in scoped.hits] == [(anchor, address)]
     everywhere = _store_search.search(
@@ -244,9 +259,64 @@ def test_inherited_search_hits_are_reported_once_for_the_eligible_fork(history) 
         SessionSearchRequest(
             "needle answer", project_id="project", agent_id="agent", match_mode="phrase"
         ),
+        index=_SEARCH_INDEX,
     )
     # The origin still shows its own entry, so the fork never duplicates it.
     assert sorted(hit.address.session_id for hit in everywhere.hits) == ["one", "two"]
+
+
+def test_indexed_and_scanned_matches_read_compressed_tool_text(
+    history, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _address, _anchor, connection = history
+    compressed = connection.execute(
+        "SELECT COUNT(*) FROM entry_text WHERE content_zstd IS NOT NULL AND content IS NULL"
+    ).fetchone()[0]
+    assert compressed == 2
+    request = SessionSearchRequest(
+        "decodedpayload", project_id="project", agent_id="agent", roles=("tool",)
+    )
+    indexed = _store_search.search(connection, request, index=_SEARCH_INDEX)
+    scanned = _store_search.search(connection, request, use_fts=False)
+    assert indexed.method == "fts" and scanned.method == "scan"
+    assert indexed.rank_revision == _SEARCH_INDEX.standard_rank_revision
+    assert len(indexed.hits) == len(scanned.hits) == 2
+    assert {hit.message_id for hit in indexed.hits} == {hit.message_id for hit in scanned.hits}
+    assert all(hit.text == _TOOL_TEXT for hit in (*indexed.hits, *scanned.hits))
+
+    decode = _store_search.decode_payload
+    decoded_sizes: list[int] = []
+
+    def observe(text: str | None, frame: bytes | None) -> str | None:
+        decoded = decode(text, frame)
+        if frame is not None and decoded is not None:
+            decoded_sizes.append(len(decoded))
+        return decoded
+
+    monkeypatch.setattr(_store_search, "decode_payload", observe)
+    for use_fts, expected in ((True, indexed), (False, scanned)):
+        decoded_sizes.clear()
+        first = _store_search.search(
+            connection,
+            replace(request, limit=1),
+            use_fts=use_fts,
+            index=_SEARCH_INDEX if use_fts else None,
+        )
+        assert first.hits == expected.hits[:1]
+        assert decoded_sizes == [len(_TOOL_TEXT)]
+
+    loaded_groups: list[int] = []
+    load = _store_search._Check._payloads
+
+    def observe_group(check: _store_search._Check, keys: list[int]) -> dict[int, sqlite3.Row]:
+        loaded_groups.append(len(keys))
+        return load(check, keys)
+
+    # Each stored frame exceeds this budget, so every body must be fetched alone.
+    monkeypatch.setattr(_store_search, "_CHECK_PAYLOAD_BYTES", 1)
+    monkeypatch.setattr(_store_search._Check, "_payloads", observe_group)
+    assert _store_search.search(connection, request, index=_SEARCH_INDEX) == indexed
+    assert loaded_groups == [1, 1]
 
 
 def _session_reads(address: SessionAddress, anchor: str) -> dict[str, Callable[[Any], Any]]:

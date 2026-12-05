@@ -53,6 +53,11 @@ def request(query: str, **changes: Any) -> RecallSearchRequest:
     return dataclasses.replace(base, **changes)
 
 
+async def catch_up_keyword_index(sessions: ChatSessionManager) -> None:
+    """Wait for the indexed corpus when asserting rank or coverage."""
+    await sessions.run_async(sessions._store.reconcile_search)
+
+
 class StubEmbeddings:
     """Deterministic embedding service: the same text always maps to the same vector.
 
@@ -227,7 +232,7 @@ def forbid_event_loop_calls(monkeypatch: pytest.MonkeyPatch, *targets: object) -
 
 
 def forbid_database_calls_on_loop(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """Fail any blocking kernel database read or write made off its own worker pool.
+    """Fail blocking Recall database reads or writes made off their owner's pool.
 
     A call on the event loop fails, and so does one on any thread other than
     the database's bounded worker pool. Returns ``<database>.<read|write>`` for
@@ -245,6 +250,10 @@ def forbid_database_calls_on_loop(monkeypatch: pytest.MonkeyPatch) -> list[str]:
                 asyncio.get_running_loop()
             except RuntimeError:
                 thread = threading.current_thread().name
+                # The Sessions keyword index maintains its own projection on a
+                # separate worker. These assertions cover the Recall calls.
+                if thread == "session-search" and self.name in {"sessions", "session_search"}:
+                    return _method(self, *args, **kwargs)
                 general = f"vbot-db-{self.name}_"
                 writer = f"vbot-db-{self.name}-writer_"
                 if not (

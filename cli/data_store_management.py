@@ -87,6 +87,43 @@ def data_store_status(instance: ServerInstance, *, verify_search: bool = False) 
     )
 
 
+def data_store_compact(instance: ServerInstance, name: str, confirm: bool) -> CommandResult:
+    """Enable ongoing reclamation on the local, stopped Session database."""
+    if instance.host not in _LOOPBACK_HOSTS:
+        return CommandResult(
+            ok=False,
+            message="Run compaction on the server computer with the matching --data-dir.",
+            instance=instance,
+            refused=True,
+        )
+    if name != "sessions" or not confirm:
+        return CommandResult(
+            ok=False,
+            message=(
+                "To compact the offline Session database, run "
+                "vbot data-store compact sessions --yes"
+            ),
+            instance=instance,
+            refused=True,
+        )
+    from core.sessions import compact_session_database
+
+    try:
+        compacted = compact_session_database(instance.data_dir)
+    except (OSError, ValueError, DatabaseError, StorageError) as exc:
+        return CommandResult(ok=False, message=str(exc), instance=instance)
+    if compacted.compacted:
+        message = (
+            f"Compacted sessions.db from {compacted.bytes_before:,} to "
+            f"{compacted.bytes_after:,} bytes. Ongoing space reclamation is enabled."
+        )
+    else:
+        message = "sessions.db has ongoing space reclamation enabled and no whole pages to reclaim."
+    return CommandResult(
+        ok=True, message=message, data={"database": name, **asdict(compacted)}, instance=instance
+    )
+
+
 def data_store_snapshot_create(instance: ServerInstance, reason: str) -> CommandResult:
     """Request a verified data snapshot of every canonical database from the server."""
     payload = rpc_call(instance, "data_store.snapshot_create", {"reason": reason})

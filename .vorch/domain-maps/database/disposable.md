@@ -1,6 +1,6 @@
 # Disposable databases
 
-The runtime API for disposable owners (`core/database/disposable.py`), today the Statistics index and the Recall Passage index. What the profile means: `../database.md` -> Terms -> Canonical / disposable profile.
+The runtime API for disposable owners lives in `core/database/disposable.py`. The Session search index, Statistics and Recall are disposable. Owner rules for Session search proof and rebuild are in `../sessions/search.md`.
 
 - Discards: a mismatch of `kernel_meta.projection_version`, a foreign or newer file, or corruption discards the file with its sidecars and rebuilds it empty. Busy or locked is unavailable, in both profiles, and never grounds a discard or quarantine. A version mismatch is the designed upgrade path and logs INFO after the discard; a foreign/newer file, corruption or a missing projection version logs WARNING.
 - `DisposableDatabase(spec)` opens lazily (`get()`, `get_async()` opens off the Event Loop), `discard()` closes the handle and deletes the files so the next `get()` rebuilds empty (refused while another handle in this process has the file open; `discard_async()` runs it off the Event Loop), `close()` ends it.

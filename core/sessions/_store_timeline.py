@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 from core.chat.errors import ChatSessionError
 from core.sessions import _store_codec, _store_history, _store_lineage, _store_values
 from core.sessions._io import _encode_chat_history_cursor
+from core.sessions._store_compression import decode_payload
 from core.sessions._types import (
     JsonObject,
     SessionBackgroundRecord,
@@ -256,7 +257,7 @@ def _background_records(
         return []
     sql, view_params = _store_lineage.view_query(
         clipped,
-        "e.role, c.name, t.content",
+        "e.role, c.name, t.content, t.content_zstd",
         joins=(
             "LEFT JOIN entry_text AS t ON t.entry_key = e.entry_key "
             "LEFT JOIN tool_calls AS c ON c.result_entry_key = e.entry_key"
@@ -268,7 +269,7 @@ def _background_records(
         SessionBackgroundRecord(
             role=str(row["role"]),
             name=None if row["name"] is None else str(row["name"]),
-            content=None if row["content"] is None else str(row["content"]),
+            content=decode_payload(row["content"], row["content_zstd"]),
         )
         for row in connection.execute(sql, [*view_params, *params])
     ]

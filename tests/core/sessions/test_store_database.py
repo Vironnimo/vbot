@@ -29,14 +29,13 @@ from core.database import (
 )
 from core.database.snapshots import SNAPSHOT_MANIFEST_NAME
 from core.runs import RunKind
-from core.sessions import ChatSessionManager, SessionAddress, _store_schema
+from core.sessions import ChatSessionManager, SessionAddress, _store_fts, _store_schema
 from core.sessions._store_schema import session_database_spec
 from core.sessions._types import SessionRunAdmission, SessionRunCompletion
 from core.sessions.errors import SessionStoreCorruptError
 from core.sessions.schema import (
     APPLICATION_ID,
     FORMAT_GENERATION,
-    FTS_STALE_KEY,
     SCHEMA_SQL,
 )
 from core.sessions.store import SessionStore
@@ -410,10 +409,19 @@ def test_a_damaged_database_is_restored_from_the_data_snapshot(tmp_path: Path) -
     assert re.fullmatch(r"\d{8}T\d{6}-[0-9a-f]{8}", quarantine.name)
 
 
-def test_search_index_health_is_reported_as_owner_details(tmp_path: Path) -> None:
+def test_search_index_health_is_reported_as_owner_details(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_store_fts.SearchIndex, "kick", lambda _index: None)
     manager = ChatSessionManager(tmp_path)
     try:
         manager.create("coder", session_id="indexed").append(ChatMessage.user("searchable"))
+        manager._store.reconcile_search()
+
+        def unexpected_coverage(*_args):
+            pytest.fail("ordinary status and availability must not scan index coverage")
+
+        monkeypatch.setattr(_store_fts, "_coverage", unexpected_coverage)
         with manager.database.read() as connection:
             # Normal status must not read history or enumerate the index.
             connection.set_authorizer(
@@ -424,38 +432,42 @@ def test_search_index_health_is_reported_as_owner_details(tmp_path: Path) -> Non
                     else sqlite3.SQLITE_OK
                 )
             )
-        healthy = manager.database.health()
-        with manager.database.read() as connection:
-            connection.set_authorizer(None)
+        try:
+            assert manager.is_fts_available()
+            healthy = manager.database.health()
+        finally:
+            with manager.database.read() as connection:
+                connection.set_authorizer(None)
     finally:
         manager.close()
     assert healthy.state == "healthy"
     assert healthy.details["fts"]["state"] == "healthy"
     assert healthy.details["fts"]["last_coverage_check"] is None
 
-    with closing(sqlite3.connect(tmp_path / "sessions.db")) as connection:
+    with closing(sqlite3.connect(tmp_path / "session-search.db")) as connection, connection:
         connection.execute(
-            "INSERT OR REPLACE INTO store_meta(key, value) VALUES (?, 'degraded')",
-            (FTS_STALE_KEY,),
+            "UPDATE kernel_meta SET value = 'incompatible' WHERE key = 'projection_version'"
         )
-        connection.commit()
     status = data_store_status(tmp_path, specs=(session_database_spec(tmp_path / "sessions.db"),))
 
     member = status["databases"]["sessions"]
     assert member["state"] == "degraded"
     assert member["reason"].startswith("Session search: ")
-    assert member["details"]["fts"]["state"] == "degraded"
+    assert member["details"]["fts"]["state"] == "unavailable"
 
 
-def test_explicit_search_coverage_checks_retain_evidence_without_writes(tmp_path: Path) -> None:
+def test_explicit_search_coverage_checks_retain_evidence_and_prevent_false_misses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_store_fts.SearchIndex, "kick", lambda _index: None)
+    sidecar = tmp_path / "session-search.db"
     manager = ChatSessionManager(tmp_path)
     try:
-        manager.create("coder", session_id="indexed").append(ChatMessage.user("searchable"))
-        with manager.database.read() as connection:
-            rows = connection.execute("SELECT id, sz FROM entries_fts_docsize").fetchall()
-        manager.database.write(
-            lambda connection: connection.execute("DELETE FROM entries_fts_docsize")
-        )
+        message = ChatMessage.user("searchable")
+        manager.create("coder", session_id="indexed").append(message)
+        manager._store.reconcile_search()
+        with closing(sqlite3.connect(sidecar)) as connection, connection:
+            connection.execute("INSERT INTO entries_fts(entries_fts) VALUES('delete-all')")
         # An out-of-band damaged index is invisible to lifecycle markers until
         # explicitly checked; ordinary status must not pretend it verified it.
         assert manager.database.health().state == "healthy"
@@ -467,11 +479,16 @@ def test_explicit_search_coverage_checks_retain_evidence_without_writes(tmp_path
         assert evidence["checked_at"]
         assert evidence["generation"] == unhealthy.details["fts"]["generation"]
         assert manager.database.health().details["fts"]["last_coverage_check"] == evidence
-        manager.database.write(
-            lambda connection: connection.executemany(
-                "INSERT INTO entries_fts_docsize (id, sz) VALUES (?, ?)", rows
-            )
-        )
+        assert not manager.is_fts_available()
+        result = manager.search_messages("searchable", project_id=None, agent_id="coder")
+        assert result.method == "scan"
+        assert [hit.message_id for hit in result.hits] == [message.id]
+
+        manager._store.reconcile_search()
+        repaired = manager.database.health()
+        assert repaired.state == "healthy"
+        assert repaired.details["fts"]["generation"] != evidence["generation"]
+        assert repaired.details["fts"]["last_coverage_check"] == evidence
         assert manager.fts_health().state == "healthy"
         recovered = manager.database.health()
         assert recovered.state == "healthy"
@@ -482,6 +499,7 @@ def test_explicit_search_coverage_checks_retain_evidence_without_writes(tmp_path
     # offline check is read-only, including its observation timestamp.
     path = tmp_path / "sessions.db"
     original = path.read_bytes()
+    original_index = sidecar.read_bytes()
     fast = data_store_status(tmp_path, specs=(session_database_spec(path),))
     checked = data_store_status(tmp_path, specs=(session_database_spec(path, verify_search=True),))
     assert fast["databases"]["sessions"]["details"]["fts"]["last_coverage_check"] is None
@@ -490,6 +508,7 @@ def test_explicit_search_coverage_checks_retain_evidence_without_writes(tmp_path
         == "healthy"
     )
     assert path.read_bytes() == original
+    assert sidecar.read_bytes() == original_index
 
 
 def test_subagent_reply_routing_upgrades_existing_sessions_once(tmp_path: Path) -> None:
