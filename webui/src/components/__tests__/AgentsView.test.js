@@ -421,6 +421,45 @@ describe('AgentsView', () => {
     expect(document.querySelector('#agent-model')).toBe(model);
   });
 
+  it('saves the shared approval default only when the switch stays changed', async () => {
+    const handler = createAgentsRpcMock();
+    const settings = { permissions: { refuse_approvals: true } };
+    rpcMock.mockImplementation((method, params) => {
+      if (method === 'settings.get') return settings;
+      if (method === 'settings.update')
+        return { permissions: params.permissions };
+      return handler(method, params);
+    });
+    mountedComponent = mount(AgentsView, {
+      target: document.body,
+      props: { navigation: createStandaloneNavigation(['~defaults']) },
+    });
+    const selector = `[role="switch"][aria-label="${t('permissions.refuseApprovals.default')}"]`;
+    await waitForCondition(() => document.querySelector(selector));
+    const toggle = document.querySelector(selector);
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    vi.useFakeTimers();
+    toggle.click();
+    flushSync();
+    toggle.click();
+    flushSync();
+    await vi.advanceTimersByTimeAsync(800);
+    expect(
+      rpcMock.mock.calls.filter(([method]) => method === 'settings.update'),
+    ).toEqual([]);
+    toggle.click();
+    flushSync();
+    await vi.advanceTimersByTimeAsync(800);
+    expect(
+      rpcMock.mock.calls.filter(([method]) => method === 'settings.update'),
+    ).toEqual([
+      [
+        'settings.update',
+        { permissions: { refuse_approvals: false }, base: settings },
+      ],
+    ]);
+  });
+
   it('reloads authoritative inherited values after saving shared defaults without changing Agent overrides', async () => {
     const handler = createAgentsRpcMock();
     let savedTemperature = 0.4;
