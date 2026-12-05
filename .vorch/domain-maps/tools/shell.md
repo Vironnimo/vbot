@@ -364,7 +364,11 @@ than waiting for an answer.
   command environment changes. It is separate from installations and canonical
   data; no startup provisioning or package build is required. Its key includes
   the exact C# source hash, PowerShell version/home, and the loaded PowerShell
-  and core runtime modules' MVIDs. A runtime or source change gets a different
+  and core runtime modules' MVIDs. The server hashes the source once
+  (`_source_hash`, the same value .NET computes from the text it reads); a hit
+  neither reads the source nor resolves the cmdlet references. Only a miss
+  does, and a miss whose source no longer has that hash (replaced while the
+  server runs) compiles in memory and publishes nothing. A runtime or source change gets a different
   entry; the key identifies runtime compatibility, not every compiler reference.
   The initial language-mode guard runs before any cache access.
   Each `v1-<hash>.bin` is one bounded entry (at most 1 MiB), a SHA-256 checksum

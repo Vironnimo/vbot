@@ -11,6 +11,9 @@ the fallback. No cache data is part of the installation or canonical data store.
 
 from __future__ import annotations
 
+import base64
+import functools
+import hashlib
 from pathlib import Path
 
 # The C# source, read by each shell from this file: inline it would push the
@@ -33,25 +36,34 @@ _CMDLET_REFERENCES = r"""$cmdlets = @(
     )"""
 
 
+# A cache hit needs neither the source nor the cmdlet references: the server
+# hashes the source once, and only a miss reads and compiles it. A miss whose
+# source no longer has that hash (replaced while the server runs) compiles it in
+# memory and publishes nothing under the old key.
 # One bounded, checksummed entry is published atomically, never a DLL/receipt pair.
 # Loading bytes leaves no file locked and uses the actual shell's dependencies.
 # The runtime key includes module ids: a patch-level assembly replacement must
 # invalidate the entry even when its public assembly version did not change.
 _LOAD_HOST = r"""& {
     $ErrorActionPreference = 'Stop'
-    $source = [IO.File]::ReadAllText({source_path})
+    $source = $null
+    $cmdlets = $null
+    $compile = {
+        if ($null -eq $source) { $source = [IO.File]::ReadAllText({source_path}) }
+        # The assembly of the file cmdlets the guards extend.
+        # Naming one reference drops Add-Type's default ones, so all are named.
+        if ($null -eq $cmdlets) {
+            {cmdlet_references}
+        }
+    }
     $root = {cache_dir}
-    # The assembly of the file cmdlets the guards extend.
-    # Naming one reference drops Add-Type's default ones, so all are named.
-    {cmdlet_references}
     $hash = [System.Security.Cryptography.SHA256]::Create()
     $loaded = $false
     $lock = $null
     $compiled = $null
     $staged = $null
     try {
-        $identity = [Convert]::ToBase64String($hash.ComputeHash(
-            [Text.Encoding]::UTF8.GetBytes($source))) + '|' +
+        $identity = {source_hash} + '|' +
             $PSVersionTable.PSVersion + '|' + $PSHOME + '|' +
             [System.Management.Automation.PSObject].Assembly.ManifestModule.ModuleVersionId + '|' +
             [object].Assembly.ManifestModule.ModuleVersionId
@@ -94,6 +106,9 @@ _LOAD_HOST = r"""& {
             }
         }
         if (& $load) { return }
+        . $compile
+        if ([Convert]::ToBase64String($hash.ComputeHash(
+            [Text.Encoding]::UTF8.GetBytes($source))) -cne {source_hash}) { throw 'source changed' }
         $name = [Guid]::NewGuid().ToString('N')
         $compiled = [IO.Path]::Combine($root, $name + '.dll')
         Add-Type -TypeDefinition $source -ReferencedAssemblies $cmdlets `
@@ -118,6 +133,7 @@ _LOAD_HOST = r"""& {
         $hash.Dispose()
     }
     if (-not $loaded) {
+        . $compile
         Add-Type -TypeDefinition $source -ReferencedAssemblies $cmdlets -ErrorAction Stop
     }
 }
@@ -130,13 +146,20 @@ def host_statement(cache_dir_literal: str, source_path_literal: str) -> str:
         _LOAD_HOST.replace("{cmdlet_references}", _CMDLET_REFERENCES)
         .replace("{cache_dir}", cache_dir_literal)
         .replace("{source_path}", source_path_literal)
+        .replace("{source_hash}", f"'{_source_hash(HOST_SOURCE_PATH)}'")
     )
+
+
+@functools.cache
+def _source_hash(path: Path) -> str:
+    """The source's SHA-256 as the loader computes it from the text it reads (Base64)."""
+    # Undecoded line ends, as .NET's ReadAllText keeps them.
+    text = path.read_bytes().decode("utf-8-sig", errors="replace")
+    return base64.b64encode(hashlib.sha256(text.encode("utf-8")).digest()).decode("ascii")
 
 
 def in_memory_host_statement() -> str:
     """Compile the same cmdlet guards inside one remote PowerShell process."""
-    import base64
-
     source = base64.b64encode(HOST_SOURCE_PATH.read_bytes()).decode("ascii")
     return (
         "& { $ErrorActionPreference = 'Stop'\n"
