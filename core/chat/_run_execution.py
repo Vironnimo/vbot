@@ -25,6 +25,7 @@ from core.chat._message_history import (
     _append_input_origin_note,
     _append_reply_surface_note,
 )
+from core.chat._plan_followup import settle_plan
 from core.chat._request_history import _assign_session_image_references
 from core.chat._request_targets import _ChainRoute
 from core.chat._run_state import (
@@ -83,6 +84,7 @@ from core.runs import (
     USER_MESSAGE_EVENT,
     Run,
     RunInterruptedError,
+    RunKind,
     RunStatus,
 )
 from core.sessions import (
@@ -461,6 +463,8 @@ class RunExecution:
                             seen_skills=record_seen_skills,
                             subagent_reply_target=reply_target,
                         )
+                        # The edit replaced the work the plan was kept for.
+                        await self._close_plan(session.address)
                     elif persisted_messages:
                         await context.session_snapshot.append(
                             session,
@@ -646,9 +650,34 @@ class RunExecution:
         finally:
             await _close_adapter(context.primary_target.adapter)
 
+    async def _close_plan(self, address: SessionAddress) -> None:
+        plans = self._dependencies.plans
+        plan = None if plans is None else await plans.get(address)
+        if plans is not None and plan is not None:
+            await plans.close(address, plan)
+
     def _register_run_end(self, context: _RunExecutionContext) -> None:
         """Register both lifecycle notifications before asynchronous cleanup can suspend."""
         run, request, session = context.run, context.request, context.session
+        plans = self._dependencies.plans
+        if plans is not None:
+
+            async def settle(status: RunStatus) -> None:
+                try:
+                    await settle_plan(
+                        plans,
+                        session.address,
+                        run_id=run.id,
+                        status=status,
+                        continues_work=run.run_kind == RunKind.SYSTEM,
+                        work_pending=lambda: self._dependencies.background_work_pending(
+                            session.address
+                        ),
+                    )
+                except Exception:
+                    _LOGGER.warning("Failed to settle the plan of run %s", run.id, exc_info=True)
+
+            run.add_completion_finalizer(settle)
         extension_registry = self._dependencies.get_extension_registry()
         if extension_registry is not None:
 

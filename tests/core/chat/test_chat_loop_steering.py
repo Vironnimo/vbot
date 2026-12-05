@@ -22,7 +22,7 @@ from core.model_tasks.speech import SpeechError
 from core.providers.errors import NetworkError
 from core.runs import PROVIDER_REQUEST_STATUS_EVENT, RunCancelledError, RunKind, RunStatus
 from core.tools import ToolContext, ToolRegistry, tool_success
-from core.tools.update_plan import register_update_plan_tool
+from core.tools.update_plan import SessionPlans, register_update_plan_tool
 from tests.core.chat.chat_loop_compaction_test_support import compaction_runtime
 from tests.core.chat.chat_loop_support import (
     PolicyStubAdapter,
@@ -203,9 +203,10 @@ async def test_steering_into_an_open_plan_asks_to_update_it(
         steer_requests=range(1, 2),
     )
     tools = ToolRegistry()
-    register_update_plan_tool(tools)
     agent = StubAgent(id="coder", model="openai/gpt-5.2", allowed_tools=["update_plan"])
     runtime: Any = StubRuntime(data_dir=tmp_path, agent=agent, adapter=adapter, tools=tools)
+    runtime.plans = SessionPlans(runtime.chat_sessions)
+    register_update_plan_tool(tools, plans=runtime.plans)
     runtime.chat_sessions.create("coder", session_id="one")
     loop = build_chat_loop(runtime)
     adapter.loop, adapter.runtime = loop, runtime

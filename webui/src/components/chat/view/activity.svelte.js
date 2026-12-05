@@ -4,7 +4,11 @@ import {
   visibleTimelineItemsForRender,
 } from '$lib/chatState.js';
 import { timelineToolRuns } from '$lib/chatTimeline.js';
-import { SESSION_WAITING, agentSessionActivity } from '$lib/sessionActivity.js';
+import {
+  SESSION_WAITING,
+  SESSION_WORKING,
+  agentSessionActivity,
+} from '$lib/sessionActivity.js';
 import {
   backgroundTasks,
   currentPlan,
@@ -24,15 +28,13 @@ export function createChatViewActivity(context) {
   let activeTimelineItems = $derived(
     visibleTimelineItemsForRender(target.activeSessionState),
   );
-  // The plan pinned above the composer, from the unflattened Runs.
+  // The plan pinned above the composer: the Session's stored plan.
   const runPlan = $derived.by(() => {
-    const session = target.activeSessionState;
-    const key = session?.key;
-    return currentPlan(session?.timelineItems, {
-      currentRun: session?.currentRun,
-      waiting:
-        Boolean(key) &&
-        chatState.sessionActivity?.[key]?.state === SESSION_WAITING,
+    const key = target.activeSessionState?.key;
+    const state = key ? chatState.sessionActivity?.[key]?.state : null;
+    return currentPlan(context.storedPlan, {
+      working: state === SESSION_WORKING,
+      waiting: state === SESSION_WAITING,
     });
   });
   let previousToolRuns = [];

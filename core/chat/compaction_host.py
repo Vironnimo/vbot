@@ -434,6 +434,7 @@ class ChatCompactionHost:
         )
         scratch_note_id = announced.get("note_id") if isinstance(announced, dict) else None
         goal_open = await self.run_transform(has_open_goal, self.sessions, session.address)
+        plan = await self._dependencies.stored_plan(session.address)
         return cast(
             ChatMessage,
             await self.run_transform(
@@ -443,6 +444,7 @@ class ChatCompactionHost:
                 scratch_note_id,
                 session.run_id,
                 goal_open,
+                plan,
                 self._dependencies.local_date_reminder,
             ),
         )

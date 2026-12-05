@@ -236,6 +236,8 @@ SESSION_FORK_ALWAYS_STRIP_META_KEYS = frozenset(
         SESSION_GOAL_META_KEY,
         SESSION_EPHEMERAL_META_KEY,
         SESSION_SIDE_CHAT_META_KEY,
+        # The plan of the source's Agent (owner: ``core/tools/update_plan.py``).
+        "plan",
     }
 )
 # Prompt pin slots rendered from the Session's Agent: its Skill catalog, SOUL

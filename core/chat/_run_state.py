@@ -105,6 +105,7 @@ from core.sessions import (
 )
 from core.tools import ToolContract
 from core.tools.file_state import FileRead
+from core.tools.update_plan import SessionPlans, StoredPlan
 from core.usage import classify_chat_origin
 from core.utils.logging import get_logger
 from core.utils.ssh_authority import (
@@ -270,6 +271,28 @@ class ChatLoopDependencies:
     # will still wake the Session by itself; created after the Chat Loop.
     # ``None`` counts nothing as pending.
     work_pending: Callable[[SessionAddress], Awaitable[bool]] | None = None
+    # The plans Agents keep with ``update_plan``; ``None`` keeps none.
+    plans: SessionPlans | None = None
+
+    async def stored_plan(self, address: SessionAddress) -> StoredPlan | None:
+        """The Session's open plan (``SessionPlans``), or ``None``."""
+        return None if self.plans is None else await self.plans.get(address)
+
+    async def background_work_pending(self, address: SessionAddress) -> bool:
+        """Whether background work will still wake the Session; unreadable counts as pending."""
+        if self.work_pending is None:
+            return False
+        try:
+            return await self.work_pending(address)
+        except Exception:
+            # A plan reminder the Agent did not need costs more than one it misses.
+            _LOGGER.warning(
+                "Pending work unavailable; counted as pending (agent=%s session=%s)",
+                address.agent_id,
+                address.session_id,
+                exc_info=True,
+            )
+            return True
 
     async def input_passed_only(self, address: SessionAddress) -> bool:
         return self.secrets is not None and isinstance(

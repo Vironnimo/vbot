@@ -1,16 +1,19 @@
 """The ``update_plan`` Tool: the Agent keeps a visible step list for its current task.
 
-The plan lives in the Session history as the arguments of the Session's last
-successful call; Chat reads it back through :func:`plan_steps` when a Run ends
-with open steps (``chat/run-execution.md`` -> Open plan steps).
+Each successful call stores the plan in Session metadata (:class:`SessionPlans`).
+Chat reads that stored plan for its follow-up and closes it once the Agent stops
+working on it (``chat/run-execution.md`` -> Open plan steps); the WebUI reads it
+from the Session summary. The calls in the history are only the record.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import logging
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
+from core.sessions import SessionAddress
 from core.tools.call_syntax import normalize_call_arguments, spelling
 from core.tools.contracts import ToolContractError, compile_tool_contract, decode_json_argument
 from core.tools.tools import (
@@ -23,7 +26,14 @@ from core.tools.tools import (
     tool_success,
 )
 
+if TYPE_CHECKING:
+    from core.sessions import ChatSessionManager
+
+_LOGGER = logging.getLogger(__name__)
+
 UPDATE_PLAN_TOOL_NAME: Final = "update_plan"
+# Open Session metadata key holding the stored plan; forks strip it.
+PLAN_META_KEY: Final = "plan"
 PLAN_STATUSES: Final = ("pending", "in_progress", "completed")
 
 # Reasons for every sentence: ``.vorch/domain-maps/tools/update_plan.md``.
@@ -111,16 +121,134 @@ class PlanStep:
     status: str
 
 
+@dataclass(frozen=True)
+class StoredPlan:
+    """The plan a Session's Agent works on: its steps and the call that set them."""
+
+    run_id: str
+    tool_call_id: str
+    steps: tuple[PlanStep, ...]
+
+    @property
+    def open_steps(self) -> list[tuple[int, PlanStep]]:
+        """The steps not completed yet, numbered from 1 as in the plan."""
+        return [
+            (index, step)
+            for index, step in enumerate(self.steps, start=1)
+            if step.status != "completed"
+        ]
+
+
+class SessionPlans:
+    """The plan each Session's Agent keeps with ``update_plan``, stored in Session metadata.
+
+    ``update_plan`` sets it; Chat closes it once the Agent stops working on it.
+    A closed or cleared plan is absent. Every change notifies the callbacks.
+    """
+
+    def __init__(self, sessions: ChatSessionManager) -> None:
+        self._sessions = sessions
+        self._changed_callbacks: list[Callable[[SessionAddress], None]] = []
+
+    def add_changed_callback(
+        self, callback: Callable[[SessionAddress], None]
+    ) -> Callable[[], None]:
+        """Call *callback* with the Session whenever its stored plan changes."""
+        self._changed_callbacks.append(callback)
+
+        def remove() -> None:
+            if callback in self._changed_callbacks:
+                self._changed_callbacks.remove(callback)
+
+        return remove
+
+    async def get(self, address: SessionAddress) -> StoredPlan | None:
+        """The Session's open plan, or ``None``."""
+        return _stored_plan(await self._sessions.metadata_value_async(address, PLAN_META_KEY))
+
+    async def set(
+        self,
+        address: SessionAddress,
+        *,
+        run_id: str,
+        tool_call_id: str,
+        steps: Sequence[PlanStep],
+    ) -> None:
+        """Store *steps* as the Session's plan; no steps clears it."""
+        value: JsonObject | None = (
+            {
+                "run_id": run_id,
+                "tool_call_id": tool_call_id,
+                "steps": [{"step": step.step, "status": step.status} for step in steps],
+            }
+            if steps
+            else None
+        )
+
+        def mutate(metadata: JsonObject) -> None:
+            if value is None:
+                metadata.pop(PLAN_META_KEY, None)
+            else:
+                metadata[PLAN_META_KEY] = value
+
+        await self._sessions.run_async(self._sessions.mutate_metadata, address, mutate)
+        self._notify(address)
+
+    async def close(self, address: SessionAddress, plan: StoredPlan) -> None:
+        """Close *plan* unless a later ``update_plan`` call replaced it meanwhile."""
+        closed = False
+
+        def mutate(metadata: JsonObject) -> None:
+            nonlocal closed
+            current = _stored_plan(metadata.get(PLAN_META_KEY))
+            closed = current is not None and current.tool_call_id == plan.tool_call_id
+            if closed:
+                metadata.pop(PLAN_META_KEY)
+
+        await self._sessions.run_async(self._sessions.mutate_metadata, address, mutate)
+        if closed:
+            self._notify(address)
+
+    def _notify(self, address: SessionAddress) -> None:
+        for callback in list(self._changed_callbacks):
+            try:
+                callback(address)
+            except Exception:
+                _LOGGER.warning("Plan change callback failed", exc_info=True)
+
+
+def _stored_plan(value: Any) -> StoredPlan | None:
+    if not isinstance(value, dict):
+        return None
+    run_id, tool_call_id = value.get("run_id"), value.get("tool_call_id")
+    steps = _steps(value.get("steps"))
+    if not isinstance(run_id, str) or not isinstance(tool_call_id, str) or not steps:
+        return None
+    return StoredPlan(run_id, tool_call_id, tuple(steps))
+
+
 def register_update_plan_tool(
-    registry: ToolRegistry, prompt_blocks: ToolPromptBlockRegistry | None = None
+    registry: ToolRegistry,
+    prompt_blocks: ToolPromptBlockRegistry | None = None,
+    plans: SessionPlans | None = None,
 ) -> None:
-    """Register ``update_plan`` and its ``## Plans`` guidance block."""
+    """Register ``update_plan`` and its ``## Plans`` guidance block.
+
+    With *plans*, each successful call stores the plan of the calling Session.
+    """
     if prompt_blocks is not None:
         prompt_blocks.register(UPDATE_PLAN_TOOL_NAME, default_text=UPDATE_PLAN_PROMPT_BLOCK)
 
     async def update_plan(context: ToolContext, arguments: JsonObject) -> JsonObject:
-        del context
-        return _update_plan(arguments)
+        result = _update_plan(arguments)
+        if plans is not None and context.session_id:
+            await plans.set(
+                SessionAddress(context.project_id, context.agent_id, context.session_id),
+                run_id=context.run_id,
+                tool_call_id=context.tool_call_id,
+                steps=_steps(arguments.get("plan")) or [],
+            )
+        return result
 
     registry.register(
         UPDATE_PLAN_TOOL_NAME,
@@ -292,12 +420,15 @@ def _details(arguments: JsonObject, result: JsonObject | None) -> Sequence[JsonO
 
 
 __all__ = [
+    "PLAN_META_KEY",
     "PLAN_STATUSES",
     "UPDATE_PLAN_PROMPT_BLOCK",
     "UPDATE_PLAN_TOOL_DESCRIPTION",
     "UPDATE_PLAN_TOOL_NAME",
     "UPDATE_PLAN_TOOL_PARAMETERS",
     "PlanStep",
+    "SessionPlans",
+    "StoredPlan",
     "plan_steps",
     "register_update_plan_tool",
 ]

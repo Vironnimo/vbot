@@ -2,7 +2,7 @@
 
 `update_plan` lets an Agent keep a step list for its current task, shown to the
 user in the Tool call display and above the composer. The plan holds across
-Runs until the Agent replaces it or stops working on it. Chat reads it back when a Run ends with open
+Runs until the Agent replaces it or stops working on it. Chat reads the stored plan when a Run ends with open
 steps and asks once for them to be finished or explained, unless background
 work will wake the Agent, and keeps an open plan visible after a Compaction
 (`chat/run-execution.md` -> Open plan steps). The shape follows Codex's
@@ -24,28 +24,36 @@ work will wake the Agent, and keeps an open plan visible after a Compaction
 - `plan` is required: the whole plan, every step with `status` `pending`,
   `in_progress` or `completed`. Every call replaces the plan; there is no
   per-step update.
-- No storage of its own. The plan is the arguments of the Session's last
-  successful `update_plan` call in canonical Session history, across Runs, like
-  Codex's and Claude Code's plans (user decision 2026-12-05: Runs started by
-  background results, goal turns and the user's replies continue one task, and
-  a plan limited to one Run vanished while the Agent waited for a Sub-Agent).
-  `plan_steps(arguments)` re-normalizes persisted arguments for Chat. A call
-  through the `call_tool` proxy is persisted as its own `update_plan` call and
-  counts. There is no read action: after a Compaction Chat shows the open plan
-  itself (user decision 2026-12-04).
-- The plan closes once Chat reminded of its open steps (`OPEN_PLAN_STEPS_NOTE`,
-  in the Run that made the call or later) or a Run after the call ended early
-  (`run_summary` status cancelled, failed or interrupted); the next successful
-  call opens a new one (`_plan_followup.py::_current_plan`, user decision
-  2026-12-05). A closed plan gets no reminder, steering sentence or
-  post-Compaction note, so a task the user stopped or left waiting for an
-  answer is not revived in later chat; the Agent gets no notice of the
-  closure, since a notice would set off re-planning and any update reopens
-  the plan. The WebUI mirrors early ends but cannot see the reminder: a
-  `system` Run directly after a reminded Run (a goal turn) still shows that
-  plan (`webui/chat.md` -> Plan).
-- The handler has no side effects, so the Tool is parallel-safe and needs no
-  grant.
+- Each successful call stores the plan as the Session's open metadata key
+  `plan` (`SessionPlans`, `{run_id, tool_call_id, steps}`; an empty plan
+  removes it). That stored plan is the only source Chat and the WebUI read;
+  the calls in the history are only the record. It holds across Runs (user
+  decision 2026-12-05: Runs started by background results, goal turns and the
+  user's replies continue one task, and a plan limited to one Run vanished
+  while the Agent waited for a Sub-Agent). Stored state replaced reading the
+  last call back from history (user decision 2026-12-05): that read decided
+  closure by matching the reminder text and left the WebUI guessing with its
+  own rule. OpenCode stores its todo list per Session the same way; Codex
+  stores none and only reports it to its UI. A call through the `call_tool`
+  proxy stores like a direct one. There is no read action: after a Compaction
+  Chat shows the open plan itself (user decision 2026-12-04).
+- Chat closes (removes) the plan at the end of a Run once the Agent stopped
+  working on it (`_plan_followup.py::settle_plan`): any Run that ended early
+  (cancelled, failed, interrupted) closes it; a Run that worked on it (it made
+  the call, or a `system` Run continuing work) closes it unless steps stay
+  open while background work will wake the Session. A history edit closes it
+  too, and forks strip the key. `close` leaves a plan that a later call
+  replaced meanwhile. A closed plan gets no reminder, steering sentence or
+  post-Compaction note and leaves the composer tray, so a task the user
+  stopped or left waiting for an answer is not revived in later chat; the
+  Agent gets no notice of the closure, since a notice would set off
+  re-planning. A plan updated after the open-steps reminder is open for the
+  rest of that Run and closes at its end like any other.
+- Every store or close notifies `SessionPlans` callbacks; the server publishes
+  them as a scoped `sessions` invalidation, and `session.get` rows carry
+  `plan` (`webui/chat.md` -> Plan).
+- The handler's only effect is storing the plan of its own Session, so the
+  Tool needs no grant.
 
 ## Results, failures and tolerance
 

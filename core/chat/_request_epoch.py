@@ -32,6 +32,7 @@ from core.tools import (
     UPDATE_GOAL_TOOL_NAME,
 )
 from core.tools.model_names import SUBAGENT_TOOL_NAME
+from core.tools.update_plan import StoredPlan
 
 
 def _finalize_compaction_checkpoint(
@@ -40,6 +41,7 @@ def _finalize_compaction_checkpoint(
     scratch_note_id: object,
     run_id: str | None,
     goal_open: bool,
+    plan: StoredPlan | None,
     local_date_reminder: Callable[[Sequence[ChatMessage]], str | None],
 ) -> ChatMessage:
     ordinal = sum(message.role == "compaction_checkpoint" for message in session_messages) + 1
@@ -52,7 +54,7 @@ def _finalize_compaction_checkpoint(
         kept_note_ids,
         run_id=run_id,
     )
-    checkpoint = retain_plan(checkpoint, session_messages)
+    checkpoint = retain_plan(checkpoint, plan)
     date_note = local_date_reminder([checkpoint])
     if date_note is None:
         return checkpoint
