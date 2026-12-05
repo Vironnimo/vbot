@@ -12,7 +12,6 @@ from __future__ import annotations
 import asyncio
 import os
 import shutil
-import subprocess
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -23,7 +22,7 @@ from core.computers.ssh import SshDirectory
 from core.permissions import PermissionBoundary
 from core.sessions import SessionAddress
 from core.tools import _powershell, _powershell_host
-from core.tools._command_launch import PipeLauncher
+from core.tools._command_launch import PipeLauncher, launch_pipe_process
 from core.tools._powershell import (
     OUTPUT_COLUMNS,
     REQUEST_UNREADABLE_EXIT_CODE,
@@ -35,6 +34,7 @@ from core.tools._powershell import (
     powershell_request,
 )
 from core.tools.command_manager import CommandManager, CommandReport, NotRunReason
+from core.tools.process_tree import track_process_tree
 from core.tools.shell import ssh_shell_start
 from core.tools.shell_environment import RunIdentity, command_environment
 from tests.directory_links import link_directory
@@ -45,7 +45,10 @@ pytestmark = pytest.mark.skipif(
 
 
 @pytest.mark.skipif(shutil.which("powershell.exe") is None, reason="Windows PowerShell 5.1")
-def test_ssh_stock_windows_powershell_runs_pipelines_with_guarded_cmdlets(tmp_path: Path) -> None:
+@pytest.mark.asyncio
+async def test_ssh_stock_windows_powershell_runs_pipelines_with_guarded_cmdlets(
+    tmp_path: Path,
+) -> None:
     native = shutil.which("powershell.exe")
     assert native is not None
     remote = tmp_path / "remote"
@@ -66,27 +69,36 @@ def test_ssh_stock_windows_powershell_runs_pipelines_with_guarded_cmdlets(tmp_pa
     assert isinstance(start.request, PowerShellRequest)
     # The Windows SSH server's default command interpreter can be cmd.exe.
     assert len(start.argv[-1]) < 8191
-    result = subprocess.run(
-        [native, *start.argv[-1].split()[1:]],
-        input=start.request.data,
-        capture_output=True,
-        cwd=tmp_path,
-        env={
-            **os.environ,
-            "PATH": os.pathsep.join(
-                (str(Path(native).parent), str(Path(os.environ["SYSTEMROOT"]) / "System32"))
-            ),
-            "PSModulePath": str(Path(native).parent / "Modules"),
-        },
-        timeout=30,
-    )
-    assert start.request.ssh_prefix and result.stdout.startswith(
-        start.request.ssh_prefix + b"R\r\n"
-    )
-    assert result.stdout.count(b"\x1e" + start.request.ssh_prefix + b"E\r\n") == 1
-    assert result.returncode == 13, result.stderr
-    assert b"invalid-number" in result.stdout + result.stderr
-    assert b"canary" in result.stdout and b"VBotProtectedFolder" in result.stdout
+    env = {
+        **os.environ,
+        "PATH": os.pathsep.join(
+            (str(Path(native).parent), str(Path(os.environ["SYSTEMROOT"]) / "System32"))
+        ),
+        "PSModulePath": str(Path(native).parent / "Modules"),
+    }
+    output = bytearray()
+    # Bound the nested shell and compiler with a Windows Job. Leave time to
+    # close the Job and report a timeout before pytest's worker watchdog.
+    async with asyncio.timeout(20):
+        process = await launch_pipe_process(
+            [native, *start.argv[-1].split()[1:]],
+            tmp_path,
+            env,
+            track_process_tree,
+            request_pipe=True,
+        )
+        try:
+            process.send(start.request.data)  # Keep the raw SSH frames in the output.
+            while chunk := await process.read():
+                output.extend(chunk)
+            exit_code = await process.wait()
+        finally:
+            process.kill()
+    assert start.request.ssh_prefix and output.startswith(start.request.ssh_prefix + b"R\r\n")
+    assert output.count(b"\x1e" + start.request.ssh_prefix + b"E\r\n") == 1
+    assert exit_code == 13, output
+    assert b"invalid-number" in output
+    assert b"canary" in output and b"VBotProtectedFolder" in output
     assert canary.read_text(encoding="utf-8") == "preserved"
 
 
