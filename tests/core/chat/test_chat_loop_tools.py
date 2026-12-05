@@ -797,6 +797,7 @@ async def test_tool_requested_completion_waits_for_the_full_batch(
         (True, "waiting", RunKind.USER, 0, "Fixed the bug."),
         (True, "waiting", RunKind.SYSTEM, 1, "The tests need the user's database."),
         (True, "answer", RunKind.SYSTEM, 1, "Fixed the bug."),
+        (True, "replan", RunKind.SYSTEM, 2, "The tests need the user's database."),
         (True, "cancelled", RunKind.SYSTEM, 0, "Fixed the bug."),
     ],
     ids=[
@@ -806,6 +807,7 @@ async def test_tool_requested_completion_waits_for_the_full_batch(
         "later-user-run",
         "later-run-continuing-work",
         "later-run-after-reminder",
+        "later-run-after-new-plan",
         "later-run-after-cancelled-run",
     ],
 )
@@ -836,8 +838,11 @@ async def test_answer_with_open_plan_steps_gets_one_reminder_per_run(
     if first_end == "cancelled":
         calls.append(("call_hold", "hold"))
     responses = [tool_turn(*calls)]
-    if first_end == "answer":
+    if first_end in {"answer", "replan"}:
         responses.append(final("Fixed the bug."))
+        if first_end == "replan":
+            updated = [plan[0], {**plan[1], "status": "in_progress"}]
+            responses.append(tool_turn(("call_updated", "update_plan", {"plan": updated})))
         if open_steps:
             responses.append(final("The tests need the user's database."))
     elif first_end == "waiting":

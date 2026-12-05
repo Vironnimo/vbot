@@ -106,8 +106,7 @@ def _current_plan(
     """
     succeeded: set[str] = set()
     closed = False
-    for index in range(len(messages) - 1, -1, -1):
-        message = messages[index]
+    for message in reversed(messages):
         if _closes_plan(message):
             closed = True
             continue
@@ -117,10 +116,7 @@ def _current_plan(
             continue
         for call in reversed(message.tool_calls or []):
             if call.name == UPDATE_PLAN_TOOL_NAME and call.id in succeeded:
-                if closed or any(
-                    earlier.run_id == message.run_id and _is_plan_reminder(earlier)
-                    for earlier in messages[:index]
-                ):
+                if closed:
                     return None
                 return message.run_id, message.id, plan_steps(call.arguments) or []
     return None
@@ -129,10 +125,6 @@ def _current_plan(
 def _closes_plan(message: ChatMessage) -> bool:
     if message.role == "run_summary":
         return message.status != "completed"
-    return _is_plan_reminder(message)
-
-
-def _is_plan_reminder(message: ChatMessage) -> bool:
     return (
         message.role == "note"
         and isinstance(message.content, str)
