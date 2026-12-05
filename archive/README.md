@@ -46,3 +46,9 @@ and handed denied native calls back to Chat. The archive includes its Model
 catalog, tests, documentation and shared integration files at their original
 paths. `MANIFEST.json` records the source commit and each file's SHA-256.
 Restore in a worktree and reconcile shared files with the current checkout.
+
+[`create_goal.zip`](create_goal.zip) preserves the retired `create_goal` Tool,
+its tests, domain maps and shared Chat and Runtime integration. The manifest
+records the source commit and SHA-256 hashes. To restore it, extract in a
+separate worktree and reconcile the shared files with current source. Users
+start [Session Goals](../.vorch/domain-maps/automation/goals.md) with `/goal`.

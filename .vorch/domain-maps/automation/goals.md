@@ -1,8 +1,7 @@
 # Session Goals
 
-Goals started with the user's `/goal` or the Agent's configurable `create_goal`,
-and the automatic Runs that pursue them, owned by
-`core/automation/goals.py::GoalService`. The Session-granted `update_goal`
+The user starts a Session Goal with `/goal`. `core/automation/goals.py::GoalService`
+owns the goal and the automatic Runs that pursue it. The Session-granted `update_goal`
 stops continuation (`tools/update_goal.md`).
 
 ## State
@@ -18,20 +17,6 @@ An Agent-reported block stores its concrete `blocked_reason`; completing or
 resuming clears it. A new `blocked` status requires three automatic turns and
 a non-empty reason. The Agent judges whether the same condition persisted;
 the kernel checks the turn count only.
-
-`create_from_agent` creates an active goal with a limit of 1-200 automatic turns
-(default 30) inside the exact current Run with direct user input, starting no second Run and
-refusing replacement of an open goal. Repeating the same active objective with
-an omitted or matching limit preserves its allowance and records no second row.
-An explicitly different limit leaves the open goal untouched. Chat supplies the host-authored
-`direct_user_input` execution fact for real User/Channel input and delivered
-human steering; the Run's original kind/internal flag stays unchanged. The Tool refuses Sub-Agent Sessions
-and group conversations. Both creation paths share the existing lifecycle and
-goal rows. Disabling `create_goal` does not affect a user-started goal or its
-`update_goal` Session Grant.
-Agent-created goal rows are recorded through a fresh Session handle outside
-the Run; after that write, the changed notification carries `history=True` so
-live accessors reload the new divider as well as the goal bar.
 
 | Status | Meaning | Leaves it |
 |---|---|---|
@@ -152,9 +137,8 @@ Chat grants `update_goal` as a Session Grant while the goal is `active`,
 finalizer keeps the latest `GoalEvent("set")` note verbatim after the summary;
 `SESSION_GOAL_NOTE_PREFIX` also identifies untyped goal notes already in
 History. Pause notes and per-turn inputs are not retained. Chat refreshes the
-open-goal grant at each Model-request boundary, so a goal created inside a Run
-offers `update_goal` in that Run through ordinary Tool-change announcements
-without replacing the pinned Tool list.
+open-goal grant at each Model-request boundary, so completing or clearing a goal withdraws
+`update_goal` through ordinary Tool-change announcements.
 
 ## WebUI
 
@@ -183,7 +167,7 @@ in the `update_goal` definition; reasons for those sentences:
 
 | Text | Reason |
 |---|---|
-| `Session goal: {objective}` | Identifies user- and Agent-started goals without falsely attributing a `/goal` command; the objective is JSON-quoted. |
+| `Session goal: {objective}` | Identifies the Session's objective and quotes the user's text as data. |
 | `When your turn ends while this goal is active, vBot starts your next turn automatically.` | Without it Agents ask "Shall I continue?" or wrap up each turn as finished (Goose, Hermes). |
 | `Use update_goal to mark the goal complete or blocked.` | Names terminal control without inviting an unsolicited pause. |
 | `Goal: ...` / `Automatic turn: N/M` | Each automatic Run receives its objective and allowance position rather than reconstructing them. |

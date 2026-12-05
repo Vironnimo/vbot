@@ -21,7 +21,7 @@ from core.chat.wire_shaping import system_reminder_request_message
 from core.model_tasks.speech import SpeechError
 from core.providers.errors import NetworkError
 from core.runs import PROVIDER_REQUEST_STATUS_EVENT, RunCancelledError, RunKind, RunStatus
-from core.tools import ToolRegistry, tool_success
+from core.tools import ToolContext, ToolRegistry, tool_success
 from core.tools.update_plan import register_update_plan_tool
 from tests.core.chat.chat_loop_compaction_test_support import compaction_runtime
 from tests.core.chat.chat_loop_support import (
@@ -404,12 +404,23 @@ async def test_live_input_steers_with_its_conversation_snapshot(tmp_path: Path) 
 async def test_steering_reaches_an_internal_system_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    tool_inputs: list[tuple[RunKind | None, bool]] = []
+
+    def probe(context: ToolContext, _arguments: dict[str, Any]) -> dict[str, Any]:
+        tool_inputs.append((context.run_kind, context.direct_user_input))
+        return tool_success({})
+
+    tools = ToolRegistry()
+    tools.register("probe", "Probe", {"type": "object"}, probe)
     adapter = PausedAdapter(
-        [{"content": "Reviewed", "tool_calls": None}, {"content": "Adjusted", "tool_calls": None}]
+        [
+            {"content": "Reviewed", "tool_calls": None},
+            {"tool_calls": [{"id": "probe", "name": "probe", "arguments": {}}]},
+            {"content": "Adjusted", "tool_calls": None},
+        ]
     )
-    runtime: Any = StubRuntime(
-        data_dir=tmp_path, agent=StubAgent(id="coder", model="openai/gpt-5.2"), adapter=adapter
-    )
+    agent = StubAgent(id="coder", model="openai/gpt-5.2", allowed_tools=["probe"])
+    runtime: Any = StubRuntime(data_dir=tmp_path, agent=agent, adapter=adapter, tools=tools)
     runtime.chat_sessions.create("coder", session_id="one")
     loop = build_chat_loop(runtime)
     # Shaped like the automatic delivery of a finished Sub-Agent's result.
@@ -435,6 +446,7 @@ async def test_steering_reaches_an_internal_system_run(
     adapter.release.set()
     result = await asyncio.wait_for(run.wait(), 10)
     assert result.content == "Adjusted"
+    assert tool_inputs == [(RunKind.SYSTEM, True)]
     assert item.future.result() is run
     history = runtime.chat_sessions.get(session_address("coder", "one")).load()
     assert [m.content for m in history if m.role == "user"] == ["Also check the tests"]

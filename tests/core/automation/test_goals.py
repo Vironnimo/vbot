@@ -186,21 +186,11 @@ def _marks(goals: GoalService, status: Any) -> Turn:
     return turn
 
 
-@pytest.mark.parametrize("agent_starts", [False, True], ids=["command", "create-goal"])
 async def test_goal_runs_automatically_until_the_agent_marks_it_complete(
-    harness: _Harness, monkeypatch: pytest.MonkeyPatch, agent_starts: bool
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    harness.loop.turns = [_works, _marks(harness.goals, "complete")]
-    if agent_starts:
-
-        async def creates(run: Run) -> None:
-            await harness.goals.create_from_agent(_ADDRESS, "Ship <the> release", run_id=run.id)
-            assert not harness.loop.started
-
-        await harness.user_run(creates)
-    else:
-        harness.loop.turns.insert(0, _works)
-        await harness.command("Ship <the> release")
+    harness.loop.turns = [_works, _works, _marks(harness.goals, "complete")]
+    await harness.command("Ship <the> release")
     read_started, release_read = asyncio.Event(), asyncio.Event()
     metadata_value_async = harness.sessions.metadata_value_async
 
@@ -218,11 +208,9 @@ async def test_goal_runs_automatically_until_the_agent_marks_it_complete(
         finally:
             release_read.set()
 
-    automatic = harness.loop.started
-    if not agent_starts:
-        first, *automatic = automatic
-        assert first == ("/goal Ship <the> release", RunKind.USER)
-        assert not harness.loop.inputs[0][0]
+    first, *automatic = harness.loop.started
+    assert first == ("/goal Ship <the> release", RunKind.USER)
+    assert not harness.loop.inputs[0][0]
     set_note = next(
         message
         for message in harness.sessions.get(_ADDRESS).load()

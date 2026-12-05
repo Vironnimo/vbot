@@ -12,7 +12,7 @@ An Automation starts one Agent in response to a time, calendar event, email, web
 
 ### Session Goal
 
-An objective set for a Session by the user or its Agent from a direct user request, pursued through automatic Runs (`automation/goals.md`). Its lifecycle belongs to the Session.
+An objective set for a Session by the user with `/goal`, pursued through automatic Runs (`automation/goals.md`). Its lifecycle belongs to the Session.
 
 ## Interfaces
 

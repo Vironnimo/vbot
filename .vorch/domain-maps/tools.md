@@ -73,7 +73,7 @@ Read these only when your task matches - not by default.
 - Launching or killing OS child processes -> `tools/os-processes.md`
 - Python programs that call Tools, the `execute_code` client, output or execution lifecycle -> `tools/execute_code.md`
 - Classifying texts through the configured Decision Model (`classify`) -> `tools/classify.md`
-- Session Goal Tools (`create_goal`, `update_goal`): selection versus Session grant, results and texts -> `tools/update_goal.md`
+- Updating an open Session Goal (`update_goal`): Session Grant, results and texts -> `tools/update_goal.md`
 - Fixed proxy transport for listed-only Models (`call_tool`) -> `tools/call_tool.md`
 - On-demand Tools: the `load_tools` Tool, which Tools are on demand, loadable-Tool inputs, and the `summary` every loadable Tool must declare -> `tools/load_tools.md`
 - Project-scoped Session discovery, peer messages, bounded reads and waiting -> `tools/session.md`

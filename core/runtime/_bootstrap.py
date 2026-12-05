@@ -161,7 +161,6 @@ from core.tools.calendar import register_calendar_tool
 from core.tools.call_tool import register_call_tool
 from core.tools.classify import register_classify_tool
 from core.tools.command_manager import CommandManager
-from core.tools.create_goal import register_create_goal_tool
 from core.tools.cron import SessionAncestors, register_cron_tool
 from core.tools.execute_code import register_execute_code_tool
 from core.tools.live import LIVE_TOOL_FAMILY, LiveToolHosts, register_live_tools
@@ -1107,7 +1106,6 @@ def bootstrap(runtime: Runtime, *, defer_background: bool = False) -> None:
             runtime._tool_prompt_blocks,
         )
         register_update_goal_tool(runtime._tools, runtime._goal_service)
-        register_create_goal_tool(runtime._tools, runtime._goal_service)
         register_update_plan_tool(runtime._tools, runtime._tool_prompt_blocks)
         register_secrets_tool(
             runtime._tools,

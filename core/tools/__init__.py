@@ -472,7 +472,6 @@ _SUBMODULES = frozenset(
         "tools",
         "update_goal",
         "update_plan",
-        "create_goal",
         "update_handoff",
         "web_fetch",
         "web_search",
