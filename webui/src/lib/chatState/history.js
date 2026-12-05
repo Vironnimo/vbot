@@ -111,12 +111,17 @@ export function loadHistory(sessionState, messages, options = {}) {
       options,
     );
   } else {
-    if (!options.preserveOutputSpeed || changedGeneration) {
+    // Complete idle History settles this Run even when an earlier stream
+    // snapshot arrived while the read was in flight.
+    const settledRun =
+      !options.activeRunId &&
+      runs[sessionState.currentRun?.runId]?.complete === true;
+    if (!options.preserveOutputSpeed || changedGeneration || settledRun) {
       if (Object.hasOwn(options, 'output_speed'))
         sessionState.outputSpeed = options.output_speed;
       else if (!incremental) sessionState.outputSpeed = null;
     }
-    if (!options.preserveOutputLatency || changedGeneration) {
+    if (!options.preserveOutputLatency || changedGeneration || settledRun) {
       if (Object.hasOwn(options, 'output_latency'))
         sessionState.outputLatency = options.output_latency;
       else if (!incremental) sessionState.outputLatency = null;

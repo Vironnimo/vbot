@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { applyRunOutputMeasurements } from '../chatState/sessionState.js';
 import {
   assistantRun,
   messageItem,
@@ -1359,6 +1360,48 @@ describe('Run recovery', () => {
     ).toBe(1);
     expect(runStream.closeSubscriptionFor).not.toHaveBeenCalled();
   });
+
+  it.each(['reload', 'reconcile'])(
+    'settles measurements from complete idle History when a delayed snapshot arrives during %s',
+    async (read) => {
+      const pending = deferred();
+      const { chatState, controller, runStream } = setupController({
+        operationOverrides: { loadChatHistory: () => pending.promise },
+      });
+      const session = ensureSessionState(chatState, 'alpha', 'session-one');
+      startRun(session, { run_id: 'finished' });
+      appendRunEvent(session, {
+        type: 'run_completed',
+        run_id: 'finished',
+        sequence: 6,
+        payload: { status: 'completed' },
+      });
+      const loading =
+        read === 'reload'
+          ? controller.loadHistoryForSession('alpha', 'session-one')
+          : controller.reconcileRunSession(session, 'finished');
+      const early = {
+        output_speed: { message_id: 'early', output_tokens_per_second: 5 },
+        output_latency: { message_id: 'early', first_token_ms: 100 },
+      };
+      applyRunOutputMeasurements(session, 'finished', 5, early);
+      expect(session.outputSpeed).toEqual(early.output_speed);
+      const final = {
+        output_speed: { message_id: 'final', output_tokens_per_second: 50 },
+        output_latency: { message_id: 'final', first_token_ms: 20 },
+      };
+      pending.resolve({
+        active_run: null,
+        runs: [{ run_id: 'finished', status: 'completed', complete: true }],
+        ...final,
+      });
+      await expect(loading).resolves.toBe(true);
+      expect(session.currentRun).toBeNull();
+      expect(runStream.closeSubscriptionFor).toHaveBeenCalledWith(session.key);
+      expect(session.outputSpeed).toEqual(final.output_speed);
+      expect(session.outputLatency).toEqual(final.output_latency);
+    },
+  );
 
   it('reconciles a predecessor without replacing a successor observed during the History read', async () => {
     let resolveHistory;
