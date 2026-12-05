@@ -72,7 +72,7 @@ describe('SettingsNotificationsPanel', () => {
       ['Run failed', 'true'],
       ['Automation failed', 'true'],
       ['Update finished', 'true'],
-      ['New version available', 'true'],
+      ['Update ready to install', 'true'],
       ['Server stopped', 'true'],
       ['Extension notifications', 'true'],
     ]);

@@ -21,7 +21,7 @@ from urllib.parse import urlencode
 
 import psutil  # type: ignore[import-untyped]
 
-from cli.application import availability, operations, processes
+from cli.application import availability, operations, preparation, processes
 from cli.application.activity import JOURNAL_NAME, ActivityJournal, ActivityRecorder
 from cli.application.availability import Availability
 from cli.application.monitor import MonitorStatus, ServerMonitor
@@ -116,7 +116,7 @@ class ApplicationFacade:
         self._server_request: operations.ServerRequest | None = None
         # The newest update check; written by the controller's availability
         # thread and the check action, read by the once-per-second state poll.
-        self._availability: Availability | None = None
+        self._availability: tuple[Availability | None, bool, bool] = (None, False, False)
         self._availability_lock = threading.Lock()
         # Tells how the owned server process ended when it bypassed its shutdown.
         self._server_exit = (
@@ -152,6 +152,8 @@ class ApplicationFacade:
             self.report_error(f"Could not read update status: {error}")
             operation, update_idle = None, False
         version = self._version()
+        checked, ready, preparing = self._current_availability()
+        offer = checked.available if checked is not None else None
         self._observe_update(operation)
         server_state, server_url = self._server()
         state = TrayState(
@@ -165,10 +167,12 @@ class ApplicationFacade:
             server_url=server_url,
             activity=self._activity.journal.lines(),
             running_since=self._activity.running_since(),
-            details=self._details(server_url),
+            details=self._details(server_url, checked, ready=ready, preparing=preparing),
             restart_pending=update_idle and self._activation_changed(),
             server_request=self._server_request,
-            available_update=self._available_label(),
+            available_update=checked.offered_label if checked is not None else "",
+            available_update_id=offer.version_id if offer is not None else None,
+            update_ready=ready,
             crashed_server=self._server_exit.take_crash()
             if self._server_exit is not None
             else None,
@@ -428,9 +432,13 @@ class ApplicationFacade:
         )
         webbrowser.open(url)
 
-    def start_update(self) -> None:
+    def start_update(self, version_id: str | None = None) -> None:
         with self._recording("Could not start an update"):
-            notes, reviewed = availability.review(self._install)
+            notes, reviewed = (
+                availability.review(self._install)
+                if version_id is None
+                else availability.review(self._install, offered=version_id)
+            )
             warnings = changelog.pre_update_text(notes)
             if warnings and not _confirm_release(notes[0]["version"], warnings):
                 return
@@ -445,6 +453,7 @@ class ApplicationFacade:
         result = availability.check(self._install)
         if result.error:
             raise ApplicationError(result.error)
+        preparation.schedule(self._install, result)
         self._observe_availability(result, requested=True)
 
     def open_logs(self) -> None:
@@ -662,42 +671,49 @@ class ApplicationFacade:
             return True
         return operation is not None and not operation.terminal
 
-    def refresh_availability(self) -> None:
-        """Read the stored update check, asking the channel when it is due.
+    def refresh_availability(self, *, check_channel: bool = True) -> bool:
+        """Refresh off the state thread and report whether preparation is still running."""
 
-        The controller calls it now and then on its own thread: a check waits
-        for the network, which the once-per-second state poll must never do.
-        """
+        result: Availability | None
+        if check_channel:
+            result = availability.refresh(self._install)
+            preparation.schedule(self._install, result)
+        else:
+            result = availability.read(self._install)
+        return self._observe_availability(result, requested=False)
 
-        self._observe_availability(availability.refresh(self._install), requested=False)
-
-    def _observe_availability(self, result: Availability, *, requested: bool) -> None:
-        """Show a newer version, and announce it once in the history and with a toast.
-
-        The history entry names the version, so each version is announced once,
-        also across tray restarts, and at most one a day; a check the user asked
-        for always answers.
-        """
-
+    def _observe_availability(self, result: Availability | None, *, requested: bool) -> bool:
+        newer = result.available if result is not None else None
+        pending = newer is not None and preparation.pending(self._install, newer.version_id)
+        ready = newer is not None and preparation.ready(self._install, newer.version_id)
+        preparing = pending and not ready
         with self._availability_lock:
-            self._availability = result
-        newer = result.available
-        if newer is None:
-            if requested and self._notifier is not None:
-                self._notifier.up_to_date(self._version())
-            return
-        ref = f"available:{newer.version_id}"
+            self._availability = (result, ready, preparing)
+            if newer is None or result is None:
+                if requested and self._notifier is not None:
+                    self._notifier.up_to_date(self._version())
+                return False
+            if ready:
+                self._announce_ready(result, newer.version_id, requested=requested)
+            elif requested and self._notifier is not None:
+                self._notifier.update_found(result.offered_label, preparing=preparing)
+        return preparing
+
+    def _announce_ready(self, result: Availability, version_id: str, *, requested: bool) -> None:
+        ref = f"ready:{version_id}"
         journal = self._activity.journal
         if not requested and (journal.has(ref) or self._announced_recently()):
             return
-        journal.record("update_available", f"vBot {result.offered_label} is available", ref=ref)
+        journal.record(
+            "update_available", f"vBot {result.offered_label} is ready to update", ref=ref
+        )
         if self._notifier is not None:
-            self._notifier.update_available(result.offered_label, requested=requested)
+            self._notifier.update_ready(result.offered_label, requested=requested)
 
     def _announced_recently(self) -> bool:
         since = datetime.now(UTC) - _AVAILABLE_NOTICE_INTERVAL
         for entry in self._activity.journal.entries():
-            if entry.kind != "update_available":
+            if entry.kind != "update_available" or not entry.ref.startswith("ready:"):
                 continue
             try:
                 if parse_timestamp(entry.at) > since:
@@ -706,28 +722,30 @@ class ApplicationFacade:
                 continue
         return False
 
-    def _current_availability(self) -> Availability | None:
+    def _current_availability(self) -> tuple[Availability | None, bool, bool]:
         """The newest check, if it was made for the active version.
 
         Compares the active id that :meth:`_version` caches, so it reads no file.
         """
 
         with self._availability_lock:
-            result = self._availability
+            result, ready, preparing = self._availability
         if result is None or result.active_version_id != self._active_version_id:
-            return None
-        return result
+            return None, False, False
+        return result, ready, preparing
 
-    def _available_label(self) -> str:
-        result = self._current_availability()
-        return result.offered_label if result is not None else ""
-
-    def _availability_row(self) -> str:
-        result = self._current_availability()
+    def _availability_row(
+        self, result: Availability | None, *, ready: bool, preparing: bool
+    ) -> str:
         if result is None:
             return "Not checked yet"
         if result.available is not None:
-            text = f"vBot {result.offered_label} is available"
+            if ready:
+                text = f"vBot {result.offered_label} is ready to update"
+            elif preparing:
+                text = f"Preparing vBot {result.offered_label}"
+            else:
+                text = f"vBot {result.offered_label} is published"
         elif result.checked_at:
             text = "This is the newest version"
         else:
@@ -801,7 +819,14 @@ class ApplicationFacade:
                 ref=f"{operation.id}:target",
             )
 
-    def _details(self, server_url: str) -> tuple[tuple[str, str], ...]:
+    def _details(
+        self,
+        server_url: str,
+        checked: Availability | None,
+        *,
+        ready: bool,
+        preparing: bool,
+    ) -> tuple[tuple[str, str], ...]:
         rows: list[tuple[str, str]] = []
         if self._install.owns_server:
             rows.append(("Server", server_url))
@@ -809,7 +834,9 @@ class ApplicationFacade:
         else:
             rows.append(("Server", server_url or "No Desktop server selected"))
         rows.append(("Updates from", self._update_source()))
-        rows.append(("Newest version", self._availability_row()))
+        rows.append(
+            ("Newest version", self._availability_row(checked, ready=ready, preparing=preparing))
+        )
         if self._last_update:
             rows.append(("Last update", self._last_update))
         rows.append(("Installed in", str(self._install.root)))

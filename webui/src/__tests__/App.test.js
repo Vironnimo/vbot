@@ -1034,7 +1034,7 @@ describe('App', () => {
     expect(acknowledged).toHaveBeenCalledOnce();
   });
 
-  it('names a newer vBot version until its notice is dismissed', async () => {
+  it('announces the prepared vBot version until its notice is dismissed', async () => {
     const notes = ['0.4.36', '0.4.35'].map((version) => ({
       version,
       date: '2026-11-20',
@@ -1050,12 +1050,13 @@ describe('App', () => {
       version: '0.4.36',
       label: '0.4.36',
     };
+    let ready = false;
     rpcMock.mockImplementation(
       createAppRpcMock({
         methods: {
           'application.update_status': () => ({
             installed: true,
-            available,
+            available: { ...available, ready },
             channel: 'release',
             notes,
           }),
@@ -1065,7 +1066,17 @@ describe('App', () => {
     const connection = mountApp();
     connection.onEvent({ type: 'connection_ready', active_runs: [] });
 
-    const notice = t('app.updateAvailable', { version: '0.4.36' });
+    await waitForCondition(() =>
+      expect(rpcMock).toHaveBeenCalledWith('application.update_status'),
+    );
+    expect(document.querySelector(UPDATE_NOTICE)).toBeNull();
+    ready = true;
+    connection.onEvent({
+      type: 'resource_changed',
+      payload: { kind: 'application' },
+    });
+
+    const notice = t('app.updateReady', { version: '0.4.36' });
     await waitForCondition(() =>
       expect(document.querySelector(UPDATE_NOTICE)?.textContent).toContain(
         notice,

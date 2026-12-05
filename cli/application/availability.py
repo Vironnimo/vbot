@@ -22,6 +22,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from cli.application.packages import (
+    digest,
     newer_published_release,
     selected_published_release,
     version_label,
@@ -30,6 +31,7 @@ from cli.application.state import (
     ApplicationError,
     Installation,
     contained,
+    exclusive,
     load_installation,
     read_json,
     write_json,
@@ -38,6 +40,8 @@ from core.utils import changelog
 from core.utils.timestamps import format_canonical_timestamp, parse_timestamp
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     import httpx
 
 _LOGGER = logging.getLogger("vbot.application.availability")
@@ -80,6 +84,7 @@ class Availability:
     available: AvailableVersion | None = None
     error: str = ""
     notes: list[changelog.Release] | None = None
+    notes_expected: bool = False
 
     @property
     def offered_label(self) -> str:
@@ -129,9 +134,19 @@ def check(
 ) -> Availability:
     """Ask the channel now and store the answer; a failure is stored in ``error``."""
 
+    with exclusive(install.root, "update-check", timeout=60):
+        return _check(install, client=client, now=now or _utc_now)
+
+
+def _check(
+    install: Installation,
+    *,
+    client: httpx.Client | None,
+    now: Callable[[], datetime],
+) -> Availability:
     install = _current(install)
     previous = read(install)
-    attempted = format_canonical_timestamp((now or _utc_now)())
+    attempted = format_canonical_timestamp(now())
     active = install.version().name
     try:
         identity, notes = _check_channel(install, client)
@@ -145,6 +160,7 @@ def check(
             checked_at=previous.checked_at if previous else "",
             available=previous.available if previous else None,
             notes=previous.notes if previous else None,
+            notes_expected=previous.notes_expected if previous else False,
             error=str(error) or type(error).__name__,
         )
         _LOGGER.info("Could not check for a newer vBot version (error=%s)", result.error)
@@ -155,6 +171,11 @@ def check(
             attempted,
             checked_at=attempted,
             notes=notes,
+            notes_expected=bool(
+                identity
+                and install.channel == "release"
+                and (identity.get("assets") or {}).get(changelog.ASSET)
+            ),
             available=None
             if identity is None
             else AvailableVersion(
@@ -182,17 +203,33 @@ def refresh(
     stored = read(install)
     if stored is not None and not _due(stored, clock()):
         return stored
-    return check(install, client=client, now=clock)
+    with exclusive(install.root, "update-check", timeout=60):
+        # Another observer may have refreshed while this caller waited.
+        stored = read(install)
+        if stored is not None and not _due(stored, clock()):
+            return stored
+        return _check(install, client=client, now=clock)
 
 
 def review(
-    install: Installation, *, selected: str | None = None, prepared: str | None = None
+    install: Installation,
+    *,
+    selected: str | None = None,
+    prepared: str | None = None,
+    offered: str | None = None,
+    activation: bool = True,
 ) -> tuple[list[changelog.Release], str | None]:
     """Pre-install notes and the channel identity the worker must still see."""
+    install = _current(install)
+    if offered is not None:
+        return _review_offer(install, offered, read(install), activation=activation), offered
     if not install.release_public_key:
         return [], None
-    try:
-        if prepared:
+    if prepared or selected:
+        try:
+            if selected and not prepared:
+                return _notes_for_version(install, selected), None
+            assert prepared is not None
             root = install.version(prepared)
             manifest = read_json(root / "release.json", limit=32 * 1024**2)
             if manifest.get("channel") != "release":
@@ -204,24 +241,95 @@ def review(
             return [
                 r for r in releases if lower < changelog.version_key(r["version"]) <= upper
             ], None
-        if selected:
-            return _notes_for_version(install, selected), None
-        if install.channel != "release":
+        except Exception as error:
+            _LOGGER.info("Could not read pre-update notices (error=%s)", error)
             return [], None
-        # An operator requested an update: an earlier "up to date" answer cannot
-        # identify the release the worker will install or its new warnings.
-        cached = read(install)
-        checked = (
-            cached
-            if cached and cached.available and not _due(cached, _utc_now())
-            else check(install)
-        )
-        if checked.available:
-            return checked.notes or [], checked.available.version_id
-        return [], checked.active_version_id if checked.checked_at else None
-    except Exception as error:
-        _LOGGER.info("Could not read pre-update notices (error=%s)", error)
+    # An earlier "up to date" answer cannot identify an offered release or its warnings.
+    cached = read(install)
+    if cached is not None and cached.available is not None:
+        from cli.application import preparation
+
+        offer = cached.available.version_id
+        if not _due(cached, _utc_now()) or preparation.ready(install, offer):
+            return _review_offer(install, offer, cached, activation=activation), offer
+    if install.channel != "release":
         return [], None
+    checked = check(install)
+    if checked.available:
+        offer = checked.available.version_id
+        return _review_offer(install, offer, checked, activation=activation), offer
+    return [], checked.active_version_id if checked.checked_at else None
+
+
+def _review_offer(
+    install: Installation,
+    offered: str,
+    cached: Availability | None,
+    *,
+    activation: bool = True,
+) -> list[changelog.Release]:
+    if cached is None or cached.available is None or offered != cached.available.version_id:
+        raise ApplicationError("The offered update changed. Check for the current version again.")
+    if install.channel != "release":
+        return []
+    if cached.notes is not None:
+        return cached.notes
+    if not activation:
+        return []
+    from cli.application import preparation
+
+    try:
+        prepared = preparation.prepared_path(install, offered)
+        if prepared is not None:
+            root, attempt_id = prepared
+            return _bundled_offer_notes(install, root, attempt_id, cached)
+    except preparation.PreparedCandidateError as error:
+        preparation.invalidate(install, error)
+        raise
+    if cached.notes_expected:
+        raise ApplicationError(
+            "The offered release's notices could not be verified. "
+            "Try again after the update has been prepared."
+        )
+    return []
+
+
+def _bundled_offer_notes(
+    install: Installation, root: Path, attempt_id: str, cached: Availability
+) -> list[changelog.Release]:
+    from cli.application.preparation import PreparedCandidateError
+
+    assert cached.available is not None
+    try:
+        return _verified_bundled_notes(install, root, cached.notes_expected)
+    except (KeyError, OSError, TypeError, ValueError) as error:
+        raise PreparedCandidateError(cached.available.version_id, attempt_id, str(error)) from error
+
+
+def _verified_bundled_notes(
+    install: Installation, root: Path, notes_expected: bool
+) -> list[changelog.Release]:
+    manifest = read_json(root / "release.json", limit=32 * 1024**2)
+    active = read_json(install.version() / "release.json", limit=32 * 1024**2)
+    lower = changelog.version_key(active["version"])
+    upper = changelog.version_key(manifest["version"])
+    prefix = "app/changelog/"
+    notes: list[changelog.Release] = []
+    for member, expected in manifest["files"].items():
+        if not member.startswith(prefix) or not member.endswith(".md"):
+            continue
+        version = member.removeprefix(prefix).removesuffix(".md")
+        if not lower < changelog.version_key(version) <= upper:
+            continue
+        path = contained(root, member)
+        if digest(path) != expected:
+            raise ApplicationError("The prepared update's release notes changed after verification")
+        notes.append(changelog.read_release(path.parent, version))
+    if notes_expected and not any(note["version"] == manifest["version"] for note in notes):
+        raise ApplicationError("The prepared release is missing its advertised release notes")
+    return sorted(
+        notes, key=lambda release: changelog.version_key(release["version"]), reverse=True
+    )
 
 
 def _notes_for_version(install: Installation, version: str) -> list[changelog.Release]:
@@ -359,6 +467,7 @@ def _to_record(value: Availability) -> dict[str, Any]:
         },
         "error": value.error,
         "notes": value.notes,
+        "notes_expected": value.notes_expected,
     }
 
 
@@ -393,6 +502,7 @@ def _from_record(value: dict[str, Any]) -> Availability | None:
         notes=_read_notes(value.get("notes"))
         if version and texts["channel"] == "release"
         else None,
+        notes_expected=value.get("notes_expected") is True,
     )
 
 

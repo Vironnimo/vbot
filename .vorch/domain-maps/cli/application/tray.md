@@ -15,7 +15,7 @@ Supplementary to `cli/application.md`. Read when changing the `vBot.exe` tray: i
 
 ## Idle cost contract
 
-The tray does no periodic server I/O. Server state comes from the event stream; `/health` is probed only after a failed connect, and only a refused connect or an unanswered `/health` request adds the local control-record and process check below (no further probe). The controller's 1 s poll only calls `facade.state()`, which must stay cheap (about 0.15 ms; about 0.08 ms with a full activity history): `operations.OperationObserver` caches operation records by directory metadata and checks the displayed record's true file id on Windows, where a same-size replacement can retain both timestamps, the release version and server URL are cached, and the activity lines are rendered again only after a new entry or a change of the local date. The one other file check per poll is the `exists()` of `host-dispatch-request.json` (Update dispatch). Do not add network, process or full-directory work to `state()`. The update check runs on its own thread: one small file read every 15 minutes and a channel request at most every 6 h (Update check). Measured idle cost: about 0.02 % of one core; a per-second health probe with a fresh HTTP client plus reloading every operation record costs 0.5-3 %, so keep the tray's polling coarse.
+The tray does no periodic server I/O. Server state comes from the event stream; `/health` is probed only after a failed connect, and only a refused connect or an unanswered `/health` request adds the local control-record and process check below (no further probe). The controller's 1 s poll only calls `facade.state()`, which must stay cheap (about 0.15 ms; about 0.08 ms with a full activity history): `operations.OperationObserver` caches operation records by directory metadata and checks the displayed record's true file id on Windows, where a same-size replacement can retain both timestamps, the release version and server URL are cached, and the activity lines are rendered again only after a new entry or a change of the local date. The one other file check per poll is the `exists()` of `host-dispatch-request.json` (Update dispatch). Do not add network, process or full-directory work to `state()`. The update check and preparation watch run on their own thread (Update check). Measured idle cost: about 0.02 % of one core; a per-second health probe with a fresh HTTP client plus reloading every operation record costs 0.5-3 %, so keep the tray's polling coarse.
 
 ## Server connection
 
@@ -47,16 +47,14 @@ The tray does no periodic server I/O. Server state comes from the event stream; 
 
 ## Update check
 
-The tray says when its update channel publishes a newer version (`cli/application.md` -> Update check); installing stays the user's click.
+The tray prepares its own installation's published update in the background, including for a Desktop Client or when its server is stopped. Installation starts with an explicit tray or CLI request.
 
 After the user requests an update, the tray disables a second request and server lifecycle actions until it reads update status after dispatch returns. The operation's phase then determines which actions the tray enables.
 
-- Schedule: the controller's own daemon thread calls `facade.refresh_availability()` at start and every 15 minutes (`_AVAILABILITY_SECONDS`), which asks the channel only when the stored answer is due, so the 1 s state poll never waits for the network. The thread is never joined at close.
-- Before a tray update with cached pre-update notices, a native dialog shows every affected release, newest first, with Update, Cancel and a link to the offered release.
-- Menu: `vBot <label> is available` (action `start_update`) while a newer version is known for the active version, otherwise `Check for updates` (action `check_for_updates`); both are disabled while an update runs. An answer written for another active version offers nothing, so after an update the menu never offers the version now running.
-- `Check for updates` runs at once on the open thread, like the log folders: it asks the channel now and answers with a toast either way (`vBot update available`, or `vBot is up to date`), also when the `update_available` switch is off; a failed check becomes the last error.
-- Announcement: an automatic answer naming a newer version records `update_available` (`vBot <label> is available`, ref `available:<version id>`) in the activity history and shows the `update_available` toast, once per version across tray restarts and at most once a day. The toast has no Session; a click opens the status window.
-- Status window row `Newest version`: not checked yet, `vBot <label> is available` or `This is the newest version`, each with the time of the last successful check, and whether the last attempt failed.
+- The availability thread checks for a due release check and schedules preparation at start and every 15 minutes. While preparation runs it reads local readiness every five seconds. The 1 s UI state poll uses the cached projection.
+- The tray menu and Status button offer `Prepare and update to vBot <label>` when a newer version is published and `Update to vBot <label>` when it is ready. Both carry the exact displayed version id through review and dispatch. A superseded offer is refused. When the release carries pre-update notices, the native dialog shows every affected release, newest first, before accepting the update.
+- `Check for updates` runs on the open thread, asks the channel and answers with the current preparation or up-to-date status, including when ready notifications are off. A failed check becomes the last error.
+- Readiness records an `update_available` activity entry (`ready:<version id>`) and shows the matching toast once per version and at most once a day for automatic notices. Clicking the toast opens Status.
 
 ## Menu, icon and status window
 

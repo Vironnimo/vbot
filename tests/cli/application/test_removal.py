@@ -117,7 +117,7 @@ def test_begin_removal_claims_dispatch_and_operation_with_actual_parent_identity
 
     assert integration.begin_removal(install) == {"ok": True, "removal_pending": True}
     assert removed_services == [install]
-    assert locks == [("dispatch", 15, False), ("operation", 0, False)]
+    assert locks == [("dispatch", 15, False), ("preparation", 0, False), ("operation", 0, False)]
     assert json.loads((install.root / "removal-pending.json").read_text(encoding="utf-8")) == {
         "schema_version": 1,
         "pid": 517,

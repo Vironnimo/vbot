@@ -726,6 +726,7 @@ def test_access_mode_change_refuses_what_the_server_could_not_start_with(
         (True, [], "y", True),
         (True, ["--yes"], None, True),
         (True, ["--json"], None, True),
+        (True, ["--no-restart", "--yes"], None, True),
         (False, [], None, True),
     ],
 )
@@ -740,7 +741,12 @@ def test_update_prints_skipped_warnings_before_acceptance(
         {"version": v, "date": "2026-11-20", "markdown": "", "before_update": f"Back up {v}."}
         for v in ["1.2.5", "1.2.4"]
     ]
-    monkeypatch.setattr(availability, "review", lambda _, **kw: (notes, "reviewed"))
+
+    def review(_, *, activation, **_kwargs):
+        assert activation is ("--no-restart" not in args)
+        return notes, "reviewed"
+
+    monkeypatch.setattr(availability, "review", review)
     monkeypatch.setattr(command.sys.stdin, "isatty", lambda: tty)
     monkeypatch.setattr(command.sys.stdout, "isatty", lambda: tty)
     monkeypatch.delenv("VBOT_UPDATE_HANDOFF", raising=False)
@@ -768,6 +774,30 @@ def test_update_prints_skipped_warnings_before_acceptance(
         output = captured.err
     assert output.index("Back up 1.2.5.") < output.index("Back up 1.2.4.")
     assert bool(accepted) == proceed
+
+
+@pytest.mark.parametrize("ready", [False, True])
+def test_application_status_reports_readiness_for_the_published_version(
+    tmp_path, monkeypatch, capsys, ready
+):
+    from cli.application import availability, preparation
+
+    install = _install(tmp_path)
+    offered = availability.AvailableVersion("rel_new", "1.2.4", "1.2.4")
+    checked = availability.Availability("release", "rel_current", "", available=offered)
+    monkeypatch.setattr(command, "discover", lambda: install)
+    monkeypatch.setattr(availability, "read", lambda _: checked)
+
+    def prepared(target, version_id):
+        assert target == install
+        assert version_id == offered.version_id
+        return ready
+
+    monkeypatch.setattr(preparation, "ready", prepared)
+    assert run(["application", "status", "--json"]) == 0
+    update = json.loads(capsys.readouterr().out)["result"]["update_check"]["available"]
+    assert update["version_id"] == offered.version_id
+    assert update["ready"] is ready
 
 
 def test_application_changelog_reads_latest_or_selected_release(tmp_path, monkeypatch, capsys):

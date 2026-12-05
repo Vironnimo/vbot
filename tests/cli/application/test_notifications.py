@@ -703,7 +703,7 @@ def test_update_result_toast_describes_the_outcome(
         pytest.param({"update_available": False}, True, True, id="asked-for"),
     ],
 )
-def test_update_available_toast_respects_its_setting_unless_the_user_asked(
+def test_update_ready_toast_respects_its_setting_unless_the_user_asked(
     settings: dict[str, bool], requested: bool, shown: bool
 ):
     sink = _Sink()
@@ -714,13 +714,13 @@ def test_update_available_toast_respects_its_setting_unless_the_user_asked(
         await _settle()
 
     asyncio.run(connect())
-    notifier.update_available("0.5.0", requested=requested)
+    notifier.update_ready("0.5.0", requested=requested)
 
     expected = Toast(
         "update-available",
         "update_available",
-        "vBot update available",
-        "vBot 0.5.0 is available. Select it in the tray menu to update.",
+        "vBot is ready to update",
+        "Select Update to vBot 0.5.0 in the tray menu to install it.",
     )
     assert sink.shown == ([expected] if shown else [])
 

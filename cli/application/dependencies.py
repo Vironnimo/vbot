@@ -13,6 +13,7 @@ from typing import Any
 from cli.application.state import ApplicationError, Installation, contained, safe_id, write_json
 from core.extensions.dependencies import (
     DependencyError,
+    RuntimeDependencies,
     active_record,
     normalize_distribution,
     runtime_dependencies,
@@ -85,6 +86,7 @@ def prepare_for_version(install: Installation, version_id: str) -> None:
         return
     if not (_data_dir(install) / "extension-dependencies").exists():
         return
+    version_id = safe_id(version_id)
     current = runtime_dependencies(install.version())
     try:
         record = active_record(_data_dir(install), current)
@@ -92,7 +94,15 @@ def prepare_for_version(install: Installation, version_id: str) -> None:
         raise ApplicationError(f"Active Extension dependency recipe is invalid: {exc}") from exc
     if record is None:
         return
-    _resolve(install, safe_id(version_id), record["requirements"])
+    try:
+        candidate = runtime_dependencies(install.version(version_id))
+    except DependencyError as exc:
+        raise ApplicationError(f"Release runtime inventory is invalid: {exc}") from exc
+    # Equal runtimes already share the active site. In particular, a background
+    # preparation must never write the active runtime's dependency record while
+    # an operator installs a new recipe for it.
+    if candidate.fingerprint != current.fingerprint:
+        _resolve(install, version_id, record["requirements"], runtime=candidate)
 
 
 def status(install: Installation) -> dict[str, Any]:
@@ -118,14 +128,20 @@ def status(install: Installation) -> dict[str, Any]:
     }
 
 
-def _resolve(install: Installation, version_id: str, contents: str) -> dict[str, Any]:
+def _resolve(
+    install: Installation,
+    version_id: str,
+    contents: str,
+    *,
+    runtime: RuntimeDependencies | None = None,
+) -> dict[str, Any]:
     if not install.owns_server:
         raise ApplicationError("Desktop Client installations cannot install Extension dependencies")
-    version = install.version(version_id)
-    try:
-        runtime = runtime_dependencies(version)
-    except DependencyError as exc:
-        raise ApplicationError(f"Release runtime inventory is invalid: {exc}") from exc
+    if runtime is None:
+        try:
+            runtime = runtime_dependencies(install.version(version_id))
+        except DependencyError as exc:
+            raise ApplicationError(f"Release runtime inventory is invalid: {exc}") from exc
     data = _data_dir(install)
     base = _dependency_root(data, runtime.fingerprint)
     try:

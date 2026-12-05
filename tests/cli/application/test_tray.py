@@ -89,16 +89,17 @@ class Actions(TrayActions):
         self._call(f"changelog:{version}")
 
     @override
-    def start_update(self) -> None:
-        self._call("start_update")
+    def start_update(self, version_id: str | None = None) -> None:
+        self._call(f"start_update:{version_id}" if version_id else "start_update")
 
     @override
     def check_for_updates(self) -> None:
         self._call("check_for_updates")
 
     @override
-    def refresh_availability(self) -> None:
+    def refresh_availability(self, *, check_channel: bool = True) -> bool:
         self.availability_refreshes += 1
+        return False
 
     @override
     def open_logs(self) -> None:
@@ -248,7 +249,7 @@ def test_update_is_disabled_while_an_operation_is_active():
     controller._poll_state()
 
     menu = _labels(controller)
-    assert menu["vBot 0.4.3 is available"].enabled is False
+    assert menu["Prepare and update to vBot 0.4.3"].enabled is False
     controller.invoke("start_update")
     assert actions.calls == []
 
@@ -258,18 +259,32 @@ def test_the_update_item_names_a_newer_version_or_checks_for_one():
     controller = TrayController(actions)
     controller._poll_state()
 
-    assert "vBot 0.4.3 is available" not in _labels(controller)
+    assert "Prepare and update to vBot 0.4.3" not in _labels(controller)
     controller.invoke("check_for_updates")
     _run_opened(controller)
     assert actions.calls == ["check_for_updates"]
 
-    actions.current = replace(actions.current, available_update="0.4.3")
+    actions.current = replace(
+        actions.current, available_update="0.4.3", available_update_id="rel_offered"
+    )
     controller._poll_state()
     menu = _labels(controller)
     assert "Check for updates" not in menu
-    assert menu["vBot 0.4.3 is available"].action == "start_update"
+    assert menu["Prepare and update to vBot 0.4.3"].action == "start_update"
     buttons = [item.action for item in controller.presentation().status.buttons]
     assert "start_update" in buttons
+    actions.current = replace(actions.current, update_ready=True)
+    controller._poll_state()
+    chosen = _labels(controller)["Update to vBot 0.4.3"]
+    # A native menu can remain open as another version replaces the one it displayed.
+    actions.current = replace(
+        actions.current, available_update="0.4.4", available_update_id="rel_newer"
+    )
+    controller._poll_state()
+    assert chosen.action is not None
+    controller.invoke(chosen.action, chosen.target)
+    _run_queued(controller)
+    assert actions.calls[-1] == "start_update:rel_offered"
 
 
 def test_a_failed_check_for_updates_becomes_the_last_error():
@@ -283,6 +298,31 @@ def test_a_failed_check_for_updates_becomes_the_last_error():
 
     rows = dict(controller.presentation().status.rows)
     assert rows["Last error"] == "Could not check for updates: test failure"
+
+
+def test_tray_shows_preparation_completion_before_the_next_channel_check(monkeypatch):
+    checks: list[bool] = []
+
+    class PreparingActions(Actions):
+        @override
+        def refresh_availability(self, *, check_channel: bool = True) -> bool:
+            checks.append(check_channel)
+            if check_channel:
+                return True
+            self.current = replace(self.current, update_ready=True)
+            return False
+
+    monkeypatch.setattr("cli.application.tray._PREPARATION_SECONDS", 0.0)
+    actions = PreparingActions(TrayState("running", "server", available_update="0.4.3"))
+    controller = TrayController(actions)
+    view = View()
+    controller.attach_view(view)
+    controller.start()
+    try:
+        view.showing(lambda state: any(item.label == "Update to vBot 0.4.3" for item in state.menu))
+    finally:
+        controller.close()
+    assert checks == [True, False]
 
 
 @pytest.mark.parametrize(
@@ -462,7 +502,7 @@ def test_callbacks_use_one_worker_and_recover_after_a_facade_exception():
             raise RuntimeError("test failure")
 
         @override
-        def start_update(self) -> None:
+        def start_update(self, version_id: str | None = None) -> None:
             callback_threads.append(threading.get_ident())
             update_entered.set()
             release_update.wait()
@@ -603,21 +643,21 @@ def test_update_request_disables_duplicate_clicks_until_facade_reports_completio
 
     controller.invoke("start_update")
     controller._poll_state()  # can only see the previous update before dispatch
-    assert _labels(controller)["vBot 0.4.3 is available"].enabled is False
+    assert _labels(controller)["Prepare and update to vBot 0.4.3"].enabled is False
     _run_queued(controller)
     # The request returned, but the facade has not reported the update yet.
-    assert _labels(controller)["vBot 0.4.3 is available"].enabled is False
+    assert _labels(controller)["Prepare and update to vBot 0.4.3"].enabled is False
     controller.invoke("start_update")
     _run_queued(controller)
     assert actions.calls == ["start_update"]
 
     actions.current = replace(actions.current, update_phase="preparing")
     controller._poll_state()
-    assert _labels(controller)["vBot 0.4.3 is available"].enabled is False
+    assert _labels(controller)["Prepare and update to vBot 0.4.3"].enabled is False
 
     actions.current = replace(actions.current, update_phase="completed")
     controller._poll_state()
-    assert _labels(controller)["vBot 0.4.3 is available"].enabled is True
+    assert _labels(controller)["Prepare and update to vBot 0.4.3"].enabled is True
     controller.invoke("start_update")
     _run_queued(controller)
     assert actions.calls == ["start_update", "start_update"]
@@ -792,8 +832,8 @@ class Commands:
     def __init__(self) -> None:
         self.calls: list[object] = []
 
-    def invoke(self, action: str) -> None:
-        self.calls.append(action)
+    def invoke(self, action: str, target: str | None = None) -> None:
+        self.calls.append(f"{action}:{target}" if target is not None else action)
 
     def invoke_default(self) -> None:
         self.calls.append("default")
@@ -865,7 +905,10 @@ def test_windows_right_click_sets_an_arrow_cursor_and_runs_one_chosen_action(
 
     commands = Commands()
     tray, _notified = _tray(commands, monkeypatch, tmp_path)
-    menu = (TrayMenuItem("vBot\nServer running"), TrayMenuItem("Status…", "show_status"))
+    menu = (
+        TrayMenuItem("vBot\nServer running"),
+        TrayMenuItem("Update to vBot 0.4.3", "start_update", target="rel_prepared"),
+    )
     tray._presentation = TrayPresentation(
         "normal", "vBot", menu, TrayStatus("vBot", "", False, (), (), ())
     )
@@ -884,7 +927,7 @@ def test_windows_right_click_sets_an_arrow_cursor_and_runs_one_chosen_action(
     tray._on_tray(windows_tray.native.WM_CONTEXTMENU, 100 | (200 << 16))
 
     assert order == ["cursor", "popup"]
-    assert commands.calls == ["show_status"]
+    assert commands.calls == ["start_update:rel_prepared"]
     assert tray._menu_open is False
 
 
@@ -967,7 +1010,7 @@ def test_windows_tray_is_interacting_while_its_menu_toast_or_status_window_shows
     now[0] += 300  # a toast whose close Windows never reports cannot block forever
     assert tray.interacting() is False
 
-    status = windows_status.StatusWindow(lambda _action: None, lambda: 0, lambda: 0)
+    status = windows_status.StatusWindow(lambda _action, _target: None, lambda: 0, lambda: 0)
     monkeypatch.setattr(status, "_layout", lambda: None)
     tray._status = status
     assert tray.interacting() is False

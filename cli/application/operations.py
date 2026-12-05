@@ -72,14 +72,16 @@ class ServerRequest:
 
 def worker_alive(operation: Operation) -> bool:
     """Recover only when the recorded worker is proven gone or replaced."""
-    if type(operation.worker_pid) is not int or not isinstance(
-        operation.worker_created, (float, int)
-    ):
+    return worker_identity_alive(operation.worker_pid, operation.worker_created)
+
+
+def worker_identity_alive(pid: int | None, created: float | None) -> bool:
+    if type(pid) is not int or not isinstance(created, (float, int)):
         return False
     try:
-        process = psutil.Process(operation.worker_pid)
+        process = psutil.Process(pid)
         return bool(
-            abs(process_started(process) - operation.worker_created) < 0.001
+            abs(process_started(process) - created) < 0.001
             and process.is_running()
             and process.status() != psutil.STATUS_ZOMBIE
         )
@@ -91,9 +93,19 @@ def worker_alive(operation: Operation) -> bool:
 
 
 def spawn_worker(install: Installation, operation: Operation) -> None:
+    # Dispatch lock keeps the worker from claiming before this identity is saved.
+    operation.worker_pid, operation.worker_created = spawn_update_process(
+        install, ["--operation", operation.id], f"{operation.id}-startup.log"
+    )
+    operation.save(install)
+
+
+def spawn_update_process(
+    install: Installation, arguments: list[str], log_name: str
+) -> tuple[int, float]:
+    """Start an installation worker and return its native process identity."""
     executable = install.interpreter(role="Update")
-    # The worker stops the server; started from inside the server's systemd
-    # unit, it leaves the unit so that the stop does not end it too.
+    # A worker started from the server's systemd unit survives its shutdown.
     args = outside_service_unit(
         [
             str(executable),
@@ -101,11 +113,10 @@ def spawn_worker(install: Installation, operation: Operation) -> None:
             "cli.application.worker",
             "--root",
             str(install.root),
-            "--operation",
-            operation.id,
+            *arguments,
         ]
     )
-    startup_log = install.root / "logs" / f"{operation.id}-startup.log"
+    startup_log = install.root / "logs" / log_name
     startup_log.parent.mkdir(parents=True, exist_ok=True)
     with startup_log.open("ab") as output:
         process = subprocess.Popen(
@@ -118,7 +129,6 @@ def spawn_worker(install: Installation, operation: Operation) -> None:
             creationflags=subprocess_creation_flags(new_process_group=True, breakaway=True),
             start_new_session=os.name != "nt",
         )
-    # Dispatch lock keeps the worker from claiming before this identity is saved.
     try:
         process.wait(timeout=0.5)
     except subprocess.TimeoutExpired:
@@ -126,13 +136,11 @@ def spawn_worker(install: Installation, operation: Operation) -> None:
     else:
         raise ApplicationError(f"The update process could not start. Details: {startup_log}")
     try:
-        operation.worker_pid = process.pid
-        operation.worker_created = process_started(psutil.Process(process.pid))
+        return process.pid, process_started(psutil.Process(process.pid))
     except (AttributeError, psutil.Error) as exc:
         raise ApplicationError(
             "The independent update process identity could not be verified"
         ) from exc
-    operation.save(install)
 
 
 def _claimed_handoff(install: Installation, handoff_token: str | None) -> str | None:

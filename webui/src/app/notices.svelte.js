@@ -77,7 +77,7 @@ export function createAppNotices(context) {
     return {
       id: 'application-update',
       variant: 'info',
-      message: t('app.updateAvailable', {
+      message: t('app.updateReady', {
         version: main ? update.label : update.version,
       }),
       actions: [

@@ -25,7 +25,7 @@ from pathlib import Path
 
 import psutil  # type: ignore[import-untyped]
 
-from cli.application import processes
+from cli.application import preparation, processes
 from cli.application.packages import (
     OlderReleaseError,
     ReleaseOfferChangedError,
@@ -36,7 +36,7 @@ from cli.application.packages import (
     validate_release,
     version_label,
 )
-from cli.application.retention import remove_retired, retire_unneeded
+from cli.application.retention import remove_retired, retire, retire_unneeded
 from cli.application.state import (
     ApplicationError,
     Installation,
@@ -512,39 +512,52 @@ def execute(install: Installation, operation: Operation) -> None:
             package,
             local=operation.local_package,
             release_version=operation.release_version,
+            progress=progress,
         )
     else:
-        try:
-            archive = download_release(
-                install,
-                operation.id,
-                progress=progress,
-                release_version=operation.release_version,
-                reviewed_version_id=operation.reviewed_version_id,
-            )
-        except ReleaseOfferChangedError as exc:
-            from cli.application import availability
-
-            availability.check(install)
-            operation.error = str(exc)
-            operation.transition(
-                install, "failed", "The offered release changed before installation"
-            )
-            return
-        except OlderReleaseError as exc:
-            # An expected refusal before anything changed, not a worker failure.
-            operation.error = str(exc)
-            operation.transition(
-                install, "failed", "The update channel offers no newer version; nothing changed"
-            )
-            return
-        if archive is None:
-            candidate = install.version().name
+        prepared = (
+            preparation.adopt(install, operation.reviewed_version_id, progress=progress)
+            if operation.release_version is None
+            else None
+        )
+        if prepared is not None:
+            candidate = prepared
         else:
-            progress("Unpacking and verifying the downloaded package")
-            candidate = stage_package(
-                install, archive, local=False, release_version=operation.release_version
-            )
+            try:
+                archive = download_release(
+                    install,
+                    operation.id,
+                    progress=progress,
+                    release_version=operation.release_version,
+                    reviewed_version_id=operation.reviewed_version_id,
+                )
+            except ReleaseOfferChangedError as exc:
+                from cli.application import availability
+
+                availability.check(install)
+                operation.error = str(exc)
+                operation.transition(
+                    install, "failed", "The offered release changed before installation"
+                )
+                return
+            except OlderReleaseError as exc:
+                # An expected refusal before anything changed, not a worker failure.
+                operation.error = str(exc)
+                operation.transition(
+                    install, "failed", "The update channel offers no newer version; nothing changed"
+                )
+                return
+            if archive is None:
+                candidate = install.version().name
+            else:
+                progress("Unpacking and verifying the downloaded package")
+                candidate = stage_package(
+                    install,
+                    archive,
+                    local=False,
+                    release_version=operation.release_version,
+                    progress=progress,
+                )
     candidate_release = read_json(install.version(candidate) / "release.json", limit=32 * 1024**2)
     if candidate != install.version().name:
         # Before dependencies, stopping, or a verification launch; prepared
@@ -781,9 +794,12 @@ def run(install: Installation, operation_id: str) -> None:
     retired: list[Path] = []
     admitted = False
     try:
-        # This lifetime lock also excludes manual lifecycle mutations.
-        # Dispatch uses its separate short lock so callers can observe/coalesce work.
-        with exclusive(install.root, "operation", timeout=3600):
+        # A channel preparation that is already running can finish before this
+        # request adopts it. The operation lock also excludes lifecycle mutations.
+        with (
+            exclusive(install.root, "preparation", timeout=3600),
+            exclusive(install.root, "operation", timeout=3600),
+        ):
             # A prior worker can finish or publish a newer owner while this
             # process waits for the lifetime lock. Never replay the stale copy.
             operation = load_operation(install, operation_id)
@@ -794,7 +810,13 @@ def run(install: Installation, operation_id: str) -> None:
             ):
                 return
             admitted = True
-            execute(install, operation)
+            try:
+                execute(install, operation)
+            except preparation.PreparedCandidateError as exc:
+                # A subsequent request can freshly download this candidate
+                # once the unusable tree is out of the installation's inventory.
+                retired, _ = retire(install, damaged_candidate=exc.version_id)
+                raise
             if operation.phase == "completed":
                 retired = retire_unneeded(install)
             if operation.terminal and operation.phase != "needs_attention":
@@ -827,14 +849,19 @@ def run(install: Installation, operation_id: str) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Independent vBot update worker")
     parser.add_argument("--root", type=Path, required=True)
-    parser.add_argument("--operation", required=True)
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument("--operation")
+    action.add_argument("--prepare")
     args = parser.parse_args(argv)
     install = load_installation(args.root)
     from core.utils.logging import LogManager
 
     manager = LogManager(data_dir=install.root, enable_console=False)
     try:
-        run(install, args.operation)
+        if args.operation is not None:
+            run(install, args.operation)
+        else:
+            preparation.run(install, args.prepare)
     finally:
         manager.close()
     return 0

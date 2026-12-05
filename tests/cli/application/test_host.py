@@ -297,20 +297,34 @@ def _answer(version_id: str | None, *, active: str = "rel_current", error: str =
     return Availability("release", active, at, checked_at=at, available=newer, error=error)
 
 
-def test_a_newer_version_is_announced_once_and_offered_while_it_is_newer(
+def test_a_newer_version_is_offered_early_and_only_announced_when_ready(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     install = _install(tmp_path)
     answers = {"refresh": _answer("rel_new"), "check": _answer("rel_new")}
+    scheduled = []
+    prepared = set()
     monkeypatch.setattr(host.availability, "refresh", lambda _install: answers["refresh"])
     monkeypatch.setattr(host.availability, "check", lambda _install: answers["check"])
+    monkeypatch.setattr(host.availability, "read", lambda _install: answers["refresh"])
+    monkeypatch.setattr(host.preparation, "schedule", lambda _, answer: scheduled.append(answer))
+    monkeypatch.setattr(host.preparation, "pending", lambda _, version: version not in prepared)
+    monkeypatch.setattr(host.preparation, "ready", lambda _, version: version in prepared)
     facade, _monitor, sink = _watched(install, monkeypatch)
 
-    facade.refresh_availability()
-    facade.refresh_availability()
+    assert facade.refresh_availability()
+    assert scheduled == [answers["refresh"]]
     state = facade.state()
     assert state.available_update == "0.4.3"
-    assert dict(state.details)["Newest version"].startswith("vBot 0.4.3 is available (checked ")
+    assert state.available_update_id == "rel_new"
+    assert not state.update_ready
+    assert not sink.toasts
+
+    prepared.add("rel_new")
+    assert not facade.refresh_availability(check_channel=False)
+    assert scheduled == [answers["refresh"]]
+    state = facade.state()
+    assert state.update_ready
     assert _activity(install) == ["update_available"]
     assert [toast.kind for toast in sink.toasts] == ["update_available"]
 
@@ -318,6 +332,7 @@ def test_a_newer_version_is_announced_once_and_offered_while_it_is_newer(
     successor, _monitor, successor_sink = _watched(install, monkeypatch)
     successor.refresh_availability()
     answers["refresh"] = _answer("rel_newer")
+    prepared.add("rel_newer")
     facade.refresh_availability()
     assert (successor_sink.toasts, len(sink.toasts)) == ([], 1)
 
@@ -326,7 +341,7 @@ def test_a_newer_version_is_announced_once_and_offered_while_it_is_newer(
     answers["check"] = _answer(None)
     facade.check_for_updates()
     assert [toast.title for toast in sink.toasts[1:]] == [
-        "vBot update available",
+        "vBot is ready to update",
         "vBot is up to date",
     ]
     assert facade.state().available_update == ""
@@ -369,7 +384,13 @@ def test_tray_starts_update_workers_itself_and_for_other_requesters(
             "markdown": "",
         }
     ]
-    monkeypatch.setattr(host.availability, "review", lambda _: (notes, "rel_reviewed"))
+
+    def review(_, *, offered):
+        if offered != "rel_reviewed":
+            raise ApplicationError("Update offer changed")
+        return notes, offered
+
+    monkeypatch.setattr(host.availability, "review", review)
     confirmations = []
 
     def cancel(version, warnings):
@@ -377,12 +398,15 @@ def test_tray_starts_update_workers_itself_and_for_other_requesters(
         return False
 
     monkeypatch.setattr(host, "_confirm_release", cancel)
-    facade.start_update()
+    facade.start_update("rel_reviewed")
     assert confirmations == [("1.0.0", "v1.0.0\nSave your snapshot.")]
     assert requested == [{"host": True}]
     monkeypatch.setattr(host, "_confirm_release", lambda *_: True)
-    facade.start_update()
+    facade.start_update("rel_reviewed")
     assert requested[-1] == {"host": True, "reviewed_version_id": "rel_reviewed"}
+    with pytest.raises(ApplicationError, match="Update offer changed"):
+        facade.start_update("rel_replaced")
+    assert len(requested) == 2
     facade.state()
     assert dispatched == []
     # Another process, such as a CLI inside a coding agent's Windows Job, handed one over.
