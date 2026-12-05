@@ -141,9 +141,9 @@ def session_database_spec(
             Migration("sessions.0021_attachment_delivery_scopes", apply=_adopt_attachment_scopes),
             Migration("sessions.0029_zstd_payloads", breaks_older=True),
             Migration("sessions.0030_external_search_index", breaks_older=True),
+            Migration("sessions.0031_search_pending_keys", apply=reconcile_pending),
         ),
         connection_setup=register_session_text,
-        after_open=reconcile_pending,
         snapshot_facts=_SNAPSHOT_FACTS,
         health=report_health,
         # Session writes, and so Runs, go on while a data snapshot is taken; the
