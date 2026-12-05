@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
+import sqlite3
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 from threading import Event
@@ -31,6 +35,7 @@ from core.database import (
     snapshot_root,
     unregister_database,
 )
+from core.database import _snapshot_source as snapshot_source
 from core.database import snapshots as snapshots_module
 from core.database import update_rollback as rollback_module
 from core.database.recovery import quarantine_root
@@ -112,19 +117,34 @@ def test_an_update_snapshot_is_needed_exactly_when_databases_exist(
 def test_unchanged_updates_share_a_verified_checkpoint_and_keep_their_own_rollback(
     data_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    first = _snapshot(data_dir)
+    _prepared(data_dir)
+    path = notes_spec(data_dir).path
+    raw_execute(
+        path,
+        "INSERT INTO notes (body) VALUES (hex(zeroblob(65536)))",
+        "DELETE FROM notes WHERE body <> 'saved notes'",
+    )
+    first = create_update_snapshot(data_dir, operation_id="upd_1")
+    assert first is not None
+    directory = snapshot_root(data_dir) / first.snapshot_id
+    assert (directory / "notes.db").stat().st_size < path.stat().st_size
     with monkeypatch.context() as patched:
         patched.setattr(
             snapshots_module, "copy_database_file", lambda *_a, **_kw: pytest.fail("must reuse")
         )
         # Different timestamps, or empty SQLite journals, do not change content.
-        os.utime(notes_spec(data_dir).path, ns=(1, 1))
-        Path(f"{notes_spec(data_dir).path}-wal").write_bytes(b"")
+        os.utime(path, ns=(1, 1))
+        Path(f"{path}-wal").write_bytes(b"")
         for operation in ("upd_2", "upd_3"):
             shared = create_update_snapshot(data_dir, operation_id=operation)
             assert shared is not None and shared.snapshot_id == first.snapshot_id
             assert shared.operation_id == operation
             assert find_update_snapshot(data_dir, operation) == first.snapshot_id
+            # A fingerprint-only manifest from the older writer can still be reused.
+            if operation == "upd_2":
+                manifest = manifest_payload(directory)
+                del manifest["source_layout"]
+                (directory / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     # Every update keeps its claim even when a previous update releases its own.
     snapshots_module.release_snapshot_retention(data_dir, "upd_1")
     for _ in range(6):
@@ -138,16 +158,34 @@ def test_unchanged_updates_share_a_verified_checkpoint_and_keep_their_own_rollba
 
 
 @pytest.mark.parametrize(
-    "change", ["document", "document-set", "permissions", "database", "schema", "registration"]
+    "change",
+    [
+        "document",
+        "document-with-unreadable-copy",
+        "document-set",
+        "permissions",
+        "database",
+        "schema",
+        "registration",
+        "wal",
+        "journal",
+    ],
 )
-def test_changed_data_never_reuses_an_older_update_checkpoint(data_dir: Path, change: str) -> None:
+def test_changed_data_never_reuses_an_older_update_checkpoint(
+    data_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    deny_access: Callable[[Path], None],
+    change: str,
+) -> None:
     first = _snapshot(data_dir)
     path = notes_spec(data_dir).path
     before = path.stat()
-    if change == "document":
+    if change in {"document", "document-with-unreadable-copy"}:
         path = data_dir / "settings.json"
         before = path.stat()
         write_document(data_dir, "settings.json", _SETTINGS.replace("dark", "lite"))
+        if change == "document-with-unreadable-copy":
+            deny_access(snapshot_root(data_dir) / first.snapshot_id / "notes.db")
     elif change == "document-set":
         (data_dir / "agents/main/agent.json").unlink()
     elif change == "permissions":
@@ -158,27 +196,77 @@ def test_changed_data_never_reuses_an_older_update_checkpoint(data_dir: Path, ch
         raw_execute(path, "UPDATE notes SET body = 'other notes'")
     elif change == "schema":
         raw_execute(path, "ALTER TABLE notes ADD COLUMN extra TEXT")
+    elif change in {"wal", "journal"}:
+        with closing(sqlite3.connect(path, isolation_level=None)) as connection:
+            if change == "wal":
+                connection.execute("PRAGMA journal_mode=WAL")
+                connection.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)
+            else:
+                connection.execute("PRAGMA journal_mode=PERSIST")
+            connection.execute("UPDATE notes SET body = 'other notes'")
+        assert Path(f"{path}-{change}").stat().st_size > 0
     else:
         open_database(notes_spec(data_dir, name="journal")).close()
-    if change in {"document", "database"}:
+    if change in {"document", "document-with-unreadable-copy", "database"}:
         assert path.stat().st_size == before.st_size
         os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    if change in {"document-set", "permissions", "registration", "wal", "journal"}:
+        monkeypatch.setattr(
+            snapshot_source, "_sha256", lambda *_a, **_kw: pytest.fail("must skip source hashing")
+        )
     second = create_update_snapshot(data_dir, operation_id="upd_2")
     assert second is not None and second.snapshot_id != first.snapshot_id
     assert data_changed_since(data_dir, second) is None
+    if change in {"wal", "journal"}:
+        with closing(
+            sqlite3.connect(snapshot_root(data_dir) / second.snapshot_id / "notes.db")
+        ) as copy:
+            assert copy.execute("SELECT body FROM notes").fetchone() == ("other notes",)
+
+
+def test_a_changed_layout_can_be_captured_without_hashing_and_later_reused(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = _snapshot(data_dir)
+    notes = notes_spec(data_dir).path
+    body = "x" * 32768
+    with closing(sqlite3.connect(notes, isolation_level=None)) as connection:
+        connection.execute("INSERT INTO notes (body) VALUES (?)", (body,))
+    with monkeypatch.context() as patched:
+        patched.setattr(
+            snapshot_source, "_sha256", lambda *_a, **_kw: pytest.fail("must skip source hashing")
+        )
+        changed = create_update_snapshot(data_dir, operation_id="upd_2")
+    assert changed is not None and changed.snapshot_id != first.snapshot_id
+    assert find_update_snapshot(data_dir, "upd_2") == changed.snapshot_id
+    manifest = manifest_payload(snapshot_root(data_dir) / changed.snapshot_id)
+    assert "source_layout" in manifest and "source_fingerprint" not in manifest
+
+    primed = create_update_snapshot(data_dir, operation_id="upd_3")
+    assert primed is not None and primed.snapshot_id != changed.snapshot_id
+    monkeypatch.setattr(
+        snapshots_module, "copy_database_file", lambda *_a, **_kw: pytest.fail("must reuse")
+    )
+    retry = create_update_snapshot(data_dir, operation_id="upd_4")
+    assert retry is not None and retry.snapshot_id == primed.snapshot_id
+
+    _candidate_writes(data_dir)
+    restore_update_snapshot(data_dir, changed)
+    assert stored_bodies(notes_spec(data_dir)) == ["saved notes", body]
 
 
 @pytest.mark.parametrize(
     "unusable", ["old-manifest", "database", "document", "permissions", "missing"]
 )
-def test_an_unusable_reuse_candidate_is_replaced(data_dir: Path, unusable: str) -> None:
+def test_an_unusable_reuse_candidate_is_replaced(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch, unusable: str
+) -> None:
     first = _snapshot(data_dir)
     directory = snapshot_root(data_dir) / first.snapshot_id
     if unusable == "old-manifest":
-        import json
-
         manifest = manifest_payload(directory)
         del manifest["source_fingerprint"]
+        del manifest["source_layout"]
         (directory / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     elif unusable == "permissions":
         (directory / "documents" / "settings.json").chmod(0o400)
@@ -193,6 +281,10 @@ def test_an_unusable_reuse_candidate_is_replaced(data_dir: Path, unusable: str) 
             contents = bytearray(path.read_bytes())
             contents[-2] ^= 0xFF
             path.write_bytes(contents)
+    if unusable in {"old-manifest", "permissions", "missing"}:
+        monkeypatch.setattr(
+            snapshot_source, "_sha256", lambda *_a, **_kw: pytest.fail("must skip source hashing")
+        )
     second = create_update_snapshot(data_dir, operation_id="upd_2")
     assert second is not None and second.snapshot_id != first.snapshot_id
 
@@ -217,7 +309,7 @@ def test_a_change_during_snapshot_preparation_cannot_publish_or_adopt_the_checkp
 ) -> None:
     _snapshot(data_dir)
     if stage == "capture":
-        write_document(data_dir, "settings.json", _SETTINGS.replace("dark", "lite"))
+        write_document(data_dir, "settings.json", _SETTINGS.replace("dark", "light"))
     name = "read_verified_manifest" if stage == "reuse" else "copy_database_file"
     real_prepare = getattr(snapshots_module, name)
 

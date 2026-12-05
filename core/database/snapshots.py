@@ -445,17 +445,22 @@ def read_snapshot_summary(data_dir: Path, snapshot_dir: Path) -> dict[str, Any] 
 def _shallow_manifest(data_dir: Path, snapshot_dir: Path) -> SnapshotManifest | None:
     try:
         manifest = read_manifest(data_dir, snapshot_dir)
-        if manifest is None:
-            return None
+        if manifest is not None and _snapshot_files_present(snapshot_dir, manifest):
+            return manifest
+    except OSError, DatabaseUnavailableError:
+        pass
+    return None
+
+
+def _snapshot_files_present(snapshot_dir: Path, manifest: SnapshotManifest) -> bool:
+    try:
         for member in manifest.members.values():
             path = member_path(snapshot_dir, member)
             if path is None or path.stat().st_size != member.file_size:
-                return None
-        if not documents_present(snapshot_dir, manifest.documents):
-            return None
-    except OSError, DatabaseUnavailableError:
-        return None
-    return manifest
+                return False
+        return documents_present(snapshot_dir, manifest.documents)
+    except FileNotFoundError:
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -487,8 +492,9 @@ def create_data_snapshot(
     (recorded in the snapshot health, a missing database file with the
     operator's next step). Refuses with ``DatabaseFormatError`` during maintenance.
 
-    ``reuse_unchanged`` is offline only: hash the source and reuse a fully
-    verified snapshot with the same fingerprint, claiming it for ``retain_as``.
+    ``reuse_unchanged`` is offline only: when the newest snapshot can match,
+    confirm the source fingerprint and verify its copies before reusing it.
+    Any reused snapshot is claimed for ``retain_as``.
     """
     data_dir = Path(data_dir)
     if not reason or not reason.strip():
@@ -524,9 +530,12 @@ def create_data_snapshot(
         if missing is not None:
             _record_snapshot_health(data_dir, "degraded", reason=missing)
             return None
-        source = read_offline_source(data_dir, cancelled=cancelled) if reuse_unchanged else None
+        source = read_offline_source(data_dir) if reuse_unchanged else None
+        source_fingerprint = None
         if source is not None:
-            reused = _reuse_offline_snapshot(data_dir, source, known_specs, retain_as)
+            reused, source_fingerprint = _compare_offline_snapshot(
+                data_dir, source, known_specs, retain_as, cancelled
+            )
             if reused is not None:
                 return reused
         try:
@@ -619,14 +628,15 @@ def create_data_snapshot(
             sqlite_source_id=sqlite_source_id() or "unknown",
             members=members,
             documents=documents,
-            source_fingerprint=source.fingerprint if source is not None else None,
+            source_fingerprint=source_fingerprint,
+            source_layout=source.layout if source is not None else None,
         )
-        if source is not None:
-            source.require_unchanged(data_dir)
         _write_manifest(partial / SNAPSHOT_MANIFEST_NAME, manifest)
         fsync_dir(partial)
         if cancelled is not None and cancelled():
             raise _SnapshotCancelledError
+        if source is not None:
+            source.require_unchanged(data_dir)
         final = root / snapshot_id
         replace_path(partial, final)
         partial = None
@@ -663,43 +673,62 @@ def create_data_snapshot(
             lock.release()
 
 
-def _reuse_offline_snapshot(
+def _compare_offline_snapshot(
     data_dir: Path,
     source: OfflineSnapshotSource,
     specs: Mapping[str, DatabaseSpec],
     retain_as: str | None,
-) -> Path | None:
-    """Verify and claim an unchanged checkpoint under capture's operation lock."""
+    cancelled: Callable[[], bool] | None,
+) -> tuple[Path | None, str | None]:
+    """Return a claimed checkpoint or the source fingerprint for a fresh capture."""
+    children = _published_children(data_dir)
+    if not children:
+        # The first capture can supply evidence for an immediate unchanged retry.
+        return None, source.content_fingerprint(data_dir, cancelled=cancelled)
     candidates = [
         (child, manifest)
-        for child in _published_children(data_dir)
+        for child in children
         if (manifest := read_manifest(data_dir, child)) is not None
     ]
     if not candidates:
-        return None
+        return None, None
     # Recovery selects the newest snapshot. Reusing an older matching image
     # behind a later, different checkpoint would leave recovery on stale data.
     child, manifest = max(candidates, key=lambda item: item[1].created_instant())
-    if manifest.source_fingerprint != source.fingerprint:
-        return None
-    modes = {
-        path: status[3]
-        for path, status in source.state.items()
-        if status is not None and json_documents.is_snapshot_document_path(path)
-    }
-    if (
-        manifest.documents.keys() != modes.keys()
-        or read_verified_manifest(data_dir, child, specs=specs) is None
-        or not document_modes_match(child, modes)
+    if manifest.source_layout is not None and manifest.source_layout != source.layout:
+        return None, None
+    if manifest.source_fingerprint is None:
+        # A capture that saved only its layout needs one fingerprinted capture
+        # before a subsequent unchanged check can prove equality and adopt it.
+        if manifest.source_layout is None:
+            return None, None
+        return None, source.content_fingerprint(data_dir, cancelled=cancelled)
+
+    modes = source.document_modes()
+    if manifest.documents.keys() != modes.keys():
+        return None, None
+    # If old copies are temporarily unavailable, still compare the source. A
+    # different source can capture independently. A matching one still verifies.
+    with suppress(OSError, DatabaseUnavailableError):
+        if not _snapshot_files_present(child, manifest) or (
+            manifest.source_layout is not None and not document_modes_match(child, modes)
+        ):
+            _LOGGER.warning("Snapshot reuse rejected a damaged copy (snapshot=%s)", child.name)
+            return None, None
+    fingerprint = source.content_fingerprint(data_dir, cancelled=cancelled)
+    if manifest.source_fingerprint != fingerprint:
+        return None, fingerprint
+    if read_verified_manifest(data_dir, child, specs=specs) != manifest or not document_modes_match(
+        child, modes
     ):
         _LOGGER.warning("Snapshot reuse rejected a damaged copy (snapshot=%s)", child.name)
-        return None
+        return None, fingerprint
     source.require_unchanged(data_dir)
     if retain_as is not None:
         retain_snapshot_locked(data_dir, retain_as, manifest.snapshot_id)
     _record_snapshot_health(data_dir, "healthy", snapshot_id=manifest.snapshot_id)
     _LOGGER.info("Reused unchanged data snapshot (snapshot=%s owner=%s)", child.name, retain_as)
-    return child
+    return child, None
 
 
 def remove_interrupted_staging(data_dir: Path) -> None:

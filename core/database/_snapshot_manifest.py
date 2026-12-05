@@ -101,8 +101,10 @@ class SnapshotManifest:
     #: The JSON document set by relative path, limited to the documents this
     #: vBot knows.
     documents: Mapping[str, DocumentMember]
-    #: Exact offline source content, absent on online and older snapshots.
+    #: Exact source content when an offline capture hashed it.
     source_fingerprint: str | None = None
+    #: Live source paths, lengths and modes, hashed for a cheap negative check.
+    source_layout: str | None = None
 
     @property
     def total_size(self) -> int:
@@ -200,11 +202,12 @@ def _parse_manifest(payload: object, *, child_name: str) -> SnapshotManifest:
     members = payload["members"]
     if not isinstance(members, dict) or not members:
         raise DatabaseCorruptError("snapshot manifest has no members")
-    fingerprint = payload.get("source_fingerprint")
-    if fingerprint is not None and (
-        not isinstance(fingerprint, str) or _HEX64_PATTERN.fullmatch(fingerprint) is None
-    ):
-        raise DatabaseCorruptError("snapshot manifest has an invalid source_fingerprint")
+    for key in ("source_fingerprint", "source_layout"):
+        digest = payload.get(key)
+        if digest is not None and (
+            not isinstance(digest, str) or _HEX64_PATTERN.fullmatch(digest) is None
+        ):
+            raise DatabaseCorruptError(f"snapshot manifest has an invalid {key}")
     return SnapshotManifest(
         snapshot_id=snapshot_id,
         reason=str(payload["reason"]),
@@ -214,7 +217,8 @@ def _parse_manifest(payload: object, *, child_name: str) -> SnapshotManifest:
         sqlite_source_id=str(payload["sqlite_source_id"]),
         members={name: _parse_member(name, member) for name, member in members.items()},
         documents=parse_documents(payload["documents"]),
-        source_fingerprint=fingerprint,
+        source_fingerprint=payload.get("source_fingerprint"),
+        source_layout=payload.get("source_layout"),
     )
 
 
@@ -249,6 +253,7 @@ def _manifest_payload(manifest: SnapshotManifest) -> dict[str, Any]:
             if manifest.source_fingerprint is not None
             else {}
         ),
+        **({"source_layout": manifest.source_layout} if manifest.source_layout is not None else {}),
     }
 
 
