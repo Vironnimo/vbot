@@ -195,9 +195,14 @@ async def test_host_cache_reuses_valid_code_and_rebuilds_invalid_entries(
     (entry,) = cache.glob("*.bin")
     original = entry.read_bytes()
 
-    # A fresh process must load the entry without invoking any compiler path.
+    # A fresh process must load the entry without invoking any compiler path or
+    # reading the source.
     forbidden = "function Add-Type { throw 'compiler must not run on a hit' }; "
-    assert await _run(tmp_path, command, prefix=forbidden, cache_dir=cache) == expected
+    source_hash = _powershell_host._source_hash(_powershell_host.HOST_SOURCE_PATH)
+    with monkeypatch.context() as patch:
+        patch.setattr(_powershell_host, "HOST_SOURCE_PATH", tmp_path / "missing.cs")
+        patch.setattr(_powershell_host, "_source_hash", lambda path: source_hash)
+        assert await _run(tmp_path, command, prefix=forbidden, cache_dir=cache) == expected
     assert entry.read_bytes() == original
 
     corrupt = bytearray(original)
@@ -218,6 +223,13 @@ async def test_host_cache_reuses_valid_code_and_rebuilds_invalid_entries(
     monkeypatch.setattr(_powershell_host, "HOST_SOURCE_PATH", changed)
     assert await _run(tmp_path, command, prefix=prefix, cache_dir=cache) == expected
     assert _compilation_attempts(markers) == ["disk"] * 4
+    assert len(list(cache.glob("*.bin"))) == 2
+
+    # A source replaced after the server hashed it compiles in memory and is not
+    # published under the hash the server knows.
+    monkeypatch.setattr(_powershell_host, "_source_hash", lambda path: "c3RhbGU=")
+    assert await _run(tmp_path, command, prefix=prefix, cache_dir=cache) == expected
+    assert sorted(_compilation_attempts(markers)) == ["disk"] * 4 + ["memory"]
     assert len(list(cache.glob("*.bin"))) == 2
     assert all(path.suffix in {".bin", ".lock"} for path in cache.iterdir())
 

@@ -1,4 +1,4 @@
-"""PipeLauncher's warm shell: a shell started ahead of time that serves one command.
+"""PipeLauncher's warm shells: shells started ahead of time that serve one command each.
 
 The lifecycle cases drive fake shells on a fake clock. One real case on Windows
 shows what only PowerShell can: a claimed warm shell runs its command in the
@@ -26,6 +26,8 @@ from core.storage.temp_files import TemporaryFileManager
 from core.tools import _command_launch as launch_module
 from core.tools._command_launch import (
     WARM_SHELL_IDLE_SECONDS,
+    WARM_SHELLS,
+    WARM_SPARE_IDLE_SECONDS,
     PipeCommandProcess,
     PipeLauncher,
     launch_pipe_process,
@@ -339,7 +341,7 @@ async def _launch(
     env: Mapping[str, str] = BASE,
     warm: bool = True,
 ) -> FakeShell:
-    """Launch with *request*, then let the warm shell's start run."""
+    """Launch with *request*, then let the warm shells' starts run."""
     shell = await launcher.launch(argv, cwd, env, _tracker, request, warm=warm)
     assert isinstance(shell, FakeShell)
     await turns()
@@ -347,29 +349,31 @@ async def _launch(
 
 
 @pytest.mark.asyncio
-async def test_a_launch_claims_the_warm_shell_of_its_start_and_the_next_one_starts(
+async def test_a_launch_claims_the_oldest_warm_shell_of_its_start_and_the_pool_refills(
     tmp_path: Path,
 ) -> None:
     starts = Starts()
     launcher = _launcher(starts, FakeClock())
 
-    # The first launch starts its own shell; a warm shell starts after it, elsewhere.
+    # The first launch starts its own shell; the warm shells start after it, elsewhere.
     first = await _launch(launcher, tmp_path, b"first")
     assert (first.requests, starts.cwd_of(first)) == ([b"first"], tmp_path)
-    assert len(starts.shells) == 2 and starts.cwds[1] != tmp_path
+    assert WARM_SHELLS == 2 and len(starts.shells) == 3
+    assert tmp_path not in starts.cwds[1:]
 
     # A launch whose environment holds values of its own call starts its own shell
-    # and leaves the warm shell waiting; no other warm shell starts for it.
+    # and leaves the warm shells waiting; no other warm shell starts for it.
     own = await _launch(launcher, tmp_path, b"own", env={**BASE, "EMPTY": ""}, warm=False)
-    assert own is starts.shells[2] and starts.cwd_of(own) == tmp_path
-    assert len(starts.shells) == 3 and not starts.shells[1].killed
+    assert own is starts.shells[3] and starts.cwd_of(own) == tmp_path
+    assert len(starts.shells) == 4 and not any(shell.killed for shell in starts.shells[1:3])
 
-    # The next launch with the same program and environment gets the warm shell,
-    # whatever its workdir; it serves only this request, and the next one starts.
+    # The next launch with the same program and environment gets the oldest warm
+    # shell, whatever its workdir; it serves only this request, and one more starts.
     second = await _launch(launcher, tmp_path / "other", b"second")
     assert second is starts.shells[1]
     assert second.requests == [b"second"] and not second.killed
-    assert len(starts.shells) == 4 and starts.shells[3].requests == []
+    assert len(starts.shells) == 5 and starts.shells[4].requests == []
+    assert await _launch(launcher, tmp_path, b"third") is starts.shells[2]
     await launcher.aclose()
 
 
@@ -381,21 +385,21 @@ async def test_a_launch_with_another_start_ends_the_warm_shell_and_starts_its_ow
     starts = Starts()
     launcher = _launcher(starts, FakeClock())
     await _launch(launcher, tmp_path, b"first")
-    warm = starts.shells[1]
+    warm = starts.shells[1:3]
     argv = (*ARGV, "-x") if difference == "arguments" else ARGV
     env = {**BASE, "LOGIN": "changed"} if difference == "environment" else BASE
 
     shell = await _launch(launcher, tmp_path, b"second", argv=argv, env=env)
 
-    assert shell is starts.shells[2] and starts.cwd_of(shell) == tmp_path
-    assert warm.killed and warm.requests == []
-    # The next warm shell is started for the new start.
-    assert len(starts.shells) == 4
+    assert shell is starts.shells[3] and starts.cwd_of(shell) == tmp_path
+    assert all(shell.killed and shell.requests == [] for shell in warm)
+    # The next warm shells are started for the new start.
+    assert len(starts.shells) == 6
     await launcher.aclose()
 
 
 @pytest.mark.asyncio
-async def test_a_burst_claims_only_a_created_warm_shell_and_starts_no_more_shells_than_calls(
+async def test_a_burst_claims_only_created_warm_shells_and_starts_one_warm_shell_at_a_time(
     tmp_path: Path,
 ) -> None:
     starts = Starts()
@@ -403,21 +407,24 @@ async def test_a_burst_claims_only_a_created_warm_shell_and_starts_no_more_shell
     await _launch(launcher, tmp_path, b"first")
     starts.gate = asyncio.Event()
 
-    requests = (b"a", b"b", b"c")
+    requests = (b"a", b"b", b"c", b"d")
     burst = [asyncio.ensure_future(_launch(launcher, tmp_path, request)) for request in requests]
     await turns()
+    # While the burst runs, one warm shell is being created beside its own shells.
+    assert len(starts.cwds) == 6
     starts.gate.set()
     shells = await asyncio.gather(*burst)
 
-    # The first call claims the warm shell. The others start their own instead
-    # of claiming the next warm shell while it is being created.
-    assert shells[0] is starts.shells[1]
-    assert [shell.requests for shell in shells] == [[b"a"], [b"b"], [b"c"]]
-    assert [starts.cwd_of(shell) for shell in shells[1:]] == [tmp_path, tmp_path]
-    assert len(starts.shells) == 5
-    # The next warm shell stays for a later launch.
-    [waiting] = [shell for shell in starts.shells if not shell.requests]
-    assert await _launch(launcher, tmp_path, b"d") is waiting
+    # The first two calls claim the warm shells. The others start their own
+    # instead of claiming the next warm shell while it is being created.
+    assert shells[:2] == starts.shells[1:3]
+    assert [shell.requests for shell in shells] == [[b"a"], [b"b"], [b"c"], [b"d"]]
+    assert [starts.cwd_of(shell) for shell in shells[2:]] == [tmp_path, tmp_path]
+    # The pool refills once that start is done, one start at a time.
+    waiting = [shell for shell in starts.shells if not shell.requests]
+    assert len(starts.shells) == 7 and len(waiting) == WARM_SHELLS
+    # The oldest warm shell serves the next launch.
+    assert await _launch(launcher, tmp_path, b"e") is waiting[0]
     await launcher.aclose()
 
 
@@ -430,18 +437,24 @@ async def test_a_warm_shell_that_exited_or_failed_to_start_is_passed_over_with_o
     caplog.set_level(logging.WARNING)
     await _launch(launcher, tmp_path, b"1")
 
-    starts.shells[1].exit(1)
-    # Start 3 is the warm shell after the second launch.
-    starts.errors[3] = OSError("access denied")
+    def exit_waiting() -> list[FakeShell]:
+        waiting = [shell for shell in starts.shells if not shell.requests and shell.running()]
+        for shell in waiting:
+            shell.exit(1)
+        return waiting
+
+    exited = exit_waiting()
+    # Start 4 is the warm shell after the second launch, which starts its own (3).
+    starts.errors[4] = OSError("access denied")
     second = await _launch(launcher, tmp_path, b"2")
     third = await _launch(launcher, tmp_path, b"3")
-    starts.shells[-1].exit(1)
+    exited += exit_waiting()
     fourth = await _launch(launcher, tmp_path, b"4")
 
     # Each launch ran its request in a shell of its own, in its workdir.
     for shell, request in ((second, b"2"), (third, b"3"), (fourth, b"4")):
         assert shell.requests == [request] and starts.cwd_of(shell) == tmp_path
-    assert starts.shells[1].killed and starts.shells[4].killed
+    assert len(exited) == 4 and all(shell.killed for shell in exited)
     warnings = [record.getMessage() for record in caplog.records if "warm shell" in record.msg]
     assert warnings == [
         "The warm shell 20001 exited before a command claimed it; commands start their own shell",
@@ -451,29 +464,37 @@ async def test_a_warm_shell_that_exited_or_failed_to_start_is_passed_over_with_o
 
 
 @pytest.mark.asyncio
-async def test_a_warm_shell_nobody_claims_ends_after_the_idle_time(tmp_path: Path) -> None:
+async def test_quiet_launches_keep_one_warm_shell_for_a_while_and_then_none(
+    tmp_path: Path,
+) -> None:
     starts = Starts()
     clock = FakeClock()
     launcher = _launcher(starts, clock)
-    await _launch(launcher, tmp_path, b"first")
-    warm = starts.shells[1]
 
-    await clock.advance(WARM_SHELL_IDLE_SECONDS - 1)
-    await turns()
-    assert not warm.killed
-    await clock.advance(1)
-    await turns()
-    assert warm.killed
+    async def advance(seconds: float) -> list[bool]:
+        await clock.advance(seconds)
+        await turns()
+        return [shell.killed for shell in starts.shells if not shell.requests]
+
+    await _launch(launcher, tmp_path, b"first")
+    assert await advance(WARM_SPARE_IDLE_SECONDS - 1) == [False, False]
+    # Each launch restarts the quiet time.
+    await _launch(launcher, tmp_path, b"second")
+    assert await advance(WARM_SPARE_IDLE_SECONDS - 1) == [False, False]
+    # The newest warm shell ends first; the oldest waits until the idle time ends.
+    assert await advance(1) == [False, True]
+    assert await advance(WARM_SHELL_IDLE_SECONDS - WARM_SPARE_IDLE_SECONDS - 1) == [False, True]
+    assert await advance(1) == [True, True]
 
     # The next launch starts its own shell again.
-    shell = await _launch(launcher, tmp_path, b"second")
-    assert shell is starts.shells[2] and warm.requests == []
+    shell = await _launch(launcher, tmp_path, b"third")
+    assert shell is starts.shells[4] and starts.cwd_of(shell) == tmp_path
     await launcher.aclose()
 
 
 @pytest.mark.parametrize("closing", ["aclose", "close", "close-after-the-event-loop"])
 @pytest.mark.parametrize("state", ["ready", "starting"])
-def test_closing_ends_the_warm_shell_at_once_and_starts_no_other(
+def test_closing_ends_the_warm_shells_at_once_and_starts_no_other(
     tmp_path: Path, closing: str, state: str
 ) -> None:
     starts = Starts()
@@ -511,10 +532,11 @@ def test_closing_ends_the_warm_shell_at_once_and_starts_no_other(
     finally:
         loop.close()
 
-    # A ready shell is killed; a start in progress is cancelled before it creates one.
-    assert [shell.killed for shell in starts.shells[1:]] == ([True] if state == "ready" else [])
+    # Ready shells are killed; a start in progress is cancelled before it creates one.
+    ready = state == "ready"
+    assert [shell.killed for shell in starts.shells[1:]] == ([True] * WARM_SHELLS if ready else [])
     shell = asyncio.run(_launch(launcher, tmp_path, b"after"))
-    assert shell.requests == [b"after"] and len(starts.cwds) == 3
+    assert shell.requests == [b"after"] and len(starts.cwds) == (4 if ready else 3)
     if closing == "close-after-the-event-loop":
         # The closed Event Loop's pending tasks, which the launcher's clock still
         # holds, are destroyed within the test; asyncio logs that they were pending.
@@ -523,7 +545,7 @@ def test_closing_ends_the_warm_shell_at_once_and_starts_no_other(
 
 
 @pytest.mark.asyncio
-async def test_the_warm_shell_is_no_command(tmp_path: Path) -> None:
+async def test_a_warm_shell_is_no_command(tmp_path: Path) -> None:
     starts = Starts()
     clock = FakeClock()
     manager = CommandManager(
@@ -558,7 +580,7 @@ async def test_the_warm_shell_is_no_command(tmp_path: Path) -> None:
     try:
         first = await launch("first")
         warm = starts.shells[1]
-        # The warm shell runs beside the one command and is not listed.
+        # The warm shells run beside the one command and are not listed.
         assert [report.command_id for report in manager.commands([OWNER])] == [first]
         starts.shells[0].exit(0)
         for _step in range(100):
@@ -574,8 +596,8 @@ async def test_the_warm_shell_is_no_command(tmp_path: Path) -> None:
         assert len(manager.commands([OWNER])) == 2
     finally:
         await manager.aclose()
-    # The manager's close ends the next warm shell with it.
-    assert starts.shells[2].killed
+    # The manager's close ends the waiting warm shells with it.
+    assert starts.shells[2].killed and starts.shells[3].killed
 
 
 # --- Real PowerShell -------------------------------------------------------------
@@ -673,10 +695,10 @@ async def test_a_claimed_warm_shell_runs_the_command_in_its_workdir_and_environm
             },
         )
         for _attempt in range(1000):
-            if len(started) == 2:
+            if len(started) == 3:
                 break
             await asyncio.sleep(0.01)
-        assert len(started) == 2, "the warm shell did not start"
+        assert len(started) == 3, "the warm shells did not start"
 
         pid, exit_code, output = await run(command, workdir, changes)
     finally:
