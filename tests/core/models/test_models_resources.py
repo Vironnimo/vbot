@@ -655,6 +655,7 @@ def test_openai_task_model_overrides_are_limited_to_working_connections(
     direct_image_models = (
         "gpt-image-1-mini",
         "gpt-image-1.5",
+        "gpt-image-2",
         "gpt-image-2.5-sunburst",
         "gpt-image-2.5-flare",
         "gpt-image-2.6-sunburst",
@@ -680,12 +681,13 @@ def test_openai_task_model_overrides_are_limited_to_working_connections(
         "audio_generation",
     )
 
-    gpt_image_2 = registry.get("openai", "gpt-image-2")
-    assert gpt_image_2.connections == ()
-    assert gpt_image_2.allows_connection("api-key") is True
-    assert gpt_image_2.allows_connection("subscription") is True
+    # The subscription's image tool picks its backend Model itself, so it gets a
+    # versionless Model of its own instead of sharing a GPT Image version.
+    chatgpt_images = registry.get("openai", "chatgpt-images")
+    assert chatgpt_images.connections == ("subscription",)
+    assert "n" not in chatgpt_images.capabilities.task_options["image_generation"]["parameters"]
 
-    for model_id in (*direct_image_models, "gpt-image-2"):
+    for model_id in (*direct_image_models, "chatgpt-images"):
         model = registry.get("openai", model_id)
         assert model.capabilities.input_modalities == ("image", "text")
         assert model.capabilities.task_types == ("image_generation",)

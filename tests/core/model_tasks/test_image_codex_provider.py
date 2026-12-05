@@ -141,9 +141,9 @@ async def test_subscription_image_records_independent_carrier_even_for_unusable_
     recorder: UsageRecorder,
     valid_image: bool,
 ) -> None:
-    target = parse_task_model_target_id("openai/gpt-image-2::subscription")
+    target = parse_task_model_target_id("openai/chatgpt-images::subscription")
     client = _openai_subscription_image_client(
-        "gpt-image-2",
+        "chatgpt-images",
         usage_observer=TaskUsage(recorder, "image_generation", target),
     )
     body = _openai_codex_image_sse()
@@ -158,7 +158,7 @@ async def test_subscription_image_records_independent_carrier_even_for_unusable_
     _, records = read_ledger(recorder)
     by_model = {record.model: record for record in records}
     assert len(records) == 2
-    image_usage = by_model["openai/gpt-image-2"]
+    image_usage = by_model["openai/chatgpt-images"]
     carrier_usage = by_model[f"openai/{_OPENAI_CODEX_IMAGE_CARRIER_MODEL}"]
     assert (image_usage.usage["input_tokens"], image_usage.usage["output_tokens"]) == (12, 456)
     assert image_usage.status == ("completed" if valid_image else "failed")
@@ -202,7 +202,7 @@ async def test_subscription_image_preserves_each_returned_entry(failed_index: in
         )
     )
 
-    result = await _openai_subscription_image_client("gpt-image-2").generate(
+    result = await _openai_subscription_image_client("chatgpt-images").generate(
         "horses", options={"output_format": "jpeg"}
     )
 
@@ -293,7 +293,7 @@ async def test_subscription_image_asks_a_codex_carrier_to_call_the_image_tool(
         )
     )
 
-    result = await _openai_subscription_image_client("gpt-image-2").generate(
+    result = await _openai_subscription_image_client("chatgpt-images").generate(
         "a cat", options=options, input_images=input_images
     )
 
@@ -321,7 +321,7 @@ async def test_subscription_image_asks_a_codex_carrier_to_call_the_image_tool(
     ) == (
         (b"codex-image",),
         media_type,
-        "gpt-image-2",
+        "chatgpt-images",
     )
     assert result.usage == {
         "image_gen": {
@@ -337,7 +337,7 @@ async def test_subscription_image_asks_a_codex_carrier_to_call_the_image_tool(
 
 @pytest.mark.asyncio
 async def test_openai_subscription_image_generate_requires_account_header() -> None:
-    client = _openai_subscription_image_client("gpt-image-2", credential="not-a-jwt")
+    client = _openai_subscription_image_client("chatgpt-images", credential="not-a-jwt")
 
     with pytest.raises(ProviderAuthError, match="reconnect"):
         await client.generate("a cat", options={})
@@ -391,7 +391,7 @@ async def test_subscription_image_without_image_is_never_retried(
     route = respx.post(OPENAI_CODEX_RESPONSES_URL).mock(
         return_value=httpx.Response(200, text=body, headers={"content-type": "text/event-stream"})
     )
-    client = _openai_subscription_image_client("gpt-image-2")
+    client = _openai_subscription_image_client("chatgpt-images")
 
     if refusal_reason == "unknown":
         with pytest.raises(ProviderOutcomeUnknownError) as unknown:

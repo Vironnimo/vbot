@@ -127,8 +127,9 @@ _OPENAI_IMAGE_EDIT_KEYS: tuple[str, ...] = (
 )
 
 # OpenAI subscription image generation rides through the Codex Responses wire:
-# the task model remains ``gpt-image-2`` in vBot, while the request is carried
-# by a subscription text model that invokes the backend image_generation tool.
+# the task model is the versionless ``chatgpt-images`` in vBot, while the request
+# is carried by a subscription text model that invokes the backend
+# image_generation tool, and the backend picks the image Model itself.
 _OPENAI_CODEX_IMAGE_TOOL_KEYS: tuple[str, ...] = (
     "output_format",
     "output_compression",

@@ -1,6 +1,6 @@
 # OpenAI Codex Image Generation - subscription task wire
 
-Deep reference for the `openai/gpt-image-2::subscription` image-generation wire (the ChatGPT Plus/Pro Codex responses endpoint). Read this only when building on or debugging subscription image generation; orientation lives in `openai.md` -> Codex Image Generation.
+Deep reference for the `openai/chatgpt-images::subscription` image-generation wire (the ChatGPT Plus/Pro Codex responses endpoint). Read this only when building on or debugging subscription image generation; orientation lives in `openai.md` -> Codex Image Generation.
 
 This is an **internal/undocumented wire**, live-verified against the real ChatGPT Plus/Pro subscription connection on 2026-07-03. If it breaks, re-verify the raw wire (playbook below) before changing model visibility or UI behavior.
 
@@ -12,7 +12,7 @@ Carrier model `gpt-6-luna` (`_OPENAI_CODEX_IMAGE_CARRIER_MODEL`), `stream: true`
 
 ## Tool options
 
-The accepted tool fields are `output_format`, `output_compression`, `moderation`, `background`, `size`, and `quality`; `output_format` and `output_compression` are honored, `background` is validated (`transparent` is rejected for the current backend model), and `size`/`quality` are accepted but advisory, so the image client also weaves requested size/quality/background into the prompt text. Do not send `n` or `model`: `n` is rejected as an unknown parameter and `model` is silently forced by the backend to the `gpt-image-2-codex` family.
+The accepted tool fields are `output_format`, `output_compression`, `moderation`, `background`, `size`, and `quality`; `output_format` and `output_compression` are honored, `background` is validated (`transparent` is rejected for the current backend model), and `size`/`quality` are accepted but advisory, so the image client also weaves requested size/quality/background into the prompt text. Do not send `n` or `model`: `n` is rejected as an unknown parameter and `model` is silently forced by the backend to the `gpt-image-2-codex` family. That backend choice is why vBot's subscription image Model is the versionless `chatgpt-images` ("ChatGPT Images") rather than a GPT Image version; its Model DB entry therefore publishes no `n`.
 
 ## Response shape
 
@@ -20,5 +20,5 @@ The response is SSE. Ignore progressive `response.image_generation_call.partial_
 
 ## Re-verification playbook
 
-1. **Product check:** configure `image_generation` to `openai/gpt-image-2::subscription`, generate one image through the image Tool, and expect the returned file under the caller-owned `image-gen/` directory (`<Workspace>/image-gen/` for an Identity Agent, `<Project cwd>/image-gen/` for a Project Agent). When the Assistant references that path, confirm the Accessor can render it through the ordinary signed `/api/files/` delivery path.
+1. **Product check:** configure `image_generation` to `openai/chatgpt-images::subscription`, generate one image through the image Tool, and expect the returned file under the caller-owned `image-gen/` directory (`<Workspace>/image-gen/` for an Identity Agent, `<Project cwd>/image-gen/` for a Project Agent). When the Assistant references that path, confirm the Accessor can render it through the ordinary signed `/api/files/` delivery path.
 2. **Raw-HTTP check if the product path fails:** resolve the OpenAI subscription Account through `TokenStore` and its `OAuthTokenGetter` (Secret Store, `providers/connections.md`), derive `chatgpt-account-id` from the JWT, post the minimal payload above to `/codex/responses` with `stream: true`, `store: false`, the carrier, one `input_text`, and `tools: [{"type": "image_generation"}]`, then confirm a `response.output_item.done` event with an `image_generation_call` item and non-empty Base64 `result`. If the raw check fails with a provider-side shape or policy error, the wire changed; if raw succeeds but the product path fails, debug vBot's payload/header/parser path.

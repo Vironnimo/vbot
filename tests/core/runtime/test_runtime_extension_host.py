@@ -608,8 +608,9 @@ async def test_owner_catalog_projects_registry_metadata_until_the_registration_r
     runtime.agent_resolver.require_model_configured(f"{allowed_reference}::api-key:work")
     assert not runtime.agent_resolver.is_model_configured(f"{allowed_reference}::api-key:default")
     assert any(model_id.startswith("openai/") for model_id in models)
-    # An empty allowlist allows every Connection; only the API key is usable here.
-    assert runtime.models.get("openai", "gpt-image-2").connections == ()
+    # Only the API key is usable here: a Model bound to the subscription stays out.
+    assert runtime.models.get("openai", "chatgpt-images").connections == ("subscription",)
+    assert "openai/chatgpt-images" not in models
     assert models["openai/gpt-image-2"]["connections"] == ["api-key"]
 
     # A registration retired while the projection ran on its worker is refused.

@@ -960,7 +960,7 @@ In Settings, the speech and Live voice Models are on the Voice page, the embeddi
 ```bash
 vbot task-model list
 vbot task-model target list text_embedding
-vbot task-model option list image_generation openai/gpt-image-1::api-key
+vbot task-model option list image_generation openai/gpt-image-2::api-key
 vbot task-model set text_embedding openai/text-embedding-3-small::api-key
 vbot task-model clear text_embedding
 ```
