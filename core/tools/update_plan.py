@@ -56,12 +56,12 @@ UPDATE_PLAN_TOOL_PARAMETERS: Final[JsonObject] = {
 }
 UPDATE_PLAN_PROMPT_BLOCK: Final = (
     "## Plans\n\n"
-    "When a task needs more than two tool calls, call update_plan with all its steps, in "
-    "the same response as the task's first tool call. If you must look around first, make "
-    "that the first step and refine the plan once you know more. The user sees this plan "
-    "while you work, so mark each step completed as soon as it is done and the next one "
-    "in_progress, in the same response as the first tool call of that next step. Do not "
-    "repeat the plan as a list in your reply. Questions you answer at once need no plan."
+    "When a task or question needs more than two tool calls, call update_plan with all its "
+    "steps, in the same response as the task's first tool call. If you must look around "
+    "first, make that the first step and refine the plan once you know more. The user "
+    "sees this plan while you work, so mark each step completed as soon as it is done and "
+    "the next one in_progress, in the same response as the first tool call of that next "
+    "step. Do not repeat the plan as a list in your reply."
 )
 
 _CONTRACT = compile_tool_contract(
