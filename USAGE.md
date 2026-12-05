@@ -251,6 +251,8 @@ vbot update resume OPERATION_ID # recover an interrupted update from your own te
 
 When you activate an update, vBot checks the prepared version and its Extension dependencies, then stops the server as it would for `vbot server stop`. Active Runs are cancelled and keep their history up to that point, and queued messages are discarded.
 
+On supported local NTFS volumes, vBot reuses the hashes calculated during preparation for files Windows can still identify as unchanged. Changed files and files without that evidence are hashed again. The full verification also works after a reboot and on other filesystems.
+
 The first update with a legacy Session database can take longer. After saving the recovery snapshot, vBot automatically converts the existing history to compact storage (see Data-store maintenance).
 
 For a routine update between versions that support deferred snapshot verification, vBot copies every canonical database and the durable JSON configuration documents while the server is stopped. It hashes the files as it copies them and flushes the rollback copy to disk before starting the candidate. Once the new server is ready, vBot compacts and verifies the copy in the background and publishes it as a regular data snapshot. Allow temporary disk space for both copies. If a database still has a nonempty SQLite journal or the fast path is unavailable, vBot takes the verified snapshot before starting the candidate.

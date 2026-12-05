@@ -19,8 +19,10 @@ from typing import TYPE_CHECKING
 import psutil  # type: ignore[import-untyped]
 
 from cli.application import availability
+from cli.application._payload_receipt import AUTOMATIC_RECEIPT, load_receipt, save_receipt
 from cli.application.operations import spawn_update_process, worker_identity_alive
 from cli.application.packages import (
+    ActivationVerification,
     ReleaseOfferChangedError,
     digest,
     download_release,
@@ -75,6 +77,7 @@ class _Preparation:
     worker_pid: int | None = None
     worker_created: float | None = None
     manifest_sha256: str | None = None
+    receipt_sha256: str | None = None
 
     def save(self, install: Installation) -> None:
         write_json(contained(install.root, _RECORD), {"schema_version": 1, **asdict(self)})
@@ -316,12 +319,15 @@ def _prepare(install: Installation, record: _Preparation) -> None:
         return
     # Version publication and removal both take the preparation lock. Staging
     # can fetch a runtime, so it leaves the server lifecycle lock available.
-    candidate = stage_package(install, archive, staging_name=WORKSPACE_NAME)
+    verification = ActivationVerification(collect_receipt=True)
+    candidate = stage_package(
+        install, archive, staging_name=WORKSPACE_NAME, verification=verification
+    )
     if candidate != record.version_id:
         raise ApplicationError("The prepared update has a different release identity")
     manifest_path = install.version(candidate) / "release.json"
-    manifest = read_json(manifest_path, limit=32 * 1024**2)
-    manifest_sha256 = digest(manifest_path)
+    manifest = verification.release or read_json(manifest_path, limit=32 * 1024**2)
+    manifest_sha256 = verification.manifest_sha256 or digest(manifest_path)
     active_manifest = read_json(install.version() / "release.json", limit=32 * 1024**2)
     if active_manifest.get("version_switch_protocol") is not None:
         require_version_switch_release(manifest)
@@ -329,12 +335,18 @@ def _prepare(install: Installation, record: _Preparation) -> None:
     # runtime writes only that inactive fingerprint; the activation worker will
     # check again against the current recipe before it stops the server.
     prepare_for_version(install, candidate)
+    receipt_sha256 = save_receipt(install.root, AUTOMATIC_RECEIPT, verification.receipt)
     with exclusive(install.root, timeout=30):
         install = load_installation(install.root)
         if not record.matches(install, _offer(install)):
             return
         require_access_compatible_release(manifest, install.access)
-        replace(record, phase="ready", manifest_sha256=manifest_sha256).save(install)
+        replace(
+            record,
+            phase="ready",
+            manifest_sha256=manifest_sha256,
+            receipt_sha256=receipt_sha256,
+        ).save(install)
         _LOGGER.info("Application update prepared (version=%s)", candidate)
 
 
@@ -384,6 +396,7 @@ def adopt(
     reviewed_version_id: str | None,
     *,
     progress: Callable[[str, str | None], None],
+    verification: ActivationVerification,
 ) -> str | None:
     """Verify a prepared channel candidate in place, without a network request."""
     record = _read(install)
@@ -402,7 +415,17 @@ def adopt(
             raise ApplicationError("The prepared update is no longer installed")
         path, _ = prepared
         progress("Verifying the prepared version", None)
-        return stage_package(install, path)
+        assert record.manifest_sha256 is not None
+        verification.require_manifest(record.manifest_sha256)
+        verification.manifest_sha256 = record.manifest_sha256
+        verification.collect_receipt = True
+        verification.receipt = load_receipt(
+            install.root,
+            AUTOMATIC_RECEIPT,
+            digest=record.receipt_sha256,
+            manifest_sha256=record.manifest_sha256,
+        )
+        return stage_package(install, path, verification=verification)
     except (ApplicationError, OSError) as exc:
         # Never offer this tree as prepared after verification refused it.
         replace(record, phase="failed", attempted_at=timestamp()).save(install)

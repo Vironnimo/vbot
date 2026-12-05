@@ -28,7 +28,9 @@ from pathlib import Path
 import psutil  # type: ignore[import-untyped]
 
 from cli.application import preparation, processes, update_checkpoints
+from cli.application._payload_receipt import MANUAL_RECEIPT, load_receipt, save_receipt
 from cli.application.packages import (
+    ActivationVerification,
     OlderReleaseError,
     ReleaseOfferChangedError,
     download_release,
@@ -521,6 +523,9 @@ def recover_interrupted(install: Installation, operation: Operation) -> bool:
             shape=install.install_shape,
             remove_bytecode_caches=True,
             access=install.access,
+            verification=ActivationVerification(operation.candidate_manifest_sha256)
+            if operation.candidate_manifest_sha256 is not None
+            else None,
         )
         operation.transition(
             install, "completed", "Recovered the verified active application update"
@@ -542,6 +547,20 @@ def recover_interrupted(install: Installation, operation: Operation) -> bool:
 
 
 def execute(install: Installation, operation: Operation) -> None:
+    verification = ActivationVerification(
+        operation.candidate_manifest_sha256,
+        collect_receipt=not operation.restart,
+        hold_files=operation.restart and not operation.rollback,
+    )
+    try:
+        _execute(install, operation, verification)
+    finally:
+        verification.close()
+
+
+def _execute(
+    install: Installation, operation: Operation, verification: ActivationVerification
+) -> None:
     if operation.terminal:
         return
     from cli.application.operations import require_current_host
@@ -571,10 +590,19 @@ def execute(install: Installation, operation: Operation) -> None:
     progress("Checking for updates")
     if operation.package:
         package = Path(operation.package)
+        installed = package.is_dir()
+        if installed and not operation.rollback:
+            verification.collect_receipt = True
+            verification.receipt = load_receipt(
+                install.root,
+                MANUAL_RECEIPT,
+                digest=operation.candidate_receipt_sha256,
+                manifest_sha256=operation.candidate_manifest_sha256,
+            )
         # A prepared version (`update activate`) is already unpacked.
         progress(
             "Verifying the prepared version"
-            if package.is_dir()
+            if installed
             else "Unpacking and verifying the selected package"
         )
         candidate = stage_package(
@@ -583,10 +611,16 @@ def execute(install: Installation, operation: Operation) -> None:
             local=operation.local_package,
             release_version=operation.release_version,
             progress=progress,
+            verification=verification if not operation.rollback else None,
         )
     else:
         prepared = (
-            preparation.adopt(install, operation.reviewed_version_id, progress=progress)
+            preparation.adopt(
+                install,
+                operation.reviewed_version_id,
+                progress=progress,
+                verification=verification,
+            )
             if operation.release_version is None
             else None
         )
@@ -627,8 +661,11 @@ def execute(install: Installation, operation: Operation) -> None:
                     local=False,
                     release_version=operation.release_version,
                     progress=progress,
+                    verification=verification,
                 )
-    candidate_release = read_json(install.version(candidate) / "release.json", limit=32 * 1024**2)
+    candidate_release = verification.release or read_json(
+        install.version(candidate) / "release.json", limit=32 * 1024**2
+    )
     if candidate != install.version().name:
         # Before dependencies, stopping, or a verification launch; prepared
         # updates re-enter here as well. Automatic recovery of a failed forward
@@ -645,6 +682,7 @@ def execute(install: Installation, operation: Operation) -> None:
     progress("Checking Extension dependencies")
     prepare_for_version(install, candidate)
     operation.candidate_version = candidate
+    operation.candidate_manifest_sha256 = verification.manifest_sha256
     operation.target_label = version_label(candidate_release)
     operation.save(install)
     if install.version().name == candidate:
@@ -653,6 +691,9 @@ def execute(install: Installation, operation: Operation) -> None:
         )
         return
     if not operation.restart:
+        operation.candidate_receipt_sha256 = save_receipt(
+            install.root, MANUAL_RECEIPT, verification.receipt
+        )
         operation.transition(
             install, "prepared", "New version prepared; the active version has not changed"
         )
@@ -855,7 +896,14 @@ def execute(install: Installation, operation: Operation) -> None:
     operation.transition(install, "verifying", "Verifying the active application version")
     if install.owns_server and operation.server_was_running:
         require_ok(processes.start(install, breakaway=False))
-    validate_release(install.version(), shape=install.install_shape, remove_bytecode_caches=True)
+    verification.collect_receipt = False
+    verification.hold_files = False
+    validate_release(
+        install.version(),
+        shape=install.install_shape,
+        remove_bytecode_caches=True,
+        verification=verification if verification.release is not None else None,
+    )
     message = (
         (
             f"Previous installation restored. Data restored from {operation.restore_snapshot}; "

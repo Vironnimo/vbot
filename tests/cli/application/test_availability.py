@@ -16,6 +16,7 @@ from cli.application.state import (
     CHANNEL_DOWNLOADS,
     CHANNEL_URLS,
     RELEASE_TAG_DOWNLOADS,
+    ApplicationError,
     Installation,
 )
 
@@ -226,3 +227,46 @@ def test_selected_release_review_reads_the_selected_tag_from_the_main_channel(
 
     assert notes == [release]
     assert requests == [f"{base}/vbot-release.json", f"{base}/vbot-changelog.json"]
+
+
+def test_prepared_release_review_checks_the_bound_manifest_and_only_its_notice(
+    tmp_path: Path,
+) -> None:
+    install = replace(_install(tmp_path), release_public_key="configured")
+    root = install.version("rel_prepared")
+    member = "app/changelog/0.4.36.md"
+    notice = root / member
+    notice.parent.mkdir(parents=True)
+    data = b"# v0.4.36 - 2026-11-20\r\n\r\n## Before you update\r\nRestart the client.\r\n"
+    notice.write_bytes(data)
+    content = json.dumps(
+        {
+            "version": "0.4.36",
+            "channel": "release",
+            "files": {member: hashlib.sha256(data).hexdigest(), "app/missing_module.py": "a" * 64},
+        }
+    ).encode()
+    path = root / "release.json"
+    path.write_bytes(content)
+    manifest_sha256 = hashlib.sha256(content).hexdigest()
+
+    def review():
+        return availability.review(
+            install, prepared="rel_prepared", prepared_manifest_sha256=manifest_sha256
+        )
+
+    notes, _ = review()
+    assert [item["before_update"] for item in notes] == ["Restart the client."]
+    path.write_bytes(content + b"\n")
+    with pytest.raises(ApplicationError, match="manifest changed"):
+        review()
+    path.write_bytes(content)
+    notice.write_bytes(data.replace(b"Restart", b"Reopen!"))
+    with pytest.raises(ApplicationError, match="release notes changed"):
+        review()
+
+    # Older packages may omit a version label and have no bundled notices.
+    content = b'{"channel":"release","files":{"app/cli/main.py":"unused"}}'
+    path.write_bytes(content)
+    manifest_sha256 = hashlib.sha256(content).hexdigest()
+    assert review() == ([], None)

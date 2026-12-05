@@ -31,7 +31,13 @@ def version_key(version: str) -> tuple[int, ...]:
 
 def read_release(directory: Path, version: str, *, validate: bool = False) -> Release:
     version_key(version)
-    source = (directory / f"{version}.md").read_text(encoding="utf-8").rstrip()
+    source = (directory / f"{version}.md").read_text(encoding="utf-8")
+    return parse_release(source, version, validate=validate)
+
+
+def parse_release(source: str, version: str, *, validate: bool = False) -> Release:
+    version_key(version)
+    source = source.replace("\r\n", "\n").replace("\r", "\n").rstrip()
     heading, _, body = source.partition("\n")
     match = re.fullmatch(rf"# v{re.escape(version)} - ([0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}})", heading)
     if match is None:

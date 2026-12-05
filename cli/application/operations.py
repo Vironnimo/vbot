@@ -214,6 +214,8 @@ def request_update(
     *,
     package: Path | None = None,
     prepared_version: str | None = None,
+    prepared_manifest_sha256: str | None = None,
+    prepared_receipt_sha256: str | None = None,
     restart: bool = True,
     handoff_token: str | None = None,
     host: bool = False,
@@ -241,6 +243,8 @@ def request_update(
     if rollback and (
         package is not None
         or prepared_version is not None
+        or prepared_manifest_sha256 is not None
+        or prepared_receipt_sha256 is not None
         or release_version is not None
         or not restart
     ):
@@ -249,10 +253,14 @@ def request_update(
         raise ApplicationError("Only vbot rollback can restore the previous installation's data")
     if release_version is not None and package is not None:
         raise ApplicationError("Select either a release version or a local package")
+    if prepared_receipt_sha256 is not None and prepared_manifest_sha256 is None:
+        raise ApplicationError("A prepared payload receipt needs its manifest digest")
     if prepared_version is not None:
         package = install.version(prepared_version)
         if not (package / "release.json").is_file():
             raise ApplicationError("The prepared application version is no longer installed")
+    elif prepared_manifest_sha256 is not None:
+        raise ApplicationError("A prepared manifest digest needs its installed version")
     elif package is not None and not package.expanduser().is_file():
         raise ApplicationError("The selected application package does not exist")
     # Claiming is idempotent per token, so a repeated Agent request coalesces below.
@@ -262,15 +270,25 @@ def request_update(
         pending = [item for item in operations(install) if not item.terminal]
         if pending:
             operation = pending[0]
-            if not _equivalent_request(
-                operation,
-                package=package,
-                restart=restart,
-                handoff_ticket=handoff_ticket,
-                release_version=release_version,
-                reviewed_version_id=reviewed_version_id,
-                rollback=rollback,
-                restore_snapshot=restore_snapshot,
+            if (
+                (
+                    prepared_manifest_sha256 is not None
+                    and operation.candidate_manifest_sha256 != prepared_manifest_sha256
+                )
+                or (
+                    prepared_receipt_sha256 is not None
+                    and operation.candidate_receipt_sha256 != prepared_receipt_sha256
+                )
+                or not _equivalent_request(
+                    operation,
+                    package=package,
+                    restart=restart,
+                    handoff_ticket=handoff_ticket,
+                    release_version=release_version,
+                    reviewed_version_id=reviewed_version_id,
+                    rollback=rollback,
+                    restore_snapshot=restore_snapshot,
+                )
             ):
                 detail = (
                     f"Update {operation.id} is already in progress with different options; "
@@ -303,6 +321,8 @@ def request_update(
                 handoff_ticket=handoff_ticket,
                 release_version=release_version,
                 reviewed_version_id=reviewed_version_id,
+                candidate_manifest_sha256=prepared_manifest_sha256,
+                candidate_receipt_sha256=prepared_receipt_sha256,
                 rollback=rollback,
                 rollback_source=rollback_source,
                 restore_snapshot=restore_snapshot,

@@ -7,6 +7,7 @@ import contextlib
 import hashlib
 import json
 import logging
+import mmap
 import os
 import re
 import stat
@@ -21,9 +22,11 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from cli.application import packages
+from cli.application import _ntfs_revision, dependencies, packages, worker
+from cli.application._payload_receipt import PayloadReceipt
 from cli.application.packages import (
     RELEASE_IDENTITY_ASSET,
+    ActivationVerification,
     digest_files,
     download_release,
     stage_package,
@@ -33,7 +36,9 @@ from cli.application.state import (
     CHANNEL_URLS,
     ApplicationError,
     Installation,
+    Operation,
     current_platform,
+    load_operation,
     package_name,
 )
 from core.access.config import access_config
@@ -452,6 +457,201 @@ def test_same_identity_is_idempotent_only_for_the_exact_same_payload(tmp_path: P
         stage_package(install, install.version(_VERSION), local=True)
     with pytest.raises(ApplicationError):
         stage_package(install, tmp_path, local=True)
+
+
+def test_prepared_manifest_is_bound_to_the_exact_signed_bytes(tmp_path: Path) -> None:
+    archive = _archive(tmp_path / "signed.zip", channel="release")
+    key = _sign(archive, Ed25519PrivateKey.generate())
+    install = _install(tmp_path / "install", public_key=key)
+    verified = ActivationVerification()
+    stage_package(install, archive, verification=verified)
+    manifest = install.version(_VERSION) / "release.json"
+    original = manifest.read_bytes()
+    assert verified.manifest_sha256 == hashlib.sha256(original).hexdigest()
+
+    manifest.write_bytes(original + b"\n")
+    # Equal JSON facts are insufficient once a preparation has captured the
+    # exact bytes from the signed archive.
+    with pytest.raises(ApplicationError, match="manifest changed"):
+        stage_package(install, archive, verification=ActivationVerification())
+    with pytest.raises(ApplicationError, match="manifest changed"):
+        stage_package(install, install.version(_VERSION), verification=verified)
+
+
+def test_manual_preparation_binds_activation_and_recovery_to_the_same_manifest(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install = _install(tmp_path / "install", shape="desktop-client")
+    old = _archive(tmp_path / "old.zip", version="rel_old", shape="desktop-client")
+    new = _archive(tmp_path / "new.zip", shape="desktop-client")
+    stage_package(install, old, local=True)
+    install.activate("rel_old")
+    monkeypatch.setattr(dependencies, "prepare_for_version", lambda *_args: None)
+
+    pending = Operation(
+        "upd_prepare",
+        package=str(new),
+        local_package=True,
+        previous_version="rel_old",
+        restart=False,
+    )
+    worker.execute(install, pending)
+    prepared = load_operation(install, pending.id)
+    assert prepared.phase == "prepared"
+    assert install.version().name == "rel_old"
+    manifest = install.version(_VERSION) / "release.json"
+    original = manifest.read_bytes()
+    assert prepared.candidate_manifest_sha256 == hashlib.sha256(original).hexdigest()
+
+    requested = Operation(
+        "upd_activate",
+        package=str(install.version(_VERSION)),
+        local_package=True,
+        previous_version="rel_old",
+        candidate_manifest_sha256=prepared.candidate_manifest_sha256,
+        candidate_receipt_sha256=prepared.candidate_receipt_sha256,
+    )
+    manifest.write_bytes(original + b"\n")
+    with pytest.raises(ApplicationError, match="manifest changed"):
+        worker.execute(install, requested)
+    assert install.version().name == "rel_old"
+    manifest.write_bytes(original)
+    worker.execute(install, requested)
+    assert requested.phase == "completed"
+    assert install.version().name == _VERSION
+
+    manifest.write_bytes(original + b"\n")
+    interrupted = replace(requested, phase="verifying")
+    with pytest.raises(ApplicationError, match="manifest changed"):
+        worker.recover_interrupted(install, interrupted)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "none",
+        "same_size",
+        "mapped",
+        "extra",
+        "epoch",
+        "expired",
+        "unavailable",
+        "during_scan",
+        "late_extra",
+    ],
+)
+def test_prepared_revalidation_requires_live_ntfs_evidence(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    change: str,
+) -> None:
+    archive = _archive(tmp_path / "archive.zip")
+    install = _install(tmp_path / "install")
+    staged = ActivationVerification(collect_receipt=True)
+    stage_package(install, archive, local=True, verification=staged)
+    if staged.receipt is None or staged.manifest_sha256 is None:
+        pytest.skip("This test needs a local NTFS journal accessible through a file handle")
+
+    receipt_path = tmp_path / "receipt.json"
+    digest = staged.receipt.save(receipt_path)
+    receipt = PayloadReceipt.load(
+        receipt_path, digest=digest, manifest_sha256=staged.manifest_sha256
+    )
+    assert receipt is not None
+    checking = ActivationVerification(
+        staged.manifest_sha256,
+        receipt,
+        hold_files=change in {"none", "late_extra"},
+    )
+    root = install.version(_VERSION)
+    target = root / "runtime/vBot.Python.exe"
+    native_digest, ordinary_digest = _ntfs_revision.NtfsFile.digest, packages.digest
+    reads = []
+    journal_reads = []
+    journal = _ntfs_revision.NtfsFile.journal
+
+    def observe_native(file: _ntfs_revision.NtfsFile, size: int) -> str:
+        reads.append(size)
+        return native_digest(file, size)
+
+    def observe_portable(path: Path) -> str:
+        reads.append(path.stat().st_size)
+        return ordinary_digest(path)
+
+    def observed_journal(file: _ntfs_revision.NtfsFile) -> _ntfs_revision.Journal | None:
+        current = journal(file)
+        assert current is not None
+        journal_reads.append(current)
+        if change == "unavailable":
+            return None
+        if change == "epoch" or (change == "during_scan" and len(journal_reads) == 2):
+            return replace(current, id=current.id + 1)
+        if change == "expired":
+            next_usn = max(receipt.journal_watermark + 1, current.next_usn)
+            return replace(current, first_usn=receipt.journal_watermark + 1, next_usn=next_usn)
+        return current
+
+    monkeypatch.setattr(_ntfs_revision.NtfsFile, "digest", observe_native)
+    monkeypatch.setattr(_ntfs_revision.NtfsFile, "journal", observed_journal)
+    monkeypatch.setattr(packages, "digest", observe_portable)
+
+    if change == "mapped":
+        with target.open("r+b") as output, mmap.mmap(output.fileno(), 0) as mapped:
+            mapped[:] = b"changed"
+            mapped.flush()
+            with pytest.raises(ApplicationError, match="file verification failed"):
+                validate_release(root, verification=checking)
+        assert reads
+    elif change == "same_size":
+        original = target.stat()
+        target.write_bytes(b"changed")
+        os.utime(target, ns=(original.st_atime_ns, original.st_mtime_ns))
+        with pytest.raises(ApplicationError, match="file verification failed"):
+            validate_release(root, verification=checking)
+        assert reads
+    elif change == "extra":
+        _write(root, "app/foreign.py")
+        with pytest.raises(ApplicationError, match="unexpected"):
+            validate_release(root, verification=checking)
+    else:
+        try:
+            validate_release(root, verification=checking)
+            assert len(reads) == (0 if change in {"none", "late_extra"} else len(receipt.files))
+            if change not in {"none", "late_extra"}:
+                return
+            checking.hold_files = False
+
+            if change == "late_extra":
+                native_inventory = _ntfs_revision.matching_directory_files
+
+                def add_after_inventory(*args: Any, **kwargs: Any) -> set[str] | None:
+                    _write(root, "app/cli/foreign.py")
+                    return native_inventory(*args, **kwargs)
+
+                monkeypatch.setattr(_ntfs_revision, "matching_directory_files", add_after_inventory)
+                with pytest.raises(ApplicationError, match="unexpected"):
+                    validate_release(root, verification=checking)
+                return
+
+            # Normal startup can create disposable Python caches. The terminal
+            # integrity check still walks the tree and removes those safe extras.
+            with pytest.raises(PermissionError):
+                target.open("r+b").close()
+            cache = _write(root, _CACHE)
+
+            def no_payload_reopen(path: Path, *, directory: bool = False):
+                if not directory and path.name != "release.json":
+                    pytest.fail(f"the terminal recheck reopened protected file {path.name}")
+                return native_open(path, directory=directory)
+
+            native_open = _ntfs_revision.open_file
+            monkeypatch.setattr(_ntfs_revision, "open_file", no_payload_reopen)
+            validate_release(root, remove_bytecode_caches=True, verification=checking)
+            assert not cache.exists()
+            assert reads == []
+        finally:
+            checking.close()
 
 
 def test_staging_cleanup_failure_preserves_the_package_result(
