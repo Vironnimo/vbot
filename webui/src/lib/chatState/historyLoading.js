@@ -159,7 +159,6 @@ export function createChatHistory({
     const sessionUsage = sessionState.sessionUsage;
     const runUsage = sessionState.runUsage;
     const contextUsage = sessionState.contextUsage;
-    const outputSequence = sessionState.currentRun?.outputMeasurementSequence;
     const outputSpeed = sessionState.outputSpeed;
     const outputLatency = sessionState.outputLatency;
     return {
@@ -178,11 +177,9 @@ export function createChatHistory({
           options.preserveSessionUsage = true;
         if (sessionState.contextUsage !== contextUsage)
           options.preserveContextUsage = true;
-        const outputAdvanced =
-          sessionState.currentRun?.outputMeasurementSequence !== outputSequence;
-        if (outputAdvanced || sessionState.outputSpeed !== outputSpeed)
+        if (sessionState.outputSpeed !== outputSpeed)
           options.preserveOutputSpeed = true;
-        if (outputAdvanced || sessionState.outputLatency !== outputLatency)
+        if (sessionState.outputLatency !== outputLatency)
           options.preserveOutputLatency = true;
         return options;
       },
@@ -460,6 +457,9 @@ export function createChatHistory({
       loadHistory(sessionState, history?.messages ?? [], {
         ...request.loadOptions(history),
         ...(successor ? { activeRunId: currentRunId, reset: false } : {}),
+        ...(successor && currentRunId !== history?.active_run?.run_id
+          ? { timelineSequence: undefined }
+          : {}),
       });
       if (displayedHistoryRequest?.sessionState === sessionState) {
         displayedHistoryRequest = null;

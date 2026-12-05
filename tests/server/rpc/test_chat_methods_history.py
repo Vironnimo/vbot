@@ -462,7 +462,7 @@ async def test_history_hides_notes(history: _History) -> None:
 
 
 @pytest.mark.asyncio
-async def test_windowed_timeline_carries_latest_step_measurements_across_pages(
+async def test_windowed_timeline_carries_latest_measurements_across_pages(
     history: _History,
 ) -> None:
     session = history.session()

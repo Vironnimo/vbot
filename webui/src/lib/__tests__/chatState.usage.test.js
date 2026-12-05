@@ -170,7 +170,7 @@ describe('output speed', () => {
   };
   const latencyOnly = { first_token_ms: 400, duration_ms: 450 };
 
-  it('clears speed at the next request and shows only its available measurements', () => {
+  it('keeps a measured speed through waiting and latency-only steps until a newer measured speed arrives', () => {
     const sessionState = ensureSessionState(
       createChatState(),
       'alpha',
@@ -205,17 +205,67 @@ describe('output speed', () => {
       sequence: 3,
       payload: { state: 'waiting' },
     });
-    expect(sessionState.outputSpeed).toBeNull();
-    expect(sessionState.outputLatency).toBeNull();
-    step(4, latencyOnly);
+    const previous = {
+      ...measured,
+      model: 'openai/gpt-5',
+      message_id: 'step-2',
+    };
+    expect(sessionState.outputSpeed).toEqual(previous);
+    expect(sessionState.outputLatency).toEqual(previous);
+    step(5, latencyOnly);
 
     expect(sessionState.usage.speed).toEqual(latencyOnly);
-    expect(sessionState.outputSpeed).toBeNull();
+    expect(sessionState.outputSpeed).toEqual(previous);
     expect(sessionState.outputLatency).toEqual({
       ...latencyOnly,
       model: 'openai/gpt-5',
-      message_id: 'step-4',
+      message_id: 'step-5',
     });
+    // A later-arriving speed may be newer than the speed and older than the latency.
+    step(4, { ...measured, output_tokens_per_second: 70 });
+    expect(sessionState.outputSpeed.output_tokens_per_second).toBe(70);
+    expect(sessionState.outputLatency.message_id).toBe('step-5');
+    step(6, { ...measured, output_tokens_per_second: 80 });
+    expect(sessionState.outputSpeed.output_tokens_per_second).toBe(80);
+    expect(sessionState.outputLatency.message_id).toBe('step-6');
+  });
+
+  it('orders measurements from active History and live events across initial attachment', () => {
+    const session = ensureSessionState(
+      createChatState(),
+      'alpha',
+      'session-one',
+    );
+    const history = (sequence, rate) =>
+      loadHistory(session, [], {
+        items: [],
+        activeRunId: 'run',
+        timelineSequence: sequence,
+        output_speed: { ...measured, output_tokens_per_second: rate },
+        output_latency: latencyOnly,
+        preserveOutputSpeed: true,
+        preserveOutputLatency: true,
+      });
+    const live = (sequence, speed) =>
+      appendRunEvent(session, {
+        type: 'model_step_usage',
+        run_id: 'run',
+        sequence,
+        payload: {
+          usage: { speed },
+          model: 'provider/live',
+          message_id: 'live',
+        },
+      });
+    history(20, 20);
+    startRun(session, { run_id: 'run', status: 'running' });
+    live(10, { ...measured, output_tokens_per_second: 10 });
+    expect(session.outputSpeed.output_tokens_per_second).toBe(20);
+    live(30, { ...measured, output_tokens_per_second: 30 });
+    live(50, { first_token_ms: 50 });
+    history(40, 40);
+    expect(session.outputSpeed.output_tokens_per_second).toBe(40);
+    expect(session.outputLatency.first_token_ms).toBe(50);
   });
 
   it('keeps the answering Model when the Run repeats its last measurement', () => {

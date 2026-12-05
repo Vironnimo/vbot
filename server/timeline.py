@@ -292,21 +292,14 @@ async def _timeline_snapshot(state: Any, run: Run, *, child_limit: int) -> JsonO
 
             output: JsonObject = {}
             for message in reversed(messages):
-                if message.role == "run_summary" and (
-                    (message.timing or {}).get("last_model_request_unanswered")
-                    or message.completion_reason == "process_restart"
-                ):
-                    output.update(output_speed=None, output_latency=None)
-                    break
                 if message.role == "assistant" and not message.programmatic:
                     measurement = output_measurements(
                         message.usage, model=message.model, message_id=message.id
                     )
-                    output.update(
-                        output_speed=measurement.get("output_speed"),
-                        output_latency=measurement.get("output_latency"),
-                    )
-                    break
+                    for field, sample in measurement.items():
+                        output.setdefault(field, sample)
+                    if "output_speed" in output and "output_latency" in output:
+                        break
             items = _run_history_items(
                 messages,
                 run.id,

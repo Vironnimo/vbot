@@ -753,6 +753,7 @@ export default Object.freeze({
   'chat.sessionSettings.speed': 'Output speed',
   'chat.sessionSettings.speedValue': '{rate} tok/s',
   'chat.sessionSettings.approximateValue': '≈{value}',
+  'chat.sessionSettings.lastMeasurement': 'Last measurement',
   'chat.sessionSettings.speedRate': 'Streaming tokens per second',
   'chat.sessionSettings.providerSpeed': 'Provider decode speed',
   'chat.sessionSettings.firstToken': 'TTFT (Time to First Token)',

@@ -56,7 +56,7 @@ The History worker reads the stored Compaction Policy with the page. After the a
 
 Its `last_usage` preserves the newest public Assistant Usage before child windowing drops raw Assistant records. On a newest-page replacement with no Assistant Usage on the page, the Context tail supplies the last measured step. Replacement reads without Usage return null. Incremental reads without new Assistant Usage omit the field. The accompanying `run_usage` covers the complete visible Run of the latest measured step, including off-page iterations (`chat/usage.md`).
 
-`output_speed` and `output_latency` belong to the latest Model step in the whole current view, not from the delivered page (`sessions/history-api.md`). Changed reads without `before` carry both, null when absent; unchanged and older-page reads omit them. Each measurement includes the answering Model and Assistant message id. A captured active Run overlays any newer measurement before child windowing; semantic Run snapshots/patches and settled reconnects preserve the same identities (`chat/timeline.md`).
+`output_speed` and `output_latency` each carry their latest valid measurement from the whole current view (`sessions/history-api.md`). Changed reads without `before` carry both, null when absent; unchanged and older-page reads omit them. Each measurement includes the answering Model and Assistant message id. A captured active Run overlays any newer measurement before child windowing; semantic Run snapshots/patches and settled reconnects preserve the same identities (`chat/timeline.md`).
 
 ## Queue and work
 

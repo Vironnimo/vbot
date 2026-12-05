@@ -458,17 +458,18 @@ def test_output_measurements_follow_the_full_current_view_across_pages_forks_and
     expected_speed = {**speed, "model": measured.model, "message_id": measured.id}
     expected_latency = {**latency, "model": short.model, "message_id": short.id}
     newest = read(session, limit=1)
-    assert newest.output_speed is None
+    assert newest.output_speed == expected_speed
     assert newest.output_latency == expected_latency
     assert all(message.role == "user" for message in newest.page.messages)
     older = read(session, before=newest.page.before_cursor, limit=1)
-    assert (older.output_speed, older.output_latency) == (None, expected_latency)
+    assert (older.output_speed, older.output_latency) == (expected_speed, expected_latency)
     fork = asyncio.run(manager.fork(session.address))
     session.apply_edit(next_question.id, [ChatMessage.user("replacement")])
     reset = read(session, after=newest.after_cursor)
     assert not reset.incremental
     assert reset.output_speed == reset.output_latency == expected_speed
-    assert read(fork, limit=1).output_latency == expected_latency
+    inherited = read(fork, limit=1)
+    assert (inherited.output_speed, inherited.output_latency) == (expected_speed, expected_latency)
     session.apply_edit(question.id, [ChatMessage.user("start again")])
     cleared = read(session)
     assert cleared.output_speed is None and cleared.output_latency is None

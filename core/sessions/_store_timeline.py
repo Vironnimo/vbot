@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Callable, Iterator, Sequence
+from contextlib import closing
 from typing import TYPE_CHECKING, Any
 
 from core.chat.errors import ChatSessionError
@@ -58,34 +59,40 @@ def _can_append(state: sqlite3.Row, after: tuple[str, int] | None) -> bool:
     )
 
 
-def _latest_output_row(
+def _latest_output_measurements(
     connection: sqlite3.Connection, ranges: Sequence[ViewRange]
-) -> sqlite3.Row | None:
-    for span in reversed(ranges):
-        row = connection.execute(
-            "SELECT e.seq, e.model, e.entry_id, a.usage_extra_json FROM entries AS e INDEXED BY entries_by_role "
-            "JOIN assistant_entries AS a ON a.entry_key=e.entry_key "
-            f"WHERE {_store_lineage.range_predicate()} AND e.role='assistant' AND e.programmatic=0 "
-            "ORDER BY e.seq DESC LIMIT 1",
-            _store_lineage.range_params(span),
-        ).fetchone()
-        if row is not None:
-            # A later Run can end while waiting for its Model, without writing
-            # an Assistant entry. Its terminal timing closes the previous sample.
-            later = _store_lineage.ordered_rows(
-                connection,
-                ranges,
-                columns="e.seq",
-                lower=int(row["seq"]) + 1,
-                where="e.role='run_summary' AND EXISTS (SELECT 1 FROM runs AS r "
-                "WHERE r.run_key=e.run_key AND (r.completion_reason='process_restart' OR "
-                "json_extract(r.timing_extra_json,'$.last_model_request_unanswered')=1))",
-                descending=True,
-                limit=1,
-                role_index=True,
+) -> JsonObject:
+    """Find the newest valid sample for each metric in the current Session view."""
+    from core.chat import output_measurements
+
+    candidates = {
+        "output_speed": "json_extract(a.usage_extra_json, '$.speed.basis') = 'streaming' "
+        "AND json_extract(a.usage_extra_json, '$.speed.output_tokens_per_second') > 0",
+        "output_latency": "json_extract(a.usage_extra_json, '$.speed.first_token_ms') >= 0",
+    }
+    latest: JsonObject = {}
+    for field, predicate in candidates.items():
+        for span in reversed(ranges):
+            rows = connection.execute(
+                "SELECT e.model, e.entry_id, a.usage_extra_json FROM entries AS e INDEXED BY entries_by_role "
+                "CROSS JOIN assistant_entries AS a ON a.entry_key=e.entry_key "
+                f"WHERE {_store_lineage.range_predicate()} AND e.role='assistant' AND e.programmatic=0 "
+                f"AND {predicate} ORDER BY e.seq DESC",
+                _store_lineage.range_params(span),
             )
-            return None if later else row
-    return None
+            with closing(rows):
+                for row in rows:
+                    measurement = output_measurements(
+                        json.loads(row["usage_extra_json"]),
+                        model=row["model"],
+                        message_id=row["entry_id"],
+                    ).get(field)
+                    if measurement is not None:
+                        latest[field] = measurement
+                        break
+            if field in latest:
+                break
+    return latest
 
 
 def _editable(batch: _store_codec.EntryBatch, row: sqlite3.Row, takeover_seq: int) -> bool:
@@ -478,7 +485,7 @@ def chat_history_snapshot(
         usage = _store_history.session_usage(connection, state)
         context = _store_history.context_batch(connection, full_view)
         run_usage = _store_history.latest_run_usage(connection, full_view, context)
-        output_row = _latest_output_row(connection, full_view)
+        output = _latest_output_measurements(connection, full_view)
         background = _background_records(
             connection,
             ranges,
@@ -489,22 +496,11 @@ def chat_history_snapshot(
         )
     else:
         usage, run_usage = {}, None
-        context, output_row, background = _store_codec.EntryBatch([]), None, []
+        context, output, background = _store_codec.EntryBatch([]), {}, []
     has_newer = through < int(state["next_seq"])
     runs = _page_runs(connection, ranges, batch, through=through, incremental=incremental)
 
     def decode() -> SessionChatHistorySnapshot:
-        from core.chat import output_measurements
-
-        output = (
-            output_measurements(
-                json.loads(output_row["usage_extra_json"] or "{}"),
-                model=output_row["model"],
-                message_id=output_row["entry_id"],
-            )
-            if output_row is not None
-            else {}
-        )
         return SessionChatHistorySnapshot(
             page=SessionMessagePage(
                 messages=tuple(batch.messages()),

@@ -300,7 +300,6 @@ class WireRequestRunner:
 
         # Publish the guard's projection while the Provider is working. Active
         # History reads and the live stream must describe the same request.
-        run.model_response_pending = True
         run.terminal_payload_extras["context_usage"] = request_context_usage
         run.emit(
             PROVIDER_REQUEST_STATUS_EVENT,

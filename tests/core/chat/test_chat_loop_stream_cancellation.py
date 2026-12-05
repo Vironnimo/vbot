@@ -324,7 +324,8 @@ async def test_user_cancel_before_visible_output_does_not_persist_assistant(
             },
         )
     )
-    assert session.read_chat_history_snapshot(limit=1).output_speed is not None
+    previous = session.read_chat_history_snapshot(limit=1)
+    assert previous.output_speed is not None
 
     run = await build_chat_loop(runtime).start_run("coder", "Hi", session_id="session-one")
     await adapter.stream_started.wait()
@@ -340,9 +341,9 @@ async def test_user_cancel_before_visible_output_does_not_persist_assistant(
     messages = history(runtime)
     assert run.status == RunStatus.CANCELLED
     assert persisted_roles(messages) == ["assistant", "user"]
-    assert messages[-1].timing and messages[-1].timing["last_model_request_unanswered"] is True
     settled = session.read_chat_history_snapshot(limit=1)
-    assert settled.output_speed is None and settled.output_latency is None
+    assert settled.output_speed == previous.output_speed
+    assert settled.output_latency == previous.output_latency
     assert not any(event.type == "assistant_output" for event in events)
 
 

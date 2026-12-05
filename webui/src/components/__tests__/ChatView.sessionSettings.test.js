@@ -978,7 +978,12 @@ describe('ChatView Session settings', () => {
       await waitForCondition(() =>
         latencyValue().hasAttribute('aria-describedby'),
       );
-      expect(tooltipFields()).toEqual(['TTFT (Time to First Token)', '0.4s']);
+      expect(tooltipFields()).toEqual([
+        'Model',
+        'provider/latest',
+        'TTFT (Time to First Token)',
+        '0.4s',
+      ]);
       expect(document.activeElement).toBe(latencyValue());
       latencyValue().blur();
 
@@ -1002,12 +1007,16 @@ describe('ChatView Session settings', () => {
       await waitForCondition(() =>
         speedValue().hasAttribute('aria-describedby'),
       );
-      expect(document.querySelector('#app-tooltip').childElementCount).toBe(1);
+      expect(document.querySelector('#app-tooltip').textContent).toContain(
+        'Last measurement',
+      );
       expect(tooltipFields()).toEqual([
+        'Model',
+        'provider/older',
         'Streaming tokens per second',
         '≈75.9',
         'TTFT (Time to First Token)',
-        '0.4s',
+        '0.9s',
         'Sample',
         '≈6,707 tokens / 88 s',
       ]);

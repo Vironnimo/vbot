@@ -389,6 +389,13 @@
     if (!measureLabel) return null;
     const rows = [];
     const speed = speedLabel ? outputSpeed : null;
+    const sample = speed ?? outputLatency;
+    if (sample.model) {
+      rows.push({
+        label: t('chat.sessionSettings.model'),
+        value: sample.model,
+      });
+    }
     if (speed) {
       const rate = speed.output_tokens_per_second.toLocaleString(
         activeLocaleTag(),
@@ -404,7 +411,7 @@
           : rate,
       });
     }
-    const provider = (speed ?? outputLatency)?.provider;
+    const provider = sample.provider;
     if (Number.isFinite(provider?.output_tokens_per_second)) {
       rows.push({
         label: t('chat.sessionSettings.providerSpeed'),
@@ -416,10 +423,10 @@
         }),
       });
     }
-    if (latencyLabel) {
+    if (Number.isFinite(sample.first_token_ms)) {
       rows.push({
         label: t('chat.sessionSettings.firstToken'),
-        value: formatDurationMs(outputLatency.first_token_ms),
+        value: formatDurationMs(sample.first_token_ms),
       });
     }
     if (Number.isFinite(speed?.tokens) && Number.isFinite(speed.window_ms)) {
@@ -438,7 +445,11 @@
         value: t('chat.sessionSettings.speedSampleValue', { tokens, seconds }),
       });
     }
-    return { rows, placement: 'top' };
+    return {
+      title: t('chat.sessionSettings.lastMeasurement'),
+      rows,
+      placement: 'top',
+    };
   });
 
   // --- Thinking effort -------------------------------------------------

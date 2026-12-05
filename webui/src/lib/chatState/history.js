@@ -1,6 +1,7 @@
 import { loadTimelineItems } from '../chatTimeline.js';
 import {
   CHAT_STATUS_IDLE,
+  applyRunOutputMeasurements,
   isRecord,
   isRunActive,
   nextContextUsage,
@@ -57,6 +58,7 @@ export function loadHistory(sessionState, messages, options = {}) {
     (options.reset && sessionState.currentRun?.runId !== options.activeRunId)
   ) {
     sessionState.currentRun = null;
+    sessionState.outputMeasurementCursor = null;
     sessionState.status = CHAT_STATUS_IDLE;
   }
   sessionState.historyGeneration =
@@ -94,15 +96,31 @@ export function loadHistory(sessionState, messages, options = {}) {
   ) {
     sessionState.runUsage = options.runUsage ?? null;
   }
-  if (!options.preserveOutputSpeed || changedGeneration) {
-    if (Object.hasOwn(options, 'output_speed'))
-      sessionState.outputSpeed = options.output_speed;
-    else if (!incremental) sessionState.outputSpeed = null;
-  }
-  if (!options.preserveOutputLatency || changedGeneration) {
-    if (Object.hasOwn(options, 'output_latency'))
-      sessionState.outputLatency = options.output_latency;
-    else if (!incremental) sessionState.outputLatency = null;
+  if (
+    options.activeRunId &&
+    Number.isInteger(options.timelineSequence) &&
+    (!sessionState.currentRun ||
+      sessionState.currentRun.runId === options.activeRunId)
+  ) {
+    // History and live events for the same Run share a sequence, even when
+    // initial History arrives before the WebUI attaches to that Run.
+    applyRunOutputMeasurements(
+      sessionState,
+      options.activeRunId,
+      options.timelineSequence,
+      options,
+    );
+  } else {
+    if (!options.preserveOutputSpeed || changedGeneration) {
+      if (Object.hasOwn(options, 'output_speed'))
+        sessionState.outputSpeed = options.output_speed;
+      else if (!incremental) sessionState.outputSpeed = null;
+    }
+    if (!options.preserveOutputLatency || changedGeneration) {
+      if (Object.hasOwn(options, 'output_latency'))
+        sessionState.outputLatency = options.output_latency;
+      else if (!incremental) sessionState.outputLatency = null;
+    }
   }
   // Whole-session totals come from the server (the loaded page may be a
   // slice); terminal run events refresh them between history loads.
@@ -299,6 +317,7 @@ export function truncateSessionForEdit(sessionState, messageId, acceptedRunId) {
   sessionState.runUsage = null;
   sessionState.outputSpeed = null;
   sessionState.outputLatency = null;
+  sessionState.outputMeasurementCursor = null;
   sessionState.contextUsage = null;
   return true;
 }

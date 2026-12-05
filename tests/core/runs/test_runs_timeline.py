@@ -730,13 +730,10 @@ def test_nonvisual_progress_updates_metadata_and_never_adds_rows() -> None:
     assert block(timeline)["changeStats"]["files"] == 0
     assert timeline.state["session_usage"] == {"total_tokens": 100}
     assert timeline.state["controls_sequence"] == 4
-    assert timeline.state["output_speed"] == {
-        **speed,
-        "model": "provider/first",
-        "message_id": "first",
-    }
+    expected_speed = {**speed, "model": "provider/first", "message_id": "first"}
+    assert timeline.state["output_speed"] == expected_speed
     emit(timeline, "provider_request_status", {"state": "waiting"})
-    assert timeline.state["output_speed"] is None and timeline.state["output_latency"] is None
+    assert timeline.state["output_speed"] == timeline.state["output_latency"] == expected_speed
     latency = {"first_token_ms": 20, "duration_ms": 25}
     emit(
         timeline,
@@ -747,7 +744,7 @@ def test_nonvisual_progress_updates_metadata_and_never_adds_rows() -> None:
             "message_id": "second",
         },
     )
-    assert timeline.state["output_speed"] is None
+    assert timeline.state["output_speed"] == expected_speed
     assert timeline.state["output_latency"] == {
         **latency,
         "model": "provider/second",
