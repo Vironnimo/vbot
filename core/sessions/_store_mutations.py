@@ -16,7 +16,6 @@ from core.sessions import (
     _store_accessor_inputs,
     _store_codec,
     _store_copies,
-    _store_fts,
     _store_lineage,
     _store_prompts,
     _store_values,
@@ -391,7 +390,6 @@ def append_messages(
     seq = int(state["next_seq"])
     floor = int(state["cursor_floor_seq"])
     keys: list[int] = []
-    searchable_keys: list[int] = []
     reply_target = _store_values.subagent_reply_target(state)
     for message in messages:
         for receipt in message.completion_receipts:
@@ -409,7 +407,7 @@ def append_messages(
         message, serialized = _store_codec.storable(
             replace(message, subagent_reply_target=reply_target)
         )
-        entry_key, searchable = _store_codec.insert_entry(
+        entry_key, _ = _store_codec.insert_entry(
             connection, session_key, seq, message, serialized, run_key=run_key
         )
         if message.role == "tool":
@@ -425,8 +423,6 @@ def append_messages(
         elif message.role == "agent_takeover":
             floor = seq + 1
         keys.append(entry_key)
-        if searchable:
-            searchable_keys.append(entry_key)
         seq += 1
     if run_key is not None and any(
         message.role == "assistant" and not message.programmatic for message in messages
@@ -445,7 +441,6 @@ def append_messages(
             session_key,
         ),
     )
-    _store_fts.fts_index_keys(connection, searchable_keys, appended=True)
     return keys
 
 
@@ -754,10 +749,9 @@ def fork(
     # Live Tool calls and Run status can still change in place. Freeze their
     # committed entries locally, exactly as when detaching inherited history.
     if settled < point:
-        copies = _store_copies.copy_entries(
+        _store_copies.copy_entries(
             connection, target_key=fork_key, ranges=_store_lineage.clip(ranges, settled, point)
         )
-        _store_fts.fts_index_keys(connection, copies)
     _store_prompts.carry_prompt_state(
         connection, source=state, target_key=fork_key, same_scope=_same_scope(source, target)
     )
@@ -781,24 +775,9 @@ def _detach_session(connection: sqlite3.Connection, session_key: int) -> None:
     """Prepare deleting one Session: descendants stop depending on it.
 
     Every descendant receives its own copy of what it inherits from the
-    Session, and the Session's search rows go before its entries do. Search
-    membership that only this Session's lineage kept alive is recomputed.
+    Session. The canonical deletion and lineage triggers record search changes.
     Deleting the ``sessions`` row afterwards cascades the rest.
     """
-    # Search rows are forgotten while their membership is still readable.
-    _store_fts.fts_forget(
-        connection, "SELECT entry_key FROM entries WHERE session_key = ?", (session_key,)
-    )
-    inherited = tuple(
-        view_range
-        for view_range in _store_lineage.view_ranges(connection, session_key)
-        if view_range.source_key != session_key
-    )
-    candidates: list[int] = []
-    if inherited:
-        sql, params = _store_lineage.superseded_candidates(inherited)
-        candidates = [int(row[0]) for row in connection.execute(sql, params)]
-        _store_fts.fts_forget_keys(connection, candidates)
     descendants: dict[int, list[_store_lineage.ViewRange]] = {}
     for descendant_key, from_seq, upto_seq, as_of_seq in connection.execute(
         "SELECT session_key, from_seq, upto_seq, as_of_seq FROM session_lineage "
@@ -809,12 +788,11 @@ def _detach_session(connection: sqlite3.Connection, session_key: int) -> None:
             _store_lineage.ViewRange(session_key, from_seq, upto_seq, as_of_seq)
         )
     for descendant_key, ranges in descendants.items():
-        copies = _store_copies.copy_entries(connection, target_key=descendant_key, ranges=ranges)
+        _store_copies.copy_entries(connection, target_key=descendant_key, ranges=ranges)
         connection.execute(
             "DELETE FROM session_lineage WHERE session_key = ? AND ancestor_key = ?",
             (descendant_key, session_key),
         )
-        _store_fts.fts_index_keys(connection, copies)
         connection.execute(
             "UPDATE sessions SET history_revision = history_revision + 1, "
             "cursor_floor_revision = history_revision + 1, "
@@ -822,7 +800,6 @@ def _detach_session(connection: sqlite3.Connection, session_key: int) -> None:
             (descendant_key,),
         )
     connection.execute("DELETE FROM session_lineage WHERE session_key = ?", (session_key,))
-    _store_fts.fts_index_keys(connection, candidates)
 
 
 def delete_session(connection: sqlite3.Connection, session_key: int) -> None:

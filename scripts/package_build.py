@@ -157,6 +157,10 @@ import pathlib, py_compile, sys
 root = pathlib.Path(sys.argv[1])
 if sys.implementation.name != "cpython" or ".".join(map(str, sys.version_info[:2])) != sys.argv[2]:
     raise SystemExit("bytecode compilation requires the package's supported CPython runtime")
+from compression import zstd
+
+if zstd.decompress(zstd.compress(b"vbot")) != b"vbot":
+    raise SystemExit("the packaged runtime cannot round-trip Zstandard Session payloads")
 # Resources can contain scripts for a different Python, notably Skills. Only
 # bundled Extensions are imported into the server's interpreter.
 app_roots = ("core", "cli", "server", "desktop", "resources/extensions")
@@ -268,6 +272,7 @@ def write_manifest(
         ("version-switch-protocol", "version_switch_protocol"),
         ("first-install-recovery-protocol", "first_install_recovery_protocol"),
         ("split-package-protocol", "split_package_protocol"),
+        ("deferred-update-checkpoint-protocol", "deferred_update_checkpoint_protocol"),
     ):
         if source_name == "server-access-protocol" and shape == "desktop-client":
             continue

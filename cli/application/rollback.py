@@ -6,8 +6,7 @@ from pathlib import Path
 
 from cli.application.packages import require_version_switch_release, validate_release
 from cli.application.state import ApplicationError, Installation, Operation, operations
-from core.database.snapshots import release_snapshot_retention
-from core.database.update_rollback import find_update_snapshot
+from core.database.update_rollback import find_update_snapshot, release_obsolete_update_claims
 
 
 def previous_update(install: Installation) -> Operation:
@@ -59,11 +58,17 @@ def require_rollback_target(
 
 
 def release_unused_snapshot_claims(install: Installation) -> None:
-    """Keep the last switch and uncertain operations; release only our own other claims."""
+    """Keep the last switch and the snapshots unfinished operations can need."""
     if not install.owns_server:
         return
     records = operations(install)
-    keep = {item.id for item in records if not item.terminal or item.phase == "needs_attention"}
+    unresolved = [item for item in records if not item.terminal or item.phase == "needs_attention"]
+    keep = {item.id for item in unresolved}
+    keep.update(
+        item.rollback_source
+        for item in unresolved
+        if item.restore_snapshot is not None and item.rollback_source is not None
+    )
     latest = next(
         (
             item
@@ -78,6 +83,4 @@ def release_unused_snapshot_claims(install: Installation) -> None:
     if latest is not None:
         keep.add(latest.id)
     data_dir = Path(install.server_data_directory or "")
-    for item in records:
-        if item.id not in keep:
-            release_snapshot_retention(data_dir, item.id)
+    release_obsolete_update_claims(data_dir, {item.id for item in records} - keep)

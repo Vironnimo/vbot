@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import sqlite3
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -12,10 +14,11 @@ import pytest
 from core.chat import ChatMessage
 from core.chat.messages import ToolCall
 from core.database import write_bootstrap_marker
+from core.sessions._store_compression import decode_payload
 from core.sessions.sessions import ChatSessionManager
 from core.tools.file_state import FileReadState
 from core.tools.model_names import model_tool_name
-from scripts.tool_lab import definitions, replay
+from scripts.tool_lab import definitions, replay, sessions
 from scripts.tool_lab.__main__ import main
 from scripts.tool_lab.sessions import Filters
 from tests.core.sessions.history_fixtures import seed_history
@@ -63,7 +66,7 @@ def test_probe_runs_a_case_file_through_the_production_tool_path(
 
 
 def test_sessions_reads_a_copy_and_leaves_the_source_untouched(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     live = tmp_path / "live"
     live.mkdir()
@@ -84,14 +87,21 @@ def test_sessions_reads_a_copy_and_leaves_the_source_untouched(
             ChatMessage.tool(
                 tool_call_id="command",
                 name="bash",
-                content=json.dumps({"ok": True, "data": {"status": "exited", "exit_code": 3}}),
+                content=json.dumps(
+                    {
+                        "ok": True,
+                        "data": {"status": "exited", "exit_code": 3, "stdout": "a" * 12_000},
+                    }
+                ),
             ),
             ChatMessage.tool(
                 tool_call_id="edit",
                 name="edit",
                 content=json.dumps({"ok": True, "data": {"content": "One edit applied."}}),
                 tool_display={
-                    "details": [{"type": "notice", "level": "error", "text": "Second edit failed."}]
+                    "details": [
+                        {"type": "notice", "level": "error", "text": "Second edit failed." * 1000}
+                    ]
                 },
             ),
             *_tool_call(
@@ -107,9 +117,26 @@ def test_sessions_reads_a_copy_and_leaves_the_source_untouched(
     )
     manager.close()
     before = (live / "sessions.db").read_bytes()
+    with closing(sqlite3.connect(live / "sessions.db")) as connection:
+        [frame] = connection.execute(
+            "SELECT content_zstd FROM entry_text WHERE content_zstd IS NOT NULL"
+        ).fetchone()
+        assert connection.execute(
+            "SELECT count(*) FROM tool_call_payloads WHERE display_json_zstd IS NOT NULL"
+        ).fetchone()[0]
 
+    result_decodes = 0
+
+    def count_result_decode(plain: str | None, compressed: bytes | None) -> str | None:
+        nonlocal result_decodes
+        if compressed == frame:
+            result_decodes += 1
+        return decode_payload(plain, compressed)
+
+    monkeypatch.setattr(sessions, "decode_payload", count_result_decode)
     assert main(["sessions", str(live)]) == 0
 
+    assert result_decodes == 1
     assert (live / "sessions.db").read_bytes() == before
     report = capsys.readouterr().out
     assert "3 Model calls and 0 nested calls" in report
@@ -147,8 +174,14 @@ async def test_replay_exports_session_edits_and_classifies_their_replay(tmp_path
     live.mkdir()
     write_bootstrap_marker(live)
     manager = ChatSessionManager(live)
-    add = _patch("*** Add File: src/app.py", "+def main():", "+    value = 1", "+    return value")
-    created = {"content": "Created src/app.py (3 lines)."}
+    add = _patch(
+        "*** Add File: src/app.py",
+        "+def main():",
+        "+    value = 1",
+        "+    return value",
+        "+#" + "a" * 12_000,
+    )
+    created = {"content": "Created src/app.py (4 lines).", "evidence": "b" * 12_000}
     seed_history(
         manager.create("main", session_id="s1"),
         [

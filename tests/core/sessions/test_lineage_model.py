@@ -2,8 +2,8 @@
 
 Random appends, forks, edits and deletes run against the store and against a
 model that keeps every Session's history as plain copied lists. After every
-operation each live Session must show the model's current view and own audit,
-and the search indexes must cover exactly the entries some view shows.
+operation each live Session must show the model's current view and own audit.
+After the index has caught up, it must cover exactly the entries some view shows.
 
 The model also tracks which stored entry each view shows: a fork shares its
 origin's entries, and deleting a Session gives every Session that still shows
@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 import pytest
 
 from core.chat import ChatMessage
-from core.sessions import ChatSession, ChatSessionManager, SessionAddress, _store_fts
+from core.sessions import ChatSession, ChatSessionManager, SessionAddress
 
 _STEPS = 45
 _MAX_SESSIONS = 7
@@ -160,9 +160,6 @@ class _Scenario:
             ]
             assert audit == model.audit, trail
             self.verify_reads(session, model, trail)
-        coverage = self.manager._store._execute_write(_store_fts._fts_coverage_ok)
-        assert coverage == (True, None), trail
-        assert self.manager.fts_health().state == "healthy", trail
 
     def verify_reads(self, session: ChatSession, model: _Model, trail: list[str]) -> None:
         """The narrow reads agree with the current view and the own spend."""
@@ -184,6 +181,8 @@ class _Scenario:
         assert (latest.id if latest else None) == (notes[-1].id if notes else None), trail
 
     def verify_search(self, trail: list[str]) -> None:
+        self.manager._store.reconcile_search()
+        assert self.manager.fts_health().state == "healthy", trail
         """Each shown entry is found once, for a Session that shows it."""
         shown_by: dict[str, dict[int, set[SessionAddress]]] = {}
         messages: dict[str, ChatMessage] = {}
@@ -205,9 +204,11 @@ class _Scenario:
                 if self.holders[entry] in addresses
             }
             for use_fts in (True, False):
-                hits = self.manager.search_messages(
+                result = self.manager.search_messages(
                     token, project_id=None, agent_id="agent", use_fts=use_fts
-                ).hits
+                )
+                assert result.method == ("fts" if use_fts else "scan"), trail
+                hits = result.hits
                 assert [hit.message_id for hit in hits] == [message_id] * len(entries), trail
                 reported = [hit.address for hit in hits]
                 assert len(set(reported)) == len(reported), trail

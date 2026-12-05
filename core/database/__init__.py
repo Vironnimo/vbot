@@ -122,6 +122,7 @@ if TYPE_CHECKING:
     from core.database.status import data_store_status
     from core.database.update_rollback import (
         UpdateSnapshot,
+        capture_update_checkpoint,
         create_update_snapshot,
         data_changed_since,
         find_update_snapshot,
@@ -180,6 +181,7 @@ _EXPORT_MODULES = {
     "capture_config_backup": "core.database.config_backups",
     "config_backup_root": "core.database.config_backups",
     "config_backup_summary": "core.database.config_backups",
+    "capture_update_checkpoint": "core.database.update_rollback",
     "configuration_fingerprint": "core.database.config_backups",
     "create_data_snapshot": "core.database.snapshots",
     "create_update_snapshot": "core.database.update_rollback",
@@ -286,6 +288,7 @@ __all__ = [
     "capture_config_backup",
     "config_backup_root",
     "config_backup_summary",
+    "capture_update_checkpoint",
     "configuration_fingerprint",
     "create_data_snapshot",
     "create_update_snapshot",

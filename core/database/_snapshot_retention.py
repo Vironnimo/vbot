@@ -9,6 +9,7 @@ is still needed. Owners release their own claims after publishing a successor.
 from __future__ import annotations
 
 import json
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
@@ -66,13 +67,25 @@ def retain_snapshot_locked(data_dir: Path, owner: str, snapshot_id: str) -> None
 
 def release_snapshot_retention(data_dir: Path, owner: str) -> None:
     """Release one owner's claim, leaving other owners and the snapshot intact."""
-    if not is_safe_id(owner):
-        raise ValueError("invalid snapshot retention owner")
     with operation_lock(data_dir):
-        value = _read(data_dir)
-        if owner in value["owners"]:
-            del value["owners"][owner]
-            _write(data_dir, value)
+        release_snapshot_retentions_locked(data_dir, (owner,))
+
+
+def release_snapshot_retentions_locked(
+    data_dir: Path, owners: Collection[str], *, protected_snapshot_ids: Collection[str] = ()
+) -> None:
+    """Release obsolete claims in one record write while the operation lock is held."""
+    if any(not is_safe_id(owner) for owner in owners):
+        raise ValueError("invalid snapshot retention owner")
+    value = _read(data_dir)
+    claims = value["owners"]
+    obsolete = {
+        owner for owner in owners if owner in claims and claims[owner] not in protected_snapshot_ids
+    }
+    if obsolete:
+        for owner in obsolete:
+            del claims[owner]
+        _write(data_dir, value)
 
 
 def _write(data_dir: Path, value: dict[str, Any]) -> None:
@@ -80,4 +93,5 @@ def _write(data_dir: Path, value: dict[str, Any]) -> None:
         snapshot_root(data_dir) / "retention.json",
         json.dumps(value, ensure_ascii=False, indent=2) + "\n",
         mode=0o600,
+        write_through=True,
     )

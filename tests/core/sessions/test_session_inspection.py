@@ -42,6 +42,7 @@ def test_inspection_keeps_tool_outcomes_and_exact_text_without_large_payloads(ma
         result,
         tool_display={
             "summary": "src/one.py",
+            "padding": "x" * 10000,
             "details": [
                 {
                     "type": "file_changes",

@@ -7,12 +7,13 @@ it as ``secrets`` when the caller passes it; this kernel module never opens it.
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from core.database._connections import classified_error, connect_tracked
+from core.database._update_checkpoint_health import pending_update_checkpoint_status
 from core.database.config_backups import config_backup_summary
 from core.database.errors import DatabaseError, DatabaseUnavailableError
 from core.database.marker import (
@@ -89,6 +90,11 @@ def data_store_status(
     expected = {name: entry.database_id for name, entry in entries.items()}
     snapshots = snapshot_inventory(data_dir, expected=expected)
     snapshot_health = read_snapshot_health(data_dir)
+    pending_checkpoints, checkpoint_problem = pending_update_checkpoint_status(data_dir)
+    if pending_checkpoints:
+        snapshot_health["pending_update_checkpoints"] = pending_checkpoints
+    if checkpoint_problem:
+        snapshot_health["update_checkpoint_error"] = checkpoint_problem
     try:
         incidents = active_incidents(data_dir)
     except DatabaseError as exc:
@@ -116,9 +122,11 @@ def data_store_status(
         state, reason = "recovered_with_incident", None
     elif degraded:
         state, reason = "degraded", "; ".join(degraded)
-    elif not snapshots or snapshot_health.get("state") != "healthy":
+    elif checkpoint_problem or not snapshots or snapshot_health.get("state") != "healthy":
         state = "snapshot_degraded"
-        reason = str(snapshot_health.get("reason") or "no verified data snapshot is available")
+        reason = checkpoint_problem or str(
+            snapshot_health.get("reason") or "no verified data snapshot is available"
+        )
     else:
         state, reason = "healthy", None
     return {
@@ -153,13 +161,17 @@ def _file_state(
         return "unavailable", missing_database_reason(name), {}
     try:
         with inspect_registered_database(
-            data_dir, name, entry, application_id=spec.application_id if spec else None
+            data_dir,
+            name,
+            entry,
+            application_id=spec.application_id if spec else None,
+            connection_setup=spec.connection_setup if spec else None,
         ) as connection:
             if spec is None or spec.health is None:
                 return "healthy", None, {}
             health: DatabaseHealth = spec.health(connection)
             return health.state, health.reason, dict(health.details)
-    except DatabaseUnavailableError as exc:
+    except DatabaseError as exc:
         return "unavailable", str(exc), {}
     except (sqlite3.Error, OSError) as exc:
         translated = classified_error(exc, "") if isinstance(exc, sqlite3.Error) else None
@@ -170,11 +182,18 @@ def _file_state(
 
 @contextmanager
 def inspect_registered_database(
-    data_dir: Path, name: str, entry: MarkerEntry, *, application_id: int | None
+    data_dir: Path,
+    name: str,
+    entry: MarkerEntry,
+    *,
+    application_id: int | None,
+    connection_setup: Callable[[sqlite3.Connection], None] | None = None,
 ) -> Iterator[sqlite3.Connection]:
     """Read the marker member in one transaction without creating, evolving or restoring it."""
     path = canonical_database_path(data_dir, name)
     with closing(connect_tracked(path, readonly=True)) as db:
+        if connection_setup is not None:
+            connection_setup(db)
         db.execute("BEGIN")
         application = int(db.execute("PRAGMA application_id").fetchone()[0])
         generation = int(db.execute("PRAGMA user_version").fetchone()[0])

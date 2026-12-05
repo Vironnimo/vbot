@@ -25,7 +25,7 @@ successful activation the snapshot is stale.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -33,7 +33,18 @@ from pathlib import Path
 from core.database._documents import DocumentMember, document_modes_match, live_document_files
 from core.database._files import sha256_file
 from core.database._snapshot_manifest import SnapshotManifest
-from core.database._snapshot_retention import retain_snapshot_locked, retained_snapshot_id
+from core.database._snapshot_retention import (
+    release_snapshot_retentions_locked,
+    retain_snapshot_locked,
+    retained_snapshot_id,
+)
+from core.database._snapshot_source import SNAPSHOT_DATABASE_SUFFIXES
+from core.database._update_checkpoint import (
+    capture_raw_update_checkpoint,
+    list_raw_update_checkpoints,
+    raw_update_checkpoint_ids,
+    read_raw_update_checkpoint,
+)
 from core.database.errors import (
     DatabaseCorruptError,
     DatabaseError,
@@ -42,11 +53,13 @@ from core.database.errors import (
     UpdateRollbackRefusedError,
 )
 from core.database.marker import (
+    DataStoreMarker,
     describe_missing_databases,
     marker_path,
     operation_lock,
     read_maintenance,
     read_marker,
+    require_no_maintenance,
 )
 from core.database.recovery import SnapshotRestore, _restore_data_snapshot_locked
 from core.database.snapshots import (
@@ -57,9 +70,9 @@ from core.database.snapshots import (
     snapshot_root,
 )
 from core.database.spec import DatabaseSpec, canonical_database_path, canonical_relative_path
+from core.utils.ids import is_safe_id
 
 UPDATE_ROLLBACK_CAUSE = "automatic update rollback: the new version failed its startup check"
-_STAMPED_SUFFIXES = ("", "-wal", "-journal")
 
 
 @dataclass(frozen=True)
@@ -91,6 +104,7 @@ class UpdateSnapshot:
     snapshot_id: str
     stamp: DataStamp
     member_hashes: Mapping[str, str]
+    raw: bool = False
 
 
 def update_snapshot_reason(operation_id: str) -> str:
@@ -113,7 +127,7 @@ def data_stamp(data_dir: Path) -> DataStamp:
         for name in sorted(marker.databases if marker is not None else ()):
             relative = canonical_relative_path(name).as_posix()
             base = canonical_database_path(data_dir, name)
-            for suffix in _STAMPED_SUFFIXES:
+            for suffix in SNAPSHOT_DATABASE_SUFFIXES:
                 path = Path(f"{base}{suffix}")
                 try:
                     status = path.stat()
@@ -159,6 +173,80 @@ def data_changed_since(data_dir: Path, snapshot: UpdateSnapshot) -> str | None:
     return describe_change(snapshot.stamp, data_stamp(data_dir))
 
 
+def _update_snapshot_marker(data_dir: Path) -> DataStoreMarker | None:
+    marker = read_marker(data_dir)
+    if marker is None:
+        if any(data_dir.glob("*.db")):
+            raise DatabaseFormatError(
+                "SQLite databases exist without a current-format data-store marker; "
+                "refusing to update without a verified data snapshot"
+            )
+        return None
+    if not marker.databases:
+        return None
+    missing = describe_missing_databases(data_dir, marker)
+    if missing is not None:
+        raise DatabaseUnavailableError(missing)
+    return marker
+
+
+def capture_update_checkpoint(
+    data_dir: Path,
+    *,
+    operation_id: str,
+    specs: Iterable[DatabaseSpec] = (),
+    retain_as: str | None = None,
+) -> UpdateSnapshot | None:
+    """Capture a durable offline checkpoint for later full SQLite verification.
+
+    The application holds its server admission fence. A nonempty SQLite journal,
+    or insufficient room for raw and final copies, uses the synchronous verified
+    snapshot path. A raw result must be finalized before a rollback restores it.
+    """
+    data_dir = Path(data_dir).resolve()
+    if not is_safe_id(operation_id) or (retain_as is not None and not is_safe_id(retain_as)):
+        raise ValueError("invalid update checkpoint retention owner")
+    if _update_snapshot_marker(data_dir) is None:
+        return None
+    try:
+        with operation_lock(data_dir):
+            require_no_maintenance(data_dir)
+            marker = _update_snapshot_marker(data_dir)
+            if marker is None:
+                return None
+            raw = capture_raw_update_checkpoint(
+                data_dir, marker, operation_id=operation_id, retain_as=retain_as
+            )
+    except OSError as exc:
+        raise DatabaseUnavailableError("the raw update checkpoint could not be captured") from exc
+    if raw is None:
+        return create_update_snapshot(
+            data_dir, operation_id=operation_id, specs=specs, retain_as=retain_as
+        )
+    return UpdateSnapshot(
+        operation_id=operation_id,
+        snapshot_id=raw.snapshot_id,
+        stamp=DataStamp(
+            marker=raw.marker_hash,
+            files=raw.files,
+            documents={path: member.sha256 for path, member in raw.documents.items()},
+            document_modes=raw.document_modes,
+        ),
+        member_hashes={name: member.sha256 for name, member in raw.members.items()},
+        raw=True,
+    )
+
+
+def has_raw_update_checkpoint(data_dir: Path, operation_id: str, snapshot_id: str) -> bool:
+    """Whether an operation still has its exact raw checkpoint."""
+    raw = read_raw_update_checkpoint(data_dir, snapshot_id)
+    if raw is None:
+        return False
+    if raw.operation_id != operation_id:
+        raise DatabaseCorruptError("the raw checkpoint belongs to another operation")
+    return True
+
+
 def create_update_snapshot(
     data_dir: Path,
     *,
@@ -176,22 +264,16 @@ def create_update_snapshot(
     """
     data_dir = Path(data_dir)
     reason = update_snapshot_reason(operation_id)
-    marker = read_marker(data_dir)
-    if marker is None:
-        if any(data_dir.glob("*.db")):
-            raise DatabaseFormatError(
-                "SQLite databases exist without a current-format data-store marker; "
-                "refusing to update without a verified data snapshot"
-            )
+    if _update_snapshot_marker(data_dir) is None:
         return None
-    if not marker.databases:
-        return None
-    missing = describe_missing_databases(data_dir, marker)
-    if missing is not None:
-        raise DatabaseUnavailableError(missing)
     before = data_stamp(data_dir)
     created = create_data_snapshot(
-        data_dir, reason=reason, specs=specs, retain_as=operation_id, reuse_unchanged=True
+        data_dir,
+        reason=reason,
+        specs=specs,
+        retain_as=operation_id,
+        reuse_unchanged=True,
+        update_checkpoint=True,
     )
     if created is None:
         health = read_snapshot_health(data_dir)
@@ -230,13 +312,15 @@ def restore_update_snapshot(
     *,
     specs: Iterable[DatabaseSpec] = (),
     cause: str = UPDATE_ROLLBACK_CAUSE,
+    before_restore: Callable[[], None] | None = None,
 ) -> SnapshotRestore:
     """Restore the complete pre-update snapshot after the candidate failed.
 
     Raises ``UpdateRollbackRefusedError`` without changing anything when the
     snapshot or the data directory fails a precondition. Any other
     ``DatabaseError`` or ``OSError`` comes from the restore itself: the
-    maintenance guard then stays until the restore is repeated.
+    maintenance guard then stays until the restore is repeated. The optional
+    callback runs under the operation lock after preflight and before any change.
     """
     data_dir = Path(data_dir)
     specs = tuple(specs)
@@ -261,6 +345,8 @@ def restore_update_snapshot(
             raise UpdateRollbackRefusedError(
                 f"the pre-update snapshot {snapshot.snapshot_id} cannot be restored: {exc}"
             ) from exc
+        if before_restore is not None:
+            before_restore()
         return _restore_data_snapshot_locked(
             data_dir,
             snapshot_dir,
@@ -319,6 +405,16 @@ def find_update_snapshot(data_dir: Path, operation_id: str) -> str | None:
             manifest = read_manifest(data_dir, snapshot_root(data_dir) / retained)
             if manifest is not None and _belongs_to_update(data_dir, manifest, operation_id):
                 return retained
+            retained_raw = read_raw_update_checkpoint(data_dir, retained)
+            if retained_raw is not None and retained_raw.operation_id == operation_id:
+                return retained
+        raw = [
+            item
+            for item in list_raw_update_checkpoints(data_dir)
+            if item.operation_id == operation_id
+        ]
+        if raw:
+            return max(raw, key=lambda item: item.created_at).snapshot_id
     reason = update_snapshot_reason(operation_id)
     return next(
         (
@@ -330,15 +426,28 @@ def find_update_snapshot(data_dir: Path, operation_id: str) -> str | None:
     )
 
 
+def release_obsolete_update_claims(data_dir: Path, owners: Collection[str]) -> None:
+    """Release finished owners only once their raw checkpoints are settled."""
+    if not owners:
+        return
+    with operation_lock(data_dir):
+        release_snapshot_retentions_locked(
+            data_dir, owners, protected_snapshot_ids=raw_update_checkpoint_ids(data_dir)
+        )
+
+
 __all__ = [
     "UPDATE_ROLLBACK_CAUSE",
     "DataStamp",
     "UpdateSnapshot",
+    "capture_update_checkpoint",
     "create_update_snapshot",
     "data_changed_since",
     "data_stamp",
     "describe_change",
     "find_update_snapshot",
+    "has_raw_update_checkpoint",
+    "release_obsolete_update_claims",
     "restore_update_snapshot",
     "update_snapshot_reason",
 ]

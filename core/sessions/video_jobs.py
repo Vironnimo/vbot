@@ -94,12 +94,15 @@ class SessionVideoJobs:
                         WHEN j.delivered=1 OR e.superseded_at_seq IS NOT NULL
                           OR (i.status='cancelled' AND coalesce(r.completion_reason,'')
                                      NOT IN ('shutdown','update','process_restart'))
-                          OR (i.result_ok=1 AND CASE WHEN json_valid(t.content)
-                                  THEN json_type(t.content,'$.data.video.path')='text' END)
+                          OR (i.result_ok=1 AND CASE
+                                  WHEN json_valid(session_text(t.content,t.content_zstd))
+                                  THEN json_type(session_text(t.content,t.content_zstd),
+                                                 '$.data.video.path')='text' END)
                             THEN 'finished'
                         WHEN r.status='running' AND i.result_ok=1 AND
-                             CASE WHEN json_valid(t.content)
-                               THEN json_extract(t.content,'$.data.status')='pending' END
+                             CASE WHEN json_valid(session_text(t.content,t.content_zstd))
+                               THEN json_extract(session_text(t.content,t.content_zstd),
+                                                 '$.data.status')='pending' END
                              THEN 'pending'
                         ELSE r.status END AS job_state
                     FROM session_video_jobs j JOIN runs r USING(run_key)

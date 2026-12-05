@@ -10,8 +10,13 @@ from core.chat import ChatMessage, ToolCall
 from core.chat.content_blocks import FileBlock, TextBlock
 from core.recall import RecallBackendContext, RecallOrder, RecallSearchError, SqliteFtsRecallBackend
 from core.recall.canonical import CANONICAL_FALLBACK_PARTIAL_REASON
-from core.sessions import ChatSession, ChatSessionManager, FtsHealth, _store_fts, _store_values
-from tests.core.recall.recall_test_support import ALL_ROLES, request, timestamp
+from core.sessions import ChatSession, ChatSessionManager, _store_values
+from tests.core.recall.recall_test_support import (
+    ALL_ROLES,
+    catch_up_keyword_index,
+    request,
+    timestamp,
+)
 from tests.core.sessions.history_fixtures import append_tool_fixture
 
 pytestmark = pytest.mark.asyncio
@@ -21,12 +26,8 @@ def backend(tmp_path: Path, sessions: ChatSessionManager) -> SqliteFtsRecallBack
     return SqliteFtsRecallBackend(RecallBackendContext(data_dir=tmp_path, sessions=sessions))
 
 
-def _without_integrated_fts(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        _store_fts,
-        "_fts_health_from_connection",
-        lambda *_args, **_kwargs: FtsHealth(state="unavailable", reason="test fallback"),
-    )
+def _without_index_proof(monkeypatch: pytest.MonkeyPatch, sessions: ChatSessionManager) -> None:
+    monkeypatch.setattr(sessions._store, "search_index_view", lambda _connection: None)
 
 
 # ---------------------------------------------------------------------------
@@ -110,6 +111,7 @@ async def test_message_search_matches_conversation_text(
     expected: list[str],
 ) -> None:
     messages = _searchable_history(sessions.create("coder", session_id="history"))
+    await catch_up_keyword_index(sessions)
 
     page = await backend(tmp_path, sessions).search_page(
         request(query, match_mode=match_mode, roles=ALL_ROLES, order="newest")
@@ -149,6 +151,7 @@ async def test_short_term_pages_stay_full_when_better_ranked_tokens_do_not_match
     tmp_path: Path, sessions: ChatSessionManager
 ) -> None:
     matches = _short_term_history(sessions)
+    await catch_up_keyword_index(sessions)
     recall = backend(tmp_path, sessions)
     first = await recall.search_page(request("C#"))
     second = await recall.search_page(request("C#", offset=10, snapshot_id=first.snapshot_id))
@@ -167,6 +170,7 @@ async def test_candidate_budget_marks_rejected_candidates_partial(
 ) -> None:
     monkeypatch.setattr(_store_values, "_SEARCH_CANDIDATE_LIMIT", 5)
     _short_term_history(sessions)
+    await catch_up_keyword_index(sessions)
 
     page = await backend(tmp_path, sessions).search_page(request("C#"))
 
@@ -183,6 +187,7 @@ async def test_candidate_budget_keeps_the_latest_equally_ranked_matches(
     monkeypatch.setattr(_store_values, "_SEARCH_CANDIDATE_LIMIT", 3)
     entries = [ChatMessage.user("needle", timestamp=timestamp(day)) for day in range(1, 8)]
     sessions.create("coder").append_many(entries)
+    await catch_up_keyword_index(sessions)
 
     page = await backend(tmp_path, sessions).search_page(request("needle", limit=2))
 
@@ -204,6 +209,7 @@ async def test_time_ordered_pages_return_the_newest_or_oldest_matches(
         for _ in range(5)
     ]
     session.append_many(older + newer)
+    await catch_up_keyword_index(sessions)
     recall = backend(tmp_path, sessions)
 
     newest_page = await recall.search_page(
@@ -236,6 +242,7 @@ async def test_tool_inclusive_substring_search_uses_complete_bounded_fallback(
         timestamp=timestamp(1),
     )
     append_tool_fixture(sessions.create("coder", session_id="tool-substring"), target)
+    await catch_up_keyword_index(sessions)
 
     page = await backend(tmp_path, sessions).search_page(request("needle", roles=("tool",)))
 
@@ -255,7 +262,7 @@ async def test_large_canonical_fallback_reports_partial_instead_of_false_empty(
         [target]
         + [ChatMessage.user(f"filler {day}", timestamp=timestamp(day)) for day in range(2, 8)]
     )
-    _without_integrated_fts(monkeypatch)
+    _without_index_proof(monkeypatch, sessions)
 
     page = await backend(tmp_path, sessions).search_page(request("hiddenneedle"))
 
@@ -281,7 +288,7 @@ async def test_fallback_reason_names_the_scan_order_actually_used(
     sessions.create("coder", session_id="fallback-order").append_many(
         [ChatMessage.user(f"needle {day}", timestamp=timestamp(day)) for day in range(1, 8)]
     )
-    _without_integrated_fts(monkeypatch)
+    _without_index_proof(monkeypatch, sessions)
 
     page = await backend(tmp_path, sessions).search_page(request("needle", order=order))
 
@@ -300,7 +307,7 @@ async def test_fts_fallback_preserves_original_selection_snapshot(
 ) -> None:
     sessions.create("coder", session_id="one").append(ChatMessage.user("needle"))
     recall = backend(tmp_path, sessions)
-    _without_integrated_fts(monkeypatch)
+    _without_index_proof(monkeypatch, sessions)
 
     first = await recall.search_page(request("needle", limit=1))
     continued = await recall.search_page(
@@ -322,24 +329,28 @@ async def test_fts_continuation_enforces_the_original_search_method(
         ]
     )
     recall = backend(tmp_path, sessions)
+    await catch_up_keyword_index(sessions)
     first = await recall.search_page(request("needle", limit=1))
     assert first.has_more
     assert first.hits[0].text == "needle"
-    _without_integrated_fts(monkeypatch)
+    _without_index_proof(monkeypatch, sessions)
     with pytest.raises(RecallSearchError, match="source changed"):
         await recall.search_page(
             request("needle", limit=1, offset=1, snapshot_id=first.snapshot_id)
         )
 
 
-async def test_message_search_keeps_no_derived_index(
+async def test_message_search_uses_the_sessions_index_without_opening_a_passage_index(
     tmp_path: Path, sessions: ChatSessionManager
 ) -> None:
     sessions.create("coder", session_id="one").append(
-        ChatMessage.user("Integrated message search", timestamp=timestamp(1))
+        ChatMessage.user("Keyword message search", timestamp=timestamp(1))
     )
+    await catch_up_keyword_index(sessions)
 
-    page = await backend(tmp_path, sessions).search_page(request("integrated"))
+    page = await backend(tmp_path, sessions).search_page(request("keyword"))
 
     assert [hit.session_id for hit in page.hits] == ["one"]
+    assert not page.degraded
+    assert (tmp_path / "session-search.db").is_file()
     assert not (tmp_path / "recall").exists()

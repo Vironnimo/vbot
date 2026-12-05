@@ -146,6 +146,8 @@ def _steps(runtime: Runtime) -> Iterator[_Step]:
     if (archive := runtime._archive) is not None:
         # A purge in progress ends before its next Session; the next start continues it.
         yield _Step("archive_retention", archive.stop, archive.aclose)
+    if (sessions := runtime._chat_sessions) is not None:
+        yield _Step("session_space_reclaim", None, sessions.stop_space_reclaim)
     if (config_backups := runtime._config_backups) is not None:
         # The last check backs up a configuration changed since the previous one.
         yield _Step("config_backups", config_backups.stop, config_backups.aclose)

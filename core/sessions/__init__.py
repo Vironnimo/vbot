@@ -42,7 +42,7 @@ if TYPE_CHECKING:
         ArchiveTree,
     )
     from core.sessions._io import SessionWriteLeaseScope
-    from core.sessions._store_schema import session_database_spec
+    from core.sessions._store_schema import compact_session_database, session_database_spec
     from core.sessions._takeovers import (
         TAKEOVER_TASK_INPUT_PREFIX,
         PendingSessionTakeover,
@@ -158,6 +158,7 @@ _EXPORT_MODULES = {
     "BootstrapRunReceipt": "core.sessions._types",
     "BOOTSTRAP_WORK_ID_PREFIX": "core.sessions._types",
     "session_database_spec": "core.sessions._store_schema",
+    "compact_session_database": "core.sessions._store_schema",
     "AGENT_DEFAULT_PROJECT": "core.sessions._types",
     "ARCHIVE_ENTRIES_DIR": "core.sessions._archive_types",
     "ARCHIVE_KINDS": "core.sessions._archive_types",
@@ -299,6 +300,7 @@ __all__ = [
     "BootstrapRunReceipt",
     "BOOTSTRAP_WORK_ID_PREFIX",
     "session_database_spec",
+    "compact_session_database",
     "ARCHIVE_ENTRIES_DIR",
     "ARCHIVE_KIND_AGENT",
     "ARCHIVE_KIND_FILES",

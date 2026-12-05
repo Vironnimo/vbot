@@ -135,11 +135,11 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger("vbot.database")
 
 SNAPSHOT_HEALTH_FILE_NAME = "health.json"
+#: Operator snapshots have their own count and byte limits.
 SNAPSHOT_KEEP_COUNT = 5
-#: Retention's byte budget. It never prunes below :data:`SNAPSHOT_KEEP_MINIMUM`
-#: snapshots, so a Session history that outgrows the budget still keeps a fallback.
 SNAPSHOT_KEEP_BYTES = 10 * 1024 * 1024 * 1024
 SNAPSHOT_KEEP_MINIMUM = 2
+SNAPSHOT_UPDATE_KEEP_COUNT = 2
 SNAPSHOT_RESERVE_BYTES = 64 * 1024 * 1024
 
 
@@ -248,14 +248,18 @@ def read_retained_snapshot_members[Result](
     """Read one owner's member from every retained snapshot without changing it.
 
     A resource collector uses these copies as additional roots. Hold the
-    operation lock so publication/pruning cannot race the inventory, and fail
-    closed on an unreadable or malformed published snapshot. This is not a
-    restore verification: immutable published copies were verified at capture;
-    the read checks identity and schema, without rehashing every database.
+    operation lock so publication/pruning cannot race the inventory. Defer
+    collection while a private update checkpoint can still hold references, or
+    a published snapshot is unreadable or malformed. The read checks identity
+    and schema of immutable verified copies without rehashing every database.
     """
+    from core.database._update_checkpoint import list_raw_update_checkpoints
+
     validate_database_name(name)
     results: list[Result] = []
     with operation_lock(data_dir):
+        if list_raw_update_checkpoints(data_dir):
+            raise DatabaseUnavailableError("an update checkpoint is waiting for finalization")
         try:
             children = list(snapshot_root(data_dir).iterdir())
         except FileNotFoundError:
@@ -478,6 +482,7 @@ def create_data_snapshot(
     barrier: SnapshotBarrier | None = None,
     retain_as: str | None = None,
     reuse_unchanged: bool = False,
+    update_checkpoint: bool = False,
 ) -> Path | None:
     """Capture, verify and atomically publish one snapshot of the durable data.
 
@@ -495,7 +500,10 @@ def create_data_snapshot(
     ``reuse_unchanged`` is offline only: when the newest snapshot can match,
     confirm the source fingerprint and verify its copies before reusing it.
     Any reused snapshot is claimed for ``retain_as``.
+    ``update_checkpoint`` gives a fresh update copy its own retention policy.
     """
+    from core.database._update_checkpoint import raw_update_work_root
+
     data_dir = Path(data_dir)
     if not reason or not reason.strip():
         raise ValueError("snapshot reason must be non-empty")
@@ -525,7 +533,7 @@ def create_data_snapshot(
             return None
         # Under the lock every staging is a killed attempt's: its space comes
         # back before a verified snapshot has to make room.
-        remove_staging_locked(data_dir, snapshot_root=root)
+        remove_staging_locked(data_dir, snapshot_roots=(root, raw_update_work_root(data_dir)))
         missing = describe_missing_databases(data_dir, marker)
         if missing is not None:
             _record_snapshot_health(data_dir, "degraded", reason=missing)
@@ -630,6 +638,7 @@ def create_data_snapshot(
             documents=documents,
             source_fingerprint=source_fingerprint,
             source_layout=source.layout if source is not None else None,
+            update_checkpoint=update_checkpoint,
         )
         _write_manifest(partial / SNAPSHOT_MANIFEST_NAME, manifest)
         fsync_dir(partial)
@@ -732,15 +741,21 @@ def _compare_offline_snapshot(
 
 
 def remove_interrupted_staging(data_dir: Path) -> None:
-    """Remove the staging that killed snapshots, restores and database creations left.
+    """Remove staging left by interrupted snapshots, checkpoints, restores and creations.
 
     Every Runtime start calls it, so such copies never outlast the next start;
     every snapshot does the same before it makes room. Raises
     ``DatabaseUnavailableError`` while the operation lock is busy or unavailable.
     """
+    from core.database._update_checkpoint import raw_update_work_root
+    from core.database._update_finalization import remove_interrupted_finalization
+
     data_dir = Path(data_dir)
     with operation_lock(data_dir):
-        remove_staging_locked(data_dir, snapshot_root=snapshot_root(data_dir))
+        remove_staging_locked(
+            data_dir, snapshot_roots=(snapshot_root(data_dir), raw_update_work_root(data_dir))
+        )
+    remove_interrupted_finalization(data_dir)
 
 
 def remove_retired_document_copies(data_dir: Path, patterns: Iterable[str]) -> int:
@@ -753,6 +768,10 @@ def remove_retired_document_copies(data_dir: Path, patterns: Iterable[str]) -> i
     copies were deleted. Raises ``DatabaseUnavailableError`` while the operation
     lock is busy or a snapshot cannot be listed.
     """
+    from core.database._update_finalization import (
+        remove_retired_checkpoint_document_copies_locked,
+    )
+
     selected = tuple(patterns)
     if not selected or any(
         pattern in json_documents.SNAPSHOT_DOCUMENTS.values() for pattern in selected
@@ -761,6 +780,9 @@ def remove_retired_document_copies(data_dir: Path, patterns: Iterable[str]) -> i
     data_dir = Path(data_dir)
     removed = 0
     with operation_lock(data_dir):
+        # A published snapshot can still have a private raw half. Persist its
+        # redactions before deleting any corresponding published document.
+        removed += remove_retired_checkpoint_document_copies_locked(data_dir, selected)
         for child in _published_children(data_dir):
             documents = child / DOCUMENTS_DIRECTORY_NAME
             try:
@@ -775,7 +797,8 @@ def remove_retired_document_copies(data_dir: Path, patterns: Iterable[str]) -> i
                 if json_documents.is_snapshot_document_path(path):
                     continue
                 copy = documents.joinpath(*path.split("/"))
-                copy.unlink(missing_ok=True)
+                remove_tree(copy, within=documents)
+                fsync_dir(copy.parent)
                 directories.add(copy.parent)
                 removed += 1
             for directory in sorted(directories, key=lambda item: len(item.parts), reverse=True):
@@ -786,84 +809,95 @@ def remove_retired_document_copies(data_dir: Path, patterns: Iterable[str]) -> i
     return removed
 
 
-def _make_room(data_dir: Path, needed: int) -> bool:
-    """Whether ``needed`` bytes fit beside the reserve, removing the oldest snapshots for them.
-
-    A new snapshot is worth more than the oldest retained one, so a full disk
-    never blocks a snapshot (and the update that takes it) while older ones
-    could give way. The newest snapshot always stays. Raises ``OSError`` when
-    the free space cannot be read or a snapshot cannot be removed.
-    """
-    root = snapshot_root(data_dir)
-    retained = retained_snapshot_ids(data_dir)
-    if shutil.disk_usage(root).free >= needed + SNAPSHOT_RESERVE_BYTES:
-        return True
-    try:
-        children = _published_children(data_dir)
-    except DatabaseUnavailableError:
-        return False
-    oldest_first = sorted(
+def _retention_entries(data_dir: Path) -> list[tuple[Path, SnapshotManifest]]:
+    return sorted(
         (
             (child, manifest)
-            for child in children
+            for child in _published_children(data_dir)
             if (manifest := _shallow_manifest(data_dir, child)) is not None
         ),
         key=lambda item: (item[1].created_instant(), item[1].snapshot_id),
+        reverse=True,
     )
+
+
+def _latest_update_snapshot_ids(entries: list[tuple[Path, SnapshotManifest]]) -> set[str]:
+    updates = [manifest.snapshot_id for _, manifest in entries if manifest.update_checkpoint]
+    return set(updates[:SNAPSHOT_UPDATE_KEEP_COUNT])
+
+
+def _make_room(
+    data_dir: Path, needed: int, *, reclaim: bool = True, space_at: Path | None = None
+) -> bool:
+    """Keep enough space beside the reserve, optionally reclaiming older snapshots.
+
+    The latest verified snapshot, last two update checkpoints and every claim
+    stay protected. Deferred raw capture checks its own volume without reclaiming
+    published copies.
+    Raises ``OSError`` when capacity cannot be checked or reclaimed.
+    """
+    root = snapshot_root(data_dir)
+    capacity_path = space_at if space_at is not None else root
+    retained = retained_snapshot_ids(data_dir)
+    required = needed + SNAPSHOT_RESERVE_BYTES
+    if shutil.disk_usage(capacity_path).free >= required:
+        return True
+    if not reclaim:
+        return False
+    try:
+        entries = _retention_entries(data_dir)
+    except DatabaseUnavailableError:
+        return False
+    if not entries:
+        return False
+    retained |= _latest_update_snapshot_ids(entries)
+    retained.add(entries[0][1].snapshot_id)
     removed: list[str] = []
     try:
-        while shutil.disk_usage(root).free < needed + SNAPSHOT_RESERVE_BYTES:
-            if len(oldest_first) <= 1:
-                return False
-            removable = next(
-                (
-                    index
-                    for index, (_, item) in enumerate(oldest_first[:-1])
-                    if item.snapshot_id not in retained
-                ),
-                None,
-            )
-            if removable is None:
-                return False
-            child, manifest = oldest_first.pop(removable)
+        for child, manifest in reversed(entries):
+            if manifest.snapshot_id in retained:
+                continue
             remove_tree(child, within=root)
             removed.append(manifest.snapshot_id)
+            if shutil.disk_usage(capacity_path).free >= required:
+                return True
     finally:
         if removed:
             _LOGGER.info(
                 "Removed the oldest data snapshots to make room for a new one (snapshots=%s)",
                 ",".join(removed),
             )
-    return True
+    return False
 
 
 def _prune_snapshots(data_dir: Path, *, protected_snapshot: Path) -> None:
-    """Apply count and byte retention around the snapshot just published."""
+    """Apply update and operator retention after a verified publication."""
     retained_ids = retained_snapshot_ids(data_dir)
     try:
-        children = _published_children(data_dir)
+        entries = _retention_entries(data_dir)
     except DatabaseUnavailableError:
         return
-    entries = [
-        (child, manifest)
-        for child in children
-        if (manifest := _shallow_manifest(data_dir, child)) is not None
-    ]
     protected = next((manifest for child, manifest in entries if child == protected_snapshot), None)
     if protected is None:
         return
-    others = sorted(
-        ((child, manifest) for child, manifest in entries if child != protected_snapshot),
-        key=lambda item: (item[1].created_instant(), item[1].snapshot_id),
-        reverse=True,
-    )
-    total = protected.total_size
-    retained = 1
+    retained_ids |= _latest_update_snapshot_ids(entries)
+    retained_ids.add(protected.snapshot_id)
+    kept_operator = [
+        manifest
+        for _, manifest in entries
+        if not manifest.update_checkpoint and manifest.snapshot_id in retained_ids
+    ]
+    total = sum(manifest.total_size for manifest in kept_operator)
+    retained = len(kept_operator)
     root = snapshot_root(data_dir)
-    for child, manifest in others:
+    for child, manifest in entries:
+        if manifest.snapshot_id in retained_ids:
+            continue
         over_budget = total + manifest.total_size > SNAPSHOT_KEEP_BYTES
-        if manifest.snapshot_id not in retained_ids and (
-            retained >= SNAPSHOT_KEEP_COUNT or (over_budget and retained >= SNAPSHOT_KEEP_MINIMUM)
+        if (
+            manifest.update_checkpoint
+            or retained >= SNAPSHOT_KEEP_COUNT
+            or (over_budget and retained >= SNAPSHOT_KEEP_MINIMUM)
         ):
             with suppress(OSError):
                 remove_tree(child, within=root)

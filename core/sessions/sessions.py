@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import builtins
 import json
 from collections.abc import Callable, Mapping, Sequence
@@ -21,6 +22,7 @@ from core.sessions._metadata import (
 )
 from core.sessions._run_persistence import SessionRunPersistence
 from core.sessions._search_request import SessionSearchRequest
+from core.sessions._space_reclaim import reclaim_session_space
 from core.sessions._takeovers import PendingSessionTakeover, SessionTakeover
 from core.sessions._types import (
     AGENT_DEFAULT_PROJECT,
@@ -84,10 +86,16 @@ class ChatSessionManager:
         *,
         store_path: Path | None = None,
         secrets: SecretStore | None = None,
+        maintain_search: bool = True,
     ) -> None:
         self.data_dir = data_dir
-        self._store = store or SessionStore(store_path or data_dir / "sessions.db", secrets=secrets)
+        self._store = store or SessionStore(
+            store_path or data_dir / "sessions.db",
+            secrets=secrets,
+            maintain_search=maintain_search,
+        )
         self._owns_store = store is None
+        self._space_reclaim: asyncio.Task[None] | None = None
         self._archive_ledger = SessionArchiveLedger(self._store)
         self._completion_read_callbacks: list[Callable[[SessionAddress, str], None]] = []
         self._write_locks = _SessionWriteLocks()
@@ -109,9 +117,28 @@ class ChatSessionManager:
         )
 
     def close(self) -> None:
+        if self._space_reclaim is not None:
+            self._space_reclaim.cancel()
         self._write_locks.clear()
         if self._owns_store:
             self._store.close()
+
+    def start_space_reclaim(self) -> None:
+        if self._space_reclaim is not None:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._space_reclaim = loop.create_task(
+            reclaim_session_space(self.database), name="sessions-space-reclaim"
+        )
+
+    async def stop_space_reclaim(self) -> None:
+        if self._space_reclaim is not None:
+            task, self._space_reclaim = self._space_reclaim, None
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
     @property
     def database(self) -> Database:

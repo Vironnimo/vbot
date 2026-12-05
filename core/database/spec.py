@@ -30,6 +30,7 @@ TRAILING_CAPTURE: SnapshotCapture = "trailing"
 APPLICATION_IDS: Mapping[str, int] = MappingProxyType(
     {
         "sessions": 0x56425353,  # VBSS
+        "session_search": 0x56425349,  # VBSI
         "decisions": 0x56424443,  # VBDC
         "channels": 0x56424348,  # VBCH
         "provider_usage": 0x56425055,  # VBPU
@@ -100,6 +101,9 @@ class DatabaseSpec:
     statement, for example to load a SQLite extension its tables or queries need;
     it must not write.
 
+    ``incremental_vacuum`` opts new files into SQLite incremental reclamation
+    before the first schema write and permits explicit offline compaction.
+
     Canonical databases live at :func:`canonical_database_path` for their name
     and are registered in the data directory's marker. Disposable databases
     declare ``projection_version`` and are discarded and rebuilt on mismatch.
@@ -127,6 +131,7 @@ class DatabaseSpec:
     projection_version: int | None = None
     connection_setup: Callable[[sqlite3.Connection], None] | None = None
     snapshot_capture: SnapshotCapture = HELD_CAPTURE
+    incremental_vacuum: bool = False
 
     def __post_init__(self) -> None:
         validate_database_name(self.name)

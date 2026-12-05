@@ -57,23 +57,19 @@ Sub-Agent children store their Parent's public address, so `move` retargets thei
 
 `_store_operations.apply_edit` (one transaction, 60s transcript budget):
 1. Validate: the replacement contains a User Message and only appendable roles; the target is the newest current User entry whose id is `target_message_id` (the same position Chat previews; public Message ids need not be unique), and `_store_timeline._editable` holds (plain text, no named sender, after the latest current Agent takeover). A `run_id` must name a running non-inherited Run of this Session.
-2. Collect FTS candidates: own non-superseded entries at or after the target, plus superseded entries of the inherited ranges the edit removes (their search membership may hang on this Session's lineage). Forget them.
-3. Supersede own non-superseded entries at or after the target at `marker_seq` (the current `next_seq`), then `truncate` the lineage at the target (segments starting at or after it are deleted, longer ones shortened). `fork_point_seq` does not change.
-4. Insert the `history_edit` marker at `marker_seq`, superseded at its own seq; set `next_seq` and `cursor_floor_seq` to `marker_seq + 1`, so every earlier cursor stops continuing.
-5. Append the replacement Messages, then re-index the candidates; only entries some view still holds return.
-6. Record `seen_skills` if given; the prompt-cache affinity id stays.
-7. If no current User entry precedes the target, clear `auto_title` and `auto_title_initialized` (no title callback).
-8. Return the complete own audit and current view; `ChatSession.apply_edit` then drops its Skill activation cache.
+2. Supersede own non-superseded entries at or after the target at `marker_seq` (the current `next_seq`), then `truncate` the lineage at the target. Segments starting at or after it are deleted and longer ones shortened. `fork_point_seq` stays in place. The canonical triggers record entries whose search membership could change.
+3. Insert the superseded `history_edit` marker at `marker_seq` and advance `next_seq` and `cursor_floor_seq` to `marker_seq + 1`, so every earlier cursor stops continuing.
+4. Append the replacement Messages and record `seen_skills` if given. The prompt-cache affinity id stays.
+5. If no current User entry precedes the target, clear `auto_title` and `auto_title_initialized` without firing the title callback.
+6. Return the complete own audit and current view. `ChatSession.apply_edit` then drops its Skill activation cache.
 
 ## Delete
 
 `delete` removes one live generation and everything it owns after giving every descendant materialized copies of what it inherited (`delete_session`); its idle live review forks go first, newest first; it rejects owner-managed Sessions.
 
 `delete_session(connection, session_key)` is the only way a `sessions` row is removed (`delete`; `delete_temporary_group` and an archive purge's `purge_next_session`, which both delete the newest `session_key` first, so a fork inside the group or entry goes before its source and never receives copies only to be deleted); `session_lineage.ancestor_key` is `ON DELETE RESTRICT`, so a plain row delete fails while any descendant inherits from the Session. `_detach_session` (`_store_mutations.py`) runs first:
-1. Forget the FTS rows of all the Session's entries while their membership is still readable.
-2. For the Session's own inherited ranges, collect superseded entries whose membership may hang on its lineage and forget them.
-3. For each descendant segment that names this Session (`session_lineage_by_ancestor`), live or archived alike, so purging an archived ancestor leaves every descendant whole: `copy_entries` gives the descendant its own copies of the entries that segment admits (same `seq` and id, new keys, current; side rows, Tool calls with payloads, and referenced Runs), deletes the segment, indexes the copies, and bumps the descendant's `history_revision` and `state_revision`. Copied Runs are `inherited = 1` with `contributes_to_activity = 0` and no `end_entry_key` until their copied `run_summary` sets it; running ones and unfinished calls end `interrupted`.
-4. Delete the Session's own lineage rows and re-index the collected candidates.
+1. For each descendant segment that names this Session (`session_lineage_by_ancestor`), including archived descendants, give the descendant its own copies of the entries that segment admits. Copies keep seq and id and receive new keys. Delete the segment and advance the descendant's history and state revisions. Copied Runs are inherited and contribute no activity. Their copied summaries set the end entry, and running Runs and unfinished calls end interrupted.
+2. Delete the Session's own lineage rows. Canonical triggers record changed search keys for copies and superseded entries whose last admitting segment disappears.
 
 Then the `sessions` row is deleted (entries, Runs, side rows, prompt pins, seen Skills, Stream drafts and owned relations cascade; direct forks' `fork_parent_key` becomes NULL, so their `fork_source` disappears), and prompt blobs no other Session pins are deleted. Materialization raises each descendant's history revision and cursor revision floor: older cursors require a full read because stored ownership changed, even though seqs, ids and the audit fork point stay the same.
 

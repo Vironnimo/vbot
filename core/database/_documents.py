@@ -109,9 +109,15 @@ def _contained_file(root: Path, parts: list[str]) -> Path | None:
     return current
 
 
-def document_copy_path(snapshot_dir: Path, path: str) -> Path | None:
+def document_copy_path(
+    snapshot_dir: Path, path: str, *, include_unknown: bool = False
+) -> Path | None:
     """The snapshot copy of document ``path``, or ``None`` when it is absent or unsafe."""
-    if not json_documents.is_snapshot_document_path(path):
+    if not (
+        _is_relative_path(path)
+        if include_unknown
+        else json_documents.is_snapshot_document_path(path)
+    ):
         return None
     try:
         return _contained_file(Path(snapshot_dir) / DOCUMENTS_DIRECTORY_NAME, _parts(path))
@@ -163,12 +169,13 @@ def _is_relative_path(path: object) -> bool:
     return all(part and not part.startswith(".") for part in path.split("/"))
 
 
-def parse_documents(payload: object) -> dict[str, DocumentMember]:
+def parse_documents(payload: object, *, include_unknown: bool = False) -> dict[str, DocumentMember]:
     """Parse the manifest's document set; malformed is corrupt.
 
     Every entry needs its known fields; unknown fields are ignored. A well-formed
     path of a document this vBot does not know (a newer vBot added it) is left
-    out, so this vBot neither verifies nor restores it.
+    out, so this vBot neither verifies nor restores it. A private raw checkpoint
+    keeps all entries so its finalizer can account for files retired during the update.
     """
     if not isinstance(payload, dict):
         raise DatabaseCorruptError("snapshot manifest has an invalid document set")
@@ -185,7 +192,7 @@ def parse_documents(payload: object) -> dict[str, DocumentMember]:
             raise DatabaseCorruptError(f"snapshot document {path} has an invalid file_size")
         if not isinstance(digest, str) or _HEX64_PATTERN.fullmatch(digest) is None:
             raise DatabaseCorruptError(f"snapshot document {path} has an invalid sha256")
-        if json_documents.is_snapshot_document_path(path):
+        if include_unknown or json_documents.is_snapshot_document_path(path):
             members[path] = DocumentMember(path=path, file_size=size, sha256=digest)
     return members
 
@@ -263,12 +270,12 @@ def sync_documents(snapshot_dir: Path, members: Mapping[str, DocumentMember]) ->
 
 
 def verify_documents(
-    snapshot_dir: Path, members: Mapping[str, DocumentMember]
+    snapshot_dir: Path, members: Mapping[str, DocumentMember], *, include_unknown: bool = False
 ) -> dict[str, tuple[str, int]]:
     """Verify the copies and return the content digest and permissions each will restore."""
     verified: dict[str, tuple[str, int]] = {}
     for member in members.values():
-        copy = document_copy_path(snapshot_dir, member.path)
+        copy = document_copy_path(snapshot_dir, member.path, include_unknown=include_unknown)
         if copy is None:
             raise DatabaseCorruptError(f"snapshot document {member.path} is missing")
         try:

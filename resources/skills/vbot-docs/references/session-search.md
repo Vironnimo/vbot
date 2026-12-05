@@ -29,7 +29,7 @@ vbot session search <agent> <session-id> --query "<words to find>"
 
 Use the script below for substring searches, generation-bound exact Results from its search hits, or all resultless Tool declarations. Normal transcripts and activity reads use the CLI above.
 
-The script `scripts/sessions.py` of this Skill reads the Session database read-only on the server's computer. Run it with `python`; replace `<skill-directory>` with the directory the `skill` Tool reported when it loaded this Skill. Its first output line is a summary; each further line is one JSON object.
+The script `scripts/sessions.py` of this Skill reads the Session database read-only on the server's computer. Use Python 3.14 or later with Zstd support to read compressed Session text. Replace `<skill-directory>` with the directory the `skill` Tool reported when it loaded this Skill. The first output line is a summary. Each further line is one JSON object.
 
 ```bash
 python <skill-directory>/scripts/sessions.py transcript

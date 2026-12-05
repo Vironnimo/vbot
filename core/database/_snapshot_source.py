@@ -16,6 +16,8 @@ from core.database.errors import DatabaseUnavailableError
 from core.database.marker import marker_path, read_marker
 from core.database.spec import canonical_relative_path
 
+SNAPSHOT_DATABASE_SUFFIXES = ("", "-wal", "-journal")
+
 
 class _SourceFile(NamedTuple):
     size: int
@@ -35,7 +37,7 @@ def _state(data_dir: Path) -> SourceState:
     for name in marker.databases if marker is not None else ():
         relative = canonical_relative_path(name).as_posix()
         paths.add(relative)
-        journals.update(relative + suffix for suffix in ("-wal", "-journal"))
+        journals.update(relative + suffix for suffix in SNAPSHOT_DATABASE_SUFFIXES[1:])
     paths.update(journals)
     paths.update(json_documents.snapshot_document_paths(data_dir))
     result: SourceState = {}

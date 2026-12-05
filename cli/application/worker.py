@@ -1,15 +1,16 @@
 """Restartable update transaction. Never a child owned by the vBot Runtime.
 
-Data safety: after the previous server stopped, the worker takes the
-pre-update data snapshot offline and keeps it in memory, bound to this
-operation. The worker runs the previous version's code, which wrote the data,
-so its canonical database declarations record and verify owner facts. If the
+Data safety: after the previous server stopped, the worker durably captures
+the pre-update checkpoint under server-start exclusion. The worker runs the
+previous version's code, which wrote the data, so its canonical database
+declarations record and verify owner facts. If the
 candidate then fails its verification start, the snapshot is restored
 automatically only when the kernel proves nothing but the candidate wrote
 since (``core.database.update_rollback``) and no other server runs on the
 data directory. Otherwise nothing is restored and the outcome says so. A
 snapshot is never restored after the candidate verified, nor while recovering
-an interrupted operation.
+an interrupted operation. Compatible normal updates can complete with a raw
+checkpoint, whose independent copies are verified after the server returns.
 """
 
 from __future__ import annotations
@@ -21,11 +22,12 @@ import os
 import time
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
+from dataclasses import replace
 from pathlib import Path
 
 import psutil  # type: ignore[import-untyped]
 
-from cli.application import preparation, processes
+from cli.application import preparation, processes, update_checkpoints
 from cli.application.packages import (
     OlderReleaseError,
     ReleaseOfferChangedError,
@@ -59,6 +61,7 @@ from core.database import (
     read_maintenance,
     restore_update_snapshot,
 )
+from core.utils.file_status import exists_strict
 from core.utils.server_control import (
     live_server_ports,
     offline_data_change,
@@ -169,19 +172,29 @@ def _database_specs(data_dir: Path) -> tuple[DatabaseSpec, ...]:
     return canonical_database_specs(data_dir)
 
 
-def take_update_snapshot(install: Installation, operation: Operation) -> UpdateSnapshot | None:
-    """Snapshot the stopped server's data for this operation, or raise ``ApplicationError``."""
+def take_update_snapshot(
+    install: Installation, operation: Operation, *, deferred: bool
+) -> UpdateSnapshot | None:
+    """Capture the stopped server's data and save the exact recovery id before startup."""
     data_dir = _data_dir(install)
     running = _live_servers(data_dir)
     if running is not None:
         raise ApplicationError(f"The data snapshot needs a stopped server, but {running}")
     try:
-        snapshot = create_update_snapshot(
-            data_dir,
-            operation_id=operation.id,
-            specs=_database_specs(data_dir),
-            retain_as=operation.id,
-        )
+        snapshot = None
+        if exists_strict(data_dir):
+            with offline_data_change(data_dir):
+                capture = create_update_snapshot
+                if deferred:
+                    from core.database.update_rollback import capture_update_checkpoint
+
+                    capture = capture_update_checkpoint
+                snapshot = capture(
+                    data_dir,
+                    operation_id=operation.id,
+                    specs=_database_specs(data_dir),
+                    retain_as=operation.id,
+                )
         operation.data_snapshot = snapshot.snapshot_id if snapshot is not None else None
         operation.save(install)
         return snapshot
@@ -246,14 +259,23 @@ def roll_back_data(
 def _restore_failed_candidate_data(
     data_dir: Path, operation: Operation, snapshot: UpdateSnapshot
 ) -> str:
+    from core.database.update_rollback import data_stamp, describe_change
+
     snapshot_id = snapshot.snapshot_id
     not_restored = (
         f"The data snapshot {snapshot_id} was not restored automatically: {{reason}}; "
         "the data may still hold changes made by the new version."
     )
+    after_candidate = None
     try:
-        change = data_changed_since(data_dir, snapshot)
-    except DatabaseError:
+        if snapshot.raw:
+            after_candidate = data_stamp(data_dir)
+            change = describe_change(snapshot.stamp, after_candidate)
+        else:
+            change = data_changed_since(data_dir, snapshot)
+    except DatabaseError as exc:
+        if snapshot.raw:
+            raise _restore_conflict(snapshot_id, str(exc), kind="pre-update") from exc
         change = "the data could not be compared"
     if change is None:
         _LOGGER.info(
@@ -263,6 +285,27 @@ def _restore_failed_candidate_data(
             snapshot_id,
         )
         return f"The new version left the data unchanged; snapshot {snapshot_id} was not needed."
+    if snapshot.raw:
+        from core.database._update_finalization import finalize_update_snapshot
+
+        try:
+            manifest = finalize_update_snapshot(
+                data_dir,
+                snapshot_id,
+                specs=_database_specs(data_dir),
+                expected_raw_hashes=snapshot.member_hashes,
+            )
+        except (DatabaseError, OSError, ValueError) as exc:
+            raise ApplicationError(
+                f"The new version failed its startup check ({operation.error}). "
+                f"The pre-update checkpoint {snapshot_id} could not be verified and no restore "
+                f"started: {exc}. Inspect the preserved data with `vbot data-store status`"
+            ) from exc
+        snapshot = replace(
+            snapshot,
+            raw=False,
+            member_hashes={name: member.sha256 for name, member in manifest.members.items()},
+        )
     try:
         if operation.data_restore_started:
             # This operation deliberately retired newer database registrations.
@@ -270,7 +313,6 @@ def _restore_failed_candidate_data(
             # the captured safety snapshot restores them through operator restore.
             from core.database.recovery import restore_data_snapshot
             from core.database.snapshots import snapshot_root
-            from core.database.update_rollback import data_stamp, describe_change
 
             before_recovery = data_stamp(data_dir)
 
@@ -290,8 +332,29 @@ def _restore_failed_candidate_data(
                 cause="failed user-selected application rollback",
                 before_restore=admit_recovery,
             )
-        else:
+        elif after_candidate is None:
             restore_update_snapshot(data_dir, snapshot, specs=_database_specs(data_dir))
+        else:
+
+            def admit_deferred_restore() -> None:
+                # Compaction is independent of the live data lock. Prove that
+                # nobody changed the data before applying the verified snapshot.
+                assert after_candidate is not None
+                try:
+                    refusal = _live_servers(data_dir) or describe_change(
+                        after_candidate, data_stamp(data_dir)
+                    )
+                except DatabaseError as exc:
+                    raise _restore_conflict(snapshot_id, str(exc), kind="pre-update") from exc
+                if refusal is not None:
+                    raise _restore_conflict(snapshot_id, refusal, kind="pre-update")
+
+            restore_update_snapshot(
+                data_dir,
+                snapshot,
+                specs=_database_specs(data_dir),
+                before_restore=admit_deferred_restore,
+            )
     except UpdateRollbackRefusedError as exc:
         _log_data_kept(operation, snapshot_id, str(exc))
         return not_restored.format(reason=str(exc))
@@ -409,6 +472,14 @@ def recover_interrupted(install: Installation, operation: Operation) -> bool:
     """
     if operation.phase not in {"stopping", "activating", "verifying"}:
         return False
+    if (
+        install.owns_server
+        and operation.data_snapshot is None
+        and exists_strict(_data_dir(install))
+    ):
+        # A crash can land after durable checkpoint publication but before the
+        # application's pointer write. Recovery still reports the exact evidence.
+        operation.data_snapshot = find_update_snapshot(_data_dir(install), operation.id)
     if operation.data_restore_started and operation.phase != "verifying":
         operation.transition(
             install,
@@ -489,9 +560,8 @@ def execute(install: Installation, operation: Operation) -> None:
         rollback_point = require_rollback_target(
             install, source=operation.rollback_source, restore_snapshot=operation.restore_snapshot
         )
-    operation.previous_label = version_label(
-        read_json(install.version() / "release.json", limit=32 * 1024**2)
-    )
+    active_release = read_json(install.version() / "release.json", limit=32 * 1024**2)
+    operation.previous_label = version_label(active_release)
 
     def progress(message: str, target: str | None = None) -> None:
         if target is not None:
@@ -564,7 +634,6 @@ def execute(install: Installation, operation: Operation) -> None:
         # updates re-enter here as well. Automatic recovery of a failed forward
         # update can still restart its original pre-feature baseline.
         require_access_compatible_release(candidate_release, install.access)
-        active_release = read_json(install.version() / "release.json", limit=32 * 1024**2)
         if (
             operation.rollback
             or operation.release_version is not None
@@ -590,6 +659,12 @@ def execute(install: Installation, operation: Operation) -> None:
         return
     update_snapshot: UpdateSnapshot | None = None
     if install.owns_server:
+        # A previously retained source may leave the installation after this
+        # switch, and an older target may collect attachments at verification.
+        # Settle earlier checkpoints while the current server is still running.
+        if update_checkpoints.has_pending(install):
+            progress("Verifying a saved recovery checkpoint")
+        update_checkpoints.settle_before_switch(install)
         # One classification decides the server's part: only a running server is
         # stopped, and only a server that ran is started again.
         state = processes.server_state(install, version_id=operation.previous_version)
@@ -625,7 +700,17 @@ def execute(install: Installation, operation: Operation) -> None:
         # before using it to guard a candidate start or a selected data restore.
         operation.transition(install, "stopping", "Saving a recovery snapshot of the data")
         try:
-            update_snapshot = take_update_snapshot(install, operation)
+            update_snapshot = take_update_snapshot(
+                install,
+                operation,
+                deferred=(
+                    state == "running"
+                    and not operation.rollback
+                    and operation.release_version is None
+                    and update_checkpoints.supported(active_release)
+                    and update_checkpoints.supported(candidate_release)
+                ),
+            )
         except ApplicationError as exc:
             keep_previous(install, operation, str(exc))
             return
@@ -820,16 +905,7 @@ def run(install: Installation, operation_id: str) -> None:
             if operation.phase == "completed":
                 retired = retire_unneeded(install)
             if operation.terminal and operation.phase != "needs_attention":
-                from cli.application.rollback import release_unused_snapshot_claims
-
-                try:
-                    release_unused_snapshot_claims(install)
-                except ApplicationError, DatabaseError, OSError, ValueError:
-                    _LOGGER.warning(
-                        "Kept application data snapshot claims after cleanup failed (operation=%s)",
-                        operation.id,
-                        exc_info=True,
-                    )
+                update_checkpoints.release_obsolete_claims(install, operation_locked=True)
     except Exception as exc:
         if not admitted:
             # No authoritative transaction was admitted; preserve its record.
@@ -842,6 +918,23 @@ def run(install: Installation, operation_id: str) -> None:
             "needs_attention" if attention else "failed",
             "Update did not complete; inspect the saved error and preserved versions",
         )
+    if (
+        admitted
+        and install.owns_server
+        and operation.phase in {"completed", "rolled_back", "failed"}
+        and operation.data_snapshot
+    ):
+        try:
+            # Startup has settled and the terminal record is visible to callers.
+            # This still uses the original version's database declarations.
+            update_checkpoints.finish_after_worker(install, operation)
+        except ApplicationError, DatabaseError, OSError, ValueError:
+            _LOGGER.warning(
+                "Deferred update checkpoint was kept for retry (operation=%s snapshot=%s)",
+                operation.id,
+                operation.data_snapshot,
+                exc_info=True,
+            )
     # Deleting takes a while and needs no lock: nothing can use a retired tree.
     remove_retired(install, retired)
 
@@ -852,6 +945,7 @@ def main(argv: list[str] | None = None) -> int:
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--operation")
     action.add_argument("--prepare")
+    action.add_argument("--finalize-checkpoint")
     args = parser.parse_args(argv)
     install = load_installation(args.root)
     from core.utils.logging import LogManager
@@ -860,6 +954,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.operation is not None:
             run(install, args.operation)
+        elif args.finalize_checkpoint is not None:
+            update_checkpoints.run(install, args.finalize_checkpoint)
         else:
             preparation.run(install, args.prepare)
     finally:

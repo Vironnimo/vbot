@@ -488,6 +488,8 @@ def test_fork_inherits_history_but_not_activity_or_a_stream_draft(manager) -> No
 
 
 def test_fork_titles_and_classifies_the_copy_in_its_one_write(manager, monkeypatch) -> None:
+    # The independent indexer acknowledges pending search changes in its own transaction.
+    manager._store._index.close()
     source = manager.create("coder", session_id="session-one")
     source.append(ChatMessage.user("hello"))
     manager.set_title(source.address, "Source title")

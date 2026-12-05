@@ -1,0 +1,137 @@
+"""When an update may move from its offline checkpoint to candidate startup."""
+
+from __future__ import annotations
+
+import hashlib
+import sqlite3
+import stat
+from contextlib import closing
+from pathlib import Path
+
+import pytest
+
+from core.database import (
+    DatabaseCorruptError,
+    DatabaseUnavailableError,
+    capture_update_checkpoint,
+    find_update_snapshot,
+    list_data_snapshots,
+    open_database,
+)
+from core.database import _snapshot_source as snapshot_source
+from core.database import _update_checkpoint as checkpoint_module
+from core.database._snapshot_retention import retained_snapshot_id
+from core.database.update_rollback import data_changed_since, has_raw_update_checkpoint
+from tests.core.database.database_test_support import add_note, notes_spec, write_document
+
+
+def _closed_database(data_dir: Path, name: str = "notes") -> Path:
+    spec = notes_spec(data_dir, name=name)
+    with closing(open_database(spec)) as database:
+        add_note(database, f"before update in {name}")
+    return spec.path
+
+
+@pytest.mark.durable
+def test_offline_capture_publishes_only_durable_private_bytes(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    notes = _closed_database(data_dir)
+    extension = _closed_database(data_dir, "ext.sample.data")
+    (data_dir / "settings.json").write_text('{"format_version": 1}\n', encoding="utf-8")
+    notes.chmod(0o400)
+    (data_dir / "settings.json").chmod(0o400)
+    Path(f"{extension}-wal").touch()
+    with monkeypatch.context() as patched:
+        patched.setattr(sqlite3, "connect", lambda *_a, **_kw: pytest.fail("must not open SQLite"))
+        patched.setattr(
+            snapshot_source, "_sha256", lambda *_a, **_kw: pytest.fail("must not rehash the source")
+        )
+        snapshot = capture_update_checkpoint(data_dir, operation_id="upd_raw")
+    assert snapshot is not None and snapshot.raw
+    raw = checkpoint_module.read_raw_update_checkpoint(data_dir, snapshot.snapshot_id)
+    assert raw is not None and raw.operation_id == snapshot.operation_id
+    directory = checkpoint_module.raw_update_checkpoint_path(data_dir, snapshot.snapshot_id)
+    for name, live in {"notes": notes, "ext.sample.data": extension}.items():
+        member = raw.members[name]
+        copy = directory / member.file
+        assert copy.read_bytes() == live.read_bytes()
+        assert snapshot.member_hashes[name] == hashlib.sha256(copy.read_bytes()).hexdigest()
+        assert stat.S_IMODE(copy.stat().st_mode) == stat.S_IMODE(live.stat().st_mode) == member.mode
+    settings = directory / "documents" / "settings.json"
+    assert stat.S_IMODE(settings.stat().st_mode) == raw.document_modes["settings.json"]
+    assert not list_data_snapshots(data_dir)
+    assert data_changed_since(data_dir, snapshot) is None
+    assert find_update_snapshot(data_dir, "upd_raw") == snapshot.snapshot_id
+    assert has_raw_update_checkpoint(data_dir, "upd_raw", snapshot.snapshot_id)
+    with pytest.raises(DatabaseCorruptError):
+        has_raw_update_checkpoint(data_dir, "upd_other", snapshot.snapshot_id)
+    assert checkpoint_module.raw_update_checkpoint_ids(data_dir) == {snapshot.snapshot_id}
+
+
+@pytest.mark.parametrize("reason", ["wal", "journal", "capacity"])
+def test_ineligible_raw_capture_uses_the_verified_path(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch, reason: str
+) -> None:
+    notes = _closed_database(data_dir)
+    if reason in {"wal", "journal"}:
+        with closing(sqlite3.connect(notes, isolation_level=None)) as connection:
+            if reason == "wal":
+                connection.execute("PRAGMA journal_mode=WAL")
+                connection.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)
+            else:
+                connection.execute("PRAGMA journal_mode=PERSIST")
+            connection.execute("UPDATE notes SET body = 'committed before update'")
+        assert Path(f"{notes}-{reason}").stat().st_size > 0
+    else:
+
+        def reserve(_data_dir: Path, needed: int, *, reclaim: bool, space_at: Path) -> bool:
+            assert space_at == checkpoint_module.raw_update_work_root(data_dir)
+            assert needed >= notes.stat().st_size * 2
+            assert not reclaim
+            return False
+
+        monkeypatch.setattr(checkpoint_module, "_make_room", reserve)
+    snapshot = capture_update_checkpoint(data_dir, operation_id="upd_eager")
+    assert snapshot is not None and not snapshot.raw
+    (verified,) = list_data_snapshots(data_dir)
+    assert verified.name == snapshot.snapshot_id
+    if reason != "capacity":
+        with closing(sqlite3.connect(verified / "notes.db")) as copy:
+            assert copy.execute("SELECT body FROM notes").fetchone() == ("committed before update",)
+    assert not checkpoint_module.raw_update_checkpoint_ids(data_dir)
+
+
+@pytest.mark.parametrize("failure", ["source changed", "interrupted publication"])
+def test_failed_raw_capture_cannot_be_used_and_discards_partial_data(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    _closed_database(data_dir)
+    write_document(data_dir, "settings.json", '{"format_version": 1}\n')
+    root = checkpoint_module.raw_update_work_root(data_dir)
+    root.mkdir()
+    abandoned = root / ".20261205T123400Z-a0b1c2d3.99.partial"
+    abandoned.mkdir()
+    (abandoned / "unfinished").write_bytes(b"unfinished checkpoint")
+    if failure == "source changed":
+        copy_database = checkpoint_module._copy_database_bytes
+
+        def change_during_copy(source: Path, requested: Path) -> tuple[int, str, int]:
+            copied = copy_database(source, requested)
+            write_document(data_dir, "settings.json", '{"format_version": 1, "theme": "light"}\n')
+            return copied
+
+        monkeypatch.setattr(checkpoint_module, "_copy_database_bytes", change_during_copy)
+    else:
+
+        def interrupted_publish(_partial: Path, final: Path, *, write_through: bool) -> None:
+            assert write_through
+            assert final.parent == root
+            assert retained_snapshot_id(data_dir, "upd_interrupted") == final.name
+            raise OSError("the directory could not be published")
+
+        monkeypatch.setattr(checkpoint_module, "replace_path", interrupted_publish)
+    with pytest.raises(DatabaseUnavailableError):
+        capture_update_checkpoint(data_dir, operation_id="upd_interrupted")
+    assert not list(root.iterdir())
+    assert find_update_snapshot(data_dir, "upd_interrupted") is None

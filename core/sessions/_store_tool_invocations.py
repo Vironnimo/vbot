@@ -7,6 +7,7 @@ import sqlite3
 
 from core.chat.errors import ChatSessionError
 from core.sessions import _store_values
+from core.sessions._store_compression import decode_payload
 from core.sessions._types import (
     SessionAddress,
     SessionToolInvocation,
@@ -217,7 +218,9 @@ def backfill(connection: sqlite3.Connection) -> None:
         "SELECT e.session_key, e.run_key, c.call_id, c.name, c.started_at, c.status, "
         "c.result_ok, c.error_code, c.duration_ms, c.result_entry_key, "
         "result.created_at, CASE WHEN c.result_ok IS NULL OR "
-        "(c.result_ok = 0 AND c.error_code IS NULL) THEN text.content END "
+        "(c.result_ok = 0 AND c.error_code IS NULL) THEN text.content END, "
+        "CASE WHEN c.result_ok IS NULL OR (c.result_ok = 0 AND c.error_code IS NULL) "
+        "THEN text.content_zstd END "
         "FROM tool_calls AS c JOIN entries AS e ON e.entry_key = c.entry_key "
         "JOIN sessions AS s ON s.session_key = e.session_key "
         "JOIN entries AS result ON result.entry_key = c.result_entry_key "
@@ -238,7 +241,7 @@ def backfill(connection: sqlite3.Connection) -> None:
             error_code = row[7]
             status = str(row[5])
             if result_ok is None or (result_ok is False and error_code is None):
-                observed_ok, observed_code = _outcome_evidence(row[11])
+                observed_ok, observed_code = _outcome_evidence(decode_payload(row[11], row[12]))
                 result_ok = observed_ok if result_ok is None else result_ok
                 error_code = error_code or observed_code
                 if result_ok is False and status == "completed":

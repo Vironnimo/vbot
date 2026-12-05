@@ -11,16 +11,22 @@ from pathlib import Path
 from typing import Any
 
 from core.providers.adapter import tool_result_text
+from core.sessions._store_compression import decode_payload
 from core.tools._patch_report import edit_outcome
 from core.tools.arguments import split_text_lines
+from scripts.tool_lab.sessions import compressed_column
 
 _HISTORY_SQL = """
 SELECT e.session_key, s.session_id, s.agent_id, r.run_id, e.seq, c.ordinal, e.created_at, e.model,
        c.name, c.result_ok, COALESCE(c.error_code, c.rejection_code) AS error_code,
        CASE WHEN c.name IN ('read', 'apply_patch', 'edit', 'write') THEN p.arguments_json END
          AS arguments_json,
+       CASE WHEN c.name IN ('read', 'apply_patch', 'edit', 'write') THEN {arguments_zstd} END
+         AS arguments_zstd,
        CASE WHEN c.name IN ('read', 'apply_patch', 'edit', 'write') THEN rt.content END
-         AS result
+         AS result,
+       CASE WHEN c.name IN ('read', 'apply_patch', 'edit', 'write') THEN {result_zstd} END
+         AS result_zstd
 FROM tool_calls AS c
 JOIN entries AS e ON e.entry_key = c.entry_key
 JOIN sessions AS s ON s.session_key = e.session_key
@@ -98,8 +104,14 @@ def session_histories(database: Path) -> Iterator[list[HistoryCall]]:
     connection = sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True)
     connection.row_factory = sqlite3.Row
     try:
+        query = _HISTORY_SQL.format(
+            arguments_zstd=compressed_column(
+                connection, "tool_call_payloads", "p", "arguments_json"
+            ),
+            result_zstd=compressed_column(connection, "entry_text", "rt", "content"),
+        )
         current: list[HistoryCall] = []
-        for row in connection.execute(_HISTORY_SQL):
+        for row in connection.execute(query):
             call = HistoryCall(
                 session_key=row["session_key"],
                 session_id=row["session_id"],
@@ -112,8 +124,8 @@ def session_histories(database: Path) -> Iterator[list[HistoryCall]]:
                 name=row["name"],
                 ok=None if row["result_ok"] is None else bool(row["result_ok"]),
                 error_code=row["error_code"],
-                arguments_json=row["arguments_json"],
-                result=row["result"],
+                arguments_json=decode_payload(row["arguments_json"], row["arguments_zstd"]),
+                result=decode_payload(row["result"], row["result_zstd"]),
             )
             if current and current[-1].session_key != call.session_key:
                 yield current

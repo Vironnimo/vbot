@@ -10,6 +10,8 @@ Offline fallback for status, credential reads/writes and unregister requires RPC
 
 `status` prefers the live `data_store.status` projection and falls back to an explicitly labeled local projection (`source: "local"`, kernel `data_store_status` with this vBot's specs from `core/runtime/databases.canonical_database_specs`) only for an unreachable loopback target; `maintenance` and `unavailable` exit non-zero for both sources. Ordinary status reads Session search lifecycle markers plus the latest process-local coverage check when known. `status --verify-search` requests a current full coverage check through `data_store.status {verify_search: true}` with unbounded read timeout; the local fallback requests the same read-only coverage mode from `canonical_database_specs(data_dir, verify_search=True)`, without constructing an owner spec or database path itself.
 
+`compact sessions --yes` requires an already-stopped local instance. It reports whether it enabled incremental page reclamation and the Session database sizes before and after the operation. Space reporting and database behavior: `sessions/storage.md` -> Session database space.
+
 ## Snapshots and incidents
 
 - `snapshot list|verify` are local read-only checks against the marker's registered identities; local commands reject remote hosts before file access; `snapshot create` uses the running Runtime.

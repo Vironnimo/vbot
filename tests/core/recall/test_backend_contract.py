@@ -23,6 +23,7 @@ from core.recall import (
 from core.sessions import ChatSessionManager, SessionSearchResult
 from tests.core.recall.recall_test_support import (
     StubEmbeddings,
+    catch_up_keyword_index,
     embed_documents,
     request,
     timestamp,
@@ -54,6 +55,8 @@ def open_backend(tmp_path: Path, sessions: ChatSessionManager) -> Iterator[OpenB
             if isinstance(backend, VectorRecallBackend | HybridRecallBackend):
                 opened.callback(backend.close)
                 await embed_documents(backend.index, sessions, embeddings)
+            elif isinstance(backend, SqliteFtsRecallBackend):
+                await catch_up_keyword_index(sessions)
             return backend
 
         yield create
@@ -124,6 +127,9 @@ async def test_time_ordered_message_pages_bind_the_history_they_actually_search(
 
     def concurrent_append(*args: Any, **kwargs: Any) -> SessionSearchResult:
         session.append(ChatMessage.user("entry", timestamp=timestamp(3)))
+        if backend_name == "sqlite_fts":
+            # Keep the query method stable so only the changed history invalidates the cursor.
+            sessions._store.reconcile_search()
         return search(*args, **kwargs)
 
     monkeypatch.setattr(sessions, "search_messages", concurrent_append)
@@ -150,12 +156,16 @@ async def test_keyword_continuations_follow_the_whole_bm25_corpus(
         )
         foreign = sessions.create("other")
         foreign.append_many([ChatMessage.user("unrelated") for _ in range(10)])
+        if isinstance(recall, SqliteFtsRecallBackend):
+            await catch_up_keyword_index(sessions)
         query = request("apple grape", match_mode="any_term", roles=("user",), limit=1)
         await recall.search_page(replace(query, agent_id="other"))
         first = await recall.search_page(query)
         assert first.has_more
 
         foreign.append_many([ChatMessage.user(first.hits[0].text) for _ in range(20)])
+        if isinstance(recall, SqliteFtsRecallBackend):
+            await catch_up_keyword_index(sessions)
         await recall.search_page(replace(query, agent_id="other"))
         reranked = await recall.search_page(query)
         assert reranked.hits[0].message_id != first.hits[0].message_id
@@ -166,6 +176,8 @@ async def test_keyword_continuations_follow_the_whole_bm25_corpus(
         sessions.delete(foreign.address)
         if isinstance(recall, HybridRecallBackend | VectorRecallBackend):
             await recall.index.remove_scope("other", None)
+        else:
+            await catch_up_keyword_index(sessions)
         with pytest.raises(RecallSearchError) as stale:
             await recall.search_page(replace(query, offset=1, snapshot_id=reranked.snapshot_id))
         assert stale.value.code == "stale_cursor"

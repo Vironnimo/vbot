@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
@@ -32,7 +33,6 @@ from core.sessions import (
     ChatSessionManager,
     SessionAddress,
     SessionReadCursor,
-    SessionStoreCorruptError,
 )
 from core.usage import MAX_REQUEST_TOKENS
 from core.utils.errors import ProviderError
@@ -208,21 +208,37 @@ async def test_canonical_read_failure_preserves_the_embedding_projection(
     stored_version = (await index.list_indexed_sessions("coder"))["stored"]
     stored = sessions.get(SessionAddress(None, "coder", "stored"))
     stored.append(ChatMessage.user("apple fruit", timestamp=timestamp(2)))
+    reasoning = ChatMessage.assistant(
+        model="fixture",
+        content=None,
+        reasoning="repeatable reasoning " * 400,
+    )
+    stored.append(reasoning)
     _conversation(sessions, "sibling", "healthy fruit", 2)
     sessions.create("writer", session_id="draft").append(ChatMessage.user("draft fruit"))
-    load_since = ChatSession.load_since
-
-    def unreadable(session: ChatSession, cursor: SessionReadCursor | None = None) -> Any:
-        if session.address == stored.address:
-            raise SessionStoreCorruptError("invalid stored Session entry")
-        return load_since(session, cursor)
-
-    with monkeypatch.context() as patch:
-        patch.setattr(ChatSession, "load_since", unreadable)
+    with closing(sqlite3.connect(sessions._store.path)) as connection:
+        key, frame = connection.execute(
+            "SELECT e.entry_key, a.reasoning_zstd FROM entries AS e "
+            "JOIN assistant_reasoning AS a ON a.entry_key = e.entry_key WHERE e.entry_id = ?",
+            (reasoning.id,),
+        ).fetchone()
+        connection.execute(
+            "UPDATE assistant_reasoning SET reasoning_zstd = ? WHERE entry_key = ?",
+            (frame[:-1], key),
+        )
+        connection.commit()
+    try:
         await indexer.run_pass()
         assert (await index.counts()).indexed == 3
         assert (await index.list_indexed_sessions("coder"))["stored"] == stored_version
         assert set(await index.list_indexed_sessions("writer")) == {"draft"}
+    finally:
+        with closing(sqlite3.connect(sessions._store.path)) as connection:
+            connection.execute(
+                "UPDATE assistant_reasoning SET reasoning_zstd = ? WHERE entry_key = ?",
+                (frame, key),
+            )
+            connection.commit()
     await indexer.run_pass()
     assert (await index.counts()).indexed == 4
 

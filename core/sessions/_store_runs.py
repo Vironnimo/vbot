@@ -13,7 +13,6 @@ from core.runs.run import FORWARDED_RUN_KINDS
 from core.sessions import (
     _store_accessor_inputs,
     _store_codec,
-    _store_fts,
     _store_lineage,
     _store_mutations,
     _store_notifications,
@@ -279,7 +278,7 @@ def finish_run(
             ),
         )
     seq = int(state["next_seq"])
-    entry_key, searchable = _store_codec.insert_entry(
+    entry_key, _ = _store_codec.insert_entry(
         connection, session_key, seq, summary, serialized, run_key=run_key
     )
     connection.execute(
@@ -405,7 +404,6 @@ def finish_run(
         "state_revision = state_revision + 1 WHERE session_key = ?",
         (seq + 1, completed_at, summary.id, *latest, read, session_key),
     )
-    _store_fts.fts_index_keys(connection, [entry_key] if searchable else (), appended=True)
     generation_id = str(state["generation_id"])
     result: JsonObject = {
         "history_persisted": True,

@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 from core.chat.errors import ChatMessageValidationError, ChatSessionError
 from core.sessions import _store_attachments, _store_fts, _store_tool_invocations, _store_values
+from core.sessions._store_compression import decode_payload, pack_payload
 from core.sessions._types import JsonObject, ToolResultFacts, ToolResultPayload
 from core.sessions.errors import SessionStoreCorruptError
 from core.utils.ids import is_safe_id
@@ -184,16 +185,26 @@ def _valid_payloads(payloads: Any) -> bool:
     return len({payload.payload_id for payload in payloads}) == len(payloads)
 
 
-def _text_row(message: ChatMessage) -> tuple[str | None, str | None, str | None] | None:
+def _text_row(
+    message: ChatMessage,
+) -> tuple[str | None, bytes | None, str | None, str | None] | None:
     if message.role in _TEXTLESS_ROLES or message.content is None:
         return None
     if isinstance(message.content, str):
-        return message.content, None, None
+        if message.role == "tool":
+            content, frame = pack_payload(message.content)
+            return content, frame, None, None
+        return message.content, None, None, None
     from core.chat.content_blocks import content_block_to_dict
     from core.sessions.search_content import content_to_text
 
     blocks = [content_block_to_dict(block) for block in message.content]
-    return None, _store_values._optional_json(blocks, "content"), content_to_text(message.content)
+    return (
+        None,
+        None,
+        _store_values._optional_json(blocks, "content"),
+        content_to_text(message.content),
+    )
 
 
 def insert_entry(
@@ -241,7 +252,8 @@ def insert_entry(
     text = _text_row(message)
     if text is not None:
         connection.execute(
-            "INSERT INTO entry_text (entry_key, content, blocks_json, search_text, external_history_json) VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO entry_text (entry_key, content, content_zstd, blocks_json, "
+            "search_text, external_history_json) VALUES (?, ?, ?, ?, ?, ?)",
             (
                 entry_key,
                 *text,
@@ -382,13 +394,18 @@ def _insert_assistant(connection: sqlite3.Connection, entry_key: int, message: C
         or message.reasoning_meta is not None
     ):
         connection.execute(
-            "INSERT INTO assistant_reasoning (entry_key, reasoning, summary_json, meta_json) "
-            "VALUES (?, ?, ?, ?)",
+            "INSERT INTO assistant_reasoning (entry_key, reasoning, reasoning_zstd, "
+            "summary_json, summary_json_zstd, meta_json, meta_json_zstd) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
             (
                 entry_key,
-                message.reasoning,
-                _store_values._optional_json(message.reasoning_summary, "reasoning_summary"),
-                _store_values._optional_json(message.reasoning_meta, "reasoning_meta"),
+                *pack_payload(message.reasoning),
+                *pack_payload(
+                    _store_values._optional_json(message.reasoning_summary, "reasoning_summary")
+                ),
+                *pack_payload(
+                    _store_values._optional_json(message.reasoning_meta, "reasoning_meta")
+                ),
             ),
         )
     for ordinal, tool_call in enumerate(message.tool_calls or ()):
@@ -409,12 +426,15 @@ def _insert_assistant(connection: sqlite3.Connection, entry_key: int, message: C
             ),
         )
         connection.execute(
-            "INSERT INTO tool_call_payloads (call_key, arguments_json, rejection_message) "
-            "VALUES (?, ?, ?)",
+            "INSERT INTO tool_call_payloads (call_key, arguments_json, arguments_json_zstd, "
+            "rejection_message, rejection_message_zstd) VALUES (?, ?, ?, ?, ?)",
             (
                 cursor.lastrowid,
-                _store_values._json_object(tool_call.arguments, "tool call arguments"),
-                None if rejection is None else rejection.message,
+                *pack_payload(
+                    _store_values._json_object(tool_call.arguments, "tool call arguments"),
+                    placeholder="{}",
+                ),
+                *pack_payload(None if rejection is None else rejection.message),
             ),
         )
     connection.executemany(
@@ -513,12 +533,13 @@ def link_tool_result(
         ),
     )
     connection.execute(
-        "UPDATE tool_call_payloads SET display_json = ?, timing_extra_json = ?, media_json = ? "
+        "UPDATE tool_call_payloads SET display_json = ?, display_json_zstd = ?, "
+        "timing_extra_json = ?, timing_extra_json_zstd = ?, media_json = ?, media_json_zstd = ? "
         "WHERE call_key = ?",
         (
-            _store_values._optional_json(message.tool_display, "tool_display"),
-            timing_extra,
-            _store_values._optional_json(message.tool_media, "tool_media"),
+            *pack_payload(_store_values._optional_json(message.tool_display, "tool_display")),
+            *pack_payload(timing_extra),
+            *pack_payload(_store_values._optional_json(message.tool_media, "tool_media")),
             call_key,
         ),
     )
@@ -567,6 +588,10 @@ def link_tool_result(
         )
         for _payload_id, _owner_name, payload_json, _sealed in payloads:
             _store_attachments.record(connection, entry_key, json.loads(payload_json))
+
+
+def _payload_text(row: sqlite3.Row, name: str) -> str | None:
+    return decode_payload(row[name], row[f"{name}_zstd"])
 
 
 @dataclass
@@ -639,8 +664,8 @@ class EntryBatch:
                     data["external_history"] = json.loads(str(text["external_history_json"]))
                 if text["blocks_json"] is not None:
                     data["content"] = json.loads(str(text["blocks_json"]))
-                elif text["content"] is not None:
-                    data["content"] = str(text["content"])
+                elif (content := _payload_text(text, "content")) is not None:
+                    data["content"] = content
             match role:
                 case "assistant":
                     self._decode_assistant(key, data)
@@ -715,12 +740,12 @@ class EntryBatch:
             data["interrupted"] = True
         reasoning = self.reasoning.get(key)
         if reasoning is not None:
-            if reasoning["reasoning"] is not None:
-                data["reasoning"] = reasoning["reasoning"]
-            if reasoning["summary_json"] is not None:
-                data["reasoning_summary"] = json.loads(str(reasoning["summary_json"]))
-            if reasoning["meta_json"] is not None:
-                data["reasoning_meta"] = json.loads(str(reasoning["meta_json"]))
+            if (content := _payload_text(reasoning, "reasoning")) is not None:
+                data["reasoning"] = content
+            if (summary := _payload_text(reasoning, "summary_json")) is not None:
+                data["reasoning_summary"] = json.loads(summary)
+            if (meta := _payload_text(reasoning, "meta_json")) is not None:
+                data["reasoning_meta"] = json.loads(meta)
         timing = _timing_value(
             assistant["reasoning_started_at"],
             assistant["reasoning_completed_at"],
@@ -746,12 +771,12 @@ class EntryBatch:
                 value: JsonObject = {
                     "id": call["call_id"],
                     "name": call["name"],
-                    "arguments": json.loads(str(call["arguments_json"])),
+                    "arguments": json.loads(str(_payload_text(call, "arguments_json"))),
                 }
                 if call["rejection_code"] is not None:
                     value["rejection"] = {
                         "code": call["rejection_code"],
-                        "message": call["rejection_message"],
+                        "message": _payload_text(call, "rejection_message"),
                         "fingerprint": call["rejection_fingerprint"],
                     }
                 if call["argument_sequence_index"] is not None:
@@ -776,14 +801,17 @@ class EntryBatch:
         data["tool_call_id"] = call["call_id"]
         data["name"] = call["name"]
         timing = _timing_value(
-            call["started_at"], call["completed_at"], call["duration_ms"], call["timing_extra_json"]
+            call["started_at"],
+            call["completed_at"],
+            call["duration_ms"],
+            _payload_text(call, "timing_extra_json"),
         )
         if timing is not None:
             data["timing"] = timing
-        if call["display_json"] is not None:
-            data["tool_display"] = json.loads(str(call["display_json"]))
-        if call["media_json"] is not None:
-            data["tool_media"] = json.loads(str(call["media_json"]))
+        if (display := _payload_text(call, "display_json")) is not None:
+            data["tool_display"] = json.loads(display)
+        if (media := _payload_text(call, "media_json")) is not None:
+            data["tool_media"] = json.loads(media)
 
     def _decode_checkpoint(self, key: int, data: JsonObject) -> None:
         checkpoint = self.checkpoints[key]
@@ -937,7 +965,8 @@ def select_batch(connection: sqlite3.Connection, rows: Sequence[sqlite3.Row]) ->
     texted = [int(row["entry_key"]) for row in rows if str(row["role"]) not in _TEXTLESS_ROLES]
     batch.text = _rows_by_key(
         connection,
-        f"SELECT entry_key, content, blocks_json, external_history_json FROM entry_text WHERE entry_key {_KEYS}",
+        "SELECT entry_key, content, content_zstd, blocks_json, "
+        f"external_history_json FROM entry_text WHERE entry_key {_KEYS}",
         texted,
     )
     assistants = by_role.get("assistant", [])
@@ -948,7 +977,8 @@ def select_batch(connection: sqlite3.Connection, rows: Sequence[sqlite3.Row]) ->
     )
     batch.reasoning = _rows_by_key(
         connection,
-        "SELECT entry_key, reasoning, summary_json, meta_json FROM assistant_reasoning "
+        "SELECT entry_key, reasoning, reasoning_zstd, summary_json, summary_json_zstd, "
+        "meta_json, meta_json_zstd FROM assistant_reasoning "
         f"WHERE entry_key {_KEYS}",
         assistants,
     )
@@ -961,15 +991,17 @@ def select_batch(connection: sqlite3.Connection, rows: Sequence[sqlite3.Row]) ->
     batch.tool_calls = _grouped_rows(
         connection,
         "SELECT c.entry_key, c.call_id, c.name, c.rejection_code, c.rejection_fingerprint, "
-        "c.argument_sequence_index, c.argument_sequence_length, p.arguments_json, "
-        "p.rejection_message FROM tool_calls AS c JOIN tool_call_payloads AS p "
+        "c.argument_sequence_index, c.argument_sequence_length, "
+        "p.arguments_json, p.arguments_json_zstd, p.rejection_message, p.rejection_message_zstd "
+        "FROM tool_calls AS c JOIN tool_call_payloads AS p "
         f"ON p.call_key = c.call_key WHERE c.entry_key {_KEYS} ORDER BY c.entry_key, c.ordinal",
         [key for key, assistant in batch.assistants.items() if assistant["has_tool_calls"]],
     )
     batch.tool_results = _rows_by_key(
         connection,
         "SELECT c.result_entry_key, c.call_id, c.name, c.started_at, c.completed_at, "
-        "c.duration_ms, p.display_json, p.timing_extra_json, p.media_json FROM tool_calls AS c "
+        "c.duration_ms, p.display_json, p.display_json_zstd, p.timing_extra_json, "
+        "p.timing_extra_json_zstd, p.media_json, p.media_json_zstd FROM tool_calls AS c "
         f"JOIN tool_call_payloads AS p ON p.call_key = c.call_key WHERE c.result_entry_key {_KEYS}",
         by_role.get("tool", []),
     )

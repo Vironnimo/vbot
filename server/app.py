@@ -301,7 +301,6 @@ def create_app(
                 None if effective_safe_mode is not None else _start_statistics_warmup(app.state)
             )
             if effective_safe_mode is None:
-                app.state.update_availability.start()
                 await app_runtime.chat_loop.restore_accessor_inputs()
                 await _fire_extension_startup(app_runtime)
                 app_runtime.command_dispatcher.start_takeover_recovery(
@@ -333,6 +332,8 @@ def create_app(
             if on_ready is not None:
                 on_ready(app_runtime)
             app_runtime.start_background()
+            if effective_safe_mode is None:
+                app.state.update_availability.start()
             yield
         finally:
             app.state.shutdown_event.set()

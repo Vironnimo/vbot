@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from dataclasses import replace
 from pathlib import Path
 
@@ -132,6 +133,46 @@ async def test_preparation_completion_invalidates_status_without_another_channel
     finally:
         await watch.aclose()
     assert scheduled == [offered]
+
+
+@pytest.mark.asyncio
+async def test_packaged_start_retries_pending_checkpoint_independently_of_the_channel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install = _install(tmp_path)
+    loop = asyncio.get_running_loop()
+    checking_channel = threading.Event()
+    release_channel = threading.Event()
+    checked_pending = asyncio.Event()
+    attempts: list[Installation] = []
+
+    def refresh(_install: Installation) -> Availability:
+        checking_channel.set()
+        release_channel.wait()
+        return _answer(None)
+
+    def resume(target: Installation) -> bool:
+        assert checking_channel.wait(timeout=1)
+        attempts.append(target)
+        if len(attempts) == 1:
+            raise OSError("temporary dispatch failure")
+        if len(attempts) == 2:
+            return True
+        loop.call_soon_threadsafe(checked_pending.set)
+        return False
+
+    monkeypatch.setattr(availability, "refresh", refresh)
+    monkeypatch.setattr(preparation, "schedule", lambda *_: None)
+    monkeypatch.setattr(update_availability, "_resume_pending_checkpoints", resume)
+    monkeypatch.setattr(update_availability, "_CHECKPOINT_RETRY_S", 0.0)
+    watch = UpdateAvailabilityWatch(install, lambda: None)
+    watch.start()
+    try:
+        await asyncio.wait_for(checked_pending.wait(), timeout=1)
+    finally:
+        release_channel.set()
+        await watch.aclose()
+    assert attempts == [install, install, install]
 
 
 @pytest.mark.asyncio

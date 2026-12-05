@@ -8,6 +8,7 @@ import sqlite3
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import Any
 
+from core.sessions._store_compression import decode_payload
 from core.utils.ids import is_safe_id
 
 # Paths and inline links are usable handles too. Retain their blobs even when
@@ -75,10 +76,14 @@ def _stored_values(connection: sqlite3.Connection) -> Iterator[tuple[int, Any]]:
             if table == "entry_text":
                 raise sqlite3.DatabaseError("Session snapshot has no canonical entry text")
             continue
-        for row in connection.execute(
-            f"SELECT {key}, {', '.join(selected_columns)} FROM {table}{join}"
-        ):
-            for column, value in zip(selected_columns, row[1:], strict=True):
+        compressed = tuple(column for column in selected_columns if f"{column}_zstd" in available)
+        expressions = (*selected_columns, *(f"{column}_zstd" for column in compressed))
+        for row in connection.execute(f"SELECT {key}, {', '.join(expressions)} FROM {table}{join}"):
+            frames = dict(zip(compressed, row[1 + len(selected_columns) :], strict=True))
+            for column, legacy in zip(
+                selected_columns, row[1 : 1 + len(selected_columns)], strict=True
+            ):
+                value = decode_payload(legacy, frames.get(column))
                 if value is not None:
                     try:
                         decoded = json.loads(value) if column.endswith("_json") else value

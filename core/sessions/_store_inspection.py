@@ -16,7 +16,7 @@ from core.sessions._types import SessionAddress
 type JsonObject = dict[str, Any]
 
 _TEXT = (
-    "(SELECT COALESCE(t.content, t.search_text, '') "
+    "(SELECT COALESCE(session_text(t.content, t.content_zstd), t.search_text, '') "
     "FROM entry_text t WHERE t.entry_key=e.entry_key)"
 )
 _RUN = "(SELECT r.run_id FROM runs r WHERE r.run_key=e.run_key)"
@@ -180,22 +180,27 @@ def _entry(
     key = int(row["entry_key"])
     if row["role"] == "tool":
         call = connection.execute(
-            "SELECT c.call_key, c.name, c.status, "
-            "COALESCE(c.result_ok, CASE WHEN json_valid(t.content) "
-            "THEN json_extract(t.content, '$.ok') END) AS result_ok, "
-            "c.error_code, c.duration_ms, "
-            "substr(json_extract(p.display_json, '$.summary'), 1, 401) AS summary, "
-            f"substr(p.arguments_json, {offset + 1}, {width + 1}) AS arguments, "
-            "substr(CASE WHEN json_valid(t.content) THEN "
-            "json_extract(t.content, '$.error.message') END, 1, 601) AS error, "
-            "CASE WHEN json_valid(t.content) THEN "
-            "json_extract(t.content, '$.data.exit_code') END AS exit_code, "
-            "substr(CASE WHEN json_valid(t.content) THEN "
-            "json_extract(t.content, '$.data.status') END, 1, 101) AS result_status, "
-            "substr(CASE WHEN json_valid(t.content) THEN "
-            "json_extract(t.content, '$.data.command_id') END, 1, 201) AS command_id "
+            "WITH payload AS MATERIALIZED ("
+            "SELECT c.call_key, c.name, c.status, c.result_ok, c.error_code, c.duration_ms, "
+            "session_text(t.content, t.content_zstd) AS content, "
+            "session_text(p.arguments_json, p.arguments_json_zstd) AS arguments_json, "
+            "session_text(p.display_json, p.display_json_zstd) AS display_json "
             "FROM tool_calls c LEFT JOIN tool_call_payloads p ON p.call_key=c.call_key "
-            "LEFT JOIN entry_text t ON t.entry_key=c.result_entry_key WHERE c.result_entry_key=?",
+            "LEFT JOIN entry_text t ON t.entry_key=c.result_entry_key WHERE c.result_entry_key=?) "
+            "SELECT call_key, name, status, "
+            "COALESCE(result_ok, CASE WHEN json_valid(content) "
+            "THEN json_extract(content, '$.ok') END) AS result_ok, "
+            "error_code, duration_ms, "
+            "substr(json_extract(display_json, '$.summary'), 1, 401) AS summary, "
+            f"substr(arguments_json, {offset + 1}, {width + 1}) AS arguments, "
+            "substr(CASE WHEN json_valid(content) THEN "
+            "json_extract(content, '$.error.message') END, 1, 601) AS error, "
+            "CASE WHEN json_valid(content) THEN "
+            "json_extract(content, '$.data.exit_code') END AS exit_code, "
+            "substr(CASE WHEN json_valid(content) THEN "
+            "json_extract(content, '$.data.status') END, 1, 101) AS result_status, "
+            "substr(CASE WHEN json_valid(content) THEN "
+            "json_extract(content, '$.data.command_id') END, 1, 201) AS command_id FROM payload",
             (key,),
         ).fetchone()
         if call is not None:
@@ -222,7 +227,8 @@ def _entry(
                 "json_extract(f.value, '$.change') AS change, "
                 "json_extract(f.value, '$.added') AS added, "
                 "json_extract(f.value, '$.removed') AS removed "
-                "FROM tool_call_payloads p, json_each(p.display_json, '$.details') d, "
+                "FROM tool_call_payloads p, "
+                "json_each(session_text(p.display_json, p.display_json_zstd), '$.details') d, "
                 "json_each(d.value, '$.files') f WHERE p.call_key=? "
                 "AND json_extract(d.value, '$.type')='file_changes' LIMIT 11",
                 (call["call_key"],),
@@ -245,7 +251,8 @@ def _entry(
         # A Parent can complete a call after a fork has frozen its history.
         calls = connection.execute(
             "SELECT c.name, CASE WHEN NOT ? AND c.result_entry_key IS NULL THEN c.status "
-            "ELSE 'unresolved' END AS status, substr(p.arguments_json, 1, 201) AS arguments "
+            "ELSE 'unresolved' END AS status, "
+            "substr(session_text(p.arguments_json, p.arguments_json_zstd), 1, 201) AS arguments "
             "FROM tool_calls c LEFT JOIN tool_call_payloads p ON p.call_key=c.call_key "
             f"WHERE c.entry_key=? AND NOT EXISTS ({visible_result[0]}) "
             "ORDER BY c.ordinal LIMIT 21",

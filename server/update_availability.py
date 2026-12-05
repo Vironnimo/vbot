@@ -16,11 +16,14 @@ from core.utils.workers import BoundedWorkerPool
 
 _LOGGER = get_logger("server.update_availability")
 _WORKERS = BoundedWorkerPool(name="update-availability", max_workers=1)
+_CHECKPOINT_WORKERS = BoundedWorkerPool(name="update-checkpoint-recovery", max_workers=1)
 
 #: How often the server looks at the stored answer; the channel itself is asked
 #: only when that answer is due (``availability.CHECK_INTERVAL``).
 CHECK_TICK_S = 15 * 60.0
 PREPARATION_TICK_S = 5.0
+_CHECKPOINT_RETRY_S = 5.0
+_CHECKPOINT_MAX_RETRY_S = 5 * 60.0
 
 JsonObject = dict[str, Any]
 
@@ -48,7 +51,7 @@ async def bundled_changelog() -> list[changelog.Release]:
 
 
 class UpdateAvailabilityWatch:
-    """Follow the installation's update check and preparation in the background."""
+    """Follow update preparation and resume pending checkpoints after startup."""
 
     def __init__(
         self,
@@ -64,18 +67,23 @@ class UpdateAvailabilityWatch:
         self._preparation_tick_s = preparation_tick_s
         self._last: JsonObject | None = None
         self._task: asyncio.Task[None] | None = None
+        self._checkpoint_task: asyncio.Task[None] | None = None
 
     def start(self) -> None:
         if self._install is not None and self._task is None:
             self._task = asyncio.create_task(self._follow(), name="update-availability")
+            self._checkpoint_task = asyncio.create_task(
+                self._resume_checkpoints(self._install), name="update-checkpoint-recovery"
+            )
 
     async def aclose(self) -> None:
-        task, self._task = self._task, None
-        if task is None:
-            return
-        task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await task
+        tasks = [task for task in (self._task, self._checkpoint_task) if task is not None]
+        self._task = self._checkpoint_task = None
+        for task in tasks:
+            task.cancel()
+        for task in tasks:
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
 
     def status_without_io(self) -> JsonObject | None:
         """Only an unmanaged server can answer without reading installation records."""
@@ -121,6 +129,27 @@ class UpdateAvailabilityWatch:
                 _LOGGER.exception("Could not follow the update check")
             delay = max(0.0, next_check - clock())
             await asyncio.sleep(min(delay, self._preparation_tick_s) if pending else delay)
+
+    async def _resume_checkpoints(self, install: Installation) -> None:
+        # A normal server only inherits pending work at startup, after Runtime
+        # settles credential storage. No channel request is needed to retry it.
+        delay = _CHECKPOINT_RETRY_S
+        while True:
+            try:
+                if not await _CHECKPOINT_WORKERS.run(_resume_pending_checkpoints, install):
+                    return
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                _LOGGER.exception("Could not resume a pending update checkpoint")
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, _CHECKPOINT_MAX_RETRY_S)
+
+
+def _resume_pending_checkpoints(install: Installation) -> bool:
+    from cli.application.update_checkpoints import resume_pending_checkpoints
+
+    return resume_pending_checkpoints(install)
 
 
 def _check_and_schedule(install: Installation) -> None:

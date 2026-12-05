@@ -328,6 +328,7 @@ def bootstrap(runtime: Runtime, *, defer_background: bool = False) -> None:
             runtime._storage.data_dir,
             store_path=runtime._storage.layout.sessions_db_path,
             secrets=runtime._storage.secrets,
+            maintain_search=runtime.safe_startup_mode != "verification",
         )
         runtime._agent_secrets.bind_session_generations(runtime._chat_sessions.live_generations())
         if runtime.safe_startup_mode == "verification":
@@ -1172,6 +1173,7 @@ def bootstrap(runtime: Runtime, *, defer_background: bool = False) -> None:
             runtime._start_provider_usage_service()
             runtime._start_recall_indexing()
             runtime._start_archive_retention()
+            runtime._chat_sessions.start_space_reclaim()
             runtime._start_scratch_areas()
             runtime._start_librarian()
         if not defer_background:

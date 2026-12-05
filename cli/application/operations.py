@@ -101,10 +101,14 @@ def spawn_worker(install: Installation, operation: Operation) -> None:
 
 
 def spawn_update_process(
-    install: Installation, arguments: list[str], log_name: str
+    install: Installation,
+    arguments: list[str],
+    log_name: str,
+    *,
+    version_id: str | None = None,
 ) -> tuple[int, float]:
     """Start an installation worker and return its native process identity."""
-    executable = install.interpreter(role="Update")
+    executable = install.interpreter(version_id, role="Update")
     # A worker started from the server's systemd unit survives its shutdown.
     args = outside_service_unit(
         [
@@ -121,7 +125,7 @@ def spawn_update_process(
     with startup_log.open("ab") as output:
         process = subprocess.Popen(
             args,
-            cwd=install.version() / "app",
+            cwd=install.version(version_id) / "app",
             env=child_environment(install),
             stdin=subprocess.DEVNULL,
             stdout=output,

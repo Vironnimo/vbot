@@ -27,6 +27,7 @@ from core.database.marker import (
 from core.database.spec import (
     validate_database_name,
 )
+from core.utils.ids import is_safe_id
 from core.utils.timestamps import (
     parse_canonical_timestamp,
 )
@@ -105,6 +106,10 @@ class SnapshotManifest:
     source_fingerprint: str | None = None
     #: Live source paths, lengths and modes, hashed for a cheap negative check.
     source_layout: str | None = None
+    #: An update created this copy. Adopting an operator snapshot leaves it unchanged.
+    update_checkpoint: bool = False
+    #: The raw database digests verified while compacting a deferred update checkpoint.
+    update_checkpoint_sha256: str | None = None
 
     @property
     def total_size(self) -> int:
@@ -171,7 +176,18 @@ def _parse_member(name: str, payload: object) -> SnapshotMember:
     )
 
 
-def _parse_manifest(payload: object, *, child_name: str) -> SnapshotManifest:
+def _legacy_update_checkpoint(reason: str, *digests: str | None) -> bool:
+    # Reason-only records may be operator snapshots with a custom reason.
+    return (
+        reason.startswith("update ")
+        and is_safe_id(reason.removeprefix("update "))
+        and any(digest is not None for digest in digests)
+    )
+
+
+def _parse_manifest(
+    payload: object, *, child_name: str, include_unknown_documents: bool = False
+) -> SnapshotManifest:
     if not isinstance(payload, dict) or not set(payload) >= _MANIFEST_KEYS:
         raise DatabaseCorruptError("snapshot manifest has an unexpected shape")
     if payload["manifest_version"] != MANIFEST_VERSION or isinstance(
@@ -202,12 +218,22 @@ def _parse_manifest(payload: object, *, child_name: str) -> SnapshotManifest:
     members = payload["members"]
     if not isinstance(members, dict) or not members:
         raise DatabaseCorruptError("snapshot manifest has no members")
-    for key in ("source_fingerprint", "source_layout"):
+    for key in ("source_fingerprint", "source_layout", "update_checkpoint_sha256"):
         digest = payload.get(key)
         if digest is not None and (
             not isinstance(digest, str) or _HEX64_PATTERN.fullmatch(digest) is None
         ):
             raise DatabaseCorruptError(f"snapshot manifest has an invalid {key}")
+    update_checkpoint = payload.get("update_checkpoint")
+    if "update_checkpoint" in payload and type(update_checkpoint) is not bool:
+        raise DatabaseCorruptError("snapshot manifest has an invalid update_checkpoint")
+    if update_checkpoint is None:
+        update_checkpoint = _legacy_update_checkpoint(
+            payload["reason"],
+            payload.get("source_fingerprint"),
+            payload.get("source_layout"),
+            payload.get("update_checkpoint_sha256"),
+        )
     return SnapshotManifest(
         snapshot_id=snapshot_id,
         reason=str(payload["reason"]),
@@ -216,13 +242,21 @@ def _parse_manifest(payload: object, *, child_name: str) -> SnapshotManifest:
         sqlite_version=str(payload["sqlite_version"]),
         sqlite_source_id=str(payload["sqlite_source_id"]),
         members={name: _parse_member(name, member) for name, member in members.items()},
-        documents=parse_documents(payload["documents"]),
+        documents=parse_documents(payload["documents"], include_unknown=include_unknown_documents),
         source_fingerprint=payload.get("source_fingerprint"),
         source_layout=payload.get("source_layout"),
+        update_checkpoint=update_checkpoint,
+        update_checkpoint_sha256=payload.get("update_checkpoint_sha256"),
     )
 
 
 def _manifest_payload(manifest: SnapshotManifest) -> dict[str, Any]:
+    explicit_update_kind = manifest.update_checkpoint or _legacy_update_checkpoint(
+        manifest.reason,
+        manifest.source_fingerprint,
+        manifest.source_layout,
+        manifest.update_checkpoint_sha256,
+    )
     return {
         "manifest_version": MANIFEST_VERSION,
         "snapshot_id": manifest.snapshot_id,
@@ -232,6 +266,7 @@ def _manifest_payload(manifest: SnapshotManifest) -> dict[str, Any]:
         "sqlite_version": manifest.sqlite_version,
         "sqlite_source_id": manifest.sqlite_source_id,
         "complete": True,
+        **({"update_checkpoint": manifest.update_checkpoint} if explicit_update_kind else {}),
         "members": {
             name: {
                 "file": member.file,
@@ -254,6 +289,11 @@ def _manifest_payload(manifest: SnapshotManifest) -> dict[str, Any]:
             else {}
         ),
         **({"source_layout": manifest.source_layout} if manifest.source_layout is not None else {}),
+        **(
+            {"update_checkpoint_sha256": manifest.update_checkpoint_sha256}
+            if manifest.update_checkpoint_sha256 is not None
+            else {}
+        ),
     }
 
 
@@ -287,7 +327,9 @@ def member_path(snapshot_dir: Path, member: SnapshotMember) -> Path | None:
     return path
 
 
-def read_manifest(data_dir: Path, snapshot_dir: Path) -> SnapshotManifest | None:
+def read_manifest(
+    data_dir: Path, snapshot_dir: Path, *, include_unknown_documents: bool = False
+) -> SnapshotManifest | None:
     """Parse one published manifest; ``None`` for anything malformed, unsafe or newer.
 
     Operational read failures raise ``DatabaseUnavailableError``, so a transient
@@ -301,7 +343,9 @@ def read_manifest(data_dir: Path, snapshot_dir: Path) -> SnapshotManifest | None
         if manifest_path.is_symlink() or not stat.S_ISREG(manifest_path.stat().st_mode):
             return None
         payload = json.loads(manifest_path.read_text(encoding="utf-8"))
-        return _parse_manifest(payload, child_name=candidate.name)
+        return _parse_manifest(
+            payload, child_name=candidate.name, include_unknown_documents=include_unknown_documents
+        )
     except FileNotFoundError:
         return None
     except OSError as exc:

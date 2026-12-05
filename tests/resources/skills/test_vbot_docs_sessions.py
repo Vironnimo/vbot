@@ -1,10 +1,12 @@
 """The vbot-docs Session script reads canonical Session history read-only."""
 
 import asyncio
+import builtins
 import importlib.util
 import json
 import sqlite3
 import sys
+from compression import zstd
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -48,10 +50,12 @@ def test_sessions_script_reads_scope_current_history_forks_blocks_and_exact_resu
     assistant = ChatMessage.assistant(
         model="test",
         content="answer",
-        tool_calls=[ToolCall(id="call", name="bash", arguments={"command": "y" * 300})],
+        tool_calls=[ToolCall(id="call", name="bash", arguments={"command": "y" * 12_000})],
     )
     result = ChatMessage.tool(
-        tool_call_id="call", name="bash", content="prefix " * 500 + "exact fragment\n" + "x" * 3000
+        tool_call_id="call",
+        name="bash",
+        content="prefix " * 500 + "exact fragment\n" + "x" * 12_000,
     )
     session.append(obsolete)
     session.apply_edit(obsolete.id, [user])
@@ -72,6 +76,12 @@ def test_sessions_script_reads_scope_current_history_forks_blocks_and_exact_resu
         database = script._open(tmp_path / "sessions.db")
         with pytest.raises(sqlite3.OperationalError):
             database.execute("DELETE FROM entries")
+        assert database.execute(
+            "SELECT count(*) FROM entry_text WHERE content_zstd IS NOT NULL"
+        ).fetchone()[0]
+        assert database.execute(
+            "SELECT count(*) FROM tool_call_payloads WHERE arguments_json_zstd IS NOT NULL"
+        ).fetchone()[0]
         database.close()
 
         _, transcript = run("transcript", "--agent", "agent-id", "--session", "session-id")
@@ -140,3 +150,116 @@ def test_sessions_script_reads_scope_current_history_forks_blocks_and_exact_resu
         assert "vbot session list agent-id@other --all" in capsys.readouterr().err
     finally:
         sessions.close()
+
+
+def _write_searchable_fixture(data_dir: Path, frame: bytes | None = None) -> None:
+    data_dir.mkdir()
+    database = sqlite3.connect(data_dir / "sessions.db")
+    try:
+        database.executescript(
+            """
+CREATE TABLE sessions (session_key, generation_id, session_id, project_id, agent_id, state);
+CREATE TABLE entries (entry_key, session_key, seq, entry_id, role, created_at, superseded_at_seq);
+CREATE TABLE session_lineage (session_key, ancestor_key, from_seq, upto_seq, as_of_seq);
+CREATE TABLE entry_text (entry_key, content, search_text);
+INSERT INTO sessions VALUES (1, 'generation', 'session', '', 'agent', 'live');
+INSERT INTO entries VALUES (2, 1, 0, 'message', 'user', '2026-12-01T00:00:00Z', NULL);
+INSERT INTO entry_text VALUES (2, 'Legacy text', NULL);
+"""
+        )
+        if frame is not None:
+            database.execute("ALTER TABLE entry_text ADD COLUMN content_zstd BLOB")
+            database.execute("UPDATE entry_text SET content = NULL, content_zstd = ?", (frame,))
+            database.commit()
+    finally:
+        database.close()
+
+
+def _search(data_dir: Path, script: ModuleType) -> int:
+    result: int = script.main(
+        [
+            "search",
+            "legacy",
+            "--agent",
+            "agent",
+            "--session",
+            "session",
+            "--data-dir",
+            str(data_dir),
+        ]
+    )
+    return result
+
+
+def test_search_reads_snapshots_without_compression_columns(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    legacy = tmp_path / "legacy"
+    _write_searchable_fixture(legacy)
+    assert _search(legacy, _load_script()) == 0
+    _, hit = capsys.readouterr().out.splitlines()
+    assert json.loads(hit)["preview"] == "Legacy text"
+
+
+_CHECKSUM: dict[int, int] = {zstd.CompressionParameter.checksum_flag: 1}
+_GOOD_FRAME = zstd.compress(b"legacy and compressed", options=_CHECKSUM)
+
+
+@pytest.mark.parametrize(
+    ("frame", "declare_limit"),
+    [
+        pytest.param(_GOOD_FRAME * 2, None, id="concatenated"),
+        pytest.param(
+            zstd.compress(b"legacy", options={zstd.CompressionParameter.checksum_flag: 0}),
+            None,
+            id="without-checksum",
+        ),
+        pytest.param(
+            zstd.compress(
+                b"legacy",
+                options={**_CHECKSUM, zstd.CompressionParameter.content_size_flag: 0},
+            ),
+            None,
+            id="unknown-size",
+        ),
+        pytest.param(_GOOD_FRAME, 8, id="declared-size-above-limit"),
+        pytest.param(zstd.compress(b"legacy\xff", options=_CHECKSUM), None, id="invalid-utf8"),
+    ],
+)
+def test_search_rejects_invalid_compressed_text(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    frame: bytes,
+    declare_limit: int | None,
+) -> None:
+    data_dir = tmp_path / "invalid"
+    _write_searchable_fixture(data_dir, frame)
+    script = _load_script()
+    if declare_limit is not None:
+        monkeypatch.setattr(script, "_MAX_TEXT_BYTES", declare_limit)
+
+    assert _search(data_dir, script) == 1
+    captured = capsys.readouterr()
+    assert not captured.out
+    assert "Stored compressed Session text is invalid" in captured.err
+
+
+def test_compressed_text_names_the_required_interpreter_when_zstd_is_unavailable(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_dir = tmp_path / "compressed"
+    _write_searchable_fixture(data_dir, _GOOD_FRAME)
+    script = _load_script()
+    import_module = builtins.__import__
+
+    def missing_zstd(name, *args, **kwargs):
+        if name == "compression":
+            raise ImportError("fixture interpreter has no Zstd module")
+        return import_module(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", missing_zstd)
+    assert _search(data_dir, script) == 2
+    captured = capsys.readouterr()
+    assert not captured.out
+    assert "Python 3.14 or later with Zstd support" in captured.err
