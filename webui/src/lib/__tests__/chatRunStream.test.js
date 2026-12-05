@@ -158,7 +158,8 @@ describe('server conversation projection transport', () => {
     h.stream.applyConnectionSnapshot({ active_runs: [activeRun('old')] });
     h.sse(timelineSnapshot('old'));
     const old = h.subscriptions[0];
-    send(h, 'run_started', 1, 'new', { status: 'running' });
+    send(h, 'run_started', 1, 'new', { status: 'running', run_kind: 'system' });
+    expect(h.displayedSession().currentRun.runKind).toBe('system');
     h.displayedSession().historyRuns.old = { complete: true };
     send(h, 'run_started', 1, 'old', { status: 'running' });
     old.handlers.onEvent({

@@ -1,6 +1,5 @@
 import { isRunServerEvent } from '../api.js';
 import { formatAgentAddress } from '../agentAddress.js';
-import { isReflectionRunKind } from '../chatTimelinePresentation.js';
 
 // The Run event a WebSocket Run server event mirrors, addressed like Session
 // state; null for an event that names no Run event, Run or sequence.
@@ -59,9 +58,7 @@ export function runEventFromServerEvent(serverEvent) {
     ...(payload.contributes_to_agent_activity === false
       ? { contributes_to_agent_activity: false }
       : {}),
-    ...(isReflectionRunKind(payload.run_kind)
-      ? { run_kind: payload.run_kind }
-      : {}),
+    ...(payload.run_kind ? { run_kind: payload.run_kind } : {}),
     ...(typeof payload.source_session_id === 'string' &&
     payload.source_session_id
       ? { source_session_id: payload.source_session_id }
