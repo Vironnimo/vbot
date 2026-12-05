@@ -333,7 +333,8 @@ class NativeSession:
         tokens = [
             category.get("tokens")
             for category in (categories if isinstance(categories, list) else [])
-            if isinstance(category, dict) and category.get("id") == "messages"
+            if isinstance(category, dict)
+            and (category.get("id") == "messages" or category.get("name") == "Messages")
         ]
         return not tokens or not all(value == 0 for value in tokens)
 
