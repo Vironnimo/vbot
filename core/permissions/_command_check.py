@@ -59,6 +59,10 @@ _VBOT_MODULE: Final = re.compile(r"^(?:cli|server)(?:\.|$)", re.IGNORECASE)
 _HOST_PORT: Final = re.compile(r"(\[[0-9A-Za-z:.%]+\]|[A-Za-z0-9._-]+):(\d{1,5})(?!\d)")
 _UNRESOLVED: Final[dict[str, tuple[str, str]]] = {
     "count": ("so PowerShell cannot bind the command", "Supply the missing count and retry."),
+    "parameters": (
+        "so the check cannot determine its effects",
+        "Use the full cmdlet name and specify valid parameters and their values explicitly.",
+    ),
     "path_read": (
         "so the check cannot tell what it reads",
         "Write each path literally in the command.",

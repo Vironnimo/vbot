@@ -238,6 +238,7 @@ function beginRunFromEvent(sessionState, event) {
   const currentSseUrl = isSameRun ? currentRun.sseUrl : '';
   sessionState.currentRun = {
     runId: event.run_id,
+    runKind: event.run_kind ?? (isSameRun ? currentRun.runKind : null) ?? null,
     controls: isSameRun ? currentRun.controls : {},
     controlsSequence: isSameRun ? currentRun.controlsSequence : 0,
     tokenUsageSequence: isSameRun ? currentRun.tokenUsageSequence : 0,
@@ -323,6 +324,7 @@ function normalizeRunEvent(event) {
         ? qualifyAgentAddress(event.agent_id, event.project_id)
         : event.agent_id,
     session_id: event.session_id,
+    ...(event.run_kind ? { run_kind: event.run_kind } : {}),
     ...(event.contributes_to_agent_activity === false
       ? { contributes_to_agent_activity: false }
       : {}),

@@ -23,6 +23,7 @@ from core.sessions import (
     _store_values,
     _store_working_projects,
 )
+from core.sessions._search_events import reconcile_pending
 from core.sessions._store_compression import (
     CompressionCursor,
     compress_legacy_batch,
@@ -142,6 +143,7 @@ def session_database_spec(
             Migration("sessions.0030_external_search_index", breaks_older=True),
         ),
         connection_setup=register_session_text,
+        after_open=reconcile_pending,
         snapshot_facts=_SNAPSHOT_FACTS,
         health=report_health,
         # Session writes, and so Runs, go on while a data snapshot is taken; the

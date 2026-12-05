@@ -196,7 +196,7 @@ async def analyzer() -> AsyncIterator[CommandAnalyzer]:
             commands=("Remove-Item -Recurse build", "Remove-Item *.tmp"),
             paths=("write w/p/build/**", "write w/p/*.tmp/**"),
         ),
-        case("rm -rf build", id="binding error is unresolved", unresolved=("path_write",)),
+        case("rm -rf build", id="binding error is unresolved", unresolved=("parameters",)),
         case(
             "cd src; Remove-Item x",
             id="cd keeps the old folder as candidate",
@@ -607,7 +607,7 @@ async def analyzer() -> AsyncIterator[CommandAnalyzer]:
             "Start-BitsTransfer @options; Start-BitsTransfer x y -NotifyCmdLine cmd.exe,'/c del z'",
             id="BITS piped splatted and deferred command effects stay unresolved",
             paths=("read w/p/inputs.csv", "read w/p/x", "write w/p/y/**", "write w/p/**"),
-            unresolved=("path_read", "path_write", "command"),
+            unresolved=("path_read", "path_write", "parameters", "command"),
         ),
         case(
             "Get-ChildItem *.md; Select-String -Path *.md x",

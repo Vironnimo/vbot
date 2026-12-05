@@ -376,9 +376,10 @@ export function createChatHistory({
       sessionState.markReadFailedRunId = '';
       if (
         !history?.active_run &&
+        sessionState.currentRun?.runId === staleRunId &&
         (isRunActive(sessionState) ||
-          sessionState.currentRun?.status === CHAT_STATUS_IDLE) &&
-        sessionState.currentRun?.runId === staleRunId
+          sessionState.currentRun?.status === CHAT_STATUS_IDLE ||
+          sessionState.historyRuns?.[staleRunId]?.complete === true)
       ) {
         resetStaleRun(sessionState);
         runStream.closeSubscriptionFor(sessionState.key);

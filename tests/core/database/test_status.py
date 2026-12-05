@@ -13,6 +13,7 @@ import pytest
 from core.database import (
     DatabaseCorruptError,
     DatabaseHealth,
+    DatabaseUnavailableError,
     begin_maintenance,
     data_store_status,
     older_format_hint,
@@ -72,7 +73,7 @@ def test_owner_health_is_reported_for_open_and_closed_databases(data_dir: Path) 
 
 @pytest.mark.parametrize("prior_snapshot", [False, True])
 def test_health_reports_failed_pending_update_until_verified(
-    data_dir: Path, prior_snapshot: bool
+    data_dir: Path, prior_snapshot: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     spec = notes_spec(data_dir)
     if prior_snapshot:
@@ -83,6 +84,11 @@ def test_health_reports_failed_pending_update_until_verified(
     assert captured is not None and captured.raw is True
     raw = raw_update_checkpoint_path(data_dir, captured.snapshot_id) / "notes.db"
 
+    # Capacity is checked before verification begins. The raw copy stays pending.
+    with monkeypatch.context() as fault:
+        fault.setattr("core.database.snapshots._make_room", lambda *args, **kwargs: False)
+        with pytest.raises(DatabaseUnavailableError):
+            finalize_update_snapshot(data_dir, captured.snapshot_id, specs=(spec,))
     pending = data_store_status(data_dir)
     assert pending["state"] == ("healthy" if prior_snapshot else "snapshot_degraded")
     [item] = pending["snapshot_health"]["pending_update_checkpoints"]

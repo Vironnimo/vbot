@@ -149,7 +149,7 @@ async def test_native_request_files_avoid_argv_limits_and_obey_private_lifetimes
 
         async def get_context_usage(self) -> dict:
             tokens = 0 if startup == "not_loaded" else 120
-            return {"categories": [{"id": "messages", "tokens": tokens}]}
+            return {"categories": [{"name": "Messages", "tokens": tokens, "color": "blue"}]}
 
         async def receive_messages(self) -> Any:
             queue: asyncio.Queue[Any] = asyncio.Queue()

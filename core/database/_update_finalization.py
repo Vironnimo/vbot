@@ -310,12 +310,23 @@ def finalize_update_snapshot(
     retired_raw = checkpoint_dir.with_name(f".{snapshot_id}.finalized")
     known_specs = {spec.name: spec for spec in specs}
     expected = None if expected_raw_hashes is None else _raw_hash_identity(expected_raw_hashes)
+
+    @contextmanager
+    def verifying() -> Iterator[None]:
+        """Only a failed check of captured or published data belongs in checkpoint health."""
+        try:
+            yield
+        except (DatabaseError, OSError, sqlite3.Error) as exc:
+            record_checkpoint_verification_failure(data_dir, snapshot_id, exc)
+            raise
+
     with finalization_lock(data_dir):
         try:
             _remove_interrupted_finalization_locked(data_dir)
             with operation_lock(data_dir):
                 require_no_maintenance(data_dir)
-                checkpoint = read_raw_update_checkpoint(data_dir, snapshot_id)
+                with verifying():
+                    checkpoint = read_raw_update_checkpoint(data_dir, snapshot_id)
                 published = exists_strict(destination, follow_symlinks=False)
                 if checkpoint is not None and snapshot_id not in retained_snapshot_ids(data_dir):
                     raise DatabaseUnavailableError("the update checkpoint has no retention claim")
@@ -331,24 +342,27 @@ def finalize_update_snapshot(
             identity = _raw_hash_identity(
                 {name: member.sha256 for name, member in checkpoint.members.items()}
             )
-            if expected is not None and expected != identity:
-                raise DatabaseCorruptError("the captured update checkpoint databases changed")
+            with verifying():
+                if expected is not None and expected != identity:
+                    raise DatabaseCorruptError("the captured update checkpoint databases changed")
             if published:
-                manifest = _verify_published_checkpoint_members(
-                    data_dir, destination, checkpoint, identity, known_specs
-                )
+                with verifying():
+                    manifest = _verify_published_checkpoint_members(
+                        data_dir, destination, checkpoint, identity, known_specs
+                    )
                 with operation_lock(data_dir):
                     require_no_maintenance(data_dir)
-                    if (
-                        read_manifest(data_dir, destination, include_unknown_documents=True)
-                        != manifest
-                    ):
-                        raise DatabaseCorruptError(
-                            "the published update snapshot changed during verification"
+                    with verifying():
+                        if (
+                            read_manifest(data_dir, destination, include_unknown_documents=True)
+                            != manifest
+                        ):
+                            raise DatabaseCorruptError(
+                                "the published update snapshot changed during verification"
+                            )
+                        manifest = _settle_published_checkpoint_documents(
+                            destination, checkpoint_dir, checkpoint, manifest
                         )
-                    manifest = _settle_published_checkpoint_documents(
-                        destination, checkpoint_dir, checkpoint, manifest
-                    )
                     _finish_publication(data_dir, destination, checkpoint_dir, retired_raw)
                 _remove_retired_raw(retired_raw)
                 return manifest
@@ -364,7 +378,8 @@ def finalize_update_snapshot(
                     raise DatabaseUnavailableError("insufficient compact update snapshot reserve")
             staging.mkdir(mode=0o700)
             try:
-                members = _compact_members(checkpoint_dir, staging, checkpoint, known_specs)
+                with verifying():
+                    members = _compact_members(checkpoint_dir, staging, checkpoint, known_specs)
                 with operation_lock(data_dir):
                     require_no_maintenance(data_dir)
                     if snapshot_id not in retained_snapshot_ids(data_dir):
@@ -373,7 +388,8 @@ def finalize_update_snapshot(
                         raise DatabaseUnavailableError(
                             "the update snapshot destination was occupied"
                         )
-                    documents = _copy_verified_documents(checkpoint_dir, staging, checkpoint)
+                    with verifying():
+                        documents = _copy_verified_documents(checkpoint_dir, staging, checkpoint)
                     manifest = SnapshotManifest(
                         snapshot_id=snapshot_id,
                         reason=update_snapshot_reason(checkpoint.operation_id),
@@ -398,13 +414,10 @@ def finalize_update_snapshot(
             _remove_retired_raw(retired_raw)
             _LOGGER.info("Finalized pre-update data snapshot (snapshot=%s)", snapshot_id)
             return manifest
-        except DatabaseError as exc:
-            record_checkpoint_verification_failure(data_dir, snapshot_id, exc)
-            raise
         except (OSError, sqlite3.Error) as exc:
-            error = DatabaseUnavailableError("the pre-update checkpoint could not be finalized")
-            record_checkpoint_verification_failure(data_dir, snapshot_id, error)
-            raise error from exc
+            raise DatabaseUnavailableError(
+                "the pre-update checkpoint could not be finalized"
+            ) from exc
 
 
 def _finish_publication(

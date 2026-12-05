@@ -227,6 +227,7 @@ export function createChatRunStream({
       if (session.currentRun.status === 'running')
         session.currentRun.status = run.status ?? 'running';
       session.currentRun.startedAt ??= run.started_at ?? null;
+      session.currentRun.runKind ??= run.run_kind ?? null;
       applyRunControls(session, run);
     }
     subscribeToRun(session, run.timeline_url);
