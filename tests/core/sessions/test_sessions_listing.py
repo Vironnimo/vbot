@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
+import threading
 from typing import Any
 
 import pytest
@@ -462,10 +463,13 @@ def test_completion_activity_reads_all_scopes_in_one_snapshot(manager, monkeypat
         settle_run(manager, address, f"run-{agent_id}")
     snapshots = 0
     read = manager._store.database.read
+    caller_thread = threading.get_ident()
 
     def counting_read_ctx(*args, **kwargs):
         nonlocal snapshots
-        snapshots += 1
+        # The background search index also reads this database handle.
+        if threading.get_ident() == caller_thread:
+            snapshots += 1
         return read(*args, **kwargs)
 
     monkeypatch.setattr(manager._store.database, "read", counting_read_ctx)
