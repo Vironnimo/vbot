@@ -30,6 +30,7 @@ from core.providers.adapter import (
     TERMINAL_OUTCOME_STOP,
     ProviderAdapter,
     estimate_wire_request_input_tokens,
+    message_has_image_input,
     request_input_budget,
     terminal_outcome_from_response,
 )
@@ -94,7 +95,7 @@ async def _send_streaming_model_request(
     and their backoff, even while the Model keeps producing deltas.
 
     ``input_estimate`` is the uncorrected selected-wire estimate of exactly
-    ``messages`` and their Tools. Every attempt whose Provider measures its
+    ``messages`` and their Tools. Every image-free attempt whose Provider measures its
     input, whatever its outcome, teaches it with that measurement to the input
     estimate calibration of ``model_reference``.
     """
@@ -466,11 +467,11 @@ async def _stream_attempt(
                 # The expired time budget cancels a request still in progress.
                 failure="limit" if budget.expired() else exc,
             )
-            await _learn_input_estimate(usage_recorder, calibration, accumulator.usage)
+            await _learn_input_estimate(usage_recorder, calibration, accumulator.usage, messages)
         raise
     if usage_recorder is not None and call_id is not None:
         response["usage"] = await usage_recorder.finish(call_id, accumulator.usage)
-        await _learn_input_estimate(usage_recorder, calibration, accumulator.usage)
+        await _learn_input_estimate(usage_recorder, calibration, accumulator.usage, messages)
     return response
 
 
@@ -478,6 +479,7 @@ async def _learn_input_estimate(
     usage_recorder: UsageRecorder,
     calibration: tuple[str, int] | None,
     usage: Mapping[str, Any] | None,
+    messages: list[dict[str, Any]],
 ) -> None:
     """Teach the calibration one attempt's measured input; estimated input never teaches.
 
@@ -492,12 +494,14 @@ async def _learn_input_estimate(
     if not isinstance(measured, int) or isinstance(measured, bool):
         return
     model_reference, estimated = calibration
-    await COMPACTION_WORKERS.run(
-        usage_recorder.record_input_estimate,
-        model_reference,
-        measured=measured,
-        estimated=estimated,
-    )
+
+    def record() -> None:
+        if not any(map(message_has_image_input, messages)):
+            usage_recorder.record_input_estimate(
+                model_reference, measured=measured, estimated=estimated
+            )
+
+    await COMPACTION_WORKERS.run(record)
 
 
 def _budget_exhausted(budget: asyncio.Timeout) -> bool:

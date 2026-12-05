@@ -393,18 +393,33 @@ def test_request_measurement_does_not_cross_rebuilt_context(change):
     assert "provider_input_tokens" not in projection
 
 
-def test_request_projection_accounts_for_retired_images_and_persists_signed_delta():
-    accounting = RequestContextUsage()
-    image = {
-        "role": "user",
-        "content": [
-            {"type": "image_url", "image_url": {"url": "data:image/png;base64," + "a" * 2000}}
-        ],
-    }
+@pytest.mark.parametrize("role", ["user", "tool"])
+def test_request_projection_accounts_for_retired_images_and_persists_signed_delta(role):
+    calibration = _Calibration(1.0)
+    accounting = RequestContextUsage(calibration)
+    image = (
+        {"role": "user", "content": [_IMAGE]}
+        if role == "user"
+        else {
+            "role": "tool",
+            "tool_call_id": "c1",
+            "content": "ok",
+            TOOL_RESULT_CONTENT_BLOCKS_FIELD: [_IMAGE],
+        }
+    )
     base = [{"role": "user", "content": "task"}, image]
     args = {"target": _route(), "tools": [], "scope": "epoch"}
     accounting.observe({"input_tokens": 30_000}, base, **args)
+    assert (
+        accounting.prepare(
+            [*base, {"role": "assistant", "content": "ok"}], **args
+        ).calibration_sample
+        is None
+    )
+    assert not calibration.samples
     projection = accounting.project(base[:1], **args)
+    accounting.observe({"input_tokens": 20_000}, base[:1], **args)
+    assert len(calibration.samples) == 1
     assert projection["estimated_delta_tokens"] < 0
     assert projection["tokens"] == 30_000 - estimate_request_input_tokens([image])[0]
     assistant = _assistant(

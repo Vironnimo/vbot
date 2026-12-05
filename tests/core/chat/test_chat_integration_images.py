@@ -78,7 +78,13 @@ async def test_image_validation_and_known_limits_reach_chat_requests(
         def wire_media_support(self, model_id):
             return frozenset({"image/png"})
 
-    responses: list[JsonObject] = [{"content": "done", "tool_calls": None}]
+        @override
+        def estimate_request_input_tokens(self, messages, *, model_id, tools=None):
+            return 2_000  # A usable calibration sample when the damaged image becomes text.
+
+    responses: list[JsonObject] = [
+        {"content": "done", "tool_calls": None, "usage": {"input_tokens": 3_000}}
+    ]
     if source == "tool":
         responses.insert(
             0,
@@ -117,7 +123,11 @@ async def test_image_validation_and_known_limits_reach_chat_requests(
                     media_type=record.media_type,
                 )
             ]
-        await runtime.chat_loop.send("coder", content, session_id="bounded-images")
+        answer = await runtime.chat_loop.send("coder", content, session_id="bounded-images")
+        assert answer.usage is not None
+        assert answer.usage["context_usage"]["provider_input_tokens"] == 3_000
+        factor = runtime.usage_recorder.input_estimate_factor("fake-provider/fake-model-vision")
+        assert factor > 1.0 if damaged else factor == 1.0
         messages = adapter.requests[-1].messages
         parts = (
             _tool_result_content_parts(messages)

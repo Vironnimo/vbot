@@ -24,7 +24,7 @@ from core.chat.messages import (
     usage_token_is_estimated,
 )
 from core.chat.wire_shaping import _embed_notes_into_request
-from core.providers.adapter import estimate_wire_request_input_tokens
+from core.providers.adapter import estimate_wire_request_input_tokens, message_has_image_input
 from core.providers.providers import RequestInput
 from core.usage import last_request_usage, normalize_request_usage, request_token_count
 from core.utils.tokens import ESTIMATOR_VERSION, estimate_request_input_tokens
@@ -80,6 +80,12 @@ class RequestContextEstimate:
     key: str
     request: str
     tokens: int
+    has_images: bool
+
+    @property
+    def calibration_sample(self) -> tuple[str, int] | None:
+        """An image request measures Context but cannot teach the shared Model factor."""
+        return None if self.has_images else (self.model_reference, self.tokens)
 
 
 @dataclass(frozen=True)
@@ -135,6 +141,7 @@ class _CountedRequest:
     adapter: Any
     model_id: str
     messages: tuple[Mapping[str, Any], ...]
+    first_image: int | None
     fields: tuple[tuple[Any, ...], ...]
     digests: tuple[bytes, ...]
     system: tuple[int, ...]
@@ -154,8 +161,8 @@ class RequestContextUsage:
     continues across Runs through the ``context_estimation`` record each
     Assistant step persists (``resume``) and holds while the route, prompt
     scope, System Prompt and Tool catalog stay the same; Compaction ends it.
-    Measured input is never scaled; only estimated parts are corrected. Every
-    measured request also teaches the calibration.
+    Measured input is never scaled; only estimated parts are corrected.
+    Image-free measured requests also teach the shared Model calibration.
 
     Counting keeps digests and counts plus references to the newest counted
     request's messages, never copies or pixels of its own: an identical request
@@ -237,8 +244,14 @@ class RequestContextUsage:
     ) -> RequestContextEstimate:
         """Count one request once for its send, measured response and Context consumers."""
         key = self._context_key(messages, target, tools, scope, pinned_tools=pinned_tools)
-        request, tokens = self._count(key, target, messages, tools)
-        return RequestContextEstimate(target.model_reference, key, request, tokens)
+        counted = self._count(key, target, messages, tools)
+        return RequestContextEstimate(
+            target.model_reference,
+            key,
+            counted.request,
+            counted.tokens,
+            counted.first_image is not None,
+        )
 
     def _context_key(
         self,
@@ -299,7 +312,7 @@ class RequestContextUsage:
         self._anchor = _Anchor(
             prepared.key, prepared.request, tokens, output_tokens, prepared.tokens
         )
-        if self.calibration is not None and not calibrated:
+        if self.calibration is not None and not calibrated and not prepared.has_images:
             self.calibration.record_input_estimate(
                 prepared.model_reference, measured=tokens, estimated=prepared.tokens
             )
@@ -361,8 +374,8 @@ class RequestContextUsage:
     ) -> int:
         """The corrected local estimate of a whole request, ignoring the anchor."""
         key = self._context_key(messages, target, tools, "", pinned_tools=False)
-        _request, estimate = self._count(key, target, messages, tools)
-        return round(estimate * self.factor(target))
+        counted = self._count(key, target, messages, tools)
+        return round(counted.tokens * self.factor(target))
 
     def _count(
         self,
@@ -370,7 +383,7 @@ class RequestContextUsage:
         target: ContextTarget,
         messages: Sequence[Mapping[str, Any]],
         tools: Sequence[Mapping[str, Any]],
-    ) -> tuple[str, int]:
+    ) -> _CountedRequest:
         """The request digest and uncorrected wire count, from the newest counted request.
 
         The context key covers the route, prompt scope, Tool catalog and System
@@ -401,9 +414,15 @@ class RequestContextUsage:
             and counted.model_id == target.model_id
         )
         if counted is not None and same_route and shared == len(request) == len(counted.messages):
-            return counted.request, counted.tokens
+            return counted
 
         new = request[shared:]
+        first_image = counted.first_image if counted is not None else None
+        if first_image is None or first_image >= shared:
+            first_image = next(
+                (i for i, message in enumerate(new, shared) if message_has_image_input(message)),
+                None,
+            )
         fields = (() if counted is None else counted.fields[:shared]) + tuple(map(_fields, new))
         digests = (() if counted is None else counted.digests[:shared]) + tuple(
             map(_message_digest, new)
@@ -431,6 +450,7 @@ class RequestContextUsage:
             target.adapter,
             target.model_id,
             tuple(request),
+            first_image,
             fields,
             digests,
             system,
@@ -440,7 +460,7 @@ class RequestContextUsage:
             window,
             window_tokens,
         )
-        return digest, tokens
+        return self._counted
 
     def _count_whole(
         self,

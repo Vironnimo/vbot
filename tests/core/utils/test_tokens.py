@@ -626,6 +626,12 @@ def _image_payload(width=1024, height=1024, image_format="PNG"):
         ("gpt-6-astra", 1024, 1024, "high", 1229),
         ("gpt-6-astra", 2048, 2048, "high", 3000),
         ("gpt-6-astra", 4096, 512, "high", 2458),
+        # Subscription measurements on 2026-12-06 agree to one token of framing.
+        ("openai/gpt-6.1-sol::subscription", 1460, 787, "auto", 1380),
+        ("gpt-6.1-terra", 2048, 2048, "low", 308),
+        ("gpt-6.2-sol", 2048, 2048, "high", 3000),
+        ("gpt-6.2-astra", 4096, 512, "high", 2458),
+        ("gpt-6-luna", 2048, 2048, "auto", 4916),
         ("gpt-5.6-sol", 2048, 2048, "auto", 4916),
         ("gpt-5.6-sol", 2048, 2048, "low", 308),
         ("gpt-5.4", 2048, 2048, "auto", 3000),
@@ -646,7 +652,7 @@ def _image_payload(width=1024, height=1024, image_format="PNG"):
         ("deepseek-v4.1-flash", 5000, 100, "auto", 365),
         ("deepseek-v4.1-flash", 1024, 1024, "low", 184),
         # Models without a documented rule: 28px patches, capped at the reserve.
-        ("openai/gpt-6.1-sol", 1460, 787, "auto", 1537),
+        ("unknown", 1460, 787, "auto", 1537),
         ("unknown", 4096, 4096, "auto", NATIVE_MEDIA_TOKEN_RESERVE),
     ],
 )

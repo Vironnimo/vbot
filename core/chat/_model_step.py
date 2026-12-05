@@ -276,7 +276,7 @@ class ModelStepBoundary:
                 assistant_message.usage,
                 status=status,
                 failure=failure,
-                input_estimate=(request_estimate.model_reference, request_estimate.tokens)
+                input_estimate=request_estimate.calibration_sample
                 if context.context_usage.calibration is recorder
                 else None,
             )
