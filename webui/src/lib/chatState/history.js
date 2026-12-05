@@ -111,11 +111,12 @@ export function loadHistory(sessionState, messages, options = {}) {
       options,
     );
   } else {
-    // Complete idle History settles this Run even when an earlier stream
-    // snapshot arrived while the read was in flight.
+    // Idle History that completes or discards the held Run supersedes any
+    // delayed measurements its stream delivered during the read.
     const settledRun =
       !options.activeRunId &&
-      runs[sessionState.currentRun?.runId]?.complete === true;
+      (options.reset ||
+        runs[sessionState.currentRun?.runId]?.complete === true);
     if (!options.preserveOutputSpeed || changedGeneration || settledRun) {
       if (Object.hasOwn(options, 'output_speed'))
         sessionState.outputSpeed = options.output_speed;

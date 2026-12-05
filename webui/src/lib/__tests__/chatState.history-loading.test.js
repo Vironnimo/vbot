@@ -1361,14 +1361,22 @@ describe('Run recovery', () => {
     expect(runStream.closeSubscriptionFor).not.toHaveBeenCalled();
   });
 
-  it.each(['reload', 'reconcile'])(
-    'settles measurements from complete idle History when a delayed snapshot arrives during %s',
-    async (read) => {
+  it.each([
+    ['reload', 'complete'],
+    ['reconcile', 'complete'],
+    ['reload', 'reset'],
+    ['reconcile', 'reset'],
+    ['reload', 'removed'],
+    ['reconcile', 'removed'],
+  ])(
+    'settles delayed measurements during %s with %s History',
+    async (read, result) => {
       const pending = deferred();
       const { chatState, controller, runStream } = setupController({
         operationOverrides: { loadChatHistory: () => pending.promise },
       });
       const session = ensureSessionState(chatState, 'alpha', 'session-one');
+      session.historyGeneration = 'generation-one';
       startRun(session, { run_id: 'finished' });
       appendRunEvent(session, {
         type: 'run_completed',
@@ -1386,13 +1394,22 @@ describe('Run recovery', () => {
       };
       applyRunOutputMeasurements(session, 'finished', 5, early);
       expect(session.outputSpeed).toEqual(early.output_speed);
+      const removed = result === 'removed';
       const final = {
-        output_speed: { message_id: 'final', output_tokens_per_second: 50 },
-        output_latency: { message_id: 'final', first_token_ms: 20 },
+        output_speed: removed
+          ? null
+          : { message_id: 'final', output_tokens_per_second: 50 },
+        output_latency: removed
+          ? null
+          : { message_id: 'final', first_token_ms: 20 },
       };
       pending.resolve({
         active_run: null,
-        runs: [{ run_id: 'finished', status: 'completed', complete: true }],
+        history_generation: 'generation-one',
+        history_reset: result !== 'complete',
+        runs: removed
+          ? []
+          : [{ run_id: 'finished', status: 'completed', complete: true }],
         ...final,
       });
       await expect(loading).resolves.toBe(true);
