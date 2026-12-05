@@ -203,7 +203,7 @@ async def test_measured_usage_reaches_the_answer_the_run_end_and_the_usage_recor
         for usage in (answer.usage, saved.usage, completed["usage"]):
             assert _counters(usage) == MEASURED
             # A streamed step records its latency; "Hello" is too short for a speed.
-            assert usage["speed"]["basis"] == "effective"
+            assert usage["speed"]["basis"] == "streaming"
             assert usage["speed"]["first_token_ms"] <= usage["speed"]["first_answer_ms"]
             assert "output_tokens_per_second" not in usage["speed"]
             assert "stream_timing" not in usage
@@ -285,7 +285,7 @@ async def test_retry_usage_keeps_total_and_anchors_only_the_final_request(
 
 
 @pytest.mark.asyncio
-async def test_buffered_answer_after_wire_repair_times_only_the_physical_request(
+async def test_wire_repair_times_the_answering_stream_and_excludes_its_entire_first_packet(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -328,13 +328,22 @@ async def test_buffered_answer_after_wire_repair_times_only_the_physical_request
 
         await asyncio.create_task(unrelated())
         now[0] += 1
-        return sse_response(
-            sse(
-                {"choices": [{"delta": {"content": "whole answer"}}]},
+
+        async def body():
+            yield sse(
+                {"choices": [{"delta": {"content": "begin", "reasoning_content": "plan " * 100}}]},
+                {"choices": [{"delta": {"content": " buffered text"}}]},
+                done=False,
+            ).encode()
+            now[0] += 1
+            yield sse({"choices": [{"delta": {"content": " end"}}]}, done=False).encode()
+            now[0] += 3
+            yield sse(
                 {"choices": [{"delta": {}, "finish_reason": "stop"}]},
                 {"choices": [], "usage": {"prompt_tokens": 20, "completion_tokens": 100}},
-            )
-        )
+            ).encode()
+
+        return httpx.Response(200, content=body(), headers={"content-type": "text/event-stream"})
 
     runtime = StubRuntime(
         data_dir=tmp_path,
@@ -349,13 +358,14 @@ async def test_buffered_answer_after_wire_repair_times_only_the_physical_request
     assert usage["output_tokens"] == 1100
     assert usage["last_request_usage"]["output_tokens"] == 100
     speed = usage["speed"]
+    assert speed["first_token_ms"] == 2000
+    assert speed["window_ms"] == 1000
     assert (
-        speed["tokens"],
-        speed["window_ms"],
-        speed["first_token_ms"],
-        speed["output_tokens_per_second"],
-    ) == (100, 2000, 2000, 50)
-    assert "estimated" not in speed
+        speed["tokens"]
+        == speed["output_tokens_per_second"]
+        == token_utils.estimate_tokens(" end")[0]
+    )
+    assert speed["estimated"] is True
 
 
 @pytest.mark.asyncio

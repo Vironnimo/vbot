@@ -322,15 +322,13 @@ def test_history_context_and_output_measurements_seek_by_role(history) -> None:
     _, ranges = _store_history.current_view(connection, address)
     recorder, statements = _recording(connection)
     _store_history.context_batch(recorder, ranges)
-    _store_timeline._output_measurement_rows(recorder, ranges)
 
     anchor_statements = [(sql, params) for sql, params in statements if "SELECT e.seq FROM" in sql]
     assert any("e.role = 'assistant'" in sql for sql, _ in anchor_statements)
     assert any("e.role = 'compaction_checkpoint'" in sql for sql, _ in anchor_statements)
-    measurement_statements = [
-        (sql, params) for sql, params in statements if "AS has_latency" in sql
-    ]
-    assert len(measurement_statements) == len(ranges)
+    recorder, measurement_statements = _recording(connection)
+    assert _store_timeline._latest_output_row(recorder, ranges) is not None
+    _assert_indexed(connection, measurement_statements)
     for sql, params in [*anchor_statements, *measurement_statements]:
         assert any("entries_by_role" in detail for detail in _plan(connection, sql, params))
 

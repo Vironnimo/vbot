@@ -427,9 +427,9 @@ def test_statistics_usage_prints_totals_breakdowns_and_costliest_work(
                         first_token_p95_ms=1200,
                         speed_by_basis=[
                             {
-                                "basis": "effective",
+                                "basis": "streaming",
                                 "calls": 1,
-                                "estimated_calls": 0,
+                                "estimated_calls": 1,
                                 "tokens": 100,
                                 "window_ms": 2000,
                                 "output_tokens_per_second": 50,
@@ -467,7 +467,7 @@ def test_statistics_usage_prints_totals_breakdowns_and_costliest_work(
         "  openai/gpt-5: calls=2 failed=0 runs=1 sessions=1 input=0 output=0 cache_hit=- "
         "cost=$0.5000 first_token_median=500ms first_token_p95=1.2s "
         "avg_first_token=850ms first_token_calls=2",
-        "effective_speed=50tok/s speed_calls=1 estimated_token_calls=0",
+        "streaming_speed=~50tok/s speed_calls=1 estimated_token_calls=1",
         "provider_decode_speed=80tok/s speed_calls=1 estimated_token_calls=0",
         # A Model without a measured call shows none; other dimensions show no speed at all.
         "  local/slow: calls=1 failed=0 runs=0 sessions=0 input=0 output=0 cache_hit=- "

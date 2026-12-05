@@ -1,4 +1,4 @@
-"""Effective throughput and first-output latency of the answering Model request."""
+"""Streaming throughput and first-output latency of the answering Model request."""
 
 from __future__ import annotations
 
@@ -11,20 +11,18 @@ from dataclasses import replace
 from typing import Any
 
 from core.chat.messages import ChatMessage, JsonObject
-from core.providers.reasoning import has_hidden_reasoning_meta
 from core.usage import (
     MAX_REQUEST_TOKENS,
-    last_request_usage,
     normalize_request_usage,
     request_token_count,
 )
-from core.utils.tokens import estimate_output_tokens
+from core.utils.tokens import estimate_tokens
 
 SPEED_FIELD = "speed"
 STREAM_TIMING_FIELD = "stream_timing"
 REPORTED_SPEED_FIELD = "reported_output_tokens_per_second"
 REPORTED_DURATION_FIELD = "reported_output_duration_ms"
-MIN_FOOTER_OUTPUT_TOKENS = 64
+MIN_STREAM_WINDOW_MS = 200
 
 
 class OutputTimer:
@@ -32,7 +30,8 @@ class OutputTimer:
 
     def __init__(self, clock: Callable[[], float] | None = None) -> None:
         self._clock = clock or time.monotonic
-        self._restarted = False
+        self._stream_parts: list[str] = []
+        self._packet_at: float | None = None
         self._sent: float | None = None
         self._first: float | None = None
         self._last: float | None = None
@@ -42,21 +41,46 @@ class OutputTimer:
         self._content_times = array("d")
 
     def request_sent(self) -> None:
-        self._restarted = self._sent is not None
+        self._packet_at = None
+        self._stream_parts.clear()
         self._sent = self._clock()
         self._first = self._last = self._first_tool = self._finished = None
         self._content_ends = array("Q")
         self._content_times = array("d")
 
-    def output(self, chars: int, *, answer: bool, content: bool = False) -> None:
-        if self._sent is None or chars <= 0:
+    def packet_received(self) -> None:
+        self._packet_at = self._clock()
+
+    def stream_sample(self) -> JsonObject:
+        """Count the post-first-packet text once, on the Chat transform worker."""
+        if self._finished is None or self._last is None or self._first is None:
+            return {}
+        window = _elapsed_ms(self._first, self._last)
+        if window < MIN_STREAM_WINDOW_MS:
+            return {}
+        tokens, _ = estimate_tokens("".join(self._stream_parts))
+        if not request_token_count(tokens):
+            return {}
+        return {
+            "tokens": tokens,
+            "window_ms": window,
+            "estimated": True,
+            "output_tokens_per_second": tokens * 1000 / window,
+        }
+
+    def output(self, text: str, *, answer: bool, content: bool = False) -> None:
+        if self._sent is None or not text:
             return
-        now = self._clock()
+        now = self._packet_at if self._packet_at is not None else self._clock()
         if self._first is None:
             self._first = now
+        elif self._packet_at is None or self._packet_at != self._first:
+            self._stream_parts.append(text)
         self._last = now
         if content:
-            self._content_ends.append((self._content_ends[-1] if self._content_ends else 0) + chars)
+            self._content_ends.append(
+                (self._content_ends[-1] if self._content_ends else 0) + len(text)
+            )
             self._content_times.append(now)
         elif answer and self._first_tool is None:
             self._first_tool = now
@@ -69,8 +93,6 @@ class OutputTimer:
         if self._sent is None:
             return None
         marks: JsonObject = {}
-        if self._restarted:
-            marks["restarted"] = True
         if self._finished is not None:
             marks["window_ms"] = _elapsed_ms(self._sent, self._finished)
         if self._first is not None and self._last is not None:
@@ -89,72 +111,22 @@ class OutputTimer:
         return marks or None
 
 
-def complete_output_speed(message: ChatMessage) -> ChatMessage:
-    """Combine final Usage with Chat's physical request window after token completion."""
+def complete_output_speed(message: ChatMessage, timer: OutputTimer) -> ChatMessage:
+    """Keep observed stream measurements and native decode timing separate from billed Usage."""
     usage = dict(message.usage or {})
     marks = usage.pop(STREAM_TIMING_FIELD, None)
     native_rate = reported_speed(usage.pop(REPORTED_SPEED_FIELD, None))
     native_ms = reported_speed(usage.pop(REPORTED_DURATION_FIELD, None))
-    # Even an unmeasurable new step records the basis: historical reconstruction
-    # must never substitute the recorder's longer, logical-request duration.
-    speed: JsonObject = {"basis": "effective"}
+    speed: JsonObject = {"basis": "streaming"}
     if native_rate is not None and (provider := _reported_speed(native_rate, native_ms)):
         speed["provider"] = provider
-    if isinstance(marks, dict) and ("last_request_usage" not in usage or marks.get("restarted")):
-        speed.update(
-            {
-                key: marks[key]
-                for key in ("first_token_ms", "first_answer_ms", "duration_ms")
-                if key in marks
-            }
-        )
-        window = marks.get("window_ms")
-        if window is not None:
-            tokens, estimated = _output_tokens(
-                message, usage, repaired=bool(marks.get("restarted"))
-            )
-            if tokens is not None:
-                speed.update(effective_output_speed(tokens, window, estimated=estimated))
+    if isinstance(marks, dict):
+        for key in ("first_token_ms", "first_answer_ms", "duration_ms"):
+            if key in marks:
+                speed[key] = marks[key]
+        speed.update(timer.stream_sample())
     usage[SPEED_FIELD] = speed
     return replace(message, usage=usage)
-
-
-def effective_output_speed(tokens: int, window_ms: int, *, estimated: bool = False) -> JsonObject:
-    """Effective request throughput; short samples contribute to Statistics only."""
-    speed: JsonObject = {"basis": "effective"}
-    if tokens <= 0 or window_ms <= 0:
-        return speed
-    speed.update(tokens=tokens, window_ms=window_ms)
-    if estimated:
-        speed["estimated"] = True
-    if tokens >= MIN_FOOTER_OUTPUT_TOKENS:
-        speed["output_tokens_per_second"] = tokens * 1000 / window_ms
-    return speed
-
-
-def _output_tokens(
-    message: ChatMessage, usage: JsonObject, *, repaired: bool
-) -> tuple[int | None, bool]:
-    final = last_request_usage(usage)
-    tokens = request_token_count(final.get("output_tokens"))
-    estimated = final.get("output_tokens_estimated") is True or tokens is None
-    if not estimated:
-        return tokens, False
-    reasoning_tokens = request_token_count(final.get("reasoning_tokens"))
-    if reasoning_tokens is None and (
-        message.reasoning_summary
-        or has_hidden_reasoning_meta(message.reasoning_meta)
-        or (not message.reasoning and (repaired or message.thinking_effort not in ("none", "off")))
-    ):
-        # A repair can drop the requested off switch. Default effort or
-        # opaque reasoning gives no reliable local count of hidden work.
-        return None, False
-    if tokens is None:
-        # Billing may contain tokens from an earlier rejected attempt.
-        tokens = request_token_count(
-            estimate_output_tokens(message.to_dict(), reasoning_tokens=reasoning_tokens)
-        )
-    return tokens, True
 
 
 def output_measurements(
@@ -173,7 +145,7 @@ def output_measurements(
         measurement["message_id"] = message_id
     measurements: dict[str, JsonObject] = {}
     if (
-        speed.get("basis") == "effective"
+        speed.get("basis") == "streaming"
         and reported_speed(speed.get("output_tokens_per_second")) is not None
     ):
         measurements["output_speed"] = dict(measurement)

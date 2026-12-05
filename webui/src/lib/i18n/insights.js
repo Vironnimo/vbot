@@ -801,8 +801,11 @@ export default Object.freeze({
   'statistics.usage.perMillionHint':
     'Cost divided by all tokens of the row, per million tokens.',
   'statistics.usage.speedHint':
-    'Output tokens divided by total request time across completed Chat requests. Provider decode speed is shown separately.',
-  'statistics.usage.speedEffective': 'Effective',
+    'Streaming speed across completed Chat requests. Each rate uses the total tokens and time for its measurement.',
+  'statistics.usage.speedStreaming': 'Streaming',
+  'statistics.usage.streamingSpeedHint':
+    'Estimated tokens received after the first output, divided by the time from first to last output.',
+  'statistics.usage.speedEffective': 'Throughput including wait',
   'statistics.usage.speedProvider': 'Provider decode',
   'statistics.usage.speedUnknown': 'Unknown basis',
   'statistics.usage.approximateSpeed': '≈{value}',

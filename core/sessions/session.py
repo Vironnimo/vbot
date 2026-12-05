@@ -12,7 +12,6 @@ from core.chat.errors import ChatSessionError
 from core.sessions._execution_store import TRANSCRIPT_WRITE_PATIENCE_S
 from core.sessions._metadata import _decode_chat_history_cursor
 from core.sessions._types import (
-    HistoricalOutputLookup,
     JsonObject,
     PromptEpoch,
     SeenSkillsUpdate,
@@ -489,7 +488,6 @@ class ChatSession:
         skip_unchanged: bool = False,
         include_inherited: bool = True,
         include_summary_state: bool = True,
-        lookup_historical_output: HistoricalOutputLookup | None = None,
     ) -> SessionChatHistorySnapshot:
         """Read one History page with whole-Session facts from one snapshot.
 
@@ -525,7 +523,6 @@ class ChatSession:
             skip_unchanged=skip_unchanged,
             include_inherited=include_inherited,
             include_summary_state=include_summary_state,
-            lookup_historical_output=lookup_historical_output,
         )
 
     def status_snapshot(self) -> SessionStatusSnapshot:

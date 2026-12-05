@@ -47,7 +47,7 @@ CALL_COLUMNS = (
     "cache_write_present, price_estimated, reported_cost_usd, retrospective, priced, "
     "cost_usd, cost_source, cost_json, list_cost_usd, allowance_usd, "
     "purpose, speed_tokens, speed_window_ms, "
-    "speed_estimated, first_token_ms, provider_speed_tokens, provider_speed_window_ms"
+    "speed_estimated, first_token_ms, provider_speed_tokens, provider_speed_window_ms, speed_basis"
 )
 # The column definitions of every call table (Session calls and ledger calls),
 # in ``CALL_COLUMNS`` order and keyed by ``(session_key, seq)``.
@@ -88,6 +88,7 @@ CALL_TABLE_DEFINITION = """(
     first_token_ms INTEGER,
     provider_speed_tokens INTEGER,
     provider_speed_window_ms INTEGER,
+    speed_basis TEXT,
     PRIMARY KEY (session_key, seq)
 ) WITHOUT ROWID"""
 
@@ -367,14 +368,7 @@ class ProjectedRows:
         if cost is not None:
             cost_class, cost_amount = cost_source_class(cost)
             serialized_cost = cost_json(cost)
-        (
-            speed_tokens,
-            speed_window_ms,
-            speed_estimated,
-            first_token_ms,
-            provider_speed_tokens,
-            provider_speed_window_ms,
-        ) = _speed_facts(values, duration_ms, completed and kind == CALL_KIND_CHAT)
+        speed = _speed_facts(values, duration_ms, completed and kind == CALL_KIND_CHAT)
         self.calls.append(
             (
                 self.session_key,
@@ -407,12 +401,7 @@ class ProjectedRows:
                 cost.get("list_cost_usd") if cost is not None else None,
                 cost.get("allowance_usd") if cost is not None else None,
                 purpose or ("compaction" if kind == CALL_KIND_COMPACTION else "chat"),
-                speed_tokens,
-                speed_window_ms,
-                int(speed_estimated),
-                first_token_ms,
-                provider_speed_tokens,
-                provider_speed_window_ms,
+                *speed,
             )
         )
 

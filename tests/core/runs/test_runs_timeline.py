@@ -697,7 +697,7 @@ def test_plain_tool_output_preview_is_shorter_when_the_row_has_a_summary(
 
 def test_nonvisual_progress_updates_metadata_and_never_adds_rows() -> None:
     timeline = RunTimeline("run")
-    speed = {"output_tokens_per_second": 50, "first_token_ms": 900, "basis": "effective"}
+    speed = {"output_tokens_per_second": 50, "first_token_ms": 900, "basis": "streaming"}
     emit(timeline, "provider_request_status", {"state": "retrying", "attempt": 2})
     assert block(timeline)["providerRequestStatus"]["attempt"] == 2
     emit(timeline, "provider_heartbeat", {"idle_seconds": 30})
@@ -730,6 +730,13 @@ def test_nonvisual_progress_updates_metadata_and_never_adds_rows() -> None:
     assert block(timeline)["changeStats"]["files"] == 0
     assert timeline.state["session_usage"] == {"total_tokens": 100}
     assert timeline.state["controls_sequence"] == 4
+    assert timeline.state["output_speed"] == {
+        **speed,
+        "model": "provider/first",
+        "message_id": "first",
+    }
+    emit(timeline, "provider_request_status", {"state": "waiting"})
+    assert timeline.state["output_speed"] is None and timeline.state["output_latency"] is None
     latency = {"first_token_ms": 20, "duration_ms": 25}
     emit(
         timeline,
@@ -740,11 +747,7 @@ def test_nonvisual_progress_updates_metadata_and_never_adds_rows() -> None:
             "message_id": "second",
         },
     )
-    assert timeline.state["output_speed"] == {
-        **speed,
-        "model": "provider/first",
-        "message_id": "first",
-    }
+    assert timeline.state["output_speed"] is None
     assert timeline.state["output_latency"] == {
         **latency,
         "model": "provider/second",
@@ -753,7 +756,11 @@ def test_nonvisual_progress_updates_metadata_and_never_adds_rows() -> None:
     emit(timeline, "assistant_output_delta", {"content_delta": "Alive"})
     assert block(timeline)["providerHeartbeat"] is None
     emit(timeline, "run_cancelled", {"status": "cancelled", "usage": {"speed": latency}})
-    assert timeline.state["output_latency"]["model"] == "provider/second"
+    assert timeline.state.get("output_latency") == {
+        **latency,
+        "model": "provider/second",
+        "message_id": "second",
+    }
 
 
 def test_summary_deltas_preserve_projection_and_append_boundaries() -> None:

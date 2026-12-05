@@ -8,7 +8,7 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from core.chat._boundaries import _finish_visible_boundary
-from core.chat._output_speed import complete_output_speed
+from core.chat._output_speed import OutputTimer, complete_output_speed
 from core.chat.messages import (
     CONTEXT_ESTIMATION_FIELD,
     ChatMessage,
@@ -108,7 +108,8 @@ def _prepare_completed_assistant(
     assistant_message: ChatMessage,
     request_messages: list[JsonObject],
     estimated_input_tokens: int,
-    pricing: TokenPricing | None = None,
+    pricing: TokenPricing | None,
+    timer: OutputTimer,
 ) -> ChatMessage:
     """Fill estimated Usage off the Event Loop."""
     completed = _complete_usage_with_estimates(
@@ -118,7 +119,7 @@ def _prepare_completed_assistant(
     )
     usage = dict(completed.usage or {})
     completed = replace(completed, usage={**usage, "cost": price_usage(usage, pricing)})
-    return complete_output_speed(completed)
+    return complete_output_speed(completed, timer)
 
 
 def _prepare_assistant_context(

@@ -439,7 +439,7 @@ def test_session_usage_matches_the_canonical_python_aggregation(manager):
 def test_output_measurements_follow_the_full_current_view_across_pages_forks_and_edits(manager):
     session = manager.create("coder")
     question = ChatMessage.user("first")
-    speed = {"output_tokens_per_second": 50, "first_token_ms": 900, "basis": "effective"}
+    speed = {"output_tokens_per_second": 50, "first_token_ms": 900, "basis": "streaming"}
     measured = ChatMessage.assistant(
         content="long answer", model="provider/first", usage={"speed": speed}
     )
@@ -458,11 +458,11 @@ def test_output_measurements_follow_the_full_current_view_across_pages_forks_and
     expected_speed = {**speed, "model": measured.model, "message_id": measured.id}
     expected_latency = {**latency, "model": short.model, "message_id": short.id}
     newest = read(session, limit=1)
-    assert newest.output_speed == expected_speed
+    assert newest.output_speed is None
     assert newest.output_latency == expected_latency
     assert all(message.role == "user" for message in newest.page.messages)
     older = read(session, before=newest.page.before_cursor, limit=1)
-    assert (older.output_speed, older.output_latency) == (expected_speed, expected_latency)
+    assert (older.output_speed, older.output_latency) == (None, expected_latency)
     fork = asyncio.run(manager.fork(session.address))
     session.apply_edit(next_question.id, [ChatMessage.user("replacement")])
     reset = read(session, after=newest.after_cursor)

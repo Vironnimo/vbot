@@ -361,7 +361,7 @@
   let speedLabel = $derived.by(() => {
     const rate = outputSpeed?.output_tokens_per_second;
     if (
-      outputSpeed?.basis !== 'effective' ||
+      outputSpeed?.basis !== 'streaming' ||
       !Number.isFinite(rate) ||
       rate <= 0
     )

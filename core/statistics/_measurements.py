@@ -70,20 +70,22 @@ def _speed_facts(
     usage: JsonObject,
     duration_ms: int | None,
     completed_chat: bool,
-) -> tuple[int | None, int | None, bool, int | None, int | None, int | None]:
-    """Effective and Provider-decode windows have independent numerators and clocks."""
+) -> tuple[int | None, int | None, bool, int | None, int | None, int | None, str | None]:
+    """Keep streamed delivery, historical request throughput and native decode windows distinct."""
     if not completed_chat or usage.get("historical_response_incomplete"):
-        return None, None, False, None, None, None
+        return None, None, False, None, None, None, None
     speed = usage.get("speed")
     speed = speed if isinstance(speed, dict) else {}
     estimated = False
-    if speed.get("basis") == "effective":
+    basis = speed.get("basis")
+    if basis in ("streaming", "effective"):
         tokens = request_token_count(speed.get("tokens"))
         window = bounded_usage_count(speed.get("window_ms"))
         estimated = speed.get("estimated") is True
     else:
         # Old Chat records measured the complete request in the ledger only.
         # Never substitute the last output arrival or a legacy stream window.
+        basis = "effective"
         tokens, window = historical_output_window(usage, duration_ms) or (None, None)
     if not tokens or not window:
         tokens = window = None
@@ -100,6 +102,7 @@ def _speed_facts(
         _usage_nonnegative_int(speed, "first_token_ms"),
         native_tokens,
         native_ms,
+        basis if window else None,
     )
 
 

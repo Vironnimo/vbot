@@ -62,6 +62,7 @@ class _RetryOwner:
     # the requesting task owns this attempt; its scope releases the callback.
     task: asyncio.Task[Any] | None
     on_restart: Callable[[], None] | None
+    on_packet: Callable[[], None] | None
 
 
 _retry_owner: ContextVar[_RetryOwner | None] = ContextVar("retry_owner", default=None)
@@ -74,18 +75,30 @@ def request_attempt_restarted() -> None:
         scope.on_restart()
 
 
+def stream_packet_received() -> None:
+    """Timestamp one transport read before its contents fan out into Model deltas."""
+    scope = _retry_owner.get()
+    if scope is not None and scope.on_packet is not None and scope.task is asyncio.current_task():
+        scope.on_packet()
+
+
 @contextmanager
-def caller_owns_retries(on_restart: Callable[[], None] | None = None) -> Iterator[None]:
+def caller_owns_retries(
+    on_restart: Callable[[], None] | None = None, *, on_packet: Callable[[], None] | None = None
+) -> Iterator[None]:
     """Use one operation attempt when the caller owns end-to-end recovery.
 
     The optional observer sees this task's protocol-specific repairs. Detached
     Tasks and other Runs cannot reset its measurement.
     """
-    scope = _RetryOwner(asyncio.current_task() if on_restart else None, on_restart)
+    scope = _RetryOwner(
+        asyncio.current_task() if on_restart or on_packet else None, on_restart, on_packet
+    )
     with _retry_owner.set(scope):
         try:
             yield
         finally:
+            scope.on_packet = None
             scope.on_restart = None
             scope.task = None
 

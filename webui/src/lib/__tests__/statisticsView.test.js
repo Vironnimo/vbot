@@ -496,7 +496,7 @@ describe('statisticsView labels and tooltips', () => {
       },
       'en',
     );
-    expect(speed.title).toBe('Effective');
+    expect(speed.title).toBe('Throughput including wait');
     expect(byLabel(speed)['Measured over'].value).toBe('400 tokens in 1.5 s');
     expect(byLabel(speed)['Measured calls'].value).toBe('2');
     expect(byLabel(speed)['With estimated tokens'].value).toBe('1');

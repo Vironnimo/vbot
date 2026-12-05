@@ -52,6 +52,7 @@ from core.sessions import (
 )
 
 if TYPE_CHECKING:
+    from core.chat._output_speed import OutputTimer
     from core.chat._request_builder import RequestBuilder
     from core.chat._run_state import ChatLoopDependencies, _ModelTarget, _RunExecutionContext
 
@@ -197,6 +198,7 @@ class ModelStepBoundary:
         call_id: str | None,
         status: str,
         failure: Exception | Literal["incomplete"],
+        timer: OutputTimer,
         *,
         context: _RunExecutionContext,
         target: _ModelTarget,
@@ -234,6 +236,7 @@ class ModelStepBoundary:
                 messages_for_request,
                 int(request_context_usage["tokens"]),
                 self._dependencies.models.pricing_for(target.model_reference),
+                timer,
             )
             assistant_message = await _with_assistant_output_files(
                 assistant_message,

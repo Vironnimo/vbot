@@ -30,7 +30,7 @@ Without a proven generation the saved attribution stands; address or Run-id reus
 
 ## Interfaces
 
-- `last_request_usage(usage)` selects the final physical request measurement when the optional snapshot is present, including an empty or partial snapshot; otherwise it returns the ordinary Usage. Chat Context, Reasoning replay, output speed, Compaction and Decision calibration use this shared Usage boundary.
+- `last_request_usage(usage)` selects the final physical request measurement when the optional snapshot is present, including an empty or partial snapshot; otherwise it returns the ordinary Usage. Chat Context, Reasoning replay, Compaction and Decision calibration use this shared Usage boundary.
 
 - `start(model, kind, ...scope)` durably allocates a `use_` id before dispatch. Chat overlaps it with message and Tool projection. Both must finish before Adapter dispatch. A failed or cancelled projection settles the intent.
   Model identity is `provider/model`. Chat records the serving Connection (`connection_id`, `provider:connection`); calls before 2026-10-30 lack it. `model list` ranks routes by Connection and `chat_origin`, derived from the Run kind, Sub-Agent Session and execution owner (`_chat_origin.py`, `models/model-list.md`). Usage reporting is independent of this ranking.

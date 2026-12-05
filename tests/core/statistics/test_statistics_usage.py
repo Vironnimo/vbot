@@ -232,6 +232,8 @@ async def test_output_speed_keeps_its_basis_and_exact_first_token_percentiles(
     )
     # Only the complete retained single response can pair its 500 measured tokens
     # with this old ledger duration. Its stream window measured something else.
+    await chat("fast/m", tokens=5, window_ms=200, estimated=True, basis="streaming")
+    await chat("fast/m", tokens=35, window_ms=800, estimated=True, basis="streaming")
     historical = await chat(
         "fast/m", first_token_ms=400, tokens=300, window_ms=500, basis="output", ledger_ms=5000
     )
@@ -342,10 +344,10 @@ async def test_output_speed_keeps_its_basis_and_exact_first_token_percentiles(
         )
 
     models = _rows(usage, "model")
-    assert speed(models["fast/m"]) == (138.5, 3, 1, 900, 6500, 2129, 7)
+    assert speed(models["fast/m"]) == (40, 2, 2, 40, 1000, 2129, 7)
     assert speed(models["slow/m"]) == (None, 0, 0, 0, 0, 1000, 1)
     assert speed(models["embed/m"]) == (None, 0, 0, 0, 0, None, 0)
-    assert speed(usage["totals"]) == (138.5, 3, 1, 900, 6500, 1988, 8)
+    assert speed(usage["totals"]) == (40, 2, 2, 40, 1000, 1988, 8)
     assert speed(_rows(usage, "provider")["fast"]) == speed(models["fast/m"])
     assert models["fast/m"]["speed_by_basis"] == [
         {
@@ -357,6 +359,7 @@ async def test_output_speed_keeps_its_basis_and_exact_first_token_percentiles(
             "output_tokens_per_second": rate,
         }
         for basis, calls, estimated, tokens, window, rate in (
+            ("streaming", 2, 2, 40, 1000, 40),
             ("effective", 3, 1, 900, 6500, 138.5),
             ("provider", 2, 0, 170, 1500, 113.3),
         )

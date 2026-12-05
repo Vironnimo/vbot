@@ -159,6 +159,7 @@ export function createChatHistory({
     const sessionUsage = sessionState.sessionUsage;
     const runUsage = sessionState.runUsage;
     const contextUsage = sessionState.contextUsage;
+    const outputSequence = sessionState.currentRun?.outputMeasurementSequence;
     const outputSpeed = sessionState.outputSpeed;
     const outputLatency = sessionState.outputLatency;
     return {
@@ -177,9 +178,11 @@ export function createChatHistory({
           options.preserveSessionUsage = true;
         if (sessionState.contextUsage !== contextUsage)
           options.preserveContextUsage = true;
-        if (sessionState.outputSpeed !== outputSpeed)
+        const outputAdvanced =
+          sessionState.currentRun?.outputMeasurementSequence !== outputSequence;
+        if (outputAdvanced || sessionState.outputSpeed !== outputSpeed)
           options.preserveOutputSpeed = true;
-        if (sessionState.outputLatency !== outputLatency)
+        if (outputAdvanced || sessionState.outputLatency !== outputLatency)
           options.preserveOutputLatency = true;
         return options;
       },

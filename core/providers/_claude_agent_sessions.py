@@ -41,6 +41,7 @@ from core.providers.errors import ProviderAuthError, ProviderError
 from core.storage import TemporaryFileLease, TemporaryFileManager
 from core.utils.logging import get_logger
 from core.utils.owner_only import restrict_to_owner
+from core.utils.retry import stream_packet_received
 from core.utils.workers import finish_despite_cancel, settle_before_cancelling
 
 IDLE_SECONDS = 300.0
@@ -715,6 +716,7 @@ class ClaudeAgentSessions:
                         continuing = False
                     else:
                         native_message = await native.events.get()
+                    stream_packet_received()
                     if isinstance(native_message, Exception):
                         raise native_message
                     if (

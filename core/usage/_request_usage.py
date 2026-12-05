@@ -161,7 +161,7 @@ def historical_output_window(
     """Recover a completed Chat request's effective window from retained Session evidence."""
     speed = usage.get("speed")
     if usage.get("historical_response_incomplete") or (
-        isinstance(speed, Mapping) and speed.get("basis") == "effective"
+        isinstance(speed, Mapping) and speed.get("basis") in ("effective", "streaming")
     ):
         return None
     tokens = request_token_count(usage.get("historical_request_output_tokens"))

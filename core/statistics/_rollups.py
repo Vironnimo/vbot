@@ -494,6 +494,10 @@ USAGE_MEASURES = (
     "speed_window_ms",
     "first_token_calls",
     "first_token_ms",
+    "effective_speed_calls",
+    "effective_estimated_speed_calls",
+    "effective_speed_tokens",
+    "effective_speed_window_ms",
     "provider_speed_calls",
     "provider_speed_tokens",
     "provider_speed_window_ms",
@@ -535,10 +539,16 @@ _MEASURE_SQL = {
         "SUM((c.input_estimated = 1 OR c.output_estimated = 1) "
         "AND c.input_tokens IS NOT NULL AND c.output_tokens IS NOT NULL)"
     ),
-    "speed_calls": "SUM(c.speed_window_ms IS NOT NULL)",
-    "estimated_speed_calls": "SUM(c.speed_estimated = 1)",
-    "speed_tokens": "SUM(COALESCE(c.speed_tokens, 0))",
-    "speed_window_ms": "SUM(COALESCE(c.speed_window_ms, 0))",
+    **{
+        f"{prefix}{name}": f"COALESCE({expression} FILTER (WHERE c.speed_basis = '{basis}'), 0)"
+        for prefix, basis in (("", "streaming"), ("effective_", "effective"))
+        for name, expression in (
+            ("speed_calls", "COUNT(c.speed_window_ms)"),
+            ("estimated_speed_calls", "SUM(c.speed_estimated)"),
+            ("speed_tokens", "SUM(c.speed_tokens)"),
+            ("speed_window_ms", "SUM(c.speed_window_ms)"),
+        )
+    },
     "first_token_calls": "SUM(c.first_token_ms IS NOT NULL)",
     "first_token_ms": "SUM(COALESCE(c.first_token_ms, 0))",
     "provider_speed_calls": "COUNT(c.provider_speed_window_ms)",

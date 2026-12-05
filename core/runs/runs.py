@@ -1260,6 +1260,8 @@ class ChatRunManager:
                 "completed_at": format_canonical_timestamp(completed_at),
                 "duration_ms": duration_ms,
             }
+            if run.model_response_pending:
+                timing["last_model_request_unanswered"] = True
             reader = self._work_span_reader
             if reader is not None:
                 try:

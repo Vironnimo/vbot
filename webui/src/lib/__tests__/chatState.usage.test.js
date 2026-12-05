@@ -165,12 +165,12 @@ describe('output speed', () => {
     output_tokens_per_second: 62.5,
     tokens: 200,
     window_ms: 3200,
-    basis: 'effective',
+    basis: 'streaming',
     provider: { basis: 'provider', output_tokens_per_second: 80 },
   };
   const latencyOnly = { first_token_ms: 400, duration_ms: 450 };
 
-  it('keeps the newest measured speed when a later step is too short to measure', () => {
+  it('clears speed at the next request and shows only its available measurements', () => {
     const sessionState = ensureSessionState(
       createChatState(),
       'alpha',
@@ -194,18 +194,27 @@ describe('output speed', () => {
       });
 
     step(2, measured);
-    step(3, latencyOnly);
-
-    expect(sessionState.usage.speed).toEqual(latencyOnly);
     expect(sessionState.outputSpeed).toEqual({
       ...measured,
       model: 'openai/gpt-5',
       message_id: 'step-2',
     });
+    appendRunEvent(sessionState, {
+      type: 'provider_request_status',
+      run_id: 'run-one',
+      sequence: 3,
+      payload: { state: 'waiting' },
+    });
+    expect(sessionState.outputSpeed).toBeNull();
+    expect(sessionState.outputLatency).toBeNull();
+    step(4, latencyOnly);
+
+    expect(sessionState.usage.speed).toEqual(latencyOnly);
+    expect(sessionState.outputSpeed).toBeNull();
     expect(sessionState.outputLatency).toEqual({
       ...latencyOnly,
       model: 'openai/gpt-5',
-      message_id: 'step-3',
+      message_id: 'step-4',
     });
   });
 

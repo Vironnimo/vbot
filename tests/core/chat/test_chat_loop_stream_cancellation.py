@@ -12,6 +12,7 @@ from typing import Any, override
 
 import pytest
 
+from core.chat.messages import ChatMessage
 from core.providers.reasoning import REASONING_REPLAY_FULL_HISTORY
 from core.runs import (
     ASSISTANT_OUTPUT_DELTA_EVENT,
@@ -309,7 +310,21 @@ async def test_user_cancel_before_visible_output_does_not_persist_assistant(
 ) -> None:
     adapter = SilentBlockingStreamingStubAdapter()
     runtime = stream_runtime(tmp_path, adapter)
-    runtime.chat_sessions.create("coder", session_id="session-one")
+    session = runtime.chat_sessions.create("coder", session_id="session-one")
+    session.append(
+        ChatMessage.assistant(
+            content="Earlier reply",
+            model="provider/model",
+            usage={
+                "speed": {
+                    "basis": "streaming",
+                    "output_tokens_per_second": 10,
+                    "first_token_ms": 200,
+                }
+            },
+        )
+    )
+    assert session.read_chat_history_snapshot(limit=1).output_speed is not None
 
     run = await build_chat_loop(runtime).start_run("coder", "Hi", session_id="session-one")
     await adapter.stream_started.wait()
@@ -324,15 +339,22 @@ async def test_user_cancel_before_visible_output_does_not_persist_assistant(
 
     messages = history(runtime)
     assert run.status == RunStatus.CANCELLED
-    assert persisted_roles(messages) == ["user"]
+    assert persisted_roles(messages) == ["assistant", "user"]
+    assert messages[-1].timing and messages[-1].timing["last_model_request_unanswered"] is True
+    settled = session.read_chat_history_snapshot(limit=1)
+    assert settled.output_speed is None and settled.output_latency is None
     assert not any(event.type == "assistant_output" for event in events)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "worker",
-    ["resolve_assistant_file_references", "record_delivery_and_prepare"],
-    ids=["file-verification", "request-preparation"],
+    [
+        "resolve_assistant_file_references",
+        "_prepare_completed_assistant",
+        "record_delivery_and_prepare",
+    ],
+    ids=["file-verification", "token-counting", "request-preparation"],
 )
 async def test_cancel_during_completed_answer_preparation_preserves_visible_answer(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, worker: str

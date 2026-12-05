@@ -3,6 +3,8 @@ import {
   applySessionCompletionActivity,
   CHAT_STATUS_RUNNING,
   applyRunTokenUsage,
+  applyRunOutputMeasurements,
+  stepOutputMeasurements,
   CHAT_STATUS_IDLE,
   CHAT_STATUS_COMPLETED,
   CHAT_STATUS_FAILED,
@@ -91,6 +93,17 @@ export function appendRunEvent(sessionState, event) {
     normalizedEvent.sequence,
     normalizedEvent.payload,
   );
+  if (
+    normalizedEvent.type === 'provider_request_status' &&
+    ['waiting', 'retrying'].includes(normalizedEvent.payload?.state)
+  ) {
+    applyRunOutputMeasurements(
+      sessionState,
+      normalizedEvent.run_id,
+      normalizedEvent.sequence,
+      { output_speed: null, output_latency: null },
+    );
+  }
   if (normalizedEvent.type === 'run_started') {
     beginRunFromEvent(sessionState, normalizedEvent);
   }
@@ -119,6 +132,12 @@ export function appendRunEvent(sessionState, event) {
       normalizedEvent.run_id,
       normalizedEvent.sequence,
       normalizedEvent.payload,
+    );
+    applyRunOutputMeasurements(
+      sessionState,
+      normalizedEvent.run_id,
+      normalizedEvent.sequence,
+      stepOutputMeasurements(normalizedEvent.payload),
     );
     const count = normalizedEvent.payload?.iteration_count;
     if (sessionState.currentRun && Number.isInteger(count) && count >= 0) {
@@ -232,6 +251,9 @@ function beginRunFromEvent(sessionState, event) {
     runId: event.run_id,
     controls: isSameRun ? currentRun.controls : {},
     controlsSequence: isSameRun ? currentRun.controlsSequence : 0,
+    outputMeasurementSequence: isSameRun
+      ? currentRun.outputMeasurementSequence
+      : 0,
     tokenUsageSequence: isSameRun ? currentRun.tokenUsageSequence : 0,
     contextUsageSequence: isSameRun ? currentRun.contextUsageSequence : 0,
     sseUrl: currentSseUrl,

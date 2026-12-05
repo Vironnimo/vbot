@@ -468,6 +468,7 @@ class Run:
         # (e.g. the chat loop's end-of-run session usage totals). Filled by the
         # executor before it returns/raises; the manager merges it alongside
         # ``timing`` regardless of the terminal outcome.
+        self.model_response_pending = False
         self.terminal_payload_extras: JsonObject = {}
         # Canonical Agentic Loop iteration count. Chat increments this only
         # after one Model request has returned a response; callers must never

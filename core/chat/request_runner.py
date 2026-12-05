@@ -81,7 +81,8 @@ _PrepareAttempt = Callable[[], Awaitable[tuple[list[JsonObject], list[JsonObject
 
 
 _FinishResponse = Callable[
-    [ChatMessage, str | None, str, Exception | Literal["incomplete"]], Awaitable[ChatMessage]
+    [ChatMessage, str | None, str, Exception | Literal["incomplete"], OutputTimer],
+    Awaitable[ChatMessage],
 ]
 
 
@@ -299,6 +300,7 @@ class WireRequestRunner:
 
         # Publish the guard's projection while the Provider is working. Active
         # History reads and the live stream must describe the same request.
+        run.model_response_pending = True
         run.terminal_payload_extras["context_usage"] = request_context_usage
         run.emit(
             PROVIDER_REQUEST_STATUS_EVENT,
@@ -329,7 +331,7 @@ class WireRequestRunner:
                     # One Chat budget covers establishment and open-stream
                     # recovery. Standalone Adapter consumers keep their retries.
                     timer = OutputTimer()
-                    with caller_owns_retries(timer.request_sent):
+                    with caller_owns_retries(timer.request_sent, on_packet=timer.packet_received):
                         if use_streaming:
                             (
                                 step,
@@ -431,6 +433,7 @@ class WireRequestRunner:
                         call_id,
                         status,
                         step.failure or step.recovery_error or "incomplete",
+                        timer,
                     ),
                     run,
                     preserve_after_cancel,
