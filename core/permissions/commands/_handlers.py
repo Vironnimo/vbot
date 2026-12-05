@@ -880,7 +880,13 @@ def handle_python(
             index += 1 if option[2] else 2
             continue
         if option is not None and option[1] == "c":
-            analysis.unresolve("inline_code", raw.source, "the command runs inline Python code")
+            analysis.unresolve(
+                "inline_code",
+                raw.source,
+                "the command runs inline Python code",
+                hint="Use a command for the operation, such as python -m pip show PACKAGE "
+                "for a package version or python -m py_compile FILE for a syntax check.",
+            )
             return
         if option is not None:
             attached = option[2]

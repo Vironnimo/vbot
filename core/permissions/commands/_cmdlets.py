@@ -29,7 +29,6 @@ from core.permissions.commands._specs import (
     cmdlet_parameters,
 )
 from core.permissions.commands._state import (
-    UNRESOLVED_KIND,
     Context,
     Listing,
     environment_key,
@@ -417,8 +416,6 @@ def _path_parameters(
     binding: Binding,
     parameters: Mapping[str, CmdletParameter],
 ) -> None:
-    kinds = {spec.kind for spec in parameters.values()}
-    strongest: AccessKind = "write" if "write" in kinds else "read"
     harmless_errors = (
         _CONTENT_PARAMETERS.get(lowered, frozenset())
         if first_bound(binding, "Path", "LiteralPath") is not None
@@ -436,7 +433,7 @@ def _path_parameters(
             analysis.unresolve("count", raw.source, f"-{last.parameter} needs a number")
         else:
             analysis.unresolve(
-                UNRESOLVED_KIND[strongest],
+                "parameters",
                 raw.source,
                 "its parameters cannot be bound before it runs",
             )
@@ -742,7 +739,7 @@ def _bits_binding(raw: RawCommand) -> Binding:
 def _bits_transfer(analysis: Analysis, context: Context, raw: RawCommand, binding: Binding) -> None:
     if binding.errors or any(word.splat for word in raw.words):
         analysis.unresolve(
-            "path_write", raw.source, "its parameters cannot be bound before it runs"
+            "parameters", raw.source, "its parameters cannot be bound before it runs"
         )
     accesses: tuple[tuple[str, AccessKind], ...] = (("Source", "read"), ("Destination", "write"))
     for parameter, kind in accesses:
