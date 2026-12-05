@@ -296,7 +296,34 @@ def _isolate_vbot_loggers() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
-def _require_loop_started_runtimes_closed(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+def _close_test_session_stores(
+    monkeypatch: pytest.MonkeyPatch, _isolate_vbot_loggers: None
+) -> Iterator[None]:
+    """Close test-owned stores that would otherwise leave a search worker alive."""
+    from core.sessions.store import SessionStore
+
+    initialize = SessionStore.__init__
+
+    def close(store: SessionStore) -> None:
+        if not store.database.is_closed():
+            store.close()
+
+    # Higher-scoped fixtures create their stores before this function fixture.
+    # Retain only stores opened in the test's own scope and close them in reverse.
+    with contextlib.ExitStack() as stores:
+
+        def tracked_init(store: SessionStore, *args: Any, **kwargs: Any) -> None:
+            initialize(store, *args, **kwargs)
+            stores.callback(close, store)
+
+        monkeypatch.setattr(SessionStore, "__init__", tracked_init)
+        yield
+
+
+@pytest.fixture(autouse=True)
+def _require_loop_started_runtimes_closed(
+    monkeypatch: pytest.MonkeyPatch, _close_test_session_stores: None
+) -> Iterator[None]:
     """Fail a test that leaves a ``Runtime`` started inside an Event Loop running.
 
     Such a ``Runtime`` leaves periodic service tasks, such as the performance

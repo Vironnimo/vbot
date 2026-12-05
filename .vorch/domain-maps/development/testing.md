@@ -19,6 +19,7 @@ Inside a test directory, backend test modules follow owners and behaviors, not s
 Async tests and fixtures on a worker share one session-scoped Event Loop, so a task a test leaves behind keeps running during later tests.
 
 - Close every `Runtime` started inside a test's Event Loop with `await runtime.aclose()`. The root `tests/conftest.py` fails a test that leaves one started, its performance monitor running, or a canonical database it opened still open.
+- After checking Runtime shutdown, the root fixtures close any Session stores still open from the test's function scope. This stops their background search workers before the next test. Owners of module- or session-scoped stores close them at their own teardown.
 - A wait until the loop is quiet covers only the tasks started since the test began (compare with `asyncio.all_tasks()` taken at its start), never every task on the loop: earlier tests' tasks may run far longer (Swarm `settled`).
 - Never patch the process-wide `asyncio.sleep`. A module whose waits tests skip exposes a module-local `_sleep` seam (for example `core.utils.retry._sleep`), and tests patch that seam. `tests/core/conftest.py` skips the `core.utils.retry` backoff waits in every core test, and `tests/core/chat/conftest.py` records the Chat recovery backoff (`core.chat.recovery._sleep`) instead of waiting; a test that observes those waits patches the seam itself.
 
