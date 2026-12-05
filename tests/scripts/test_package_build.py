@@ -142,6 +142,7 @@ def test_backend_locks_refuse_stale_inputs_and_runtime_replacements(
         "version-switch-protocol",
         "first-install-recovery-protocol",
         "split-package-protocol",
+        "deferred-update-checkpoint-protocol",
     ],
 )
 @pytest.mark.parametrize("shape", ["server", "desktop-client"])
