@@ -32,6 +32,7 @@ from core.calendar import CalendarService
 from core.channels import ChannelService, ChannelStorage
 from core.chat import ChatLoop, ChatLoopDependencies, ChatMessage, CommandDispatcher
 from core.chat.block_resolver import ContentBlockResolver
+from core.chat.local_date import local_date_reminder
 from core.chat.session_peers import SessionPeers
 from core.compaction import CompactionService
 from core.computers import ComputerRegistry
@@ -837,6 +838,7 @@ def bootstrap(runtime: Runtime, *, defer_background: bool = False) -> None:
             storage=runtime._storage,
             get_extension_registry=lambda: runtime.extensions,
             get_system_prompts=lambda: runtime.system_prompts,
+            local_date_reminder=partial(local_date_reminder, timezone_name=runtime.timezone_name),
             get_adapter=runtime.get_adapter,
             resolve_skills=runtime.skills_for,
             refresh_skills=runtime.refresh_skills_for,

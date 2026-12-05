@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
+from dataclasses import replace
 from typing import Any
 
 from core.agents.app_chats import app_chat_tool_grants
@@ -37,6 +39,7 @@ def _finalize_compaction_checkpoint(
     session_messages: list[ChatMessage],
     scratch_note_id: object,
     goal_open: bool,
+    local_date_reminder: Callable[[Sequence[ChatMessage]], str | None],
 ) -> ChatMessage:
     ordinal = sum(message.role == "compaction_checkpoint" for message in session_messages) + 1
     kept_note_ids = [scratch_note_id]
@@ -45,7 +48,14 @@ def _finalize_compaction_checkpoint(
     checkpoint = preserve_notes(
         finalize_checkpoint_guidance(checkpoint, ordinal=ordinal), session_messages, kept_note_ids
     )
-    return retain_plan(checkpoint, session_messages)
+    checkpoint = retain_plan(checkpoint, session_messages)
+    date_note = local_date_reminder([checkpoint])
+    if date_note is None:
+        return checkpoint
+    assert checkpoint.projection is not None
+    return replace(
+        checkpoint, projection=[*checkpoint.projection, ChatMessage.note(date_note).to_dict()]
+    )
 
 
 def _live_session_tool_grants(

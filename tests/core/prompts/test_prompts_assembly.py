@@ -4,7 +4,6 @@ import asyncio
 import logging
 import threading
 from dataclasses import replace
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -84,8 +83,7 @@ def test_identity_agent_prompt_assembles_blocks_in_default_layout_order(
     assert "`coder`" in prompt
     assert model_path(workspace) in prompt
     assert "high" in prompt
-    assert "Current local date: `2026-05-04`" in prompt
-    assert "15:30:00" not in prompt
+    assert "Current local date" not in prompt
     assert "Europe/Berlin" in prompt
     # The opt-in Tool-description list ships disabled.
     assert "Read a workspace file" not in prompt
@@ -482,7 +480,7 @@ def test_ssh_directory_names_the_working_host_and_remote_project_instructions(
     assert model_path(snapshot) not in prompt
 
 
-def test_runtime_date_defaults_to_today_in_the_configured_time_zone(
+def test_runtime_keeps_the_configured_zone_and_omits_the_date_from_saved_templates(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     zone_reads = []
@@ -495,7 +493,14 @@ def test_runtime_date_defaults_to_today_in_the_configured_time_zone(
     monkeypatch.setattr("core.prompts._render_inputs.socket.gethostname", lambda: next(hostnames))
 
     manager = SystemPromptManager(
-        StubStorage({"runtime.md": "{current_local_date} {timezone} {server_hostname} {model}"}),
+        StubStorage(
+            {
+                "runtime.md": (
+                    "Custom {current_local_date}\n- Current local date: `{current_local_date}`\n"
+                    "{timezone} {server_hostname} {model}"
+                )
+            }
+        ),
         StubTools(),
         StubSkills([]),
         vbot_version="0.1.0",
@@ -505,11 +510,8 @@ def test_runtime_date_defaults_to_today_in_the_configured_time_zone(
     )
     agent = _agent("", memory_prompt_mode=MEMORY_PROMPT_MODE_OFF)
 
-    before = datetime.now(UTC).date().isoformat()
     prompt = manager.build_system_prompt(agent)
-    after = datetime.now(UTC).date().isoformat()
-
-    assert prompt in {f"{day} UTC first-host {agent.model}" for day in (before, after)}
+    assert prompt == f"Custom see the latest Local date reminder\nUTC first-host {agent.model}"
     assert manager.build_system_prompt(replace(agent, model="other/model")).endswith(
         "UTC first-host other/model"
     )

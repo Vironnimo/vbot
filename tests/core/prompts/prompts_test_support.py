@@ -264,7 +264,6 @@ def _manager(
         data_root=tmp_path / "data",
         server_hostname="test-host",
         operating_system="test-os",
-        current_local_date=lambda: "2026-05-04",
         timezone_name=lambda: "Europe/Berlin",
         block_definitions=block_definitions,
         loaded_extensions=loaded_extensions,

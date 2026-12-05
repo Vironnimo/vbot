@@ -140,6 +140,12 @@ def expand_block_template(
     unsafe include path in the template raises :class:`PromptError`; unrelated
     ``{…}`` stays literal. ``context.read_observer`` receives every inlined file.
     """
+    # Older Agent copies and block overrides can still contain the bundled date line.
+    old_date_line = "- Current local date: `{current_local_date}`"
+    if old_date_line in text and "{current_local_date}" in replacements:
+        text = "".join(
+            line for line in text.splitlines(keepends=True) if line.strip() != old_date_line
+        )
     placeholders = [placeholder for placeholder in replacements if placeholder]
     alternatives = [GENERATED_PATTERN.pattern, INCLUDE_PATTERN.pattern]
     alternatives.extend(re.escape(placeholder) for placeholder in placeholders)

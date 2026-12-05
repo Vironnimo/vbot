@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any, cast, override
 
@@ -10,6 +12,7 @@ import pytest
 
 from core.chat import ChatMessage
 from core.chat._request_history import _restore_in_run_tool_result_content
+from core.chat.local_date import local_date_reminder
 from core.compaction import TOOL_RESULT_COMPACTED_FIELD, CompactionService
 from core.extensions import ExtensionRegistry
 from core.providers.adapter import TOOL_RESULT_CONTENT_BLOCKS_FIELD
@@ -34,6 +37,7 @@ from tests.core.chat.chat_loop_support import (
     build_request_messages,
     session_address,
 )
+from tests.core.tools.scheduling_tool_support import clock_at
 
 
 class _ContextAdapter(RecordingCompactionAdapter):
@@ -285,8 +289,11 @@ async def test_rebuilt_request_restores_each_turns_media_when_tool_call_ids_repe
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("keep_last", [2, None], ids=["date-compacted", "date-retained"])
 async def test_next_run_compaction_counts_its_request_and_keeps_the_tool_list(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    keep_last: int | None,
 ) -> None:
     adapter = StubAdapter(
         [
@@ -301,7 +308,13 @@ async def test_next_run_compaction_counts_its_request_and_keeps_the_tool_list(
     )
     agent = StubAgent(id="coder", model="openai/gpt-5.2", allowed_tools=["word_count"])
     runtime = compaction_runtime(tmp_path, agent=agent, adapter=adapter, tools=word_count_tools())
-    loop = build_chat_loop(runtime, compaction_service=cast(Any, CompactOnceService(keep_last=2)))
+    monkeypatch.setattr(
+        "core.chat.local_date.datetime", clock_at(datetime(2026, 12, 5, tzinfo=UTC))
+    )
+    runtime.local_date_reminder = partial(local_date_reminder, timezone_name=lambda: "UTC")
+    loop = build_chat_loop(
+        runtime, compaction_service=cast(Any, CompactOnceService(keep_last=keep_last))
+    )
 
     await loop.send("coder", "First", session_id="session-one")
 
@@ -312,6 +325,10 @@ async def test_next_run_compaction_counts_its_request_and_keeps_the_tool_list(
         message for message in session.load() if message.role == "compaction_checkpoint"
     )
     next_request = adapter.requests[1]
+    assert (
+        sum("Local date: 2026-12-05." in str(m.get("content")) for m in next_request["messages"])
+        == 1
+    )
     # The stored after-count covers the next request on the Run's route, including
     # the Tail's replayed reasoning and its Tool definitions.
     tokens_after, _ = estimate_request_input_tokens(

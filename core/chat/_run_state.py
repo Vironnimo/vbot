@@ -236,6 +236,7 @@ class ChatLoopDependencies:
     storage: StorageManager
     get_extension_registry: Callable[[], ExtensionRegistry | None]
     get_system_prompts: Callable[[], SystemPromptManager]
+    local_date_reminder: Callable[[Sequence[ChatMessage]], str | None]
     get_adapter: Callable[[ConnectionRef], ProviderAdapter]
     resolve_skills: Callable[[str | None, str | None], SkillRegistry]
     refresh_skills: Callable[[str | None, str | None], SkillRegistry]

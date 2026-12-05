@@ -226,7 +226,6 @@ def _manager(
         data_root=tmp_path / "data",
         server_hostname="test-host",
         operating_system="test-os",
-        current_local_date=lambda: "2026-05-04",
         timezone_name=lambda: "Europe/Berlin",
         block_store=store or StubBlockStore(),
         agent_store=cast(PromptAgentStore, StubAgentStore(agents)) if agents is not None else None,

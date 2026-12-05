@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import socket
 from collections.abc import Callable, Collection, Mapping, Sequence
-from datetime import UTC, datetime
 from functools import cached_property
 from pathlib import Path
 from typing import Any
@@ -49,7 +48,6 @@ from core.tools.on_demand import (
 )
 from core.utils.host_platform import operating_system
 from core.utils.paths import model_path
-from core.utils.timestamps import named_timezone
 
 
 class PromptRenderInputs:
@@ -67,7 +65,6 @@ class PromptRenderInputs:
         data_root: Path,
         server_hostname: str | None,
         operating_system: str | None,
-        current_local_date: Callable[[], str] | None,
         timezone_name: Callable[[], str],
         loaded_extensions: Collection[str],
     ) -> None:
@@ -80,7 +77,6 @@ class PromptRenderInputs:
         self._data_root = data_root
         self._server_hostname = server_hostname
         self._operating_system = operating_system
-        self._current_local_date = current_local_date
         self._timezone_name = timezone_name
         self._loaded_extensions = frozenset(loaded_extensions)
 
@@ -122,7 +118,6 @@ class PromptRenderInputs:
             workspace_role = " (on the vBot server)"
         else:
             os_name = self._server_environment["{operating_system}"]
-        timezone_name = self._timezone_name()
         return {
             **self._server_environment,
             "{operating_system}": os_name,
@@ -133,10 +128,8 @@ class PromptRenderInputs:
             "{agent_name}": agent.name or agent.id,
             "{identity_workspace}": model_path(agent.workspace) if agent.workspace else "",
             "{thinking_effort}": thinking_effort,
-            "{current_local_date}": self._current_local_date()
-            if self._current_local_date is not None
-            else _current_local_date(timezone_name),
-            "{timezone}": timezone_name,
+            "{current_local_date}": "see the latest Local date reminder",
+            "{timezone}": self._timezone_name(),
         }
 
     def _resolve_skill_registry(
@@ -300,7 +293,3 @@ class PromptRenderInputs:
                 continue
             enabled_channels.append(channel)
         return enabled_channels
-
-
-def _current_local_date(timezone_name: str) -> str:
-    return datetime.now(UTC).astimezone(named_timezone(timezone_name)).date().isoformat()

@@ -440,6 +440,7 @@ class ChatCompactionHost:
                 session_messages,
                 scratch_note_id,
                 goal_open,
+                self._dependencies.local_date_reminder,
             ),
         )
 

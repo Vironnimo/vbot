@@ -104,6 +104,27 @@ class ModelStepBoundary:
         session = context.session
         messages = state.messages
         tools = state.tools
+        # Tool work or Compaction can cross midnight without another Run input.
+        date_note = await _CHAT_TRANSFORM_WORKERS.run(
+            self._dependencies.local_date_reminder, context.session_snapshot.active_messages
+        )
+        if date_note is not None:
+            note = ChatMessage.note(date_note)
+            async with self._dependencies.sessions.write_lock(session.address):
+                await context.session_snapshot.append(session, [note])
+            arrived, _ = await context.session_snapshot.missing_arrived_notes(
+                messages,
+                replay_policy=target.replay_policy,
+                agent_model=target.model_reference,
+                server_files=context.ssh_directory is None,
+            )
+            extend_request_with_notes(
+                messages,
+                [*arrived, note],
+                context.session_snapshot.active_messages,
+                server_files=context.ssh_directory is None,
+            )
+            context.session_snapshot.forget_arrived_notes()
         extension_registry = self._dependencies.get_extension_registry()
         # The request shares the live message dicts read-only: context hooks
         # receive their own copies, image limiting copies on write, and

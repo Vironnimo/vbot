@@ -99,6 +99,7 @@ def build_chat_loop(runtime: Any, **kwargs: Any) -> ChatLoop:
         storage=cast(Any, getattr(runtime, "storage", missing)),
         get_extension_registry=lambda: getattr(runtime, "extensions", None),
         get_system_prompts=lambda: runtime.system_prompts,
+        local_date_reminder=getattr(runtime, "local_date_reminder", lambda _messages: None),
         get_adapter=lambda connection: runtime.get_adapter(connection),
         resolve_skills=lambda project_id, agent_id: runtime.skills_for(project_id, agent_id),
         refresh_skills=lambda project_id, agent_id: runtime.refresh_skills_for(

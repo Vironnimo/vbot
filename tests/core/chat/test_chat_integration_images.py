@@ -480,9 +480,8 @@ async def test_read_image_stays_on_its_tool_result_until_compaction_for_vision_m
         # envelope with a reference to a stored copy of the pixels; base64 never
         # reaches history.
         messages = runtime.chat_sessions.get(session_address("coder", "session-one")).load()
-        assert [message.role for message in messages] == [
+        assert [message.role for message in messages if message.role != "note"] == [
             "user",
-            "note",
             "assistant",
             "tool",
             "assistant",
@@ -495,7 +494,7 @@ async def test_read_image_stays_on_its_tool_result_until_compaction_for_vision_m
         )
         persisted = json.dumps([message.to_dict() for message in messages])
         assert "base64" not in persisted
-        (stored,) = messages[3].tool_media or []
+        (stored,) = next(message for message in messages if message.role == "tool").tool_media or []
         record = runtime.attachment_store.get(stored["attachment_id"])
         assert Path(record.file_path).read_bytes() == original_bytes
 
@@ -930,7 +929,7 @@ async def test_read_image_degrades_to_note_for_non_vision_model(
 
         # No synthetic user message is persisted for the fallback either.
         messages = runtime.chat_sessions.get(session_address("coder", "session-one")).load()
-        assert [message.role for message in messages] == [
+        assert [message.role for message in messages if message.role != "note"] == [
             "user",
             "assistant",
             "tool",

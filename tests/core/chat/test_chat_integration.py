@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import json
 import threading
+from datetime import UTC, datetime
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +31,7 @@ from tests.core.chat.chat_loop_support import (
     session_address,
 )
 from tests.core.runs.runs_test_support import RunTimelines
+from tests.core.tools.scheduling_tool_support import clock_at
 
 # These tests drive Tools of their own, beyond the shared default's working set.
 ALL_TOOLS = {"mode": "all"}
@@ -79,6 +82,75 @@ async def test_agent_sends_message_and_persists_assistant_response(
         assert request.messages[1]["content"] == "Hello"
         assert messages[1].content in request.messages[2]["content"]
         assert request.messages[2]["content"].startswith("<system-reminder>")
+
+
+@pytest.mark.asyncio
+async def test_local_midnight_appends_one_reminder_and_preserves_the_request_prefix(
+    start_runtime: StartRuntime,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    before = datetime(2026, 12, 5, 22, 59, tzinfo=UTC)
+    after = datetime(2026, 12, 5, 23, 0, tzinfo=UTC)
+    monkeypatch.setattr("core.chat.local_date.datetime", clock_at(before))
+    adapter = FakeAdapter(
+        [
+            {
+                "content": None,
+                "tool_calls": [{"id": "work", "name": "finish_work", "arguments": {}}],
+            },
+            {"content": "Done."},
+            {"content": "Later."},
+            {"content": "Welcome back."},
+        ]
+    )
+
+    def finish_work(_context: Any, _arguments: JsonObject) -> JsonObject:
+        monkeypatch.setattr("core.chat.local_date.datetime", clock_at(after))
+        return tool_success({})
+
+    with start_runtime(adapter) as runtime:
+        runtime.storage.save_settings(
+            {**runtime.storage.load_settings(), "timezone": "Europe/Berlin"}
+        )
+        runtime.agents.create(
+            "coder",
+            "Coder",
+            model="fake-provider/fake-model-v1",
+            tool_access={"mode": "selected", "allowed": ["finish_work"]},
+        )
+        runtime.tools.register("finish_work", "Finish the work.", {"type": "object"}, finish_work)
+        await runtime.chat_loop.send("coder", "Start.", session_id="session-one")
+        await runtime.chat_loop.send("coder", "Continue.", session_id="session-one")
+        monkeypatch.setattr(
+            "core.chat.local_date.datetime", clock_at(datetime(2026, 12, 9, tzinfo=UTC))
+        )
+        await runtime.chat_loop.send("coder", "Back.", session_id="session-one")
+
+        requests = [
+            [(m["role"], m.get("content")) for m in req.messages] for req in adapter.requests
+        ]
+        first, midnight, later, resumed = requests
+        for earlier, newer in pairwise(requests):
+            assert newer[: len(earlier)] == earlier
+        system = first[0][1]
+        assert isinstance(system, str) and "Europe/Berlin" in system and "2026-12-05" not in system
+        notices = [
+            ("user", f"<system-reminder>\nLocal date: 2026-12-{day}.\n</system-reminder>")
+            for day in ("05", "06", "09")
+        ]
+        assert first.index(notices[0]) < first.index(("user", "Start."))
+        assert midnight[-1] == notices[1] and midnight[-2][0] == "tool"
+        assert [m for m in later if m in notices] == notices[:2]
+        assert resumed[-2:] == [notices[2], ("user", "Back.")]
+        assert [
+            m.content
+            for m in history(runtime)
+            if m.role == "note" and str(m.content).startswith("Local date:")
+        ] == [
+            "Local date: 2026-12-05.",
+            "Local date: 2026-12-06.",
+            "Local date: 2026-12-09.",
+        ]
 
 
 @pytest.mark.asyncio

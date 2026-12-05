@@ -178,7 +178,6 @@ class SystemPromptManager:
         memory_provider: MemoryPromptProvider | None = None,
         server_hostname: str | None = None,
         operating_system: str | None = None,
-        current_local_date: Callable[[], str] | None = None,
         timezone_name: Callable[[], str] | None = None,
         loaded_extensions: Collection[str] = (),
         block_definitions: Sequence[BlockDefinition] = (),
@@ -197,7 +196,6 @@ class SystemPromptManager:
             data_root=Path(data_root),
             server_hostname=server_hostname,
             operating_system=operating_system,
-            current_local_date=current_local_date,
             timezone_name=timezone_name or (lambda: "UTC"),
             loaded_extensions=loaded_extensions,
         )

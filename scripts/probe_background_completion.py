@@ -409,6 +409,7 @@ async def _run_case(
         storage=source_runtime.storage,
         get_extension_registry=lambda: None,
         get_system_prompts=cast(Any, lambda: prompt_manager),
+        local_date_reminder=lambda _messages: None,
         get_adapter=cast(Any, get_adapter),
         resolve_skills=cast(Any, lambda _project_id, _agent_id: skills),
         refresh_skills=cast(Any, lambda _project_id, _agent_id: skills),

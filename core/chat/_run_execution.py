@@ -390,6 +390,12 @@ class RunExecution:
                     reply_to_user = await switches_subagent_reply_to_user(
                         context, reply_target, self._dependencies.sessions
                     )
+                    date_note = await _CHAT_TRANSFORM_WORKERS.run(
+                        self._dependencies.local_date_reminder,
+                        context.session_snapshot.active_messages,
+                    )
+                    if date_note is not None:
+                        session.add_note(date_note)
                     if internal:
                         if not isinstance(request.content, str):
                             raise ChatError("internal runs require string content")
