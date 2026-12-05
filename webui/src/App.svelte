@@ -125,7 +125,7 @@
   import { startClientMetrics } from '$lib/clientMetrics.js';
   import { loadComponent } from '$lib/lazyContent.js';
   import { isWebuiOutdated } from '$lib/webuiBuild.js';
-  import { availableUpdate } from '$lib/applicationUpdate.js';
+  import { readyUpdate } from '$lib/applicationUpdate.js';
   import { provideAutosaveContext } from '$lib/autosave.js';
   import {
     flushComposerMemory,
@@ -778,7 +778,7 @@
     },
     openSession: (target) => chatNavigation.openSessionLink(target),
     get applicationUpdate() {
-      return availableUpdate(appControllerState.applicationUpdate);
+      return readyUpdate(appControllerState.applicationUpdate);
     },
     get webuiOutdated() {
       return appControllerState.webuiOutdated;

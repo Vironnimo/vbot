@@ -34,10 +34,10 @@ from scripts.package_build import (
     compile_bytecode,
     sign_archive,
     verify_release_source,
-    write_archive,
     write_inventory,
     write_manifest,
     write_release_identity,
+    write_update_archives,
 )
 from scripts.package_build import version_id as safe_version_id
 
@@ -245,9 +245,18 @@ def build(args: argparse.Namespace) -> Path:
         runtime / INVENTORY_NAME, artifacts / f"vbot-{platform}-{SHAPE}-runtime-inventory.json"
     )
     bundle = artifacts / package_name(SHAPE, platform)
-    write_archive(version_root, bundle)
-    write_release_identity(artifacts, manifest)
-    public_key = sign_archive(bundle, args.signing_key_env) if args.release_mode else ""
+    archives = write_update_archives(
+        version_root,
+        bundle,
+        manifest,
+        release_mode=args.release_mode,
+        split_packages=args.split_packages,
+    )
+    public_key = ""
+    if args.release_mode:
+        for archive in archives:
+            public_key = sign_archive(archive, args.signing_key_env)
+    write_release_identity(artifacts, manifest, split_packages=len(archives) > 1)
     (artifacts / "release-public-key.txt").write_text(public_key + "\n", encoding="ascii")
     return package
 
@@ -265,6 +274,9 @@ def parser() -> argparse.ArgumentParser:
     )
     value.add_argument("--cache", default=str(Path(tempfile.gettempdir()) / "vbot-runtime-cache"))
     value.add_argument("--release-mode", action="store_true")
+    value.add_argument(
+        "--split-packages", action="store_true", help="Build split archives alongside the full ZIP"
+    )
     value.add_argument("--channel", choices=CHANNELS, default="release")
     value.add_argument("--signing-key-env", default="VBOT_RELEASE_SIGNING_KEY")
     return value

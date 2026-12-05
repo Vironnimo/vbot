@@ -8,6 +8,7 @@ import stat
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 import core.json_documents as json_documents
 from core.database._snapshot_verification import _sha256
@@ -15,7 +16,16 @@ from core.database.errors import DatabaseUnavailableError
 from core.database.marker import marker_path, read_marker
 from core.database.spec import canonical_relative_path
 
-type SourceState = dict[str, tuple[int, int, int, int, int] | None]
+
+class _SourceFile(NamedTuple):
+    size: int
+    modified_ns: int
+    changed_ns: int
+    mode: int
+    inode: int
+
+
+type SourceState = dict[str, _SourceFile | None]
 
 
 def _state(data_dir: Path) -> SourceState:
@@ -40,7 +50,7 @@ def _state(data_dir: Path) -> SourceState:
         result[relative] = (
             None
             if relative in journals and status.st_size == 0
-            else (
+            else _SourceFile(
                 status.st_size,
                 status.st_mtime_ns,
                 status.st_ctime_ns,
@@ -53,10 +63,32 @@ def _state(data_dir: Path) -> SourceState:
 
 @dataclass(frozen=True)
 class OfflineSnapshotSource:
-    """A content fingerprint plus temporary evidence that capture stayed offline."""
+    """Source metadata read under the snapshot operation lock."""
 
-    fingerprint: str
     state: SourceState
+    layout: str
+
+    def content_fingerprint(
+        self, data_dir: Path, *, cancelled: Callable[[], bool] | None = None
+    ) -> str:
+        """Hash the source to prove equality when its layout permits reuse."""
+        contents = {
+            relative: None
+            if status is None
+            else (_sha256(data_dir / relative, cancelled=cancelled), status.mode)
+            for relative, status in self.state.items()
+        }
+        # Keep the byte evidence comparable with fingerprint-only manifests.
+        fingerprint = _digest("offline-source-v1", contents)
+        self.require_unchanged(data_dir)
+        return fingerprint
+
+    def document_modes(self) -> dict[str, int]:
+        return {
+            path: status.mode
+            for path, status in self.state.items()
+            if status is not None and json_documents.is_snapshot_document_path(path)
+        }
 
     def require_unchanged(self, data_dir: Path) -> None:
         if self.state != _state(data_dir):
@@ -65,25 +97,21 @@ class OfflineSnapshotSource:
             )
 
 
-def read_offline_source(
-    data_dir: Path, *, cancelled: Callable[[], bool] | None = None
-) -> OfflineSnapshotSource:
-    """Hash every source file, including journals and document permissions.
+def _digest(version: str, entries: object) -> str:
+    payload = [version, sorted(json_documents.SNAPSHOT_DOCUMENTS.values()), entries]
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
-    Metadata only detects a concurrent write; equality across updates depends
-    on bytes, paths, permissions and the current document catalog, not mtimes.
+
+def read_offline_source(data_dir: Path) -> OfflineSnapshotSource:
+    """Record the live layout without reading database or journal contents.
+
+    Paths, lengths and modes can disqualify a prior snapshot for reuse.
     Empty journals and absent journals both hold no data. SQLite shared-memory
     files are coordination state and are never restored.
     """
     state = _state(data_dir)
-    contents = {
-        relative: None
-        if status is None
-        else (_sha256(data_dir / relative, cancelled=cancelled), status[3])
+    layout = {
+        relative: None if status is None else (status.size, status.mode)
         for relative, status in state.items()
     }
-    payload = ["offline-source-v1", sorted(json_documents.SNAPSHOT_DOCUMENTS.values()), contents]
-    fingerprint = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
-    source = OfflineSnapshotSource(fingerprint, state)
-    source.require_unchanged(data_dir)
-    return source
+    return OfflineSnapshotSource(state, _digest("offline-source-layout-v1", layout))

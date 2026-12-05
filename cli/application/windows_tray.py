@@ -68,7 +68,7 @@ _APPROVAL_BADGE = (245, 158, 11, 255)
 class TrayCommands(Protocol):
     """Controller entry points the native view calls on its UI thread."""
 
-    def invoke(self, action: str) -> None: ...
+    def invoke(self, action: str, target: str | None = None) -> None: ...
 
     def invoke_default(self) -> None: ...
 
@@ -400,7 +400,7 @@ class WindowsTray:
         chosen = self._menu_labels.get(int(command))
         if chosen is not None and chosen.action:
             native.user32.AllowSetForegroundWindow(_ASFW_ANY)
-            self._commands.invoke(chosen.action)
+            self._commands.invoke(chosen.action, chosen.target)
 
     def _measure_item(self, lparam: int) -> int | None:
         measure = ctypes.cast(lparam, ctypes.POINTER(native.MEASUREITEMSTRUCT)).contents

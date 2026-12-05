@@ -11,8 +11,12 @@ import subprocess
 import sys
 import tempfile
 import time
-import zipfile
 from pathlib import Path
+
+if __package__ in {None, ""}:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from scripts.package_build import write_smoke_update_archive
 
 
 def _output_text(value: str | bytes | None) -> str:
@@ -314,13 +318,7 @@ def _smoke(package: Path, payload: Path, *, speech: bool) -> None:
         # A distinct local identity exercises the complete independent updater,
         # including snapshot/verification/normal restart for server shapes.
         candidate_id = "smoke_" + installed["version"][:110]
-        archive = temporary / "candidate.zip"
-        updated = dict(manifest, version_id=candidate_id)
-        with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_STORED) as bundle:
-            for path in payload.rglob("*"):
-                if path.is_file() and path != payload / "release.json":
-                    bundle.write(path, path.relative_to(payload).as_posix())
-            bundle.writestr("release.json", json.dumps(updated))
+        archive = write_smoke_update_archive(payload, temporary, manifest, version_id=candidate_id)
         if shape == "desktop-client":
             _run(
                 [str(cli), "update", "--package", str(archive)],

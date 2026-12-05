@@ -5,10 +5,10 @@
 
 const DISMISSED_KEY = 'vbot.updateNoticeDismissed';
 
-// The newer version the notice offers, or null.
-export function availableUpdate(status) {
+// The prepared version the notice offers, or null.
+export function readyUpdate(status) {
   const available = status?.available;
-  return available && typeof available.version_id === 'string'
+  return available?.ready === true && typeof available.version_id === 'string'
     ? available
     : null;
 }

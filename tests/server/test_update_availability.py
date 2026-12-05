@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from cli.application import availability
+from cli.application import availability, preparation
 from cli.application.availability import Availability, AvailableVersion
 from cli.application.state import Installation
 from server import update_availability
@@ -62,7 +62,12 @@ async def test_update_status_reports_the_stored_answer_of_the_owning_installatio
         "channel": "release",
         "notes": None,
         "checked_at": _AT,
-        "available": {"version_id": "rel_newer", "version": "0.4.36", "label": "0.4.36"},
+        "available": {
+            "version_id": "rel_newer",
+            "version": "0.4.36",
+            "label": "0.4.36",
+            "ready": False,
+        },
     }
 
 
@@ -86,6 +91,7 @@ async def test_the_watch_publishes_only_a_changed_answer(
 
     monkeypatch.setattr(update_availability.availability, "refresh", refresh)
     monkeypatch.setattr(update_availability.availability, "read", lambda _install: current[-1])
+    monkeypatch.setattr(preparation, "schedule", lambda *_: None)
     watch = UpdateAvailabilityWatch(_install(tmp_path), publish, tick_s=0)
     watch.start()
     try:
@@ -94,6 +100,38 @@ async def test_the_watch_publishes_only_a_changed_answer(
         await watch.aclose()
 
     assert publications == ["", "rel_newer"]
+
+
+@pytest.mark.asyncio
+async def test_preparation_completion_invalidates_status_without_another_channel_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install = _install(tmp_path)
+    offered = _answer("rel_newer")
+    scheduled: list[Availability] = []
+    ready = False
+    ready_published = asyncio.Event()
+
+    def publish() -> None:
+        nonlocal ready
+        if ready:
+            ready_published.set()
+        else:
+            ready = True
+
+    monkeypatch.setattr(availability, "refresh", lambda _install: offered)
+    monkeypatch.setattr(availability, "read", lambda _install: offered)
+    monkeypatch.setattr(preparation, "schedule", lambda _install, answer: scheduled.append(answer))
+    monkeypatch.setattr(preparation, "pending", lambda *_: not ready)
+    monkeypatch.setattr(preparation, "ready", lambda *_: ready)
+    watch = UpdateAvailabilityWatch(install, publish, preparation_tick_s=0)
+    watch.start()
+    try:
+        await asyncio.wait_for(ready_published.wait(), timeout=1)
+        assert (await watch.status())["available"]["ready"]
+    finally:
+        await watch.aclose()
+    assert scheduled == [offered]
 
 
 @pytest.mark.asyncio

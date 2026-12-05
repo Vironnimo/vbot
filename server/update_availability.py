@@ -1,14 +1,4 @@
-"""The update check of the packaged installation whose server this process is.
-
-The installation owns the check (``cli.application.availability``); its
-server follows it so that the WebUI can say when a newer vBot version is
-published, also for a Linux installation without a tray. Every
-``CHECK_TICK_S`` the watch reads the stored answer and asks the update channel
-when that answer is due; a changed answer publishes
-``resource_changed(kind="application")``, and the WebUI reads
-``application.update_status`` again. A development checkout, or a server the
-installation does not record as its own, has no installation to follow.
-"""
+"""Prepare and report updates for the installation that owns this server."""
 
 from __future__ import annotations
 
@@ -18,7 +8,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from cli.application import availability
+from cli.application import availability, preparation
 from cli.application.state import ApplicationError, Installation, discover
 from core.utils import changelog
 from core.utils.logging import get_logger
@@ -30,6 +20,7 @@ _WORKERS = BoundedWorkerPool(name="update-availability", max_workers=1)
 #: How often the server looks at the stored answer; the channel itself is asked
 #: only when that answer is due (``availability.CHECK_INTERVAL``).
 CHECK_TICK_S = 15 * 60.0
+PREPARATION_TICK_S = 5.0
 
 JsonObject = dict[str, Any]
 
@@ -57,7 +48,7 @@ async def bundled_changelog() -> list[changelog.Release]:
 
 
 class UpdateAvailabilityWatch:
-    """Follow the installation's update check and announce a changed answer."""
+    """Follow the installation's update check and preparation in the background."""
 
     def __init__(
         self,
@@ -65,10 +56,12 @@ class UpdateAvailabilityWatch:
         publish: Callable[[], None],
         *,
         tick_s: float = CHECK_TICK_S,
+        preparation_tick_s: float = PREPARATION_TICK_S,
     ) -> None:
         self._install = install
         self._publish = publish
         self._tick_s = tick_s
+        self._preparation_tick_s = preparation_tick_s
         self._last: JsonObject | None = None
         self._task: asyncio.Task[None] | None = None
 
@@ -85,7 +78,7 @@ class UpdateAvailabilityWatch:
             await task
 
     def status_without_io(self) -> JsonObject | None:
-        """Only an unmanaged server knows its current answer without reading the tray record."""
+        """Only an unmanaged server can answer without reading installation records."""
         if self._install is None:
             return {"installed": False, "available": None, "checked_at": None, "channel": None}
         return None
@@ -102,20 +95,23 @@ class UpdateAvailabilityWatch:
             return known
         install = self._install
         assert install is not None
-        stored = await _WORKERS.run(availability.read, install)
-        if stored is None:
-            return {"installed": True, "available": None, "checked_at": None, "channel": None}
-        projection = stored.projection()
-        projection.pop("error")
-        return {"installed": True, **projection}
+        current, _ = await _WORKERS.run(_read_status, install)
+        return current
 
     async def _follow(self) -> None:
         install = self._install
         assert install is not None
+        clock = asyncio.get_running_loop().time
+        next_check = clock()
         while True:
+            pending = False
             try:
-                await _WORKERS.run(availability.refresh, install)
-                current = await self.status()
+                if clock() >= next_check:
+                    next_check = clock() + self._tick_s
+                    await _WORKERS.run(_check_and_schedule, install)
+                current, pending = await _WORKERS.run(
+                    _read_status, install, follow_preparation=True
+                )
                 if current != self._last:
                     self._last = current
                     self._publish()
@@ -123,4 +119,27 @@ class UpdateAvailabilityWatch:
                 raise
             except Exception:
                 _LOGGER.exception("Could not follow the update check")
-            await asyncio.sleep(self._tick_s)
+            delay = max(0.0, next_check - clock())
+            await asyncio.sleep(min(delay, self._preparation_tick_s) if pending else delay)
+
+
+def _check_and_schedule(install: Installation) -> None:
+    preparation.schedule(install, availability.refresh(install))
+
+
+def _read_status(
+    install: Installation, *, follow_preparation: bool = False
+) -> tuple[JsonObject, bool]:
+    stored = availability.read(install)
+    if stored is None:
+        return {"installed": True, "available": None, "checked_at": None, "channel": None}, False
+    projection = stored.projection()
+    projection.pop("error")
+    pending = False
+    if stored.available is not None:
+        version_id = stored.available.version_id
+        pending = follow_preparation and preparation.pending(install, version_id)
+        ready = preparation.ready(install, version_id)
+        projection["available"]["ready"] = ready
+        pending = pending and not ready
+    return {"installed": True, **projection}, pending

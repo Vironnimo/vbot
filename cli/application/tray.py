@@ -61,6 +61,7 @@ _RESTART_RETRY_SECONDS = 600.0
 #: How often the tray looks at the stored update check; the update channel
 #: itself is asked only when that answer is due (``availability.CHECK_INTERVAL``).
 _AVAILABILITY_SECONDS = 15 * 60.0
+_PREPARATION_SECONDS = 5.0
 
 
 @dataclass(frozen=True)
@@ -79,8 +80,10 @@ class TrayState:
     version. ``server_request`` is a server start or restart another process
     handed to the tray, reported once for the controller to run as an action.
     ``available_update`` names the newer version the update channel publishes,
-    empty when none is known. ``recovery_report`` is the path of the report a
-    failed start of this tray wrote, empty when its last start succeeded.
+    empty when none is known. ``available_update_id`` binds the action to the
+    displayed version. ``update_ready`` means that version has been prepared.
+    ``recovery_report`` is the path of the report a failed start of this tray
+    wrote, empty when its last start succeeded.
     ``approvals`` holds the root Session ``(agent, session_id)`` of each approval
     request waiting for the user, oldest first.
     """
@@ -99,6 +102,8 @@ class TrayState:
     restart_pending: bool = False
     server_request: ServerRequest | None = None
     available_update: str = ""
+    available_update_id: str | None = None
+    update_ready: bool = False
     crashed_server: CrashedServer | None = None
     recovery_report: str = ""
     approvals: tuple[tuple[str, str], ...] = ()
@@ -143,11 +148,11 @@ class TrayActions(Protocol):
 
     def open_changelog(self, version: str) -> None: ...
 
-    def start_update(self) -> None: ...
+    def start_update(self, version_id: str | None = None) -> None: ...
 
     def check_for_updates(self) -> None: ...
 
-    def refresh_availability(self) -> None: ...
+    def refresh_availability(self, *, check_channel: bool = True) -> bool: ...
 
     def open_logs(self) -> None: ...
 
@@ -169,6 +174,7 @@ class TrayMenuItem:
     enabled: bool = True
     default: bool = False
     separator: bool = False
+    target: str | None = None
 
 
 @dataclass(frozen=True)
@@ -254,6 +260,7 @@ class TrayController:
         self._work: queue.Queue[Callable[[], object] | None] = queue.Queue()
         self._open_work: queue.Queue[Callable[[], object] | None] = queue.Queue()
         self._wake = threading.Event()
+        self._availability_wake = threading.Event()
         self._closed = threading.Event()
         self._view: TrayView | None = None
         self._state_lock = threading.Lock()
@@ -287,6 +294,7 @@ class TrayController:
 
         self._closed.set()
         self._wake.set()
+        self._availability_wake.set()
         self._work.put(None)
         self._open_work.put(None)
         for thread in (self._poller, self._worker, self._opener):
@@ -358,9 +366,12 @@ class TrayController:
             (
                 separator,
                 TrayMenuItem(
-                    f"vBot {state.available_update} is available",
+                    f"Update to vBot {state.available_update}"
+                    if state.update_ready
+                    else f"Prepare and update to vBot {state.available_update}",
                     "start_update",
                     enabled=not update_active,
+                    target=state.available_update_id,
                 )
                 if state.available_update
                 else TrayMenuItem(
@@ -429,7 +440,7 @@ class TrayController:
             tooltip = f"{title} — {_approvals_label(len(state.approvals))} · {line}"
         return TrayPresentation(icon, tooltip[:127], menu, status)
 
-    def invoke(self, action: str) -> None:
+    def invoke(self, action: str, target: str | None = None) -> None:
         """Queue one enabled facade action; native callbacks return immediately."""
 
         item = next(
@@ -447,11 +458,17 @@ class TrayController:
                 agent, session = state.approvals[0]
                 self._queue("open_session", lambda: self._actions.open_session(agent, session))
             return
+        if action == "start_update":
+            version_id = target if target is not None else item.target
+            self._queue(action, lambda: self._actions.start_update(version_id))
+            return
         if action in _OPEN_ACTIONS:
             callback = getattr(self._actions, action)
 
             def run() -> None:
                 self._run_action(action, callback, clears_error=False)
+                if action == "check_for_updates":
+                    self._availability_wake.set()
                 self.changed()
 
             self._open_work.put(run)
@@ -530,13 +547,21 @@ class TrayController:
             self._poll_state()
 
     def _follow_availability(self) -> None:
+        next_check = time.monotonic()
         while not self._closed.is_set():
+            pending = False
             try:
-                self._actions.refresh_availability()
+                now = time.monotonic()
+                check_channel = now >= next_check
+                if check_channel:
+                    next_check = now + self._availability_interval
+                pending = self._actions.refresh_availability(check_channel=check_channel)
             except Exception:  # a failed look never ends the thread
                 _LOGGER.exception("Could not follow the update check")
             self.changed()
-            self._closed.wait(self._availability_interval)
+            delay = max(0.0, next_check - time.monotonic())
+            self._availability_wake.wait(min(delay, _PREPARATION_SECONDS) if pending else delay)
+            self._availability_wake.clear()
 
     def _poll_state(self) -> None:
         with self._state_lock:

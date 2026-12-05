@@ -30,7 +30,7 @@ def add_parsers(subparsers) -> None:
     app = subparsers.add_parser("application", help="Manage the packaged local vBot application")
     commands = app.add_subparsers(dest="command", required=True)
     commands.add_parser(
-        "status", help="Show the installed version, latest update and newest published version"
+        "status", help="Show the installed version, latest update operation and update readiness"
     )
     changelog = commands.add_parser(
         "changelog", help="Read the bundled stable release notes offline"
@@ -341,10 +341,17 @@ def _dispatch_installed(
                 lines=["The vBot tray exited." if started else "The vBot tray is already running."],
             )
             return 0
-        from cli.application import availability
+        from cli.application import availability, preparation
 
         operation = operations.status(install)
         checked = availability.read(install)
+        update_check = None
+        if checked is not None:
+            update_check = checked.projection()
+            if checked.available is not None:
+                update_check["available"]["ready"] = preparation.ready(
+                    install, checked.available.version_id
+                )
         _print(
             {
                 "root": str(install.root),
@@ -352,7 +359,7 @@ def _dispatch_installed(
                 "shape": install.install_shape,
                 "channel": install.channel,
                 "update": operations.public_result(operation) if operation else None,
-                "update_check": checked.projection() if checked else None,
+                "update_check": update_check,
             }
         )
         return 0
@@ -539,7 +546,10 @@ def _dispatch_installed(
             from cli.application import availability
 
             notes, reviewed = availability.review(
-                install, selected=release_version, prepared=prepared_version
+                install,
+                selected=release_version,
+                prepared=prepared_version,
+                activation=not args.no_restart,
             )
             if reviewed is not None:
                 options["reviewed_version_id"] = reviewed

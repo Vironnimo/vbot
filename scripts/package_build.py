@@ -3,7 +3,7 @@
 A package is one version directory (``app/`` sources, ``runtime/`` private
 CPython with dependencies, ``release.json`` inventory) zipped with paths
 relative to that directory, optionally signed, plus the ``vbot-release.json``
-identity that tells updaters which version a release publishes.
+identity that tells updaters which version and package formats a release publishes.
 """
 
 from __future__ import annotations
@@ -26,7 +26,9 @@ from typing import Any
 if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from cli.application.package_parts import SPLIT_PACKAGE_PROTOCOL, is_runtime_member, part_name
 from cli.application.payload import PayloadError
+from cli.application.state import package_name
 from core.utils.processes import subprocess_creation_flags
 from core.utils.timestamps import format_canonical_timestamp, parse_timestamp
 
@@ -40,6 +42,7 @@ PYTHON_VERSION = "3.14"
 CHANNELS = ("release", "main")
 INVENTORY_NAME = "vbot-runtime-inventory.json"
 RELEASE_IDENTITY_NAME = "vbot-release.json"
+_ZIP_TIMESTAMP = (1980, 1, 1, 0, 0, 0)
 #: Tracked sources whose state a signed package must match exactly.
 RELEASE_SOURCE_PATHS = (
     "changelog",
@@ -134,7 +137,7 @@ def _git(source: Path, *args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-#: Concurrent readers for payload hashing, as the updater's ``packages.FILE_WORKERS``.
+#: Concurrent readers for payload hashing, as the updater's ``_package_payload.FILE_WORKERS``.
 HASH_WORKERS = 16
 
 
@@ -241,6 +244,7 @@ def write_manifest(
 ) -> dict[str, Any]:
     if channel not in CHANNELS:
         raise BuildError(f"unknown update channel: {channel}")
+    files = file_hashes(version_root)
     manifest = {
         "schema_version": 1,
         "bootstrap_protocol": 1,
@@ -250,7 +254,7 @@ def write_manifest(
         "platform": platform,
         "install_shape": shape,
         "channel": channel,
-        "files": file_hashes(version_root),
+        "files": files,
     }
     if committed_at is not None:
         manifest["committed_at"] = format_canonical_timestamp(parse_timestamp(committed_at))
@@ -263,6 +267,7 @@ def write_manifest(
         ("server-access-protocol", "server_access_protocol"),
         ("version-switch-protocol", "version_switch_protocol"),
         ("first-install-recovery-protocol", "first_install_recovery_protocol"),
+        ("split-package-protocol", "split_package_protocol"),
     ):
         if source_name == "server-access-protocol" and shape == "desktop-client":
             continue
@@ -271,6 +276,16 @@ def write_manifest(
             if type(protocol) is not int or protocol < 1:
                 raise BuildError(f"{source_name} must be a positive integer")
             manifest[manifest_name] = protocol
+    if (
+        platform.startswith("linux-")
+        and manifest.get("split_package_protocol") == SPLIT_PACKAGE_PROTOCOL
+    ):
+        # A file hash alone does not bind Unix executable permissions.
+        manifest["runtime_executables"] = [
+            name
+            for name in sorted(files)
+            if is_runtime_member(name) and (version_root / name).stat().st_mode & 0o111
+        ]
     (version_root / "release.json").write_text(
         json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
     )
@@ -286,7 +301,85 @@ def write_archive(version_root: Path, archive: Path) -> None:
                 bundle.write(path, path.relative_to(version_root).as_posix())
 
 
-def write_release_identity(artifacts: Path, manifest: dict[str, Any]) -> None:
+def _write_split_archives(
+    version_root: Path,
+    manifest: dict[str, Any],
+    app: Path,
+    runtime: Path,
+    *,
+    local: bool,
+) -> None:
+    # Use the same paths and bytes as the full archive. A fixed ZIP timestamp
+    # keeps identical members identical across builds and preserves Unix modes.
+    with zipfile.ZipFile(app, "w") as app_bundle, zipfile.ZipFile(runtime, "w") as runtime_bundle:
+        for name in sorted((*manifest["files"], "release.json"), key=str.casefold):
+            path = version_root / name
+            member = zipfile.ZipInfo.from_file(path, name, strict_timestamps=False)
+            member.date_time = _ZIP_TIMESTAMP
+            bundle = runtime_bundle if is_runtime_member(name) else app_bundle
+            if not (bundle is runtime_bundle and local):
+                member.compress_type = zipfile.ZIP_DEFLATED
+                member.compress_level = 6
+            with path.open("rb") as source, bundle.open(member, "w") as target:
+                shutil.copyfileobj(source, target, 1024 * 1024)
+
+
+def write_update_archives(
+    version_root: Path,
+    archive: Path,
+    manifest: dict[str, Any],
+    *,
+    release_mode: bool,
+    split_packages: bool,
+    update_parts_only: bool = False,
+) -> tuple[Path, ...]:
+    supports_split = manifest.get("split_package_protocol") == SPLIT_PACKAGE_PROTOCOL
+    if (split_packages or update_parts_only) and not supports_split:
+        raise BuildError("the packaged source does not support this split package protocol")
+    if update_parts_only and release_mode:
+        raise BuildError("release builds require the full update archive")
+    if not (split_packages or update_parts_only or (release_mode and supports_split)):
+        write_archive(version_root, archive)
+        return (archive,)
+
+    app = archive.with_name(part_name(archive.name, "app"))
+    runtime = archive.with_name(part_name(archive.name, "runtime"))
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    if update_parts_only:
+        _write_split_archives(version_root, manifest, app, runtime, local=True)
+        return app, runtime
+
+    # Both formats are published. Compress the full ZIP and the split ZIPs
+    # concurrently while keeping per-archive member order deterministic.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        full = pool.submit(write_archive, version_root, archive)
+        _write_split_archives(version_root, manifest, app, runtime, local=False)
+        full.result()
+    return archive, app, runtime
+
+
+def write_smoke_update_archive(
+    payload: Path, directory: Path, manifest: dict[str, Any], *, version_id: str
+) -> Path:
+    """Make a disposable successor for the package lifecycle smoke."""
+    split = manifest.get("split_package_protocol") == SPLIT_PACKAGE_PROTOCOL
+    name = "candidate.zip"
+    if split:
+        name = part_name(package_name(manifest["install_shape"], manifest["platform"]), "app")
+    archive = directory / name
+    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_STORED) as bundle:
+        # A modern build must complete the update with the installed runtime.
+        # Omitting its sibling archive makes an unintended fallback observable.
+        for member in manifest["files"]:
+            if not split or not is_runtime_member(member):
+                bundle.write(payload / member, member)
+        bundle.writestr("release.json", json.dumps(dict(manifest, version_id=version_id)))
+    return archive
+
+
+def write_release_identity(
+    artifacts: Path, manifest: dict[str, Any], *, split_packages: bool = False
+) -> None:
     identity = {
         "schema_version": 1,
         **{name: manifest[name] for name in ("version_id", "version", "revision", "channel")},
@@ -294,6 +387,8 @@ def write_release_identity(artifacts: Path, manifest: dict[str, Any]) -> None:
     for name in ("committed_at", "version_switch_protocol"):
         if name in manifest:
             identity[name] = manifest[name]
+    if split_packages:
+        identity["split_package_protocol"] = SPLIT_PACKAGE_PROTOCOL
     (artifacts / RELEASE_IDENTITY_NAME).write_text(
         json.dumps(identity, indent=2) + "\n", encoding="utf-8"
     )

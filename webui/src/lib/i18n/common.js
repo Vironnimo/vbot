@@ -115,8 +115,8 @@ export default Object.freeze({
   'app.updatedTo': 'Updated to v{version}',
   'app.changelogEmpty': 'No release notes are bundled for these versions.',
   'app.changelogFailed': 'The release notes could not be loaded.',
-  'app.updateAvailable':
-    'vBot {version} is available. Select it in the vBot tray menu to install it, or run vbot update on the server.',
+  'app.updateReady':
+    'The update to vBot {version} is ready. Select it in the vBot tray menu or run vbot update on the server.',
   'app.desktopRestart.pending':
     'vBot was updated. Restart the app to use the new version.',
   'app.desktopRestart.failed':

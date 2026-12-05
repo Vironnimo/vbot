@@ -131,7 +131,7 @@ jobs:
       - name: Validate complete release assets and record their digests
         run: >-
           python scripts/release_assets.py --dir assets --version "${RELEASE_VERSION}"
-          --revision "${GITHUB_SHA}" --channel release --record-digests
+          --revision "${GITHUB_SHA}" --channel release --require-split --record-digests
 
       - name: Publish release with all verified installation assets
         env:

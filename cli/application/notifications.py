@@ -386,8 +386,8 @@ class Notifier:
             )
         )
 
-    def update_available(self, label: str, *, requested: bool) -> None:
-        """Announce a newer published version; a check the user asked for always shows."""
+    def update_ready(self, label: str, *, requested: bool) -> None:
+        """Announce an update that is ready to install."""
 
         with self._lock:
             if not requested and not self._enabled.get("update_available", True):
@@ -396,10 +396,21 @@ class Notifier:
             Toast(
                 AVAILABILITY_TOAST_KEY,
                 "update_available",
-                "vBot update available",
-                f"vBot {label} is available. Select it in the tray menu to update.",
+                "vBot is ready to update",
+                f"Select Update to vBot {label} in the tray menu to install it.",
             )
         )
+
+    def update_found(self, label: str, *, preparing: bool) -> None:
+        """Answer a manual check while the newer version is still unprepared."""
+
+        title = "Preparing vBot update" if preparing else "vBot update found"
+        body = (
+            f"vBot {label} is being prepared. You can keep using vBot."
+            if preparing
+            else f"Select Prepare and update to vBot {label} in the tray menu to install it."
+        )
+        self._sink.show(Toast(AVAILABILITY_TOAST_KEY, "update_available", title, body))
 
     def up_to_date(self, version: str) -> None:
         """Answer a check the user asked for that found no newer version."""

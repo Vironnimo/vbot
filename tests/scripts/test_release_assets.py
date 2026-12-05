@@ -4,6 +4,8 @@ import hashlib
 import json
 from pathlib import Path
 
+import pytest
+
 from cli.application.packages import MAX_IDENTITY_BYTES
 from scripts import release_assets
 
@@ -29,8 +31,9 @@ def test_a_release_is_complete_only_with_every_package_and_its_identity(tmp_path
     ]
 
 
-def test_recorded_digests_cover_every_other_asset_within_the_updater_limit(
-    tmp_path: Path,
+@pytest.mark.parametrize("split", [False, True])
+def test_recorded_digests_cover_legacy_assets_within_the_updater_limit(
+    tmp_path: Path, split: bool
 ) -> None:
     # The longest realistic identity: SemVer with two-digit parts, full revision.
     version, revision = "10.20.30", "f" * 40
@@ -41,11 +44,26 @@ def test_recorded_digests_cover_every_other_asset_within_the_updater_limit(
         "revision": revision,
         "channel": "release",
     }
-    for index, name in enumerate(sorted(release_assets.expected_assets(version))):
+    if split:
+        identity["split_package_protocol"] = 1
+    names = release_assets.expected_assets(version, split_packages=split)
+    for index, name in enumerate(sorted(names)):
         (tmp_path / name).write_bytes(bytes([index]) * (index + 1))
     path = tmp_path / release_assets.IDENTITY
     path.write_text(json.dumps(identity, indent=2), encoding="utf-8")
     arguments = ["--dir", str(tmp_path), "--version", version, "--revision", revision]
+    split_signature = tmp_path / "vbot-linux-x86_64-server-runtime.zip.sig"
+    if split:
+        arguments.append("--require-split")
+        # A partial upload cannot publish an identity, and a published identity
+        # triggers the same completeness check for the release smoke.
+        signature = split_signature.read_bytes()
+        split_signature.unlink()
+        assert release_assets.main([*arguments, "--channel", "release", "--record-digests"]) == 1
+        assert "assets" not in json.loads(path.read_bytes())
+        split_signature.write_bytes(signature)
+    else:
+        assert release_assets.main([*arguments, "--channel", "release", "--require-split"]) == 1
 
     # Nothing is recorded for an incomplete or mismatching asset set.
     assert release_assets.main([*arguments, "--channel", "main", "--record-digests"]) == 1
@@ -53,18 +71,25 @@ def test_recorded_digests_cover_every_other_asset_within_the_updater_limit(
     assert release_assets.main([*arguments, "--channel", "release", "--record-digests"]) == 0
 
     recorded = json.loads(path.read_bytes())
+    legacy = release_assets.expected_assets(version) - {release_assets.IDENTITY}
     assert recorded == {
         **identity,
         "assets": {
-            item.name: hashlib.sha256(item.read_bytes()).hexdigest()
-            for item in tmp_path.iterdir()
-            if item.name != release_assets.IDENTITY
+            name: hashlib.sha256((tmp_path / name).read_bytes()).hexdigest() for name in legacy
         },
     }
-    assert len(recorded["assets"]) == len(release_assets.expected_assets(version)) - 1
     # Installed updaters refuse a larger identity.
     assert release_assets.IDENTITY_LIMIT == MAX_IDENTITY_BYTES
     assert len(path.read_bytes()) <= MAX_IDENTITY_BYTES
+
+    published = tmp_path / "smoke" / "asset-names.txt"
+    published.parent.mkdir()
+    smoke = ["--names", str(published), "--identity", str(path), "--version", version]
+    published.write_text("\n".join(sorted(names)), encoding="utf-8")
+    assert release_assets.main(smoke) == 0
+    if split:
+        published.write_text("\n".join(sorted(names - {split_signature.name})), encoding="utf-8")
+        assert release_assets.main(smoke) == 1
 
     for index in range(40):
         (tmp_path / f"vbot-unexpected-{index:02}-{'x' * 40}.json").write_bytes(b"x")

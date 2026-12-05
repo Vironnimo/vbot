@@ -217,7 +217,10 @@ def uninstall(
     # Keep dispatch closed from the pending-operation check through removal. The
     # tray exit happens before taking the operation lock because tray shutdown
     # may need that lock to stop its server.
-    with exclusive(install.root, "dispatch", timeout=5):
+    with (
+        exclusive(install.root, "dispatch", timeout=5),
+        exclusive(install.root, "preparation"),
+    ):
         pending = [item for item in operations(install) if not item.terminal]
         if pending:
             raise ApplicationError(
@@ -317,7 +320,11 @@ def begin_removal(install: Installation) -> dict[str, Any]:
     import psutil  # type: ignore[import-untyped]
 
     install = _normalized_removal_installation(install)
-    with exclusive(install.root, "dispatch", timeout=15), exclusive(install.root):
+    with (
+        exclusive(install.root, "dispatch", timeout=15),
+        exclusive(install.root, "preparation"),
+        exclusive(install.root),
+    ):
         if any(not operation.terminal for operation in operations(install)):
             raise ApplicationError("An update is still pending; wait before removing vBot")
         if install.owns_server:

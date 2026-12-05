@@ -113,7 +113,7 @@ RESOURCE_KIND_SETUP = "setup"
 RESOURCE_KIND_DEVICES = "devices"
 #: Agent Secrets, Secret Sources or pending Secret requests changed (``secrets`` domain).
 RESOURCE_KIND_AGENT_SECRETS = "agent_secrets"
-#: The installation's update check has another answer (``server/update_availability.py``).
+#: The installation's update offer or readiness changed (``server/update_availability.py``).
 RESOURCE_KIND_APPLICATION = "application"
 
 ALLOWED_RESOURCE_KINDS = frozenset(

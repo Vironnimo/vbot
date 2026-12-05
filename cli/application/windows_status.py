@@ -43,7 +43,7 @@ class StatusWindow:
 
     def __init__(
         self,
-        invoke: Callable[[str], None],
+        invoke: Callable[[str, str | None], None],
         big_icon: Callable[[], int],
         small_icon: Callable[[], int],
     ) -> None:
@@ -353,7 +353,7 @@ class StatusWindow:
             elif _BUTTON_ID <= identifier < _BUTTON_ID + _BUTTON_SLOTS:
                 item = self._button_items[identifier - _BUTTON_ID]
                 if item is not None and item.action:
-                    self._invoke(item.action)
+                    self._invoke(item.action, item.target)
             return 0
         if message == native.WM_DESTROY:
             self._release()

@@ -180,7 +180,7 @@ async def _update_continuation(state: Any, params: JsonObject) -> JsonObject:
 
 
 async def _update_status(state: Any, params: JsonObject) -> JsonObject:
-    # Whether the installation's update channel publishes a newer version.
+    # The published update and whether the installation has prepared it.
     _reject_unsupported(
         params, rpc_request_fields("application.update_status"), "application.update_status"
     )

@@ -297,11 +297,11 @@ def create_app(
             app.state.server_identity = _server_identity(app_runtime)
             app.state.request_restart = request_restart
             app.state.activity.start()
-            app.state.update_availability.start()
             app.state.statistics_warmup_task = (
                 None if effective_safe_mode is not None else _start_statistics_warmup(app.state)
             )
             if effective_safe_mode is None:
+                app.state.update_availability.start()
                 await app_runtime.chat_loop.restore_accessor_inputs()
                 await _fire_extension_startup(app_runtime)
                 app_runtime.command_dispatcher.start_takeover_recovery(

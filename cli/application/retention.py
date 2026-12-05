@@ -8,6 +8,7 @@ complete version outside the needed set:
 - versions named by operations since the last one that changed the active
   version, including that operation's previous version as a known-good
   fallback, and by every unfinished operation;
+- the current channel's automatically prepared candidate;
 - versions that a private Python environment is based on (the managed speech
   and embedding environments);
 - versions a running process of this installation uses: its executable, or,
@@ -31,14 +32,16 @@ from pathlib import Path
 
 import psutil  # type: ignore[import-untyped]
 
+from cli.application.preparation import WORKSPACE_NAME, retained_version
 from cli.application.state import (
     NATIVE_HOST_NAMES,
     ApplicationError,
     Installation,
+    Operation,
     contained,
     operations,
 )
-from core.utils.file_status import is_dir_strict
+from core.utils.file_status import is_dir_strict, is_file_strict
 from core.utils.ids import is_safe_id
 
 _LOGGER = logging.getLogger("vbot.application.retention")
@@ -55,44 +58,71 @@ def retire_unneeded(install: Installation) -> list[Path]:
     The caller holds the operation lock and passes the result to
     ``remove_retired`` after releasing it. Never raises.
     """
+    return retire(install)[0]
+
+
+def retire(
+    install: Installation, *, damaged_candidate: str | None = None
+) -> tuple[list[Path], bool]:
+    """Return retired paths and whether any eligible cleanup had to be deferred."""
     try:
         staging = contained(install.root, "staging")
         # Trees an interrupted cleanup already moved out of use.
-        retired = sorted(staging.glob(f"{_RETIRED_PREFIX}*"))
+        retired = sorted(
+            path
+            for path in (staging.iterdir() if is_dir_strict(staging) else ())
+            if path.name.startswith(_RETIRED_PREFIX)
+        )
     except Exception:
         _LOGGER.warning("Application version cleanup was skipped", exc_info=True)
-        return []
+        return [], False
     earlier = len(retired)
     try:
-        needed = _needed_versions(install)
+        history = operations(install)
+    except Exception as exc:
+        _LOGGER.warning("Application cleanup kept versions and downloads (reason=%s)", exc)
+        return retired, False
+    complete = True
+    try:
+        needed = _needed_versions(install, history)
         for version in _plain_directories(contained(install.root, "versions")):
-            if (
-                os.path.normcase(version.name) not in needed
-                and (version / "release.json").is_file()
+            if os.path.normcase(version.name) not in needed and (
+                version.name == damaged_candidate or is_file_strict(version / "release.json")
             ):
-                _retire(version, staging, retired)
+                complete = _retire(version, staging, retired) and complete
         if len(retired) > earlier:
             _LOGGER.info("Retired unneeded application versions (count=%d)", len(retired) - earlier)
-        pending = [operation for operation in operations(install) if not operation.terminal]
+    except _UndecidableError as exc:
+        complete = False
+        _LOGGER.warning("Application version cleanup kept every version (reason=%s)", exc)
+    except Exception:
+        complete = False
+        _LOGGER.warning("Application version cleanup stopped early", exc_info=True)
+    try:
+        pending = [operation for operation in history if not operation.terminal]
         unfinished = {operation.id for operation in pending}
         for download in _plain_directories(contained(install.root, "downloads")):
             if download.name not in unfinished:
-                _retire(download, staging, retired)
+                complete = _retire(download, staging, retired) and complete
+        # Only the automatic preparation worker uses this extraction workspace.
+        temporary = contained(install.root, f"staging/{WORKSPACE_NAME}")
+        if is_dir_strict(temporary):
+            complete = _retire(temporary, staging, retired) and complete
         # Earlier versions' `update activate` zipped the prepared version here and
         # never removed the archive.
         selected = {os.path.normcase(operation.package or "") for operation in pending}
         for archive in _activation_archives(staging):
             if os.path.normcase(str(archive.resolve())) not in selected:
-                _retire(archive, staging, retired)
-    except _UndecidableError as exc:
-        _LOGGER.warning("Application version cleanup kept every version (reason=%s)", exc)
+                complete = _retire(archive, staging, retired) and complete
     except Exception:
-        _LOGGER.warning("Application version cleanup stopped early", exc_info=True)
-    return retired
+        complete = False
+        _LOGGER.warning("Application download and staging cleanup stopped early", exc_info=True)
+    return retired, complete
 
 
-def remove_retired(install: Installation, paths: Iterable[Path]) -> None:
+def remove_retired(install: Installation, paths: Iterable[Path]) -> bool:
     """Delete retired trees and files; whatever remains is retried by the next cleanup."""
+    complete = True
     for path in paths:
         try:
             if not path.name.startswith(_RETIRED_PREFIX) or path != contained(
@@ -106,10 +136,12 @@ def remove_retired(install: Installation, paths: Iterable[Path]) -> None:
         except FileNotFoundError:
             pass
         except (ApplicationError, OSError) as exc:
+            complete = False
             _LOGGER.warning("Deferred retired application files (path=%s error=%s)", path, exc)
+    return complete
 
 
-def _retire(path: Path, staging: Path, retired: list[Path]) -> None:
+def _retire(path: Path, staging: Path, retired: list[Path]) -> bool:
     staging.mkdir(exist_ok=True)
     target = staging / f"{_RETIRED_PREFIX}{path.parent.name}-{path.name}"
     suffix = 0
@@ -121,8 +153,9 @@ def _retire(path: Path, staging: Path, retired: list[Path]) -> None:
     except OSError as exc:
         # Windows refuses to rename a tree that is still open, e.g. a working directory.
         _LOGGER.warning("Application version cleanup deferred a tree (path=%s error=%s)", path, exc)
-        return
+        return False
     retired.append(target)
+    return True
 
 
 def _activation_archives(staging: Path) -> list[Path]:
@@ -138,36 +171,44 @@ def _activation_archives(staging: Path) -> list[Path]:
 
 def _plain_directories(root: Path) -> list[Path]:
     """Managed entries only: safe names, real directories, never links or junctions."""
-    if not root.is_dir():
+    if not is_dir_strict(root):
         return []
     return [
         path
         for path in sorted(root.iterdir())
         if is_safe_id(path.name)
-        and path.is_dir()
+        and is_dir_strict(path)
         and not path.is_symlink()
         and not path.is_junction()
     ]
 
 
-def _needed_versions(install: Installation) -> set[str]:
+def _needed_versions(install: Installation, history: list[Operation]) -> set[str]:
     try:
         needed = {install.version().name}
-        needed |= _operation_versions(install)
+        needed |= _operation_versions(install, history)
         needed |= _environment_versions(install)
+        prepared = retained_version(install)
+        if prepared is not None:
+            needed.add(prepared)
     except (OSError, ValueError) as exc:
         raise _UndecidableError(str(exc)) from exc
     # Windows names the same directory in any letter case.
     return {os.path.normcase(version) for version in needed | _running_versions(install)}
 
 
-def _operation_versions(install: Installation) -> set[str]:
+def _operation_versions(install: Installation, history: list[Operation]) -> set[str]:
     needed: set[str] = set()
     changed_active = False
-    for operation in operations(install):  # newest first
+    versions = contained(install.root, "versions")
+    for operation in history:  # newest first
         named = {operation.previous_version, operation.candidate_version} - {None}
         if not changed_active or not operation.terminal:
             needed |= {str(version) for version in named}
+        if not operation.terminal and operation.package is not None:
+            selected = Path(operation.package)
+            if selected.parent == versions:
+                needed.add(selected.name)
         if (
             operation.phase == "completed"
             and operation.previous_version is not None

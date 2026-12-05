@@ -17,12 +17,17 @@ from collections.abc import Sequence
 from pathlib import Path
 
 KEY_ENVIRONMENT = "VBOT_RELEASE_SIGNING_KEY"
-ARCHIVES = {
+FULL_ARCHIVES = {
     "windows": {
         f"vbot-windows-x86_64-{shape}.zip"
         for shape in ("server", "server-desktop", "desktop-client")
     },
     "linux": {f"vbot-linux-{arch}-server.zip" for arch in ("aarch64", "x86_64")},
+}
+ARCHIVES = {
+    platform: names
+    | {f"{name.removesuffix('.zip')}-{part}.zip" for name in names for part in ("app", "runtime")}
+    for platform, names in FULL_ARCHIVES.items()
 }
 
 

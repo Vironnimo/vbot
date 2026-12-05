@@ -522,6 +522,8 @@ def test_build_writes_complete_hashed_manifest_and_rooted_archive(
         version="0.4.0",
         revision="abcdef1234567890",
         release_mode=False,
+        split_packages=False,
+        update_parts_only=False,
         channel="main",
         signing_key_env="UNUSED",
         runtime_cache=None,
@@ -585,6 +587,8 @@ def test_release_build_fails_closed_without_signing_key(
         version="1.0.0",
         revision="abcdef",
         release_mode=True,
+        split_packages=False,
+        update_parts_only=False,
         channel="release",
         signing_key_env="MISSING_SIGNING_KEY",
         runtime_cache=None,
@@ -594,8 +598,9 @@ def test_release_build_fails_closed_without_signing_key(
         build_windows.build(args)
 
 
+@pytest.mark.parametrize("split", [False, True])
 def test_release_archive_signature_covers_raw_sha256(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, packaged_bytecode: None
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, packaged_bytecode: None, split: bool
 ) -> None:
     monkeypatch.setattr(
         native_hosts, "compile_host", lambda *args, **kwargs: args[1].write_bytes(b"exe")
@@ -603,14 +608,20 @@ def test_release_archive_signature_covers_raw_sha256(
     key = Ed25519PrivateKey.generate()
     monkeypatch.setenv("TEST_SIGNING_KEY", base64.b64encode(key.private_bytes_raw()).decode())
     monkeypatch.setattr(build_windows, "verify_release_source", lambda source, revision: None)
+    source = _source(tmp_path)
+    if split:
+        with (source / "pyproject.toml").open("a", encoding="utf-8") as file:
+            file.write("split-package-protocol = 1\n")
     args = argparse.Namespace(
-        source=str(_source(tmp_path)),
+        source=str(source),
         runtime=str(_runtime(tmp_path)),
         output=str(tmp_path / "build"),
         shape="desktop-client",
         version="1.0.0",
         revision="abcdef",
         release_mode=True,
+        split_packages=False,
+        update_parts_only=False,
         channel="release",
         signing_key_env="TEST_SIGNING_KEY",
         runtime_cache=None,
@@ -618,11 +629,18 @@ def test_release_archive_signature_covers_raw_sha256(
     )
     build_windows.build(args)
 
-    archive = tmp_path / "build" / "artifacts" / "vbot-windows-x86_64-desktop-client.zip"
-    signature = base64.b64decode(
-        archive.with_suffix(".zip.sig").read_text(encoding="ascii").strip(), validate=True
-    )
-    key.public_key().verify(signature, hashlib.sha256(archive.read_bytes()).digest())
+    artifacts = tmp_path / "build" / "artifacts"
+    identity = json.loads((artifacts / "vbot-release.json").read_text(encoding="utf-8"))
+    assert identity.get("split_package_protocol") == (1 if split else None)
+    suffixes = ("", "-app", "-runtime") if split else ("",)
+    expected = {f"vbot-windows-x86_64-desktop-client{suffix}.zip" for suffix in suffixes}
+    assert expected == {path.name for path in artifacts.glob("*.zip")}
+    for name in expected:
+        archive = artifacts / name
+        signature = base64.b64decode(
+            archive.with_suffix(".zip.sig").read_text(encoding="ascii").strip(), validate=True
+        )
+        key.public_key().verify(signature, hashlib.sha256(archive.read_bytes()).digest())
 
 
 def test_installer_bootstraps_application_and_stops_before_uninstall() -> None:

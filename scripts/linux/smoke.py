@@ -9,9 +9,14 @@ import shlex
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
-import zipfile
 from pathlib import Path
+
+if __package__ in {None, ""}:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from scripts.package_build import write_smoke_update_archive
 
 
 def _run(command: list[str], environment: dict[str, str], cwd: Path, transcript: list[str]) -> str:
@@ -98,12 +103,7 @@ def smoke(package: Path) -> None:
         # A distinct local identity exercises the complete independent updater:
         # snapshot, verification start and the normal restart.
         candidate_id = "smoke_" + installed["version"][:110]
-        archive = temporary / "candidate.zip"
-        with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_STORED) as bundle:
-            for path in payload.rglob("*"):
-                if path.is_file() and path != payload / "release.json":
-                    bundle.write(path, path.relative_to(payload).as_posix())
-            bundle.writestr("release.json", json.dumps(dict(manifest, version_id=candidate_id)))
+        archive = write_smoke_update_archive(payload, temporary, manifest, version_id=candidate_id)
         _run([str(cli), "update", "--package", str(archive)], environment, temporary, transcript)
         outcome = json.loads(
             _run([str(cli), "update", "status"], environment, temporary, transcript)

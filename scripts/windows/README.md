@@ -43,7 +43,8 @@ Exercise a built payload in disposable installation and data directories, adding
 python scripts/windows/smoke.py --package build/windows/windows-x86_64/server
 ```
 
-The smoke runs in the built runtime with its own vBot Windows Job, which allows
+The smoke updates from an app-only archive to verify runtime reuse. It runs in
+the built runtime with its own vBot Windows Job, which allows
 the updater to outlive its requester while the CI runner still contains every
 disposable process. It does not rely on WMI creating processes outside the
 runner's restrictive Job. The detached-update check retains its separate inner
@@ -68,12 +69,20 @@ Outputs include:
 - `windows-x86_64/<shape>/`: stable bootstrap plus `versions/<id>/app`,
   `runtime`, and the complete hashed `release.json` inventory.
 - `artifacts/vbot-windows-x86_64-<shape>.zip`: the version payload for updates.
+- `artifacts/vbot-windows-x86_64-<shape>-app.zip` and `-runtime.zip`: the same
+  payload split into update parts. The app part carries the complete release
+  inventory, all application files, native launchers and build-dependent pip
+  script files and records. The runtime part carries the remaining files. CI
+  builds both parts with `--split-packages`. Compatible local deployments use
+  `--update-parts-only` to skip the full archive and write the runtime part
+  without compression.
 - `artifacts/vbot-windows-x86_64-<shape>-runtime-inventory.json`: dependency names
   and exact versions for inspection.
 - `artifacts/vbot-release.json`: the version identity an updater compares with its
-  active version before downloading. The publishing workflows add the SHA-256
-  digest of every other release asset to it (`scripts/release_assets.py
-  --record-digests`).
+  active version before downloading. It advertises the split assets with
+  `split_package_protocol`. The publishing workflows record SHA-256 digests of
+  the legacy assets. Split downloads verify their detached signatures and the
+  complete file inventory in the signed app archive.
 - `artifacts/release-public-key.txt`, and a sibling `.zip.sig` for signed builds.
 - After Inno compilation, `installers/vBot-<version>-windows-x86_64-<shape>.exe`.
 
@@ -110,10 +119,10 @@ managed STT and both TTS recipes, including repeated Chatterbox setup, through
 inference), compiles the per-user installer, and runs it through silent
 installation and native uninstall in a disposable runner with
 `smoke_installer.ps1`, checking the recorded target, startup selection, server
-shutdown and preserved user data; `release_smoke: false` skips the speech
-provisioning and the installer smoke. It uploads the installer, archive, signature,
-runtime inventory and `vbot-release.json` as workflow artifacts and publishes
-nothing by itself. Two workflows call it in signed mode:
+shutdown and preserved user data. `release_smoke: false` skips the speech
+provisioning and the installer smoke. It uploads the installer, update archives,
+signatures, runtime inventory and `vbot-release.json` as workflow artifacts.
+Two workflows call it in signed mode:
 
 - [`main-build.yml`](../../.github/workflows/main-build.yml) builds the commit of
   every push to `main` with `--channel main` and without the release-only smokes,

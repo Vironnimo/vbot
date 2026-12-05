@@ -183,6 +183,7 @@ def test_offered_update_survives_optional_changelog_failures(tmp_path, case):
         result = availability.check(install, client=client)
     assert result.available and not result.error
     assert availability.read(install) == result
+    assert result.notes_expected is (case != "main")
     assert result.notes == ([releases[1], releases[2]] if case == "verified" else None)
     assert requests == [f"{CHANNEL_DOWNLOADS[channel]}/vbot-release.json"] + (
         [] if channel == "main" else [f"{install.asset_base('0.4.37')}/vbot-changelog.json"]
