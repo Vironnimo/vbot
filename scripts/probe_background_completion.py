@@ -24,6 +24,7 @@ import sys
 import tempfile
 import time
 from collections.abc import AsyncIterator
+from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -38,6 +39,7 @@ if sys.path[:1] != [_CHECKOUT_ROOT]:
 from core.agents import Agent  # noqa: E402
 from core.automation import TriggerService  # noqa: E402
 from core.chat import ChatLoop, ChatLoopDependencies, ChatMessage, ChatSessionManager  # noqa: E402
+from core.database import write_bootstrap_marker  # noqa: E402
 from core.prompts import PinnedSkillCatalog  # noqa: E402
 from core.providers.accounts import ConnectionRef  # noqa: E402
 from core.runs import ChatRunManager, Run  # noqa: E402
@@ -364,162 +366,169 @@ async def _run_case(
     verification_token = f"VBOT_COMPLETION_{secrets.token_hex(12).upper()}"
     workspace = case_root / "workspace"
     workspace.mkdir(parents=True)
-    sessions = ChatSessionManager(case_root / "sessions")
-    sessions.create(PROBE_AGENT_ID, session_id=PROBE_SESSION_ID)
-    run_manager = ChatRunManager()
-    started_runs: list[Run] = []
-    remove_run_listener = run_manager.add_run_started_callback(started_runs.append)
-    tools = ToolRegistry()
-    agent = _probe_agent(target, workspace)
-    prompt_manager = _ProbePromptManager(tools, Path(__file__).resolve().parents[1])
-    skills = _EmptySkills()
-    trigger_service: TriggerService | None = None
-    wrapped_adapters: list[_SyntheticFirstStepAdapter] = []
-    completion_futures: list[asyncio.Future[None]] = []
+    session_data = case_root / "sessions"
+    session_data.mkdir()
+    write_bootstrap_marker(session_data)
+    async with AsyncExitStack() as cleanup:
+        sessions = ChatSessionManager(session_data)
+        cleanup.callback(sessions.close)
+        sessions.create(PROBE_AGENT_ID, session_id=PROBE_SESSION_ID)
+        run_manager = ChatRunManager()
+        cleanup.push_async_callback(run_manager.aclose)
+        started_runs: list[Run] = []
+        cleanup.callback(run_manager.add_run_started_callback(started_runs.append))
+        tools = ToolRegistry()
+        agent = _probe_agent(target, workspace)
+        prompt_manager = _ProbePromptManager(tools, Path(__file__).resolve().parents[1])
+        skills = _EmptySkills()
+        trigger_service: TriggerService | None = None
+        wrapped_adapters: list[_SyntheticFirstStepAdapter] = []
+        completion_futures: list[asyncio.Future[None]] = []
 
-    async def deliver_background_completions(run: Run, session: Any) -> ChatMessage | None:
-        if trigger_service is None:
-            raise RuntimeError("completion TriggerService is not initialized")
-        return await trigger_service.deliver_background_completions(run, session)
+        async def deliver_background_completions(run: Run, session: Any) -> ChatMessage | None:
+            if trigger_service is None:
+                raise RuntimeError("completion TriggerService is not initialized")
+            return await trigger_service.deliver_background_completions(run, session)
 
-    def get_adapter(connection: ConnectionRef) -> _SyntheticFirstStepAdapter:
-        if (
-            connection.provider_id != target.provider
-            or connection.connection_id != target.connection
-        ):
-            raise ValueError("background completion probe resolved an unexpected Provider route")
-        wrapped = _SyntheticFirstStepAdapter(source_runtime.get_adapter(connection))
-        wrapped_adapters.append(wrapped)
-        return wrapped
-
-    async def image_understanding_available() -> bool:
-        return False
-
-    dependencies = ChatLoopDependencies(
-        agent_resolver=cast(Any, _ProbeAgentResolver(agent)),
-        projects=cast(Any, _EmptyProjects()),
-        providers=source_runtime.providers,
-        models=source_runtime.models,
-        provider_credentials=source_runtime.provider_credentials,
-        sessions=sessions,
-        run_manager=run_manager,
-        tools=tools,
-        file_read_state=FileReadState(),
-        change_tracker=ChangeTracker(),
-        storage=source_runtime.storage,
-        get_extension_registry=lambda: None,
-        get_system_prompts=cast(Any, lambda: prompt_manager),
-        local_date_reminder=lambda _messages: None,
-        get_adapter=cast(Any, get_adapter),
-        resolve_skills=cast(Any, lambda _project_id, _agent_id: skills),
-        refresh_skills=cast(Any, lambda _project_id, _agent_id: skills),
-        get_local_context_windows=source_runtime.local_context_windows,
-        image_understanding_available=image_understanding_available,
-        deliver_background_completions=deliver_background_completions,
-        get_command_manager=lambda: None,
-    )
-    chat_loop = ChatLoop(dependencies)
-    trigger_service = TriggerService(
-        chat_loop,
-        run_manager,
-        source_runtime,
-        sessions=sessions,
-    )
-
-    def completion_probe(context: ToolContext, _arguments: JsonObject) -> JsonObject:
-        assert trigger_service is not None
-        for index in range(NOTICE_COUNT):
-            token_line = f"Verification token: {verification_token}" if index == 0 else ""
-            completion_futures.append(
-                trigger_service.submit_completion(
-                    SessionAddress(None, PROBE_AGENT_ID, PROBE_SESSION_ID),
-                    notice_id=f"bash:{context.run_id}:{index}",
-                    origin_run_id=context.run_id,
-                    body=(
-                        f"### Bash process {index + 1} — completed\n"
-                        f"Background command {index + 1} finished successfully.\n{token_line}"
-                    ).rstrip(),
+        def get_adapter(connection: ConnectionRef) -> _SyntheticFirstStepAdapter:
+            if (
+                connection.provider_id != target.provider
+                or connection.connection_id != target.connection
+            ):
+                raise ValueError(
+                    "background completion probe resolved an unexpected Provider route"
                 )
-            )
-        return tool_success({"status": "running", "delivery": "automatic"})
+            wrapped = _SyntheticFirstStepAdapter(source_runtime.get_adapter(connection))
+            wrapped_adapters.append(wrapped)
+            return wrapped
 
-    tools.register(
-        PROBE_TOOL_NAME,
-        "Simulate Bash background completions for the live Provider probe.",
-        {"type": "object"},
-        completion_probe,
-    )
+        async def image_understanding_available() -> bool:
+            return False
 
-    try:
-        async with asyncio.timeout(timeout_seconds):
-            assistant = await chat_loop.send(
-                PROBE_AGENT_ID,
-                "Wait for the completion report, then return its verification token.",
-                session_id=PROBE_SESSION_ID,
-            )
-            if completion_futures:
-                await asyncio.gather(*completion_futures)
-            await asyncio.sleep(0)
-            await asyncio.sleep(0)
-    except Exception as error:  # noqa: BLE001 - live diagnostics classify every failure
-        return {
+        dependencies = ChatLoopDependencies(
+            agent_resolver=cast(Any, _ProbeAgentResolver(agent)),
+            projects=cast(Any, _EmptyProjects()),
+            providers=source_runtime.providers,
+            models=source_runtime.models,
+            provider_credentials=source_runtime.provider_credentials,
+            sessions=sessions,
+            run_manager=run_manager,
+            tools=tools,
+            file_read_state=FileReadState(),
+            change_tracker=ChangeTracker(),
+            storage=source_runtime.storage,
+            get_extension_registry=lambda: None,
+            get_system_prompts=cast(Any, lambda: prompt_manager),
+            local_date_reminder=lambda _messages: None,
+            get_adapter=cast(Any, get_adapter),
+            resolve_skills=cast(Any, lambda _project_id, _agent_id: skills),
+            refresh_skills=cast(Any, lambda _project_id, _agent_id: skills),
+            get_local_context_windows=source_runtime.local_context_windows,
+            image_understanding_available=image_understanding_available,
+            deliver_background_completions=deliver_background_completions,
+            get_command_manager=lambda: None,
+        )
+        chat_loop = ChatLoop(dependencies)
+        trigger_service = TriggerService(
+            chat_loop,
+            run_manager,
+            source_runtime,
+            sessions=sessions,
+        )
+        cleanup.push_async_callback(trigger_service.aclose)
+
+        def completion_probe(context: ToolContext, _arguments: JsonObject) -> JsonObject:
+            assert trigger_service is not None
+            for index in range(NOTICE_COUNT):
+                token_line = f"Verification token: {verification_token}" if index == 0 else ""
+                completion_futures.append(
+                    trigger_service.submit_completion(
+                        SessionAddress(None, PROBE_AGENT_ID, PROBE_SESSION_ID),
+                        notice_id=f"bash:{context.run_id}:{index}",
+                        origin_run_id=context.run_id,
+                        body=(
+                            f"### Bash process {index + 1} — completed\n"
+                            f"Background command {index + 1} finished successfully.\n{token_line}"
+                        ).rstrip(),
+                    )
+                )
+            return tool_success({"status": "running", "delivery": "automatic"})
+
+        tools.register(
+            PROBE_TOOL_NAME,
+            "Simulate Bash background completions for the live Provider probe.",
+            {"type": "object"},
+            completion_probe,
+        )
+
+        try:
+            async with asyncio.timeout(timeout_seconds):
+                assistant = await chat_loop.send(
+                    PROBE_AGENT_ID,
+                    "Wait for the completion report, then return its verification token.",
+                    session_id=PROBE_SESSION_ID,
+                )
+                if completion_futures:
+                    await asyncio.gather(*completion_futures)
+                await asyncio.sleep(0)
+                await asyncio.sleep(0)
+        except Exception as error:  # noqa: BLE001 - live diagnostics classify every failure
+            return {
+                "provider": target.provider,
+                "connection": target.connection,
+                "model": target.model,
+                "status": "error",
+                "error_type": type(error).__name__,
+                "elapsed_seconds": round(time.monotonic() - started, 3),
+            }
+
+        wrapper = wrapped_adapters[0] if len(wrapped_adapters) == 1 else None
+        live_messages = (
+            wrapper.live_request_messages[0]
+            if wrapper is not None and len(wrapper.live_request_messages) == 1
+            else []
+        )
+        request_measurements = _completion_request_measurements(
+            live_messages,
+            verification_token,
+        )
+        persisted = sessions.get(
+            SessionAddress(project_id=None, agent_id=PROBE_AGENT_ID, session_id=PROBE_SESSION_ID)
+        ).load()
+        persisted_roles = [message.role for message in persisted]
+        completion_notes = [
+            message
+            for message in persisted
+            if message.role == "note"
+            and isinstance(message.content, str)
+            and verification_token in message.content
+        ]
+        primary_run = started_runs[0] if started_runs else None
+        assistant_content = assistant.content if isinstance(assistant.content, str) else ""
+        result: JsonObject = {
             "provider": target.provider,
             "connection": target.connection,
             "model": target.model,
-            "status": "error",
-            "error_type": type(error).__name__,
+            "status": primary_run.status.value if primary_run is not None else "missing_run",
+            "error_type": None,
             "elapsed_seconds": round(time.monotonic() - started, 3),
+            "synthetic_requests": wrapper.synthetic_request_count if wrapper is not None else 0,
+            "live_provider_requests": wrapper.live_request_count if wrapper is not None else 0,
+            "iterations": primary_run.iteration_count if primary_run is not None else 0,
+            "completion_acknowledged": (
+                len(completion_futures) == NOTICE_COUNT
+                and all(future.done() and not future.cancelled() for future in completion_futures)
+            ),
+            "one_completion_note_persisted": len(completion_notes) == 1,
+            "verification_token_observed": verification_token in assistant_content,
+            "no_follow_up_run": len(started_runs) == 1,
+            "session_order_valid": persisted_roles
+            == ["user", "assistant", "tool", "note", "assistant", "run_summary"],
+            "persisted_roles": persisted_roles,
+            **request_measurements,
         }
-    finally:
-        remove_run_listener()
-
-    wrapper = wrapped_adapters[0] if len(wrapped_adapters) == 1 else None
-    live_messages = (
-        wrapper.live_request_messages[0]
-        if wrapper is not None and len(wrapper.live_request_messages) == 1
-        else []
-    )
-    request_measurements = _completion_request_measurements(
-        live_messages,
-        verification_token,
-    )
-    persisted = sessions.get(
-        SessionAddress(project_id=None, agent_id=PROBE_AGENT_ID, session_id=PROBE_SESSION_ID)
-    ).load()
-    persisted_roles = [message.role for message in persisted]
-    completion_notes = [
-        message
-        for message in persisted
-        if message.role == "note"
-        and isinstance(message.content, str)
-        and verification_token in message.content
-    ]
-    primary_run = started_runs[0] if started_runs else None
-    assistant_content = assistant.content if isinstance(assistant.content, str) else ""
-    result: JsonObject = {
-        "provider": target.provider,
-        "connection": target.connection,
-        "model": target.model,
-        "status": primary_run.status.value if primary_run is not None else "missing_run",
-        "error_type": None,
-        "elapsed_seconds": round(time.monotonic() - started, 3),
-        "synthetic_requests": wrapper.synthetic_request_count if wrapper is not None else 0,
-        "live_provider_requests": wrapper.live_request_count if wrapper is not None else 0,
-        "iterations": primary_run.iteration_count if primary_run is not None else 0,
-        "completion_acknowledged": (
-            len(completion_futures) == NOTICE_COUNT
-            and all(future.done() and not future.cancelled() for future in completion_futures)
-        ),
-        "one_completion_note_persisted": len(completion_notes) == 1,
-        "verification_token_observed": verification_token in assistant_content,
-        "no_follow_up_run": len(started_runs) == 1,
-        "session_order_valid": persisted_roles
-        == ["user", "assistant", "tool", "note", "assistant", "run_summary"],
-        "persisted_roles": persisted_roles,
-        **request_measurements,
-    }
-    result["passed"] = _result_passed(result)
-    return result
+        result["passed"] = _result_passed(result)
+        return result
 
 
 async def _run(args: argparse.Namespace) -> int:
