@@ -175,6 +175,7 @@ export {
   deletePermissionProfile,
   getSessionPermissions,
   clearSessionCeiling,
+  setSessionApprovals,
   setSessionPermissions,
   removeSessionGrants,
   renameAgent,

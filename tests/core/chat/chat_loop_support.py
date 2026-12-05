@@ -1008,6 +1008,8 @@ class StubStorage:
         self.data_dir = data_dir or Path("data")
         # Sub-Agent limits as stored; missing ones take their defaults.
         self.subagent_settings: JsonObject = {}
+        # The raw Settings document the Run's permission defaults read.
+        self.settings: JsonObject = {}
         self.settings_revision = 0
         self.compaction_settings_loads = 0
 
@@ -1018,6 +1020,9 @@ class StubStorage:
     def save_compaction_settings(self, settings: JsonObject) -> None:
         self._compaction_settings = dict(settings)
         self.settings_revision += 1
+
+    def load_settings(self) -> JsonObject:
+        return dict(self.settings)
 
     def load_subagent_settings(self) -> JsonObject:
         return dict(self.subagent_settings)

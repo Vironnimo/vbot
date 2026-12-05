@@ -54,6 +54,9 @@ _CHANGE_STATS_VALIDATORS = {
     ),
 }
 
+# How many refused accesses one Run summary lists; ``omitted`` counts the rest.
+REFUSED_APPROVALS_LIMIT = 20
+
 
 def _owner_fields(admission: SessionRunAdmission) -> tuple[str, str, str, str, str] | None:
     owner = admission.owner
@@ -519,6 +522,45 @@ def record_approval_wait(
             address.project_id or "",
             address.agent_id,
             address.session_id,
+        ),
+    )
+
+
+def record_refused_approval(
+    connection: sqlite3.Connection, address: SessionAddress, run_id: str, refused: JsonObject
+) -> None:
+    """Add a request a running Run refused without asking to its list of refused accesses.
+
+    The list keeps each access once and at most ``REFUSED_APPROVALS_LIMIT``
+    entries; ``omitted`` counts the rest. A Session or Run that is gone has
+    nothing left to note.
+    """
+    row = connection.execute(
+        "SELECT run_key, refused_approvals_json FROM runs WHERE run_id = ? "
+        "AND status = 'running' AND inherited = 0 AND session_key IN (SELECT session_key "
+        "FROM sessions WHERE project_id = ? AND agent_id = ? AND session_id = ? "
+        "AND state = 'live')",
+        (run_id, address.project_id or "", address.agent_id, address.session_id),
+    ).fetchone()
+    if row is None:
+        return
+    stored = _store_values.refused_approvals(row["refused_approvals_json"]) or {
+        "accesses": [],
+        "omitted": 0,
+    }
+    accesses = list(stored["accesses"])
+    if refused in accesses:
+        return
+    omitted = int(stored["omitted"])
+    if len(accesses) < REFUSED_APPROVALS_LIMIT:
+        accesses.append(refused)
+    else:
+        omitted += 1
+    connection.execute(
+        "UPDATE runs SET refused_approvals_json = ? WHERE run_key = ?",
+        (
+            json.dumps({"accesses": accesses, "omitted": omitted}, ensure_ascii=False),
+            int(row["run_key"]),
         ),
     )
 

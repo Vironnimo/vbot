@@ -4,6 +4,8 @@
 every problem, the preset it matches and a preview of what it lets the Agent
 reach. ``permissions.session`` describes the limits a Session's Runs work under,
 ``permissions.set_session_rules`` sets the user's profile or rules for one Session,
+``permissions.set_session_approvals`` whether its Runs refuse approval requests
+without asking,
 ``permissions.remove_session_grants`` takes back what the user allowed for the
 rest of a Session, and ``permissions.clear_session_ceiling`` lifts the limits a
 Session inherited. ``permissions.pending`` and ``permissions.resolve`` answer
@@ -44,6 +46,7 @@ from core.projects import (
     RuntimeAgent,
 )
 from core.sessions import SessionAddress, WorkingProjectChoice
+from core.settings import refuse_approvals_default
 from core.tools._tool_context import ToolApprovalCancelledError, ToolAuthorityUnavailableError
 from core.tools.shell_cli import ShellCliAccessError
 from core.utils.errors import VBotError
@@ -355,6 +358,7 @@ def _access_choice(
             for name, rules in profiles.items()
         ],
         "agent_profile": agent_profile,
+        "refuse_approvals_default": refuse_approvals_default(state.runtime.storage.load_settings()),
         **_stored_choice(overrides),
     }
 
@@ -370,9 +374,14 @@ def _matching_profile(
 
 
 def _stored_choice(overrides: AgentOverrides) -> JsonObject:
-    """The Session's own access as stored: a profile name, rules of its own, its grants."""
+    """The Session's own access as stored: a profile name, rules of its own, its grants.
+
+    ``session_refuse_approvals`` is the Session's own choice whether its Runs
+    refuse approval requests without asking, ``null`` for the Settings default.
+    """
     return {
         "session_profile": overrides.permission_profile,
+        "session_refuse_approvals": overrides.refuse_approvals,
         "session_rules": (
             dict(overrides.permission_rules) if overrides.permission_rules is not None else None
         ),
@@ -439,6 +448,38 @@ async def _set_session_rules(state: Any, params: JsonObject) -> JsonObject:
         raise _map_expected_error(exc) from exc
     publish_session_changed(state, address)
     return {**_stored_choice(overrides), "ceiling_cleared": cleared}
+
+
+async def _set_session_approvals(state: Any, params: JsonObject) -> JsonObject:
+    """Choose whether one Session's Runs refuse approval requests without asking.
+
+    ``refuse_approvals`` true refuses every request at once, false asks the
+    user, ``null`` follows the Settings default again. Only the user can; a
+    Run in progress applies the change at its next Tool round.
+    """
+    _reject_unsupported(
+        params, {"agent_id", "session_id", "refuse_approvals"}, "permissions.set_session_approvals"
+    )
+    if current_principal() is None:
+        raise RpcError(
+            "access_denied", "Only the user can choose whether a Session asks for approval."
+        )
+    if "refuse_approvals" not in params:
+        raise RpcError(RPC_ERROR_INVALID_REQUEST, "params.refuse_approvals is required")
+    refuse = params["refuse_approvals"]
+    if refuse is not None and not isinstance(refuse, bool):
+        raise RpcError(
+            RPC_ERROR_INVALID_REQUEST, "params.refuse_approvals must be true, false or null"
+        )
+    address = _required_session_address(params)
+    try:
+        overrides = await state.runtime.chat_sessions.run_async(
+            state.runtime.agent_resolver.set_session_refuse_approvals, address, refuse
+        )
+    except Exception as exc:
+        raise _map_expected_error(exc) from exc
+    publish_session_changed(state, address)
+    return {"session_refuse_approvals": overrides.refuse_approvals}
 
 
 async def _clear_session_ceiling(state: Any, params: JsonObject) -> JsonObject:
@@ -656,6 +697,7 @@ def method_handlers() -> dict[str, RpcMethodHandler]:
         "permissions.validate": _validate_permission_rules,
         "permissions.session": _session_permissions,
         "permissions.set_session_rules": _set_session_rules,
+        "permissions.set_session_approvals": _set_session_approvals,
         "permissions.remove_session_grants": _remove_session_grants,
         "permissions.clear_session_ceiling": _clear_session_ceiling,
     }

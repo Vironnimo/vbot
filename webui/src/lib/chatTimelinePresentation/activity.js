@@ -277,18 +277,36 @@ export const runFooterDetails = (assistantRun, nowMs = Date.now(), options) => {
 // the start of an ordinary request do not need a second status line.
 const PROVIDER_IDLE_NOTICE_THRESHOLD_SECONDS = 60;
 
+// One recorded approval request as `Tool (what it asked for)`.
+const approvalRequestLabel = (request) => {
+  const shown = (request?.requirements ?? [])
+    .map((requirement) => requirement?.shown)
+    .filter((value) => typeof value === 'string' && value);
+  const tool = request?.tool_name || t('approvals.title');
+  return shown.length ? `${tool} (${shown.join(', ')})` : tool;
+};
+
+// The accesses a Run refused without asking anybody, or ''.
+const refusedApprovalsNotice = (refused) => {
+  const accesses = Array.isArray(refused?.accesses) ? refused.accesses : [];
+  if (!accesses.length) return '';
+  const omitted = Number.isInteger(refused.omitted) ? refused.omitted : 0;
+  const listed = accesses.map(approvalRequestLabel).join('; ');
+  return t('approvals.refusedWithoutAsking', {
+    accesses: omitted
+      ? t('approvals.refusedMore', { accesses: listed, count: omitted })
+      : listed,
+  });
+};
+
 // Transient problem/liveness notice for an assistant run, rendered on its own
 // line below the footer. Returns '' when there is nothing to report.
 export const runFooterNotice = (assistantRun, nowMs = Date.now()) => {
   // A restart dropped the approval request this Run waited for.
   const unanswered = assistantRun.runSummaryMessage?.unanswered_approval;
   if (assistantRun.status === 'interrupted' && unanswered) {
-    const shown = (unanswered.requirements ?? [])
-      .map((requirement) => requirement?.shown)
-      .filter((value) => typeof value === 'string' && value);
-    const tool = unanswered.tool_name || t('approvals.title');
     return t('approvals.unansweredAtRestart', {
-      request: shown.length ? `${tool} (${shown.join(', ')})` : tool,
+      request: approvalRequestLabel(unanswered),
     });
   }
   const request = assistantRun.providerRequestStatus;
@@ -334,7 +352,10 @@ export const runFooterNotice = (assistantRun, nowMs = Date.now()) => {
   ) {
     return t('chat.providerWorking', { seconds: Math.round(idleSeconds) });
   }
-  return '';
+  // Information only: the Session chose to refuse instead of asking.
+  return refusedApprovalsNotice(
+    assistantRun.runSummaryMessage?.refused_approvals,
+  );
 };
 
 export const latestLiveClockStart = (

@@ -229,6 +229,7 @@ async def test_settings_update_persists_sections_and_returns_the_full_settings_p
         providers={"openrouter": {"routing": _OPENROUTER_ROUTING}},
         server={"keep_awake": True, "timezone": "America/New_York"},
         archive={"retention_days": None},
+        permissions={"refuse_approvals": True},
     )
 
     # The response is the complete settings payload, read back from storage.
@@ -260,6 +261,7 @@ async def test_settings_update_persists_sections_and_returns_the_full_settings_p
     assert result["subagents"] == _SUBAGENTS
     assert result["compaction"] == _COMPACTION
     assert result["archive"] == {"retention_days": None}
+    assert result["permissions"] == {"refuse_approvals": True}
     # A default rule set is saved normalized: the alias under its canonical kind.
     assert result["defaults"] == {
         "agent": {

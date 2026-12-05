@@ -738,8 +738,11 @@ async def test_stream_returns_the_running_run_without_waiting_for_it(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("agent_cli", [False, True])
+@pytest.mark.parametrize(
+    "choice", [{"permission_profile": "full_access"}, {"refuse_approvals": False}]
+)
 async def test_a_non_operator_cannot_choose_a_new_sessions_profile(
-    tmp_path: Path, agent_cli: bool
+    tmp_path: Path, agent_cli: bool, choice: dict[str, Any]
 ) -> None:
     state = make_state(tmp_path, StubAdapter())
     with bound_principal(HOST if agent_cli else None, agent_cli=agent_cli):
@@ -748,7 +751,7 @@ async def test_a_non_operator_cannot_choose_a_new_sessions_profile(
             "chat.stream",
             agent_id="coder",
             content="Hi",
-            new_session={"permission_profile": "full_access"},
+            new_session=choice,
         )
     assert error["error"]["code"] == "access_denied"
     assert not state.runtime.chat_sessions.list_addresses(None, agent_id="coder")
@@ -806,6 +809,7 @@ async def test_new_session_is_created_with_its_first_message_and_overrides(
                 "working_project_id": "vbot",
                 "fast_mode": True,
                 "permission_profile": "restricted",
+                "refuse_approvals": True,
                 **({"ephemeral": True} if ephemeral else {}),
             },
             content="Hi",
@@ -828,9 +832,8 @@ async def test_new_session_is_created_with_its_first_message_and_overrides(
     ] == ["Hi"]
     # The first Run already uses the overrides, which stay on the Session.
     [request] = adapter.requests or adapter.stream_requests
-    assert (
-        state.runtime.agent_resolver.session_overrides(address).permission_profile == "restricted"
-    )
+    overrides = state.runtime.agent_resolver.session_overrides(address)
+    assert (overrides.permission_profile, overrides.refuse_approvals) == ("restricted", True)
     assert state.runtime.agent_resolver.resolve_agent(
         None, "coder", session_id=session_id
     ).permission_rules.restricts

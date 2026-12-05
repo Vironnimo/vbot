@@ -79,6 +79,15 @@ class SessionRunPersistence:
             self._store.execution.record_approval_wait, address, run.id, request_id, wait
         )
 
+    async def record_refused_approval(self, run: Run, refused: JsonObject) -> None:
+        """Add a request *run* refused without asking to its list of refused accesses."""
+        address = SessionAddress(
+            project_id=run.project_id, agent_id=run.agent_id, session_id=run.session_id
+        )
+        await self._store.write_async(
+            self._store.execution.record_refused_approval, address, run.id, refused
+        )
+
     async def start_run(self, run: Run) -> None:
         """Admit *run* with its Run kind and execution owner in one transaction.
 

@@ -61,6 +61,7 @@ from core.settings._rules import (
     MAX_TRACE_LIMIT,
     MODEL_TASK_BINDING_FIELDS,
     NOTIFICATION_FIELDS,
+    PERMISSIONS_FIELDS,
     SESSION_TITLE_FIELDS,
     SPEECH_FIELDS,
     SUPPORTED_APPEARANCE_CHAT_WIDTHS,
@@ -440,6 +441,28 @@ def normalize_archive_settings(archive: Any) -> dict[str, Any]:
     return {"retention_days": retention_days}
 
 
+def normalize_permission_settings(permissions: Any) -> dict[str, Any]:
+    """Return the normalized ``permissions`` section.
+
+    ``refuse_approvals``: a Tool call that needs more access than its Permission
+    Rules give is refused at once instead of asking the user; each Session can
+    choose otherwise (``projects/resolution.md`` -> Session Agent overrides).
+    """
+    if permissions is None:
+        section: Mapping[str, Any] = {}
+    elif isinstance(permissions, Mapping):
+        section = permissions
+    else:
+        raise StorageError("Expected settings.permissions to be an object")
+    unsupported = sorted(set(section) - PERMISSIONS_FIELDS)
+    if unsupported:
+        raise StorageError(f"Unsupported permissions settings: {', '.join(unsupported)}")
+    refuse = section.get("refuse_approvals", False)
+    if not isinstance(refuse, bool):
+        raise StorageError("Permissions setting refuse_approvals must be a boolean")
+    return {"refuse_approvals": refuse}
+
+
 def normalize_debug_settings(debug: Any) -> dict[str, Any]:
     """Return the normalized debug settings section."""
 
@@ -785,6 +808,7 @@ __all__ = [
     "normalize_local_models_settings",
     "normalize_model_task_settings",
     "normalize_notification_settings",
+    "normalize_permission_settings",
     "normalize_providers_settings",
     "normalize_recall_settings",
     "normalize_reflection_settings",

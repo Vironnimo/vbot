@@ -504,6 +504,27 @@ async def test_restart_reports_and_keeps_the_approval_a_run_waited_for(manager):
 
 
 @pytest.mark.asyncio
+async def test_run_summary_lists_the_accesses_a_run_refused_without_asking(manager, monkeypatch):
+    from core.sessions import _store_runs
+
+    monkeypatch.setattr(_store_runs, "REFUSED_APPROVALS_LIMIT", 2)
+    session = manager.create("coder")
+    session.start_run("silent")
+    run = Run(run_id="silent", agent_id="coder", session_id=session.id)
+    push = {"tool_name": "bash", "requirements": [{"kind": "command", "shown": "git push"}]}
+    fetch = {"tool_name": "web_fetch", "requirements": [{"kind": "url", "shown": "example.org"}]}
+    write = {"tool_name": "write", "requirements": [{"kind": "path", "shown": "/etc/hosts"}]}
+    for refused in (push, push, fetch, write):
+        await manager.record_refused_approval(run, refused)
+    complete_run(session.for_run(run.id), _summary(run.id))
+
+    summary = manager.get(session.address).find_run_summary(run_id="silent")
+    # Each access once; beyond the limit only the count remains.
+    assert summary.refused_approvals == {"accesses": [push, fetch], "omitted": 1}
+    assert ChatMessage.from_dict(summary.to_dict()).refused_approvals == summary.refused_approvals
+
+
+@pytest.mark.asyncio
 async def test_restart_settles_run_streamed_output_and_unfinished_calls_once(
     manager, caplog: pytest.LogCaptureFixture
 ):

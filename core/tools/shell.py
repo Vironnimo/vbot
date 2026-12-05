@@ -348,7 +348,11 @@ class ShellTool:
         if review is False:
             return tool_failure(
                 "command_not_approved",
-                f"{shell_name} was not run: the command was not approved.",
+                f"{shell_name} was not run: Shell review could not confirm this command, and "
+                "nobody approves it during this Run. Continue with work that does not need it, "
+                "and name this command and what it was for in your final reply."
+                if context.approval_unavailable
+                else f"{shell_name} was not run: the command was not approved.",
             )
         try:
             secret_environment, secret_uses = await self._secret_environment(

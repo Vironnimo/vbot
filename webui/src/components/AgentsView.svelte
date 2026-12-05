@@ -40,6 +40,7 @@
   import SettingsCompactionPanel from './settings/SettingsCompactionPanel.svelte';
   import SettingsToolLoadingPanel from './settings/SettingsToolLoadingPanel.svelte';
   import SettingsPermissionRulesPanel from './settings/SettingsPermissionRulesPanel.svelte';
+  import SettingsRefuseApprovalsToggle from './settings/SettingsRefuseApprovalsToggle.svelte';
   import SettingsAgentAccessPanel from './settings/SettingsAgentAccessPanel.svelte';
   import Banner from './ui/Banner.svelte';
   import Button from './ui/Button.svelte';
@@ -1034,6 +1035,15 @@
                 {t('permissions.defaultsDescription')}
               </p>
               <div class="s-section__body">
+                <SettingsRefuseApprovalsToggle
+                  settings={sharedSettings}
+                  onCommit={(next) =>
+                    (sharedSettings = {
+                      ...sharedSettings,
+                      permissions: next.permissions,
+                    })}
+                  onError={sharedSettingsFailure}
+                />
                 <SettingsPermissionRulesPanel
                   settings={sharedSettings}
                   onCommit={(next) =>

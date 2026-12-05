@@ -209,6 +209,15 @@ class SessionExecutionStore:
             )
         )
 
+    def record_refused_approval(
+        self, address: SessionAddress, run_id: str, refused: JsonObject
+    ) -> None:
+        self._store._execute_write(
+            lambda connection: _store_runs.record_refused_approval(
+                connection, address, run_id, refused
+            )
+        )
+
     async def start_tool_invocation(
         self,
         address: SessionAddress,

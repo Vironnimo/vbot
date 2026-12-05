@@ -282,6 +282,8 @@ class ToolContext:
         default=None, init=False, repr=False, compare=False
     )
     approval_rejected: bool = field(default=False, init=False, repr=False, compare=False)
+    # Nobody approves additional access during this Run: a request was refused unasked.
+    approval_unavailable: bool = field(default=False, init=False, repr=False, compare=False)
     approval_requested: bool = field(default=False, init=False, repr=False, compare=False)
     _approval_waited: bool = field(default=False, init=False, repr=False, compare=False)
     _approved_invocations: set[str] = field(
@@ -492,8 +494,19 @@ class ToolContext:
         arguments: JsonObject,
         cwd: Path | None = None,
     ) -> bool:
-        """Ask for this prepared invocation, without holding execution slots."""
-        if self.approval_hook is None or self.is_cancelled():
+        """Ask for this prepared invocation, without holding execution slots.
+
+        Nobody is asked in a Run without an approval hook (a Cron or background
+        Run) or whose boundary refuses approvals: the request is refused at
+        once (``approval_unavailable``), and the hook only records it.
+        """
+        if self.is_cancelled():
+            return False
+        if self.approval_hook is None or self.permissions.refuses_approvals:
+            object.__setattr__(self, "approval_unavailable", True)
+            if self.approval_hook is not None:
+                _invocation, display_cwd = self._approval_invocation(arguments, cwd)
+                await self.approval_hook(self, reason, requirements, arguments, display_cwd)
             return False
         invocation, display_cwd = self._approval_invocation(arguments, cwd)
         object.__setattr__(self, "approval_requested", True)

@@ -91,6 +91,47 @@ async def test_rejected_canonical_command_is_not_asked_again(tmp_path: Path) -> 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("hook", ["records", "none"])
+async def test_run_that_nobody_approves_in_refuses_without_asking(
+    tmp_path: Path, hook: str
+) -> None:
+    from core.permissions import PermissionApprovalUnavailable
+    from core.tools._permission_preflight import authorize_paths
+    from tests.core.tools.tools_test_support import make_context
+
+    work, outside = tmp_path / "work", tmp_path / "outside"
+    work.mkdir()
+    outside.mkdir()
+    # Without a hook nobody can answer (a Cron Run); a refusing boundary only lets it record.
+    boundary = PermissionBoundary.build(
+        normalize_permission_rules({"read": "work_area"}),
+        BoundaryContext(
+            workdir=work,
+            home=tmp_path,
+            data_dir=tmp_path / "data",
+            refuses_approvals=hook == "records",
+        ),
+    )
+    recorded = []
+
+    async def record(context, reason, requirements, arguments, cwd):
+        recorded.append([item.target for item in requirements])
+        return True  # An answer is ignored: nobody was asked.
+
+    context = make_context(
+        "read",
+        permissions=boundary,
+        cwd=work,
+        approval_hook=record if hook == "records" else None,
+    )
+    with pytest.raises(PermissionApprovalUnavailable, match="Nobody approves") as refused:
+        await authorize_paths(context, [(outside / "notes.txt", "read", {})], arguments={})
+    assert "final reply" in str(refused.value)
+    assert not context.approval_requested
+    assert len(recorded) == (1 if hook == "records" else 0)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["path", "command"])
 async def test_approved_target_cannot_retarget_to_an_already_allowed_link(
     tmp_path: Path, mode: str

@@ -227,6 +227,58 @@ describe('ChatView Session settings', () => {
     },
   );
 
+  it('refuses approvals without asking as the draft and then the Session chose', async () => {
+    const agent = createAgent({ current_session_id: '' });
+    let sessionChoice = null;
+    rpcMock.mockImplementation(async (method, params) => {
+      if (method === 'permissions.set_session_approvals') {
+        sessionChoice = params.refuse_approvals;
+        return { session_refuse_approvals: sessionChoice };
+      }
+      // The server stores the draft's choice on the new Session.
+      if (method === 'chat.stream')
+        sessionChoice = params.new_session?.refuse_approvals ?? null;
+      return settingsRpcMock({
+        agents: [agent],
+        streamHandler: () => ({
+          ...runningRun('first-run'),
+          session_id: 'first-session',
+        }),
+      })(method, params);
+    });
+    getSessionPermissionsMock.mockImplementation(async (params) => ({
+      profiles: [{ name: 'restricted', restricted: true }],
+      agent_profile: 'restricted',
+      restricted: true,
+      refuse_approvals_default: false,
+      session_refuse_approvals: params.sessionId ? sessionChoice : null,
+    }));
+    const toggle = () =>
+      document.querySelector(
+        '.session-permissions-card__approvals [role="switch"]',
+      );
+    await chat.mountChat({}, { ready: null });
+    await waitForCondition(() => toggle());
+    toggle().click();
+    flushSync();
+    sendComposerMessage('First');
+    await waitForCondition(() => rpcCalls('chat.stream').length === 1);
+    expect(rpcCalls('chat.stream')[0].new_session.refuse_approvals).toBe(true);
+
+    // The Session's choice of the Settings default is stored as none.
+    await waitForCondition(
+      () => toggle()?.getAttribute('aria-checked') === 'true',
+    );
+    toggle().click();
+    await waitForCondition(
+      () => rpcCalls('permissions.set_session_approvals').length === 1,
+    );
+    expect(rpcCalls('permissions.set_session_approvals')[0]).toMatchObject({
+      session_id: 'first-session',
+      refuse_approvals: null,
+    });
+  });
+
   it('waits for the new draft access before submitting after an Agent change', async () => {
     const fresh = Promise.withResolvers();
     const agents = [createAgent({ current_session_id: '' })];

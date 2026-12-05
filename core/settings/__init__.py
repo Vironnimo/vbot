@@ -34,6 +34,7 @@ from core.settings.paths import (
     catalog_payload,
     parse_patch_operations,
     parse_settings_path,
+    refuse_approvals_default,
     resolve_setting,
     setting_definitions,
     setting_details,
@@ -76,6 +77,7 @@ from core.settings.validation import (
 )
 
 __all__ = [
+    "refuse_approvals_default",
     "AGENT_DEFAULT_FIELDS",
     "AgentDefaults",
     "AGENT_ID_PATTERN",

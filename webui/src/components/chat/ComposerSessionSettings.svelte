@@ -618,6 +618,8 @@
       onSelectProfile={view?.selectAccess}
       onAgentAccess={view?.reportAgentAccess}
       draftProfile={view?.permissionProfile}
+      draftRefuseApprovals={view?.refuseApprovals}
+      onSelectApprovals={view?.selectApprovals}
       agentAddress={view?.agentAddress}
       sessionId={view?.sessionId}
       revision={view?.revision}

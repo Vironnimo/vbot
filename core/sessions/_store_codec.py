@@ -818,6 +818,8 @@ class EntryBatch:
             data["unanswered_approval"] = {
                 key: wait[key] for key in ("tool_name", "requirements") if key in wait
             }
+        if refused := _store_values.refused_approvals(run["refused_approvals_json"]):
+            data["refused_approvals"] = refused
         timing = _timing_value(
             run["timing_started_at"],
             run["completed_at"],
@@ -921,7 +923,8 @@ _CHECKPOINT_COLUMNS = (
 _RUN_SUMMARY_COLUMNS = (
     "end_entry_key, run_key, run_id, work_id, status, completion_reason, iteration_count, "
     "timing_started_at, completed_at, duration_ms, timing_extra_json, changed_files, "
-    "lines_added, lines_removed, change_stats_extra_json, approval_wait_json"
+    "lines_added, lines_removed, change_stats_extra_json, approval_wait_json, "
+    "refused_approvals_json"
 )
 
 

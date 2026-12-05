@@ -87,6 +87,7 @@ SETTINGS_UPDATE_SECTIONS = frozenset(
         "session_titles",
         "speech",
         "notifications",
+        "permissions",
     }
 )
 
@@ -95,6 +96,8 @@ SETTINGS_UPDATE_SECTIONS = frozenset(
 # normalization; each boundary keeps its own required fields and value rules.
 APPEARANCE_FIELDS = frozenset({"language", "chat_width", "chat_working_mode", "ui_layout"})
 ARCHIVE_FIELDS = frozenset({"retention_days"})
+# How vBot answers a Tool call that needs more access than the Permission Rules give.
+PERMISSIONS_FIELDS = frozenset({"refuse_approvals"})
 COMPACTION_FIELDS = frozenset({"enabled", "trigger", "strategy"})
 DEFAULTS_SECTIONS = frozenset({"agent"})
 DEBUG_FIELDS = frozenset({"enabled", "trace_limit", "speech_recording_limit"})

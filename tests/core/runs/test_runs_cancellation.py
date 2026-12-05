@@ -44,6 +44,9 @@ async def test_completion_observer_abort_cannot_strand_committed_run(cancelled, 
         async def record_approval_wait(self, run, request_id, wait):
             return None
 
+        async def record_refused_approval(self, run, refused):
+            return None
+
         async def start_run(self, run):
             pass
 
@@ -301,6 +304,9 @@ async def test_repeated_cancel_during_admission_still_persists_the_cancelled_run
         ) -> None:
             return None
 
+        async def record_refused_approval(self, run: Run, refused: dict[str, Any]) -> None:
+            return None
+
         async def start_run(self, run: Run) -> None:
             admitting.set()
             await release.wait()
@@ -345,6 +351,9 @@ async def test_registrations_while_the_terminal_commit_is_pending(cancelled: boo
 
     class Persistence:
         async def record_approval_wait(self, run, request_id, wait):
+            return None
+
+        async def record_refused_approval(self, run, refused):
             return None
 
         async def start_run(self, run):

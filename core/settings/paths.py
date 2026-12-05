@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import re
+from collections.abc import Mapping
 from copy import deepcopy
 from difflib import get_close_matches
 from typing import Any
@@ -45,6 +46,7 @@ from core.settings.normalizers import (
     normalize_model_favorites,
     normalize_model_task_settings,
     normalize_notification_settings,
+    normalize_permission_settings,
     normalize_providers_settings,
     normalize_recall_settings,
     normalize_reflection_settings,
@@ -187,6 +189,7 @@ def build_effective_settings(raw_settings: JsonObject) -> JsonObject:
         "compaction": normalize_compaction_settings(raw_settings.get("compaction"), stored=True),
         "defaults": normalize_defaults_settings(raw_settings.get("defaults")),
         "permission_profiles": profiles,
+        "permissions": _tolerant_permission_settings(raw_settings.get("permissions")),
         "providers": providers,
         "recall": normalize_recall_settings(raw_settings.get("recall")),
         "reflection": normalize_reflection_settings(raw_settings.get("reflection")),
@@ -592,6 +595,19 @@ def _reject_overlapping_operations(operations: list[SettingsPatchOperation]) -> 
                     "settings.patch operations must not duplicate or overlap paths: "
                     f"{_format_values(path)} and {_format_values(other)}"
                 )
+
+
+def refuse_approvals_default(raw_settings: Mapping[str, Any]) -> bool:
+    """Whether Sessions without a choice of their own refuse approval requests without asking."""
+    return bool(_tolerant_permission_settings(raw_settings.get("permissions"))["refuse_approvals"])
+
+
+def _tolerant_permission_settings(value: Any) -> JsonObject:
+    """Read the ``permissions`` section; an invalid value keeps asking for approval."""
+    try:
+        return normalize_permission_settings(value)
+    except StorageError:
+        return normalize_permission_settings(None)
 
 
 def _raw_path(public_path: tuple[str, ...]) -> tuple[str, ...]:

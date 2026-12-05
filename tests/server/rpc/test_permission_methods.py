@@ -438,7 +438,9 @@ async def test_an_unrestricted_session_reports_full_access(tmp_path: Path) -> No
             "stored_ceiling": False,
             "profiles": _BUILTIN_PROFILES,
             "agent_profile": "full_access",
+            "refuse_approvals_default": False,
             "session_profile": None,
+            "session_refuse_approvals": None,
             "session_rules": None,
             "session_grants": [],
         }
@@ -705,7 +707,9 @@ async def test_the_user_sets_a_sessions_own_access(tmp_path: Path) -> None:
             "profiles": _BUILTIN_PROFILES,
             "agent_profile": None,
             "agent_rules": reviewed["agent_rules"],
+            "refuse_approvals_default": False,
             "session_profile": "full_access",
+            "session_refuse_approvals": None,
             "session_rules": None,
             "session_grants": [],
         }
@@ -744,8 +748,36 @@ async def test_the_user_sets_a_sessions_own_access(tmp_path: Path) -> None:
         )
         assert (reset["session_rules"], reset["session_profile"]) == (None, None)
         assert (await rpc_result(state, "permissions.session", **params))["restricted"] is True
+
+        # Whether the Session's Runs refuse approval requests unasked: its own
+        # choice, else the Settings default; null follows the default again.
+        for value in ("yes", 1):
+            invalid = await rpc_error(
+                state, "permissions.set_session_approvals", **params, refuse_approvals=value
+            )
+            assert invalid["code"] == "invalid_request"
+        settings = state.runtime.storage.load_settings()
+        state.runtime.storage.save_settings({**settings, "permissions": {"refuse_approvals": True}})
+        asks = await rpc_result(
+            state, "permissions.set_session_approvals", **params, refuse_approvals=False
+        )
+        assert asks == {"session_refuse_approvals": False}
+        described = await rpc_result(state, "permissions.session", **params)
+        assert (described["session_refuse_approvals"], described["refuse_approvals_default"]) == (
+            False,
+            True,
+        )
+        assert resolver.session_overrides(address).refuse_approvals is False
+        await rpc_result(
+            state, "permissions.set_session_approvals", **params, refuse_approvals=None
+        )
+        assert resolver.session_overrides(address).refuse_approvals is None
+    refused = await rpc_error(
+        state, "permissions.set_session_approvals", **params, refuse_approvals=False
+    )
+    assert refused["code"] == "access_denied"
     # Every change tells open views of the Session to reload it.
-    assert [payload["kind"] for _event, payload in state.events] == ["sessions"] * 4
+    assert [payload["kind"] for _event, payload in state.events] == ["sessions"] * 6
 
 
 @pytest.mark.asyncio

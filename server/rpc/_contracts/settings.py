@@ -96,6 +96,7 @@ SETTINGS_SECTIONS: JsonObject = {
             "speech_recording_limit": integer(1, 500),
         }
     ),
+    "permissions": obj({"refuse_approvals": boolean()}),
     "server": obj({"keep_awake": boolean(), "timezone": string("IANA timezone name.")}),
     "skills": obj({"directories": array(string())}, ("directories",)),
     "subagents": obj(

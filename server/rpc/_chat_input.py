@@ -440,6 +440,7 @@ def _chat_target(
             "agent_overrides",
             "permission_profile",
             "permission_rules",
+            "refuse_approvals",
             "working_project_id",
             "ssh_directory",
             "ephemeral",
@@ -485,6 +486,19 @@ def _chat_target(
         except PermissionRulesError as error:
             raise RpcError(RPC_ERROR_INVALID_REQUEST, str(error)) from error
         overrides = {**(overrides or {}), **choice}
+    if "refuse_approvals" in new_session:
+        principal = current_principal()
+        if principal is None or principal.agent_cli or is_extension_service_call():
+            raise RpcError(
+                "access_denied", "Only the user can choose whether a Session asks for approval."
+            )
+        refuse = new_session["refuse_approvals"]
+        if not isinstance(refuse, bool):
+            raise RpcError(
+                RPC_ERROR_INVALID_REQUEST,
+                "params.new_session.refuse_approvals must be true or false",
+            )
+        overrides = {**(overrides or {}), "refuse_approvals": refuse}
     ephemeral = new_session.get("ephemeral", False)
     if not isinstance(ephemeral, bool):
         raise RpcError(

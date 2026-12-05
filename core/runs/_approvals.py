@@ -18,6 +18,8 @@ _LOGGER = logging.getLogger("vbot.runs")
 
 #: Notes durably that a Run waits for a request (its summary) or that the wait ended (None).
 WaitRecorder = Callable[[Run, str, dict[str, Any] | None], Awaitable[None]]
+#: Adds a request refused without asking to the Run's durable list of refused accesses.
+RefusalRecorder = Callable[[Run, dict[str, Any]], Awaitable[None]]
 _WAIT_REQUIREMENTS = 5
 _WAIT_TEXT_MAX = 300
 
@@ -115,8 +117,13 @@ class _Pending:
 class RunApprovals:
     """Own live waiters, their Run-local rejections and the accessor projection."""
 
-    def __init__(self, record_wait: WaitRecorder | None = None) -> None:
+    def __init__(
+        self,
+        record_wait: WaitRecorder | None = None,
+        record_refusal: RefusalRecorder | None = None,
+    ) -> None:
         self._record_wait = record_wait
+        self._record_refusal = record_refusal
         self._wait_ends: set[asyncio.Task[bool]] = set()
         # Requests the previous process dropped at its restart, until their Run is read.
         self._unanswered: dict[str, dict[str, Any]] = {}
@@ -230,6 +237,21 @@ class RunApprovals:
                 )
                 self._wait_ends.add(task)
                 task.add_done_callback(self._wait_ends.discard)
+
+    async def refuse(self, run: Run, payload: dict[str, Any]) -> None:
+        """Record a request the Run refused without asking anyone (its Run summary lists it).
+
+        A failed note costs only that line of the summary.
+        """
+        if self._record_refusal is None:
+            return
+        refused = _wait_summary(payload)
+        try:
+            await self._record_refusal(
+                run, {key: refused[key] for key in ("tool_name", "requirements")}
+            )
+        except Exception:
+            _LOGGER.warning("Refused approval not recorded (run=%s)", run.id, exc_info=True)
 
     async def _note_wait(self, run: Run, request_id: str, wait: dict[str, Any] | None) -> bool:
         """Record the wait so a restart can report it; a failed note costs only that report."""

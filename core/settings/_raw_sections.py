@@ -43,6 +43,7 @@ from core.settings._raw_schema import (
     NOTIFICATION_FIELD_SET,
     OPENROUTER_PROVIDER_FIELDS,
     OPENROUTER_ROUTING_SHAPE,
+    PERMISSIONS_FIELDS,
     PROVIDERS_FIELDS,
     RECALL_FIELDS,
     REFLECTION_FIELDS,
@@ -640,6 +641,17 @@ def _validate_archive(diagnostics: list[JsonDiagnostic], value: Any) -> None:
     _warn_unknown_keys(diagnostics, "$.archive", value, ARCHIVE_FIELDS, "archive field")
     if "retention_days" in value and not is_archive_retention_days(value["retention_days"]):
         _error(diagnostics, "$.archive.retention_days", ARCHIVE_RETENTION_DAYS_RULE)
+
+
+def _validate_permissions(diagnostics: list[JsonDiagnostic], value: Any) -> None:
+    if value is None:
+        return
+    if not isinstance(value, Mapping):
+        _error(diagnostics, "$.permissions", "must be an object")
+        return
+    _warn_unknown_keys(diagnostics, "$.permissions", value, PERMISSIONS_FIELDS, "permissions field")
+    if "refuse_approvals" in value and not isinstance(value["refuse_approvals"], bool):
+        _error(diagnostics, "$.permissions.refuse_approvals", "must be a boolean")
 
 
 def _validate_local_models(diagnostics: list[JsonDiagnostic], value: Any) -> None:

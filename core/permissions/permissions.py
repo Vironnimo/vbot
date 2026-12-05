@@ -174,7 +174,8 @@ class BoundaryContext:
     server's own port on loopback; ``own_hosts`` are the further names and
     addresses that reach it on that port when it listens beyond loopback (this
     machine's interface addresses and names, the access configuration's host
-    names).
+    names). ``refuses_approvals``: nobody approves additional access during
+    this Run, so a call outside these limits is refused without asking.
     """
 
     workdir: PathLike
@@ -193,6 +194,7 @@ class BoundaryContext:
     own_hosts: tuple[str, ...] = ()
     platform: str = sys.platform
     session_read_folders: tuple[str, ...] = ()
+    refuses_approvals: bool = False
 
 
 class PermissionBoundary:
@@ -344,6 +346,11 @@ class PermissionBoundary:
     @property
     def context(self) -> BoundaryContext | None:
         return self._context
+
+    @property
+    def refuses_approvals(self) -> bool:
+        """Whether a call outside these limits is refused without asking anyone."""
+        return self._context is not None and self._context.refuses_approvals
 
     @property
     def loopback_port(self) -> int | None:

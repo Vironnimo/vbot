@@ -683,6 +683,9 @@ class ChatSessionManager:
     ) -> None:
         await self._runs.record_approval_wait(run, request_id, wait)
 
+    async def record_refused_approval(self, run: Run, refused: JsonObject) -> None:
+        await self._runs.record_refused_approval(run, refused)
+
     async def finish_run(
         self, run: Run, status: str, payload: JsonObject, *, completion_reason: str | None
     ) -> JsonObject:

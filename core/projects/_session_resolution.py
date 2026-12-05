@@ -335,6 +335,41 @@ class SessionResolution:
         )
         return AgentOverrides.from_stored(updated.get(AGENT_OVERRIDES_META_KEY)), cleared
 
+    def set_session_refuse_approvals(
+        self, address: SessionAddress, refuse: bool | None
+    ) -> AgentOverrides:
+        """Choose for one Session whether missing access is refused without asking.
+
+        ``None`` follows the Settings default again. A Run in progress applies
+        the change at its next Tool round.
+        """
+        if self._owner._sessions is None:
+            raise AgentResolutionError("Session Agent overrides are unavailable")
+        if refuse is not None and not isinstance(refuse, bool):
+            raise ValueError("refuse_approvals must be a boolean or null")
+
+        def mutate(metadata: Any) -> None:
+            stored = metadata.get(AGENT_OVERRIDES_META_KEY)
+            merged = dict(stored) if isinstance(stored, dict) else {}
+            if refuse is None:
+                merged.pop("refuse_approvals", None)
+            else:
+                merged["refuse_approvals"] = refuse
+            if merged:
+                metadata[AGENT_OVERRIDES_META_KEY] = merged
+            else:
+                metadata.pop(AGENT_OVERRIDES_META_KEY, None)
+
+        _previous, updated = self._owner._sessions.ensure_metadata(address, mutate)
+        _LOGGER.info(
+            "Session approvals set to %s (agent=%s project=%s session=%s)",
+            {None: "default", True: "refuse", False: "ask"}[refuse],
+            address.agent_id,
+            address.project_id,
+            address.session_id,
+        )
+        return AgentOverrides.from_stored(updated.get(AGENT_OVERRIDES_META_KEY))
+
     def change_session_permission_grants(
         self,
         address: SessionAddress,
