@@ -375,33 +375,46 @@ async def test_start_types_nothing_and_returns_the_first_output(
     terminal_manager, factory, clock = clocked
     if program != "silent":
         factory.initial_output = "Ready> "
-    starting = asyncio.ensure_future(
+    starting = asyncio.create_task(
         call(
             terminal_manager,
             make_context(tmp_path),
             {"action": "start", "command": "slow-tui", "text": "fix the tests"},
         )
     )
-    await eventually(lambda: clock.sleeping)
-    if program == "silent":
-        await clock.advance(9.9)
-        assert not starting.done()
-        await clock.advance(0.1)
-    elif program == "answers":
-        await eventually(lambda: terminal_manager.list_terminals()[0].screen_revision > 0)
-        await clock.advance(2)
-    else:
 
-        def revision() -> int:
-            return terminal_manager.list_terminals()[0].screen_revision
+    def startup_wait_registered() -> bool:
+        return clock.sleeping_for(10 - clock.monotonic())
 
-        for _ in range(10):
-            shown = revision()
-            factory.adapters[0].emit("working\r\n")
-            await eventually(lambda shown=shown: revision() > shown)
-            await clock.advance(1)
+    try:
+        # Output can register an activity timer before the startup wait begins.
+        await eventually(startup_wait_registered)
+        if program == "silent":
+            await clock.advance(9.9)
+            assert not starting.done()
+            await clock.advance(0.1)
+        elif program == "answers":
+            await eventually(lambda: clock.sleeping_for(2))
+            await clock.advance(2)
+        else:
 
-    data = cast(dict[str, Any], (await starting)["data"])
+            def revision() -> int:
+                return terminal_manager.list_terminals()[0].screen_revision
+
+            for _ in range(10):
+                assert not starting.done()
+                shown = revision()
+                factory.adapters[0].emit("working\r\n")
+                await eventually(lambda shown=shown: revision() > shown)
+                await eventually(startup_wait_registered)
+                await clock.advance(1)
+
+        result = await asyncio.wait_for(starting, 2)
+    finally:
+        starting.cancel()
+        await asyncio.gather(starting, return_exceptions=True)
+
+    data = cast(dict[str, Any], result["data"])
     assert data["state"] == "running"
     assert factory.adapters[0].writes == []
     assert data["terminal_id"] in data["note"]
