@@ -8,9 +8,10 @@ import sqlite3
 import struct
 from collections.abc import Iterable
 from contextlib import closing
+from itertools import zip_longest
 
 from core.database.disposable import projection_failure
-from core.database.errors import DatabaseUnavailableError
+from core.database.errors import DatabaseCorruptError, DatabaseUnavailableError
 from core.sessions.schema import FTS_TABLE, FTS_TRIGRAM_TABLE
 
 INDEX_TOKENIZERS = ((FTS_TABLE, "unicode61"), (FTS_TRIGRAM_TABLE, "trigram"))
@@ -52,8 +53,34 @@ def _postings(connection: sqlite3.Connection, vocabulary: str) -> tuple[int, int
     return count, checksum
 
 
+def rank_totals_digest(connection: sqlite3.Connection, table: str) -> str:
+    """Hash SQLite's documented FTS5 averages record for this native index."""
+    row = connection.execute(f"SELECT block FROM main.{table}_data WHERE id = 1").fetchone()
+    if row is None or not isinstance(row[0], bytes):
+        raise DatabaseCorruptError("Session search rank totals are missing or invalid")
+    return hashlib.sha256(row[0]).hexdigest()
+
+
+def _same_document_sizes(connection: sqlite3.Connection, table: str) -> bool:
+    # Exclude contentless-delete origin IDs, which describe segment history.
+    with (
+        closing(
+            connection.execute(f"SELECT id, sz FROM main.{table}_docsize ORDER BY id")
+        ) as actual,
+        closing(
+            connection.execute(f"SELECT id, sz FROM temp.expected_{table}_docsize ORDER BY id")
+        ) as expected,
+    ):
+        return all(left == right for left, right in zip_longest(actual, expected))
+
+
 def verify_postings(
-    connection: sqlite3.Connection, documents: Iterable[SearchDocument], *, has_trigram: bool
+    connection: sqlite3.Connection,
+    documents: Iterable[SearchDocument],
+    *,
+    has_trigram: bool,
+    standard_rank_totals: str | None,
+    trigram_rank_totals: str | None,
 ) -> bool:
     """Use the stock tokenizers to check actual postings of a read-only sidecar.
 
@@ -61,8 +88,18 @@ def verify_postings(
     puts the contentless reference indexes in its private file-backed TEMP
     database, which disappears when the caller closes this connection.
     """
-    connection.execute("PRAGMA temp_store = FILE")
     tables = INDEX_TOKENIZERS if has_trigram else INDEX_TOKENIZERS[:1]
+    # Contentless-delete aggregates can retain deleted contributions. The native
+    # value captured when that ranking revision published is the reference.
+    try:
+        if rank_totals_digest(connection, FTS_TABLE) != standard_rank_totals or (
+            has_trigram and rank_totals_digest(connection, FTS_TRIGRAM_TABLE) != trigram_rank_totals
+        ):
+            return False
+    except DatabaseCorruptError:
+        return False
+
+    connection.execute("PRAGMA temp_store = FILE")
     for table, tokenizer in tables:
         connection.execute(
             f"CREATE VIRTUAL TABLE temp.expected_{table} USING "
@@ -89,6 +126,8 @@ def verify_postings(
                 payload,
             )
     for table, _tokenizer in tables:
+        if not _same_document_sizes(connection, table):
+            return False
         expected = _postings(connection, f"temp.expected_vocab_{table}")
         if expected is None:
             raise DatabaseUnavailableError("the temporary Session search reference is incomplete")

@@ -250,6 +250,91 @@ def test_explicit_verification_detects_postings_changed_without_changing_their_r
         assert _search(sessions, query).method == "fts"
 
 
+@pytest.mark.parametrize("record", ["document-size", "corpus-totals"])
+def test_explicit_verification_rejects_bad_rank_metadata_with_unchanged_postings(
+    tmp_path: Path, record: str
+) -> None:
+    with closing(ChatSessionManager(tmp_path)) as sessions:
+        before = ChatMessage.user("DB older report")
+        after = ChatMessage.user("DB newer report")
+        sessions.create("agent", session_id="search").append_many([before, after])
+        sessions._store.reconcile_search()
+        assert sessions.fts_health().available
+        original = _search(sessions, "DB")
+        assert original.method == "fts" and original.rank_revision
+        assert [hit.message_id for hit in original.hits] == [after.id, before.id]
+
+        sidecar = _store_fts.search_index_path(sessions.database.path)
+        with closing(sqlite3.connect(sidecar)) as connection, connection:
+            if record == "document-size":
+                connection.execute(
+                    "UPDATE entries_fts_docsize SET sz = X'0100' "
+                    "WHERE id = (SELECT min(id) FROM entries_fts_docsize)"
+                )
+            else:
+                connection.execute("UPDATE entries_fts_data SET block = X'022000' WHERE id = 1")
+
+        corrupted = _search(sessions, "DB")
+        assert corrupted.rank_revision == original.rank_revision
+        assert {hit.message_id for hit in corrupted.hits} == {before.id, after.id}
+        assert [hit.rank for hit in corrupted.hits] != [hit.rank for hit in original.hits]
+        assert sessions.database.health().state == "healthy"
+
+        assert sessions.fts_health().state == "degraded"
+        fallback = _search(sessions, "DB")
+        assert fallback.method == "scan" and fallback.rank_revision is None
+        assert {hit.message_id for hit in fallback.hits} == {before.id, after.id}
+
+        sessions._store.reconcile_search()
+        assert sessions.fts_health().available
+        repaired = _search(sessions, "DB")
+        assert repaired.method == "fts" and repaired.rank_revision != original.rank_revision
+        assert repaired.hits == original.hits
+
+
+def test_verification_accepts_native_rank_totals_after_a_contentless_deletion(
+    tmp_path: Path,
+) -> None:
+    with closing(ChatSessionManager(tmp_path)) as sessions:
+        retained = sessions.create("agent", session_id="kept")
+        retained.append_many([ChatMessage.user("DB short"), ChatMessage.user("DB also short")])
+        removed = sessions.create("agent", session_id="removed")
+        removed.append(ChatMessage.user("unrelated fixture content " * 64))
+        sessions._store.reconcile_search()
+        before = sessions.fts_health()
+        original = _search(sessions, "DB")
+        assert before.available and original.rank_revision
+
+        sessions.delete(removed.address)
+        sessions._store.reconcile_search()
+
+        after = sessions.fts_health()
+        updated = _search(sessions, "DB")
+        assert after.available and after.generation == before.generation
+        assert updated.method == "fts" and updated.rank_revision != original.rank_revision
+        assert [hit.message_id for hit in updated.hits] == [hit.message_id for hit in original.hits]
+
+
+def test_incremental_write_cannot_certify_corrupted_existing_rank_totals(tmp_path: Path) -> None:
+    with closing(ChatSessionManager(tmp_path)) as sessions:
+        session = sessions.create("agent", session_id="search")
+        session.append(ChatMessage.user("needle"))
+        sessions._store.reconcile_search()
+        initial = sessions.fts_health()
+        assert initial.available
+
+        sidecar = _store_fts.search_index_path(sessions.database.path)
+        with closing(sqlite3.connect(sidecar)) as connection, connection:
+            connection.execute("UPDATE entries_fts_trigram_data SET block = X'015000' WHERE id = 1")
+
+        session.append(ChatMessage.user("needle"))
+        sessions._store.reconcile_search()
+        recovered = sessions.fts_health()
+        hits = _search(sessions, "needle")
+        assert recovered.available and recovered.generation != initial.generation
+        assert hits.method == "fts" and len(hits.hits) == 2
+
+
 @pytest.mark.parametrize("error_code", [sqlite3.SQLITE_BUSY, sqlite3.SQLITE_FULL])
 def test_unavailable_posting_verification_does_not_invalidate_the_index(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error_code: int

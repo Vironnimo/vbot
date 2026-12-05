@@ -27,6 +27,7 @@ from core.sessions._search_postings import (
     INDEX_TOKENIZERS,
     SearchDocument,
     index_text,
+    rank_totals_digest,
     verify_postings,
 )
 from core.sessions._store_compression import decode_payload
@@ -53,7 +54,7 @@ from core.utils.file_status import is_file_strict
 if TYPE_CHECKING:
     from core.chat.messages import ChatMessage
 
-INDEX_VERSION = 1
+INDEX_VERSION = 2
 _APPLICATION_ID = APPLICATION_IDS["session_search"]
 _BATCH_SIZE = 256
 _BATCH_TEXT_BYTES = 2 * 1024 * 1024
@@ -91,6 +92,8 @@ class _Projection:
     token: str = ""
     standard_rank_revision: str | None = None
     trigram_rank_revision: str | None = None
+    standard_rank_totals: str | None = None
+    trigram_rank_totals: str | None = None
 
     def covers(self, source: SearchSource, history_id: str) -> bool:
         return (
@@ -188,6 +191,8 @@ def _read_projection(connection: sqlite3.Connection, *, schema: str = "main") ->
             )
             or state.scanned > state.target
             or state.delta_revision < state.base_revision
+            or not isinstance(state.standard_rank_totals, str)
+            or (state.has_trigram and not isinstance(state.trigram_rank_totals, str))
             or (
                 state.revision is not None
                 and (state.revision != state.base_revision or state.scanned != state.target)
@@ -199,11 +204,25 @@ def _read_projection(connection: sqlite3.Connection, *, schema: str = "main") ->
         raise DatabaseCorruptError("Session search coverage record is malformed") from exc
 
 
-def _save_projection(connection: sqlite3.Connection, state: _Projection) -> None:
+def _save_projection(connection: sqlite3.Connection, state: _Projection) -> _Projection:
+    if state.standard_rank_totals is None or (
+        state.has_trigram and state.trigram_rank_totals is None
+    ):
+        # FTS5 flushes pending index changes at a savepoint. Capture the native
+        # averages before the same outer transaction publishes this revision.
+        connection.execute("SAVEPOINT session_rank_totals")
+        connection.execute("RELEASE session_rank_totals")
+        if state.standard_rank_totals is None:
+            state = replace(state, standard_rank_totals=rank_totals_digest(connection, FTS_TABLE))
+        if state.has_trigram and state.trigram_rank_totals is None:
+            state = replace(
+                state, trigram_rank_totals=rank_totals_digest(connection, FTS_TRIGRAM_TABLE)
+            )
     connection.execute(
         "INSERT OR REPLACE INTO search_projection (singleton, state_json) VALUES (1, ?)",
         (json.dumps(asdict(state), separators=(",", ":")),),
     )
+    return state
 
 
 def _history_high_water(connection: sqlite3.Connection) -> int:
@@ -251,9 +270,11 @@ def _reset(
     connection: sqlite3.Connection, history_id: str, source: SearchSource, target: int
 ) -> _Projection:
     trigram = _table_exists(connection, FTS_TRIGRAM_TABLE)
-    connection.execute(f"DELETE FROM {FTS_TABLE}")
+    connection.execute(f"INSERT INTO {FTS_TABLE} ({FTS_TABLE}) VALUES ('delete-all')")
     if trigram:
-        connection.execute(f"DELETE FROM {FTS_TRIGRAM_TABLE}")
+        connection.execute(
+            f"INSERT INTO {FTS_TRIGRAM_TABLE} ({FTS_TRIGRAM_TABLE}) VALUES ('delete-all')"
+        )
     connection.execute("DELETE FROM search_document_fingerprints")
     state = _Projection(
         history_id,
@@ -265,8 +286,7 @@ def _reset(
         source.revision,
         _END_OF_REVISION,
     )
-    _save_projection(connection, state)
-    return state
+    return _save_projection(connection, state)
 
 
 type _TextRow = tuple[str | None, str | None, bool]
@@ -390,9 +410,9 @@ def _apply_rows(
             )
         standard_changed = True
     if standard_changed:
-        state = replace(state, standard_rank_revision=uuid.uuid4().hex)
+        state = replace(state, standard_rank_revision=uuid.uuid4().hex, standard_rank_totals=None)
     if trigram_changed:
-        state = replace(state, trigram_rank_revision=uuid.uuid4().hex)
+        state = replace(state, trigram_rank_revision=uuid.uuid4().hex, trigram_rank_totals=None)
     return state
 
 
@@ -402,9 +422,12 @@ def _write_batch(
     rows: dict[int, tuple[str | None, str | None, bool]],
     state: _Projection,
 ) -> _Projection:
-    state = _apply_rows(connection, keys, rows, state)
-    _save_projection(connection, state)
-    return state
+    if rank_totals_digest(connection, FTS_TABLE) != state.standard_rank_totals or (
+        state.has_trigram
+        and rank_totals_digest(connection, FTS_TRIGRAM_TABLE) != state.trigram_rank_totals
+    ):
+        raise DatabaseCorruptError("Session search rank totals changed outside the projection")
+    return _save_projection(connection, _apply_rows(connection, keys, rows, state))
 
 
 @contextmanager
@@ -561,7 +584,13 @@ def _coverage(
         actual = derived.execute(f"SELECT id FROM {table}_docsize ORDER BY id")
         if any(left != right for left, right in zip_longest(expected, actual)):
             return False
-    return verify_postings(derived, _coverage_documents(canonical), has_trigram=state.has_trigram)
+    return verify_postings(
+        derived,
+        _coverage_documents(canonical),
+        has_trigram=state.has_trigram,
+        standard_rank_totals=state.standard_rank_totals,
+        trigram_rank_totals=state.trigram_rank_totals,
+    )
 
 
 def fts_health(
