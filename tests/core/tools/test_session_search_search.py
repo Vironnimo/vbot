@@ -35,6 +35,7 @@ from core.tools.session_search import (
     session_search_handler,
 )
 from core.tools.tools import ToolRegistry
+from tests.core.recall.recall_test_support import catch_up_keyword_index
 from tests.core.sessions.history_fixtures import admit_run, append_tool_fixture
 from tests.core.tools.session_search_test_support import _context, search, success, timestamp
 from tests.core.tools.tools_test_support import dispatch_as_executor
@@ -262,9 +263,11 @@ async def test_fts_search_keeps_backend_relevance(tmp_path: Path) -> None:
         )
     )
     backend = SqliteFtsRecallBackend(RecallBackendContext(data_dir=tmp_path, sessions=sessions))
+    await catch_up_keyword_index(sessions)
 
     data = success(await search(tmp_path, {"query": "telegram"}, backend))
 
+    assert "degraded" not in data
     assert "backend" not in data
     assert "ranking" not in data
     assert [item["session_id"] for item in data["items"]] == ["dense", "sparse"]
