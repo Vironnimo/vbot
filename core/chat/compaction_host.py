@@ -34,6 +34,7 @@ from core.chat._run_state import (
 )
 from core.chat._scratch_context import SCRATCH_ANNOUNCED_META_KEY
 from core.chat._tool_epoch import called_tool_names
+from core.chat.content_blocks import direct_inputs_suffix
 from core.chat.messages import ChatMessage, JsonObject
 from core.chat.model_resolution import (
     _model_input_modalities_for_target,
@@ -353,16 +354,17 @@ class ChatCompactionHost:
                 prompt_context,
                 run.project_id,
             )
+            modalities = _model_input_modalities_for_target(
+                self._dependencies, provider_id, model_id
+            )
+            wire_media = adapter.wire_media_support(model_id)
             inputs = RequestBuildInputs(
                 ssh_directory=ssh_directory,
                 replay_policy=adapter.reasoning_replay_policy(model_id),
                 reasoning_scope_model=model_reference,
-                input_modalities=_model_input_modalities_for_target(
-                    self._dependencies,
-                    provider_id,
-                    model_id,
-                ),
-                wire_media_types=adapter.wire_media_support(model_id),
+                input_modalities=modalities,
+                wire_media_types=wire_media,
+                model_direct_inputs=direct_inputs_suffix(modalities, wire_media),
                 max_image_bytes=self._requests.targets.image_size_limit(adapter, model_id),
                 max_request_images=_resolve_request_image_limit(adapter, model_id),
                 agent_body=agent_body,
@@ -439,6 +441,7 @@ class ChatCompactionHost:
                 checkpoint,
                 session_messages,
                 scratch_note_id,
+                session.run_id,
                 goal_open,
                 self._dependencies.local_date_reminder,
             ),

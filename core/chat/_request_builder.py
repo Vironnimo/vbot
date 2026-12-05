@@ -405,6 +405,7 @@ class RequestBuilder:
             "skill_registry": inputs.skill_registry,
             "skill_catalog": inputs.skill_catalog,
             "thinking_effort": prompt_effort,
+            "model_direct_inputs": inputs.model_direct_inputs,
             "effective_tool_definitions": tool_pin.definitions,
             "on_demand_tools": tool_pin.on_demand,
         }

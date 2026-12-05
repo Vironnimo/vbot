@@ -1265,7 +1265,20 @@ class ChatLoop:
         ssh_directory: SshDirectory | None = None,
     ) -> list[JsonObject]:
         """Inspect production Tool visibility without starting a Run or calling a Model."""
-        return await self._requests.tool_catalog.preview_tool_definitions(
+        definitions, _ = await self.preview_prompt_inputs(
+            agent, session_tool_grants=session_tool_grants, ssh_directory=ssh_directory
+        )
+        return definitions
+
+    async def preview_prompt_inputs(
+        self,
+        agent: Any,
+        *,
+        session_tool_grants: Sequence[str] = (),
+        ssh_directory: SshDirectory | None = None,
+    ) -> tuple[list[JsonObject], str]:
+        """Resolve the Tool catalog and Model's direct-input suffix for one prompt preview."""
+        return await self._requests.tool_catalog.preview_prompt_inputs(
             agent, session_tool_grants=session_tool_grants, ssh_directory=ssh_directory
         )
 

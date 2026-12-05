@@ -4,6 +4,7 @@ Why each sentence of the Agent-facing text the Prompts domain owns exists: the S
 
 | Text | Reason |
 |---|---|
+| `(direct inputs: text, audio)` (Model line in `runtime.md`, labels vary by route) | Lets the Agent answer which inputs it can process before the user attaches anything. Audio transcription and analysis through another Model are separate capabilities. |
 | `see the latest Local date reminder` (saved templates using `{current_local_date}`) | Directs the Agent to the dated conversation entry when an operator used this variable in custom text. The reference stays stable across midnight. |
 | `calls in the same response can run in any order` (`tools.md`) | States an execution fact alongside the existing rule to hold dependent calls back; `can` avoids reading the former `may` as permission. |
 | `For Telegram messages, use plain text without Markdown formatting.` (`channels.md`) | Telegram delivery does not parse the Agent's Markdown as platform formatting. Kept in the System Prompt so it applies to automatic replies and Tool sends alike. Fresh-Agent eval 2026-10-14: DeepSeek V4.1 Flash used backticks and bold markers in its two file-task replies under the former "Use plain text for Telegram messages." wording; GLM 5.3 Flash used plain text. The user-approved follow-up explicitly names Markdown; its effect has not been evaluated with Models (`tools/channel_send.md` -> fresh-Agent eval). |

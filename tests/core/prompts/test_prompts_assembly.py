@@ -445,6 +445,10 @@ def test_runtime_environment_renders_provider_default_thinking_effort(
     )
     assert prompt == manager.build_system_prompt(equivalent_agent)
     assert "{thinking_effort}" not in prompt
+    suffix = " (direct inputs: text, audio)"
+    with_route = manager.build_system_prompt(agent, model_direct_inputs=suffix)
+    assert f"`{agent.model}`{suffix}" in with_route
+    assert with_route.replace(suffix, "") == prompt
 
 
 def test_ssh_directory_names_the_working_host_and_remote_project_instructions(

@@ -96,6 +96,7 @@ class PromptRenderInputs:
         agent: PromptAgent,
         thinking_effort: str | None = None,
         ssh_directory: SshDirectory | None = None,
+        model_direct_inputs: str = "",
     ) -> dict[str, str]:
         """Return the build-time runtime-variable substitutions.
 
@@ -124,6 +125,7 @@ class PromptRenderInputs:
             "{ssh_working_directory}": ssh_location,
             "{identity_workspace_role}": workspace_role,
             "{model}": agent.model,
+            "{model_direct_inputs}": model_direct_inputs,
             "{agent_id}": agent.id,
             "{agent_name}": agent.name or agent.id,
             "{identity_workspace}": model_path(agent.workspace) if agent.workspace else "",

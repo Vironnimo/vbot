@@ -115,9 +115,10 @@ class StubPrompts:
         pinned_block_order: Sequence[str] = (),
         request_block_definitions: object = (),
         thinking_effort: str | None = None,
+        model_direct_inputs: str = "",
     ) -> str:
         del agent_project_id, pinned_blocks, request_block_definitions, on_demand_tools
-        del thinking_effort, pinned_block_order
+        del thinking_effort, pinned_block_order, model_direct_inputs
         if getattr(scope, "type", None) == "agent":
             scope_agent_id = getattr(scope, "agent_id", None)
             return f"Custom system for {scope_agent_id}"

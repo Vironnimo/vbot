@@ -160,6 +160,10 @@ Each sentence of `STEERING_SYSTEM_REMINDER` (`_queued_input.py`) applies to the 
 
 Black-box evidence (2026-10-03): an isolated instance with production prompts and `read`/`apply_patch` ran four fresh CSV-report tasks each on `openrouter/openai/gpt-4.1-mini` and `openrouter/anthropic/claude-haiku-4.5`: two status questions, one output-path correction, and one explicit cancellation/replacement. All eight selected inputs were delivered into the original Run without Model fallback. Both Models answered the status questions and created correct reports, used the corrected output path, and stopped report creation for the replacement task. These cases verify the intended behavior on these Models and tasks; they do not establish universal compliance. The reminder adds an estimated 70 tokens including its generated wrapper per steered input, with no permanent System Prompt growth.
 
+| Text | Reason |
+|---|---|
+| `Model <from> unavailable. Switched to <to> for this run (direct inputs: text, images).` | Tells the Agent which Model now receives its messages. The suffix lists its direct inputs when they differ from the previous route or the configured route could not be resolved. The current Run's switch notes survive Compaction so the Agent retains this information. |
+
 The interruption notices (`wire_shaping.py::_INTERRUPTION_NOTICES` and its fallbacks) and the missing-result message (`INTERRUPTED_TOOL_RESULT_MESSAGE`). Each notice states only why the previous turn stopped; the earlier work stays visible in the history, so the notice gives no instruction to resume, inspect, or repeat it.
 
 | Text | Reason |

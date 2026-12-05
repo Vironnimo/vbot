@@ -206,6 +206,10 @@ async def test_workspace_denial_only_sends_to_an_explicit_fallback(
         run = last_run(runtime)
         assert run.model_reference == fallback
         assert await _fallback_events(runtime, run) == [(pinned, fallback)]
+        assert all(
+            not call["model_direct_inputs"] for call in runtime.system_prompts.build_pin_calls
+        )
+        assert "(direct inputs: text)" in str(history(runtime)[1].content)
         assert persisted_roles(history(runtime)) == ["user", "note", "assistant"]
     else:
         with pytest.raises(ModelAccessError):
@@ -359,7 +363,8 @@ async def test_fallback_serves_new_runs_until_the_failed_route_cooled_down(
             ProviderRateLimitError("primary rate limited"),
             ProviderRateLimitError("primary still limited"),
             {"content": "Primary turn 4", "tool_calls": None},
-        ]
+        ],
+        wire_media_types=frozenset({"audio/wav", "video/mp4", "application/pdf"}),
     )
     fallback = StubAdapter(
         [
@@ -370,10 +375,24 @@ async def test_fallback_serves_new_runs_until_the_failed_route_cooled_down(
             {"content": "Fallback turn 1", "tool_calls": None},
             {"content": "Fallback turn 2", "tool_calls": None},
             {"content": "Fallback turn 3", "tool_calls": None},
-        ]
+        ],
+        wire_media_types=frozenset({"image/png", "video/mp4"}),
     )
     tools = _probe_tools(lambda _context, arguments: tool_success({"value": arguments["value"]}))
-    runtime = _fallback_runtime(tmp_path, primary, fallback, allowed_tools=["probe"], tools=tools)
+    runtime = _fallback_runtime(
+        tmp_path,
+        primary,
+        fallback,
+        allowed_tools=["probe"],
+        tools=tools,
+        models=StubModels(
+            {("openai", "gpt-5.2"): 128_000, ("anthropic", "claude-sonnet-4"): 128_000},
+            input_modalities={
+                ("openai", "gpt-5.2"): ("text", "image", "audio", "pdf"),
+                ("anthropic", "claude-sonnet-4"): ("text", "image", "audio", "video"),
+            },
+        ),
+    )
     chat_loop = build_chat_loop(runtime)
 
     async def turn(text: str) -> tuple[Any, list[ModelFallback]]:
@@ -404,6 +423,13 @@ async def test_fallback_serves_new_runs_until_the_failed_route_cooled_down(
     assert [request["model_id"] for request in primary.requests] == ["gpt-5.2"] * 3
     assert [len(notes) for notes in (first_notes, second_notes, third_notes)] == [1, 1, 1]
     assert fourth_notes == []
+    # The System Prompt keeps the configured Model's inputs even on cooldown starts.
+    assert {call["model_direct_inputs"] for call in runtime.system_prompts.build_pin_calls} == {
+        " (direct inputs: text, audio, PDFs)"
+    }
+    for message in history(runtime):
+        if message.model_fallback is not None:
+            assert "(direct inputs: text, images, video)" in str(message.content)
     retry_at = [notes[0].retry_at for notes in (first_notes, second_notes, third_notes)]
     assert retry_at == [
         "1970-01-12T14:01:40.000000Z",

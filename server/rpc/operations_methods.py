@@ -343,7 +343,7 @@ async def _preview_prompt(state: Any, params: JsonObject) -> JsonObject:
         # prompt text but is not part of it — report it separately so the preview
         # reflects the request's real prompt-side footprint. An On-demand Tool is
         # not in that array (the prompt text lists it), so only listed Tools count.
-        tool_definitions = await state.chat_loop.preview_tool_definitions(
+        tool_definitions, model_direct_inputs = await state.chat_loop.preview_prompt_inputs(
             agent, ssh_directory=ssh_directory
         )
         text = await prompt_manager.build_system_prompt_async(
@@ -356,6 +356,7 @@ async def _preview_prompt(state: Any, params: JsonObject) -> JsonObject:
             agent_project_id=project_id,
             skill_registry=skill_registry,
             effective_tool_definitions=tool_definitions if ssh_directory else None,
+            model_direct_inputs=model_direct_inputs,
         )
     except Exception as exc:
         raise _map_expected_error(exc) from exc

@@ -38,6 +38,7 @@ def _finalize_compaction_checkpoint(
     checkpoint: ChatMessage,
     session_messages: list[ChatMessage],
     scratch_note_id: object,
+    run_id: str | None,
     goal_open: bool,
     local_date_reminder: Callable[[Sequence[ChatMessage]], str | None],
 ) -> ChatMessage:
@@ -46,7 +47,10 @@ def _finalize_compaction_checkpoint(
     if goal_open:
         kept_note_ids.append(latest_goal_note_id(session_messages))
     checkpoint = preserve_notes(
-        finalize_checkpoint_guidance(checkpoint, ordinal=ordinal), session_messages, kept_note_ids
+        finalize_checkpoint_guidance(checkpoint, ordinal=ordinal),
+        session_messages,
+        kept_note_ids,
+        run_id=run_id,
     )
     checkpoint = retain_plan(checkpoint, session_messages)
     date_note = local_date_reminder([checkpoint])

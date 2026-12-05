@@ -451,14 +451,14 @@ class RequestToolCatalog:
             definition for definition in tools if definition.get("name") != ANALYZE_IMAGE_TOOL_NAME
         ]
 
-    async def preview_tool_definitions(
+    async def preview_prompt_inputs(
         self,
         agent: Any,
         *,
         session_tool_grants: Sequence[str] = (),
         ssh_directory: SshDirectory | None = None,
-    ) -> list[JsonObject]:
-        """Inspect the production catalog, including its fixed transport Tools."""
+    ) -> tuple[list[JsonObject], str]:
+        """Inspect the offered Tools and direct inputs using the same Model route."""
         try:
             target = await self.targets.for_agent(agent)
         except VBotError:
@@ -471,7 +471,7 @@ class RequestToolCatalog:
                 model_family=_model_family(self._dependencies, agent),
                 route_on_demand=True,
             )
-            return list(catalog.offered)
+            return list(catalog.offered), ""
         try:
             catalog = await self._live_tool_catalog(
                 agent,
@@ -482,6 +482,6 @@ class RequestToolCatalog:
                 model_family=target.model_family,
                 route_on_demand=target.on_demand_tools,
             )
-            return list(catalog.offered)
+            return list(catalog.offered), target.direct_inputs
         finally:
             await _close_adapter(target.adapter)
