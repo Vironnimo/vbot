@@ -108,8 +108,9 @@ def atomic_write_text(
     encoding: str = "utf-8",
     mode: int | None = None,
     owner_only: bool = False,
+    write_through: bool = False,
 ) -> None:
-    """Atomically write ``text`` to ``target_path`` (see module docstring)."""
+    """Atomically write text, opting into a Windows write-through rename if needed."""
 
     def write(temp_path: Path) -> None:
         with temp_path.open("w", encoding=encoding, newline="\n") as handle:
@@ -117,7 +118,14 @@ def atomic_write_text(
             handle.flush()
             os.fsync(handle.fileno())
 
-    _atomic_write(target_path, write, data_dir=data_dir, mode=mode, owner_only=owner_only)
+    _atomic_write(
+        target_path,
+        write,
+        data_dir=data_dir,
+        mode=mode,
+        owner_only=owner_only,
+        write_through=write_through,
+    )
 
 
 def atomic_write_stream(
@@ -183,6 +191,7 @@ def _atomic_write(
     mode: int | None = None,
     owner_only: bool = False,
     replace_existing: bool = True,
+    write_through: bool = False,
 ) -> None:
     if owner_only:
         mode = OWNER_ONLY_MODE if mode is None else mode & stat.S_IRWXU
@@ -209,7 +218,10 @@ def _atomic_write(
             with suppress(OSError):
                 os.chmod(temp_path, mode)
         if replace_existing:
-            replace_path(temp_path, target_path)
+            if write_through:
+                replace_path(temp_path, target_path, write_through=True)
+            else:
+                replace_path(temp_path, target_path)
         else:
             os.link(temp_path, target_path)
             temp_path.unlink()
@@ -226,22 +238,39 @@ def _atomic_write(
             os.chmod(target_path, mode)
 
 
-def replace_path(temp_path: Path, target_path: Path) -> None:
+def replace_path(temp_path: Path, target_path: Path, *, write_through: bool = False) -> None:
     """Replace a file or directory, retrying short-lived Windows sharing violations.
 
     Like ``os.replace`` this only renames; the caller owns staging, rollback,
-    cleanup and flushing the affected directories where durability is required.
+    cleanup and on POSIX flushes the affected directories where durability is
+    required. On Windows, ``write_through`` requests durable same-volume publication.
     """
 
+    replace = (
+        _replace_path_write_through if sys.platform == "win32" and write_through else os.replace
+    )
     for delay in _REPLACE_RETRY_DELAYS:
         try:
-            os.replace(temp_path, target_path)
+            replace(temp_path, target_path)
             return
         except OSError as error:
             if not _is_transient_sharing_error(error, target_path):
                 raise
         _sleep(delay)
-    os.replace(temp_path, target_path)
+    replace(temp_path, target_path)
+
+
+def _replace_path_write_through(temp_path: Path, target_path: Path) -> None:
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        move_file = ctypes.WinDLL("kernel32", use_last_error=True).MoveFileExW
+        move_file.argtypes = (wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD)
+        move_file.restype = wintypes.BOOL
+        # MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH, without cross-volume copy.
+        if not move_file(str(temp_path), str(target_path), 0x1 | 0x8):
+            raise ctypes.WinError(ctypes.get_last_error())
 
 
 def read_replaced_text(path: Path, *, owner_only: bool = False) -> str:

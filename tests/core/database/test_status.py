@@ -2,17 +2,29 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
+import subprocess
+import sys
 from pathlib import Path
 
+import pytest
+
 from core.database import (
+    DatabaseCorruptError,
     DatabaseHealth,
     begin_maintenance,
     data_store_status,
     older_format_hint,
     open_database,
 )
+from core.database._update_checkpoint import (
+    RAW_CHECKPOINT_MANIFEST_NAME,
+    raw_update_checkpoint_path,
+)
+from core.database._update_finalization import finalize_update_snapshot
 from core.database.marker import missing_marker_error
+from core.database.update_rollback import capture_update_checkpoint
 from tests.core.database.database_test_support import (
     notes_spec,
     snapshot_with_notes,
@@ -56,6 +68,83 @@ def test_owner_health_is_reported_for_open_and_closed_databases(data_dir: Path) 
         assert status["state"] == "degraded"
         assert status["reason"] == "notes: search index is rebuilding"
         assert status["databases"]["notes"]["details"] == {"indexed": 3}
+
+
+@pytest.mark.parametrize("prior_snapshot", [False, True])
+def test_health_reports_failed_pending_update_until_verified(
+    data_dir: Path, prior_snapshot: bool
+) -> None:
+    spec = notes_spec(data_dir)
+    if prior_snapshot:
+        snapshot_with_notes(data_dir, "saved")
+    else:
+        open_database(spec).close()
+    captured = capture_update_checkpoint(data_dir, operation_id="upd_pending", specs=(spec,))
+    assert captured is not None and captured.raw is True
+    raw = raw_update_checkpoint_path(data_dir, captured.snapshot_id) / "notes.db"
+
+    pending = data_store_status(data_dir)
+    assert pending["state"] == ("healthy" if prior_snapshot else "snapshot_degraded")
+    [item] = pending["snapshot_health"]["pending_update_checkpoints"]
+    assert item["snapshot_id"] == captured.snapshot_id
+    assert item["captured_at"]
+    assert item["state"] == "pending_verification"
+    assert captured.snapshot_id not in {item["snapshot_id"] for item in pending["snapshots"]}
+
+    captured_bytes = raw.read_bytes()
+    raw.write_bytes(b"damaged")
+    with pytest.raises(DatabaseCorruptError):
+        finalize_update_snapshot(data_dir, captured.snapshot_id, specs=(spec,))
+    # A successful ordinary snapshot cannot erase a different checkpoint's failure.
+    if prior_snapshot:
+        snapshot_with_notes(data_dir, "newer")
+        reported = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import json, sys; from pathlib import Path; "
+                "from core.database import data_store_status; "
+                "print(json.dumps(data_store_status(Path(sys.argv[1]))))",
+                str(data_dir),
+            ],
+            cwd=Path(__file__).resolve().parents[3],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=5,
+        )
+        failed = json.loads(reported.stdout)
+    else:
+        failed = data_store_status(data_dir)
+    assert failed["state"] == "snapshot_degraded"
+    [item] = failed["snapshot_health"]["pending_update_checkpoints"]
+    assert item["state"] == "verification_failed"
+    assert item["code"] == "integrity_check_failed"
+    assert item["observed_at"]
+    assert item["reason"] in failed["reason"]
+    assert captured.snapshot_id not in {item["snapshot_id"] for item in failed["snapshots"]}
+
+    raw.write_bytes(captured_bytes)
+    finalize_update_snapshot(data_dir, captured.snapshot_id, specs=(spec,))
+    verified = data_store_status(data_dir)
+    assert verified["state"] == "healthy"
+    assert "pending_update_checkpoints" not in verified["snapshot_health"]
+    assert captured.snapshot_id in {item["snapshot_id"] for item in verified["snapshots"]}
+
+
+def test_malformed_pending_checkpoint_is_reported_as_unavailable(data_dir: Path) -> None:
+    snapshot_with_notes(data_dir, "saved")
+    captured = capture_update_checkpoint(data_dir, operation_id="upd_pending")
+    assert captured is not None and captured.raw is True
+    raw = raw_update_checkpoint_path(data_dir, captured.snapshot_id)
+    (raw / RAW_CHECKPOINT_MANIFEST_NAME).write_text("{}", encoding="utf-8")
+
+    status = data_store_status(data_dir)
+    assert status["state"] == "snapshot_degraded"
+    [item] = status["snapshot_health"]["pending_update_checkpoints"]
+    assert item["snapshot_id"] == captured.snapshot_id
+    assert item["state"] == "unavailable"
+    assert captured.snapshot_id not in {item["snapshot_id"] for item in status["snapshots"]}
 
 
 def test_a_secret_store_problem_degrades_the_data_store(data_dir: Path) -> None:

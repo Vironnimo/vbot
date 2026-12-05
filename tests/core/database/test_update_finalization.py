@@ -1,0 +1,339 @@
+"""Verify durable deferred snapshot publication from isolated captured data."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import sys
+from contextlib import closing
+from pathlib import Path
+
+import pytest
+
+import core.json_documents as json_documents
+from core.database import (
+    DatabaseCorruptError,
+    DatabaseUnavailableError,
+    open_database,
+    remove_retired_document_copies,
+    snapshot_root,
+    snapshots,
+)
+from core.database import _update_finalization as finalization
+from core.database._staging import snapshot_staging_path
+from core.database._update_checkpoint import raw_update_checkpoint_path, raw_update_work_root
+from core.database.marker import operation_lock
+from core.database.snapshots import (
+    read_verified_manifest,
+    release_snapshot_retention,
+    remove_interrupted_staging,
+)
+from core.database.update_rollback import UpdateSnapshot, capture_update_checkpoint
+from tests.core.database.database_test_support import (
+    add_note,
+    notes_spec,
+    raw_execute,
+    write_document,
+)
+
+_SETTINGS = '{"format_version": 1, "theme": "dark"}\n'
+
+
+def _capture(data_dir: Path) -> UpdateSnapshot:
+    spec = notes_spec(data_dir)
+    with closing(open_database(spec)) as database:
+        add_note(database, "before update")
+    raw_execute(
+        spec.path,
+        "INSERT INTO notes (body) VALUES (hex(zeroblob(65536)))",
+        "DELETE FROM notes WHERE body <> 'before update'",
+    )
+    write_document(data_dir, "settings.json", _SETTINGS)
+    captured = capture_update_checkpoint(data_dir, operation_id="upd_deferred", specs=(spec,))
+    assert captured is not None and captured.raw is True
+    return captured
+
+
+def _interrupt_after_publication(
+    data_dir: Path, captured: UpdateSnapshot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def lost(*_args) -> None:
+        raise OSError("test interruption after publication")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(finalization, "_finish_publication", lost)
+        with pytest.raises(DatabaseUnavailableError):
+            finalization.finalize_update_snapshot(data_dir, captured.snapshot_id)
+
+
+def test_finalization_compacts_captured_data_while_live_data_stays_available(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured = _capture(data_dir)
+    raw = raw_update_checkpoint_path(data_dir, captured.snapshot_id)
+    before_bytes = (raw / "notes.db").stat().st_size
+    output = snapshot_root(data_dir) / captured.snapshot_id
+    assert not output.exists()
+    spec = notes_spec(data_dir)
+    compact = finalization.copy_database
+
+    def compact_during_live_change(source: sqlite3.Connection, destination: Path) -> bool:
+        # A concurrent Runtime/operator can own the operation lock while the
+        # slow SQLite copy reads only the captured file.
+        with operation_lock(data_dir, timeout=0.1):
+            raw_execute(
+                spec.path,
+                "ALTER TABLE notes ADD COLUMN later TEXT",
+                "INSERT INTO notes (body, later) VALUES ('after update', 'new')",
+            )
+            write_document(data_dir, "settings.json", '{"format_version": 1, "theme": "light"}\n')
+        return compact(source, destination)
+
+    monkeypatch.setattr(finalization, "copy_database", compact_during_live_change)
+    verified = finalization.finalize_update_snapshot(
+        data_dir, captured.snapshot_id, specs=(spec,), expected_raw_hashes=captured.member_hashes
+    )
+
+    assert verified.snapshot_id == captured.snapshot_id
+    assert verified.update_checkpoint
+    assert verified.members["notes"].file_size < before_bytes
+    assert verified.members["notes"].facts == {"note_count": 1}
+    assert (output / "documents" / "settings.json").read_text(encoding="utf-8") == _SETTINGS
+    assert read_verified_manifest(data_dir, output, specs={"notes": spec}) == verified
+    assert not raw.exists()
+    assert (
+        finalization.finalize_update_snapshot(
+            data_dir, captured.snapshot_id, expected_raw_hashes=captured.member_hashes
+        )
+        == verified
+    )
+
+
+@pytest.mark.parametrize("damaged_member", ["database", "documents"])
+def test_a_damaged_capture_never_becomes_a_verified_snapshot(
+    data_dir: Path, damaged_member: str
+) -> None:
+    captured = _capture(data_dir)
+    raw = raw_update_checkpoint_path(data_dir, captured.snapshot_id)
+    file = raw / ("notes.db" if damaged_member == "database" else "documents/settings.json")
+    with file.open("r+b") as output:
+        output.write(b"changed")
+
+    with pytest.raises(DatabaseCorruptError):
+        finalization.finalize_update_snapshot(data_dir, captured.snapshot_id)
+
+    assert raw.is_dir()
+    assert not (snapshot_root(data_dir) / captured.snapshot_id).exists()
+
+
+def test_lost_worker_rechecks_the_published_copy_before_retiring_raw_bytes(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured = _capture(data_dir)
+    raw = raw_update_checkpoint_path(data_dir, captured.snapshot_id)
+    destination = snapshot_root(data_dir) / captured.snapshot_id
+
+    _interrupt_after_publication(data_dir, captured, monkeypatch)
+
+    assert destination.is_dir() and raw.is_dir()
+    document = destination / "documents" / "settings.json"
+    document.write_text("changed", encoding="utf-8")
+    with pytest.raises(DatabaseCorruptError):
+        finalization.finalize_update_snapshot(data_dir, captured.snapshot_id)
+    assert raw.is_dir()
+
+    document.write_text(_SETTINGS, encoding="utf-8", newline="\n")
+    assert finalization.finalize_update_snapshot(data_dir, captured.snapshot_id).snapshot_id == (
+        captured.snapshot_id
+    )
+    assert not raw.exists()
+
+
+def test_finalizer_cannot_reclaim_a_released_checkpoint(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured = _capture(data_dir)
+    compact = finalization.copy_database
+
+    def release_during_compaction(source: sqlite3.Connection, destination: Path) -> bool:
+        release_snapshot_retention(data_dir, captured.operation_id)
+        return compact(source, destination)
+
+    monkeypatch.setattr(finalization, "copy_database", release_during_compaction)
+    with pytest.raises(DatabaseUnavailableError):
+        finalization.finalize_update_snapshot(data_dir, captured.snapshot_id)
+
+    assert raw_update_checkpoint_path(data_dir, captured.snapshot_id).is_dir()
+    assert not (snapshot_root(data_dir) / captured.snapshot_id).exists()
+
+
+def test_startup_reclaims_raw_bytes_from_an_interrupted_finalizer(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured = _capture(data_dir)
+    raw = raw_update_checkpoint_path(data_dir, captured.snapshot_id)
+
+    def lost(_path: Path) -> None:
+        raise RuntimeError("test interruption after retiring raw checkpoint")
+
+    actual_remove = finalization._remove_retired_raw
+    with monkeypatch.context() as fault:
+        fault.setattr(
+            finalization,
+            "_remove_retired_raw",
+            lambda path: lost(path) if path.exists() else actual_remove(path),
+        )
+        with pytest.raises(RuntimeError):
+            finalization.finalize_update_snapshot(data_dir, captured.snapshot_id)
+
+    orphan = raw.with_name(f".{captured.snapshot_id}.finalized")
+    assert orphan.is_dir()
+    with finalization.finalization_lock(data_dir):
+        remove_interrupted_staging(data_dir)
+        assert orphan.is_dir()
+
+    remove_interrupted_staging(data_dir)
+
+    assert not orphan.exists()
+    assert read_verified_manifest(data_dir, snapshot_root(data_dir) / captured.snapshot_id)
+
+
+def test_startup_reclaims_only_abandoned_raw_capture_staging(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured = _capture(data_dir)
+    raw = raw_update_checkpoint_path(data_dir, captured.snapshot_id)
+    partial = snapshot_staging_path(raw.parent, captured.snapshot_id)
+    partial.mkdir()
+    (partial / "notes.db").write_bytes(b"partial database")
+
+    with operation_lock(data_dir), monkeypatch.context() as contended:
+        contended.setattr(
+            snapshots, "operation_lock", lambda directory: operation_lock(directory, timeout=0.01)
+        )
+        with pytest.raises(DatabaseUnavailableError):
+            remove_interrupted_staging(data_dir)
+        assert partial.is_dir()
+
+    remove_interrupted_staging(data_dir)
+
+    assert not partial.exists()
+    assert raw.is_dir()
+
+
+def test_startup_does_not_follow_a_linked_raw_workspace(data_dir: Path, tmp_path: Path) -> None:
+    outside = tmp_path / "outside-checkpoints"
+    staged = snapshot_staging_path(outside, "20261205T120000Z-deadbeef")
+    staged.mkdir(parents=True)
+    (staged / "notes.db").write_bytes(b"outside checkpoint workspace")
+    workspace = raw_update_work_root(data_dir)
+    if sys.platform == "win32":
+        import _winapi
+
+        _winapi.CreateJunction(str(outside), str(workspace))
+    else:
+        workspace.symlink_to(outside, target_is_directory=True)
+
+    remove_interrupted_staging(data_dir)
+
+    assert (staged / "notes.db").read_bytes() == b"outside checkpoint workspace"
+
+
+def test_retired_documents_stay_purged_even_when_an_older_worker_publishes(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = json_documents.SNAPSHOT_DOCUMENTS
+    previous_catalog = {**original, "oauth_before_conversion": "oauth/*.json"}
+    monkeypatch.setattr(json_documents, "SNAPSHOT_DOCUMENTS", previous_catalog)
+    write_document(data_dir, "oauth/provider.json", '{"access_token": "fixture"}\n')
+    captured = _capture(data_dir)
+    (data_dir / "oauth" / "provider.json").unlink()
+    assert "oauth/provider.json" in captured.stamp.documents
+    abandoned = [
+        snapshot_staging_path(root, "20261205T120000Z-deadbeef") / "documents"
+        for root in (raw_update_work_root(data_dir), snapshot_root(data_dir))
+    ]
+    for documents in abandoned:
+        write_document(documents, "oauth/provider.json", '{"access_token": "fixture"}\n')
+        write_document(documents, "settings.json", _SETTINGS)
+    compact = finalization.copy_database
+
+    def purge_during_compaction(source: sqlite3.Connection, destination: Path) -> bool:
+        with monkeypatch.context() as newer_runtime:
+            newer_runtime.setattr(json_documents, "SNAPSHOT_DOCUMENTS", original)
+            assert remove_retired_document_copies(data_dir, ("oauth/*.json",)) == 3
+        return compact(source, destination)
+
+    monkeypatch.setattr(finalization, "copy_database", purge_during_compaction)
+    manifest = finalization.finalize_update_snapshot(data_dir, captured.snapshot_id)
+    destination = snapshot_root(data_dir) / captured.snapshot_id
+
+    assert "oauth/provider.json" not in manifest.documents
+    assert set(manifest.documents) == {"settings.json"}
+    assert not (destination / "documents" / "oauth" / "provider.json").exists()
+    for documents in abandoned:
+        assert not (documents / "oauth" / "provider.json").exists()
+        assert (documents / "settings.json").is_file()
+
+
+@pytest.mark.parametrize("interrupt_redaction", [False, True])
+def test_older_worker_settles_publication_after_a_newer_runtime_retires_documents(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch, interrupt_redaction: bool
+) -> None:
+    current_catalog = json_documents.SNAPSHOT_DOCUMENTS
+    older_catalog = {**current_catalog, "oauth_before_conversion": "oauth/*.json"}
+    monkeypatch.setattr(json_documents, "SNAPSHOT_DOCUMENTS", older_catalog)
+    retired_path = "oauth/provider.json"
+    write_document(data_dir, retired_path, '{"access_token": "fixture"}\n')
+    captured = _capture(data_dir)
+    raw = raw_update_checkpoint_path(data_dir, captured.snapshot_id)
+    destination = snapshot_root(data_dir) / captured.snapshot_id
+    _interrupt_after_publication(data_dir, captured, monkeypatch)
+    original_manifest = (destination / "manifest.json").read_bytes()
+    retired_copy = destination / "documents" / retired_path
+    assert retired_copy.is_file()
+    assert (raw / "documents" / retired_path).is_file()
+
+    def lost_before_published_cleanup(_data_dir: Path) -> None:
+        raise OSError("test interruption after recording raw redaction")
+
+    with monkeypatch.context() as newer_runtime:
+        newer_runtime.setattr(json_documents, "SNAPSHOT_DOCUMENTS", current_catalog)
+        if interrupt_redaction:
+            newer_runtime.setattr(snapshots, "_published_children", lost_before_published_cleanup)
+            with pytest.raises(OSError):
+                remove_retired_document_copies(data_dir, ("oauth/*.json",))
+        else:
+            assert remove_retired_document_copies(data_dir, ("oauth/*.json",)) == 2
+    assert not (raw / "documents" / retired_path).exists()
+    assert retired_copy.exists() == interrupt_redaction
+
+    # An unrelated missing document is still corruption, even after redaction.
+    settings = destination / "documents" / "settings.json"
+    settings.unlink()
+    with pytest.raises(DatabaseCorruptError):
+        finalization.finalize_update_snapshot(data_dir, captured.snapshot_id)
+    assert raw.is_dir()
+    settings.write_text(_SETTINGS, encoding="utf-8", newline="\n")
+
+    # A redaction for a different captured document cannot authorize the omission.
+    evidence_path = raw / "checkpoint-redactions.json"
+    original_evidence = evidence_path.read_bytes()
+    evidence = json.loads(original_evidence)
+    evidence["documents"][retired_path]["sha256"] = "0" * 64
+    evidence_path.write_text(json.dumps(evidence), encoding="utf-8", newline="\n")
+    with pytest.raises(DatabaseCorruptError):
+        finalization.finalize_update_snapshot(data_dir, captured.snapshot_id)
+    assert raw.is_dir()
+    evidence_path.write_bytes(original_evidence)
+
+    verified = finalization.finalize_update_snapshot(
+        data_dir, captured.snapshot_id, expected_raw_hashes=captured.member_hashes
+    )
+    assert set(verified.documents) == {"settings.json"}
+    assert not raw.exists()
+    assert not retired_copy.exists()
+    assert (destination / "manifest.json").read_bytes() == original_manifest
+    with monkeypatch.context() as newer_runtime:
+        newer_runtime.setattr(json_documents, "SNAPSHOT_DOCUMENTS", current_catalog)
+        assert read_verified_manifest(data_dir, destination) == verified

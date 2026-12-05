@@ -4,7 +4,8 @@ A data snapshot, a restore and the creation of a canonical database each build
 their result under a staging name that starts with ``.`` beside its final
 location, and publish it with one atomic rename:
 
-- a snapshot: ``snapshots/.<snapshot-id>.<pid>.partial/``
+- a snapshot or raw checkpoint: ``snapshots/.<snapshot-id>.<pid>.partial/``
+  or ``update-checkpoints/.<snapshot-id>.<pid>.partial/``
 - a restored database or JSON document: ``.<file>.restore.<hex>.tmp`` beside it
 - a new database: ``.<file>.<hex>.creating`` beside it, with SQLite's sidecars
 
@@ -30,7 +31,7 @@ from pathlib import Path
 # A module import: ``core.json_documents`` imports the kernel's snapshot freeze in turn.
 import core.json_documents as json_documents
 from core.database.spec import EXTENSION_DATA_ROOT_NAME, canonical_database_name
-from core.utils.file_status import is_link_status
+from core.utils.file_status import is_link_status, stat_or_none
 from core.utils.tree_move import remove_tree
 
 _LOGGER = logging.getLogger("vbot.database")
@@ -55,28 +56,35 @@ def creation_staging_path(path: Path) -> Path:
     return path.with_name(f".{path.name}.{uuid.uuid4().hex}.creating")
 
 
-def remove_staging_locked(data_dir: Path, *, snapshot_root: Path) -> None:
+def is_snapshot_staging(name: str) -> bool:
+    """Whether this name belongs to an unpublished snapshot or raw checkpoint."""
+    return _SNAPSHOT_STAGING.fullmatch(name) is not None
+
+
+def remove_staging_locked(data_dir: Path, *, snapshot_roots: Sequence[Path]) -> None:
     """Remove the staging of every interrupted attempt; the caller holds the operation lock.
 
     What cannot be listed or removed is logged and stays for the next call, so
     filesystem failures never raise here.
     """
     data_dir = Path(data_dir)
-    leftovers = [
-        (snapshot_root / name, snapshot_root)
-        for name in _names(snapshot_root)
-        if _SNAPSHOT_STAGING.fullmatch(name)
-    ]
+    leftovers: list[Path] = []
+    for root in snapshot_roots:
+        try:
+            status = stat_or_none(root, follow_symlinks=False)
+        except OSError as exc:
+            _LOGGER.warning("Snapshot staging root could not be checked (path=%s): %s", root, exc)
+            continue
+        if status is not None and not is_link_status(status) and stat.S_ISDIR(status.st_mode):
+            leftovers.extend(root / name for name in _names(root) if is_snapshot_staging(name))
     for directory in sorted(_staging_directories(data_dir)):
         parts = directory.relative_to(data_dir).parts
-        leftovers.extend(
-            (directory / name, data_dir) for name in _names(directory) if _is_staging(parts, name)
-        )
+        leftovers.extend(directory / name for name in _names(directory) if _is_staging(parts, name))
     removed: list[str] = []
-    for path, within in leftovers:
+    for path in leftovers:
         try:
-            remove_tree(path, within=within)
-        except OSError as exc:
+            remove_tree(path, within=data_dir)
+        except (OSError, ValueError) as exc:
             _LOGGER.warning("Interrupted staging could not be removed (path=%s): %s", path, exc)
             continue
         removed.append(path.relative_to(data_dir).as_posix())

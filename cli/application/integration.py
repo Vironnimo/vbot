@@ -15,7 +15,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
-from cli.application import processes
+from cli.application import processes, update_checkpoints
 from cli.application._data_removal import DataRemoval, finish_data_removal, finished_data_removal
 from cli.application.autostart import Runner, autostart, same_path
 from cli.application.state import (
@@ -214,18 +214,27 @@ def uninstall(
     )
     if Path.cwd().resolve().is_relative_to(install.root.resolve()):
         raise ApplicationError("Change to a directory outside the application before uninstalling")
+    if mode is RemovalMode.APPLICATION and update_checkpoints.has_pending(install):
+        if any(not item.terminal for item in operations(install)):
+            raise ApplicationError("An update is still pending; wait before removing vBot")
+        # Keep the originating interpreter until its checkpoint is independently
+        # usable. Its worker needs the dispatch lock, so finish before admission.
+        update_checkpoints.settle_before_switch(install)
     # Keep dispatch closed from the pending-operation check through removal. The
     # tray exit happens before taking the operation lock because tray shutdown
     # may need that lock to stop its server.
     with (
         exclusive(install.root, "dispatch", timeout=5),
         exclusive(install.root, "preparation"),
+        exclusive(install.root, update_checkpoints.FINALIZATION_LOCK),
     ):
         pending = [item for item in operations(install) if not item.terminal]
         if pending:
             raise ApplicationError(
                 f"Update {pending[0].id} is still active; wait for it before removing vBot"
             )
+        if mode is RemovalMode.APPLICATION:
+            update_checkpoints.require_settled_for_removal(install)
         finished = finished_data_removal(install.root) if mode is RemovalMode.ALL else None
         removal = DataRemoval.pending(install.root, data, mode.value) if finished is None else None
         # A pending request may only stop a server on its original data tree.
@@ -323,10 +332,12 @@ def begin_removal(install: Installation) -> dict[str, Any]:
     with (
         exclusive(install.root, "dispatch", timeout=15),
         exclusive(install.root, "preparation"),
+        exclusive(install.root, update_checkpoints.FINALIZATION_LOCK),
         exclusive(install.root),
     ):
         if any(not operation.terminal for operation in operations(install)):
             raise ApplicationError("An update is still pending; wait before removing vBot")
+        update_checkpoints.require_settled_for_removal(install)
         if install.owns_server:
             # Removal refuses and never stops: `server stop` ran before this step.
             state = processes.server_state(install)

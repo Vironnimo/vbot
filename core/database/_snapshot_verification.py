@@ -65,6 +65,7 @@ def verify_database_file(
     expected_database_id: str | None = None,
     fact_names: Iterable[str] | None = None,
     cancelled: Callable[[], bool] | None = None,
+    immutable: bool = False,
 ) -> _MemberVerification:
     """Verify one standalone database copy and read the facts a manifest records.
 
@@ -75,11 +76,15 @@ def verify_database_file(
     facts it recorded. Damage and identity failures raise
     ``DatabaseCorruptError``; a fact query this copy's schema cannot answer
     raises ``DatabaseSchemaMismatchError``.
+    ``immutable`` is for private standalone captures with no pending SQLite journal.
     """
     selected_facts = None if fact_names is None else frozenset(fact_names)
     connection: sqlite3.Connection | None = None
     try:
-        connection = sqlite3.connect(readonly_sqlite_uri(path), uri=True)
+        uri = readonly_sqlite_uri(path)
+        if immutable:
+            uri += "&immutable=1"
+        connection = sqlite3.connect(uri, uri=True)
         if cancelled is not None:
             connection.set_progress_handler(lambda: int(cancelled()), 10_000)
         application_id = int(connection.execute("PRAGMA application_id").fetchone()[0])

@@ -264,6 +264,8 @@ def test_a_busy_server_is_stopped_at_once_after_arming_the_agent_continuation(
     sequence: list[str] = []
     monkeypatch.setattr(worker, "stage_package", lambda *_args, **_kwargs: "rel_new")
     _target_data(monkeypatch, install)
+    assert install.server_data_directory is not None
+    Path(install.server_data_directory).mkdir()
 
     def control(_install, method, _operation, **extra):
         # The running server holds active Runs that would never finish. The update

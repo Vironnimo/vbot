@@ -416,11 +416,17 @@ def ensure_not_removing(root: Path) -> None:
 
 @contextmanager
 def exclusive(
-    root: Path, name: str = "operation", *, timeout: float = 0, allow_removal: bool = False
+    root: Path,
+    name: str = "operation",
+    *,
+    timeout: float = 0,
+    allow_removal: bool = False,
+    create_root: bool = True,
 ) -> Iterator[None]:
     """An OS-owned lock: process death releases it; age never breaks it."""
     path = contained(root, f".{safe_id(name)}.lock")
-    path.parent.mkdir(parents=True, exist_ok=True)
+    if create_root:
+        path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a+b") as handle:
         deadline = time.monotonic() + timeout
         while True:

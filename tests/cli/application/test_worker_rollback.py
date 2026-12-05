@@ -80,6 +80,61 @@ def test_reused_checkpoint_survives_cleanup_and_is_available_for_explicit_rollba
     assert pins["owners"] == {next_update.id: first.data_snapshot}
 
 
+def test_unresolved_data_rollback_keeps_both_the_selected_and_safety_snapshots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install = _install(tmp_path)
+    data_dir = _server_data(install)
+    install.activate("rel_new")
+    point = Operation(
+        id="upd_first",
+        phase="completed",
+        previous_version="rel_old",
+        candidate_version="rel_new",
+    )
+    selected = create_data_snapshot(
+        data_dir, reason="update upd_first", retain_as=point.id, update_checkpoint=True
+    )
+    assert selected is not None
+    point.data_snapshot = selected.name
+    point.save(install)
+    unresolved = _request(install, point, restore=True)
+    safety = create_data_snapshot(
+        data_dir, reason="rollback safety", retain_as=unresolved.id, update_checkpoint=True
+    )
+    assert safety is not None
+    unresolved.phase = "needs_attention"
+    unresolved.data_snapshot = safety.name
+    unresolved.save(install)
+    newest = Operation(
+        id="upd_newest",
+        phase="completed",
+        previous_version="rel_old",
+        candidate_version="rel_new",
+    )
+    checkpoint = create_data_snapshot(
+        data_dir, reason="update upd_newest", retain_as=newest.id, update_checkpoint=True
+    )
+    assert checkpoint is not None
+    newest.data_snapshot = checkpoint.name
+    newest.save(install)
+
+    rollback.release_unused_snapshot_claims(install)
+
+    pins = json.loads((snapshot_root(data_dir) / "retention.json").read_text())
+    assert pins["owners"] == {
+        point.id: point.data_snapshot,
+        unresolved.id: safety.name,
+        newest.id: checkpoint.name,
+    }
+    monkeypatch.setattr(
+        rollback, "validate_release", lambda *_a, **_kw: {"version_switch_protocol": 1}
+    )
+    assert rollback.require_rollback_target(install, restore_snapshot=checkpoint.name).id == (
+        newest.id
+    )
+
+
 @pytest.mark.parametrize(
     "state, prior_outcome",
     [

@@ -501,7 +501,13 @@ def _dispatch_installed(
         if args.update_action == "status":
             value = operations.status(install, args.operation_id)
             if value is not None:
-                _print(operations.public_result(value))
+                from cli.application.update_checkpoints import snapshot_state
+
+                status_result = operations.public_result(value)
+                state = snapshot_state(install, value)
+                if state is not None:
+                    status_result["snapshot_state"] = state
+                _print(status_result)
             elif json_requested():
                 print_local_json_result(None)
             else:

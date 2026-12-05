@@ -7,6 +7,7 @@ import os
 import sqlite3
 import stat
 from collections.abc import Callable, Iterator
+from contextlib import closing
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -20,8 +21,11 @@ from core.chat import ChatMessage
 from core.chat.content_blocks import FileBlock
 from core.chat.messages import ToolCall
 from core.database import create_data_snapshot
+from core.database._update_finalization import finalize_update_snapshot
+from core.database.snapshots import list_data_snapshots
+from core.database.update_rollback import capture_update_checkpoint
 from core.runs import Run
-from core.sessions import ChatSessionManager, SessionAddress, SessionTakeover
+from core.sessions import ChatSessionManager, SessionAddress, SessionTakeover, session_database_spec
 
 
 @pytest.fixture
@@ -268,6 +272,38 @@ async def test_retained_history_roots_keep_their_attachments(
         sessions.delete(temporary.address)
         assert store.collect_session_orphans(sessions) == 1
         assert store.get(record.id) == record
+        assert not Path(unrelated.file_path).exists()
+
+
+def test_unpublished_update_checkpoint_defers_collection_until_verified(
+    tmp_path: Path, current_format_data_directory: None
+) -> None:
+    store = AttachmentStore(tmp_path)
+    held = store.store("checkpoint.txt", b"retained only by the checkpoint")
+    unrelated = store.store("orphan.txt", b"collectible after publish")
+    with closing(ChatSessionManager(tmp_path)) as sessions:
+        retained = sessions.create("coder")
+        retained.append(ChatMessage.user(f"See /api/attachments/{held.id}"))
+        addr = retained.address
+
+    specs = (session_database_spec(tmp_path / "sessions.db"),)
+    checkpoint = capture_update_checkpoint(tmp_path, operation_id="upd_pending", specs=specs)
+    assert checkpoint is not None and checkpoint.raw
+    assert list_data_snapshots(tmp_path) == []
+
+    with closing(ChatSessionManager(tmp_path)) as sessions:
+        sessions.delete(addr)
+        transient = sessions.create("coder")
+        transient.append(ChatMessage.user(f"See /api/attachments/{unrelated.id}"))
+        sessions.delete(transient.address)
+        assert sessions.referenced_attachment_ids() == frozenset()
+        assert store.collect_session_orphans(sessions) == 0
+        assert store.get(held.id) == held
+        assert store.get(unrelated.id) == unrelated
+
+        finalize_update_snapshot(tmp_path, checkpoint.snapshot_id, specs=specs)
+        assert store.collect_session_orphans(sessions) == 1
+        assert store.get(held.id) == held
         assert not Path(unrelated.file_path).exists()
 
 

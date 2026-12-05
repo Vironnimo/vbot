@@ -12,4 +12,6 @@ An unsent draft does not retain an upload beyond its 10-day lifetime; opening or
 
 ## Deferral and partial failures
 
+A pending raw update checkpoint defers the whole collection pass. The checkpoint may hold an attachment's only reference until the verified snapshot is published. Collection resumes at the next quiescent pass.
+
 A blob whose size disagrees with its sidecar defers collection of the pair and its Session copies. Delivery also verifies the byte count before publishing a new copy. Explicit deletion and collection remove only the validated sidecar's regular blob and Session copies with its exact basename. An unreadable copy defers its own attachment. If a generation cannot be listed, collection reclaims verified unreferenced blobs and accessible copies and keeps the sidecars and ledger entries for the next pass. Pending Takeover task text protects its attachment handles before the task reaches the Accessor input index, including in retained snapshots.

@@ -37,7 +37,6 @@ from core.database import (
 )
 from core.database import _snapshot_source as snapshot_source
 from core.database import snapshots as snapshots_module
-from core.database import update_rollback as rollback_module
 from core.database.recovery import quarantine_root
 from core.database.update_rollback import UPDATE_ROLLBACK_CAUSE
 from tests.core.database.database_test_support import (
@@ -495,19 +494,16 @@ def test_automatic_rollback_keeps_admission_and_restore_under_one_lock(
 ) -> None:
     snapshot = _snapshot(data_dir)
     checked, proceed = Event(), Event()
-    real_restore = rollback_module._restore_data_snapshot_locked
 
-    def restore(*args: Any, **kwargs: Any) -> Any:
-        result = real_restore(*args, **kwargs)
-        if kwargs["check_only"]:
-            checked.set()
-            assert proceed.wait(2)
-        return result
+    def fence() -> None:
+        checked.set()
+        assert proceed.wait(2)
 
-    monkeypatch.setattr(rollback_module, "_restore_data_snapshot_locked", restore)
     monkeypatch.setattr("core.database.marker.OPERATION_LOCK_TIMEOUT_SECONDS", 0.01)
     with ThreadPoolExecutor(max_workers=1) as workers:
-        rolling_back = workers.submit(restore_update_snapshot, data_dir, snapshot)
+        rolling_back = workers.submit(
+            restore_update_snapshot, data_dir, snapshot, before_restore=fence
+        )
         try:
             assert checked.wait(2)
             with pytest.raises(DatabaseUnavailableError):

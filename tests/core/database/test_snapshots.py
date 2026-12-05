@@ -791,6 +791,66 @@ def test_retention_prunes_only_after_a_verified_publish(
     assert len(list_data_snapshots(data_dir)) == 2
 
 
+def test_update_retention_uses_capture_order_and_preserves_operator_policy(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    open_database(notes_spec(data_dir)).close()
+    monkeypatch.setattr(snapshots_module, "SNAPSHOT_KEEP_COUNT", 2)
+    monkeypatch.setattr(snapshots_module, "SNAPSHOT_KEEP_BYTES", 0)
+
+    def publish(
+        reason: str, second: int, *, update: bool = False, owner: str | None = None
+    ) -> Path:
+        monkeypatch.setattr(
+            snapshots_module, "utc_now_timestamp", lambda: f"2026-09-01T10:00:{second:02}.000000Z"
+        )
+        snapshot = create_data_snapshot(
+            data_dir, reason=reason, retain_as=owner, update_checkpoint=update
+        )
+        assert snapshot is not None
+        return snapshot
+
+    manual = publish("update upd_custom_reason", 2)
+    newest = publish("update upd_new", 5, update=True)
+
+    # Older releases identified update-created copies through their capture evidence.
+    def mark_legacy(payload: dict[str, Any]) -> None:
+        del payload["update_checkpoint"]
+        payload["source_layout"] = "a" * 64
+
+    rewrite_manifest(newest, mark_legacy)
+    other_manual = publish("operator's backup", 4)
+    reserve = publish("update upd_reserve", 3, update=True)
+    oldest = publish("update upd_old", 1, update=True, owner="upd_old")
+    assert set(list_data_snapshots(data_dir)) == {oldest, manual, newest, other_manual, reserve}
+
+    snapshots_module.release_snapshot_retention(data_dir, "upd_old")
+    assert oldest.is_dir()
+    final = publish("later operator backup", 6)
+    assert set(list_data_snapshots(data_dir)) == {newest, reserve, other_manual, final}
+
+
+def test_space_pressure_preserves_verified_update_reserve_and_raw_never_reclaims(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manual_old = snapshot_with_notes(data_dir, "old operator backup")
+    reserve = create_data_snapshot(data_dir, reason="update upd_reserve", update_checkpoint=True)
+    latest = create_data_snapshot(data_dir, reason="update upd_latest", update_checkpoint=True)
+    assert reserve is not None and latest is not None
+    manual_new = snapshot_with_notes(data_dir, "latest operator backup")
+    usage = snapshots_module.shutil.disk_usage
+    monkeypatch.setattr(
+        snapshots_module.shutil, "disk_usage", lambda path: usage(path)._replace(free=0)
+    )
+
+    with operation_lock(data_dir):
+        assert not snapshots_module._make_room(data_dir, 0, reclaim=False, space_at=data_dir)
+    assert set(list_data_snapshots(data_dir)) == {manual_old, reserve, latest, manual_new}
+
+    assert create_data_snapshot(data_dir, reason="disk full") is None
+    assert set(list_data_snapshots(data_dir)) == {reserve, latest, manual_new}
+
+
 def test_named_retention_survives_count_and_disk_pressure_until_released(
     data_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -11,11 +11,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from cli.application import _data_removal, integration, services
+from cli.application import _data_removal, integration, services, update_checkpoints
 from cli.application._data_removal import DataRemoval
 from cli.application.autostart import UNIT_NAME, CommandRun, autostart, owned_unit, user_unit_dir
 from cli.application.integration import RemovalMode, request_host_exit, uninstall
-from cli.application.state import ApplicationError, Installation
+from cli.application.state import ApplicationError, Installation, exclusive
 from cli.server_management import ServerState
 from core.utils import server_control, tree_move
 from core.utils.server_control import server_control_claim
@@ -46,6 +46,36 @@ def _short_path_alias(path: Path) -> str | None:
     if not length or length >= len(buffer) or Path(buffer.value) == path:
         return None
     return buffer.value
+
+
+@pytest.mark.parametrize("mode", [RemovalMode.DATA, RemovalMode.APPLICATION])
+def test_removal_preserves_application_and_data_while_checkpoint_worker_owns_them(
+    tmp_path: Path, mode: RemovalMode
+) -> None:
+    install = _install(tmp_path / "app")
+    assert install.server_data_directory is not None
+    data = Path(install.server_data_directory)
+    data.mkdir()
+    sentinel = data / "note"
+    sentinel.write_bytes(b"keep")
+
+    def unexpected(*_args, **_kwargs):
+        pytest.fail("uninstall must refuse before stopping or removing anything")
+
+    with (
+        exclusive(install.root, update_checkpoints.FINALIZATION_LOCK),
+        pytest.raises(ApplicationError),
+    ):
+        uninstall(
+            install,
+            mode=mode,
+            platform="linux",
+            stop=unexpected,
+            exit_host=unexpected,
+            remove_tree=unexpected,
+        )
+    assert (install.root / "vBot.exe").is_file()
+    assert sentinel.read_bytes() == b"keep"
 
 
 @pytest.mark.parametrize(
