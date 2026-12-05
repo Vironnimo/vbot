@@ -195,6 +195,7 @@ async def test_lm_studio_served_window_replaces_the_local_setting_while_loaded(
     deps = Mock(models=runtime.models, providers=runtime.providers)
     deps.get_local_context_windows = runtime.local_context_windows
     deps.get_extension_registry.return_value = None
+    deps.local_date_reminder.return_value = None
     target = Mock(
         adapter=adapter,
         provider_id="lmstudio",
