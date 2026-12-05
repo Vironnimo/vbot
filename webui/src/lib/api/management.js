@@ -230,6 +230,33 @@ export function setSessionPermissions(
   return rpc('permissions.set_session_rules', params, options);
 }
 
+// Choose whether one Session's Runs refuse approval requests without asking
+// the user: `true` refuses, `false` asks, `null` follows the Settings default.
+export function setSessionApprovals(
+  { agentId, sessionId, refuseApprovals = null } = {},
+  options = {},
+) {
+  requireNonEmptyString(
+    agentId,
+    'Agent id must be a non-empty string',
+    'permissions.set_session_approvals',
+  );
+  requireNonEmptyString(
+    sessionId,
+    'Session id must be a non-empty string',
+    'permissions.set_session_approvals',
+  );
+  return rpc(
+    'permissions.set_session_approvals',
+    {
+      agent_id: agentId,
+      session_id: sessionId,
+      refuse_approvals: refuseApprovals,
+    },
+    options,
+  );
+}
+
 // Take back Session Grants the user gave while approving Tool calls.
 export function removeSessionGrants(
   { agentId, sessionId, rules, readFolder, computerId } = {},

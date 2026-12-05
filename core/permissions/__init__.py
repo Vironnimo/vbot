@@ -6,7 +6,7 @@ from core.permissions._command_check import (
     CommandChecker,
     run_permission_decision,
 )
-from core.permissions._refusal import PermissionApprovalRejected
+from core.permissions._refusal import PermissionApprovalRejected, PermissionApprovalUnavailable
 from core.permissions._session_grants import (
     GrantSuggestion,
     normalize_read_folders,
@@ -91,6 +91,7 @@ __all__ = [
     "ApprovalRequirement",
     "PermissionGrant",
     "PermissionApprovalRejected",
+    "PermissionApprovalUnavailable",
     "BoundaryContext",
     "CommandAnalysisCache",
     "CommandChecker",

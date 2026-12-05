@@ -63,6 +63,12 @@ vi.mock('$lib/api.js', () =>
         session_id: sessionId,
         profile,
       }),
+    setSessionApprovals: ({ agentId, sessionId, refuseApprovals }) =>
+      rpcMock('permissions.set_session_approvals', {
+        agent_id: agentId,
+        session_id: sessionId,
+        refuse_approvals: refuseApprovals,
+      }),
     getSession: (...args) => getSessionMock(...args),
     markSessionRead: (agentId, sessionId, through) =>
       rpcMock('session.mark_read', {

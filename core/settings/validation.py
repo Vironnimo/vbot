@@ -80,6 +80,7 @@ from core.settings._raw_sections import (
     _validate_model_tasks,
     _validate_notifications,
     _validate_permission_profiles,
+    _validate_permissions,
     _validate_port_settings,
     _validate_providers,
     _validate_recall,
@@ -567,6 +568,7 @@ def _raw_diagnostics(data: JsonObject) -> list[JsonDiagnostic]:
     _validate_model_tasks(diagnostics, data.get("model_tasks"))
     _validate_debug(diagnostics, data.get("debug"))
     _validate_archive(diagnostics, data.get("archive"))
+    _validate_permissions(diagnostics, data.get("permissions"))
     _validate_reflection(diagnostics, data.get("reflection"))
     _validate_librarian(diagnostics, data.get("librarian"))
     _validate_local_models(diagnostics, data.get("local_models"))

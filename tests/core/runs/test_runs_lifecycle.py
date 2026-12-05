@@ -347,6 +347,9 @@ class _BlockingAdmission:
     ) -> None:
         return None
 
+    async def record_refused_approval(self, run: Run, refused: dict[str, Any]) -> None:
+        return None
+
     async def start_run(self, run: Run) -> None:
         await self.release.wait()
         if self.failure is not None:
@@ -482,6 +485,9 @@ class _RecordingCompletion:
     async def record_approval_wait(
         self, run: Run, request_id: str, wait: dict[str, Any] | None
     ) -> None:
+        return None
+
+    async def record_refused_approval(self, run: Run, refused: dict[str, Any]) -> None:
         return None
 
     async def start_run(self, run: Run) -> None:

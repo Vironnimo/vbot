@@ -52,7 +52,9 @@ from core.prompts import (
     ProjectPromptContext,
     RenderedBlock,
 )
+from core.runs.run import RunKind
 from core.secrets import PLAINTEXT_CREDENTIAL_PATTERNS, SECRET_STORE_FILE_NAME, KeyFileProtection
+from core.settings import refuse_approvals_default
 from core.skills.policy import SkillPackageRef
 from core.storage.layout import DataDirectoryLayout
 from core.storage.temp_files import artifact_owner, session_artifact_dirs, terminal_log_scope
@@ -170,6 +172,7 @@ class SessionPermissions:
         skill_dirs: Sequence[Path] = (),
         loopback_port: int | None = None,
         own_hosts: Callable[[], tuple[str, ...]] | None = None,
+        refuses_approvals: bool = False,
     ) -> PermissionBoundary:
         """Build the boundary; ``owner`` grants that Session's own temporary files.
 
@@ -210,6 +213,7 @@ class SessionPermissions:
             session_read_folders=self.read_folders,
             loopback_port=loopback_port,
             own_hosts=own_hosts() if own_hosts is not None and loopback_port is not None else (),
+            refuses_approvals=refuses_approvals,
         )
         return PermissionBoundary.build(
             self.rules, context, ceilings=self.ceilings, extension_rules=self.extension_rules
@@ -353,7 +357,7 @@ class PermissionInputs:
     verify_documents: bool = False
 
     def matches(self, other: PermissionInputs) -> bool:
-        """Only the Session overrides governing permissions affect a live boundary."""
+        """Only the Session overrides governing permissions and approvals affect a live boundary."""
         return (
             self.sources == other.sources
             and self.stamps == other.stamps
@@ -362,6 +366,7 @@ class PermissionInputs:
             and self.overrides.permission_ceiling == other.overrides.permission_ceiling
             and self.overrides.permission_grants == other.overrides.permission_grants
             and self.overrides.read_folders == other.overrides.read_folders
+            and self.overrides.refuse_approvals == other.overrides.refuse_approvals
         )
 
     async def is_current(
@@ -460,6 +465,11 @@ async def run_permission_boundary(
     started a Sub-Agent Session, the Cron jobs that fired into it); a temporary
     Agent carries its Extension's. The document count is read before anything
     else, so an edit during the build still shows at the next Tool round.
+
+    Nobody approves additional access (``refuses_approvals``) in a Run that
+    refuses approvals by its kind, or when the Session chose so; a Session
+    without a choice follows the Settings default, except in the Runs a
+    Sub-Agent Session does for its Parent, which keep asking.
     """
     documents = documents_written()
     data_dir = Path(dependencies.storage.data_dir)
@@ -491,6 +501,17 @@ async def run_permission_boundary(
         except ScratchUnavailableError:
             scratch_root = None
     port = dependencies.server_port() if dependencies.server_port else None
+
+    def refuses_approvals() -> bool:
+        """Blocking: the Settings default reads the Settings file."""
+        if run.refuses_approvals:
+            return True
+        if overrides.refuse_approvals is not None:
+            return overrides.refuse_approvals
+        return run.run_kind != RunKind.SUBAGENT and refuse_approvals_default(
+            dependencies.storage.load_settings()
+        )
+
     return await _CHAT_TRANSFORM_WORKERS.run(
         _build_run_permissions,
         generation_id,
@@ -504,6 +525,7 @@ async def run_permission_boundary(
         port,
         dependencies.server_hosts,
         overrides,
+        refuses_approvals,
     )
 
 
@@ -591,6 +613,7 @@ def _build_run_permissions(
     port: int | None,
     own_hosts: Callable[[], tuple[str, ...]] | None,
     overrides: AgentOverrides,
+    refuses_approvals: Callable[[], bool],
 ) -> RunPermissions:
     """Blocking: the sources' stamps are taken before the boundary is built from them."""
     sources = PermissionInputs.files(data_dir, address, permissions.rule_files)
@@ -603,6 +626,7 @@ def _build_run_permissions(
         skill_dirs=_skill_dirs(skill_registry, permissions.allowed_skills, data_dir),
         loopback_port=port,
         own_hosts=own_hosts,
+        refuses_approvals=refuses_approvals(),
     )
     return RunPermissions(
         boundary, documents, address, project_root, PermissionInputs(sources, stamps, overrides)
@@ -672,6 +696,10 @@ _PERMISSIONS_SCOPE = (
     "Tools can request approval for additional access; deny rules cannot be overridden. "
     "These limits also apply to scripts and programs that vBot does not check."
 )
+_PERMISSIONS_SCOPE_UNATTENDED = (
+    "Calls outside these limits are refused; nobody approves additional access during "
+    "this Run. These limits also apply to scripts and programs that vBot does not check."
+)
 # Where a ceiling's rules come from, as the lead names them.
 _INHERITED_FROM: Final[dict[str, str]] = {
     "parent": "the Session that started you",
@@ -726,7 +754,8 @@ def permissions_block_text(boundary: PermissionBoundary) -> str:
         _INHERITED_FROM[layer.source] for layer in boundary.layers if layer.source != "agent"
     )
     inherited = f", including those of {' and '.join(sources)}" if sources else ""
-    lead = f"{_PERMISSIONS_LEAD.format(inherited=inherited)} {_PERMISSIONS_SCOPE}"
+    scope = _PERMISSIONS_SCOPE_UNATTENDED if boundary.refuses_approvals else _PERMISSIONS_SCOPE
+    lead = f"{_PERMISSIONS_LEAD.format(inherited=inherited)} {scope}"
     limits = "\n".join((lead, *(f"- {line}" for line in lines)))
     return "\n\n".join((_PERMISSIONS_HEADING, limits, _PERMISSIONS_CARE))
 

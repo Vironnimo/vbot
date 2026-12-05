@@ -23,6 +23,9 @@ export default Object.freeze({
     'Manage reusable permission profiles and the default access for Agents.',
   'permissions.overrideDescription':
     'Choose a complete profile for this Agent in this Project, or follow its inherited rules.',
+  'permissions.refuseApprovals.default': 'Refuse without asking',
+  'permissions.refuseApprovals.defaultHelp':
+    'New and existing Sessions with limits refuse requests for more access at once instead of asking you. Each Session can change this in its access menu. Sub-Agents keep asking unless their Session chose otherwise.',
   'permissions.limits':
     'The rules limit vBot’s own Tools and check shell commands before they run; programs those commands start, MCP servers and Extensions are not confined.',
   'permissions.limitsHelp':
@@ -161,6 +164,11 @@ export default Object.freeze({
   'permissions.session.detailsWithGrants':
     'Rules and limits · {count} allowed while approving',
   'permissions.session.accessFailed': 'The access could not be changed.',
+  'permissions.session.refuseApprovals': 'Refuse without asking',
+  'permissions.session.refuseApprovalsHelp':
+    'Requests for more access are refused at once instead of waiting for you. The Agent continues with what it can do and names the refused accesses in its reply; they are also listed under the Run.',
+  'permissions.session.refuseApprovalsFailed':
+    'The approval setting could not be changed.',
   'permissions.session.fullConfirmTitle': 'Give this Session full access?',
   'permissions.session.fullConfirmText':
     'This also removes the limits it inherited from a scheduled job or the Session that started it. They return when that job or Session runs here again.',

@@ -311,6 +311,41 @@ describe('runFooterNotice', () => {
     );
   });
 
+  it.each([
+    ['all of them', 0, 'bash (git push); write_file (C:/notes.md)'],
+    [
+      'the first ones and how many more',
+      3,
+      t('approvals.refusedMore', {
+        accesses: 'bash (git push); write_file (C:/notes.md)',
+        count: 3,
+      }),
+    ],
+  ])(
+    'lists the accesses a Run refused without asking: %s',
+    (_l, omitted, accesses) => {
+      const run = {
+        status: 'completed',
+        runSummaryMessage: {
+          refused_approvals: {
+            accesses: [
+              { tool_name: 'bash', requirements: [{ shown: 'git push' }] },
+              {
+                tool_name: 'write_file',
+                requirements: [{ shown: 'C:/notes.md' }],
+              },
+            ],
+            omitted,
+          },
+        },
+      };
+
+      expect(runFooterNotice(run)).toBe(
+        t('approvals.refusedWithoutAsking', { accesses }),
+      );
+    },
+  );
+
   it('reports nothing for a running Run without heartbeat or request status', () => {
     expect(runFooterNotice({ status: 'running' })).toBe('');
   });

@@ -105,6 +105,8 @@ export default Object.freeze({
   'approvals.answerBelow': 'Answer below',
   'approvals.unansweredAtRestart':
     'vBot restarted while this Run waited for your approval of {request}, so the Run stopped.',
+  'approvals.refusedWithoutAsking': 'Refused without asking: {accesses}',
+  'approvals.refusedMore': '{accesses} and {count} more',
 
   'audio.label': 'Speech audio',
   'audio.background': 'Speech from {agent}',

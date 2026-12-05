@@ -129,6 +129,10 @@ class RunPersistence(Protocol):
         """
         ...
 
+    async def record_refused_approval(self, run: Run, refused: JsonObject) -> None:
+        """Add a request *run* refused without asking to its Run summary's list."""
+        ...
+
 
 @dataclass(eq=False)
 class _AdmissionPreparation:
@@ -252,7 +256,8 @@ class ChatRunManager:
         from core.runs._approvals import RunApprovals
 
         self._approvals = RunApprovals(
-            persistence.record_approval_wait if persistence is not None else None
+            persistence.record_approval_wait if persistence is not None else None,
+            persistence.record_refused_approval if persistence is not None else None,
         )
         self._lock = asyncio.Lock()
         self._queue_locks: WeakValueDictionary[SessionAddress, asyncio.Lock] = WeakValueDictionary()
@@ -323,6 +328,10 @@ class ChatRunManager:
         recheck: Callable[[], Awaitable[bool]] | None = None,
     ) -> ApprovalAnswer:
         return await self._approvals.request(run, payload, keys, rejected_keys, recheck)
+
+    async def refuse_approval(self, run: Run, payload: JsonObject) -> None:
+        """Note a request the Run refused without asking: nobody approves during it."""
+        await self._approvals.refuse(run, payload)
 
     def reserve_waiting_work(
         self,

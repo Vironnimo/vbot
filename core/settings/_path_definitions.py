@@ -422,6 +422,13 @@ _DEFINITIONS: tuple[SettingDefinition, ...] = (
         nullable=True,
     ),
     _static(
+        "permissions.refuse_approvals",
+        "boolean",
+        "Refuse a Tool call that needs more access than its Permission Rules give, instead of "
+        "asking the user; a Session can choose otherwise. Sub-Agent Sessions keep asking.",
+        default=False,
+    ),
+    _static(
         "debug.enabled",
         "boolean",
         "Whether Provider wire traces and speech recognition recordings are captured.",

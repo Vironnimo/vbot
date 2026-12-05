@@ -41,6 +41,7 @@ from core.settings._rules import (
     OPENROUTER_ROUTING_FIELDS,
     OPENROUTER_ROUTING_MODES,
     OPENROUTER_ROUTING_POLICY_FIELDS,
+    PERMISSIONS_FIELDS,
     PROJECT_ID_PATTERN,
     RECALL_BACKEND_PATTERN,
     RECALL_FIELDS,
@@ -104,6 +105,9 @@ def parse_settings_update(params: Mapping[str, Any]) -> JsonObject:
 
     if "archive" in params:
         parsed_update["archive"] = _parse_archive_update(params["archive"])
+
+    if "permissions" in params:
+        parsed_update["permissions"] = _parse_permissions_update(params["permissions"])
 
     if "skills" in params:
         parsed_update["skills"] = _parse_skills_update(params["skills"])
@@ -656,6 +660,19 @@ def _parse_archive_update(archive: Any) -> JsonObject:
             )
         parsed["retention_days"] = retention_days
     return parsed
+
+
+def _parse_permissions_update(permissions: Any) -> JsonObject:
+    if not isinstance(permissions, dict):
+        raise SettingsValidationError("params.permissions must be an object")
+    unsupported_fields = sorted(set(permissions) - PERMISSIONS_FIELDS)
+    if unsupported_fields:
+        raise SettingsValidationError(
+            f"unsupported permissions settings: {', '.join(unsupported_fields)}"
+        )
+    if "refuse_approvals" in permissions and not isinstance(permissions["refuse_approvals"], bool):
+        raise SettingsValidationError("params.permissions.refuse_approvals must be a boolean")
+    return dict(permissions)
 
 
 def _parse_server_update(server: Any) -> JsonObject:

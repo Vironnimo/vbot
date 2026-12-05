@@ -841,6 +841,46 @@ async def test_computer_authority_is_refreshed_before_each_tool_round(tmp_path: 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("session", "default", "run_kind", "refuses"),
+    [
+        (True, False, "user", True),
+        (None, True, "user", True),
+        (False, True, "user", False),
+        # The Runs a Sub-Agent Session does for its Parent keep asking by default.
+        (None, True, "subagent", False),
+        (True, False, "subagent", True),
+    ],
+)
+async def test_a_run_refuses_approvals_as_its_session_or_the_settings_default_says(
+    tmp_path: Path, session: bool | None, default: bool, run_kind: str, refuses: bool
+) -> None:
+    from core.runs import RunAdmission, RunKind
+
+    runtime, seen = _runtime(tmp_path, {"write": "scratch"})
+    runtime.agents._agent = replace(
+        _agent(tmp_path / "workspace", allowed_tools=["*"]),
+        permission_rules=normalize_permission_rules({"write": "scratch"}),
+    )
+    runtime.system_prompts = _manager(tmp_path, tools=runtime.tools)
+    runtime.storage.settings = {"permissions": {"refuse_approvals": default}}
+    if session is not None:
+        address = SessionAddress(None, "coder", "s1")
+        runtime.agent_resolver._session_overrides[address] = {"refuse_approvals": session}
+
+    run = await runtime.chat_run_manager.start(
+        SessionAddress(None, "coder", "s1"),
+        build_chat_loop(runtime).run_executor("Work"),
+        admission=RunAdmission(run_kind=RunKind(run_kind)),
+    )
+    await run.wait()
+
+    [context] = seen
+    assert context.permissions.refuses_approvals is refuses
+    assert ("nobody approves additional access" in _system_prompt(runtime)) is refuses
+
+
+@pytest.mark.asyncio
 async def test_the_permissions_block_is_pinned_and_a_change_is_announced_once(
     tmp_path: Path,
 ) -> None:

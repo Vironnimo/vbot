@@ -634,6 +634,14 @@ def test_validate_settings_file_accepts_every_known_section(tmp_path: Path) -> N
             id="archive-retention-out-of-range",
         ),
         pytest.param(
+            {"permissions": {"refuse_approvals": "yes", "extra": 1}},
+            [
+                ("warning", "$.permissions.extra", "unknown permissions field: extra"),
+                ("error", "$.permissions.refuse_approvals", "must be a boolean"),
+            ],
+            id="permissions-refuse-approvals-not-a-boolean",
+        ),
+        pytest.param(
             {"reflection": []},
             [("error", "$.reflection", "must be an object")],
             id="reflection-not-an-object",

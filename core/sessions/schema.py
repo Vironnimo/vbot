@@ -303,6 +303,9 @@ CREATE TABLE runs (
   -- The approval request a running Run waits for; restart recovery keeps it as
   -- the request nobody answered (``_store_runs.record_approval_wait``).
   approval_wait_json TEXT,
+  -- What the Run refused without asking anyone, for its summary
+  -- (``_store_runs.record_refused_approval``).
+  refused_approvals_json TEXT,
   UNIQUE (session_key, run_id),
   CHECK ((status = 'running') = (completed_at IS NULL))
 ) STRICT;

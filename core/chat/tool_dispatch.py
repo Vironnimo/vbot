@@ -135,6 +135,23 @@ class ToolRound:
                 raise ToolNotAllowedError(str(error)) from error
 
         async def request_approval(tool_context, reason, requirements, arguments, cwd):
+            manager = context.approval_manager
+            assert manager is not None
+            if tool_context.permissions.refuses_approvals:
+                # Refused unasked: only the Run's list of refused accesses learns of it.
+                refused = {
+                    "tool_call_id": tool_context.tool_call_id,
+                    "tool_name": tool_context.tool_name,
+                    "requirements": [item.to_payload() for item in requirements],
+                }
+                await manager.refuse_approval(
+                    run,
+                    _leaving_call(
+                        self._registry.secret_masker_for(tool_context),
+                        tool_context.mask_prepared_secrets(refused),
+                    ),
+                )
+                return False
             checked_computer = tool_context.permission_access.computer_id
             computer = requirements[0].computer_id if requirements else checked_computer
             uses_boundary = all(item.computer_id == checked_computer for item in requirements)
@@ -182,8 +199,6 @@ class ToolRound:
             ]
             checks = [key for item in requirements for key in item.suppression_keys()]
             rejected = [item.suppression_key for item in requirements]
-            manager = context.approval_manager
-            assert manager is not None
 
             async def recheck_folder_reads() -> bool:
                 boundary, execution = await tool_context.approval_refresh_hook(False)

@@ -1062,6 +1062,9 @@ SERVICE_EXCLUSIONS = {
     "permissions.set_session_rules": (
         "Widening or replacing a Session's rules requires an authenticated operator principal."
     ),
+    "permissions.set_session_approvals": (
+        "Choosing whether a Session asks for approval requires an authenticated operator principal."
+    ),
     "permissions.remove_session_grants": (
         "Editing a user's Session Grants requires an authenticated operator principal."
     ),

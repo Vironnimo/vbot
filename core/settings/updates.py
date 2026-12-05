@@ -45,6 +45,7 @@ from core.settings.normalizers import (
     normalize_local_models_settings,
     normalize_model_task_settings,
     normalize_notification_settings,
+    normalize_permission_settings,
     normalize_providers_settings,
     normalize_recall_settings,
     normalize_reflection_settings,
@@ -358,6 +359,22 @@ def apply_debug_settings(
     return dict(normalized_debug)
 
 
+def apply_permission_settings(
+    settings: dict[str, Any],
+    permissions: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Merge the ``permissions`` section into an in-memory settings mapping."""
+
+    if not isinstance(permissions, Mapping):
+        raise StorageError("Permissions settings must be a mapping")
+    previous = settings.get("permissions")
+    normalized = normalize_permission_settings(
+        {**normalize_permission_settings(previous), **dict(permissions)}
+    )
+    settings["permissions"] = normalized
+    return dict(normalized)
+
+
 def apply_archive_settings(
     settings: dict[str, Any],
     archive: Mapping[str, Any],
@@ -590,6 +607,7 @@ _SECTION_APPLIERS: dict[str, Callable[[dict[str, Any], Any], Any]] = {
     "providers": apply_providers_settings,
     "debug": apply_debug_settings,
     "archive": apply_archive_settings,
+    "permissions": apply_permission_settings,
     "server": apply_server_settings,
     "extensions": apply_extensions_settings,
     "reflection": apply_reflection_settings,

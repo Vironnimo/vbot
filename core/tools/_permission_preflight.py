@@ -12,6 +12,7 @@ from core.permissions import (
     CommandChecker,
     PathAccess,
     PermissionApprovalRejected,
+    PermissionApprovalUnavailable,
     PermissionDenied,
     PermissionRefusal,
     run_permission_decision,
@@ -105,11 +106,7 @@ async def authorize_accesses(
     if pending:
         if not await context.authorize(pending, reason=reason, arguments=arguments, cwd=cwd):
             assert first_missing is not None
-            raise (
-                PermissionApprovalRejected(first_missing)
-                if context.approval_rejected
-                else PermissionDenied(first_missing)
-            )
+            raise _not_approved(context, first_missing)
         await recheck()
     context.add_permission_recheck(recheck)
 
@@ -228,11 +225,7 @@ async def authorize_command(
     if missing and not await context.authorize(
         missing, reason="Permission Rules", arguments=arguments, cwd=cwd
     ):
-        raise (
-            PermissionApprovalRejected(refusals[0])
-            if context.approval_rejected
-            else PermissionDenied(refusals[0])
-        )
+        raise _not_approved(context, refusals[0])
 
     async def recheck() -> None:
         fresh_plan, fresh_refusals, fresh_missing, fresh_identities = await assess()
@@ -255,3 +248,12 @@ async def authorize_command(
         await recheck()
     context.add_permission_recheck(recheck)
     return plan
+
+
+def _not_approved(context: ToolContext, refusal: PermissionRefusal) -> PermissionDenied:
+    """The refusal of an access that was not approved, worded for who decided."""
+    if context.approval_unavailable:
+        return PermissionApprovalUnavailable(refusal)
+    if context.approval_rejected:
+        return PermissionApprovalRejected(refusal)
+    return PermissionDenied(refusal)

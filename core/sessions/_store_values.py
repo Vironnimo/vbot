@@ -907,6 +907,24 @@ def subagent_reply_target(state: sqlite3.Row) -> str | None:
     return "user" if metadata.get("subagent_reply_target") == "user" else "parent"
 
 
+def refused_approvals(value: object) -> JsonObject | None:
+    """Decode a Run's refused accesses (``accesses``, ``omitted``); unreadable ones are none."""
+    if value is None:
+        return None
+    try:
+        refused = json.loads(str(value))
+    except ValueError:
+        return None
+    if (
+        not isinstance(refused, dict)
+        or not isinstance(refused.get("accesses"), list)
+        or not all(isinstance(item, dict) for item in refused["accesses"])
+        or not isinstance(refused.get("omitted"), int)
+    ):
+        return None
+    return {"accesses": refused["accesses"], "omitted": refused["omitted"]}
+
+
 def approval_wait(value: object) -> JsonObject | None:
     """Decode a stored approval wait; an unreadable one is no reason to fail a read."""
     if value is None:

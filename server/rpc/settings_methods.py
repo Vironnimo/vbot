@@ -800,6 +800,7 @@ def _settings_response_payload(state: Any, *, include_timezones: bool) -> JsonOb
             "trace_count": 0,
         },
         "archive": effective["archive"],
+        "permissions": effective["permissions"],
         "reflection": effective["reflection"],
         "librarian": effective["librarian"],
         "speech": {

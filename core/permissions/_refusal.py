@@ -229,6 +229,20 @@ class PermissionDenied(VBotError):  # noqa: N818 - reads as the refusal it carri
         self.refusal = refusal
 
 
+class PermissionApprovalUnavailable(PermissionDenied):
+    """Nobody approves additional access during this Run, so it was refused without asking."""
+
+    def __init__(self, refusal: PermissionRefusal) -> None:
+        super().__init__(
+            replace(
+                refusal,
+                hint="Nobody approves additional access during this Run. Continue with work "
+                "that does not need it, and name this access and what it was for in your "
+                "final reply.",
+            )
+        )
+
+
 class PermissionApprovalRejected(PermissionDenied):
     """A user rejected the additional access for this Run."""
 

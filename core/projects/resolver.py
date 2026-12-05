@@ -645,6 +645,15 @@ class AgentResolver:
             address, rules, profile=profile, expected_ceiling=expected_ceiling
         )
 
+    def set_session_refuse_approvals(
+        self, address: SessionAddress, refuse: bool | None
+    ) -> AgentOverrides:
+        """Choose whether one Session refuses missing access without asking. Blocking.
+
+        See ``SessionResolution.set_session_refuse_approvals``.
+        """
+        return self._session_resolution.set_session_refuse_approvals(address, refuse)
+
     def change_session_permission_grants(
         self,
         address: SessionAddress,

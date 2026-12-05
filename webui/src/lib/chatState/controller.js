@@ -854,6 +854,8 @@ function newSessionParams(draft) {
     params.permission_profile = draft.permissionProfile;
   else if (draft.permissionRules)
     params.permission_rules = draft.permissionRules;
+  if (typeof draft.refuseApprovals === 'boolean')
+    params.refuse_approvals = draft.refuseApprovals;
   if (draft.fastMode === true) params.fast_mode = true;
   if (isRecord(draft.execution)) params.execution = draft.execution;
   if (draft.sshDirectory) {

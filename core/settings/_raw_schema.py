@@ -32,6 +32,7 @@ from core.settings._rules import (
     OPENROUTER_PROVIDER_FIELDS,
     OPENROUTER_ROUTING_FIELDS,
     OPENROUTER_ROUTING_POLICY_FIELDS,
+    PERMISSIONS_FIELDS,
     RECALL_FIELDS,
     REFLECTION_FIELDS,
     SESSION_TITLE_FIELDS,
@@ -79,6 +80,7 @@ KNOWN_RAW_SETTINGS_KEYS = frozenset(
         "model_tasks",
         "notifications",
         "permission_profiles",
+        "permissions",
         "port",
         "providers",
         "recall",
@@ -179,6 +181,7 @@ SETTINGS_SHAPE: JsonShape = json_document(
         "local_models": json_object(LOCAL_MODELS_FIELDS),
         "notifications": json_object(NOTIFICATION_FIELD_SET),
         "permission_profiles": json_map(OPAQUE),
+        "permissions": json_object(PERMISSIONS_FIELDS),
         "model_tasks": json_object(
             SUPPORTED_TASK_TYPES,
             {

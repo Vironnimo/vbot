@@ -173,6 +173,12 @@ class AgentOverrides:
     while approving a Tool call, as normalized rule strings. They add to the
     Agent's own rules (after the Session's rule set) and never to an inherited
     ceiling; under full access they change nothing.
+
+    ``refuse_approvals`` is the user's choice for this Session of how a Tool
+    call that needs more access than the rules give is answered: ``True``
+    refuses it at once, ``False`` asks the user, ``None`` follows the Settings
+    default ``permissions.refuse_approvals``. Only
+    ``SessionResolution.set_session_refuse_approvals`` changes it.
     """
 
     model: str | None = None
@@ -187,8 +193,11 @@ class AgentOverrides:
     permission_profile: str | None = None
     permission_grants: tuple[str, ...] = ()
     read_folders: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    refuse_approvals: bool | None = None
 
     def __post_init__(self) -> None:
+        if self.refuse_approvals is not None and not isinstance(self.refuse_approvals, bool):
+            raise ValueError("refuse_approvals must be a boolean")
         if self.permission_ceiling is not None:
             # Strict: an unreadable stored ceiling stops the Session's Runs.
             PermissionCeiling.from_ceiling_dict(self.permission_ceiling)
@@ -259,6 +268,7 @@ class AgentOverrides:
             permission_profile=value.get("permission_profile"),
             permission_grants=tuple(value.get("permission_grants") or ()),
             read_folders=value.get("read_folders", {}),
+            refuse_approvals=value.get("refuse_approvals"),
         )
 
     def ceiling(self) -> PermissionCeiling | None:
@@ -386,6 +396,7 @@ class AgentOverrides:
             and self.permission_profile is None
             and not self.permission_grants
             and not self.read_folders
+            and self.refuse_approvals is None
             and all(getattr(self, name) is None for name in AGENT_OVERRIDE_FIELDS)
         )
 
@@ -426,6 +437,8 @@ class AgentOverrides:
             stored["permission_grants"] = list(self.permission_grants)
         if self.read_folders:
             stored["read_folders"] = {key: list(paths) for key, paths in self.read_folders.items()}
+        if self.refuse_approvals is not None:
+            stored["refuse_approvals"] = self.refuse_approvals
         return {AGENT_OVERRIDES_META_KEY: stored}
 
 

@@ -16,6 +16,7 @@ import {
   getSessionPermissions,
   updateAgent,
   setOverride,
+  setSessionApprovals,
   setSessionPermissions,
 } from '$lib/api.js';
 import {
@@ -253,6 +254,19 @@ export function createSessionSettings(context) {
         if (profile && !sessionOnly) changes.agentAccess = { profile };
         return Object.keys(changes).length ? remember(shown, changes) : true;
       },
+      // Whether Runs refuse approval requests without asking: true, false,
+      // or null for the Settings default. A Session saves at once.
+      selectApprovals: async (refuse) => {
+        if (shown.kind === 'draft') {
+          updateDraft(shown.key, { refuseApprovals: refuse ?? undefined });
+          return;
+        }
+        await setSessionApprovals({
+          agentId: shown.agentAddress,
+          sessionId: shown.sessionId,
+          refuseApprovals: refuse,
+        });
+      },
       catalog,
       catalogFailed,
       defaultModel: defaults.model,
@@ -286,6 +300,7 @@ export function createSessionSettings(context) {
         ...base,
         project,
         permissionProfile: draft.permissionProfile,
+        refuseApprovals: draft.refuseApprovals ?? null,
         sshDirectory: draft.sshDirectory ?? null,
         // Until its first send, a draft can move to another Agent that can
         // work in its Project.
@@ -768,6 +783,7 @@ export function createSessionSettings(context) {
       return {
         ...draft,
         permissionProfile: settings.permissionProfile,
+        refuseApprovals: settings.refuseApprovals,
         accessRead:
           draftAccessRead?.key === draft.key &&
           draftAccessRead.revision === view?.revision
@@ -843,6 +859,7 @@ export function createSessionSettings(context) {
       };
       const submitted = {
         permissionProfile: draft.permissionProfile,
+        refuseApprovals: draft.refuseApprovals,
         workingProjectId: draft.workingProjectId,
         sshDirectory: draft.sshDirectory,
         fast_mode: draft.fastMode,

@@ -61,9 +61,13 @@ async def test_approval_rejection_is_run_local_and_cancellation_removes_request(
 class _WaitRecorder:
     def __init__(self) -> None:
         self.calls: list[tuple[str, str, dict[str, Any] | None]] = []
+        self.refused: list[tuple[str, dict[str, Any]]] = []
 
     async def record_approval_wait(self, run: Run, request_id: str, wait: Any) -> None:
         self.calls.append((run.id, request_id, wait))
+
+    async def record_refused_approval(self, run: Run, refused: dict[str, Any]) -> None:
+        self.refused.append((run.id, refused))
 
 
 @pytest.mark.asyncio
@@ -97,6 +101,19 @@ async def test_published_requests_are_recorded_and_unanswered_ones_stay_until_re
     assert await request
     await asyncio.sleep(0)
     assert recorder.calls[-1] == ("r1", pending["id"], None)
+
+    # A request the Run refuses without asking is only recorded, never pending.
+    await manager.refuse_approval(run, payload)
+    assert recorder.refused == [
+        (
+            "r1",
+            {
+                "tool_name": "bash",
+                "requirements": [{"kind": "command", "access": "command", "shown": "x" * 300}],
+            },
+        )
+    ]
+    assert manager.approvals_snapshot()["requests"] == []
 
     # Requests a restart dropped are reported until the user reads their Run.
     manager.add_unanswered_approvals(

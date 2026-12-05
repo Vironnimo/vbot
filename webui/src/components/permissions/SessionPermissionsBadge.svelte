@@ -21,6 +21,11 @@
     sessionId = '',
     draftProfile,
     onSelectProfile,
+    // A draft's choice whether its Runs refuse approvals without asking
+    // (null: the Settings default); undefined for a Session.
+    draftRefuseApprovals = undefined,
+    // Saves that choice: true, false, or null for the Settings default.
+    onSelectApprovals,
     onAgentAccess,
     // A draft's chosen Working Project (null: the Agent's Workspace);
     // undefined for a Session or a Team member, whose folder is known.
@@ -37,6 +42,9 @@
   let clearError = $state('');
   let choosing = $state(false);
   const scopeControlId = $props.id();
+  const approvalsControlId = `${scopeControlId}-approvals`;
+  let savingApprovals = $state(false);
+  let approvalsError = $state('');
   let sessionOnly = $state(false);
   let chooseError = $state('');
   let removingGrant = $state('');
@@ -214,6 +222,36 @@
       else chooseError = message;
     } finally {
       choosing = false;
+    }
+  }
+
+  // Whether approval requests are refused at once: the Session's or the
+  // draft's own choice, else the Settings default.
+  let refusesApprovals = $derived(
+    Boolean(
+      (sessionId ? summary?.session_refuse_approvals : draftRefuseApprovals) ??
+      summary?.refuse_approvals_default,
+    ),
+  );
+
+  async function chooseApprovals(refuse) {
+    if (savingApprovals || !onSelectApprovals) return;
+    savingApprovals = true;
+    approvalsError = '';
+    try {
+      // The Settings default value is stored as no choice, so a later change
+      // of the default reaches this Session too.
+      await onSelectApprovals(
+        refuse === Boolean(summary?.refuse_approvals_default) ? null : refuse,
+      );
+      await load(requestKey);
+    } catch (error) {
+      approvalsError = errorText(
+        error,
+        t('permissions.session.refuseApprovalsFailed'),
+      );
+    } finally {
+      savingApprovals = false;
     }
   }
 
@@ -456,6 +494,27 @@
           )}
         {/if}
       </div>
+      {#if restricted && onSelectApprovals}
+        <label
+          class="session-permissions-card__scope session-permissions-card__approvals"
+          for={approvalsControlId}
+        >
+          <Toggle
+            id={approvalsControlId}
+            size="sm"
+            checked={refusesApprovals}
+            onChange={(checked) => void chooseApprovals(checked)}
+            disabled={savingApprovals}
+          />
+          {t('permissions.session.refuseApprovals')}
+          <InfoHint text={t('permissions.session.refuseApprovalsHelp')} />
+        </label>
+        {#if approvalsError}
+          <p class="session-permissions-card__error" role="alert">
+            {approvalsError}
+          </p>
+        {/if}
+      {/if}
       {#if summary.session_profile_error}
         <p class="session-permissions-card__error" role="alert">
           {summary.session_profile_error}
@@ -721,6 +780,9 @@
     gap: 6px;
     margin-bottom: 5px;
     color: var(--text-med);
+  }
+  .session-permissions-card__approvals {
+    margin: 8px 0 0;
   }
   .session-permissions-card__inherited {
     flex-shrink: 0;
