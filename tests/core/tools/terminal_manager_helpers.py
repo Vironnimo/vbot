@@ -185,6 +185,11 @@ class FakeClock:
     def sleeping(self) -> bool:
         return any(not future.done() for _, future in self._waiters)
 
+    def sleeping_for(self, seconds: float) -> bool:
+        """Whether a sleeper is registered for the deadline this advance would reach."""
+        deadline = self.now + seconds
+        return any(at == deadline and not future.done() for at, future in self._waiters)
+
     async def advance(self, seconds: float) -> None:
         if seconds < 0:
             raise ValueError("Fake time cannot move backwards")

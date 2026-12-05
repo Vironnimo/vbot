@@ -24,7 +24,14 @@ from core.tools.terminal_manager import TerminalManager, TerminalOwner
 from core.tools.tools import JsonObject, ToolContext, tool_failure
 from tests.core.tools.terminal_helpers import call, details, make_context
 from tests.core.tools.terminal_helpers import manager as manager
-from tests.core.tools.terminal_manager_helpers import AdapterFactory, eventually
+from tests.core.tools.terminal_manager_helpers import (
+    AdapterFactory,
+    FakeClock,
+    PendingTriggerService,
+    eventually,
+    spawn,
+)
+from tests.core.tools.terminal_manager_helpers import clocked_manager as clocked_manager
 
 OWNER = TerminalOwner("project-a", "agent-a", "session-a")
 
@@ -764,10 +771,10 @@ async def test_wait_reads_seconds_and_refuses_disagreeing_timeouts(terminal: Ter
 
 
 @pytest.mark.parametrize(
-    "ending", ["matched", "matched-ascii", "idle", "exited", "stopped", "user", "input-user"]
+    "ending", ["matched", "matched-ascii", "idle", "stopped", "user", "input-user"]
 )
 @pytest.mark.asyncio
-async def test_wait_ends_at_the_exit_a_matching_line_or_an_idle_program(
+async def test_wait_ends_at_a_matching_line_or_an_idle_program(
     terminal: Terminal, manager: tuple[TerminalManager, AdapterFactory], ending: str
 ) -> None:
     """A wait also ends when the user ends it, long before its timeout."""
@@ -788,9 +795,6 @@ async def test_wait_ends_at_the_exit_a_matching_line_or_an_idle_program(
             {"action": "input", "terminal_id": terminal_id, "text": "go", "key": "enter"}
         )
         adapter.emit("done\r\n> ")
-    elif ending == "exited":
-        adapter.emit("bye\r\n")
-        adapter.finish(4)
     elif ending == "stopped":
         # A program that was stopped did not exit on its own.
         await terminal({"action": "kill", "terminal_id": terminal_id})
@@ -809,14 +813,7 @@ async def test_wait_ends_at_the_exit_a_matching_line_or_an_idle_program(
     data = result["data"]
     expected_end = {"input-user": "user", "matched-ascii": "matched"}.get(ending, ending)
     assert data["wait_ended"] == expected_end
-    if ending == "exited":
-        assert (data["state"], data["exit_code"], data["output"]) == ("exited", 4, "bye\r\n")
-        assert terminal.details(arguments, result)[-1] == {
-            "type": "notice",
-            "level": "warning",
-            "text": "The program exited with code 4.",
-        }
-    elif ending == "stopped":
+    if ending == "stopped":
         assert data["state"] == "stopped"
     elif ending in {"user", "input-user"}:
         if ending == "input-user":
@@ -827,6 +824,41 @@ async def test_wait_ends_at_the_exit_a_matching_line_or_an_idle_program(
         )
     else:
         assert data["state"] == "running"
+
+
+@pytest.mark.asyncio
+async def test_wait_ends_at_natural_exit_with_final_output(
+    clocked_manager: tuple[TerminalManager, AdapterFactory, PendingTriggerService, FakeClock],
+    tmp_path: Path,
+) -> None:
+    manager, factory, _trigger, clock = clocked_manager
+    terminal = Terminal(manager, tmp_path)
+    started = await spawn(manager, tmp_path)
+    arguments: JsonObject = {"action": "wait", "terminal_id": started.terminal_id}
+    waiting = asyncio.create_task(terminal(arguments))
+    try:
+        await eventually(lambda: clock.sleeping)
+        # Keep idle time frozen while the reader drains the final output and observes EOF.
+        adapter = factory.adapters[0]
+        adapter.emit("bye\r\n")
+        adapter.finish(4)
+        result = await asyncio.wait_for(waiting, 2)
+    finally:
+        waiting.cancel()
+        await asyncio.gather(waiting, return_exceptions=True)
+
+    data = result["data"]
+    assert (data["wait_ended"], data["state"], data["exit_code"], data["output"]) == (
+        "exited",
+        "exited",
+        4,
+        "bye\r\n",
+    )
+    assert terminal.details(arguments, result)[-1] == {
+        "type": "notice",
+        "level": "warning",
+        "text": "The program exited with code 4.",
+    }
 
 
 @pytest.mark.asyncio

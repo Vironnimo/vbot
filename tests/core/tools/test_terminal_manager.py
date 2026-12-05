@@ -75,6 +75,7 @@ async def test_startup_waits_for_a_visible_screen_and_answers_terminal_queries_m
     # A cursor query draws nothing: the blank screen is no first screen.
     adapter.emit("\x1b[6n")
     await eventually(lambda: adapter.writes == ["\x1b[1;1R"])
+    await eventually(lambda: clock.sleeping_for(TEST_ACTIVITY_QUIET_SECONDS))
     await clock.advance(TEST_ACTIVITY_QUIET_SECONDS)
     await eventually(lambda: terminal_info(manager, started.terminal_id).state == "ready")
     assert not waiting.done()
@@ -92,8 +93,9 @@ async def test_startup_waits_for_a_visible_screen_and_answers_terminal_queries_m
     else:
         await eventually(lambda: terminal_info(manager, started.terminal_id).state == "working")
         assert terminal_info(manager, started.terminal_id).screen_revision > revision
+    await eventually(lambda: clock.sleeping_for(TEST_ACTIVITY_QUIET_SECONDS))
     await clock.advance(TEST_ACTIVITY_QUIET_SECONDS)
-    await waiting
+    await asyncio.wait_for(waiting, 2)
     assert adapter.writes == ["\x1b[1;1R"]
 
 
