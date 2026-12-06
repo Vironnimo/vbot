@@ -83,6 +83,7 @@
       {#if showFilter && total > 1}
         <TextField
           type="search"
+          class="skills-selection__filter"
           value={query}
           placeholder={t('skills.panel.filterPlaceholder')}
           ariaLabel={t('skills.panel.filter')}
@@ -130,6 +131,13 @@
     color: var(--text-med);
     font: 500 var(--fs-body-sm) / 1.4 var(--font-ui);
     cursor: pointer;
+  }
+
+  /* The filter takes a line of its own; as a box it reaches the groups'
+     outer edges, out of the toolbar's text inset (sections.css). */
+  .skills-selection :global(.skills-selection__filter) {
+    flex: 1 0 calc(100% + 2 * var(--s-group-inset));
+    margin-inline: calc(-1 * var(--s-group-inset));
   }
 
   .skills-selection__groups {

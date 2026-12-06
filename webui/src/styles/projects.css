@@ -135,6 +135,10 @@
   margin-top: 20px;
 }
 
+.projects-view .projects-part__head {
+  padding-inline: var(--s-group-inset);
+}
+
 .projects-view .projects-part__title {
   margin: 0;
   color: var(--text-hi);

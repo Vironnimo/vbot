@@ -13,13 +13,19 @@
      (`.s-disclosure`, `.s-disclosure-row`), never as a nested card.
    - A section's save state or single quiet action sits on its heading line
      (`.s-section__aside`), not on a row of its own.
-   - Headings and the context lines above a group (section heading and
-     description, sub-heading, group toolbar) are inset by `--s-group-inset`,
-     so their text starts where the rows' text starts inside the rounded
-     group instead of at its outer edge. */
+   - One text edge per page: every line of text outside a group (page and
+     section headings, descriptions, notes, toolbars) is inset by
+     `--s-group-inset`, so it starts where the rows' text starts inside the
+     rounded group. Only boxes (groups, cards, fields) reach the outer edge.
+     A toolbar that starts with a tertiary button insets by
+     `--s-group-inset-tertiary` instead, so the button's label is on that
+     edge. Page-specific context lines take the same inset in their own
+     stylesheet. */
 :root {
   /* The group's border plus its row padding. */
   --s-group-inset: 19px;
+  /* Less a tertiary button's padding and border. */
+  --s-group-inset-tertiary: calc(var(--s-group-inset) - 11px);
 }
 
 @media (max-width: 640px) {
@@ -31,12 +37,20 @@
 .s-section__head,
 .s-section__desc,
 .s-subhead,
-.s-group-toolbar {
+.s-group-toolbar,
+.s-group__note:not(.s-group__block) {
   padding-inline: var(--s-group-inset);
 }
 
 /* Inside a group the rows already inset their content. */
-.s-group :is(.s-section__head, .s-section__desc, .s-subhead, .s-group-toolbar) {
+.s-group
+  :is(
+    .s-section__head,
+    .s-section__desc,
+    .s-subhead,
+    .s-group-toolbar,
+    .s-group__note:not(.s-group__block)
+  ) {
   padding-inline: 0;
 }
 

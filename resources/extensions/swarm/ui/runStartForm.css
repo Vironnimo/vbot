@@ -4,7 +4,8 @@
   --page-measure: var(--content-max-narrow);
 }
 .swarm-page .swarm-start__header {
-  margin-bottom: 28px;
+  margin-bottom: 28px; /* The title starts on the page's text edge (webui sections.css). */
+  padding-inline: var(--s-group-inset);
 }
 .swarm-page .swarm-start__fields {
   display: grid;

@@ -262,6 +262,12 @@
     align-items: center;
     flex-wrap: wrap;
     gap: 8px 12px;
+    /* The first text starts on the page's text edge (sections.css); the
+       leading actions are tertiary buttons. */
+    padding-left: var(--s-group-inset);
+  }
+  .tool-catalog-toolbar:has(> .tool-catalog-actions:not(:empty)) {
+    padding-left: var(--s-group-inset-tertiary);
   }
   .tool-catalog-actions {
     display: flex;

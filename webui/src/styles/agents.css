@@ -205,6 +205,7 @@
   align-items: center;
   gap: var(--space-sm);
   margin-bottom: var(--space-md);
+  padding-inline: var(--s-group-inset);
 }
 
 .agents-view .agents-view__shared-default-text {

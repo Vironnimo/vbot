@@ -412,6 +412,7 @@
     outline-offset: 2px;
   }
   .debug-utilities {
+    padding-left: var(--s-group-inset);
     justify-content: flex-start;
     align-items: center;
     flex-wrap: wrap;
@@ -439,6 +440,7 @@
     border-radius: var(--r-md);
   }
   .debug-probe-disclosure {
+    padding-left: var(--s-group-inset);
     flex-shrink: 0;
     font-size: var(--fs-body-sm);
   }

@@ -5,6 +5,7 @@
 }
 .settings-page-heading {
   margin: 0 0 28px;
+  padding-inline: var(--s-group-inset);
 }
 .settings-page-heading h2:focus {
   outline: none;
@@ -48,6 +49,7 @@
    sentence ending in an inline link, so it wraps like text. */
 .settings-related {
   margin: -16px 0 28px;
+  padding-inline: var(--s-group-inset);
   color: var(--text-lo);
   font-size: var(--fs-body-sm);
   line-height: 1.5;

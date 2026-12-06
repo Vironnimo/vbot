@@ -57,6 +57,10 @@
 .skills-collection-page[hidden] {
   display: none;
 }
+/* The title starts on the text edge of the list below (sections.css). */
+.skills-header {
+  padding-inline: var(--s-group-inset);
+}
 .skills-header .view-header__title:focus {
   outline: none;
 }

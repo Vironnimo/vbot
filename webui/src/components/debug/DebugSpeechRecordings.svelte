@@ -191,6 +191,11 @@
     flex: 1;
     min-width: 200px;
   }
+  /* Text lines start on the page's text edge (sections.css). */
+  .speech-debug__head p,
+  .speech-debug > p {
+    padding-left: var(--s-group-inset);
+  }
   p {
     margin: 0;
     color: var(--text-med);
