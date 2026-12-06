@@ -16,7 +16,7 @@
   }
 </script>
 
-<div class="s-group__block s-group__block--attached">
+<div class="s-task-model-fallbacks">
   <div class="s-row-label">{t('settings.specializedModels.fallbacks')}</div>
   <div class="s-row-desc">{t('settings.specializedModels.fallbacksHelp')}</div>
   <SortableList

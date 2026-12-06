@@ -50,11 +50,9 @@ export default Object.freeze({
   'settings.archive.daysDescription':
     '1 to 3650 days, counted from when an item was archived. A lower value deletes older items at the next hourly check.',
   'settings.sections.wakeword': 'Wakeword',
-  'settings.sections.transcriptionAudio': 'Transcription audio',
   'settings.sections.speechModels': 'Speech models',
   'settings.sections.liveVoice': 'Live voice',
-  'settings.sections.liveVoiceShortcut': 'Live voice shortcut',
-  'settings.sections.microphone': 'Microphone',
+  'settings.sections.microphone': 'Microphone and recording',
   'settings.sections.desktopDictation': 'Desktop dictation',
   'settings.shortcut.combination': 'Key combination',
   'settings.shortcut.combinationHelp':
@@ -532,6 +530,7 @@ export default Object.freeze({
   'settings.webFetch.pricing': 'Pricing',
   'settings.webFetch.title': 'Web page reading',
   'settings.webSearch.title': 'Web search',
+  'settings.webSearch.detailsAria': 'Search provider details',
   'settings.webSearch.provider': 'Search provider',
   'settings.webSearch.fallbackProvider': 'Fallback provider',
   'settings.webSearch.noFallback': 'None',
@@ -797,6 +796,7 @@ export default Object.freeze({
   'settings.specializedModels.noTarget': 'Not configured',
   'settings.specializedModels.customTarget': 'Custom target: {target}',
   'settings.specializedModels.aboutAria': 'About {name}',
+  'settings.specializedModels.detailsAria': 'Options and fallbacks of {name}',
   'settings.specializedModels.resetOptionsAria': 'Reset options for {task}',
   'settings.specializedModels.jsonPlaceholder': 'e.g. {"name": "value"}',
   'settings.specializedModels.providerDefault': 'Provider default',
@@ -1439,6 +1439,7 @@ export default Object.freeze({
     'Turn on the phrases to listen for. Each active phrase has its own sensitivity and action: send a spoken command to an Agent, or start or end Live voice.\n\nSensitivity tuning is optional. It suggests a setting for an existing phrase using a short background check and a few repetitions. It does not train a new phrase or learn to recognize only your voice.',
   'settings.voice.modelImported': 'Imported',
   'settings.voice.modelToggleAria': 'Listen for {name}',
+  'settings.voice.phraseSettingsAria': 'Settings of {name}',
   'settings.voice.importModel': 'Import TFLite model',
   'settings.voice.importHelp':
     'Your own phrase needs a trained, compatible openWakeWord TFLite model. Importing adds that model; sensitivity tuning does not create one.',

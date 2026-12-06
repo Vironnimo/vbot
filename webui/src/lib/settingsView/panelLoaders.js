@@ -9,10 +9,6 @@ const loadDesktopConnectionSettings = () =>
   import('../../components/settings/DesktopConnectionSettings.svelte');
 const loadDesktopComputerSharing = () =>
   import('../../components/settings/DesktopComputerSharing.svelte');
-const loadDesktopLiveVoiceShortcut = () =>
-  import('../../components/settings/DesktopLiveVoiceShortcut.svelte');
-const loadDesktopMicrophoneSettings = () =>
-  import('../../components/settings/DesktopMicrophoneSettings.svelte');
 const loadDesktopDictationSettings = () =>
   import('../../components/settings/DesktopDictationSettings.svelte');
 const loadSettingsAppearancePanel = () =>
@@ -75,7 +71,6 @@ export const settingsPanelLoaders = {
   external_history: () =>
     import('../../components/settings/SettingsExternalHistoryPanel.svelte'),
   voice_controls: loadWakewordVoiceSettings,
-  transcription_audio: loadTranscriptionAudioSettings,
   web_fetch: loadSettingsWebFetchPanel,
   web_search: loadSettingsWebSearchPanel,
   subagents: loadSettingsSubAgentsPanel,
@@ -94,7 +89,6 @@ export const settingsPanelLoaders = {
   computers: loadSettingsComputersPanel,
   desktop_connection: loadDesktopConnectionSettings,
   computer_sharing: loadDesktopComputerSharing,
-  live_voice_shortcut: loadDesktopLiveVoiceShortcut,
-  microphone: loadDesktopMicrophoneSettings,
+  microphone: loadTranscriptionAudioSettings,
   desktop_dictation: loadDesktopDictationSettings,
 };

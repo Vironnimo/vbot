@@ -592,7 +592,7 @@ describe('SettingsSpecializedModelsPanel', () => {
         value: 'C:/models/voice',
       },
     ])(
-      'shows $target $name before the preview and autosaves edits without a disclosure',
+      'shows $target $name before the preview once its row opens and autosaves edits',
       async (scenario) => {
         targetsFor('text_to_speech', [
           {
@@ -632,6 +632,13 @@ describe('SettingsSpecializedModelsPanel', () => {
           `task-model-text_to_speech-${scenario.name}`,
         );
         const preview = document.querySelector('.speech-preview textarea');
+        // The row shows only its target until its disclosure button opens
+        // the options.
+        const toggle = document.querySelector('.s-disclosure-btn');
+        expect(toggle.getAttribute('aria-expanded')).toBe('false');
+        expect(input.closest('[hidden]')).not.toBeNull();
+        toggle.click();
+        flushSync();
         expect(input.closest('[hidden]')).toBeNull();
         // A server path option completes and browses the server's folders.
         expect(Boolean(input.closest('.path-field'))).toBe(
@@ -641,7 +648,6 @@ describe('SettingsSpecializedModelsPanel', () => {
           input.compareDocumentPosition(preview) &
             Node.DOCUMENT_POSITION_FOLLOWING,
         ).toBeTruthy();
-        expect(document.querySelector('.s-disclosure-btn')).toBeNull();
         expect(api.updateTaskModelSettings).not.toHaveBeenCalled();
 
         input.value = String(scenario.value);

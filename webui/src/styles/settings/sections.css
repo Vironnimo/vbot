@@ -308,6 +308,13 @@
   border-top: 1px solid var(--border);
 }
 
+/* Rows opened by a disclosure button at the end of the row above (the
+   search provider) are its details, not a sub-list, and keep the group's
+   own padding. */
+.s-group__rows--flush > .s-row {
+  padding-left: 18px;
+}
+
 /* A line of context or actions directly above a group (counts, add buttons),
    without a divider of its own. */
 .s-group-toolbar {
@@ -642,6 +649,10 @@
 
   .s-group__rows > .s-row {
     padding-left: 29px;
+  }
+
+  .s-group__rows--flush > .s-row {
+    padding-left: 14px;
   }
 
   :is(.s-group, .s-group__rows)

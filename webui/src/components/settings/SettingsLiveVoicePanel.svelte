@@ -2,6 +2,7 @@
   import { onMount, untrack } from 'svelte';
 
   import AgentModelSettings from '../agents/AgentModelSettings.svelte';
+  import DesktopLiveVoiceShortcut from './DesktopLiveVoiceShortcut.svelte';
   import { formatSkillTime } from '../skills/skillRecords.js';
   import ToolAccessEditor from '../tools/ToolAccessEditor.svelte';
   import Banner from '../ui/Banner.svelte';
@@ -17,6 +18,7 @@
     listTools,
   } from '$lib/api.js';
   import { t } from '$lib/i18n.js';
+  import { modelSelectionParts } from '$lib/modelSelection.js';
   import {
     LIVE_BACKEND_AGENT_ID,
     LIVE_VOICE_AGENT_ID,
@@ -27,11 +29,13 @@
     toolCatalogForEditor,
   } from '$lib/toolAccess.js';
 
-  // Live voice: the `live_voice` Task Model binding (the voice model and
-  // its options, among them who answers its requests), the Tools of the
-  // built-in voice Agent, the Model and Tools of the built-in vBot backend
-  // Agent (both saved with `agent.update`), and the recent calls, each
-  // opening its voice recording and, when used, its backend Session.
+  // Live voice as one group: the `live_voice` Task Model binding (the voice
+  // model and its options, among them who answers its requests), the
+  // Desktop's global shortcut where the Desktop offers it, the Tools of the
+  // built-in voice Agent, the Agent for requests (the Model and Tools of the
+  // built-in vBot backend Agent; both Agents save with `agent.update`), and
+  // the recent calls, each opening its voice recording and, when used, its
+  // backend Session.
 
   const noop = () => {};
   const CALL_LIMIT = 10;
@@ -42,6 +46,8 @@
     onCommit = noop,
     onError = noop,
     onOpenSession = noop,
+    onToast = noop,
+    shortcutAvailable = false,
     modelsRefreshToken = 0,
     agentsRefreshToken = 0,
     sessionsRefreshToken = 0,
@@ -188,12 +194,26 @@
     });
   }
 
+  // The closed Agent for requests row names the Model it answers with.
+  function backendSummary() {
+    if (!backendAgent.agent) return '';
+    const { model, connection } = modelSelectionParts(
+      backendAgent.form.model || backendAgent.inheritDisplayValue('model'),
+      availableConnections,
+    );
+    return connection ? `${model} · ${connection}` : model;
+  }
+
   function saveNow() {
     void voiceAgent.participant.runSave('manual');
     void backendAgent.participant.runSave('manual');
   }
 </script>
 
+<!-- One group for everything Live voice: the binding's row, the shortcut,
+     then the closed rows for the voice model's Tools, the Agent for requests
+     and the recent calls. One save state on the section heading covers the
+     binding and both Agents. -->
 <SettingsSpecializedModelsPanel
   {active}
   taskTypes={['live_voice']}
@@ -202,75 +222,85 @@
   {onCommit}
   {onError}
   {modelsRefreshToken}
-/>
-
-<!-- The binding editor's save state sits on the section heading; the Agent
-     settings below keep their own after them, so their footer is not a
-     direct child of the section body. Recent calls and Tool lists stay
-     closed until opened: they are long and rarely changed. -->
-<div class="live-voice-agents">
-  <div class="s-group">
-    <details class="s-disclosure" data-live-calls open={Boolean(callsError)}>
-      <summary>
-        <span class="s-row-label">{t('settings.liveVoice.calls')}</span>
-        <span class="s-disclosure__meta">{callsSummary()}</span>
-      </summary>
-      {@render recentCalls()}
-    </details>
-    {@render toolsDisclosure(
-      voiceAgent,
-      'voice',
-      t('settings.liveVoice.voiceTools'),
-    )}
-  </div>
-
-  <div class="s-subhead">
-    <h4 class="s-subhead__title">
-      {t('settings.liveVoice.backend')}
-      <InfoHint
-        text={t('settings.liveVoice.backendDescription')}
-        ariaLabel={t('settings.specializedModels.aboutAria', {
-          name: t('settings.liveVoice.backend'),
-        })}
-      />
-    </h4>
-  </div>
-  {#if backendAgent.agent}
-    <AgentModelSettings
-      bind:formValues={backendAgent.form}
-      {availableModels}
-      {availableConnections}
-      formErrors={backendAgent.formErrors}
-      fieldError={backendAgent.fieldError}
-      inheritSource={backendAgent.inheritSource}
-      inheritDisplayValue={backendAgent.inheritDisplayValue}
-      idPrefix="settings-live-backend"
-    >
-      {@render toolsDisclosure(
-        backendAgent,
-        'backend',
-        t('settings.liveVoice.backendTools'),
-      )}
-    </AgentModelSettings>
-  {:else}
-    <div class="s-group">
-      {@render toolsDisclosure(
-        backendAgent,
-        'backend',
-        t('settings.liveVoice.backendTools'),
-      )}
-    </div>
+>
+  {#if shortcutAvailable}
+    <DesktopLiveVoiceShortcut {onToast} />
   {/if}
+  {@render toolsDisclosure(
+    voiceAgent,
+    'voice',
+    t('settings.liveVoice.voiceTools'),
+  )}
+  <details
+    class="s-disclosure"
+    data-live-backend
+    open={Boolean(
+      backendAgent.loadError || (backendAgent.loaded && !backendAgent.agent),
+    )}
+  >
+    <summary>
+      <span class="s-row-label">
+        {t('settings.liveVoice.backend')}
+        <InfoHint
+          text={t('settings.liveVoice.backendDescription')}
+          ariaLabel={t('settings.specializedModels.aboutAria', {
+            name: t('settings.liveVoice.backend'),
+          })}
+        />
+      </span>
+      <span class="s-disclosure__meta">{backendSummary()}</span>
+    </summary>
+    {#if backendAgent.agent}
+      <AgentModelSettings
+        nested
+        bind:formValues={backendAgent.form}
+        {availableModels}
+        {availableConnections}
+        formErrors={backendAgent.formErrors}
+        fieldError={backendAgent.fieldError}
+        inheritSource={backendAgent.inheritSource}
+        inheritDisplayValue={backendAgent.inheritDisplayValue}
+        idPrefix="settings-live-backend"
+      >
+        {@render toolsDisclosure(
+          backendAgent,
+          'backend',
+          t('settings.liveVoice.backendTools'),
+        )}
+      </AgentModelSettings>
+    {:else}
+      <div class="s-group__rows agent-model-settings">
+        {@render toolsDisclosure(
+          backendAgent,
+          'backend',
+          t('settings.liveVoice.backendTools'),
+        )}
+      </div>
+    {/if}
+  </details>
+  <details class="s-disclosure" data-live-calls open={Boolean(callsError)}>
+    <summary>
+      <span class="s-row-label">{t('settings.liveVoice.calls')}</span>
+      <span class="s-disclosure__meta">{callsSummary()}</span>
+    </summary>
+    {@render recentCalls()}
+  </details>
 
-  <div class="s-footer">
-    <SaveStatus
-      saving={voiceAgent.saving || backendAgent.saving}
-      pending={voiceAgent.participant.hasChanges() ||
-        backendAgent.participant.hasChanges()}
-      onClick={saveNow}
-    />
-  </div>
-</div>
+  {#snippet footer(binding)}
+    <div class="s-footer">
+      <SaveStatus
+        saving={binding.saving || voiceAgent.saving || backendAgent.saving}
+        pending={binding.pending ||
+          voiceAgent.participant.hasChanges() ||
+          backendAgent.participant.hasChanges()}
+        onClick={() => {
+          void binding.save();
+          saveNow();
+        }}
+      />
+    </div>
+  {/snippet}
+</SettingsSpecializedModelsPanel>
 
 {#snippet recentCalls()}
   {#if callsError}
@@ -383,14 +413,6 @@ ${t('settings.liveVoice.voiceToolsHint')}`}
 {/snippet}
 
 <style>
-  /* Spaces its parts like the section body it continues. */
-  .live-voice-agents {
-    display: flex;
-    min-width: 0;
-    flex-direction: column;
-    gap: 12px;
-  }
-
   .live-voice-more__note {
     color: var(--text-lo);
     font-size: var(--fs-body-sm);

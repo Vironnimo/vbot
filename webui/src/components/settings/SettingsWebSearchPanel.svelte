@@ -7,6 +7,7 @@
   import { onDestroy, untrack } from 'svelte';
 
   import Dropdown from '../Dropdown.svelte';
+  import Button from '../ui/Button.svelte';
   import InfoHint from '../ui/InfoHint.svelte';
   import SaveStatus from '../ui/SaveStatus.svelte';
   import TextField from '../ui/TextField.svelte';
@@ -56,6 +57,23 @@
   let service = $derived(
     services.find((item) => item.id === webSearchSettings.provider) ?? null,
   );
+  // The search provider is the row that matters; its API key, the fallback,
+  // the SearXNG address and the result count open under it. They start open
+  // while the chosen provider still lacks its key.
+  const uid = $props.id();
+  let open = $state(untrack(() => Boolean(service && !service.configured)));
+
+  // The row's text toggles the details too; its controls keep their own
+  // clicks.
+  function handleProviderRowClick(event) {
+    if (
+      event.target.closest('button, a, input, select, textarea') ||
+      window.getSelection()?.toString()
+    )
+      return;
+    open = !open;
+  }
+
   let fallbackService = $derived(
     services.find((item) => item.id === webSearchSettings.fallback_provider),
   );
@@ -127,6 +145,8 @@
           ? 'none'
           : webSearchSettings.fallback_provider,
     };
+    // A newly chosen provider shows its key and the rest.
+    open = true;
     onError('');
   }
 
@@ -163,7 +183,8 @@
 </script>
 
 <div class="s-group">
-  <div class="s-row">
+  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (pointer shortcut for the row; the details button is the keyboard control) -->
+  <div class="s-row s-entity__head--toggle" onclick={handleProviderRowClick}>
     <div class="s-row-info">
       <div class="s-row-label">
         {t('settings.webSearch.provider')}
@@ -180,90 +201,112 @@
         listClass="settings-view__thinking-list"
         onValueChange={handleWebSearchProviderChange}
       />
+      <Button
+        variant="tertiary"
+        icon
+        class="s-disclosure-btn"
+        aria-controls={`${uid}-details`}
+        aria-expanded={open}
+        ariaLabel={t('settings.webSearch.detailsAria')}
+        onClick={() => (open = !open)}
+      >
+        <span
+          class="disclosure-chevron"
+          class:disclosure-chevron--open={open}
+          aria-hidden="true"
+        ></span>
+      </Button>
     </div>
   </div>
-  {#if service}
-    <ServiceApiKey
-      id="settings-web-search-api-key"
-      {service}
-      {onCommit}
-      {onToast}
-      {onError}
-    />
-  {/if}
-  <div class="s-row">
-    <div class="s-row-info">
-      <div class="s-row-label">
-        {t('settings.webSearch.fallbackProvider')}
-        <InfoHint text={t('settings.webSearch.fallbackHelp')} />
-      </div>
-    </div>
-    <div class="s-row-control s-row-control--web-search">
-      <Dropdown
-        id="settings-web-search-fallback"
-        value={webSearchSettings.fallback_provider}
-        options={fallbackOptions}
-        ariaLabel={t('settings.webSearch.fallbackProvider')}
-        triggerClass="settings-view__dropdown"
-        listClass="settings-view__thinking-list"
-        onValueChange={(value) => {
-          webSearchSettings.fallback_provider = value;
-          onError('');
-        }}
+  <div
+    id={`${uid}-details`}
+    class="s-group__rows s-group__rows--flush"
+    hidden={!open}
+  >
+    {#if service}
+      <ServiceApiKey
+        id="settings-web-search-api-key"
+        {service}
+        {onCommit}
+        {onToast}
+        {onError}
       />
-    </div>
-  </div>
-  {#if fallbackService}
-    <ServiceApiKey
-      id="settings-web-search-fallback-key"
-      service={fallbackService}
-      {onCommit}
-      {onToast}
-      {onError}
-    />
-  {/if}
-  {#if [webSearchSettings.provider, webSearchSettings.fallback_provider].includes('searxng')}
+    {/if}
     <div class="s-row">
       <div class="s-row-info">
         <div class="s-row-label">
-          {t('settings.webSearch.searxngBaseUrl')}
-          <InfoHint text={t('settings.webSearch.searxngBaseUrlHelp')} />
-        </div>
-        <div class="s-row-desc">
-          {t('settings.webSearch.searxngBaseUrlDescription')}
+          {t('settings.webSearch.fallbackProvider')}
+          <InfoHint text={t('settings.webSearch.fallbackHelp')} />
         </div>
       </div>
-      <div class="s-row-control s-row-control--web-search-url">
-        <TextField
-          id="settings-web-search-searxng-base-url"
-          code
-          type="url"
-          value={webSearchSettings.searxng.base_url}
-          placeholder={t('settings.webSearch.searxngBaseUrlPlaceholder')}
-          ariaLabel={t('settings.webSearch.searxngBaseUrl')}
-          onInput={(_next, event) => handleWebSearchSearxngBaseUrlChange(event)}
+      <div class="s-row-control s-row-control--web-search">
+        <Dropdown
+          id="settings-web-search-fallback"
+          value={webSearchSettings.fallback_provider}
+          options={fallbackOptions}
+          ariaLabel={t('settings.webSearch.fallbackProvider')}
+          triggerClass="settings-view__dropdown"
+          listClass="settings-view__thinking-list"
+          onValueChange={(value) => {
+            webSearchSettings.fallback_provider = value;
+            onError('');
+          }}
         />
       </div>
     </div>
-  {/if}
-  <div class="s-row">
-    <div class="s-row-info">
-      <div class="s-row-label">
-        {t('settings.webSearch.defaultCount')}
-        <InfoHint text={t('settings.webSearch.defaultCountHelp')} />
-      </div>
-    </div>
-    <div class="s-row-control s-row-control--number">
-      <TextField
-        id="settings-web-search-default-count"
-        type="number"
-        min="1"
-        max="20"
-        step="1"
-        value={webSearchSettings.default_count}
-        ariaLabel={t('settings.webSearch.defaultCount')}
-        onInput={(next) => handleWebSearchDefaultCountChange(next)}
+    {#if fallbackService}
+      <ServiceApiKey
+        id="settings-web-search-fallback-key"
+        service={fallbackService}
+        {onCommit}
+        {onToast}
+        {onError}
       />
+    {/if}
+    {#if [webSearchSettings.provider, webSearchSettings.fallback_provider].includes('searxng')}
+      <div class="s-row">
+        <div class="s-row-info">
+          <div class="s-row-label">
+            {t('settings.webSearch.searxngBaseUrl')}
+            <InfoHint text={t('settings.webSearch.searxngBaseUrlHelp')} />
+          </div>
+          <div class="s-row-desc">
+            {t('settings.webSearch.searxngBaseUrlDescription')}
+          </div>
+        </div>
+        <div class="s-row-control s-row-control--web-search-url">
+          <TextField
+            id="settings-web-search-searxng-base-url"
+            code
+            type="url"
+            value={webSearchSettings.searxng.base_url}
+            placeholder={t('settings.webSearch.searxngBaseUrlPlaceholder')}
+            ariaLabel={t('settings.webSearch.searxngBaseUrl')}
+            onInput={(_next, event) =>
+              handleWebSearchSearxngBaseUrlChange(event)}
+          />
+        </div>
+      </div>
+    {/if}
+    <div class="s-row">
+      <div class="s-row-info">
+        <div class="s-row-label">
+          {t('settings.webSearch.defaultCount')}
+          <InfoHint text={t('settings.webSearch.defaultCountHelp')} />
+        </div>
+      </div>
+      <div class="s-row-control s-row-control--number">
+        <TextField
+          id="settings-web-search-default-count"
+          type="number"
+          min="1"
+          max="20"
+          step="1"
+          value={webSearchSettings.default_count}
+          ariaLabel={t('settings.webSearch.defaultCount')}
+          onInput={(next) => handleWebSearchDefaultCountChange(next)}
+        />
+      </div>
     </div>
   </div>
 </div>

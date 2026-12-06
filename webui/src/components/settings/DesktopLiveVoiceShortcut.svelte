@@ -1,7 +1,8 @@
 <script>
-  // The Desktop's global Live voice shortcut. Each change is applied at once:
-  // the Desktop saves it, registers the key combination with Windows, and
-  // answers with the resulting state, which stays authoritative here.
+  // The Desktop's global Live voice shortcut, as rows of the Live voice
+  // group. Each change is applied at once: the Desktop saves it, registers
+  // the key combination with Windows, and answers with the resulting state,
+  // which stays authoritative here.
   import { onMount } from 'svelte';
 
   import Banner from '../ui/Banner.svelte';
@@ -76,54 +77,52 @@
   });
 </script>
 
-<div class="s-group">
-  {#if loadError}
-    <div class="s-group__block">
-      <Banner variant="error" role="alert">
-        <span>
-          {t('settings.liveShortcut.loadError')}
-        </span>
-        <Button variant="secondary" onClick={load}>
-          {t('common.retry')}
-        </Button>
+{#if loadError}
+  <div class="s-group__block">
+    <Banner variant="error" role="alert">
+      <span>
+        {t('settings.liveShortcut.loadError')}
+      </span>
+      <Button variant="secondary" onClick={load}>
+        {t('common.retry')}
+      </Button>
+    </Banner>
+  </div>
+{:else}
+  <div class="s-row s-row--compact">
+    <div class="s-row-info">
+      <div class="s-row-label">
+        {t('settings.liveShortcut.enabled')}
+      </div>
+      <div class="s-row-desc">
+        {t('settings.liveShortcut.description')}
+      </div>
+    </div>
+    <div class="s-row-control">
+      <Toggle
+        checked={shortcut?.enabled === true}
+        onChange={(enabled) => update({ enabled })}
+        disabled={controlsDisabled}
+        ariaLabel={t('settings.liveShortcut.enabledAria')}
+      />
+    </div>
+  </div>
+
+  <ShortcutCombination
+    hotkey={shortcut?.hotkey ?? null}
+    disabled={controlsDisabled}
+    onChange={update}
+  />
+
+  {#if shortcut?.supported === false}
+    <div class="s-group__block s-group__block--attached">
+      <Banner variant="neutral" role="status">
+        {t('settings.liveShortcut.unsupported')}
       </Banner>
     </div>
-  {:else}
-    <div class="s-row s-row--compact">
-      <div class="s-row-info">
-        <div class="s-row-label">
-          {t('settings.liveShortcut.enabled')}
-        </div>
-        <div class="s-row-desc">
-          {t('settings.liveShortcut.description')}
-        </div>
-      </div>
-      <div class="s-row-control">
-        <Toggle
-          checked={shortcut?.enabled === true}
-          onChange={(enabled) => update({ enabled })}
-          disabled={controlsDisabled}
-          ariaLabel={t('settings.liveShortcut.enabledAria')}
-        />
-      </div>
+  {:else if errorText}
+    <div class="s-group__block s-group__block--attached">
+      <Banner variant="warn" role="status">{errorText}</Banner>
     </div>
-
-    <ShortcutCombination
-      hotkey={shortcut?.hotkey ?? null}
-      disabled={controlsDisabled}
-      onChange={update}
-    />
-
-    {#if shortcut?.supported === false}
-      <div class="s-group__block s-group__block--attached">
-        <Banner variant="neutral" role="status">
-          {t('settings.liveShortcut.unsupported')}
-        </Banner>
-      </div>
-    {:else if errorText}
-      <div class="s-group__block s-group__block--attached">
-        <Banner variant="warn" role="status">{errorText}</Banner>
-      </div>
-    {/if}
   {/if}
-</div>
+{/if}

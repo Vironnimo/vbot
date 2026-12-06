@@ -523,6 +523,8 @@
       onCommit={(next) => commitSettings(next, ['model_tasks.live_voice'])}
       onError={(message) => reportSettingsError(message)}
       {onOpenSession}
+      {onToast}
+      shortcutAvailable={desktopCapabilities?.liveHotkey === true}
       {modelsRefreshToken}
       {agentsRefreshToken}
       {sessionsRefreshToken}
@@ -567,9 +569,12 @@
       {desktopVoice}
       {onToast}
     />
-  {:else if panelId === 'transcription_audio'}
+  {:else if panelId === 'microphone'}
     <Panel
       {settings}
+      microphoneAvailable={desktopCapabilities?.microphone === true}
+      {desktopVoice}
+      {onToast}
       onCommit={(next) => commitSettings(next, ['speech'])}
       onError={(message) => reportSettingsError(message)}
     />
@@ -676,10 +681,6 @@
     <Panel {onToast} />
   {:else if panelId === 'computer_sharing'}
     <Panel />
-  {:else if panelId === 'live_voice_shortcut'}
-    <Panel {onToast} />
-  {:else if panelId === 'microphone'}
-    <Panel {desktopVoice} {onToast} />
   {:else if panelId === 'desktop_dictation'}
     <Panel {onToast} />
   {/if}

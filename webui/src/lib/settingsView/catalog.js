@@ -27,20 +27,12 @@ const sections = [
     label: () => t('settings.sections.wakeword'),
   },
   {
-    id: 'transcription_audio',
-    label: () => t('settings.sections.transcriptionAudio'),
-  },
-  {
     id: 'speech_models',
     label: () => t('settings.sections.speechModels'),
   },
   {
     id: 'live_voice_model',
     label: () => t('settings.sections.liveVoice'),
-  },
-  {
-    id: 'live_voice_shortcut',
-    label: () => t('settings.sections.liveVoiceShortcut'),
   },
   {
     id: 'microphone',
@@ -149,19 +141,17 @@ export function settingsPages(desktopCapabilities) {
       label: () => t('settings.voice.title'),
       description: () => t('settings.pages.voiceDescription'),
       // The voice features first: the Wakeword where the Desktop offers it,
-      // Live voice with its shortcut, dictation. Then their setup: the
-      // microphone and the speech Models, chosen once. The rarely changed
-      // recording format comes last; without a Desktop the Wakeword row is
-      // only a notice and sits above it.
+      // Live voice (its shortcut among it), dictation. Then their setup,
+      // chosen once: the speech Models, then the microphone with the
+      // recording format. Without a Desktop the Wakeword row is only a
+      // notice and sits above that setup's last section.
       sections: [
         ...(desktopCapabilities?.wakeword ? ['voice_controls'] : []),
         'live_voice_model',
-        ...(desktopCapabilities?.liveHotkey ? ['live_voice_shortcut'] : []),
         ...(desktopCapabilities?.dictation ? ['desktop_dictation'] : []),
-        ...(desktopCapabilities?.microphone ? ['microphone'] : []),
         'speech_models',
         ...(desktopCapabilities?.wakeword ? [] : ['voice_controls']),
-        'transcription_audio',
+        'microphone',
       ],
     },
     {

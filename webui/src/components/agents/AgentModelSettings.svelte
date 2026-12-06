@@ -6,7 +6,9 @@
   // `effective` block). An Agent's page and the Librarian's Settings panel
   // both use it; `idPrefix` keeps their element ids apart. `children`
   // continues the group with more rows of the same Agent (Live voice adds
-  // its Tools there).
+  // its Tools there). `nested` renders the rows inside a disclosure of a
+  // larger group (Live voice's Agent for requests) instead of a group of
+  // their own.
   import '../../styles/agentModelSettings.css';
   import { t } from '$lib/i18n.js';
   import {
@@ -46,6 +48,7 @@
     inheritDisplayValue,
     onModelDropdownOpenChange = noop,
     idPrefix = 'agent',
+    nested = false,
     children,
   } = $props();
 
@@ -252,7 +255,11 @@
   }
 </script>
 
-<div class="s-group agent-model-settings">
+<div
+  class={nested
+    ? 's-group__rows agent-model-settings'
+    : 's-group agent-model-settings'}
+>
   <div class="s-row">
     <div class="s-row-info">
       <label class="s-row-label" for={`${idPrefix}-model`}>

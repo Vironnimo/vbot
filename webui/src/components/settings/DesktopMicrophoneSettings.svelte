@@ -1,6 +1,7 @@
 <script>
   // The microphone Wakeword listening and Desktop dictation record from, and
-  // whether echo cancellation cleans its signal. Each change applies at once:
+  // whether echo cancellation cleans its signal, as rows of the Microphone
+  // and recording group. Each change applies at once:
   // the Desktop saves it and answers with the resulting settings, which stay
   // authoritative here. What the running capture does with them (the
   // microphone in use, the echo cancellation state) shows under Wakeword.
@@ -155,70 +156,68 @@
   });
 </script>
 
-<div class="s-group">
-  {#if loadError}
-    <div class="s-group__block">
-      <Banner variant="error" role="alert">
-        <span>{t('settings.microphone.loadError')}</span>
-        <Button variant="secondary" onClick={load}>
-          {t('common.retry')}
-        </Button>
+{#if loadError}
+  <div class="s-group__block">
+    <Banner variant="error" role="alert">
+      <span>{t('settings.microphone.loadError')}</span>
+      <Button variant="secondary" onClick={load}>
+        {t('common.retry')}
+      </Button>
+    </Banner>
+  </div>
+{:else}
+  <div class="s-row">
+    <div class="s-row-info">
+      <div class="s-row-label">
+        {t('settings.microphone.device')}
+        <InfoHint
+          text={t('settings.microphone.deviceHelp')}
+          ariaLabel={t('settings.microphone.deviceHelpAria')}
+        />
+      </div>
+      <div class="s-row-desc">
+        {t('settings.microphone.deviceDescription')}
+      </div>
+    </div>
+    <div class="s-row-control">
+      <Dropdown
+        value={selectedValue}
+        options={deviceOptions}
+        ariaLabel={t('settings.microphone.device')}
+        disabled={controlsDisabled}
+        onValueChange={handleDeviceChange}
+        onOpenChange={(open) => {
+          if (open) refreshDevices();
+        }}
+      />
+    </div>
+  </div>
+
+  {#if notConnected}
+    <div class="s-group__block s-group__block--attached">
+      <Banner variant="warn" role="status">
+        {t('settings.microphone.notConnectedWarning')}
       </Banner>
     </div>
-  {:else}
-    <div class="s-row">
-      <div class="s-row-info">
-        <div class="s-row-label">
-          {t('settings.microphone.device')}
-          <InfoHint
-            text={t('settings.microphone.deviceHelp')}
-            ariaLabel={t('settings.microphone.deviceHelpAria')}
-          />
-        </div>
-        <div class="s-row-desc">
-          {t('settings.microphone.deviceDescription')}
-        </div>
-      </div>
-      <div class="s-row-control">
-        <Dropdown
-          value={selectedValue}
-          options={deviceOptions}
-          ariaLabel={t('settings.microphone.device')}
-          disabled={controlsDisabled}
-          onValueChange={handleDeviceChange}
-          onOpenChange={(open) => {
-            if (open) refreshDevices();
-          }}
-        />
-      </div>
-    </div>
-
-    {#if notConnected}
-      <div class="s-group__block s-group__block--attached">
-        <Banner variant="warn" role="status">
-          {t('settings.microphone.notConnectedWarning')}
-        </Banner>
-      </div>
-    {/if}
-
-    <div class="s-row s-row--compact">
-      <div class="s-row-info">
-        <div class="s-row-label">
-          {t('settings.microphone.echoCancellation')}
-          <InfoHint
-            text={t('settings.microphone.echoCancellationHelp')}
-            ariaLabel={t('settings.microphone.echoCancellationHelpAria')}
-          />
-        </div>
-      </div>
-      <div class="s-row-control">
-        <Toggle
-          checked={settings?.echo_cancellation ?? true}
-          onChange={(checked) => update({ echo_cancellation: checked })}
-          disabled={controlsDisabled}
-          ariaLabel={t('settings.microphone.echoCancellationAria')}
-        />
-      </div>
-    </div>
   {/if}
-</div>
+
+  <div class="s-row s-row--compact">
+    <div class="s-row-info">
+      <div class="s-row-label">
+        {t('settings.microphone.echoCancellation')}
+        <InfoHint
+          text={t('settings.microphone.echoCancellationHelp')}
+          ariaLabel={t('settings.microphone.echoCancellationHelpAria')}
+        />
+      </div>
+    </div>
+    <div class="s-row-control">
+      <Toggle
+        checked={settings?.echo_cancellation ?? true}
+        onChange={(checked) => update({ echo_cancellation: checked })}
+        disabled={controlsDisabled}
+        ariaLabel={t('settings.microphone.echoCancellationAria')}
+      />
+    </div>
+  </div>
+{/if}

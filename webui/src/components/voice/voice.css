@@ -139,6 +139,15 @@
   justify-content: space-between;
   gap: 12px;
 }
+.voice-settings .voice-model-card__end {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+}
+.voice-settings .voice-model-card__settings[hidden] {
+  display: none;
+}
 .voice-settings .voice-model-card__identity {
   min-width: 0;
   flex-wrap: wrap;

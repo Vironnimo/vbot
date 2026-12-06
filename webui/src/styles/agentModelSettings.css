@@ -78,3 +78,61 @@
     align-self: flex-start;
   }
 }
+
+/* Nested inside a disclosure of a larger group (Live voice's Agent for
+   requests): the rows indent to the disclosure's label like any disclosure
+   body, and what opens inside them (Advanced sampling, Tools) indents one
+   step further. */
+.s-disclosure > .s-group__rows.agent-model-settings,
+.s-group__rows.agent-model-settings > * + * {
+  border-top: 1px solid var(--border);
+}
+
+.s-group__rows.agent-model-settings > .s-disclosure-row {
+  width: 100%;
+  margin: 0;
+  padding-left: 33px;
+  color: inherit;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.s-group__rows.agent-model-settings > .s-disclosure > summary,
+.s-group__rows.agent-model-settings > .s-disclosure > .s-disclosure__body {
+  padding-left: 33px;
+}
+
+.s-group__rows.agent-model-settings > .s-disclosure-row:hover {
+  background: var(--surface-2);
+}
+
+.s-group__rows.agent-model-settings > .s-disclosure-row:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+.s-group__rows.agent-model-settings > .s-group__rows > .s-row {
+  padding-left: 48px;
+}
+
+.s-group__rows.agent-model-settings
+  > .s-group__rows
+  > .sampling-settings__note {
+  padding-left: 48px;
+}
+
+@media (max-width: 640px) {
+  .s-group__rows.agent-model-settings > .s-disclosure-row,
+  .s-group__rows.agent-model-settings > .s-disclosure > summary,
+  .s-group__rows.agent-model-settings > .s-disclosure > .s-disclosure__body {
+    padding-left: 29px;
+  }
+
+  .s-group__rows.agent-model-settings > .s-group__rows > .s-row,
+  .s-group__rows.agent-model-settings
+    > .s-group__rows
+    > .sampling-settings__note {
+    padding-left: 43px;
+  }
+}

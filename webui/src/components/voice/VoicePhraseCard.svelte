@@ -1,7 +1,10 @@
 <script>
   // One wake phrase of the catalog: whether it is listened for and, while
-  // active, its sensitivity and what a detection does. The Voice panel owns
-  // the draft and the saving; this card only renders and reports edits.
+  // active, its sensitivity and what a detection does. Closed, the card is
+  // its name and switch, plus what needs attention (a problem, an overlap, a
+  // missing download); its settings open under the disclosure button. The
+  // Voice panel owns the draft and the saving; this card only renders and
+  // reports edits.
   import { t } from '$lib/i18n.js';
   import Toggle from '../ui/Toggle.svelte';
   import Badge from '../ui/Badge.svelte';
@@ -65,10 +68,27 @@
     calibration = null,
   } = $props();
 
+  const uid = $props.id();
+  let open = $state(false);
   let tuningOpen = $state(false);
+  // A running calibration shows itself.
   $effect(() => {
-    if (calibration) tuningOpen = true;
+    if (calibration) {
+      open = true;
+      tuningOpen = true;
+    }
   });
+
+  // The header's text toggles the settings too; its controls keep their own
+  // clicks.
+  function handleHeaderClick(event) {
+    if (
+      event.target.closest('button, a, input, select, textarea') ||
+      window.getSelection()?.toString()
+    )
+      return;
+    open = !open;
+  }
 
   const ACTION_OPTIONS = [
     {
@@ -171,7 +191,11 @@
   class:voice-model-card--calibrating={Boolean(active && calibration)}
   data-model-id={model.id}
 >
-  <div class="voice-model-card__header">
+  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (pointer shortcut for the header; the details button is the keyboard control) -->
+  <div
+    class="voice-model-card__header s-entity__head--toggle"
+    onclick={handleHeaderClick}
+  >
     <div class="voice-model-card__identity">
       <span class="voice-model-card__name">{model.label}</span>
       <!-- Built-in phrases are the norm; only an imported one is marked. -->
@@ -184,15 +208,34 @@
         </Badge>
       {/if}
     </div>
-    <Toggle
-      size="sm"
-      checked={active}
-      onChange={onToggle}
-      disabled={toggleDisabled}
-      ariaLabel={t('settings.voice.modelToggleAria', {
-        name: model.label,
-      })}
-    />
+    <div class="voice-model-card__end">
+      <Toggle
+        size="sm"
+        checked={active}
+        onChange={onToggle}
+        disabled={toggleDisabled}
+        ariaLabel={t('settings.voice.modelToggleAria', {
+          name: model.label,
+        })}
+      />
+      <Button
+        variant="tertiary"
+        icon
+        class="s-disclosure-btn"
+        aria-controls={`${uid}-settings`}
+        aria-expanded={open}
+        ariaLabel={t('settings.voice.phraseSettingsAria', {
+          name: model.label,
+        })}
+        onClick={() => (open = !open)}
+      >
+        <span
+          class="disclosure-chevron"
+          class:disclosure-chevron--open={open}
+          aria-hidden="true"
+        ></span>
+      </Button>
+    </div>
   </div>
 
   {#if active}
@@ -212,100 +255,6 @@
         })}
       </p>
     {/if}
-
-    <div class="voice-model-card__tuning">
-      <div class="voice-model-card__action">
-        <span aria-hidden="true">
-          {t('settings.voice.modelAction')}
-        </span>
-        <Dropdown
-          value={actionChoice}
-          options={ACTION_OPTIONS}
-          ariaLabel={t('settings.voice.modelActionAria', {
-            name: model.label,
-          })}
-          onValueChange={changeChoice}
-          disabled={routingDisabled}
-        />
-      </div>
-      {#if command}
-        <div class="voice-model-card__action">
-          <span aria-hidden="true">
-            {t('settings.voice.phraseAgent')}
-          </span>
-          <Dropdown
-            value={agentValue}
-            options={agentChoices}
-            ariaLabel={t('settings.voice.phraseAgentAria', {
-              name: model.label,
-            })}
-            onValueChange={changeAgent}
-            disabled={routingDisabled}
-          />
-        </div>
-        <div class="voice-model-card__action">
-          <span aria-hidden="true">
-            {t('settings.voice.phraseSession')}
-          </span>
-          <Dropdown
-            value={sessionValue}
-            options={sessionChoices}
-            ariaLabel={t('settings.voice.phraseSessionAria', {
-              name: model.label,
-            })}
-            onValueChange={changeSession}
-            disabled={routingDisabled}
-          />
-        </div>
-      {/if}
-    </div>
-
-    <details bind:open={tuningOpen} class="voice-model-card__details">
-      <summary>{t('settings.voice.detectionSettings')}</summary>
-      <div class="voice-model-card__sensitivity">
-        <label for={sliderId}>
-          {t('settings.voice.sensitivity')}
-        </label>
-        <span
-          >{sliderAvailable ? `${Math.round(sliderValue * 100)}%` : '–'}</span
-        >
-      </div>
-      <input
-        id={sliderId}
-        type="range"
-        min={minSensitivity ?? 0}
-        max={maxSensitivity ?? 1}
-        step="0.01"
-        value={sliderValue}
-        oninput={handleSensitivityInput}
-        onchange={onSensitivityCommit}
-        disabled={sensitivityDisabled || !sliderAvailable}
-      />
-      <p class="voice-model-card__help">
-        {t('settings.voice.sensitivityHelp')}
-      </p>
-
-      {#if calibration}
-        {@render calibration()}
-      {:else if calibrateDisabled !== null}
-        <div class="voice-model-card__actions">
-          <span class="voice-model-card__help">
-            {t('settings.voice.calibrationOptional')}
-          </span>
-          <Button
-            variant="tertiary"
-            disabled={calibrateDisabled}
-            disabledReason={calibrateDisabledReason}
-            ariaLabel={t('settings.voice.calibrateAria', {
-              name: model.label,
-            })}
-            onClick={onCalibrate}
-          >
-            {t('settings.voice.calibrate')}
-          </Button>
-        </div>
-      {/if}
-    </details>
   {/if}
   {#if model.installed === false}
     <div class="voice-model-card__actions">
@@ -320,14 +269,114 @@
       >
     </div>
   {/if}
-  <div class="voice-model-card__actions">
-    <Button
-      variant="tertiary"
-      disabled={removeDisabled}
-      onClick={onRemove}
-      ariaLabel={t('settings.voice.removeSelectionAria', { name: model.label })}
-    >
-      {t('settings.voice.removeSelection')}
-    </Button>
+
+  <div id={`${uid}-settings`} class="voice-model-card__settings" hidden={!open}>
+    {#if active}
+      <div class="voice-model-card__tuning">
+        <div class="voice-model-card__action">
+          <span aria-hidden="true">
+            {t('settings.voice.modelAction')}
+          </span>
+          <Dropdown
+            value={actionChoice}
+            options={ACTION_OPTIONS}
+            ariaLabel={t('settings.voice.modelActionAria', {
+              name: model.label,
+            })}
+            onValueChange={changeChoice}
+            disabled={routingDisabled}
+          />
+        </div>
+        {#if command}
+          <div class="voice-model-card__action">
+            <span aria-hidden="true">
+              {t('settings.voice.phraseAgent')}
+            </span>
+            <Dropdown
+              value={agentValue}
+              options={agentChoices}
+              ariaLabel={t('settings.voice.phraseAgentAria', {
+                name: model.label,
+              })}
+              onValueChange={changeAgent}
+              disabled={routingDisabled}
+            />
+          </div>
+          <div class="voice-model-card__action">
+            <span aria-hidden="true">
+              {t('settings.voice.phraseSession')}
+            </span>
+            <Dropdown
+              value={sessionValue}
+              options={sessionChoices}
+              ariaLabel={t('settings.voice.phraseSessionAria', {
+                name: model.label,
+              })}
+              onValueChange={changeSession}
+              disabled={routingDisabled}
+            />
+          </div>
+        {/if}
+      </div>
+
+      <details bind:open={tuningOpen} class="voice-model-card__details">
+        <summary>{t('settings.voice.detectionSettings')}</summary>
+        <div class="voice-model-card__sensitivity">
+          <label for={sliderId}>
+            {t('settings.voice.sensitivity')}
+          </label>
+          <span
+            >{sliderAvailable ? `${Math.round(sliderValue * 100)}%` : '–'}</span
+          >
+        </div>
+        <input
+          id={sliderId}
+          type="range"
+          min={minSensitivity ?? 0}
+          max={maxSensitivity ?? 1}
+          step="0.01"
+          value={sliderValue}
+          oninput={handleSensitivityInput}
+          onchange={onSensitivityCommit}
+          disabled={sensitivityDisabled || !sliderAvailable}
+        />
+        <p class="voice-model-card__help">
+          {t('settings.voice.sensitivityHelp')}
+        </p>
+
+        {#if calibration}
+          {@render calibration()}
+        {:else if calibrateDisabled !== null}
+          <div class="voice-model-card__actions">
+            <span class="voice-model-card__help">
+              {t('settings.voice.calibrationOptional')}
+            </span>
+            <Button
+              variant="tertiary"
+              disabled={calibrateDisabled}
+              disabledReason={calibrateDisabledReason}
+              ariaLabel={t('settings.voice.calibrateAria', {
+                name: model.label,
+              })}
+              onClick={onCalibrate}
+            >
+              {t('settings.voice.calibrate')}
+            </Button>
+          </div>
+        {/if}
+      </details>
+    {/if}
+    <div class="voice-model-card__actions">
+      <Button
+        variant="tertiary"
+        disabled={removeDisabled}
+        onClick={onRemove}
+        ariaLabel={t('settings.voice.removeSelectionAria', {
+          name: model.label,
+        })}
+      >
+        {t('settings.voice.removeSelection')}
+      </Button>
+    </div>
   </div>
 </div>

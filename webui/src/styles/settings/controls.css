@@ -83,6 +83,7 @@
 }
 
 .s-row-control--web-search {
+  gap: 8px;
   width: min(320px, 100%);
   min-width: 220px;
 }

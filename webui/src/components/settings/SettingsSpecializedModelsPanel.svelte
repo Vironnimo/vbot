@@ -26,7 +26,38 @@
     taskTypes = null,
     showTaskLabels = true,
     active = true,
+    // More rows of the same topic after the task rows, inside the group.
+    children,
+    // Replaces the save state; receives `{saving, pending, save}` of this
+    // editor so a panel that saves more can show one state for all of it.
+    footer,
   } = $props();
+
+  const uid = $props.id();
+  // A task row shows its target; the target's options, local setup and
+  // fallback chain stay closed under it until opened.
+  let openRows = $state({});
+
+  function setRowOpen(taskType, open) {
+    openRows = { ...openRows, [taskType]: open };
+  }
+
+  // The row's text toggles its details too; its controls keep their own
+  // clicks.
+  function handleRowClick(event, taskType) {
+    if (
+      event.target.closest('button, a, input, select, textarea') ||
+      window.getSelection()?.toString()
+    )
+      return;
+    setRowOpen(taskType, !openRows[taskType]);
+  }
+
+  function changeTarget(taskType, value) {
+    editor.setTarget(taskType, value);
+    // A newly chosen target shows its options and fallbacks.
+    if (value) setRowOpen(taskType, true);
+  }
 
   const editor = createTaskModelEditor({
     taskTypes: untrack(() => taskTypes),
@@ -156,7 +187,20 @@
       selectedTarget?.kind === 'local'}
     {@const decisionFacts =
       row.taskType === 'decision' ? describeDecisionModel(selectedTarget) : ''}
-    <div class="s-row s-task-model-row">
+    {@const expandable = Boolean(
+      binding.target &&
+      (hasOptions || localSpeech || row.taskType !== 'text_embedding'),
+    )}
+    {@const open = expandable && openRows[row.taskType] === true}
+    {@const detailsId = `${uid}-${row.taskType}-details`}
+    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (pointer shortcut for the row; the details button is the keyboard control) -->
+    <div
+      class="s-row s-task-model-row"
+      class:s-entity__head--toggle={expandable}
+      onclick={expandable
+        ? (event) => handleRowClick(event, row.taskType)
+        : undefined}
+    >
       <div class="s-row-info">
         <div class="s-row-label">
           {showTaskLabels || !row.label ? row.title() : row.label()}
@@ -185,20 +229,48 @@
           ariaLabel={row.title()}
           disabled={editor.loading}
           triggerClass="settings-view__dropdown"
-          onValueChange={(value) => editor.setTarget(row.taskType, value)}
+          onValueChange={(value) => changeTarget(row.taskType, value)}
         />
+        {#if expandable}
+          <Button
+            variant="tertiary"
+            icon
+            class="s-disclosure-btn"
+            aria-controls={detailsId}
+            aria-expanded={open}
+            ariaLabel={t('settings.specializedModels.detailsAria', {
+              name: row.title(),
+            })}
+            onClick={() => setRowOpen(row.taskType, !open)}
+          >
+            <span
+              class="disclosure-chevron"
+              class:disclosure-chevron--open={open}
+              aria-hidden="true"
+            ></span>
+          </Button>
+        {:else}
+          <span class="s-disclosure-spacer" aria-hidden="true"></span>
+        {/if}
       </div>
     </div>
 
-    {#if binding.target && (hasOptions || localSpeech)}
-      <!-- The chosen target's options continue its row, followed by local
-           speech setup. -->
-      <div class="s-group__block s-group__block--attached s-task-model-details">
-        <TaskModelOptions
-          {editor}
-          taskType={row.taskType}
-          title={row.title()}
-        />
+    {#if expandable}
+      <!-- The chosen target's options, local speech setup and fallback
+           chain continue its row once opened. They stay mounted, so settings
+           search finds and opens them. -->
+      <div
+        id={detailsId}
+        class="s-group__block s-group__block--attached s-task-model-details"
+        hidden={!open}
+      >
+        {#if hasOptions}
+          <TaskModelOptions
+            {editor}
+            taskType={row.taskType}
+            title={row.title()}
+          />
+        {/if}
 
         {#if localSpeech}
           {#key binding.target}
@@ -212,17 +284,19 @@
             />
           {/key}
         {/if}
+
+        {#if row.taskType !== 'text_embedding'}
+          <TaskModelFallbacks
+            {editor}
+            taskType={row.taskType}
+            title={row.title()}
+            {active}
+          />
+        {/if}
       </div>
     {/if}
-    {#if binding.target && row.taskType !== 'text_embedding'}
-      <TaskModelFallbacks
-        {editor}
-        taskType={row.taskType}
-        title={row.title()}
-        {active}
-      />
-    {/if}
   {/each}
+  {@render children?.()}
 </div>
 
 {#if showSpeechMemory}
@@ -285,13 +359,21 @@
   </div>
 {/if}
 
-<div class="s-footer">
-  <SaveStatus
-    saving={editor.saving}
-    pending={editor.participant.hasChanges()}
-    onClick={() => editor.participant.runSave('manual')}
-  />
-</div>
+{#if footer}
+  {@render footer({
+    saving: editor.saving,
+    pending: editor.participant.hasChanges(),
+    save: () => editor.participant.runSave('manual'),
+  })}
+{:else}
+  <div class="s-footer">
+    <SaveStatus
+      saving={editor.saving}
+      pending={editor.participant.hasChanges()}
+      onClick={() => editor.participant.runSave('manual')}
+    />
+  </div>
+{/if}
 
 <style>
   .s-task-memory__head {

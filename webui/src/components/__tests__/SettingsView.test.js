@@ -370,7 +370,7 @@ describe('SettingsView', () => {
           'live_voice_model',
           'speech_models',
           'voice_controls',
-          'transcription_audio',
+          'microphone',
         ],
         memory: ['reflection', 'librarian', 'recall', 'external_history'],
         tools: [
@@ -1044,22 +1044,29 @@ describe('SettingsView', () => {
       expect(
         document.querySelector('[data-settings-section="desktop_connection"]'),
       ).toBeNull();
-      for (const desktopSection of [
-        'computer_sharing',
-        'microphone',
-        'live_voice_shortcut',
-        'desktop_dictation',
-      ]) {
+      for (const desktopSection of ['computer_sharing', 'desktop_dictation']) {
         expect(
           document.querySelector(`[data-settings-section="${desktopSection}"]`),
         ).toBeNull();
       }
       expect(buttonByText('Voice')).toBeTruthy();
+      // The recording format shows everywhere; the Desktop's microphone and
+      // Live voice shortcut rows do not.
       expect(
         document.querySelector(
-          `[data-settings-section="transcription_audio"] button[aria-label="${t('settings.voice.transcriptionProfile')}"]`,
+          `[data-settings-section="microphone"] button[aria-label="${t('settings.voice.transcriptionProfile')}"]`,
         ),
       ).toBeTruthy();
+      expect(
+        document.querySelector(
+          '[data-settings-section="microphone"] [role="switch"][aria-label="Use echo cancellation"]',
+        ),
+      ).toBeNull();
+      expect(
+        document.querySelector(
+          '[data-settings-section="live_voice_model"] .shortcut-combination__capture',
+        ),
+      ).toBeNull();
       expect(
         document.querySelector(
           '[role="switch"][aria-label="Enable wakeword listening"]',
@@ -1122,7 +1129,7 @@ describe('SettingsView', () => {
           ?.textContent.trim();
       await waitForCondition(
         () =>
-          combination('live_voice_shortcut') === 'Ctrl + Alt + Space' &&
+          combination('live_voice_model') === 'Ctrl + Alt + Space' &&
           combination('desktop_dictation') === 'Ctrl + Alt + D',
       );
       expect(
@@ -1138,12 +1145,10 @@ describe('SettingsView', () => {
         ),
       ).toEqual([
         'live_voice_model',
-        'live_voice_shortcut',
         'desktop_dictation',
-        'microphone',
         'speech_models',
         'voice_controls',
-        'transcription_audio',
+        'microphone',
       ]);
     });
 

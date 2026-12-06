@@ -162,12 +162,23 @@
   overflow-wrap: anywhere;
 }
 
-/* A selected target's options, reset action and local setup continue its
-   row inside the specialized models group. */
+/* A selected target's options, reset action, local setup and fallback
+   chain continue its row inside the specialized models group once the row's
+   disclosure button opens them. */
 .s-task-model-details {
   display: grid;
   gap: 12px;
   justify-items: stretch;
+}
+
+.s-task-model-details[hidden] {
+  display: none;
+}
+
+/* The fallback chain follows the target's own options after a hairline. */
+.s-task-model-details > .s-task-model-fallbacks:not(:first-child) {
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
 }
 
 .s-task-memory {

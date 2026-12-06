@@ -4,13 +4,15 @@
     updateSettings as submitDraftSettings,
   } from '$lib/api.js';
 
-  // The server-wide recording format for speech-to-text: its own Voice
-  // section with its own save state, shown in every accessor because the
-  // Chat microphone uses it too.
+  // The Microphone and recording section: the Desktop's microphone rows
+  // where the Desktop offers them, then the server-wide recording format for
+  // speech-to-text with its own save state, shown in every accessor because
+  // the Chat microphone uses it too.
   import { t } from '$lib/i18n.js';
   import Dropdown from '../Dropdown.svelte';
   import InfoHint from '../ui/InfoHint.svelte';
   import SaveStatus from '../ui/SaveStatus.svelte';
+  import DesktopMicrophoneSettings from '../settings/DesktopMicrophoneSettings.svelte';
   import { onDestroy, untrack } from 'svelte';
   import {
     normalizeTranscriptionAudio,
@@ -24,7 +26,14 @@
     useAutosaveContext,
   } from '$lib/autosave.js';
   import { createSettingsEditorDraft } from '$lib/settingsEditorDraft.svelte.js';
-  let { settings, onCommit, onError } = $props();
+  let {
+    settings,
+    onCommit,
+    onError,
+    microphoneAvailable = false,
+    desktopVoice = null,
+    onToast = () => {},
+  } = $props();
 
   let transcriptionAudio = $state(
     untrack(() => normalizeTranscriptionAudio(settings)),
@@ -148,9 +157,13 @@
   onDestroy(unregisterAudioAutosave);
 </script>
 
-<!-- One group: the profile, then the two values only the Custom profile
-     lets you choose (the presets fix them, so they stay hidden). -->
+<!-- One group: the microphone, then the profile and the two values only the
+     Custom profile lets you choose (the presets fix them, so they stay
+     hidden). -->
 <div class="s-group">
+  {#if microphoneAvailable}
+    <DesktopMicrophoneSettings {desktopVoice} {onToast} />
+  {/if}
   <div class="s-row">
     <div class="s-row-info">
       <div class="s-row-label">
@@ -158,7 +171,7 @@
         <InfoHint
           text={t('settings.voice.transcriptionProfileHelp')}
           ariaLabel={t('settings.voice.aboutAria', {
-            name: t('settings.sections.transcriptionAudio'),
+            name: t('settings.voice.transcriptionProfileLabel'),
           })}
         />
       </div>
