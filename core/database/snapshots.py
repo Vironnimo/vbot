@@ -765,9 +765,9 @@ def remove_retired_document_copies(data_dir: Path, patterns: Iterable[str]) -> i
     Secret Store). A reader leaves out documents it does not know, so such a
     copy is neither verified nor restored any more and every snapshot stays
     usable; a pattern of the current document set is refused. Returns how many
-    copies were deleted. Raises ``DatabaseUnavailableError`` while the operation
-    lock is busy, a snapshot cannot be listed, or a busy finalizer still owns
-    private copies after the published copies have been purged.
+    copies were deleted. A failure is reported after trying independent copies.
+    A published snapshot must wait when its raw redaction evidence cannot be
+    read or recorded, or the inventory cannot establish whether a raw copy exists.
     """
     from core.database._update_finalization import (
         remove_retired_checkpoint_document_copies_locked,
@@ -784,33 +784,57 @@ def remove_retired_document_copies(data_dir: Path, patterns: Iterable[str]) -> i
     with operation_lock(data_dir):
         # A published snapshot can still have a private raw half. Persist its
         # redactions before deleting any corresponding published document.
-        removed += remove_retired_checkpoint_document_copies_locked(data_dir, selected)
-        for child in _published_children(data_dir):
-            documents = child / DOCUMENTS_DIRECTORY_NAME
+        raw = remove_retired_checkpoint_document_copies_locked(data_dir, selected)
+        removed += raw.removed
+        failures = list(raw.failures)
+        if raw.blocked_snapshot_ids is not None:
             try:
-                status = stat_or_none(documents, follow_symlinks=False)
-                if status is None or is_link_status(status) or not stat.S_ISDIR(status.st_mode):
+                children = _published_children(data_dir)
+            except (DatabaseUnavailableError, OSError) as exc:
+                failures.append(exc)
+                children = []
+            for child in children:
+                if child.name in raw.blocked_snapshot_ids:
                     continue
-                paths = json_documents.matching_data_paths(documents, selected)
-            except OSError as exc:
-                raise DatabaseUnavailableError(f"snapshot {child.name} cannot be listed") from exc
-            directories: set[Path] = set()
-            for path in paths:
-                if json_documents.is_snapshot_document_path(path):
-                    continue
-                copy = documents.joinpath(*path.split("/"))
-                remove_tree(copy, within=documents)
-                fsync_dir(copy.parent)
-                directories.add(copy.parent)
-                removed += 1
-            for directory in sorted(directories, key=lambda item: len(item.parts), reverse=True):
-                with suppress(OSError):
-                    directory.rmdir()
+                try:
+                    removed += _remove_retired_published_documents(child, selected)
+                except (DatabaseUnavailableError, OSError) as exc:
+                    failures.append(exc)
     # A finalizer can delete its private trees without the operation lock.
     # Clean them under its separate lease after the published snapshots.
-    removed += remove_retired_finalization_document_copies(data_dir, selected)
+    try:
+        removed += remove_retired_finalization_document_copies(data_dir, selected)
+    except (DatabaseUnavailableError, OSError) as exc:
+        failures.append(exc)
     if removed:
         _LOGGER.info("Deleted retired document copies from data snapshots (copies=%d)", removed)
+    if failures:
+        raise failures[0]
+    return removed
+
+
+def _remove_retired_published_documents(snapshot: Path, patterns: tuple[str, ...]) -> int:
+    documents = snapshot / DOCUMENTS_DIRECTORY_NAME
+    try:
+        status = stat_or_none(documents, follow_symlinks=False)
+        if status is None or is_link_status(status) or not stat.S_ISDIR(status.st_mode):
+            return 0
+        paths = json_documents.matching_data_paths(documents, patterns)
+    except OSError as exc:
+        raise DatabaseUnavailableError(f"snapshot {snapshot.name} cannot be listed") from exc
+    removed = 0
+    directories: set[Path] = set()
+    for path in paths:
+        if json_documents.is_snapshot_document_path(path):
+            continue
+        copy = documents.joinpath(*path.split("/"))
+        remove_tree(copy, within=documents)
+        fsync_dir(copy.parent)
+        directories.add(copy.parent)
+        removed += 1
+    for directory in sorted(directories, key=lambda item: len(item.parts), reverse=True):
+        with suppress(OSError):
+            directory.rmdir()
     return removed
 
 

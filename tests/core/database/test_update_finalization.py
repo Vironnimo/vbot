@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import sys
+from collections.abc import Iterator
 from contextlib import closing
 from itertools import count
 from pathlib import Path
@@ -43,7 +44,7 @@ from tests.core.database.database_test_support import (
 _SETTINGS = '{"format_version": 1, "theme": "dark"}\n'
 
 
-def _capture(data_dir: Path) -> UpdateSnapshot:
+def _capture(data_dir: Path, *, operation_id: str = "upd_deferred") -> UpdateSnapshot:
     spec = notes_spec(data_dir)
     with closing(open_database(spec)) as database:
         add_note(database, "before update")
@@ -53,7 +54,7 @@ def _capture(data_dir: Path) -> UpdateSnapshot:
         "DELETE FROM notes WHERE body <> 'before update'",
     )
     write_document(data_dir, "settings.json", _SETTINGS)
-    captured = capture_update_checkpoint(data_dir, operation_id="upd_deferred", specs=(spec,))
+    captured = capture_update_checkpoint(data_dir, operation_id=operation_id, specs=(spec,))
     assert captured is not None and captured.raw is True
     return captured
 
@@ -412,3 +413,71 @@ def test_damaged_checkpoint_metadata_does_not_keep_retired_document_copies(
     assert read_verified_manifest(data_dir, published)
     with pytest.raises(DatabaseCorruptError):
         finalization.finalize_update_snapshot(data_dir, captured.snapshot_id)
+
+
+@pytest.mark.parametrize(
+    "unreadable", ["checkpoint.json", "checkpoint-redactions.json", "workspace"]
+)
+def test_retired_document_purge_isolates_unreadable_checkpoint_evidence(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch, unreadable: str
+) -> None:
+    older_catalog = {
+        **json_documents.SNAPSHOT_DOCUMENTS,
+        "oauth_before_conversion": "oauth/*.json",
+    }
+    retired_path = "oauth/provider.json"
+    token = '{"access_token": "fixture"}\n'
+    with monkeypatch.context() as older_runtime:
+        older_runtime.setattr(json_documents, "SNAPSHOT_DOCUMENTS", older_catalog)
+        write_document(data_dir, retired_path, token)
+        blocked = _capture(data_dir)
+        _interrupt_after_publication(data_dir, blocked, monkeypatch)
+        other = _capture(data_dir, operation_id="upd_other")
+        _interrupt_after_publication(data_dir, other, monkeypatch)
+
+    raw_root = raw_update_work_root(data_dir)
+    root = snapshot_root(data_dir)
+    blocked_raw = raw_update_checkpoint_path(data_dir, blocked.snapshot_id)
+    blocked_copies = [
+        folder / "documents" / retired_path for folder in (blocked_raw, root / blocked.snapshot_id)
+    ]
+    other_copies = [
+        folder / "documents" / retired_path
+        for folder in (
+            raw_update_checkpoint_path(data_dir, other.snapshot_id),
+            root / other.snapshot_id,
+        )
+    ]
+    staging = snapshot_staging_path(root, "20261205T120000Z-deadbeef") / "documents"
+    write_document(staging, retired_path, token)
+    if unreadable == "checkpoint-redactions.json":
+        (blocked_raw / unreadable).write_text(
+            json.dumps({"format_version": 1, "snapshot_id": blocked.snapshot_id, "documents": {}}),
+            encoding="utf-8",
+        )
+    read_text = Path.read_text
+    iterdir = Path.iterdir
+
+    def read_record(path: Path, **kwargs) -> str:
+        if path == blocked_raw / unreadable:
+            raise PermissionError("test denial reading checkpoint evidence")
+        return read_text(path, **kwargs)
+
+    def list_directory(path: Path) -> Iterator[Path]:
+        if unreadable == "workspace" and path == raw_root:
+            raise PermissionError("test denial listing raw checkpoint inventory")
+        return iterdir(path)
+
+    with monkeypatch.context() as unavailable:
+        unavailable.setattr(Path, "read_text", read_record)
+        unavailable.setattr(Path, "iterdir", list_directory)
+        with pytest.raises((DatabaseUnavailableError, PermissionError)):
+            remove_retired_document_copies(data_dir, ("oauth/*.json",))
+
+    assert all(copy.is_file() for copy in blocked_copies)
+    assert [copy.is_file() for copy in other_copies] == [unreadable == "workspace"] * 2
+    assert not (staging / retired_path).exists()
+    assert remove_retired_document_copies(data_dir, ("oauth/*.json",)) == (
+        4 if unreadable == "workspace" else 2
+    )
+    assert all(not copy.exists() for copy in (*blocked_copies, *other_copies))
