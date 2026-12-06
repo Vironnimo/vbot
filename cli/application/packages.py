@@ -61,6 +61,7 @@ if TYPE_CHECKING:
     from cli.application._ntfs_revision import Revision
 
 MAX_ARCHIVE_BYTES = 4 * 1024**3
+RELEASE_STAGING_PREFIX = "release-"
 #: The persisted Access Mode and request-authentication contract this updater admits.
 SERVER_ACCESS_PROTOCOL = 1
 #: Shared startup and rollback contract, present from the first supported target.
@@ -641,7 +642,7 @@ def stage_package(
     staging.mkdir(parents=True, exist_ok=True)
     import tempfile
 
-    temporary = Path(tempfile.mkdtemp(prefix="release-", dir=staging))
+    temporary = Path(tempfile.mkdtemp(prefix=RELEASE_STAGING_PREFIX, dir=staging))
     try:
         with zipfile.ZipFile(archive) as bundle:
             members, size = zip_members(bundle)
