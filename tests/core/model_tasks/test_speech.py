@@ -821,7 +821,9 @@ async def test_speech_logs_provider_error_at_warning_without_traceback(
         _ProviderSttModelTasks() if operation == "transcribe" else _ProviderTtsModelTasks()
     )
     service = SpeechService(model_tasks, cast(Any, object()), tmp_path)
-    failing_client = _FailingProviderSpeechClient(ProviderError("rate limited"))
+    provider_error = ProviderError("rate limited", retryable=True)
+    provider_error.attempts_made = 3
+    failing_client = _FailingProviderSpeechClient(provider_error)
     failure = "Account removed" if preparation_failure else "rate limited"
 
     try:
@@ -832,12 +834,14 @@ async def test_speech_logs_provider_error_at_warning_without_traceback(
                 side_effect=ConfigError(failure) if preparation_failure else None,
             ),
             caplog.at_level(logging.WARNING, logger="vbot.speech"),
-            pytest.raises(SpeechExecutionError, match=failure),
+            pytest.raises(SpeechExecutionError, match=failure) as caught,
         ):
             if operation == "transcribe":
                 await service.transcribe(_wav_audio_bytes())
             else:
                 await service.synthesize("hello")
+        if operation == "synthesize" and not preparation_failure:
+            assert caught.value.retryable and caught.value.attempts_made == 3
     finally:
         await service.aclose()
 

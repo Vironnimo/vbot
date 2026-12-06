@@ -169,7 +169,8 @@ async def test_media_paths_the_rules_refuse_are_refused_before_generating(
     assert service.output_dir is None
 
 
-def test_music_profile_hides_reference_images_for_text_only_model(tmp_path: Path) -> None:
+@pytest.mark.asyncio
+async def test_music_profile_hides_reference_images_for_text_only_model(tmp_path: Path) -> None:
     registry = ToolRegistry()
     register_generate_music_tool(
         registry,
@@ -184,6 +185,13 @@ def test_music_profile_hides_reference_images_for_text_only_model(tmp_path: Path
 
     assert "source_images" not in json.dumps(definitions[0])
     assert contract.input_schema["properties"].get("source_images") is None
+    context = make_context(tmp_path, GENERATE_MUSIC_TOOL_NAME, input_contract=contract)
+    refused = await dispatch_as_executor(
+        registry, context, {"prompt": "A sunrise", "reference_images": "missing.png"}
+    )
+    assert refused["error"]["code"] == "invalid_arguments"
+    assert "Music generation model that accepts images" in refused["error"]["message"]
+    assert (await registry.dispatch(context, {"prompt": "A sunrise", "source_images": []}))["ok"]
 
 
 @pytest.mark.asyncio
@@ -232,7 +240,9 @@ async def test_music_tool_returns_local_artifact_facts(tmp_path: Path) -> None:
 async def test_video_tool_accepts_other_spellings_and_empty_options(tmp_path: Path) -> None:
     service = _VideoService(
         tmp_path / "video.mp4",
-        _profile("first_frame", "last_frame", "resolution", "duration", "aspect_ratio"),
+        _profile(
+            "first_frame", "last_frame", "resolution", "duration", "aspect_ratio", "generate_audio"
+        ),
     )
     registry = ToolRegistry()
     register_generate_video_tool(registry, service)
@@ -252,14 +262,35 @@ async def test_video_tool_accepts_other_spellings_and_empty_options(tmp_path: Pa
             "end_image": "end.png",
             "resolution": "",
             "duration_seconds": "6s",
-            "aspect_ratio": "9x16",
+            "aspect": "9x16",
+            "audio": False,
+            "muted": "yes",
             "output_directory": "clips",
         },
     )
 
     assert result["ok"] is True
     assert service.frame_paths == {"first_frame": start.resolve(), "last_frame": end.resolve()}
-    assert service.call_options == {"duration": 6, "aspect_ratio": "9:16"}
+    assert service.call_options == {"duration": 6, "aspect_ratio": "9:16", "generate_audio": False}
+    service.call_options = None
+    conflict = await dispatch_as_executor(
+        registry, context, {"prompt": "A river", "sound": True, "mute": True}
+    )
+    assert conflict["error"]["code"] == "invalid_arguments" and service.call_options is None
+    ratios = await dispatch_as_executor(
+        registry, context, {"prompt": "A river", "aspect_ratio": "9:16", "aspect": "16x9"}
+    )
+    assert ratios["error"]["code"] == "invalid_arguments" and service.call_options is None
+    service.profile = _profile()
+    definition = registry.provider_definitions(
+        [GENERATE_VIDEO_TOOL_NAME], profile_context=ToolDefinitionProfileContext(agent_id="agent")
+    )
+    [contract] = registry.contracts_for_provider_definitions(definition).values()
+    for choice in ({"with_audio": False}, {"mute": False}, {"aspect": "16:9"}):
+        refused = await dispatch_as_executor(
+            registry, replace(context, input_contract=contract), {"prompt": "A river", **choice}
+        )
+        assert refused["error"]["code"] == "invalid_arguments" and service.call_options is None
     assert service.output_dir == (tmp_path / "clips").resolve()
 
 
@@ -327,15 +358,17 @@ async def test_music_failures_report_what_happened_and_how_to_continue(tmp_path:
     register_generate_music_tool(registry, service)
     cover = write_image(tmp_path / "cover.png")
     limit = ProviderRateLimitError("Rate limited: 429 slow down")
-    limit.status_code = 429  # type: ignore[attr-defined]
-    try:
-        raise MusicExecutionError(str(limit)) from limit
-    except MusicExecutionError as error:
-        service.error = error
+    limit.status_code = 429
+    limit.attempts_made = 2
+    error = MusicExecutionError.from_provider(limit)
+    error.attempts_made = limit.attempts_made
+    error.__cause__ = limit
+    service.error = error
     result = await registry.dispatch(
         make_context(tmp_path, GENERATE_MUSIC_TOOL_NAME), {"prompt": "Dreamy synthwave"}
     )
     assert result["error"]["code"] == "provider_error"
+    assert result["error"]["retryable"] and result["error"]["attempts_made"] == 2
     assert result["error"]["message"] == (
         "The music-generation provider is limiting requests or its usage limit is reached "
         "(HTTP 429: slow down). Tell the user instead of repeating the call right away."
@@ -366,6 +399,7 @@ async def test_music_failures_report_what_happened_and_how_to_continue(tmp_path:
     "choices",
     [
         {"lyrics": "Hello"},
+        *({key: 1} for key in ("format", "output_format", "model", "provider", "seed", "quality")),
         {"instrumental": False, "duration": 30},
         {"voice": "baritone", "production": "lo-fi", "length_seconds": 45},
     ],
@@ -382,7 +416,7 @@ async def test_music_does_not_generate_without_requested_track_choices(
         {"prompt": "Dreamy synthwave", **choices},
     )
     assert result["error"]["code"] == "invalid_arguments"
-    assert all(field in result["error"]["message"] for field in ("prompt", *choices))
+    assert all(field in result["error"]["message"] for field in choices)
     assert service.output_dir is None
 
 

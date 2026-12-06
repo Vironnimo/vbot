@@ -748,23 +748,48 @@ _DIGEST = '{"_vbot_compacted_tool_result":true,"tool":"read"}'
         pytest.param(
             _content(
                 tool_success(
+                    {
+                        "artifact": {
+                            "path": "audio.wav",
+                            "media_type": "audio/wav",
+                            "size_bytes": 30,
+                        }
+                    },
+                    [
+                        {
+                            "kind": "speech",
+                            "id": "a1",
+                            "url": "/api/speech/artifacts/a1",
+                            "audience": "user",
+                        }
+                    ],
+                )
+            ),
+            (),
+            'artifact: {"path":"audio.wav","media_type":"audio/wav","size_bytes":30}',
+            id="speech-player-stays-off-the-model-wire",
+        ),
+        pytest.param(
+            _content(
+                tool_success(
                     {"artifact": {"kind": "speech", "id": "a1", "path": "audio.wav"}},
                     [{"kind": "speech", "id": "a1"}],
                 )
             ),
             (),
             'artifact: {"kind":"speech","id":"a1","path":"audio.wav"}',
-            id="speech-player-and-delivery-share-one-record",
+            id="historical-speech-record-rendered-once",
         ),
         pytest.param(
             _content(
                 tool_success(
                     {"artifact": {"kind": "speech", "id": "a1"}},
-                    [{"kind": "speech", "id": "a2"}],
+                    [{"kind": "speech", "id": "a2", "url": "/api/speech/artifacts/a2"}],
                 )
             ),
             (),
-            'artifact: {"kind":"speech","id":"a1"}\nartifacts: [{"kind":"speech","id":"a2"}]',
+            'artifact: {"kind":"speech","id":"a1"}\n'
+            'artifacts: [{"kind":"speech","id":"a2","url":"/api/speech/artifacts/a2"}]',
             id="distinct-speech-artifact-is-preserved",
         ),
         pytest.param(

@@ -565,7 +565,7 @@ class SpeechService:
                     target_ref.target,
                     exc,
                 )
-                raise SpeechExecutionError(str(exc)) from exc
+                raise SpeechExecutionError.from_provider(exc) from exc
             except Exception as exc:
                 _LOGGER.error("Speech synthesis failed", exc_info=True)
                 raise SpeechExecutionError(str(exc)) from exc

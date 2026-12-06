@@ -596,8 +596,12 @@ def _tool_call_summary(event: RunEvent) -> JsonObject:
             except ValueError:
                 result = None
         if isinstance(result, dict) and result.get("ok") is True:
-            data = result.get("data")
-            artifact = data.get("artifact") if isinstance(data, dict) else None
+            players = result.get("artifacts")
+            if isinstance(players, list) and players:
+                artifact = players[0]
+            else:
+                data = result.get("data")
+                artifact = data.get("artifact") if isinstance(data, dict) else None
             if (
                 isinstance(artifact, dict)
                 and artifact.get("kind") == "speech"

@@ -182,14 +182,20 @@ def outcome_unknown_message(*, task: str, product: str) -> str:
     )
 
 
-def output_failure_message(error: OutputDirectoryError | OutputWriteError, *, product: str) -> str:
+def output_failure_message(
+    error: OutputDirectoryError | OutputWriteError, *, product: str, explicit_dir: bool
+) -> str:
     """Say what was saved, why the folder failed, and the next call."""
     if isinstance(error, OutputDirectoryError):
         folder = model_path(error.directory)
+        next_step = (
+            "Pass another output_dir, or omit output_dir to use the default folder."
+            if explicit_dir
+            else "Pass a writable folder as output_dir."
+        )
         return (
             f"Nothing was generated. The output folder {folder} cannot be used: "
-            f"{error.reason}. Pass another output_dir, or omit output_dir to use the default "
-            "folder."
+            f"{error.reason}. {next_step}"
         )
     saved = (
         "Files saved before the failure: "

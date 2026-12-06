@@ -254,7 +254,17 @@ def render_tool_result_envelope(envelope: Mapping[str, Any]) -> str:
             if key not in {"code", "message"} and value is not None
         )
     if envelope["artifacts"] and not _speech_artifact_already_shown(envelope):
-        lines.append(_field("artifacts", envelope["artifacts"]))
+        artifacts = [
+            item
+            for item in envelope["artifacts"]
+            if not (
+                isinstance(item, dict)
+                and item.get("kind") == "speech"
+                and item.get("audience") == "user"
+            )
+        ]
+        if artifacts:
+            lines.append(_field("artifacts", artifacts))
     header = "\n".join(lines)
     if body is None:
         return header or _EMPTY_SUCCESS_TEXT
@@ -262,7 +272,7 @@ def render_tool_result_envelope(envelope: Mapping[str, Any]) -> str:
 
 
 def _speech_artifact_already_shown(envelope: Mapping[str, Any]) -> bool:
-    """Speech's delivery record carries the same audio metadata as its chat player."""
+    """Older speech results duplicated their player in the delivery record."""
     data = envelope["data"]
     artifact = data.get("artifact") if isinstance(data, Mapping) else None
     if not isinstance(artifact, dict) or artifact.get("kind") != "speech":

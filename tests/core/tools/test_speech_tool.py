@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from core.chat import ReplySurface
 from core.computers.ssh import SshDirectory
 from core.model_tasks import (
     SpeechConfigurationError,
@@ -23,7 +24,7 @@ from core.model_tasks.artifacts import OutputWriteError
 from core.model_tasks.speech_playback import SpeechPlaybackStore
 from core.model_tasks.speech_types import SpeechAudioChunk
 from core.permissions import BoundaryContext, PermissionBoundary, normalize_permission_rules
-from core.providers.errors import ProviderAuthError, ProviderContentRefusedError
+from core.providers.errors import ProviderAuthError, ProviderContentRefusedError, ProviderError
 from core.runs.run import RunExecutionOwner
 from core.tools.speech import (
     GENERATE_SPEECH_TOOL_NAME,
@@ -63,7 +64,12 @@ class _SpeechService:
             await on_audio(SpeechAudioChunk(audio=b"\x01\x00", sample_rate_hz=24_000))
         if self.after_audio is not None:
             await self.after_audio()
-        return SimpleNamespace(file_path=self._file_path, to_dict=lambda: dict(_ARTIFACT_PAYLOAD))
+        return SimpleNamespace(
+            file_path=self._file_path,
+            media_type="audio/mpeg",
+            size_bytes=5,
+            to_dict=lambda: dict(_ARTIFACT_PAYLOAD),
+        )
 
 
 async def _speak(
@@ -128,18 +134,22 @@ async def test_speech_is_returned_as_an_artifact_for_the_run(tmp_path: Path) -> 
         group_id="group",
     )
     # The UI-facing artifacts payload stays path-free; the WebUI renders from url.
-    assert result["artifacts"] == [_ARTIFACT_PAYLOAD]
+    assert result["artifacts"] == [{**_ARTIFACT_PAYLOAD, "audience": "user"}]
     # The model-facing copy carries the absolute file path for out-of-chat delivery.
-    assert result["data"] == {"artifact": {**_ARTIFACT_PAYLOAD, "path": model_path(audio_path)}}
+    assert result["data"] == {
+        "artifact": {"media_type": "audio/mpeg", "size_bytes": 5, "path": model_path(audio_path)}
+    }
     remote = await _speak(
         tmp_path,
         {"text": "hello", "autoplay": False},
         service,
         ssh_directory=SshDirectory("host", "/work"),
+        reply_surface=ReplySurface.tui(),
         emit_hook=emit,
     )
-    assert remote["data"] == {"artifact": {**_ARTIFACT_PAYLOAD, "autoplay": False}}
-    assert remote["artifacts"] == [remote["data"]["artifact"]]
+    assert remote["data"]["artifact"] == {"media_type": "audio/mpeg", "size_bytes": 5}
+    assert "SSH" in remote["data"]["note"] and "F8" in remote["data"]["note"]
+    assert remote["artifacts"] == [{**_ARTIFACT_PAYLOAD, "audience": "user", "autoplay": False}]
     assert len(events) == 1
     assert events[0][0] == "speech_playback"
     assert events[0][1]["tool_call_id"] == "tool-call"
@@ -160,21 +170,23 @@ async def test_restricted_speech_only_returns_a_readable_session_copy(tmp_path: 
     arguments = {"text": "Hello", "autoplay": False}
     result = await _speak(tmp_path, arguments, service, permissions=boundary)
     audio_copy = Path(result["data"]["artifact"]["path"])
-    assert result["data"]["artifact"]["autoplay"] is False
+    assert result["artifacts"][0]["autoplay"] is False
     assert audio_copy != audio
     assert audio_copy.read_bytes() == audio.read_bytes()
 
     unavailable = await _speak(tmp_path, arguments, service, permissions=boundary, data_root=audio)
-    assert unavailable["artifacts"] == [{**_ARTIFACT_PAYLOAD, "autoplay": False}]
-    assert unavailable["data"]["artifact"] == unavailable["artifacts"][0]
+    assert unavailable["artifacts"] == [
+        {**_ARTIFACT_PAYLOAD, "audience": "user", "autoplay": False}
+    ]
+    assert unavailable["data"]["artifact"] == {"media_type": "audio/mpeg", "size_bytes": 5}
     assert "path" not in unavailable["data"]["artifact"]
     assert "web chat" in unavailable["data"]["note"]
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("cancel", [False, True])
+@pytest.mark.parametrize("ending", ["failed", "cancelled", "storage"])
 async def test_interrupted_speech_terminates_playback_without_a_completed_artifact(
-    tmp_path: Path, cancel: bool
+    tmp_path: Path, ending: str
 ) -> None:
     service = _SpeechService(tmp_path / "unused.mp3")
     playbacks = []
@@ -185,12 +197,14 @@ async def test_interrupted_speech_terminates_playback_without_a_completed_artifa
         playbacks.append(playback)
 
     async def fail() -> None:
-        if cancel:
+        if ending == "cancelled":
             raise asyncio.CancelledError
+        if ending == "storage":
+            raise OutputWriteError(tmp_path, "the disk is full")
         raise SpeechExecutionError("synthesis interrupted")
 
     service.after_audio = fail
-    if cancel:
+    if ending == "cancelled":
         with pytest.raises(asyncio.CancelledError):
             await _speak(tmp_path, {"text": "hello"}, service, emit_hook=emit)
     else:
@@ -199,10 +213,15 @@ async def test_interrupted_speech_terminates_playback_without_a_completed_artifa
         assert result["artifacts"] == []
         assert result["error"]["retryable"] is False
         assert "played" in result["error"]["message"]
-        assert "synthesis interrupted" in result["error"]["message"]
+        if ending == "storage":
+            assert result["error"]["code"] == "output_write_failed"
+            assert "disk is full" in result["error"]["message"]
+            assert "confirm" in result["error"]["message"]
+        else:
+            assert "synthesis interrupted" in result["error"]["message"]
     playback = playbacks[0]
     frames = [frame async for frame in playback.frames()]
-    assert frames[-1][8:] == (b"cancelled" if cancel else b"failed")
+    assert frames[-1][8:] == (b"cancelled" if ending == "cancelled" else b"failed")
 
 
 @pytest.mark.asyncio
@@ -249,15 +268,38 @@ async def test_file_only_speech_returns_a_manual_recording_without_starting_play
 
     assert service.spoken == "Hello"
     assert result["data"]["artifact"] == {
-        **_ARTIFACT_PAYLOAD,
-        "autoplay": False,
+        "media_type": "audio/mpeg",
+        "size_bytes": 5,
         "path": model_path(audio),
     }
-    assert result["artifacts"] == [{**_ARTIFACT_PAYLOAD, "autoplay": False}]
+    assert result["artifacts"] == [{**_ARTIFACT_PAYLOAD, "audience": "user", "autoplay": False}]
 
 
-def _provider_failure(cause: Exception) -> SpeechExecutionError:
-    error = SpeechExecutionError(str(cause))
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "surface",
+    [
+        ReplySurface.tui(),
+        ReplySurface.channel(
+            platform="telegram", platform_display_name="Telegram", channel_id="voice"
+        ),
+    ],
+)
+async def test_speech_explains_delivery_outside_web_chat(
+    tmp_path: Path, surface: ReplySurface
+) -> None:
+    result = await _speak(
+        tmp_path, {"text": "Hello"}, _SpeechService(tmp_path / "speech.mp3"), reply_surface=surface
+    )
+    assert result["data"]["artifact"]["path"] == model_path(tmp_path / "speech.mp3")
+    guidance = "F8" if surface.kind == "tui" else "channel_send"
+    assert guidance in result["data"]["note"]
+
+
+def _provider_failure(cause: ProviderError) -> SpeechExecutionError:
+    cause.attempts_made = 3
+    error = SpeechExecutionError.from_provider(cause)
+    error.attempts_made = cause.attempts_made
     error.__cause__ = cause
     return error
 
@@ -266,6 +308,15 @@ def _provider_failure(cause: Exception) -> SpeechExecutionError:
 @pytest.mark.parametrize(
     ("arguments", "error", "expected"),
     [
+        *(
+            pytest.param(
+                {"text": "hello", field: "1"},
+                None,
+                {"code": "invalid_arguments", "message": [field]},
+                id=field,
+            )
+            for field in ("provider", "pitch", "rate", "speaking_rate", "style", "tone")
+        ),
         pytest.param(
             {"text": "hello", "voice_id": "nova"},
             None,
@@ -328,7 +379,7 @@ def _provider_failure(cause: Exception) -> SpeechExecutionError:
             ),
             {
                 "code": "provider_outcome_unknown",
-                "message": ["speech-op", "billed", "recording"],
+                "message": ["billed", "recording"],
                 "retryable": False,
             },
             id="outcome-unknown",
@@ -344,6 +395,16 @@ def _provider_failure(cause: Exception) -> SpeechExecutionError:
                 "retryable": False,
             },
             id="credentials",
+        ),
+        pytest.param(
+            {"text": "hello"},
+            _provider_failure(ProviderError("503 unavailable", retryable=True)),
+            {
+                "code": "speech_error",
+                "message": ["3 times", "instead of repeating"],
+                "retryable": True,
+            },
+            id="exhausted-provider-retries",
         ),
         pytest.param(
             {"text": "hello"},
@@ -387,4 +448,7 @@ async def test_refused_and_failed_calls_say_what_happened(
     assert result["error"]["code"] == expected["code"]
     assert result["error"].get("retryable") == expected.get("retryable")
     assert all(part in result["error"]["message"] for part in expected["message"])
+    if isinstance(error, SpeechExecutionError) and error.attempts_made:
+        assert result["error"]["attempts_made"] == error.attempts_made
+    assert "speech-op" not in result["error"]["message"]
     assert service.spoken is None

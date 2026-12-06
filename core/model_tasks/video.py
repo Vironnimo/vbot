@@ -372,7 +372,7 @@ class VideoService:
             except ProviderOutcomeUnknownError as exc:
                 raise VideoOutcomeUnknownError(str(exc), operation_key=exc.operation_key) from exc
             except VBotError as exc:
-                raise VideoExecutionError(str(exc)) from exc
+                raise VideoExecutionError.from_provider(exc) from exc
 
         return await self._resolver.execute(TASK_VIDEO_GENERATION, execute)
 

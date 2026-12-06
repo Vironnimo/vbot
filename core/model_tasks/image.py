@@ -436,7 +436,7 @@ class ImageService:
                     _safe_target_label(target_ref),
                     safe_error,
                 )
-                raise ImageExecutionError(safe_error) from exc
+                raise ImageExecutionError.from_provider(exc, message=safe_error) from exc
             except Exception as exc:
                 safe_error = _safe_error_text(exc, target_ref)
                 _LOGGER.error(
@@ -628,11 +628,7 @@ class ImageService:
                 if isinstance(exc, ProviderContentRefusedError):
                     reason = _safe_error_text(exc.reason, target_ref) if exc.reason else None
                     raise ImageAnalysisRefusedError(reason) from exc
-                raise ImageExecutionError(
-                    safe_error,
-                    retryable=bool(getattr(exc, "retryable", False)),
-                    attempts_made=_attempts_made(exc),
-                ) from exc
+                raise ImageExecutionError.from_provider(exc, message=safe_error) from exc
             finally:
                 if adapter is not None:
                     await _close_adapter_safely(adapter, target_ref)
@@ -793,13 +789,6 @@ def _write_image_batch(result: ImageGenerationResult, directory: Path) -> tuple[
             saved = tuple(artifact.file_path for artifact in artifacts)
             raise OutputWriteError(exc.directory, exc.reason, saved=saved) from exc
     return tuple(artifacts)
-
-
-def _attempts_made(error: VBotError) -> int | None:
-    attempts_made = getattr(error, "attempts_made", None)
-    if isinstance(attempts_made, bool) or not isinstance(attempts_made, int):
-        return None
-    return attempts_made if attempts_made > 0 else None
 
 
 def _set_analysis_debug_context(

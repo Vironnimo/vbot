@@ -46,8 +46,8 @@ _SPEECH_ARTIFACT = OwnerWorkerPools[Path](name="speech_artifact", max_workers=1)
 
 GENERATE_SPEECH_TOOL_NAME = "generate_speech"
 GENERATE_SPEECH_TOOL_DESCRIPTION = (
-    "Convert text to a speech recording. By default the web chat plays it aloud "
-    "and can start before the call finishes."
+    "Convert text to a speech recording. The web chat plays it aloud by default, "
+    "sometimes before the call finishes."
 )
 GENERATE_SPEECH_TOOL_PARAMETERS: JsonObject = {
     "type": "object",
@@ -106,6 +106,12 @@ _SPEECH_OPTIONS = frozenset(
         "voice",
         "voiceid",
         "speed",
+        "provider",
+        "pitch",
+        "rate",
+        "speakingrate",
+        "style",
+        "tone",
         "format",
         "responseformat",
         "audioformat",
@@ -167,14 +173,13 @@ def _speech_failure(
         code = error.code
         message = (
             "No complete recording was returned. The provider could have completed or billed "
-            f"the request (operation key {error.operation_key}). Ask the user whether to "
+            "the request. Ask the user whether to "
             "generate the speech again at possible additional cost."
         )
     elif isinstance(error, OutputWriteError):
         code = error.code
         message = (
-            f"The speech was generated, but saving the recording failed because {error.reason}. "
-            "Tell the user to fix audio storage before generating it again."
+            f"The speech was generated, but saving the recording failed because {error.reason}."
         )
     elif playback_announced:
         message = f"No complete recording was returned ({provider_detail(error)})."
@@ -191,14 +196,20 @@ def _speech_failure(
         message = str(error)
     if playback_announced:
         message += " The web chat could already have played part of the speech."
-        if not isinstance(error, SpeechOutcomeUnknownError):
+        if not isinstance(error, (SpeechOutcomeUnknownError, OutputWriteError)):
             message += " Ask the user whether to start the speech again."
+    if isinstance(error, OutputWriteError):
+        message += (
+            " Ask the user to fix audio storage and confirm whether to generate the speech again."
+            if playback_announced
+            else " Tell the user to fix audio storage before generating it again."
+        )
     retryable = (
         not playback_announced
         and not isinstance(error, SpeechOutcomeUnknownError)
         and bool(getattr(error, "retryable", False))
     )
-    return tool_failure(code, message, retryable=retryable)
+    return tool_failure(code, message, retryable=retryable, attempts_made=error.attempts_made)
 
 
 def make_generate_speech_handler(speech_service: Any):
@@ -263,36 +274,51 @@ def make_generate_speech_handler(speech_service: Any):
             if playback is not None:
                 playback.finish()
 
-        # The model-facing data carries the audio file's absolute path so the agent
-        # can deliver it outside the web chat (e.g. channel_send); the UI-facing
-        # artifacts payload stays path-free — the WebUI renders from `url`.
-        artifact_payload = artifact.to_dict()
+        player = {**artifact.to_dict(), "audience": "user"}
         if not autoplay:
-            artifact_payload["autoplay"] = False
+            player["autoplay"] = False
+        recording: JsonObject = {
+            "media_type": artifact.media_type,
+            "size_bytes": artifact.size_bytes,
+        }
+        data: JsonObject = {"artifact": recording}
+        missing_path = ""
         if context.ssh_directory is not None:
-            return tool_success({"artifact": artifact_payload}, artifacts=[artifact_payload])
-        audio = Path(artifact.file_path)
-        if context.permissions.restricted:
-            # The shared audio store is no place a restricted Session may read.
-            owner = artifact_owner(context.project_id, context.agent_id, context.session_id)
-            session_audio = await _SPEECH_ARTIFACT.for_owner(audio).run(
-                _session_audio, audio, context.data_root, owner
-            )
-            if session_audio is None:
-                return tool_success(
-                    {
-                        "artifact": artifact_payload,
-                        "note": "The recording is available in the web chat. This Session "
-                        "could not make a copy for its file tools.",
-                    },
-                    artifacts=[artifact_payload],
+            missing_path = "This SSH Session cannot access the recording's server file."
+        else:
+            server_audio = Path(artifact.file_path)
+            if context.permissions.restricted:
+                owner = artifact_owner(context.project_id, context.agent_id, context.session_id)
+                audio = await _SPEECH_ARTIFACT.for_owner(server_audio).run(
+                    _session_audio, server_audio, context.data_root, owner
                 )
-            audio = session_audio
-        file_path = model_path(audio)
-        return tool_success(
-            {"artifact": {**artifact_payload, "path": file_path}},
-            artifacts=[artifact_payload],
-        )
+            else:
+                audio = server_audio
+            if audio is None:
+                missing_path = "This Session could not make a copy for its file tools."
+            else:
+                recording["path"] = model_path(audio)
+
+        surface = context.reply_surface
+        notes = [missing_path] if missing_path else []
+        if surface is not None and surface.kind == "tui":
+            notes.append(
+                "The terminal does not play audio. The user can download the recording "
+                "from Files (F8)."
+            )
+        elif surface is not None and surface.kind == "channel":
+            notes.append(f"The recording was not sent to {surface.platform_display_name}.")
+            if not missing_path and context.can_call("channel_send"):
+                notes.append(
+                    "To deliver it here, pass the returned path in channel_send.file_paths."
+                )
+            else:
+                notes.append("The user can open the recording in the web chat.")
+        elif missing_path:
+            notes.append("The user can open the recording in the web chat.")
+        if notes:
+            data["note"] = " ".join(notes)
+        return tool_success(data, artifacts=[player])
 
     return handler
 

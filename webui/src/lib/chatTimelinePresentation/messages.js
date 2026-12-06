@@ -377,7 +377,12 @@ function speechArtifactFromEnvelope(rawResult) {
   if (!isPlainObject(result) || result.ok !== true) {
     return null;
   }
-  const artifact = result.data?.artifact;
+  const artifact =
+    (Array.isArray(result.artifacts) &&
+      result.artifacts.find(
+        (item) => item?.kind === 'speech' && typeof item.url === 'string',
+      )) ||
+    result.data?.artifact;
   if (
     !isPlainObject(artifact) ||
     artifact.kind !== 'speech' ||

@@ -19,6 +19,7 @@ from core.model_tasks.artifacts import (
 )
 from core.model_tasks.constants import TASK_MUSIC_GENERATION
 from core.model_tasks.image import load_image_inputs_async
+from core.model_tasks.image_profile import unsupported_reference_message
 from core.model_tasks.model_tasks import TaskModelTargetRef, model_supports_task
 from core.model_tasks.music_types import MusicGenerationResult
 from core.model_tasks.task_execution import (
@@ -135,12 +136,7 @@ class MusicService:
             try:
                 model = self._validated_model(target_ref)
                 if source_paths and "image" not in model.capabilities.input_modalities:
-                    raise MusicOptionError(
-                        "Nothing was generated. The configured music model does not accept "
-                        "source_images. If the images are required, ask the user to choose a "
-                        "Music generation model that accepts images. Omit source_images only "
-                        "for a track based on the prompt alone."
-                    )
+                    raise MusicOptionError(unsupported_reference_message("music", "source_images"))
             except (MusicConfigurationError, MusicOptionError) as exc:
                 raise TaskCandidateMismatchError(exc) from exc
 
@@ -172,7 +168,7 @@ class MusicService:
             except ProviderOutcomeUnknownError as exc:
                 raise MusicOutcomeUnknownError(str(exc), operation_key=exc.operation_key) from exc
             except VBotError as exc:
-                raise MusicExecutionError(str(exc)) from exc
+                raise MusicExecutionError.from_provider(exc) from exc
 
         return await self._resolver.execute(TASK_MUSIC_GENERATION, execute)
 

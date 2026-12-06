@@ -366,19 +366,22 @@ async def test_generate_logs_provider_error_at_warning_without_traceback(
     """A provider :class:`ProviderError` (a VBotError) logs at warning, no traceback."""
 
     service = ImageService(_ProviderModelTasks(), cast(Any, object()))
-    failing_client = _FailingProviderImageClient(ProviderError("rate limited"))
+    provider_error = ProviderError("rate limited", retryable=True)
+    provider_error.attempts_made = 3
+    failing_client = _FailingProviderImageClient(provider_error)
 
     with (
         patch(
             "core.model_tasks.image_providers.ProviderImageClient.from_runtime",
             return_value=failing_client,
-            side_effect=ProviderError("rate limited") if phase == "preparation" else None,
+            side_effect=provider_error if phase == "preparation" else None,
         ),
         caplog.at_level(logging.WARNING, logger="vbot.image"),
-        pytest.raises(ImageExecutionError, match="rate limited"),
+        pytest.raises(ImageExecutionError, match="rate limited") as caught,
     ):
         await service.generate("a cat")
 
+    assert caught.value.retryable and caught.value.attempts_made == 3
     relevant = [r for r in caplog.records if "Image generation failed" in r.getMessage()]
     assert relevant, "expected a log record for the failed image generation"
     assert all(r.levelno == logging.WARNING for r in relevant)
@@ -421,9 +424,9 @@ async def test_generate_preserves_unknown_provider_outcome(
     caplog: Any,
 ) -> None:
     service = ImageService(_ProviderModelTasks(), cast(Any, object()))
-    failing_client = _FailingProviderImageClient(
-        ProviderOutcomeUnknownError("request may have completed", operation_key="image-op")
-    )
+    unknown = ProviderOutcomeUnknownError("request may have completed", operation_key="image-op")
+    unknown.attempts_made = 3
+    failing_client = _FailingProviderImageClient(unknown)
 
     with (
         patch(
@@ -437,6 +440,7 @@ async def test_generate_preserves_unknown_provider_outcome(
 
     assert exc_info.value.code == "provider_outcome_unknown"
     assert exc_info.value.operation_key == "image-op"
+    assert exc_info.value.attempts_made == 3 and not exc_info.value.retryable
     assert caplog.records
 
 
