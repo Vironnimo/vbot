@@ -124,7 +124,9 @@ def session_histories(database: Path) -> Iterator[list[HistoryCall]]:
                 name=row["name"],
                 ok=None if row["result_ok"] is None else bool(row["result_ok"]),
                 error_code=row["error_code"],
-                arguments_json=decode_payload(row["arguments_json"], row["arguments_zstd"]),
+                arguments_json=decode_payload(
+                    row["arguments_json"], row["arguments_zstd"], placeholder="{}"
+                ),
                 result=decode_payload(row["result"], row["result_zstd"]),
             )
             if current and current[-1].session_key != call.session_key:

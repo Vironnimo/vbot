@@ -78,6 +78,8 @@ async def test_compressed_payloads_keep_history_and_materialized_forks_exact(
         },
     )
     assert session.load() == [assistant, tool]
+    inspection = manager.inspection_page(session.address)
+    assert inspection["entries"][-1]["arguments"].startswith('{"body":"Wiederholbarer Text')
     with closing(sqlite3.connect(manager._store.path)) as connection:
         assert (
             connection.execute(
@@ -235,16 +237,17 @@ def test_sql_payload_error_scopes_the_failure_to_its_connection() -> None:
 
 
 @pytest.mark.parametrize(
-    ("table", "column"),
+    ("table", "column", "damage"),
     [
-        ("entry_text", "content_zstd"),
-        ("assistant_reasoning", "reasoning_zstd"),
-        ("tool_call_payloads", "arguments_json_zstd"),
-        ("tool_call_payloads", "display_json_zstd"),
+        ("entry_text", "content", "frame"),
+        ("entry_text", "content", "placeholder"),
+        ("assistant_reasoning", "reasoning", "frame"),
+        ("tool_call_payloads", "arguments_json", "frame"),
+        ("tool_call_payloads", "display_json", "frame"),
     ],
 )
 def test_damaged_payloads_fail_public_session_reads_as_canonical_corruption(
-    manager: ChatSessionManager, table: str, column: str
+    manager: ChatSessionManager, table: str, column: str, damage: str
 ) -> None:
     session = manager.create("coder")
     assistant = ChatMessage.assistant(
@@ -264,12 +267,19 @@ def test_damaged_payloads_fail_public_session_reads_as_canonical_corruption(
         )
     )
     with closing(sqlite3.connect(manager._store.path)) as connection:
-        (frame,) = connection.execute(
-            f"SELECT {column} FROM {table} WHERE {column} IS NOT NULL"
-        ).fetchone()
-        connection.execute(
-            f"UPDATE {table} SET {column} = ? WHERE {column} IS NOT NULL", (frame[:-1],)
-        )
+        compressed = f"{column}_zstd"
+        if damage == "frame":
+            (frame,) = connection.execute(
+                f"SELECT {compressed} FROM {table} WHERE {compressed} IS NOT NULL"
+            ).fetchone()
+            connection.execute(
+                f"UPDATE {table} SET {compressed} = ? WHERE {compressed} IS NOT NULL",
+                (frame[:-1],),
+            )
+        else:
+            connection.execute(
+                f"UPDATE {table} SET {column} = ? WHERE {compressed} IS NOT NULL", ("{}",)
+            )
         connection.commit()
     with pytest.raises(SessionStoreCorruptError) as failure:
         session.load()

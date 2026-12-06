@@ -251,7 +251,9 @@ def _record(row: sqlite3.Row, outcome: sqlite3.Row) -> CallRecord:
         error_code=row["error_code"] or row["rejection_code"],
         error_message=message,
         data_status=outcome["data_status"] if isinstance(outcome["data_status"], str) else None,
-        arguments_json=cast("str", decode_payload(row["arguments_json"], row["arguments_zstd"])),
+        arguments_json=cast(
+            "str", decode_payload(row["arguments_json"], row["arguments_zstd"], placeholder="{}")
+        ),
         session=row["session_key"],
         run=row["run_key"],
         seq=row["seq"],

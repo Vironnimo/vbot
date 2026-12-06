@@ -229,8 +229,9 @@ def _session_text(row: sqlite3.Row, name: str) -> str | None:
         ) from error
     invalid = "Stored compressed Session text is invalid."
     # Match the runtime's single checksummed frame format without importing vBot.
+    placeholder = "{}" if name == "arguments_json" else None
     if (
-        plain not in (None, "{}")
+        plain != placeholder
         or not isinstance(frame, bytes)
         or len(frame) < 5
         or not frame.startswith(_ZSTD_MAGIC)

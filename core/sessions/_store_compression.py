@@ -56,12 +56,16 @@ def pack_payload(
     return placeholder, frame
 
 
-def decode_payload(text: str | None, frame: bytes | None) -> str | None:
+def decode_payload(
+    text: str | None, frame: bytes | None, *, placeholder: str | None = None
+) -> str | None:
     """Read legacy text or a complete, checked frame, preserving NULL and empty text."""
     if frame is None:
         return text
-    if text not in (None, "{}"):
-        raise SessionStoreCorruptError("a compressed Session payload also has its original text")
+    if text != placeholder:
+        raise SessionStoreCorruptError(
+            "a compressed Session payload has an invalid text placeholder"
+        )
     if (
         not isinstance(frame, bytes)
         or len(frame) < 5
@@ -86,9 +90,11 @@ def register_session_text(connection: sqlite3.Connection) -> None:
     """Make canonical payload text available to SQLite JSON, search and prefix readers."""
     identity = id(connection)
 
-    def session_text(text: str | None, frame: bytes | None) -> str | None:
+    def session_text(
+        text: str | None, frame: bytes | None, placeholder: str | None = None
+    ) -> str | None:
         try:
-            return decode_payload(text, frame)
+            return decode_payload(text, frame, placeholder=placeholder)
         except SessionStoreCorruptError:
             scope = _SQL_READ.get()
             if scope is not None and scope[0] == identity:
@@ -96,6 +102,7 @@ def register_session_text(connection: sqlite3.Connection) -> None:
             raise
 
     connection.create_function("session_text", 2, session_text, deterministic=True)
+    connection.create_function("session_text", 3, session_text, deterministic=True)
 
 
 @contextmanager
@@ -186,7 +193,7 @@ def compress_legacy_batch(
                 placeholder = "{}" if field == "arguments_json" else None
                 plain, frame = pack_payload(text, placeholder=placeholder)
                 if frame is not None:
-                    if decode_payload(plain, frame) != text:
+                    if decode_payload(plain, frame, placeholder=placeholder) != text:
                         raise SessionStoreCorruptError(
                             "Session compression did not preserve the payload"
                         )

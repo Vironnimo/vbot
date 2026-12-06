@@ -183,7 +183,7 @@ def _entry(
             "WITH payload AS MATERIALIZED ("
             "SELECT c.call_key, c.name, c.status, c.result_ok, c.error_code, c.duration_ms, "
             "session_text(t.content, t.content_zstd) AS content, "
-            "session_text(p.arguments_json, p.arguments_json_zstd) AS arguments_json, "
+            "session_text(p.arguments_json, p.arguments_json_zstd, '{}') AS arguments_json, "
             "session_text(p.display_json, p.display_json_zstd) AS display_json "
             "FROM tool_calls c LEFT JOIN tool_call_payloads p ON p.call_key=c.call_key "
             "LEFT JOIN entry_text t ON t.entry_key=c.result_entry_key WHERE c.result_entry_key=?) "
@@ -252,7 +252,8 @@ def _entry(
         calls = connection.execute(
             "SELECT c.name, CASE WHEN NOT ? AND c.result_entry_key IS NULL THEN c.status "
             "ELSE 'unresolved' END AS status, "
-            "substr(session_text(p.arguments_json, p.arguments_json_zstd), 1, 201) AS arguments "
+            "substr(session_text(p.arguments_json, p.arguments_json_zstd, '{}'), 1, 201) "
+            "AS arguments "
             "FROM tool_calls c LEFT JOIN tool_call_payloads p ON p.call_key=c.call_key "
             f"WHERE c.entry_key=? AND NOT EXISTS ({visible_result[0]}) "
             "ORDER BY c.ordinal LIMIT 21",
