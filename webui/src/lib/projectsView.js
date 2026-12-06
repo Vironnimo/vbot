@@ -6,7 +6,7 @@ export {
   PROJECT_THINKING_EFFORT_NO_DEFAULT,
   PROJECT_THINKING_EFFORT_OPTIONS,
   projectTeamToolNames,
-  buildSkillToggleSections,
+  buildProjectSkillRows,
   hasManageChanges,
   hasProjectLocation,
   buildDefaultAgentOptions,

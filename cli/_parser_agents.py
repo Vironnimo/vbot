@@ -720,18 +720,6 @@ def _add_project_instruction_arguments(
 
 def _add_project_capability_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
-        "--enabled-bundled-skills",
-        nargs="*",
-        metavar="<skill>",
-        help="Replace the bundled Skill allowlist; empty disables all bundled Skills",
-    )
-    parser.add_argument(
-        "--enabled-global-skills",
-        nargs="*",
-        metavar="<skill>",
-        help="Replace the global Skill allowlist; empty disables all global Skills",
-    )
-    parser.add_argument(
         "--disabled-project-skills",
         nargs="*",
         metavar="<skill>",

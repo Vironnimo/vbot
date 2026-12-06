@@ -68,11 +68,7 @@ async def _vbot_state(tmp_path: Path, *agents: str, **fields: Any) -> tuple[Simp
     "skill_lists",
     [
         {},
-        {
-            "skills_bundled_enabled": ["pdf"],
-            "skills_global_enabled": ["project-workflow"],
-            "skills_project_disabled": ["debugging"],
-        },
+        {"skills_project_disabled": ["debugging"]},
     ],
     ids=["default-skills", "explicit-skills"],
 )
@@ -102,10 +98,11 @@ async def test_add_creates_the_project_with_seeded_defaults_and_a_scan_preview(
     assert project["auto_load"] == []
     assert project["instruction_status"] == {"main_file": "CLAUDE.md", "missing": []}
     assert "allowed_tools" not in project
+    assert "skills_bundled_enabled" not in project
+    assert "skills_global_enabled" not in project
     persisted = state.runtime.projects.get("vbot")
-    for field in ("skills_bundled_enabled", "skills_global_enabled", "skills_project_disabled"):
-        assert project[field] == skill_lists.get(field, [])
-        assert getattr(persisted, field) == skill_lists.get(field, [])
+    assert project["skills_project_disabled"] == skill_lists.get("skills_project_disabled", [])
+    assert persisted.skills_project_disabled == skill_lists.get("skills_project_disabled", [])
     assert project["default_temperature"] == 0.4
     assert project["default_thinking_effort"] == "high"
     assert project["context_commands"] == ["git --no-optional-locks status --short --branch"]
@@ -379,15 +376,16 @@ async def test_add_detects_mixed_sources(tmp_path: Path) -> None:
             "sources",
         ),
         ("project.add", {"cwd": "{fresh}", "default_temperature": 3.0}, "invalid_request", ""),
+        # Bundled and global vBot Skills are not Project fields.
         (
             "project.add",
-            {"cwd": "{fresh}", "skills_bundled_enabled": "pdf"},
+            {"cwd": "{fresh}", "skills_bundled_enabled": ["pdf"]},
             "invalid_request",
             "skills_bundled_enabled",
         ),
         (
             "project.add",
-            {"cwd": "{fresh}", "skills_global_enabled": [7]},
+            {"cwd": "{fresh}", "skills_global_enabled": ["deploy"]},
             "invalid_request",
             "skills_global_enabled",
         ),
@@ -467,17 +465,9 @@ async def test_a_refused_project_request_leaves_the_projects_unchanged(
         ),
         pytest.param({"display_name": None}, {"display_name": "vbot"}, id="clear-display-name"),
         pytest.param(
-            {
-                "skills_bundled_enabled": ["frontend-design"],
-                "skills_global_enabled": ["pdf"],
-                "skills_project_disabled": ["debugging"],
-            },
-            {
-                "skills_bundled_enabled": ["frontend-design"],
-                "skills_global_enabled": ["pdf"],
-                "skills_project_disabled": ["debugging"],
-            },
-            id="skill-whitelist",
+            {"skills_project_disabled": ["debugging"]},
+            {"skills_project_disabled": ["debugging"]},
+            id="skill-selection",
         ),
         pytest.param(
             {"default_temperature": 0.2, "default_top_p": 0.9, "default_thinking_effort": "low"},
@@ -546,11 +536,11 @@ async def test_project_set_reports_a_committed_update_when_the_preview_cannot_be
     [
         pytest.param({"default_model": "openai/gpt-mini"}, ["projects"], id="unrelated-field"),
         pytest.param(
-            {"skills_global_enabled": ["pdf"]}, ["projects", "skills"], id="skill-whitelist"
+            {"skills_project_disabled": ["debugging"]}, ["projects", "skills"], id="skill-selection"
         ),
         # The display name labels the Project's Skills in the inventory.
         pytest.param({"display_name": "Renamed"}, ["projects", "skills"], id="skill-origin"),
-        pytest.param({"skills_global_enabled": []}, ["projects"], id="unchanged-skill-field"),
+        pytest.param({"skills_project_disabled": []}, ["projects"], id="unchanged-skill-field"),
     ],
 )
 async def test_set_invalidates_the_skill_inventory_only_when_a_skill_field_changes(
@@ -795,16 +785,12 @@ async def test_show_reloads_skills_and_reports_the_editor_skill_pool(tmp_path: P
     state.runtime.reload_skills_async = reload_skills_async
     refreshed: list[Any] = []
     state.runtime.refresh_project_skills = refreshed.append
-    # The Skill runtime owns the classification (shadowing, global vs. bundled);
-    # the editor response projects each group to name and description.
-    state.runtime.project_skill_pool = lambda _project_id: {
-        "project": [
-            SimpleNamespace(name="glossary", description="Maintain the glossary."),
-            SimpleNamespace(name="refactoring", description="Refactor code safely."),
-        ],
-        "global": [SimpleNamespace(name="deploy", description="Deploy the app.")],
-        "bundled": [SimpleNamespace(name="pdf", description="Work with PDFs.")],
-    }
+    # The Skill runtime supplies the Project's own Skills; the editor response
+    # projects each entry to name and description.
+    state.runtime.project_skill_pool = lambda _project_id: [
+        SimpleNamespace(name="glossary", description="Maintain the glossary."),
+        SimpleNamespace(name="refactoring", description="Refactor code safely."),
+    ]
 
     result = await rpc_result(state, "project.show", project_id="vbot")
 
@@ -812,14 +798,10 @@ async def test_show_reloads_skills_and_reports_the_editor_skill_pool(tmp_path: P
     # without a restart, and rescans the Project's own Skills from its Sources.
     assert reload_calls == [True]
     assert [project.project_id for project in refreshed] == ["vbot"]
-    assert result["scan"]["skills"] == {
-        "project": [
-            {"name": "glossary", "description": "Maintain the glossary."},
-            {"name": "refactoring", "description": "Refactor code safely."},
-        ],
-        "bundled": [{"name": "pdf", "description": "Work with PDFs."}],
-        "global": [{"name": "deploy", "description": "Deploy the app."}],
-    }
+    assert result["scan"]["skills"] == [
+        {"name": "glossary", "description": "Maintain the glossary."},
+        {"name": "refactoring", "description": "Refactor code safely."},
+    ]
 
 
 @pytest.mark.asyncio
@@ -1023,9 +1005,8 @@ async def test_project_skill_cache_follows_settings_and_repo_changes(tmp_path: P
             "project.set",
             project_id="p",
             skills_project_disabled=[],
-            skills_global_enabled=["global-playbook"],
         )
-        opted_in = allowed()
+        re_enabled = allowed()
         runtime.projects.create("other", "Other", _make_repo(tmp_path, "other"))
         unrelated = runtime.skills_for("other", "main")
         global_registry = runtime.skills
@@ -1036,8 +1017,8 @@ async def test_project_skill_cache_follows_settings_and_repo_changes(tmp_path: P
 
         assert initial == {"project-playbook"}
         assert disabled == set()
-        assert opted_in == {"project-playbook", "global-playbook"}
-        assert shown["scan"]["skills"]["project"] == [
+        assert re_enabled == {"project-playbook"}
+        assert shown["scan"]["skills"] == [
             {"name": "beta", "description": "Beta playbook."},
             {"name": "project-playbook", "description": "Project instructions"},
         ]
@@ -1048,16 +1029,14 @@ async def test_project_skill_cache_follows_settings_and_repo_changes(tmp_path: P
         await rpc_result(state, "project.show", project_id="p")
         assert runtime.skills_for("other", "main") is unrelated
 
-        # A real external global edit still reaches both the editor and runtime
-        # scopes when the Project opens, without an explicit global reload.
+        # A real external global edit still reaches the global catalog when the
+        # Project opens, without an explicit global reload.
         (global_root / "SKILL.md").write_text(
             "---\nname: global-playbook\ndescription: Changed fixture\n---\nBody.\n",
             encoding="utf-8",
         )
-        refreshed = await rpc_result(state, "project.show", project_id="p")
-        assert refreshed["scan"]["skills"]["global"] == [
-            {"name": "global-playbook", "description": "Changed fixture"}
-        ]
+        await rpc_result(state, "project.show", project_id="p")
+        assert runtime.skills.get("global-playbook").description == "Changed fixture"
         assert runtime.skills is not global_registry
         assert runtime.skills_for("other", "main") is not unrelated
         assert runtime.skills_for("other", "main").get("global-playbook").description == (

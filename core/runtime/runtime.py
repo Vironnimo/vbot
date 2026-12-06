@@ -769,7 +769,7 @@ class Runtime(RuntimeServiceGraph):
     def project_skill_names(self, project_id: str | None) -> frozenset[str]:
         return self._skill_operations().project_skill_names(project_id)
 
-    def project_skill_pool(self, project_id: str) -> dict[str, list[SkillMetadata]]:
+    def project_skill_pool(self, project_id: str) -> list[SkillMetadata]:
         return self._skill_operations().project_skill_pool(project_id)
 
     def add_skill_changed_callback(self, callback: Callable[[], None]) -> Callable[[], None]:

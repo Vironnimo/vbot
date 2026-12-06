@@ -208,8 +208,6 @@ _PROJECT_FIELDS = {
     "auto_instructions": boolean(),
     "folder_instructions": boolean(),
     "memory_enabled": boolean(),
-    "skills_bundled_enabled": _NAMES,
-    "skills_global_enabled": _NAMES,
     "skills_project_disabled": _NAMES,
 }
 _PROJECT_OVERRIDES = {

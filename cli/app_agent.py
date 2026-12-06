@@ -41,8 +41,6 @@ def changes_agent_access(args: argparse.Namespace, instance: ServerInstance) -> 
             return any(
                 getattr(args, key, None) is not None
                 for key in (
-                    "enabled_bundled_skills",
-                    "enabled_global_skills",
                     "disabled_project_skills",
                     "sources",
                 )

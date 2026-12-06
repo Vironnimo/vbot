@@ -103,14 +103,11 @@ const baseProjects = () => [
   {
     project_id: 'repo',
     name: 'Repo',
-    skills_project_disabled: [],
-    skills_global_enabled: [],
-    skills_bundled_enabled: [],
+    skills_project_disabled: ['lint'],
     skills: [
       {
-        name: 'teach',
-        package_id: 'bundled',
-        source: 'bundled',
+        name: 'lint',
+        package_id: 'proj-lint',
         active: false,
       },
     ],
@@ -828,12 +825,21 @@ describe('Skills manager', () => {
   });
 
   it('saves Project activation from the Project collection', async () => {
+    inventory.push(
+      entry('proj-lint', 'lint', {
+        origin: 'project:Repo',
+        source_kind: 'project',
+        owner_id: null,
+        project_id: 'repo',
+        editable_scope: null,
+      }),
+    );
     await render();
     collection('Repo');
-    click(button('Toggle skill teach'));
+    click(button('Toggle skill lint'));
     await settle();
     expect(calls('project.set')).toEqual([
-      { project_id: 'repo', skills_bundled_enabled: ['teach'] },
+      { project_id: 'repo', skills_project_disabled: [] },
     ]);
   });
 
@@ -843,6 +849,15 @@ describe('Skills manager', () => {
       value: { writeText },
       configurable: true,
     });
+    inventory.push(
+      entry('proj-lint', 'lint', {
+        origin: 'project:Repo',
+        source_kind: 'project',
+        owner_id: null,
+        project_id: 'repo',
+        editable_scope: null,
+      }),
+    );
     agents[1].root_project_id = 'repo';
     agents[1].skills[1] = grant('teach', 'bundled', 'project');
     await render();
@@ -954,38 +969,49 @@ describe('Skills manager', () => {
 
     collection('Repo');
     rightClick(
-      document
-        .querySelector('[data-item-key="teach"]')
-        .closest('.s-check-item'),
+      document.querySelector('[data-item-key="lint"]').closest('.s-check-item'),
     );
-    expect(menu()).toEqual([
-      'Activate in Repo',
-      ...BUNDLED_PACKAGE_ITEMS('Open skill'),
-    ]);
+    expect(menu()[0]).toBe('Activate in Repo');
     pick('Activate in Repo');
     await settle();
     expect(calls('project.set')).toEqual([
-      { project_id: 'repo', skills_bundled_enabled: ['teach'] },
+      { project_id: 'repo', skills_project_disabled: [] },
     ]);
   });
 
   it('changes Agent and Project access from the Skill detail', async () => {
+    inventory.push(
+      entry('proj-lint', 'lint', {
+        origin: 'project:Repo',
+        source_kind: 'project',
+        owner_id: null,
+        project_id: 'repo',
+        editable_scope: null,
+      }),
+    );
     await render();
     choose('bundled');
     await settle();
-    const access = document.querySelector('.skills-access');
+    let access = document.querySelector('.skills-access');
     expect(button('Allow for Main', access).getAttribute('aria-checked')).toBe(
       'true',
     );
+    // Bundled Skills have no Project activation rows.
+    expect(button('Active in project Repo', access)).toBeUndefined();
     click(button('Allow for Main', access));
     await settle();
     expect(calls('agent.update')).toEqual([
       { id: 'main', excluded_skills: ['teach'] },
     ]);
+    click(button('Back to All skills'));
+    await settle();
+    choose('proj-lint');
+    await settle();
+    access = document.querySelector('.skills-access');
     click(button('Active in project Repo', access));
     await settle();
     expect(calls('project.set')).toEqual([
-      { project_id: 'repo', skills_bundled_enabled: ['teach'] },
+      { project_id: 'repo', skills_project_disabled: [] },
     ]);
   });
 

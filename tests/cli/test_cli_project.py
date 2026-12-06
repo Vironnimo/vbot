@@ -70,7 +70,7 @@ def test_project_add_sends_every_option_and_previews_the_scan(
         "--auto-instructions", "off",
         "--folder-instructions", "on",
         "--memory", "off",
-        "--enabled-bundled-skills", "vbot-docs",
+        "--disabled-project-skills", "unsafe-skill",
     )  # fmt: skip
 
     assert code == 0
@@ -90,7 +90,7 @@ def test_project_add_sends_every_option_and_previews_the_scan(
                 "auto_instructions": False,
                 "folder_instructions": True,
                 "memory_enabled": False,
-                "skills_bundled_enabled": ["vbot-docs"],
+                "skills_project_disabled": ["unsafe-skill"],
             },
         )
     ]
@@ -261,16 +261,8 @@ def test_project_show_renders_the_team_and_the_default_knobs(
             id="clear-defaults",
         ),
         pytest.param(
-            (
-                "--enabled-bundled-skills", "vbot-docs",
-                "--enabled-global-skills", "glossary",
-                "--disabled-project-skills", "unsafe-skill",
-            ),
-            {
-                "skills_bundled_enabled": ["vbot-docs"],
-                "skills_global_enabled": ["glossary"],
-                "skills_project_disabled": ["unsafe-skill"],
-            },
+            ("--disabled-project-skills", "unsafe-skill"),
+            {"skills_project_disabled": ["unsafe-skill"]},
             id="skill-policy",
         ),
         pytest.param(
@@ -320,8 +312,6 @@ def test_project_set_without_changes_lists_every_option(rpc: FakeRpc, run_cli: R
         "--context-commands",
         "--auto-instructions",
         "--folder-instructions",
-        "--enabled-bundled-skills",
-        "--enabled-global-skills",
         "--disabled-project-skills",
     ):
         assert option in out

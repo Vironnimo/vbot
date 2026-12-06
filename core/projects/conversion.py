@@ -1,4 +1,4 @@
-"""The converter of ``project.json`` from format versions 1 through 3 to version 4.
+"""The converter of ``project.json`` from format versions 1 through 4 to version 5.
 
 A document passes each step from its own version on.
 
@@ -33,7 +33,12 @@ Version 4 fences standalone Anchors and Archive Entries from old readers that
 would otherwise treat an SSH repository's path as a server directory. The step
 from version 3 changes only the version, including for existing SSH Projects.
 
-Only this module knows versions 1 through 3. It runs in an update's verification
+Version 5 removes ``skills_bundled_enabled`` and ``skills_global_enabled`` from
+Projects: a Project manages only its own Skills (active by default, minus
+``skills_project_disabled``). The converter drops both removed lists and keeps
+``skills_project_disabled`` and any unknown fields.
+
+Only this module knows versions 1 through 4. It runs in an update's verification
 start and through ``vbot data-store convert``, never in normal startup
 (``json-documents.md``).
 """
@@ -60,7 +65,7 @@ from core.utils.atomic import atomic_write_text
 from core.utils.file_status import is_file_strict
 
 #: The format versions this module converts from.
-CONVERTED_PROJECT_FORMAT_VERSIONS = frozenset({1, 2, 3})
+CONVERTED_PROJECT_FORMAT_VERSIONS = frozenset({1, 2, 3, 4})
 
 # The removed instruction Sources and the files each loaded, in the order it
 # loaded them, as vBot read them up to format version 1.
@@ -102,7 +107,22 @@ def converted_project_document(data: Any) -> dict[str, Any] | None:
         data = _version_2(data)
     if version in (1, 2):
         data = _version_3(data)
+    data = _version_5(data)
     return {**data, FORMAT_VERSION_FIELD: PROJECT_FORMAT_VERSION}
+
+
+def _version_5(data: dict[str, Any]) -> dict[str, Any]:
+    """Return the version 5 form of a decoded version 4 ``project.json``.
+
+    Drops the removed ``skills_bundled_enabled`` and ``skills_global_enabled``
+    lists; ``skills_project_disabled`` and unknown fields stay.
+    """
+    result = {
+        key: value
+        for key, value in data.items()
+        if key not in {FORMAT_VERSION_FIELD, "skills_bundled_enabled", "skills_global_enabled"}
+    }
+    return {FORMAT_VERSION_FIELD: 5, **result}
 
 
 def _version_3(data: dict[str, Any]) -> dict[str, Any]:

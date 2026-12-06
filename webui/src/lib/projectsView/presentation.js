@@ -9,7 +9,7 @@ import {
   toolCatalogForEditor,
 } from '../toolAccess.js';
 
-export const emptyScanSkills = () => ({ project: [], bundled: [], global: [] });
+export const emptyScanSkills = () => [];
 
 export function createProjectAddForm() {
   return {
@@ -45,8 +45,6 @@ export function createProjectEditForm(project = null) {
     memory_enabled: project?.memory_enabled !== false,
     // Edited as text, one command per line.
     context_commands: normalizeStringList(project?.context_commands).join('\n'),
-    skills_bundled_enabled: [...(project?.skills_bundled_enabled ?? [])],
-    skills_global_enabled: [...(project?.skills_global_enabled ?? [])],
     skills_project_disabled: [...(project?.skills_project_disabled ?? [])],
   };
 }
@@ -139,13 +137,9 @@ const PROJECT_SAMPLING_FIELDS = Object.freeze([
   'default_top_p',
 ]);
 
-// The list-valued Skill whitelist fields, diffed by SET (order-insensitive) so
-// a reorder alone never counts as a change; an empty list is a real value.
-const WHITELIST_LIST_FIELDS = Object.freeze([
-  'skills_bundled_enabled',
-  'skills_global_enabled',
-  'skills_project_disabled',
-]);
+// The disabled Project Skill list, diffed by SET (order-insensitive) so a
+// reorder alone never counts as a change; an empty list is a real value.
+const WHITELIST_LIST_FIELDS = Object.freeze(['skills_project_disabled']);
 
 // The dropdown sentinel for "no project default" thinking effort. Defined here
 // (not imported from settingsView.js) to keep the two view modules decoupled; it
@@ -298,16 +292,13 @@ export function projectTeamToolNames(catalog = []) {
     .filter((name) => name.length > 0);
 }
 
-// Build the skill toggle sections for the editor from a project's skill pool and
-// its stored whitelist rule. Project skills are on by default (off only when named
-// in `skills_project_disabled`); bundled and global skills are off by default (on
-// only when named in `skills_bundled_enabled` / `skills_global_enabled`). A bundled
-// or global skill shadowed by a project skill of the same name is dropped from its
-// section (project wins).
+// Build the Project Skill toggle rows for the editor from the scanned Project
+// Skills and the disabled list. Project Skills are active by default (off only
+// when named in `skills_project_disabled`).
 // Normalize one skill-pool entry to `{ name, description }`. The scan sends
-// `{name, description}` objects (so the whitelist chips can show a description on
-// hover); a bare string is tolerated too and gets an empty description. Nameless
-// entries drop out.
+// `{name, description}` objects (so rows can show a description on hover); a
+// bare string is tolerated too and gets an empty description. Nameless entries
+// drop out.
 function normalizeSkillPoolEntry(entry) {
   if (entry !== null && typeof entry === 'object') {
     const name = asText(entry.name).trim();
@@ -323,51 +314,21 @@ function normalizeSkillPool(list) {
     .filter(Boolean);
 }
 
-export function buildSkillToggleSections({
+export function buildProjectSkillRows({
   projectSkills = [],
-  bundledSkills = [],
-  globalSkills = [],
-  skillsBundledEnabled = [],
-  skillsGlobalEnabled = [],
   skillsProjectDisabled = [],
 } = {}) {
   const disabled = new Set(normalizeStringList(skillsProjectDisabled));
-  const enabledBundled = new Set(normalizeStringList(skillsBundledEnabled));
-  const enabledGlobal = new Set(normalizeStringList(skillsGlobalEnabled));
-  const projectEntries = normalizeSkillPool(projectSkills);
-  const projectSet = new Set(projectEntries.map((skill) => skill.name));
-  return {
-    project: projectEntries.map((skill) => ({
-      name: skill.name,
-      description: skill.description,
-      enabled: !disabled.has(skill.name),
-    })),
-    bundled: normalizeSkillPool(bundledSkills)
-      .filter((skill) => !projectSet.has(skill.name))
-      .map((skill) => ({
-        name: skill.name,
-        description: skill.description,
-        enabled: enabledBundled.has(skill.name),
-      })),
-    global: normalizeSkillPool(globalSkills)
-      .filter((skill) => !projectSet.has(skill.name))
-      .map((skill) => ({
-        name: skill.name,
-        description: skill.description,
-        enabled: enabledGlobal.has(skill.name),
-      })),
-  };
+  return normalizeSkillPool(projectSkills).map((skill) => ({
+    name: skill.name,
+    description: skill.description,
+    enabled: !disabled.has(skill.name),
+  }));
 }
 
-// Normalize the scan response's skill pool into the editor's `{name, description}`
-// lists (each group carries descriptions for the whitelist chips' hover cards).
+// Normalize the scan response's Project Skill list into `{name, description}` entries.
 export function normalizeScanSkills(scan) {
-  const skills = scan?.skills ?? {};
-  return {
-    project: normalizeSkillPool(skills.project),
-    bundled: normalizeSkillPool(skills.bundled),
-    global: normalizeSkillPool(skills.global),
-  };
+  return normalizeSkillPool(scan?.skills);
 }
 
 // Whether a manage payload carries at least one change (project.set needs ≥1).
@@ -524,10 +485,6 @@ export function normalizeProject(project) {
       main_file: optionalText(project?.instruction_status?.main_file),
       missing: normalizeStringList(project?.instruction_status?.missing),
     },
-    skills_bundled_enabled: normalizeStringList(
-      project?.skills_bundled_enabled,
-    ),
-    skills_global_enabled: normalizeStringList(project?.skills_global_enabled),
     skills_project_disabled: normalizeStringList(
       project?.skills_project_disabled,
     ),

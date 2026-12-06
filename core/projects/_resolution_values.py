@@ -142,34 +142,20 @@ def profile_tool_access(scanned: AgentProfile, selection: tuple[str, ...]) -> To
 def effective_project_allowed_skills(
     project: Project, project_skill_names: frozenset[str]
 ) -> list[str]:
-    """Return the effective names from the Project Skill Whitelist rule.
+    """Return the Project's active Skill names.
 
-    ``(project skills ∪ skills_bundled_enabled ∪ skills_global_enabled) −
-    (skills_project_disabled ∩ project skills)`` — the project's own scanned skills
-    are active by default, plus any bundled or global skills explicitly opted in
-    (decision 3). Two hardenings on top of the plain union:
+    ``project skills − skills_project_disabled − {"*"}`` — the Project's own
+    scanned Skills are active by default unless named in
+    ``skills_project_disabled``. The literal wildcard is dropped so a
+    repo-scanned Skill named ``*`` (which the lenient loader accepts with a
+    warning) cannot widen ``allowed_skills`` to the global pool.
 
-    - **A disabled project skill name is off entirely.** The merged registry
-      resolves a name collision to the project's own copy, so leaving the name
-      allowed through a same-named bundled/global opt-in would silently serve the
-      disabled project skill. A disabled name that is *not* a project skill stays
-      inert (the opt-ins keep working).
-    - **The literal wildcard is dropped.** This list is a resolved set of exact
-      names; a repo-scanned skill *named* ``*`` (the lenient loader accepts that
-      with a warning) must not smuggle the ``allowed_skills`` wildcard past the
-      whitelist and expose the whole global pool to a project agent.
-
-    This pool is Project-derived; Profile rules can narrow it per Agent.
-    Config-Agent resolution and Identity Project Context both use
-    this function so their interpretation cannot drift. The result is sorted for
-    determinism; ``filter_allowed`` harmlessly ignores any name that no longer
-    resolves to a loadable skill.
+    This set is Project-derived; Profile rules can narrow it per Team member.
+    Project Agent resolution and Identity Project Context both use this
+    function so their interpretation cannot drift. The result is sorted for
+    determinism.
     """
-    disabled = set(project.skills_project_disabled)
-    enabled_bundled = set(project.skills_bundled_enabled)
-    enabled_global = set(project.skills_global_enabled)
-    allowed = set(project_skill_names) | enabled_bundled | enabled_global
-    allowed -= disabled & project_skill_names
+    allowed = set(project_skill_names) - set(project.skills_project_disabled)
     allowed.discard(WILDCARD_ALLOWLIST)
     return sorted(allowed)
 

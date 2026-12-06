@@ -161,8 +161,6 @@ export function createProjectsController({
         folder_instructions: state.editForm.folder_instructions,
         memory_enabled: state.editForm.memory_enabled,
         context_commands: state.editForm.context_commands,
-        skills_bundled_enabled: state.editForm.skills_bundled_enabled,
-        skills_global_enabled: state.editForm.skills_global_enabled,
         skills_project_disabled: state.editForm.skills_project_disabled,
       },
       project,

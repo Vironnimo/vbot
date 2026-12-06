@@ -471,8 +471,7 @@ async def test_owner_catalog_projects_registry_metadata_until_the_registration_r
     write_project_skill(repo, "project-skill", "Project sentinel.")
     write_skill(runtime.global_skills_dir, "global-skill", "global sentinel")
     runtime.reload_skills()
-    runtime.projects.create("project-a", "Project A", repo)
-    project = runtime.projects.update("project-a", skills_global_enabled=["global-skill"])
+    project = runtime.projects.create("project-a", "Project A", repo)
     host = _owner_host(runtime, "swarm")
     assert host.catalog is not None
     runtime.agents.create("factory-leader", extension_owner="factory")
@@ -511,7 +510,7 @@ async def test_owner_catalog_projects_registry_metadata_until_the_registration_r
             "name": "Project A",
             "cwd": project.cwd,
             "agent_profiles": [],
-            "allowed_skills": ["global-skill", "project-skill"],
+            "allowed_skills": ["project-skill"],
         }
     ]
     # Existing workflows can still resolve owned profiles. Link pickers can match
