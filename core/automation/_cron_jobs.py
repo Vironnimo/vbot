@@ -227,7 +227,9 @@ _OWNER_FIELDS = frozenset(("extension", "key"))
 #: The schedule types a job that belongs to an Extension can have.
 OWNED_SCHEDULE_TYPES = frozenset(("cron", "interval", "once", "webhook"))
 _OWNER_KEY_MAX_LENGTH = 200
-RUN_OVERRIDE_FIELDS = frozenset(("model", "thinking_effort", "thinking_effort_default"))
+RUN_OVERRIDE_FIELDS = frozenset(("model", "thinking_effort"))
+# The retired Provider default flag of older versions: read without a warning, then dropped.
+_RETIRED_RUN_OVERRIDE_FIELDS = frozenset(("thinking_effort_default",))
 CRON_JOB_SHAPE = json_object(
     _CRON_JOB_FIELDS,
     {
@@ -238,7 +240,7 @@ CRON_JOB_SHAPE = json_object(
         "last_result": json_object(_LAST_RESULT_FIELDS),
         "watch": json_object(_WATCH_FIELDS),
         "email": json_object(_EMAIL_FIELDS),
-        "run_overrides": json_object(RUN_OVERRIDE_FIELDS),
+        "run_overrides": json_object(RUN_OVERRIDE_FIELDS | _RETIRED_RUN_OVERRIDE_FIELDS),
         "notifications": json_list(json_object(NOTIFICATION_FIELDS), key="id"),
         "unread_alert": json_object(ALERT_FIELDS),
     },
@@ -363,10 +365,6 @@ def patch_run_overrides(
     """Apply only supplied override leaves, with null clearing an inherited setting."""
     cron_run_overrides(changes, strict=True)
     merged = previous.as_dict() if previous is not None else {}
-    if "thinking_effort" in changes:
-        merged.pop("thinking_effort_default", None)
-    if changes.get("thinking_effort_default") is True:
-        merged.pop("thinking_effort", None)
     for key, value in changes.items():
         if value is None:
             merged.pop(key, None)
@@ -465,7 +463,7 @@ def _validate_cron_job_data(diagnostics: list[JsonDiagnostic], item_path: str, i
             diagnostics,
             f"{item_path}.run_overrides",
             overrides,
-            RUN_OVERRIDE_FIELDS,
+            RUN_OVERRIDE_FIELDS | _RETIRED_RUN_OVERRIDE_FIELDS,
             "run override field",
         )
     try:
@@ -1130,7 +1128,7 @@ class CronJob:
                 {
                     key: value
                     for key, value in (payload.get("run_overrides") or {}).items()
-                    if key not in RUN_OVERRIDE_FIELDS
+                    if key not in RUN_OVERRIDE_FIELDS | _RETIRED_RUN_OVERRIDE_FIELDS
                 }
             ),
             last_attempt_at=payload.get("last_attempt_at"),

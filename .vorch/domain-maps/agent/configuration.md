@@ -33,7 +33,7 @@ Tool permission persists as root `tool_access`: mode `all`/`selected`/`none`, `s
 
 ## Validation
 
-Mutable-field validation lives server/core-side: effort vocabulary `null|""|none|minimal|low|medium|high|xhigh|max` (null inherits, "" = provider default), temperature null or 0.0-2.0 and top_p null or 0.0-1.0 (0.0 real; `agent.json` carries `top_p` only when set), strict policy shape, shell-portable env names.
+Mutable-field validation lives server/core-side: effort vocabulary `null|none|minimal|low|medium|high|xhigh|max` (null inherits; writes reject the retired Provider default `""`, which loads read as null), temperature null or 0.0-2.0 and top_p null or 0.0-1.0 (0.0 real; `agent.json` carries `top_p` only when set), strict policy shape, shell-portable env names.
 
 ## Roster order
 

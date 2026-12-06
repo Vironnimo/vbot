@@ -708,11 +708,11 @@ async def test_a_subagent_inherits_computers_and_later_sends_can_only_narrow_the
     ("arguments", "effort", "expected_model", "expected_effort"),
     [
         ({}, "high", "acme/running", "high"),
-        ({}, "", "acme/running", None),
         ({"model": "acme/explicit", "thinking_effort": "low"}, "high", "acme/explicit", "low"),
+        # Another Agent starts on its own settings, here without an effort.
         ({"agent_id": "worker"}, "high", "fixture/model", None),
     ],
-    ids=["self", "provider-default", "explicit", "other-agent"],
+    ids=["self", "explicit", "other-agent"],
 )
 async def test_new_subagent_captures_the_running_parent_or_its_other_agent(
     harness: SubAgentHarness,
@@ -734,7 +734,6 @@ async def test_new_subagent_captures_the_running_parent_or_its_other_agent(
     child = harness.subagent_session(result["data"]["id"])
     stored = await harness.resolver.session_overrides_async(child)
     assert (stored.model, stored.thinking_effort) == (expected_model, expected_effort)
-    assert stored.thinking_effort_default is (expected_effort is None)
     harness.resolver.update_session_overrides(harness.parent, {"model": "acme/later"})
     await harness.settle()
     sent = await harness.call({"action": "send", "id": result["data"]["id"], "content": "more"})

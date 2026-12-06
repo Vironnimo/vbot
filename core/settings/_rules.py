@@ -20,9 +20,11 @@ JsonObject = dict[str, Any]
 RECALL_BACKEND_PATTERN = re.compile(r"^[a-z][a-z0-9_]*$")
 
 
-ALLOWED_THINKING_EFFORTS = frozenset(
-    {"", "none", "minimal", "low", "medium", "high", "xhigh", "max"}
-)
+# Thinking effort always names a level (user decision 2026-12-06): the shared
+# default is never unset (``SHIPPED_THINKING_EFFORT``), so no tier stores the
+# former Provider default ``""``. Loaders read a persisted ``""`` from older
+# versions as "no own value"; writes reject it.
+ALLOWED_THINKING_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max"})
 
 
 # Upper bound for one Agent's ordered fallback-model chain. Shared by the agent

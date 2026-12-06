@@ -43,7 +43,7 @@ export default Object.freeze({
     'GET the returned status_url with the same secret. Terminal responses include status and content. Add wait: true to a submission to wait up to 30 seconds (wait_timeout_seconds accepts up to 60); a timeout returns the same accepted task with HTTP 202.',
   'inputs.followup': 'Continue a Session with request overrides',
   'inputs.followupHelp':
-    'Use a session_id returned by this Automation. run_overrides accepts model, thinking_effort or thinking_effort_default: true. These choices do not change the Agent or Session defaults.',
+    'Use a session_id returned by this Automation. run_overrides accepts model and thinking_effort. These choices do not change the Agent or Session defaults.',
   'inputs.samplePrompt': 'Check this task and report the result.',
   'inputs.sampleFollowup': 'Check it again with these additional details.',
 

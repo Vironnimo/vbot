@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
-  PROJECT_THINKING_EFFORT_NO_DEFAULT,
   createProjectsController,
   createProjectsState,
   normalizeScanReport,
@@ -91,12 +90,12 @@ describe('Projects controller loading', () => {
       },
     );
 
-    // 0 is a real temperature and '' the explicit provider-default effort.
+    // 0 is a real temperature; a legacy '' effort reads as no Project default.
     expect(state.projects[0]).toMatchObject({
       project_id: 'demo',
       default_temperature: 0,
       default_top_p: 1,
-      default_thinking_effort: '',
+      default_thinking_effort: null,
       sources: [{ id: 'claude.agents', enabled: true }],
       model_mappings: {},
       auto_load: ['AGENTS.md'],
@@ -507,16 +506,10 @@ describe('Projects controller editing', () => {
       { default_top_p: null },
     ],
     [
-      'null for the no-default thinking effort',
-      {},
-      { default_thinking_effort: PROJECT_THINKING_EFFORT_NO_DEFAULT },
+      'null for a cleared thinking effort',
+      { default_thinking_effort: 'high' },
+      { default_thinking_effort: '' },
       { default_thinking_effort: null },
-    ],
-    [
-      '"" to force the provider-default thinking effort',
-      {},
-      { default_thinking_effort: '' },
-      { default_thinking_effort: '' },
     ],
     [
       'a changed thinking effort',

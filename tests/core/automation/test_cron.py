@@ -602,11 +602,6 @@ async def test_unreadable_jobs_file_disables_cron_without_overwriting_it(
             id="clear-last-effort",
         ),
         pytest.param(
-            {"thinking_effort_default": True},
-            {"run_overrides": {"thinking_effort": None}},
-            id="clear-provider-default",
-        ),
-        pytest.param(
             {"model": "openai/checker"}, {"run_overrides": None}, id="clear-known-overrides"
         ),
     ],
@@ -1075,10 +1070,6 @@ async def test_execution_choices_round_trip_and_override_edits_preserve_other_se
     assert current.permission_rules == rules
     assert current.run_settings() == AgentOverrides(
         model="openai/checker", thinking_effort="high", permission_rules=rules
-    )
-    current = await reloaded.update_job(project.id, run_overrides={"thinking_effort_default": True})
-    assert current.run_overrides == AgentOverrides(
-        model="openai/checker", thinking_effort_default=True
     )
     current = await reloaded.update_job(project.id, run_overrides={"thinking_effort": None})
     assert current.run_overrides == AgentOverrides(model="openai/checker")

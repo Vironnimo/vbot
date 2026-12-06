@@ -206,20 +206,15 @@ def test_session_overrides_persist_in_the_session_and_never_in_the_agent(
     session = sessions.create("identity")
     other = sessions.create("identity")
     address = SessionAddress(None, "identity", session.id)
-    # Unknown fields survive. An older writer may have retained the default
-    # flag while setting an explicit effort, which must take precedence.
+    # Unknown fields survive. The retired Provider default flag of older versions
+    # is ignored and dropped by the next write.
     sessions.mutate_metadata(
         address,
         lambda metadata: metadata.update(
-            agent_overrides={
-                "future": True,
-                "thinking_effort_default": True,
-                "thinking_effort": "low",
-            }
+            agent_overrides={"future": True, "thinking_effort_default": True}
         ),
     )
-    assert resolver.session_overrides(address).thinking_effort == "low"
-    assert resolver.session_overrides(address).thinking_effort_default is False
+    assert resolver.session_overrides(address) == AgentOverrides()
 
     resolver.update_session_overrides(
         address,
@@ -257,7 +252,7 @@ def test_session_overrides_persist_in_the_session_and_never_in_the_agent(
 
 
 @pytest.mark.parametrize("project_scope", [False, True], ids=["identity", "team"])
-def test_remembered_start_values_leave_other_sessions_and_provider_default_unchanged(
+def test_remembered_start_values_leave_other_sessions_unchanged(
     agents: AgentStore, projects: ProjectStore, repo: Path, project_scope: bool
 ) -> None:
     if project_scope:
@@ -278,22 +273,23 @@ def test_remembered_start_values_leave_other_sessions_and_provider_default_uncha
     )
     old_agent = resolver.resolve_agent(project_id, "worker", session_id=older.session_id)
     assert (old_agent.model, old_agent.thinking_effort) == ("openai/gpt-5.2", "high")
+    # A cleared effort follows the next default: the repository's for a Team
+    # member, the shared one for an Identity Agent.
     new_agent = resolver.resolve_agent(project_id, "worker")
-    assert (new_agent.model, new_agent.thinking_effort) == ("openai/gpt-mini", "")
+    assert (new_agent.model, new_agent.thinking_effort) == (
+        "openai/gpt-mini",
+        "high" if project_scope else "medium",
+    )
     later = sessions.create(
         "worker",
         project_id=project_id,
         metadata=AgentOverrides().capture(new_agent).session_metadata(),
     ).address
-    # Reading the old Session did not change start values. A later edit does not
-    # turn a captured Provider default into an inherited effort.
+    # Reading the old Session did not change start values; a later edit leaves the
+    # effort a Session captured.
     resolver.remember_session_settings(current, {"thinking_effort": "low"})
     assert resolver.resolve_agent(project_id, "worker").thinking_effort == "low"
-    assert (
-        resolver.resolve_agent(project_id, "worker", session_id=later.session_id).thinking_effort
-        == ""
-    )
-    assert resolver.session_overrides(later).thinking_effort_default is True
+    assert resolver.session_overrides(later).thinking_effort == new_agent.thinking_effort
     with pytest.raises(ModelConfigurationError):
         resolver.remember_session_settings(current, {"model": "openai/ghost"})
     assert resolver.resolve_agent(project_id, "worker").model == "openai/gpt-mini"
@@ -440,12 +436,10 @@ def test_session_overrides_reject_invalid_values_before_writing(
         session_id=session.id,
         run_overrides=AgentOverrides(
             model="openai/gpt-mini",
-            thinking_effort_default=True,
             permission_rules={"write": "work_area"},
         ),
     )
     assert resolved.model == "openai/gpt-mini"
-    assert resolved.thinking_effort == ""
     assert resolved.permission_rules is not None
     assert resolved.permission_rules.write == "work_area"
     async_resolved = asyncio.run(

@@ -7,7 +7,6 @@
   import SamplingSettings from '../sampling/SamplingSettings.svelte';
   import {
     buildDefaultAgentOptions,
-    PROJECT_THINKING_EFFORT_NO_DEFAULT,
     PROJECT_THINKING_EFFORT_OPTIONS,
   } from '$lib/projectsView.js';
   import {
@@ -67,29 +66,21 @@
     }),
   );
 
-  // No project default (the sentinel) follows the global default, which marks
-  // its level "(default)"; '' forces the Provider default for the Team.
+  // No project default ('') follows the shared default, whose level is marked
+  // "(default)".
   let globalThinkingEffort = $derived(globalDefaultText('thinking_effort'));
   let thinkingEffortOptions = $derived(
     markDefaultOption(
-      [
-        { value: '', label: t('inherit.optionProviderDefault') },
-        ...PROJECT_THINKING_EFFORT_OPTIONS.map((option) => ({
-          value: option,
-          label: t(`agents.form.thinkingEffortOption.${option}`),
-        })),
-      ],
-      {
-        defaultValue: globalThinkingEffort,
-        unsetValue: PROJECT_THINKING_EFFORT_NO_DEFAULT,
-        fallbackLabel: defaultOptionLabel(globalThinkingEffort),
-      },
+      PROJECT_THINKING_EFFORT_OPTIONS.map((option) => ({
+        value: option,
+        label: t(`agents.form.thinkingEffortOption.${option}`),
+      })),
+      { defaultValue: globalThinkingEffort },
     ),
   );
   let thinkingEffortValue = $derived(
     defaultChoiceValue(projectsState.editForm.default_thinking_effort, {
       defaultValue: globalThinkingEffort,
-      unsetValue: PROJECT_THINKING_EFFORT_NO_DEFAULT,
     }),
   );
 
@@ -105,8 +96,7 @@
   let detailsOpen = $state(false);
   let detailsSummary = $derived(
     [
-      projectsState.editForm.default_thinking_effort !==
-      PROJECT_THINKING_EFFORT_NO_DEFAULT
+      projectsState.editForm.default_thinking_effort
         ? t('agents.form.thinkingSummary', {
             effort:
               thinkingEffortOptions.find(

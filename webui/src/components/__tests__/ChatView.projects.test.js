@@ -200,7 +200,7 @@ describe('ChatView Projects', () => {
       expect(rpcCalls('chat.stream')).toEqual([
         {
           agent_id: 'first@vbot',
-          new_session: { agent_overrides: { thinking_effort_default: true } },
+          new_session: {},
           content: 'Hello first',
           input_id: expect.any(String),
         },
@@ -311,7 +311,7 @@ describe('ChatView Projects', () => {
       await waitForCondition(() => selectedAgentName() === 'Alpha');
       vi.useFakeTimers();
       expect(await hoveredTooltipText(agentPill('Alpha'))).toBe(
-        'Alpha\nActivity: Idle\nModel: openrouter/anthropic/claude-sonnet-4\nThinking effort: Provider default',
+        'Alpha\nActivity: Idle\nModel: openrouter/anthropic/claude-sonnet-4',
       );
     });
 

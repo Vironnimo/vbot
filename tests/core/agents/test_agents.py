@@ -180,7 +180,7 @@ def test_minimal_agent_config_loads_all_optional_field_defaults(store: AgentStor
     assert agent.model == ""
     assert agent.fallback_models == []
     assert agent.temperature is None
-    assert agent.thinking_effort is None
+    assert agent.thinking_effort == "medium"
     assert agent.tool_access == ToolAccess(mode="selected", allowed=SHIPPED_AGENT_TOOLS)
     assert agent.allowed_skills == ["*"]
     assert agent.tools == {}
@@ -685,6 +685,8 @@ def test_workspace_inside_data_dir_persists_relative_and_follows_a_moved_data_di
         ("temperature", 2.1, "temperature must be between"),
         ("top_p", 1.5, "top_p must be between 0 and 1"),
         ("thinking_effort", "extreme", "thinking_effort must be one of"),
+        # The retired Provider default: an effort always names a level.
+        ("thinking_effort", "", "thinking_effort must be one of"),
         ("memory_prompt_mode", "sometimes", "memory_prompt_mode must be one of"),
         ("memory_prompt_mode", True, "memory_prompt_mode must be a string"),
         ("tool_access", "read_file", "tool_access must be an object"),
@@ -740,14 +742,15 @@ def test_create_rejects_invalid_mutable_fields(
     assert store.exists("coder") is False
 
 
-@pytest.mark.parametrize("thinking_effort", [None, "", "none", "max"])
+@pytest.mark.parametrize("thinking_effort", [None, "none", "max"])
 def test_create_accepts_supported_thinking_efforts_and_null_settings(
     store: AgentStore,
     thinking_effort: str | None,
 ) -> None:
     agent = store.create("coder", "Coder", temperature=None, thinking_effort=thinking_effort)
 
-    assert agent.thinking_effort == thinking_effort
+    # Without its own effort the Agent runs on the shared default.
+    assert agent.thinking_effort == (thinking_effort or "medium")
     assert agent.temperature is None
     raw = store.get_raw("coder")
     assert (raw.temperature, raw.thinking_effort) == (None, thinking_effort)

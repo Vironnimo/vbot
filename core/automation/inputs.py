@@ -40,7 +40,10 @@ if TYPE_CHECKING:
     from core.sessions import ChatSessionManager
 
 INPUT_PATH = "/api/inputs/"
-_OVERRIDES = {"model", "thinking_effort", "thinking_effort_default"}
+_OVERRIDES = {"model", "thinking_effort"}
+# The retired Provider default flag: accepted from older programs and ignored, so the
+# Run inherits the Agent's effort.
+_RETIRED_OVERRIDES = {"thinking_effort_default"}
 _WORKERS = BoundedWorkerPool(name="program-tasks", max_workers=2)
 
 
@@ -66,12 +69,10 @@ class DirectInputNotFoundError(DirectInputError):
 
 
 def input_overrides(value: Any) -> AgentOverrides:
-    if not isinstance(value, dict) or set(value) - _OVERRIDES:
-        raise DirectInputError(
-            "run_overrides accepts model, thinking_effort and thinking_effort_default"
-        )
+    if not isinstance(value, dict) or set(value) - _OVERRIDES - _RETIRED_OVERRIDES:
+        raise DirectInputError("run_overrides accepts model and thinking_effort")
     try:
-        return AgentOverrides(**value)
+        return AgentOverrides(**{key: value[key] for key in _OVERRIDES if key in value})
     except (TypeError, ValueError) as error:
         raise DirectInputError(str(error)) from error
 

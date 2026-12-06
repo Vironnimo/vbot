@@ -517,6 +517,14 @@
     return value === null || value === undefined ? '' : String(value);
   }
 
+  function inheritedValue(fieldName) {
+    const field = effectiveConfig[fieldName];
+    if (!field || typeof field !== 'object') return '';
+    const value =
+      field.inherited ?? (field.source === 'agent' ? null : field.value);
+    return value === null || value === undefined ? '' : String(value);
+  }
+
   function navigateToAgentDefaults() {
     onNavigateToSettingsPanel('defaults');
   }
@@ -649,6 +657,7 @@
         {navigateToAgentDefaults}
         {inheritSource}
         {inheritDisplayValue}
+        {inheritedValue}
       />
     {/snippet}
     {#snippet behaviorSection()}

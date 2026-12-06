@@ -46,7 +46,7 @@ def test_parse_settings_update_normalizes_all_supported_sections() -> None:
                     "model": "openai/gpt-5.2",
                     "fallback_models": ["openai/gpt-5.1"],
                     "temperature": 1,
-                    "thinking_effort": "",
+                    "thinking_effort": "high",
                 }
             },
             "recall": {"backend": "sqlite_fts"},
@@ -121,7 +121,7 @@ def test_parse_settings_update_normalizes_all_supported_sections() -> None:
                 "model": "openai/gpt-5.2",
                 "fallback_models": ["openai/gpt-5.1"],
                 "temperature": 1.0,
-                "thinking_effort": "",
+                "thinking_effort": "high",
             }
         },
         "recall": {"backend": "sqlite_fts"},

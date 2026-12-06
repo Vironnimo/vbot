@@ -663,6 +663,7 @@ def bootstrap(runtime: Runtime, *, defer_background: bool = False) -> None:
             ),
             profile_rules=lambda name: runtime.agent_resolver.permission_rules_for_profile(name),
             default_rules=lambda: runtime.agent_resolver.default_permission_rules(),
+            default_thinking_effort=lambda: runtime.agent_resolver.agent_defaults().thinking_effort,
             prepare_config=lambda config, project_id: (
                 runtime.agent_resolver.prepare_temporary_config(config, project_id)
             ),

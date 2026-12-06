@@ -242,7 +242,7 @@ CRON_TOOL_PARAMETERS: JsonObject = {
             "type": "string",
             "minLength": 1,
             "description": (
-                "Reasoning level for this job's Model. default uses the Model's default. "
+                "Reasoning level for this job's Model. "
                 "Omit on create to inherit the Session or Agent setting. "
                 "On update, inherit clears the override."
             ),
@@ -1235,16 +1235,16 @@ def _validation_message(
         detail = detail.removeprefix("run_overrides: ")
     detail = detail.replace("working_project_id", "working_project")
     if detail.startswith("thinking_effort must be one of"):
-        choices = [*sorted(effort for effort in ALLOWED_THINKING_EFFORTS if effort), "default"]
+        choices = sorted(ALLOWED_THINKING_EFFORTS)
         if action == "update":
             choices.append("inherit")
         return refusal(
             f'thinking_effort "{arguments.get("thinking_effort")}" is not valid. '
             f"Choose a level supported by the job's Model: {', '.join(choices)}.",
             arguments,
-            thinking_effort="<supported level, default or inherit>"
+            thinking_effort="<supported level or inherit>"
             if action == "update"
-            else "<supported level or default>",
+            else "<supported level>",
         )
     if detail.startswith("Calendar event not found"):
         listing = " The calendar list shows events and their ids." if calendar_offered else ""

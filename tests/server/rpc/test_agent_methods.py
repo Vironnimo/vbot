@@ -610,19 +610,13 @@ async def test_only_a_changed_agent_start_value_pins_legacy_session_settings(
     metadata = state.runtime.chat_sessions.get_metadata(session.address)
     raw_agent = state.runtime.agents.get_raw("coder")
 
-    await rpc_result(
-        state,
-        "agent.update",
-        id="coder",
-        model=raw_agent.model,
-        thinking_effort=raw_agent.thinking_effort,
-    )
+    await rpc_result(state, "agent.update", id="coder", model=raw_agent.model)
     assert state.runtime.chat_sessions.get_metadata(session.address) == metadata
 
     await rpc_result(state, "agent.update", id="coder", thinking_effort="high")
     assert state.runtime.chat_sessions.get_metadata(session.address)["agent_overrides"] == {
         "model": raw_agent.model,
-        "thinking_effort_default": True,
+        "thinking_effort": "medium",
     }
 
 

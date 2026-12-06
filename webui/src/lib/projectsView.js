@@ -3,7 +3,6 @@
 export { createProjectsController } from './projectsView/controller.js';
 export {
   createProjectsState,
-  PROJECT_THINKING_EFFORT_NO_DEFAULT,
   PROJECT_THINKING_EFFORT_OPTIONS,
   projectTeamToolNames,
   buildProjectSkillRows,

@@ -17,9 +17,6 @@ const AGENT_DEFAULTS_FIELDS = Object.freeze([
   'thinking_effort',
 ]);
 
-export const AGENT_DEFAULTS_THINKING_EFFORT_NO_DEFAULT =
-  '__thinking_effort_no_default__';
-
 const AGENT_DEFAULT_THINKING_EFFORT_OPTIONS = Object.freeze([
   'none',
   'minimal',
@@ -58,7 +55,7 @@ export function buildAgentDefaultsPayload(formValues) {
         ),
         temperature: normalizeAgentDefaultsNumber(values.temperature),
         top_p: normalizeAgentDefaultsNumber(values.top_p),
-        thinking_effort: normalizeAgentDefaultsThinkingEffortForPayload(
+        thinking_effort: normalizeAgentDefaultsThinkingEffort(
           values.thinking_effort,
         ),
       },
@@ -256,39 +253,10 @@ function normalizeAgentDefaultsStringListForPayload(value) {
   return normalized.length > 0 ? normalized : null;
 }
 
-function normalizeAgentDefaultsThinkingEffortForPayload(value) {
-  if (value === AGENT_DEFAULTS_THINKING_EFFORT_NO_DEFAULT) {
-    return null;
-  }
-
-  if (value === null || value === undefined) {
-    return null;
-  }
-
-  const normalized = String(value).trim();
-  if (normalized.length === 0) {
-    return '';
-  }
-
-  return AGENT_DEFAULT_THINKING_EFFORT_OPTIONS.includes(normalized)
-    ? normalized
-    : null;
-}
-
+// The shared thinking effort always names a level; settings.get reports the
+// shipped one while the user set none. null only for an unreadable value.
 function normalizeAgentDefaultsThinkingEffort(value) {
-  if (value === AGENT_DEFAULTS_THINKING_EFFORT_NO_DEFAULT) {
-    return null;
-  }
-
-  if (value === null || value === undefined) {
-    return null;
-  }
-
-  const normalized = String(value).trim();
-  if (normalized.length === 0) {
-    return '';
-  }
-
+  const normalized = String(value ?? '').trim();
   return AGENT_DEFAULT_THINKING_EFFORT_OPTIONS.includes(normalized)
     ? normalized
     : null;

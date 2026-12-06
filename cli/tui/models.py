@@ -8,6 +8,7 @@ from cli.tui.dialogs import Picker, TextDialog
 from cli.tui.rendering import pretty
 from cli.tui.state import Conversation, JsonObject
 from cli.tui.transport import ClientError
+from core.providers.reasoning import THINKING_EFFORT_ORDER
 from core.settings import ALLOWED_THINKING_EFFORTS
 
 if TYPE_CHECKING:
@@ -37,8 +38,6 @@ def configured_value(app: ConversationApp, view: Conversation, field: str) -> An
 
 def effective_value(app: ConversationApp, view: Conversation, field: str) -> Any:
     """Resolve a Session capture or draft override before its Agent setting."""
-    if field == "thinking_effort" and view.overrides.get("thinking_effort_default") is True:
-        return None
     if field in view.overrides and view.overrides[field] is not None:
         return view.overrides[field]
     return configured_value(app, view, field)
@@ -51,7 +50,7 @@ def _model_reference(app: ConversationApp, view: Conversation) -> str | None:
 
 def _current_effort_label(app: ConversationApp, view: Conversation) -> str:
     value = effective_value(app, view, "thinking_effort")
-    return value if isinstance(value, str) and value else "Provider default"
+    return value if isinstance(value, str) and value else "not set"
 
 
 def model_choices(models: Any, *, current: str | None = None) -> list[tuple[str, str]]:
@@ -83,17 +82,16 @@ def model_choices(models: Any, *, current: str | None = None) -> list[tuple[str,
 
 def _reasoning_choices(
     model: JsonObject, model_reference: str, current_effort: str | None
-) -> list[tuple[str, str]]:
-    """Expose the selected Model's effective Connection ladder within accepted values."""
+) -> tuple[list[tuple[str, str]], str]:
+    """Expose the selected Model's effective Connection ladder within accepted values.
 
-    def default_choice(label: str = "Provider default") -> list[tuple[str, str]]:
-        if not current_effort:
-            label += " · current"
-        return [(label, "")]
-
+    Returns the choices, or none and the notice that explains why: the Model has
+    no thinking effort levels, or its pinned Connection is unusable. Every level
+    is a choice when the Connection reports no ladder.
+    """
     reasoning = (model.get("capabilities") or {}).get("reasoning") or {}
     if reasoning.get("supported") is False:
-        return default_choice()
+        return [], "This Model offers no thinking effort levels."
 
     profiles = model.get("wire_profiles")
     if not isinstance(profiles, dict):
@@ -106,38 +104,32 @@ def _reasoning_choices(
     connection: str | None
     if pinned_connection:
         if pinned_connection not in usable:
-            return default_choice(
-                f"Provider default · pinned Connection {pinned_connection} unavailable"
+            return [], (
+                f"The pinned Connection {pinned_connection} is unavailable; "
+                "choose another Model first."
             )
         connection = pinned_connection
     else:
         connection = next(iter(usable), None)
     profile = profiles.get(connection) if isinstance(connection, str) else None
     ladder = profile.get("reasoning_ladder") if isinstance(profile, dict) else None
-    if not isinstance(ladder, list):
-        ladder = []
+    if not isinstance(ladder, list) or not ladder:
+        ladder = list(THINKING_EFFORT_ORDER)
 
-    accepted = ALLOWED_THINKING_EFFORTS - {""}
     mandatory = reasoning.get("mandatory") is True
     efforts: list[str] = []
     for value in ladder:
         if (
             isinstance(value, str)
-            and value in accepted
+            and value in ALLOWED_THINKING_EFFORTS
             and not (value == "none" and mandatory)
             and value not in efforts
         ):
             efforts.append(value)
-    default_label = "Provider default"
-    if connection is None:
-        default_label += " · no usable Connection"
-    if not current_effort:
-        default_label += " · current"
-    choices = [(default_label, "")]
-    for value in efforts:
-        label = f"{value} · current" if value == current_effort else value
-        choices.append((label, value))
-    return choices
+    choices = [
+        (f"{value} · current" if value == current_effort else value, value) for value in efforts
+    ]
+    return choices, "" if choices else "This Model offers no thinking effort levels."
 
 
 async def menu(app: ConversationApp) -> None:
@@ -183,7 +175,7 @@ async def menu(app: ConversationApp) -> None:
             app._notice("No usable chat Models are available.", error=True)
             return
     elif operation == "thinking_effort":
-        choices = [("Provider default", "")]
+        choices, unavailable = [], ""
         if current_model:
             try:
                 response = await app.client.rpc("model.get", {"model": current_model})
@@ -197,13 +189,20 @@ async def menu(app: ConversationApp) -> None:
                 model = response.get("model")
                 if isinstance(model, dict):
                     current_effort = effective_value(app, view, "thinking_effort")
-                    choices = _reasoning_choices(
+                    choices, unavailable = _reasoning_choices(
                         model,
                         current_model,
                         current_effort if isinstance(current_effort, str) else None,
                     )
+                else:
+                    unavailable = "Could not read Model reasoning capabilities."
         else:
-            app._notice("No effective Model is configured; only Provider default is available.")
+            app._notice("No effective Model is configured; choose a Model first.")
+            return
+        if not choices:
+            if unavailable:
+                app._notice(unavailable)
+            return
     else:
         return
 
@@ -211,11 +210,6 @@ async def menu(app: ConversationApp) -> None:
     if value is None or not _current(app, view, key):
         return
     changes: JsonObject = {operation: value}
-    if operation == "thinking_effort":
-        changes = {
-            "thinking_effort": value or None,
-            "thinking_effort_default": not bool(value),
-        }
     if view.session:
         view.refresh_revision += 1
         result = await app.client.rpc(

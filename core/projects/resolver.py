@@ -940,6 +940,9 @@ class AgentResolver:
           ``model`` is ``""`` / ``fallback_models`` is ``[]`` or
           ``temperature``/``top_p``/``thinking_effort`` is ``None``.
 
+        ``thinking_effort`` also carries ``inherited``: the level that applies without
+        the edited layer (the Identity Agent's own value, a config agent's override).
+
         With ``session_id``, each field that Session overrides reports its value
         with source ``"session"``.
         """
@@ -1046,9 +1049,11 @@ class AgentResolver:
             ),
             "temperature": _identity_optional_source(raw.temperature, defaults.temperature),
             "top_p": _identity_optional_source(raw.top_p, defaults.top_p),
-            "thinking_effort": _identity_optional_source(
-                raw.thinking_effort, defaults.thinking_effort
-            ),
+            # ``inherited``: the level the Agent has without its own value.
+            "thinking_effort": {
+                **_identity_optional_source(raw.thinking_effort, defaults.thinking_effort),
+                "inherited": defaults.thinking_effort,
+            },
             # Built-in Agents keep full access whatever is stored or inherited.
             "permission_rules": (
                 {"value": None, "source": None, "parts": {}}
@@ -1260,10 +1265,6 @@ def _with_run_settings(
     ):
         raise ValueError("Run overrides can replace only Model, thinking effort and rules")
     changes: dict[str, Any] = run_overrides.as_dict()
-    if run_overrides.thinking_effort is not None:
-        changes["thinking_effort_default"] = False
-    elif run_overrides.thinking_effort_default:
-        changes["thinking_effort"] = None
     if run_overrides.permission_rules is not None or run_overrides.permission_profile is not None:
         changes["permission_rules"] = run_overrides.permission_rules
         changes["permission_profile"] = run_overrides.permission_profile

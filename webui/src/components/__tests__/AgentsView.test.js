@@ -1069,8 +1069,7 @@ describe('AgentsView', () => {
 
     openSimpleDropdown('agent-create-thinking-effort');
     const labels = simpleOptionLabels('agent-create-thinking-effort');
-    expect(labels).toHaveLength(4);
-    expect(labels.slice(1)).toEqual(['none', 'high', 'xhigh']);
+    expect(labels).toEqual(['none', 'high', 'xhigh']);
     const modal = getDialog(t('agents.create'));
     setTextInputValueWithin(modal, 0, 'bravo');
     modal

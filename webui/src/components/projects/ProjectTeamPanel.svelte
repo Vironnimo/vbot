@@ -238,10 +238,7 @@
     );
     return effortOptionsForReasoning(reasoning).map((option) => ({
       value: option,
-      label:
-        option === ''
-          ? t('projects.manage.providerThinkingEffortDefault')
-          : t(`agents.form.thinkingEffortOption.${option}`),
+      label: t(`agents.form.thinkingEffortOption.${option}`),
     }));
   }
 

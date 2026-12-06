@@ -53,6 +53,9 @@
     fieldError = noop,
     inheritSource,
     inheritDisplayValue,
+    // The value a field takes without the Agent's own value (the server's
+    // `effective.<field>.inherited`).
+    inheritedValue = () => '',
     onModelDropdownOpenChange = noop,
     idPrefix = 'agent',
     nested = false,
@@ -219,12 +222,14 @@
     selectedModelReasoning?.supported === false,
   );
 
-  // The inherited effort is the level marked "(default)"; with none set the
-  // Provider decides.
+  // The level the Agent uses without its own value is marked "(default)",
+  // snapped to the selected Model's levels like a request would be. The
+  // server always resolves one (the shared default is never unset).
   let inheritedThinkingEffort = $derived(
-    inheritSource('thinking_effort') === 'global_default'
-      ? inheritDisplayValue('thinking_effort')
-      : '',
+    effortForReasoning(
+      inheritedValue('thinking_effort'),
+      selectedModelReasoning,
+    ),
   );
 
   let thinkingEffortOptions = $derived(
@@ -232,17 +237,11 @@
       effortOptionsForReasoning(selectedModelReasoning)
         .filter(Boolean)
         .map((option) => ({ value: option, label: effortLabel(option) })),
-      {
-        defaultValue: inheritedThinkingEffort,
-        fallbackLabel: inheritedThinkingEffort
-          ? defaultOptionLabel(effortLabel(inheritedThinkingEffort))
-          : t('inherit.optionProviderDefault'),
-      },
+      { defaultValue: inheritedThinkingEffort },
     ),
   );
 
-  // The segments: the Model's levels, the inherited one marked "(default)"
-  // (a separate Provider default leads while the default is unknown).
+  // The segments: the Model's levels, the inherited one marked "(default)".
   let effortSegments = $derived(
     markDefaultOption(
       effortOptionsForReasoning(selectedModelReasoning)
@@ -251,22 +250,10 @@
           value: option,
           label: t(`agents.form.effortLevel.${option}`),
         })),
-      {
-        defaultValue: inheritedThinkingEffort,
-        fallbackLabel: inheritedThinkingEffort
-          ? defaultOptionLabel(
-              t(`agents.form.effortLevel.${inheritedThinkingEffort}`),
-            )
-          : t('inherit.optionProviderDefault'),
-      },
+      { defaultValue: inheritedThinkingEffort },
     ).map((option) =>
       option.value === ''
-        ? {
-            ...option,
-            tooltip: inheritedThinkingEffort
-              ? t('agents.form.effortDefaultShared')
-              : t('agents.form.effortDefaultProvider'),
-          }
+        ? { ...option, tooltip: t('agents.form.effortDefaultShared') }
         : option,
     ),
   );

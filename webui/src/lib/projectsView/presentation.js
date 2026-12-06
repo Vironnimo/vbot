@@ -34,11 +34,7 @@ export function createProjectEditForm(project = null) {
       typeof project?.default_top_p === 'number'
         ? String(project.default_top_p)
         : '',
-    default_thinking_effort:
-      project?.default_thinking_effort === null ||
-      project?.default_thinking_effort === undefined
-        ? PROJECT_THINKING_EFFORT_NO_DEFAULT
-        : project.default_thinking_effort,
+    default_thinking_effort: project?.default_thinking_effort || '',
     auto_instructions: project?.auto_instructions !== false,
     auto_load: [...(project?.auto_load ?? [])],
     folder_instructions: project?.folder_instructions !== false,
@@ -118,7 +114,7 @@ export function createProjectsState({ selectedProjectId = '' } = {}) {
 // The mutable fields a manage form can change through project.set. cwd is
 // handled by the dedicated re-point path, and the sampling defaults
 // (default_temperature / default_top_p) and default_thinking_effort have their
-// own typed diff (number/null and null/''/level), so they are not part of this
+// own typed diff (number/null and null/level), so they are not part of this
 // generic string-trim diff.
 const MANAGE_FIELDS = Object.freeze([
   'display_name',
@@ -141,16 +137,8 @@ const PROJECT_SAMPLING_FIELDS = Object.freeze([
 // reorder alone never counts as a change; an empty list is a real value.
 const WHITELIST_LIST_FIELDS = Object.freeze(['skills_project_disabled']);
 
-// The dropdown sentinel for "no project default" thinking effort. Defined here
-// (not imported from settingsView.js) to keep the two view modules decoupled; it
-// mirrors AGENT_DEFAULTS_THINKING_EFFORT_NO_DEFAULT. Distinct from '' which is a
-// real value meaning "provider default" (stops the resolution chain).
-export const PROJECT_THINKING_EFFORT_NO_DEFAULT =
-  '__project_thinking_effort_no_default__';
-
 // The effort ladder a project default may pick (mirrors the agent thinking
-// levels). The sentinel and '' (provider default) are added around these in the
-// dropdown; only these literals are accepted as a real level in the payload.
+// levels). The form holds '' while the Project sets no default of its own.
 export const PROJECT_THINKING_EFFORT_OPTIONS = Object.freeze([
   'none',
   'minimal',
@@ -227,13 +215,13 @@ export function buildManageProjectPayload(formValues, project) {
     }
   }
 
-  // Thinking effort: form (sentinel|''|level) → null|''|level; send only on a
-  // change. null clears the project default, '' forces the provider default, a
-  // level sets it.
+  // Thinking effort: form (''|level) → null|level; send only on a change. null
+  // clears the project default, a level sets it.
   const nextThinkingEffort = normalizeProjectThinkingEffortForPayload(
     formValues?.default_thinking_effort,
   );
-  const currentThinkingEffort = stringOrNull(project?.default_thinking_effort);
+  const currentThinkingEffort =
+    stringOrNull(project?.default_thinking_effort) || null;
   if (nextThinkingEffort !== currentThinkingEffort) {
     changes.default_thinking_effort = nextThinkingEffort;
   }
@@ -461,7 +449,9 @@ export function normalizeProject(project) {
     default_model: asText(project?.default_model),
     default_temperature: numberOrNull(project?.default_temperature),
     default_top_p: numberOrNull(project?.default_top_p),
-    default_thinking_effort: stringOrNull(project?.default_thinking_effort),
+    // A stored "" (the retired Provider default) reads as no Project default.
+    default_thinking_effort:
+      stringOrNull(project?.default_thinking_effort) || null,
     sources: Array.isArray(project?.sources)
       ? project.sources.map(({ id, enabled, agent_paths }) => ({
           id,
@@ -635,13 +625,7 @@ function normalizeProjectNumber(value) {
 // sentinel means "no default" (null), '' means "provider default", and only a
 // known level passes through (anything else → null).
 function normalizeProjectThinkingEffortForPayload(value) {
-  if (value === PROJECT_THINKING_EFFORT_NO_DEFAULT) {
-    return null;
-  }
-  const normalized = String(value).trim();
-  if (normalized.length === 0) {
-    return '';
-  }
+  const normalized = String(value ?? '').trim();
   return PROJECT_THINKING_EFFORT_OPTIONS.includes(normalized)
     ? normalized
     : null;

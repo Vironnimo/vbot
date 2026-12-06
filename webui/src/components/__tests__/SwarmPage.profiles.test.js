@@ -306,23 +306,24 @@ describe('Swarm profile settings', () => {
     document.querySelector('[role="option"]').click();
     await tick();
     expect(document.getElementById('swarm-effort-0').disabled).toBe(true);
-    await choose('swarm-model-0', 'demo/medium');
-    await choose('swarm-effort-0', 'medium');
+    // The shared default (medium) snaps to low on demo/model; high is the row's own.
     await choose('swarm-model-0', 'demo/model');
+    await choose('swarm-effort-0', 'high');
+    await choose('swarm-model-0', 'demo/medium');
     expect(document.getElementById('swarm-effort-0').textContent.trim()).toBe(
-      'low',
+      'medium (default)',
     );
     fill('swarm-profile-name', 'Mapped reasoning');
     fill('swarm-directory', 'C:/work');
     button(CREATE_SWARM).click();
     await settle(20);
     expect(lastSaved(operation).participants).toEqual([
-      { model: 'demo/model', count: 2, thinking_effort: 'low' },
+      { model: 'demo/medium', count: 2, thinking_effort: 'medium' },
     ]);
     await reopenEditor(bridge);
     await choose('swarm-model-0', 'demo/plain');
     expect(document.getElementById('swarm-effort-0').textContent.trim()).toBe(
-      t('swarm.profile.providerDefault'),
+      t('agents.form.thinkingEffortOption.none'),
     );
   });
 

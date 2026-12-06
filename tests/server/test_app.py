@@ -279,7 +279,7 @@ def test_real_runtime_serves_a_fresh_data_directory_and_stops_with_the_app(
         "agent_id": "coder",
         "session_id": "kept",
         "working_project_id": None,
-        "agent_overrides": {"thinking_effort_default": True},
+        "agent_overrides": {"thinking_effort": "medium"},
     }
     assert renamed["result"]["id"] == "researcher"
     assert agents["researcher"]["current_session_id"] == "kept"

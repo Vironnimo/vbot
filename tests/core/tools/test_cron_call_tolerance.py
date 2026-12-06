@@ -786,16 +786,16 @@ def test_invalid_effort_offers_tool_choices_and_preserves_other_fields(
     )
     message = tool.refused({**call, "thinking_effort": "ultra"})
     assert "''" not in message
-    assert "default" in message
+    assert "medium" in message
     assert ("inherit" in message) == (action == "update")
     corrected = json.loads(message.split(" Send: ", 1)[1])
     assert {key: value for key, value in corrected.items() if key != "thinking_effort"} == call
-    corrected["thinking_effort"] = "default" if action == "create" else "inherit"
+    corrected["thinking_effort"] = "medium" if action == "create" else "inherit"
     tool.succeeded(corrected)
     overrides = tool.only_job().run_overrides
     assert overrides is not None
     assert overrides.as_dict() == (
-        {"model": "test/model", "thinking_effort_default": True}
+        {"model": "test/model", "thinking_effort": "medium"}
         if action == "create"
         else {"model": "test/model"}
     )

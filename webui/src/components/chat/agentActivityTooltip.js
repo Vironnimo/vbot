@@ -81,13 +81,14 @@ export function agentActivityTooltip({
   if (model) {
     const effort =
       typeof thinkingEffort === 'string' ? thinkingEffort.trim() : '';
-    rows.push(
-      { label: t('chat.agentActivity.model'), value: model },
-      {
+    rows.push({ label: t('chat.agentActivity.model'), value: model });
+    // The server always resolves an effort; without one there is none to show.
+    if (effort) {
+      rows.push({
         label: t('chat.agentActivity.thinkingEffort'),
-        value: effort || t('chat.agentActivity.thinkingEffortDefault'),
-      },
-    );
+        value: effort,
+      });
+    }
   }
   // An id that only restates the name in other letter case adds nothing.
   if (id && id.toLowerCase() !== name.toLowerCase()) {

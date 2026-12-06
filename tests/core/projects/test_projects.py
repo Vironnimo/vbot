@@ -53,9 +53,9 @@ def test_build_project_keeps_every_explicit_field_through_a_round_trip(tmp_path:
     fields: dict[str, Any] = {
         "default_agent": "orchestrator",
         "default_model": "openai/gpt-5",
-        # 0.0 is the sampling floor and "" the explicit Provider default; neither is unset.
+        # 0.0 is the sampling floor, not unset.
         "default_temperature": 0.0,
-        "default_thinking_effort": "",
+        "default_thinking_effort": "none",
         "default_top_p": 0.0,
         "sources": [
             {"id": "claude.agents", "enabled": True},
@@ -72,7 +72,7 @@ def test_build_project_keeps_every_explicit_field_through_a_round_trip(tmp_path:
         "overrides": {
             "builder": {"model": "openai/gpt-5", "temperature": 0.4, "thinking_effort": "high"},
             "planner": {"model": "anthropic/claude-sonnet-4"},
-            "floor": {"temperature": 0.0, "top_p": 0.0, "thinking_effort": ""},
+            "floor": {"temperature": 0.0, "top_p": 0.0, "thinking_effort": "none"},
             "reviewer": {
                 "tool_access": {
                     "mode": "selected",

@@ -380,7 +380,6 @@ export default Object.freeze({
   'chat.agentActivity.stateUnreadOne': '1 unread result',
   'chat.agentActivity.stateUnreadCount': '{count} unread results',
   'chat.agentActivity.thinkingEffort': 'Thinking effort',
-  'chat.agentActivity.thinkingEffortDefault': 'Provider default',
   'chat.agentActivity.running': '{name}: Running',
   'chat.agentActivity.approval': '{name}: Waiting for your approval',
   'chat.agentActivity.unread': '{name}: Unread result',
@@ -737,7 +736,6 @@ export default Object.freeze({
   'chat.sessionSettings.thinkingEffort': 'Thinking effort',
   'chat.sessionSettings.workspace': 'Workspace',
   'chat.sessionSettings.agentDefault': 'Agent default',
-  'chat.sessionSettings.providerDefault': 'Provider default',
   'chat.sessionSettings.projectUnavailable': 'Unavailable',
   'chat.sessionSettings.projectDraftHint':
     'Where this and future new Sessions of this Agent work. Existing Sessions keep their Project.',

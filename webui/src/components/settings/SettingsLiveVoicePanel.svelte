@@ -260,6 +260,7 @@
         fieldError={backendAgent.fieldError}
         inheritSource={backendAgent.inheritSource}
         inheritDisplayValue={backendAgent.inheritDisplayValue}
+        inheritedValue={backendAgent.inheritedValue}
         idPrefix="settings-live-backend"
       >
         {@render toolsDisclosure(

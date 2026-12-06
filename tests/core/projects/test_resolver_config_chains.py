@@ -186,16 +186,15 @@ _GHOST = "openai/ghost-model"
             id="top-p-global-default",
         ),
         pytest.param("top_p", {"model": _GPT}, {}, {}, {}, None, None, id="top-p-unset"),
-        # "" means Provider default, a real value that stops the chain.
         pytest.param(
             "thinking_effort",
             {"model": _GPT, "reasoning_effort": "high"},
             {"default_thinking_effort": "low"},
-            {"thinking_effort": ""},
+            {"thinking_effort": "minimal"},
             {"global_thinking_effort": "medium"},
-            "",
+            "minimal",
             "override",
-            id="thinking-override-empty",
+            id="thinking-override",
         ),
         pytest.param(
             "thinking_effort",
@@ -220,25 +219,23 @@ _GHOST = "openai/ghost-model"
         pytest.param(
             "thinking_effort",
             {"model": _GPT},
-            {"default_thinking_effort": ""},
             {},
-            {"global_thinking_effort": "medium"},
-            "",
-            "project_default",
-            id="thinking-project-empty-stops-chain",
+            {},
+            {"global_thinking_effort": "xhigh"},
+            "xhigh",
+            "global_default",
+            id="thinking-global-default",
         ),
+        # The shared default always names a level, vBot's own while the user set none.
         pytest.param(
             "thinking_effort",
             {"model": _GPT},
             {},
             {},
-            {"global_thinking_effort": "medium"},
+            {},
             "medium",
             "global_default",
-            id="thinking-global-default",
-        ),
-        pytest.param(
-            "thinking_effort", {"model": _GPT}, {}, {}, {}, None, None, id="thinking-unset"
+            id="thinking-shipped-default",
         ),
     ],
 )
@@ -262,10 +259,11 @@ def test_config_chain_resolves_the_first_usable_tier(
 
     # The runtime view and the reported provenance use the same chain.
     assert getattr(resolver.resolve_agent("vbot", "builder"), field) == value
-    assert resolver.effective_config("vbot", "builder")[field] == {
-        "value": value,
-        "source": source,
-    }
+    expected: dict[str, object] = {"value": value, "source": source}
+    if field == "thinking_effort":
+        # The level without the Project's override, the layer the user edits.
+        expected["inherited"] = "high" if source == "override" else value
+    assert resolver.effective_config("vbot", "builder")[field] == expected
 
 
 def test_model_chain_without_a_usable_model_reports_none_but_cannot_run(
@@ -315,8 +313,8 @@ def test_effective_config_for_member_matches_effective_config(
     assert from_member["model"] == {"value": _MINI, "source": "override"}
 
 
-def _provenance(value: object, source: str | None) -> dict[str, object]:
-    return {"value": value, "source": source}
+def _provenance(value: object, source: str | None, **extra: object) -> dict[str, object]:
+    return {"value": value, "source": source, **extra}
 
 
 @pytest.mark.parametrize(
@@ -336,21 +334,22 @@ def _provenance(value: object, source: str | None) -> dict[str, object]:
                 "fallback_models": _provenance([_MINI], "agent"),
                 "temperature": _provenance(0.3, "agent"),
                 "top_p": _provenance(0.9, "agent"),
-                "thinking_effort": _provenance("high", "agent"),
+                # ``inherited``: the shared default the own value replaces.
+                "thinking_effort": _provenance("high", "agent", inherited="medium"),
             },
             id="own-values",
         ),
-        # 0.0 and "" are present own values that stop the chain.
+        # 0.0 and "none" are present own values that stop the chain.
         pytest.param(
-            {"temperature": 0.0, "thinking_effort": ""},
-            {"global_temperature": 0.9, "global_thinking_effort": "medium"},
+            {"temperature": 0.0, "thinking_effort": "none"},
+            {"global_temperature": 0.9, "global_thinking_effort": "low"},
             {
                 "model": _provenance(None, None),
                 "fallback_models": _provenance(None, None),
                 "temperature": _provenance(0.0, "agent"),
-                "thinking_effort": _provenance("", "agent"),
+                "thinking_effort": _provenance("none", "agent", inherited="low"),
             },
-            id="own-zero-and-empty",
+            id="own-zero-and-none",
         ),
         pytest.param(
             {},
@@ -365,7 +364,7 @@ def _provenance(value: object, source: str | None) -> dict[str, object]:
                 "fallback_models": _provenance(None, None),
                 "temperature": _provenance(0.9, "global_default"),
                 "top_p": _provenance(0.5, "global_default"),
-                "thinking_effort": _provenance("medium", "global_default"),
+                "thinking_effort": _provenance("medium", "global_default", inherited="medium"),
             },
             id="global-defaults",
         ),
@@ -376,7 +375,7 @@ def _provenance(value: object, source: str | None) -> dict[str, object]:
                 "model": _provenance(None, None),
                 "fallback_models": _provenance(None, None),
                 "temperature": _provenance(None, None),
-                "thinking_effort": _provenance(None, None),
+                "thinking_effort": _provenance("medium", "global_default", inherited="medium"),
             },
             id="unset",
         ),

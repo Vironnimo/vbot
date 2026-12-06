@@ -20,6 +20,7 @@
     navigateToAgentDefaults,
     inheritSource,
     inheritDisplayValue,
+    inheritedValue,
   } = $props();
 </script>
 
@@ -47,6 +48,7 @@
         {fieldError}
         {inheritSource}
         {inheritDisplayValue}
+        {inheritedValue}
         {onModelDropdownOpenChange}
       />
     </div>

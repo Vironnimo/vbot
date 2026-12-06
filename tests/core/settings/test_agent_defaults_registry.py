@@ -115,21 +115,25 @@ def test_agent_defaults_round_trips_non_null_fields() -> None:
 
 
 def test_agent_defaults_absent_fields_take_vbots_own_values() -> None:
-    # Unset, Tool access, Skills and Permission Rules still give every inheriting
-    # Agent vBot's working set of Tools, all Skills and the restricted profile.
+    # Unset, Tool access, Skills, Permission Rules and thinking effort still give
+    # every inheriting Agent vBot's working set of Tools, all Skills, the restricted
+    # profile and medium effort.
     shipped = {
         "permission_rules": permission_rules_to_dict(BUILTIN_PERMISSION_PROFILES["restricted"]),
         "tool_access": {"mode": "selected", "allowed": list(SHIPPED_AGENT_TOOLS)},
         "allowed_skills": ["*"],
+        "thinking_effort": "medium",
     }
     defaults = AgentDefaults.from_dict({})
     assert defaults.model is None
     assert defaults.fallback_models is None
     assert defaults.temperature is None
     assert defaults.top_p is None
-    assert defaults.thinking_effort is None
+    assert defaults.thinking_effort == "medium"
     assert defaults.tool_loading is None
     assert defaults.to_dict() == shipped
+    # The retired Provider default of older settings files reads as unset.
+    assert AgentDefaults.from_dict({"thinking_effort": ""}).thinking_effort == "medium"
 
 
 # --- fallback chain rules -----------------------------------------------------
@@ -215,7 +219,8 @@ def test_runtime_settings_never_drop_default_permission_rules(
         assert "permission_rules" not in _bake_defaults(usable["defaults"]["agent"])
     else:
         assert _bake_defaults(usable["defaults"]["agent"]) == {
-            "permission_rules": normalize_permission_rules(rules)
+            "permission_rules": normalize_permission_rules(rules),
+            "thinking_effort": "medium",
         }
 
 

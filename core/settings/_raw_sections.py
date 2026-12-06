@@ -870,6 +870,8 @@ def validate_top_p_diagnostic(
 def validate_thinking_effort_diagnostic(
     diagnostics: list[JsonDiagnostic], path: str, value: Any, *, allow_none: bool
 ) -> None:
+    if value == "":
+        return  # The retired Provider default of older files reads as no own value.
     _delegate_field_rule(diagnostics, path, validate_thinking_effort, value, allow_none=allow_none)
 
 

@@ -246,6 +246,15 @@ async def test_profile_defaults_and_strict_nested_validation(store: SwarmStore) 
     for invalid in invalid_profiles:
         with pytest.raises(SwarmStoreError, match="invalid_arguments"):
             await store.save_profile(invalid, expected_revision=None)
+    # "" is the retired Provider default: the row follows the shared default.
+    legacy = await store.save_profile(
+        {
+            **_profile(slug="legacy-effort"),
+            "participants": [{"model": "model-a", "count": 1, "thinking_effort": ""}],
+        },
+        expected_revision=None,
+    )
+    assert "thinking_effort" not in legacy["participants"][0]
 
 
 @pytest.mark.asyncio

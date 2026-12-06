@@ -453,8 +453,8 @@ class Project:
     skills_project_disabled: list[str]
     # Per-agent overrides keyed by scanned ``agent_id`` → an override object with
     # optional ``model`` (user-facing ``<provider>/<model-id>[::connection]``),
-    # ``temperature`` / ``top_p`` (numbers), and ``thinking_effort`` (effort string, ``""`` = force
-    # provider default). The vBot-owned per-agent override layer (GLOSSARY → Model):
+    # ``temperature`` / ``top_p`` (numbers), and ``thinking_effort`` (an effort level).
+    # The vBot-owned per-agent override layer (GLOSSARY → Model):
     # data-dir only (never the repo); the resolver applies each override field as the
     # **top** tier of the matching config-agent chain, so an override wins over the
     # repo-declared value. Empty by default. Set/cleared per field through the store
@@ -679,9 +679,9 @@ def project_from_dict(data: dict[str, Any]) -> Project:
         default_agent=data.get("default_agent") or DEFAULT_DEFAULT_AGENT,
         default_model=data.get("default_model") or DEFAULT_DEFAULT_MODEL,
         default_temperature=data.get("default_temperature", DEFAULT_DEFAULT_TEMPERATURE),
-        default_thinking_effort=data.get(
-            "default_thinking_effort", DEFAULT_DEFAULT_THINKING_EFFORT
-        ),
+        # ``""`` (the retired Provider default) reads as no project default.
+        default_thinking_effort=data.get("default_thinking_effort")
+        or DEFAULT_DEFAULT_THINKING_EFFORT,
         default_top_p=data.get("default_top_p", DEFAULT_DEFAULT_TOP_P),
         sources=normalize_sources(data.get("sources", [])),
         model_mappings=dict(data.get("model_mappings", {})),
@@ -775,8 +775,8 @@ def _validate_default_thinking_effort(value: Any) -> str | None:
     """Validate the optional project-default thinking effort via the canonical rule.
 
     Delegates to ``core.settings.validate_thinking_effort`` so the project default
-    accepts exactly the same effort ladder as an agent's, including ``""`` as the
-    explicit "provider default" value; ``None`` means "no project default".
+    accepts exactly the same effort ladder as an agent's; ``None`` means "no project
+    default".
     """
     try:
         return validate_thinking_effort(value, label="default_thinking_effort", allow_none=True)
@@ -845,8 +845,7 @@ def _validate_overrides(value: dict[str, dict[str, Any]] | None) -> dict[str, di
     *configured-ness* is the ``/model`` set-time gate, not a file-load concern, so a
     credential going away never makes an existing ``project.json`` fail to load).
     ``temperature``, ``top_p`` and ``thinking_effort`` reuse the canonical agent field validators,
-    so their ranges and effort ladder can never drift from an agent's;
-    ``thinking_effort = ""`` is a real value meaning "force provider default". An empty
+    so their ranges and effort ladder can never drift from an agent's. An empty
     override object stands for an entry whose fields this vBot does not model (or whose
     last modeled field was cleared): it overrides nothing, keeps the entry's unknown
     fields on write, and is not written once it holds no field at all.
@@ -943,7 +942,7 @@ def _validate_override_top_p(agent_id: str, value: Any) -> float:
 
 
 def _validate_override_thinking_effort(agent_id: str, value: Any) -> str:
-    """Validate an override ``thinking_effort`` via the canonical rule (``""`` allowed)."""
+    """Validate an override ``thinking_effort`` via the canonical rule."""
     try:
         effort = validate_thinking_effort(
             value, label=f"overrides[{agent_id!r}].thinking_effort", allow_none=False
@@ -965,7 +964,12 @@ def _overrides_from_data(value: Any) -> dict[str, dict[str, Any]]:
     if not isinstance(value, dict):
         return {}
     return {
-        agent_id: dict(cast("dict[str, Any]", override))
+        agent_id: {
+            field: field_value
+            for field, field_value in cast("dict[str, Any]", override).items()
+            # ``thinking_effort: ""`` (the retired Provider default) overrides nothing.
+            if not (field == "thinking_effort" and field_value == "")
+        }
         for agent_id, override in value.items()
         if isinstance(override, dict)
     }

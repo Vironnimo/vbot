@@ -463,9 +463,7 @@ export function createCronFormValues(job = null, systemTimezone = 'UTC') {
         : `project:${normalized.working_project_id}`
       : '',
     model_override: normalized.run_overrides?.model ?? '',
-    thinking_effort_override: normalized.run_overrides?.thinking_effort_default
-      ? 'default'
-      : (normalized.run_overrides?.thinking_effort ?? ''),
+    thinking_effort_override: normalized.run_overrides?.thinking_effort ?? '',
     original_run_overrides: normalized.run_overrides ?? {},
     permission_rules: normalized.permission_rules,
     original_permission_rules: normalized.permission_rules,
@@ -669,8 +667,7 @@ function cronRunOverrides(values) {
   if (optionalText(values.model_override))
     overrides.model = values.model_override.trim();
   const effort = optionalText(values.thinking_effort_override);
-  if (effort === 'default') overrides.thinking_effort_default = true;
-  else if (effort) overrides.thinking_effort = effort;
+  if (effort) overrides.thinking_effort = effort;
   return overrides;
 }
 
@@ -713,13 +710,9 @@ function cronExecutionPayload(values, updating = false) {
     patch.model = overrides.model ?? null;
   }
   if (
-    (overrides.thinking_effort ?? null) !==
-      (original.thinking_effort ?? null) ||
-    Boolean(overrides.thinking_effort_default) !==
-      Boolean(original.thinking_effort_default)
+    (overrides.thinking_effort ?? null) !== (original.thinking_effort ?? null)
   ) {
-    if (overrides.thinking_effort_default) patch.thinking_effort_default = true;
-    else patch.thinking_effort = overrides.thinking_effort ?? null;
+    patch.thinking_effort = overrides.thinking_effort ?? null;
   }
   if (Object.keys(patch).length) payload.run_overrides = patch;
   return payload;

@@ -132,7 +132,8 @@ def test_config_agent_resolves_to_runnable_runtime_agent(
     assert runtime_agent.allowed_skills == []
     assert runtime_agent.tools == {"subagent": {"allowed_agents": []}}
     assert runtime_agent.fallback_models == []
-    assert runtime_agent.thinking_effort is None
+    # Without any own effort the shared default applies, vBot's own while unset.
+    assert runtime_agent.thinking_effort == "medium"
     projects.set_override(project.project_id, "builder", "project_memory_enabled", False)
     assert resolver.resolve_agent(project.project_id, "builder").project_memory_enabled is False
     assert resolver.effective_config(project.project_id, "builder")["project_memory_enabled"] == {

@@ -209,8 +209,6 @@
 
   function inherited(field) {
     const overrides = existing ? session?.agent_overrides : null;
-    if (field === 'thinking_effort' && overrides?.thinking_effort_default)
-      return '';
     return (
       overrides?.[field] ??
       targetAgent?.effective?.[field]?.value ??
@@ -226,16 +224,6 @@
         ? t('cron.execution.inheritSession')
         : t('cron.execution.inheritAgent');
   }
-  // The effort a Run without an override uses: a level, 'default' for the
-  // Provider default, or null while it is unknown.
-  let inheritedEffort = $derived.by(() => {
-    const overrides = existing ? session?.agent_overrides : null;
-    if (overrides?.thinking_effort_default) return 'default';
-    const value = inherited('thinking_effort');
-    if (value) return value;
-    // Only a resolved effective value says that nothing sets an effort.
-    return targetAgent?.effective ? 'default' : null;
-  });
   let allModelOptions = $derived(
     buildModelSelectOptions({
       models,
@@ -253,18 +241,17 @@
   let reasoning = $derived(
     reasoningForModelValue(values.model_override || inherited('model'), models),
   );
+  // The level a Run without an override uses, snapped to the Run's Model.
+  let inheritedEffort = $derived(
+    effortForReasoning(inherited('thinking_effort'), reasoning) || null,
+  );
   // The inherited effort is the option marked "(default)".
   let effortOptions = $derived(
     markDefaultOption(
-      [
-        { value: 'default', label: t('chat.sessionSettings.providerDefault') },
-        ...effortOptionsForReasoning(reasoning)
-          .filter(Boolean)
-          .map((level) => ({
-            value: level,
-            label: t(`agents.form.thinkingEffortOption.${level}`),
-          })),
-      ],
+      effortOptionsForReasoning(reasoning).map((level) => ({
+        value: level,
+        label: t(`agents.form.thinkingEffortOption.${level}`),
+      })),
       {
         defaultValue: inheritedEffort,
         fallbackLabel: inheritLabel('thinking_effort'),
@@ -279,15 +266,13 @@
 
   function chooseModel(value) {
     editor.updateFormField('model_override', value);
-    if (values.thinking_effort_override !== 'default') {
-      editor.updateFormField(
-        'thinking_effort_override',
-        effortForReasoning(
-          values.thinking_effort_override,
-          reasoningForModelValue(value || inherited('model'), models),
-        ),
-      );
-    }
+    editor.updateFormField(
+      'thinking_effort_override',
+      effortForReasoning(
+        values.thinking_effort_override,
+        reasoningForModelValue(value || inherited('model'), models),
+      ),
+    );
   }
 </script>
 

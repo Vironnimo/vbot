@@ -113,14 +113,9 @@ def _webhook(reach: str = "internet") -> dict[str, Any]:
             id="fixed-project-and-run-settings",
         ),
         pytest.param(
-            ("--every", "15", "--no-project", "--thinking-effort", "default"),
-            {
-                "schedule_type": "interval",
-                "interval_seconds": 900,
-                "working_project_id": None,
-                "run_overrides": {"thinking_effort_default": True},
-            },
-            id="workspace-and-model-default-reasoning",
+            ("--every", "15", "--no-project"),
+            {"schedule_type": "interval", "interval_seconds": 900, "working_project_id": None},
+            id="workspace",
         ),
         # The server reads the event time.
         pytest.param(

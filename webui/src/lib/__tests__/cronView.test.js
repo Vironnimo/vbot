@@ -40,15 +40,15 @@ describe('cron form payloads and history projection', () => {
     expect(buildUpdateCronPayload(form)).not.toHaveProperty('run_overrides');
     form.model_override = '';
     expect(buildUpdateCronPayload(form).run_overrides).toEqual({ model: null });
-    form.thinking_effort_override = 'default';
+    form.thinking_effort_override = 'low';
     expect(buildUpdateCronPayload(form).run_overrides).toEqual({
       model: null,
-      thinking_effort_default: true,
+      thinking_effort: 'low',
     });
     form.working_project_choice = 'project:work';
     expect(buildCreateCronPayload(form)).toMatchObject({
       working_project_id: 'work',
-      run_overrides: { thinking_effort_default: true },
+      run_overrides: { thinking_effort: 'low' },
     });
     form.session_mode = 'existing';
     form.session_id = 'ses-fixed';
@@ -58,7 +58,7 @@ describe('cron form payloads and history projection', () => {
     expect(cronNeedsProjectChoice(form)).toBe(false);
     const providerDefault = createCronFormValues({
       agent_id: 'main',
-      run_overrides: { thinking_effort_default: true },
+      run_overrides: { thinking_effort: 'low' },
     });
     providerDefault.thinking_effort_override = '';
     expect(buildUpdateCronPayload(providerDefault).run_overrides).toEqual({

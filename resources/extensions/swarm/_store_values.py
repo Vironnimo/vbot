@@ -265,7 +265,8 @@ def _formation(value: object) -> Json:
         formation["permission_profile"] = _profile_name(
             value["permission_profile"], "permission_profile"
         )
-    if "thinking_effort" in value:
+    # "" is the retired Provider default: the participant uses the shared default.
+    if value.get("thinking_effort") not in (None, ""):
         try:
             formation["thinking_effort"] = validate_thinking_effort(
                 value["thinking_effort"], label="thinking_effort", allow_none=True

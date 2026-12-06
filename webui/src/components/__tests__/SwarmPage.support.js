@@ -180,6 +180,7 @@ function createBridge(initialProfile = profile, detail = swarm) {
           agent_defaults: {
             tool_access: { mode: 'selected', allowed: ['read'] },
             allowed_skills: ['*'],
+            thinking_effort: 'medium',
           },
           projects: [{ id: 'project-a', name: 'Project A', cwd: 'C:/project' }],
         },

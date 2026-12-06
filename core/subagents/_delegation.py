@@ -354,11 +354,8 @@ async def _validate_target_agent(
         own_agent = caller.agent_id == target_agent_id and caller.project_id == project_id
         if own_agent and caller.agent_model:
             overrides.setdefault("model", caller.agent_model)
-            if "thinking_effort" not in overrides:
-                if caller.agent_thinking_effort:
-                    overrides["thinking_effort"] = caller.agent_thinking_effort
-                else:
-                    overrides["thinking_effort_default"] = True
+            if "thinking_effort" not in overrides and caller.agent_thinking_effort:
+                overrides["thinking_effort"] = caller.agent_thinking_effort
         if temporary_parent_binding is not None:
             target = await runtime.agent_resolver.resolve_temporary_agent_async(
                 temporary_parent_binding.address,

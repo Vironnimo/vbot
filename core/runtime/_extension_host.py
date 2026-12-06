@@ -1166,7 +1166,7 @@ class ExtensionHostFactory:
         }
 
     def _inherited_agent_defaults(self) -> dict[str, Any]:
-        """Return the Tool access and Skills an Agent inherits while it sets none itself.
+        """Return the Tool access, Skills and thinking effort an Agent inherits while it sets none.
 
         The effective shared defaults (``defaults.agent``), read on every call, so an
         Extension resolving such an Agent follows later changes. Tool names no
@@ -1184,7 +1184,11 @@ class ExtensionHostFactory:
             allowed=tuple(name for name in access.allowed if name in registered),
             denied=tuple(name for name in access.denied if name in registered),
         )
-        return {"tool_access": access.to_dict(), "allowed_skills": list(defaults.allowed_skills)}
+        return {
+            "tool_access": access.to_dict(),
+            "allowed_skills": list(defaults.allowed_skills),
+            "thinking_effort": defaults.thinking_effort,
+        }
 
     def _extension_catalog_projection(self) -> dict[str, Any]:
         self._ensure_started()

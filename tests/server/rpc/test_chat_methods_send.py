@@ -1118,7 +1118,7 @@ def test_http_send_persists_the_run_and_serves_its_timeline_and_history(
             "working_project_id": None,
             "agent_overrides": {
                 "model": "openai/gpt-5.2",
-                "thinking_effort_default": True,
+                "thinking_effort": "medium",
             },
         },
     }
