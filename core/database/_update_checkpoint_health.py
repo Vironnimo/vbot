@@ -7,6 +7,7 @@ import logging
 import stat
 from pathlib import Path
 
+from core.database._snapshot_verification import UNUSABLE_COPY_ERRORS
 from core.database._update_checkpoint import (
     _directory_present,
     raw_update_checkpoint_ids,
@@ -34,7 +35,7 @@ def record_checkpoint_verification_failure(
     """Record a failed attempt while the caller owns the finalization lease."""
     code = (
         "integrity_check_failed"
-        if isinstance(error, DatabaseCorruptError)
+        if isinstance(error, UNUSABLE_COPY_ERRORS)
         else "verification_unavailable"
     )
     try:

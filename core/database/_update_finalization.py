@@ -184,7 +184,9 @@ def _compact_members(
     for name, raw in sorted(checkpoint.members.items()):
         source = checkpoint_dir / raw.file
         with verifying():
-            initial = source.lstat()
+            initial = stat_or_none(source, follow_symlinks=False)
+            if initial is None:
+                raise DatabaseCorruptError(f"update checkpoint database {name} is missing")
             if (
                 is_link_status(initial)
                 or not stat.S_ISREG(initial.st_mode)
@@ -212,7 +214,8 @@ def _compact_members(
             compacted = verify_database_file(
                 destination, name=name, spec=spec, expected_database_id=raw.database_id
             )
-            if compacted != evidence or _identity(source.lstat()) != _identity(initial):
+            final = stat_or_none(source, follow_symlinks=False)
+            if compacted != evidence or final is None or _identity(final) != _identity(initial):
                 raise DatabaseCorruptError(f"compact update snapshot database {name} changed")
         destination.chmod(raw.mode)
         fsync_file(destination)
