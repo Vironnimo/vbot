@@ -19,10 +19,11 @@ from core.tools.update_plan import SessionPlans, StoredPlan
 
 # Reasons for each sentence: chat/agent-facing-text.md.
 OPEN_PLAN_STEPS_NOTE = (
-    "Your plan still has open steps:\n{steps}\nIf they are done, mark them completed. "
-    "Otherwise continue with them now; if a step needs the user's input or is no longer "
-    "needed, update the plan. The user has read your previous reply, so your next reply "
-    "adds only what changed since then."
+    "Your plan still has open steps:\n{steps}\n"
+    "Mark any finished steps completed and remove any that are no longer needed. "
+    "Continue with the steps you can do now. "
+    "If you need the user's input to continue, ask for it unless you already asked. "
+    "The user has read your previous reply, so your next reply adds only what changed since then."
 )
 # Appended to a steering reminder while the plan has open steps.
 STEERING_PLAN_SENTENCE = "If it changes your plan, update the plan with update_plan."

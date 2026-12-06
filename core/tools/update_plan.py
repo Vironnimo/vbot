@@ -43,7 +43,9 @@ UPDATE_PLAN_TOOL_DESCRIPTION: Final = (
     "Keep a step-by-step plan for the current task, shown to the user. "
     "Each call replaces the whole plan."
 )
-UPDATE_PLAN_TOOL_SUMMARY: Final = "Show the user your plan for a task with several steps."
+UPDATE_PLAN_TOOL_SUMMARY: Final = (
+    "Show the user your plan when a task or question needs more than two tool calls."
+)
 UPDATE_PLAN_TOOL_PARAMETERS: Final[JsonObject] = {
     "type": "object",
     "properties": {
