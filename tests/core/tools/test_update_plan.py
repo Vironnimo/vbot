@@ -20,9 +20,11 @@ from tests.core.tools.tools_test_support import dispatch_as_executor, make_conte
 pytestmark = pytest.mark.asyncio
 
 
-async def _call(arguments: Any) -> tuple[bool, str, ToolRegistry]:
+async def _call(
+    arguments: Any, plans: SessionPlans | None = None
+) -> tuple[bool, str, ToolRegistry]:
     registry = ToolRegistry()
-    register_update_plan_tool(registry)
+    register_update_plan_tool(registry, plans=plans)
     result = await dispatch_as_executor(registry, make_context("update_plan"), arguments)
     return bool(result["ok"]), str(tool_result_text(json.dumps(result))), registry
 
@@ -69,6 +71,9 @@ async def _call(arguments: Any) -> tuple[bool, str, ToolRegistry]:
             {"plan": [{"step": "Ship", "status": "pending"}], "explanation": "Starting"},
             "explanation has no effect",
         ),
+        ({"plan": ["Ship"], "explanation": 42}, "explanation"),
+        ({"plan": ["Ship"], "explanation": {"reason": "Starting"}}, "explanation"),
+        ({"plan": ["Ship"], "explanation": {}}, "explanation"),
     ],
 )
 async def test_update_plan_reports_progress(arguments: Any, expected: str) -> None:
@@ -162,6 +167,21 @@ async def test_dialects_set_the_same_plan() -> None:
         ({"plan": '  [{"step":"Read"}, {"step":"Fix"'}, ["plan", "list of objects"]),
         ({"steps": '{"step":'}, ["plan", "list of objects"]),
         ({"plan": " \r\n "}, ["[]"]),
+        ({"plan": "null"}, ["null", "[]"]),
+        ({"Steps": " None "}, ["None", "[]"]),
+        ({"plan": 123}, ["123", "plan"]),
+        ({"plan": True}, ["true", "plan"]),
+        ({"plan": ["Ship"], "cancelled": ["Ship"]}, ["cancelled"]),
+        ({"arguments": {"plan": ["Ship"], "read_as_lines": True}}, ["read_as_lines"]),
+        ({"plan": ["Ship"], "merge": "0", "Merge": True}, ["merge"]),
+        ({"plan": ["Ship"], "Merge": "sometimes"}, ["merge"]),
+        ({"plan": {"step": "Ship", "state": "waiting"}}, ["Step 1", "waiting"]),
+        ({"plan": {"step": "Ship", "done": "sometimes"}}, ["Step 1", "sometimes"]),
+        ({"plan": {"step": "Ship", "status": "pending", "done": True}}, ["Step 1"]),
+        ({"plan": {"step": "Ship", "state": "pending", "State": "done"}}, ["Step 1"]),
+        ({"plan": {"step": "Ship", "completed": False, "done": True}}, ["Step 1"]),
+        ({"plan": {"step": "Ship", "plan": ["Review"]}}, ["plan"]),
+        ({"plan": [{"step": "Read"}, {"step": "Ship", "Steps": ["Review"]}]}, ["Step 2", "plan"]),
     ],
     ids=[
         "unknown-status",
@@ -170,17 +190,40 @@ async def test_dialects_set_the_same_plan() -> None:
         "cut-off-array",
         "cut-off-object",
         "blank",
+        "null-placeholder",
+        "none-placeholder",
+        "number",
+        "boolean",
+        "supplied-cancelled",
+        "supplied-line-reading",
+        "merge-conflict",
+        "unknown-merge",
+        "unknown-state",
+        "invalid-completion-flag",
+        "status-and-flag-conflict",
+        "duplicate-state-conflict",
+        "completion-flags-conflict",
+        "mixed-step-and-plan",
+        "plan-inside-list-item",
     ],
 )
 async def test_unclear_plans_are_refused_before_any_change(
     arguments: Any, expected: list[str]
 ) -> None:
-    ok, text, _ = await _call(arguments)
+    sessions = _Sessions()
+    plans = SessionPlans(sessions)  # type: ignore[arg-type]
+    address = SessionAddress(None, "agent-1", "session-1")
+    await plans.set(
+        address, run_id="run-1", tool_call_id="previous", steps=[PlanStep("Keep", "pending")]
+    )
+    previous = await plans.get(address)
+    ok, text, _ = await _call(arguments, plans)
 
     assert not ok
     assert text.count("Nothing was changed") == 1
     assert all(part in text for part in expected)
     assert plan_steps(arguments) is None
+    assert await plans.get(address) == previous
 
 
 @pytest.mark.parametrize(
@@ -205,16 +248,52 @@ async def test_unclear_plans_are_refused_before_any_change(
             [PlanStep("[QA] Read\nthen review", "pending")],
             False,
         ),
+        (
+            {
+                "Todos": [
+                    {"content": "Read", "state": "finished"},
+                    {"step": "Fix", "state": "active", "done": False},
+                    {"step": "Test", "completed": True},
+                    {"step": "Ship", "done": "0"},
+                    {"step": "Notify", "done": True},
+                ],
+                "Merge": "FALSE",
+            },
+            [
+                PlanStep("Read", "completed"),
+                PlanStep("Fix", "in_progress"),
+                PlanStep("Test", "completed"),
+                PlanStep("Ship", "pending"),
+                PlanStep("Notify", "completed"),
+            ],
+            False,
+        ),
+        (
+            {"plan": {"Steps": ["null", {"step": "none"}]}, "merge": "0"},
+            [PlanStep("null", "pending"), PlanStep("none", "pending")],
+            False,
+        ),
     ],
-    ids=["repaired-json-list", "json-step", "plain-lines", "explicit-list-item"],
+    ids=[
+        "repaired-json-list",
+        "json-step",
+        "plain-lines",
+        "explicit-list-item",
+        "todo-states",
+        "wrapped-plan",
+    ],
 )
 async def test_display_shows_each_step_with_its_status(
     arguments: Any, steps: list[PlanStep], read_as_lines: bool
 ) -> None:
-    ok, text, registry = await _call(arguments)
+    sessions = _Sessions()
+    plans = SessionPlans(sessions)  # type: ignore[arg-type]
+    ok, text, registry = await _call(arguments, plans)
     assert ok
     assert ("one per line" in text) == read_as_lines
     assert plan_steps(arguments) == steps
+    stored = await plans.get(SessionAddress(None, "agent-1", "session-1"))
+    assert stored is not None and list(stored.steps) == steps
     display = registry.get("update_plan").display
     assert display is not None
 
