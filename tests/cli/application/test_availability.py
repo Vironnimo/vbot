@@ -147,9 +147,11 @@ def test_an_unreadable_record_only_makes_the_check_due(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "case", ["verified", "wrong-digest", "offline", "oversized", "invalid-date", "main"]
 )
-def test_offered_update_survives_optional_changelog_failures(tmp_path, case):
+def test_offered_update_survives_optional_changelog_failures(tmp_path, case, monkeypatch):
     channel = "main" if case == "main" else "release"
-    install = replace(_install(tmp_path), release_url=CHANNEL_URLS[channel])
+    install = replace(
+        _install(tmp_path), release_url=CHANNEL_URLS[channel], release_public_key="configured"
+    )
     releases = [
         {
             "version": f"0.4.{patch}",
@@ -174,21 +176,38 @@ def test_offered_update_survives_optional_changelog_failures(tmp_path, case):
 
     def answer(request):
         requests.append(str(request.url))
-        if len(requests) == 1:
+        if request.url.path.endswith("/vbot-release.json"):
             return httpx.Response(200, json=identity)
         if case == "offline":
             raise httpx.ConnectError("unavailable")
         return httpx.Response(200, content=data)
 
+    monkeypatch.setattr(availability, "_utc_now", lambda: _START)
     with httpx.Client(transport=httpx.MockTransport(answer)) as client:
         result = availability.check(install, client=client)
-    assert result.available and not result.error
-    assert availability.read(install) == result
-    assert result.notes_expected is (case != "main")
-    assert result.notes == ([releases[1], releases[2]] if case == "verified" else None)
-    assert requests == [f"{CHANNEL_DOWNLOADS[channel]}/vbot-release.json"] + (
-        [] if channel == "main" else [f"{install.asset_base('0.4.37')}/vbot-changelog.json"]
-    )
+        assert result.available and not result.error
+        assert availability.read(install) == result
+        assert result.notes_expected is (case != "main")
+        assert result.notes == ([releases[1], releases[2]] if case == "verified" else None)
+        initial = [f"{CHANNEL_DOWNLOADS[channel]}/vbot-release.json"] + (
+            [] if channel == "main" else [f"{install.asset_base('0.4.37')}/vbot-changelog.json"]
+        )
+        assert requests == initial
+
+        # A regular main update can use the current build, while the tray
+        # still binds a click to the offer it displayed.
+        if case == "main":
+            assert availability.review(install) == ([], None)
+            offered = result.available.version_id
+            assert availability.review(install, offered=offered) == ([], offered)
+
+        retry_at = _START + availability.RETRY_INTERVAL
+        availability.refresh(install, client=client, now=lambda: retry_at - timedelta(seconds=1))
+        assert requests == initial
+        retried = availability.refresh(install, client=client, now=lambda: retry_at)
+    expected_retries = 2 if result.notes_expected and result.notes is None else 1
+    assert requests == initial * expected_retries
+    assert retried.available == result.available
 
 
 def test_selected_release_review_reads_the_selected_tag_from_the_main_channel(

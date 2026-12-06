@@ -13,14 +13,13 @@ import shutil
 import stat
 import zipfile
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from contextlib import ExitStack
+from dataclasses import dataclass
 from datetime import datetime
-from itertools import batched
 from pathlib import Path
 from threading import Lock
 from typing import TYPE_CHECKING, Any
 
-from cli.application import _ntfs_revision
 from cli.application._package_payload import (
     MAX_FILES,
     MAX_MANIFEST_BYTES,
@@ -34,7 +33,7 @@ from cli.application._package_payload import (
     unpack_manifest,
     zip_members,
 )
-from cli.application._payload_receipt import PayloadReceipt
+from cli.application._windows_payload import read_protected_file
 from cli.application.package_parts import SPLIT_PACKAGE_PROTOCOL, is_runtime_member, part_name
 from cli.application.state import (
     CHANNEL_DOWNLOADS,
@@ -56,9 +55,9 @@ from core.utils.timestamps import parse_timestamp
 from core.utils.tls import ssl_context_for
 
 if TYPE_CHECKING:
-    import httpx
+    from io import BufferedReader
 
-    from cli.application._ntfs_revision import Revision
+    import httpx
 
 MAX_ARCHIVE_BYTES = 4 * 1024**3
 RELEASE_STAGING_PREFIX = "release-"
@@ -78,7 +77,6 @@ _LOGGER = logging.getLogger("vbot.application.packages")
 # The numeric release part of a version (`0.4.25` of `0.4.25` or `1.1.0.dev3`).
 _RELEASE_NUMBERS = re.compile(r"[0-9]+(?:\.[0-9]+)*")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
-_NTFS_VERIFICATION_WORKERS = 4
 _MAX_PINNED_FILES = 32_768
 
 
@@ -292,18 +290,45 @@ def validate_release(
         )
     release = read_json(contained(root, "release.json"), limit=MAX_MANIFEST_BYTES)
     files = _release_files(release, shape=shape, platform=platform, access=access)
+    _verify_release_payload(root, release, files, remove_bytecode_caches=remove_bytecode_caches)
+    return release
+
+
+def _verify_release_payload(
+    root: Path,
+    release: dict[str, Any],
+    files: dict[str, str],
+    *,
+    remove_bytecode_caches: bool,
+    protected: ExitStack | None = None,
+) -> None:
     actual = _payload_paths(
         root,
         set(files) | {"release.json"},
         executables=_runtime_executables(release, files),
         remove_bytecode_caches=remove_bytecode_caches,
     )
-    _verify_digests(files, actual)
-    return release
+    paths = (actual[name] for name in files)
+    if protected is None:
+        digests = digest_files(paths)
+    else:
+        lock = Lock()
 
+        def retain(close: Callable[[], None]) -> None:
+            with lock:
+                protected.callback(close)
 
-def _verify_digests(files: dict[str, str], actual: dict[str, Path]) -> None:
-    digests = digest_files(actual[name] for name in files)
+        def hash_file(file: BufferedReader) -> str:
+            return hashlib.file_digest(file, "sha256").hexdigest()
+
+        def verify(path: Path) -> str:
+            try:
+                return read_protected_file(path, hash_file, retain)
+            except OSError as exc:
+                name = path.relative_to(root).as_posix()
+                raise ApplicationError(f"Could not read release file: {name}") from exc
+
+        digests = concurrently(verify, paths)
     for name, actual_digest in zip(files, digests, strict=True):
         if actual_digest != files[name]:
             raise ApplicationError(f"Release file verification failed: {name}")
@@ -321,12 +346,15 @@ def _manifest(content: bytes) -> dict[str, Any]:
     return value
 
 
-def _read_manifest(path: Path, file: _ntfs_revision.NtfsFile | None = None) -> bytes:
+def _read_manifest(path: Path, protected: ExitStack | None = None) -> bytes:
+    def read(file: BufferedReader) -> bytes:
+        return file.read(MAX_MANIFEST_BYTES + 1)
+
     try:
-        if file is not None:
-            return file.read(MAX_MANIFEST_BYTES + 1)
+        if protected is not None:
+            return read_protected_file(path, read, protected.callback)
         with path.open("rb") as handle:
-            return handle.read(MAX_MANIFEST_BYTES + 1)
+            return read(handle)
     except OSError as exc:
         raise ApplicationError("Cannot read application record: release.json") from exc
 
@@ -343,49 +371,14 @@ def read_bound_manifest(root: Path, expected_sha256: str) -> dict[str, Any]:
     return _manifest(content)
 
 
-def _verify_payload_file(
-    path: Path,
-    expected: str,
-    *,
-    anchor: Revision,
-    previous: Revision | None,
-    retain: Callable[[_ntfs_revision.NtfsFile, Revision], None] | None = None,
-) -> tuple[bool, Revision | None]:
-    file = _ntfs_revision.open_file(path)
-    try:
-        if (
-            file is not None
-            and (revision := file.revision()) is not None
-            and revision[0] == anchor[0]
-        ):
-            verified = previous == revision or file.digest(revision[4]) == expected
-            if verified and retain is not None:
-                retain(file, revision)
-                file = None  # The activation worker owns this handle until startup settles.
-            return verified, revision
-    finally:
-        if file is not None:
-            file.close()
-    return digest(path) == expected, None
-
-
 @dataclass(slots=True)
 class ActivationVerification:
-    """Keep the exact manifest binding and checked NTFS evidence through activation."""
+    """Bind the exact manifest and keep fully hashed Windows files protected."""
 
     manifest_sha256: str | None = None
-    receipt: PayloadReceipt | None = None
     release: dict[str, Any] | None = None
-    collect_receipt: bool = False
-    hold_files: bool = False
     notes_expected: bool = False
-    _held: dict[str, tuple[_ntfs_revision.NtfsFile, Revision]] = field(default_factory=dict)
-    _held_lock: Lock = field(default_factory=Lock)
-
-    def close(self) -> None:
-        for handle, _ in self._held.values():
-            handle.close()
-        self._held.clear()
+    protected_files: ExitStack | None = None
 
     def require_manifest(self, manifest_sha256: str) -> None:
         _require_manifest(self.manifest_sha256, manifest_sha256)
@@ -398,162 +391,30 @@ class ActivationVerification:
         platform: str | None = None,
         access: AccessConfig | None = None,
         remove_bytecode_caches: bool = False,
-        freshly_staged: bool = False,
     ) -> dict[str, Any]:
         path = contained(root, "release.json")
-        boot = _ntfs_revision.boot_identity() if self.collect_receipt or self.receipt else None
-        with (
-            _ntfs_revision.open_ntfs_file(path) if boot else contextlib.nullcontext()
-        ) as anchor_file:
-            volume = anchor_file.local_volume() if anchor_file is not None else None
-            journal = anchor_file.journal() if anchor_file is not None and volume else None
-            anchor = anchor_file.revision() if anchor_file is not None and journal else None
-            content = _read_manifest(path, anchor_file if anchor is not None else None)
+        held = self.protected_files if os.name == "nt" else None
+        with ExitStack() as opened:
+            content = _read_manifest(path, opened if held is not None else None)
             manifest_sha256 = hashlib.sha256(content).hexdigest()
             self.require_manifest(manifest_sha256)
             release = _manifest(content)
             files = _release_files(release, shape=shape, platform=platform, access=access)
-            receipt = None
-            if anchor is not None or not freshly_staged:
-
-                def inventory() -> dict[str, Path]:
-                    return _payload_paths(
-                        root,
-                        set(files) | {"release.json"},
-                        executables=_runtime_executables(release, files),
-                        remove_bytecode_caches=remove_bytecode_caches,
-                    )
-
-                actual = inventory()
-                if (
-                    anchor is None
-                    or boot is None
-                    or anchor_file is None
-                    or volume is None
-                    or journal is None
-                ):
-                    _verify_digests(files, actual)
-                else:
-                    prior = self.receipt
-                    known = (
-                        prior.files
-                        if prior is not None
-                        and prior.boot == boot
-                        and prior.volume == volume
-                        and prior.manifest_sha256 == manifest_sha256
-                        and prior.anchor == anchor
-                        and journal.covers(prior.journal_id, prior.journal_watermark)
-                        else {}
-                    )
-                    held = self._matching_held(actual, known, volume=volume, serial=anchor[0])
-                    remaining = (
-                        files
-                        if not held
-                        else {name: digest for name, digest in files.items() if name not in held}
-                    )
-                    revisions = (
-                        self._verify_payload(
-                            remaining,
-                            actual,
-                            anchor,
-                            known,
-                            retain=self.hold_files
-                            and not self._held
-                            and len(files) <= _MAX_PINNED_FILES,
-                        )
-                        if held is not None
-                        else {}
-                    )
-                    # Check the real journal ID and watermark again. A restamp
-                    # need not change existing per-file USNs.
-                    after = anchor_file.journal()
-                    if (
-                        held is None
-                        or after is None
-                        or not after.covers(journal.id, journal.next_usn)
-                        or anchor_file.revision() != anchor
-                    ):
-                        self.close()
-                        _verify_digests(files, inventory() if held is None else actual)
-                    elif after.lowest_valid_usn <= anchor[2] < after.next_usn:
-                        revisions = {
-                            name: revision
-                            for name, revision in revisions.items()
-                            if after.lowest_valid_usn <= revision[2] < after.next_usn
-                        }
-                        if revisions:
-                            receipt = PayloadReceipt(
-                                boot,
-                                volume,
-                                after.id,
-                                after.next_usn,
-                                manifest_sha256,
-                                anchor,
-                                revisions,
-                            )
+            _verify_release_payload(
+                root,
+                release,
+                files,
+                remove_bytecode_caches=remove_bytecode_caches,
+                protected=opened if held is not None and len(files) <= _MAX_PINNED_FILES else None,
+            )
+            if held is not None:
+                # The new check reads the live names. Only release the old
+                # handles once the new ones own protection.
+                held.close()
+                held.callback(opened.pop_all().close)
         self.manifest_sha256 = manifest_sha256
         self.release = release
-        self.receipt = receipt
         return release
-
-    def _matching_held(
-        self, actual: dict[str, Path], known: dict[str, Revision], *, volume: str, serial: int
-    ) -> set[str] | None:
-        if not self._held or not known:
-            return set()
-        by_directory: dict[Path, dict[str, tuple[str, str | None]]] = {}
-        for name, path in actual.items():
-            pinned = self._held.get(name)
-            revision = known.get(name)
-            file_id = (
-                revision[1] if revision is not None and pinned and pinned[1] == revision else None
-            )
-            by_directory.setdefault(path.parent, {})[path.name] = (name, file_id)
-        # A POSIX-style replacement can unbind the old inode from its name
-        # while its protected handle still exists. Recheck each live name/ID.
-        return _ntfs_revision.matching_directory_files(by_directory, volume=volume, serial=serial)
-
-    def _verify_payload(
-        self,
-        files: dict[str, str],
-        actual: dict[str, Path],
-        anchor: Revision,
-        known: dict[str, Revision],
-        *,
-        retain: bool,
-    ) -> dict[str, Revision]:
-        def verify_file(name: str) -> tuple[bool, Revision | None]:
-            def keep(file: _ntfs_revision.NtfsFile, revision: Revision) -> None:
-                with self._held_lock:
-                    self._held[name] = file, revision
-
-            return _verify_payload_file(
-                actual[name],
-                files[name],
-                anchor=anchor,
-                previous=known.get(name),
-                retain=keep if retain else None,
-            )
-
-        def verify(names: tuple[str, ...]) -> dict[str, Revision]:
-            verified_files: dict[str, Revision] = {}
-            for name in names:
-                verified, revision = verify_file(name)
-                if not verified:
-                    raise ApplicationError(f"Release file verification failed: {name}")
-                if revision is not None:
-                    verified_files[name] = revision
-            return verified_files
-
-        # A future and a wakeup for every file cost more than the kernel checks
-        # for small, cached package files. Use a few contiguous verification ranges.
-        batch_size = max(
-            64, (len(files) + _NTFS_VERIFICATION_WORKERS - 1) // _NTFS_VERIFICATION_WORKERS
-        )
-        revisions: dict[str, Revision] = {}
-        for checked in concurrently(verify, batched(files, batch_size, strict=False)):
-            revisions.update(checked)
-        return revisions
 
 
 def _payload_paths(
@@ -724,8 +585,12 @@ def stage_package(
             destination.parent.mkdir(parents=True, exist_ok=True)
             temporary.rename(destination)
             if verification is not None:
-                verification.manifest_sha256 = hashlib.sha256(manifest_bytes).hexdigest()
-                verification.verify(destination, shape=install.install_shape, freshly_staged=True)
+                manifest_sha256 = hashlib.sha256(manifest_bytes).hexdigest()
+                verification.manifest_sha256 = manifest_sha256
+                if verification.protected_files is not None and os.name == "nt":
+                    verification.verify(destination, shape=install.install_shape)
+                else:
+                    verification.release = read_bound_manifest(destination, manifest_sha256)
         return str(version_id)
     except (zipfile.BadZipFile, NotImplementedError, OSError) as exc:
         raise ApplicationError("Could not stage application package") from exc

@@ -28,7 +28,6 @@ from pathlib import Path
 import psutil  # type: ignore[import-untyped]
 
 from cli.application import preparation, processes, update_checkpoints
-from cli.application._payload_receipt import MANUAL_RECEIPT, load_receipt, save_receipt
 from cli.application.packages import (
     ActivationVerification,
     OlderReleaseError,
@@ -559,15 +558,13 @@ def recover_interrupted(install: Installation, operation: Operation) -> bool:
 
 
 def execute(install: Installation, operation: Operation) -> None:
-    verification = ActivationVerification(
-        operation.candidate_manifest_sha256,
-        collect_receipt=not operation.restart,
-        hold_files=operation.restart and not operation.rollback,
-    )
-    try:
+    with ExitStack() as protected_files:
+        hold_files = operation.restart and not operation.rollback
+        verification = ActivationVerification(
+            operation.candidate_manifest_sha256,
+            protected_files=protected_files if hold_files else None,
+        )
         _execute(install, operation, verification)
-    finally:
-        verification.close()
 
 
 def _execute(
@@ -603,14 +600,6 @@ def _execute(
     if operation.package:
         package = Path(operation.package)
         installed = package.is_dir()
-        if installed and not operation.rollback:
-            verification.collect_receipt = True
-            verification.receipt = load_receipt(
-                install.root,
-                MANUAL_RECEIPT,
-                digest=operation.candidate_receipt_sha256,
-                manifest_sha256=operation.candidate_manifest_sha256,
-            )
         # A prepared version (`update activate`) is already unpacked.
         progress(
             "Verifying the prepared version"
@@ -704,9 +693,6 @@ def _execute(
         return
     if not operation.restart:
         operation.candidate_notes_expected = verification.notes_expected
-        operation.candidate_receipt_sha256 = save_receipt(
-            install.root, MANUAL_RECEIPT, verification.receipt
-        )
         operation.transition(
             install, "prepared", "New version prepared; the active version has not changed"
         )
@@ -912,8 +898,6 @@ def _execute(
     operation.transition(install, "verifying", "Verifying the active application version")
     if install.owns_server and operation.server_was_running:
         require_ok(processes.start(install, breakaway=False))
-    verification.collect_receipt = False
-    verification.hold_files = False
     validate_release(
         install.version(),
         shape=install.install_shape,
