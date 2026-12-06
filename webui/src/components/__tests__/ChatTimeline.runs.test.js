@@ -480,8 +480,8 @@ describe('ChatTimeline Runs', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-08-05T18:00:15.000Z'));
     const spanStart = '2026-08-05T18:00:00.010Z';
-    const finished = (id, start, end) =>
-      assistantRun(id, [], {
+    const finished = (id, start, end, fileStats) =>
+      assistantRun(id, [outputItem(`Answer of ${id}.`, { id: `out-${id}` })], {
         status: 'completed',
         startTimestamp: `2026-08-05T${start}Z`,
         endTimestamp: `2026-08-05T${end}Z`,
@@ -489,16 +489,58 @@ describe('ChatTimeline Runs', () => {
         iterationCount: 2,
         toolCallCount: 3,
         timing: { work_started_at: spanStart },
+        changeStats: {
+          files: fileStats.length,
+          added: fileStats.reduce((sum, file) => sum + file.added, 0),
+          removed: fileStats.reduce((sum, file) => sum + file.removed, 0),
+          paths: fileStats.map((file) => file.path),
+          file_stats: fileStats,
+        },
       });
     const sessionState = timelineSession();
     sessionState.timelineItems = [
-      finished('run-first', '18:00:00.000', '18:00:02.000'),
-      finished('run-woken', '18:00:08.000', '18:00:10.000'),
+      finished('run-first', '18:00:00.000', '18:00:02.000', [
+        { path: 'a.txt', added: 3, removed: 1 },
+      ]),
+      finished('run-woken', '18:00:08.000', '18:00:10.000', [
+        { path: 'a.txt', added: 2, removed: 0 },
+        { path: 'b.txt', added: 1, removed: 1 },
+      ]),
     ];
     timeline.render(sessionState, {
       sessionWaiting: true,
       sessionWorkStartedAt: spanStart,
     });
+
+    // One header over the Runs, and their changes once in the footer, with
+    // a file both Runs changed counted once.
+    const headers = document.querySelectorAll('.assistant-run .msg-header');
+    expect(headers).toHaveLength(1);
+    expect(
+      headers[0].closest('[data-timeline-item-id]').dataset.timelineItemId,
+    ).toBe('assistant-run-run-first');
+    // Its copy action takes the answers of every Run it heads.
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+    headers[0].querySelector('.message-copy').click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(writeText).toHaveBeenCalledWith(
+      'Answer of run-first.\n\nAnswer of run-woken.',
+    );
+    const changes = document.querySelectorAll('.run-footer__changes');
+    expect(changes).toHaveLength(1);
+    expect(
+      [...changes[0].querySelectorAll('.change-stats__part')].map(
+        (part) => part.textContent,
+      ),
+    ).toEqual([
+      `${t('chat.changeStats.filesMany', { count: 2 })},`,
+      '+6',
+      '-2',
+    ]);
 
     const footers = document.querySelectorAll('.run-footer');
     expect(footers).toHaveLength(1);
@@ -509,7 +551,7 @@ describe('ChatTimeline Runs', () => {
     expect(footer.textContent).toContain(t('chat.runStatus.waiting'));
     expect(footer.textContent).toContain('15s');
     expect(footer.getAttribute('aria-label')).toBe(
-      `${t('chat.runStatus.waiting')} · 15s`,
+      `${t('chat.runStatus.waiting')} · 15s · ${t('chat.changeStats.filesMany', { count: 2 })}, +6 -2`,
     );
     footer.querySelector('.run-footer__summary').focus();
     flushSync();

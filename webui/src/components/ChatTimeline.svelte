@@ -12,7 +12,7 @@
     userContentBlocks,
     labelForEvent,
     latestLiveClockStart,
-    createRunFooterLookup,
+    createRunSpanLookup,
     timestampForItem,
   } from '$lib/chatTimelinePresentation.js';
   import { t } from '$lib/i18n.js';
@@ -125,9 +125,9 @@
       ? sourceTimelineItems.find((item) => item.type === 'assistant_run')
       : null,
   );
-  const footerLookup = createRunFooterLookup();
-  const footerRunsFor = $derived(
-    footerLookup(sourceTimelineItems, sessionWorkStartedAt),
+  const spanLookup = createRunSpanLookup();
+  const runSpanFor = $derived(
+    spanLookup(sourceTimelineItems, sessionWorkStartedAt),
   );
 
   let nowMs = $state(Date.now());
@@ -763,7 +763,10 @@
         sessionWorkStartedAt={(item.sourceItemId ?? item.id) === latestRunItemId
           ? sessionWorkStartedAt
           : null}
-        footerRuns={footerRunsFor(item.sourceItemId ?? item.id) ?? null}
+        footerRuns={runSpanFor(item.sourceItemId ?? item.id)?.footerRuns ??
+          null}
+        headerRuns={runSpanFor(item.sourceItemId ?? item.id)?.headerRuns ??
+          null}
         {firstRunWithOlderHistory}
         nowMs={item.status === 'running' ||
         Object.hasOwn(clockStarts, item.id) ||

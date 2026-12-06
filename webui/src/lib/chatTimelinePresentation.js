@@ -35,8 +35,8 @@ export {
   isRunChildWorking,
   latestRunActivity,
   reasoningDurationLabel,
-  runFooterGroups,
-  createRunFooterLookup,
+  runSpanGroups,
+  createRunSpanLookup,
   runFooterParts,
   runFooterDetails,
   runFooterNotice,
@@ -67,6 +67,7 @@ export {
 } from './chatTimelinePresentation/reflections.js';
 export {
   runChangeStats,
+  runsChangeStats,
   sessionChangeStats,
   changeStatsLabel,
   changeStatsParts,

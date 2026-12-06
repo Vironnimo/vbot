@@ -104,28 +104,29 @@ export function reasoningDurationMs(child, nowMs = Date.now()) {
 
 // Runs of one work span (the Session's whole piece of work: a Run, the
 // Runs that background results woke, and the waiting between them) show as
-// one piece of work with one footer, on the span's last Run. A Run records
-// its span start as `timing.work_started_at`; the latest Run of a Session
-// that is still working or waiting takes it from Session activity
-// (`workStartedAt`). An earlier Run belongs to a later Run's span when that
-// span had begun before the earlier Run ended. Returns, by Run item id, the
-// Runs whose footer each Run shows: the whole span for its last Run, an
-// empty list for the others.
-export const runFooterGroups = (
-  timelineItems,
-  { workStartedAt = null } = {},
-) => {
-  const runs = (timelineItems ?? []).filter(
-    (item) => item?.type === 'assistant_run',
-  );
-  const groups = new Map();
+// one piece of work: one footer, on the span's last Run, and one header for
+// each stretch of the span's Runs that follow each other directly in the
+// timeline. A Run records its span start as `timing.work_started_at`; the
+// latest Run of a Session that is still working or waiting takes it from
+// Session activity (`workStartedAt`). An earlier Run belongs to a later Run's
+// span when that span had begun before the earlier Run ended. Returns, by Run
+// item id, `{ footerRuns, headerRuns }`: the Runs whose footer the Run shows
+// (the whole span for its last Run, else empty), and the Runs whose header
+// it shows (itself and the span's Runs right after it, else empty when a Run
+// of its span directly precedes it, whose header covers it).
+export const runSpanGroups = (timelineItems, { workStartedAt = null } = {}) => {
+  const items = timelineItems ?? [];
+  const runs = items.filter((item) => item?.type === 'assistant_run');
+  const spanOf = new Map();
+  const footers = new Map();
   let group = [];
   let spanStartMs = null;
   const flush = () => {
     group.reverse();
-    group.forEach((run, index) =>
-      groups.set(run.id, index === group.length - 1 ? group : []),
-    );
+    group.forEach((run, index) => {
+      spanOf.set(run.id, group);
+      footers.set(run.id, index === group.length - 1 ? group : []);
+    });
     group = [];
   };
   for (let index = runs.length - 1; index >= 0; index -= 1) {
@@ -146,13 +147,36 @@ export const runFooterGroups = (
     group.push(run);
   }
   flush();
+
+  const groups = new Map();
+  let headerRuns = null;
+  let previous = null;
+  for (const item of items) {
+    if (item?.type !== 'assistant_run') {
+      previous = item;
+      continue;
+    }
+    const continues =
+      previous?.type === 'assistant_run' &&
+      spanOf.get(previous.id) === spanOf.get(item.id);
+    if (continues) {
+      headerRuns.push(item);
+    } else {
+      headerRuns = [item];
+    }
+    groups.set(item.id, {
+      footerRuns: footers.get(item.id),
+      headerRuns: continues ? [] : headerRuns,
+    });
+    previous = item;
+  }
   return groups;
 };
 
 // Streaming normally replaces just the final Run. Its content and counts
-// change the footer details; only its span start can change which Runs share
-// that footer. Keep all preceding group arrays in that case.
-export function createRunFooterLookup() {
+// change the footer and header Runs; only its span start can change which
+// Runs share them. Keep all other entries in that case.
+export function createRunSpanLookup() {
   let previousItems = [];
   let previousStart;
   let groups = new Map();
@@ -171,10 +195,23 @@ export function createRunFooterLookup() {
           index === items.length - 1 || item === previousItems[index],
       )
     ) {
-      const lastGroup = groups.get(tail.id).with(-1, tail);
-      return (id) => (id === tail.id ? lastGroup : groups.get(id));
+      const withTail = (runs) =>
+        runs.at(-1)?.id === tail.id ? runs.with(-1, tail) : runs;
+      const replaced = new Map();
+      for (const [id, entry] of groups) {
+        if (
+          entry.footerRuns.at(-1)?.id === tail.id ||
+          entry.headerRuns.at(-1)?.id === tail.id
+        ) {
+          replaced.set(id, {
+            footerRuns: withTail(entry.footerRuns),
+            headerRuns: withTail(entry.headerRuns),
+          });
+        }
+      }
+      return (id) => replaced.get(id) ?? groups.get(id);
     }
-    groups = runFooterGroups(items, { workStartedAt });
+    groups = runSpanGroups(items, { workStartedAt });
     previousItems = items;
     previousStart = workStartedAt;
     return (id) => groups.get(id);
@@ -941,7 +978,7 @@ function runStatusLabel(status) {
 }
 
 // What the footer of `assistantRun` says about the work it ends. `runs` are
-// the Runs of its work span (`runFooterGroups`), ending with it; `waiting`
+// the Runs of its work span (`runSpanGroups`), ending with it; `waiting`
 // and `workStartedAt` come from Session activity for the Session's latest
 // Run. The status is `working` while the last Run runs, `waiting` while it
 // completed but the Session waits for background work it started, else the

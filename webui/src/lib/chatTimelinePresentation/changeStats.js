@@ -21,6 +21,45 @@ export const runChangeStats = (assistantRun) => {
   return stats && stats.files > 0 ? stats : null;
 };
 
+// The change statistics of the Runs of one work span, shown once in its
+// footer, or null when they changed no files. Like the Session totals, line
+// counts are sums over the Runs; a file changed in several Runs counts once,
+// and its own counts add up. Files a Run did not name are added to the count.
+export const runsChangeStats = (runs) => {
+  const stats = (runs ?? []).map(runChangeStats).filter(Boolean);
+  if (stats.length <= 1) {
+    return stats[0] ?? null;
+  }
+  const byPath = new Map();
+  let unlisted = 0;
+  let added = 0;
+  let removed = 0;
+  for (const run of stats) {
+    added += run.added;
+    removed += run.removed;
+    unlisted += Math.max(0, run.files - run.fileStats.length);
+    for (const entry of run.fileStats) {
+      const known = byPath.get(entry.path);
+      byPath.set(
+        entry.path,
+        known
+          ? {
+              path: entry.path,
+              added: sumOrUnknown(known.added, entry.added),
+              removed: sumOrUnknown(known.removed, entry.removed),
+            }
+          : { ...entry },
+      );
+    }
+  }
+  return {
+    files: byPath.size + unlisted,
+    added,
+    removed,
+    fileStats: [...byPath.values()],
+  };
+};
+
 // A Session's change statistics from its `session.change_stats` value, or
 // null when it changed no files or the value is malformed.
 export const sessionChangeStats = (changeStats) => {

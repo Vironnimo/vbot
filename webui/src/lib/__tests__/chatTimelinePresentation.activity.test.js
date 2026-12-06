@@ -19,7 +19,7 @@ import {
   reflectionUndoErrorText,
   runChangeStats,
   runFooterDetails,
-  runFooterGroups,
+  runSpanGroups,
   runFooterNotice,
   runFooterParts,
   sessionChangeStats,
@@ -141,17 +141,22 @@ describe('runFooterParts', () => {
     const latest = run('latest', '18:12:00', null, 7);
     const message = { id: 'message', type: 'message' };
 
-    const groups = runFooterGroups([before, first, message, second, latest], {
+    const groups = runSpanGroups([before, first, message, second, latest], {
       workStartedAt: spanStart,
     });
+    // One footer on the span's last Run; a header for each stretch of its
+    // Runs that follow each other directly.
     expect(Object.fromEntries(groups)).toEqual({
-      before: [before],
-      first: [],
-      second: [],
-      latest: [first, second, latest],
+      before: { footerRuns: [before], headerRuns: [before] },
+      first: { footerRuns: [], headerRuns: [first] },
+      second: { footerRuns: [], headerRuns: [second, latest] },
+      latest: { footerRuns: [first, second, latest], headerRuns: [] },
     });
 
-    const options = { workStartedAt: spanStart, runs: groups.get('latest') };
+    const options = {
+      workStartedAt: spanStart,
+      runs: groups.get('latest').footerRuns,
+    };
     expect(runFooterParts(latest, ms('18:12:30'), options)).toEqual([
       status('working'),
       minutesSeconds(12, 30),

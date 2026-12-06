@@ -36,7 +36,7 @@
     isTextToSpeechTool,
     isToolPreparing,
     reasoningDurationLabel,
-    runChangeStats,
+    runsChangeStats,
     runFooterDetails,
     runFooterNotice,
     runFooterParts,
@@ -113,8 +113,12 @@
     // waiting: when its work span began (Session activity), else null.
     sessionWorkStartedAt = null,
     // The Runs of this Run's work span whose footer it shows, ending with
-    // it (`runFooterGroups`); [] shows none, null shows this Run alone.
+    // it (`runSpanGroups`); [] shows none, null shows this Run alone.
     footerRuns = null,
+    // The Runs whose header this Run shows, starting with it: the span's
+    // Runs that directly follow it. [] shows none, because a Run of its span
+    // directly above already does; null shows this Run's own.
+    headerRuns = null,
     firstRunWithOlderHistory = null,
     nowMs = Date.now(),
   } = $props();
@@ -175,7 +179,12 @@
   // part of a long Run.
   let latestActivityId = $derived(latestRunActivity(item)?.id ?? null);
 
-  const answerItems = $derived(item.runItems ?? visibleRunChildren(item));
+  // The header's copy action takes the answers of every Run it heads.
+  const answerItems = $derived(
+    headerRuns?.length > 1
+      ? headerRuns.flatMap((run) => visibleRunChildren(run))
+      : (item.runItems ?? visibleRunChildren(item)),
+  );
   const hasAnswer = $derived(
     answerItems.some(
       (child) =>
@@ -337,7 +346,7 @@
 {/snippet}
 
 <article class="msg assistant assistant-run">
-  {#if item.segment_first !== false}
+  {#if item.segment_first !== false && headerRuns?.length !== 0}
     <div class="msg-header">
       <span class="msg-author"
         >{agentName || t('chat.role.assistant').toUpperCase()}</span
@@ -1030,8 +1039,8 @@
       {/if}
     {/each}
     {#if item.segment_tail !== false}
-      <!-- The Runs of one work span show one footer, on the last one; an
-           earlier Run keeps only its own change statistics. -->
+      <!-- The Runs of one work span show one footer, on the last one, with
+           the change statistics of them all. -->
       {@const footerOptions = {
         waiting: sessionWaiting,
         workStartedAt: sessionWorkStartedAt,
@@ -1046,7 +1055,7 @@
         waitingForApproval && footerParts.length
           ? [t('approvals.waitingStatus'), ...footerParts.slice(1)]
           : footerParts}
-      {@const changeStats = runChangeStats(item)}
+      {@const changeStats = runsChangeStats(footerOptions.runs)}
       {@const footerLabel = [
         ...shownFooterParts,
         ...(changeStats ? [changeStatsLabel(changeStats)] : []),
