@@ -113,6 +113,9 @@ def _parts(path: Path, payload: dict[str, bytes]) -> tuple[Path, Path]:
         "bad_signature",
         "mixed_runtime",
         "mixed_app",
+        "retained_matching",
+        "retained_stale",
+        "retained_full_disk",
     ],
 )
 def test_signed_split_update_stages_an_independent_complete_version(
@@ -130,7 +133,8 @@ def test_signed_split_update_stages_an_independent_complete_version(
     assert stage_package(install, full) == "rel_old"
     (install.root / "active-version").write_text("rel_old\n", encoding="ascii")
     previous_library = install.version() / _DLL
-    expected_library = b"new library" if scenario in {"different", "exact_release"} else library
+    changed_runtime = scenario in {"different", "exact_release"} or scenario.startswith("retained_")
+    expected_library = b"new library" if changed_runtime else library
     exact = "0.9.0" if scenario == "exact_release" else None
     identity, payload = _payload_for(
         "rel_new",
@@ -159,6 +163,22 @@ def test_signed_split_update_stages_an_independent_complete_version(
         )
     _sign(app, key)
     _sign(runtime, Ed25519PrivateKey.generate() if scenario == "bad_signature" else key)
+    if scenario.startswith("retained_"):
+        retained = runtime
+        previous_identity = identity
+        if scenario == "retained_stale":
+            previous_identity, previous_payload = _payload_for(
+                "rel_superseded", "1.0.1", library, b"superseded launcher"
+            )
+            _, retained = _parts(tmp_path / "previous-offer", previous_payload)
+            _sign(retained, key)
+        downloads = install.root / "downloads" / "upd_split"
+        downloads.mkdir(parents=True)
+        (downloads / RELEASE_IDENTITY_ASSET).write_text(
+            json.dumps(previous_identity), encoding="utf-8"
+        )
+        for path in (retained, retained.with_suffix(".zip.sig")):
+            (downloads / path.name).write_bytes(path.read_bytes())
     base = f"{RELEASE_TAG_DOWNLOADS}/v{exact}" if exact else install.download_base
     with respx.mock(assert_all_called=False) as router:
         router.get(f"{base}/{RELEASE_IDENTITY_ASSET}").respond(json=identity)
@@ -171,7 +191,8 @@ def test_signed_split_update_stages_an_independent_complete_version(
         )
         assert downloaded is not None and downloaded.name == _APP
         assert len(router.calls) == 3
-        if scenario == "full_disk":
+        full_disk = scenario in {"full_disk", "retained_full_disk"}
+        if full_disk:
             open_file = Path.open
 
             def open_on_full_disk(path: Path, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
@@ -180,25 +201,25 @@ def test_signed_split_update_stages_an_independent_complete_version(
                 return open_file(path, mode, *args, **kwargs)
 
             monkeypatch.setattr(Path, "open", open_on_full_disk)
-        fails = scenario in {"bad_signature", "mixed_runtime", "mixed_app", "full_disk"}
+        fails = full_disk or scenario in {"bad_signature", "mixed_runtime", "mixed_app"}
         if fails:
             with pytest.raises(ApplicationError) as failure:
                 stage_package(install, downloaded)
-            if scenario == "full_disk":
+            if full_disk:
                 assert isinstance(failure.value.__cause__, OSError)
                 assert failure.value.__cause__.errno == errno.ENOSPC
         else:
             assert stage_package(install, downloaded, release_version=exact) == "rel_new"
         requested = [call.request.url.path.rsplit("/", 1)[-1] for call in router.calls]
     wanted = [RELEASE_IDENTITY_ASSET, _APP, _APP + ".sig"]
-    if scenario not in {"reuse", "mixed_app", "full_disk"}:
+    if not full_disk and scenario not in {"reuse", "mixed_app", "retained_matching"}:
         wanted.extend([_RUNTIME, _RUNTIME + ".sig"])
     assert requested == wanted
     assert install.version().name == "rel_old"
     candidate = install.version("rel_new")
     if fails:
         assert not candidate.exists()
-        if scenario == "full_disk":
+        if full_disk:
             assert previous_library.read_bytes() == library
         return
     assert (candidate / _LAUNCHER).read_bytes() == b"new launcher"

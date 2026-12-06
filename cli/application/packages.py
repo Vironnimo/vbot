@@ -817,45 +817,50 @@ def _stage_runtime(
         return
     name = part_name(package_name(install.install_shape), "runtime")
     archive = contained(app_archive.parent, name)
-    if local:
-        if not archive.is_file():
-            raise ApplicationError(f"The selected app package needs its runtime package ({name})")
-        _require_archive(archive, public_key=None)
-    else:
+
+    def unpack_runtime(public_key: str | None) -> None:
+        _require_archive(archive, public_key=public_key)
+        with zipfile.ZipFile(archive) as bundle:
+            members, _size = zip_members(bundle, max_bytes=max_bytes, max_entries=max_entries)
+            require_inventory(set(files), set(members))
+            if executables is not None and executables != {
+                name for name, member in members.items() if (member.external_attr >> 16) & 0o111
+            }:
+                raise ApplicationError("Release runtime archive executable modes do not match")
+            unpack_files(bundle, members, target, files)
+
+    public_key = None if local else install.release_public_key
+    if not local:
+        # A retained archive can be signed by us and still belong to an older offer.
+        # Validate its full contents against the target before accepting it.
+        try:
+            unpack_runtime(public_key)
+            return
+        except PackageWriteError:
+            raise
+        except ApplicationError, FileNotFoundError, zipfile.BadZipFile, NotImplementedError:
+            runtime = target / "runtime"
+            if exists_strict(runtime, follow_symlinks=False):
+                shutil.rmtree(runtime)
+
+        if progress:
+            progress("Downloading the Python runtime", label)
         base = (
             f"{RELEASE_TAG_DOWNLOADS}/v{release_version}"
             if release_version is not None
             else install.asset_base(manifest.get("version"))
         )
-        if progress:
-            progress("Downloading the Python runtime", label)
-        _download_runtime(install, base, archive)
-    if progress:
-        progress("Unpacking and verifying the Python runtime", label)
-    with zipfile.ZipFile(archive) as bundle:
-        members, _size = zip_members(bundle, max_bytes=max_bytes, max_entries=max_entries)
-        require_inventory(set(files), set(members))
-        if executables is not None and executables != {
-            name for name, member in members.items() if (member.external_attr >> 16) & 0o111
-        }:
-            raise ApplicationError("Release runtime archive executable modes do not match")
-        unpack_files(bundle, members, target, files)
-
-
-def _download_runtime(install: Installation, base: str, archive: Path) -> None:
-    # A worker can be interrupted after downloading the runtime. Trust a retained
-    # archive only after checking its signature and later its target inventory.
-    public_key = install.release_public_key
-    try:
-        _require_archive(archive, public_key=public_key)
-    except ApplicationError, FileNotFoundError:
         import httpx
 
         with httpx.Client(
             timeout=60, follow_redirects=True, trust_env=False, verify=ssl_context_for(base)
         ) as client:
             _download_archive(client, base, archive)
-        _require_archive(archive, public_key=public_key)
+    elif not archive.is_file():
+        raise ApplicationError(f"The selected app package needs its runtime package ({name})")
+    if progress:
+        progress("Unpacking and verifying the Python runtime", label)
+    unpack_runtime(public_key)
 
 
 def _verify_installed_version(
