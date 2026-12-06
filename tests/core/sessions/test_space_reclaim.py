@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shutil
 import sqlite3
+import sys
 from collections.abc import Iterator
 from contextlib import ExitStack, closing
 from dataclasses import replace
@@ -137,8 +138,9 @@ def test_offline_compaction_retries_the_rebuild_after_committed_preparation(
             "DELETE FROM kernel_meta WHERE key = 'test_redundant_state'"
         ).rowcount
 
-    def interrupted(_connection: sqlite3.Connection) -> None:
-        raise sqlite3.OperationalError("interrupted")
+    def interrupted(connection: sqlite3.Connection) -> None:
+        connection.set_progress_handler(lambda: 1, 1)
+        connection.execute("VACUUM")
 
     with monkeypatch.context() as patch:
         patch.setattr(database_space, "_vacuum", interrupted)
@@ -186,6 +188,34 @@ def test_offline_compaction_checks_capacity_before_committing_a_new_format(
     with closing(open_database(legacy)) as database, database.read() as connection:
         assert connection.execute("SELECT body FROM payloads").fetchone()[0] == "older history"
         assert connection.execute("SELECT name FROM kernel_migrations").fetchall() == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="SQLite's Unix temp-file selection")
+def test_offline_compaction_checks_sqlite_temp_directory_before_python_temp_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spec = session_database_spec(tmp_path / "sessions.db")
+    open_database(replace(spec, incremental_vacuum=False)).close()
+    before = spec.path.read_bytes()
+    sqlite_temp = tmp_path / "sqlite-temp"
+    python_temp = tmp_path / "python-temp"
+    sqlite_temp.mkdir()
+    python_temp.mkdir()
+    monkeypatch.setenv("SQLITE_TMPDIR", str(sqlite_temp))
+    monkeypatch.setenv("TMPDIR", str(python_temp))
+    capacity = shutil.disk_usage(tmp_path)
+    monkeypatch.setattr(
+        shutil,
+        "disk_usage",
+        lambda path: capacity._replace(free=0 if path == sqlite_temp else 1024**3),
+    )
+
+    with pytest.raises(database_space.CompactionSpaceError):
+        compact_database(spec)
+    assert spec.path.read_bytes() == before
+
+    monkeypatch.setenv("SQLITE_TMPDIR", str(sqlite_temp / "missing"))
+    assert compact_database(spec).converted
 
 
 def test_offline_compaction_can_adopt_a_session_from_an_old_archive(tmp_path: Path) -> None:

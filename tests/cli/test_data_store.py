@@ -36,6 +36,7 @@ from core.projects import PROJECT_FORMAT_VERSION
 from core.secrets import CREDENTIALS, KeyFileProtection, SecretStore
 from core.sessions import ChatSessionManager, SessionAddress, session_database_spec
 from core.sessions._search_events import SEARCH_EVENTS_SCHEMA, SESSION_PAYLOAD_REENCODING_KEY
+from core.sessions._space_reclaim import last_update_compaction, record_update_compaction
 from core.sessions._store_fts import search_index_path
 from core.utils.server_control import server_control_claim
 from tests.cli.cli_test_support import FakeRpc, RunCli
@@ -80,14 +81,17 @@ def test_compact_is_explicit_local_offline_maintenance(
     spec = session_database_spec(instance.data_dir / "sessions.db")
     with closing(open_database(replace(spec, incremental_vacuum=False))):
         pass
+    record_update_compaction(instance.data_dir, "upd_test", "test outcome")
     command = ("data-store", "compact", "sessions", "--data-dir", str(instance.data_dir), "--json")
     code, _output, _stderr = run_cli(*command)
     assert code == 2
+    assert last_update_compaction(instance.data_dir) == "test outcome"
     code, output, _stderr = run_cli(*command, "--yes")
     assert code == 0, output
     result = json.loads(output)["result"]
     assert result["database"] == "sessions"
     assert result["converted"] is True
+    assert last_update_compaction(instance.data_dir) is None
 
 
 def test_compact_reclaims_legacy_payload_and_search_storage_on_an_incremental_database(

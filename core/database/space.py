@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import contextlib
+import os
 import shutil
 import sqlite3
 import stat
+import sys
 import tempfile
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
@@ -20,7 +22,7 @@ from core.database._connections import (
 )
 from core.database._runtime import configure_writer
 from core.database.database import _declared, _evolve, _require_generation, _verify_identity
-from core.database.errors import DatabaseFormatError, DatabaseUnavailableError
+from core.database.errors import DatabaseError, DatabaseFormatError, DatabaseUnavailableError
 from core.database.marker import operation_lock, read_marker, require_no_maintenance
 from core.database.spec import (
     CANONICAL,
@@ -46,6 +48,10 @@ class DatabaseCompaction:
 
 class CompactionSpaceError(DatabaseUnavailableError):
     """The safe headroom for database compaction is unavailable."""
+
+
+class CompactionUnregisteredError(DatabaseFormatError):
+    """Compaction cannot change a database before canonical open registers it."""
 
 
 def compact_database(
@@ -77,9 +83,11 @@ def compact_database(
     with offline_data_change(data_dir), operation_lock(data_dir):
         require_no_maintenance(data_dir)
         marker = read_marker(data_dir)
-        entry = None if marker is None else marker.databases.get(spec.name)
-        if entry is None:
+        if marker is None:
             raise DatabaseFormatError(f"{spec.name} is absent from the data-store marker")
+        entry = marker.databases.get(spec.name)
+        if entry is None:
+            raise CompactionUnregisteredError(f"{spec.name} is absent from the data-store marker")
         _require_generation(spec, entry, data_dir)
         if pending_restore(data_dir, spec.name) or has_live_connection(spec.path):
             raise DatabaseUnavailableError(f"{spec.name} is open or has a pending restore")
@@ -103,7 +111,9 @@ def compact_database(
                     connection,
                     spec,
                     _declared(spec),
-                    preflight=lambda: _require_disk_space(spec.path, _database_bytes(connection)),
+                    preflight=lambda: _require_disk_space(
+                        connection, spec.path, _database_bytes(connection)
+                    ),
                 )
                 result = _compact_locked(
                     connection, spec, entry.database_id, data_dir, prepare, cancelled
@@ -114,7 +124,7 @@ def compact_database(
                     f"{spec.path.name} is busy. Close other database connections and retry."
                 ) from exc
             message = f"{spec.name}: SQLite could not compact the database ({exc})"
-            raise (classified_error(exc, message) or DatabaseUnavailableError(message)) from exc
+            raise (classified_error(exc, message) or DatabaseError(message)) from exc
     if result.compacted:
         _LOGGER.info(
             "Compacted database (database=%s bytes_before=%s bytes_after=%s)",
@@ -178,7 +188,7 @@ def _compact_locked(
     free = int(connection.execute("PRAGMA freelist_count").fetchone()[0])
     needs_rebuild = mode != 2 or compaction_pending(connection) or free > 0 or before > size
     if needs_rebuild:
-        _require_disk_space(spec.path, before)
+        _require_disk_space(connection, spec.path, before)
     if prepare is not None:
         for changed in prepare(connection):
             if cancelled is not None and cancelled():
@@ -186,7 +196,7 @@ def _compact_locked(
             if not changed:
                 continue
             if not needs_rebuild:
-                _require_disk_space(spec.path, before)
+                _require_disk_space(connection, spec.path, before)
                 needs_rebuild = True
             connection.execute(
                 "INSERT OR IGNORE INTO kernel_meta(key, value) VALUES (?, '1')",
@@ -244,11 +254,33 @@ def _database_bytes(connection: sqlite3.Connection) -> int:
     return pages * page_size
 
 
-def _require_disk_space(path: Path, size: int) -> None:
+def _sqlite_temp_directory(connection: sqlite3.Connection) -> Path:
+    setting = connection.execute("PRAGMA temp_store_directory").fetchone()
+    if sys.platform == "win32":
+        return Path(setting[0] if setting else tempfile.gettempdir())
+    # SQLite's Unix VFS takes the first writable, searchable directory in this order.
+    for candidate in (
+        setting[0] if setting else None,
+        os.environ.get("SQLITE_TMPDIR"),
+        os.environ.get("TMPDIR"),
+        "/var/tmp",
+        "/usr/tmp",
+        "/tmp",
+        ".",
+    ):
+        if candidate and Path(candidate).is_dir() and os.access(candidate, os.W_OK | os.X_OK):
+            return Path(candidate)
+    raise CompactionSpaceError("SQLite has no writable temporary directory for compaction")
+
+
+def _require_disk_space(connection: sqlite3.Connection, path: Path, size: int) -> None:
     # SQLite's VACUUM may need both a full temporary database and a journal.
     # Account for the original file if an existing WAL has yet to shrink it.
     size = max(size, path.stat().st_size)
-    for directory, required in ((path.parent, 2 * size), (Path(tempfile.gettempdir()), size)):
+    for directory, required in (
+        (path.parent, 2 * size),
+        (_sqlite_temp_directory(connection), size),
+    ):
         free = shutil.disk_usage(directory).free
         if free < required:
             raise CompactionSpaceError(

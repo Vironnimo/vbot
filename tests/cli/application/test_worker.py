@@ -35,7 +35,8 @@ from core.database import (
 )
 from core.database.snapshots import SNAPSHOT_MANIFEST_NAME, snapshot_root
 from core.providers.usage_history import provider_usage_database_spec
-from core.utils.server_control import server_control_claim
+from core.sessions._space_reclaim import last_update_compaction, record_update_compaction
+from core.utils.server_control import offline_data_change, server_control_claim
 from tests.core.database.database_test_support import add_note, notes_spec, stored_bodies
 
 _THREAD_COORDINATION_TIMEOUT_SECONDS = 10.0
@@ -413,12 +414,15 @@ def test_a_stopped_server_is_neither_stopped_nor_started_by_the_update(
     assert calls == [("rel_new", True), "stop"]
 
 
-@pytest.mark.parametrize("authenticated", [False, True])
+@pytest.mark.parametrize(
+    ("authenticated", "settling_helper"), [(False, False), (True, False), (False, True)]
+)
 def test_candidate_failure_restores_the_update_snapshot_before_the_previous_version(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     authenticated: bool,
+    settling_helper: bool,
 ):
     install = _install(tmp_path)
     if authenticated:
@@ -440,6 +444,8 @@ def test_candidate_failure_restores_the_update_snapshot_before_the_previous_vers
         id="upd_rollback", previous_version="rel_old", package="release.zip", local_package=True
     )
     starts: list[tuple[str | None, bool]] = []
+    helper_admission = ExitStack()
+    waits: list[float] = []
     _patch_server_update(monkeypatch, install)
     restore_snapshot = worker.restore_update_snapshot
 
@@ -455,6 +461,9 @@ def test_candidate_failure_restores_the_update_snapshot_before_the_previous_vers
         starts.append((version_id, verification))
         if version_id == "rel_new":
             _candidate_writes(data_dir)
+            record_update_compaction(data_dir, operation.id, "test outcome")
+            if settling_helper:
+                helper_admission.enter_context(offline_data_change(data_dir))
             return SimpleNamespace(ok=False, message="candidate failed")
         # The previous version is probed and started only on the restored data.
         with server_control_claim(data_dir, install.server_port):
@@ -462,14 +471,23 @@ def test_candidate_failure_restores_the_update_snapshot_before_the_previous_vers
             assert (data_dir / "settings.json").read_text(encoding="utf-8") == _SETTINGS
         return _ok()
 
+    def settle(delay: float) -> None:
+        waits.append(delay)
+        helper_admission.close()
+
+    monkeypatch.setattr(
+        worker, "time", SimpleNamespace(monotonic=worker.time.monotonic, sleep=settle)
+    )
     monkeypatch.setattr(worker.processes, "start", start)
-    with caplog.at_level(logging.DEBUG, logger="vbot.application.update"):
+    with helper_admission, caplog.at_level(logging.DEBUG, logger="vbot.application.update"):
         worker.execute(install, operation)
 
     snapshot_id = find_update_snapshot(data_dir, "upd_rollback")
     assert snapshot_id is not None
     assert snapshot_id == prior.snapshot_id
     assert operation.phase == "rolled_back"
+    assert waits == ([0.25] if settling_helper else [])
+    assert last_update_compaction(data_dir) is None
     # The operator log names every phase change once, and the rollback with its
     # restored snapshot as warnings.
     logged = [
@@ -562,9 +580,9 @@ def test_a_candidate_that_changed_nothing_needs_no_restore(
     assert read_incident(data_dir, "notes") is None
 
 
-@pytest.mark.parametrize("late_claim", [False, True], ids=["already-live", "after-claim-check"])
+@pytest.mark.parametrize("claim", ["already-live", "after-claim-check", "admission-still-held"])
 def test_automatic_rollback_preserves_data_and_stays_stopped_with_a_foreign_claim(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, late_claim: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, claim: str
 ) -> None:
     install = _install(tmp_path)
     data_dir = _server_data(install)
@@ -582,13 +600,15 @@ def test_automatic_rollback_preserves_data_and_stays_stopped_with_a_foreign_clai
             starts.append(version_id)
             assert version_id == "rel_new"
             _candidate_writes(data_dir)
-            if not late_claim:
+            if claim == "already-live":
                 stack.enter_context(server_control_claim(data_dir, 9999))
+            elif claim == "admission-still-held":
+                stack.enter_context(offline_data_change(data_dir))
             return SimpleNamespace(ok=False, message="candidate failed")
 
         def check(directory):
             running = check_claims(directory)
-            if starts and late_claim:
+            if starts and claim == "after-claim-check":
                 stack.enter_context(server_control_claim(data_dir, 9999))
             return running
 

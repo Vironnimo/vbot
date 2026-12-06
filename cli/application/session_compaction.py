@@ -9,7 +9,8 @@ import sqlite3
 import subprocess
 import sys
 import time
-from contextlib import suppress
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -23,14 +24,14 @@ from cli.application.state import (
     loaded_version_id,
     operations,
 )
-from core.database import DatabaseError
-from core.database.space import CompactionSpaceError
+from core.database import DatabaseError, DatabaseUnavailableError
+from core.database.space import CompactionUnregisteredError
 from core.database.update_rollback import find_update_snapshot, update_checkpoint_member_identity
 from core.sessions import compact_session_database
 from core.sessions._space_reclaim import record_update_compaction, update_compaction_needed_on_disk
 from core.utils.logging import get_logger
 from core.utils.processes import subprocess_creation_flags
-from core.utils.server_control import process_started
+from core.utils.server_control import ServerAdmissionBusyError, process_started
 
 if TYPE_CHECKING:
     from cli.application.state import Installation, Operation
@@ -123,6 +124,30 @@ def _current_activation(data_dir: Path, port: int) -> tuple[Installation, str, O
     return (install, version, operation) if needed else None
 
 
+def _process_is_alive(process: psutil.Process) -> bool:
+    try:
+        return bool(process.is_running() and process.status() != psutil.STATUS_ZOMBIE)
+    except psutil.Error:
+        return False
+
+
+def _exit_on_sigterm(signum: int, _frame: object) -> None:
+    raise SystemExit(128 + signum)
+
+
+@contextmanager
+def _settle_compactor_on_sigterm() -> Iterator[None]:
+    if sys.platform == "win32":
+        # A forced Windows termination closes the server's kill-on-close Job.
+        yield
+        return
+    previous = signal.signal(signal.SIGTERM, _exit_on_sigterm)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
 def _run_compactor(
     install: Installation, version: str, operation: Operation, budget: float
 ) -> subprocess.CompletedProcess[str]:
@@ -140,21 +165,23 @@ def _run_compactor(
         str(os.getpid()),
     ]
     deadline = time.monotonic() + budget
-    with subprocess.Popen(
-        argv,
-        cwd=install.version(version) / "app",
-        env=child_environment(install),
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        encoding="utf-8",
-        creationflags=subprocess_creation_flags(),
-    ) as process:
+    with (
+        _settle_compactor_on_sigterm(),
+        subprocess.Popen(
+            argv,
+            cwd=install.version(version) / "app",
+            env=child_environment(install),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            encoding="utf-8",
+            creationflags=subprocess_creation_flags(),
+        ) as process,
+    ):
         try:
             while True:
                 try:
                     alive = (
-                        worker.is_running()
-                        and worker.status() != psutil.STATUS_ZOMBIE
+                        _process_is_alive(worker)
                         and abs(process_started(worker) - operation.worker_created) < 0.001
                     )
                 except psutil.Error:
@@ -264,20 +291,26 @@ def _compact(operation_id: str) -> str:
         ):
             raise ApplicationError("Session maintenance cannot use this update checkpoint")
 
-    checked_at = 0.0
+    next_check = 0.0
     lost_authority = False
 
     def cancelled() -> bool:
-        nonlocal checked_at, lost_authority
+        nonlocal next_check, lost_authority
         now = time.monotonic()
-        if not lost_authority and now - checked_at >= 0.25:
-            checked_at = now
-            lost_authority = not server.is_running() or not worker.is_running()
+        if not lost_authority and now >= next_check:
+            next_check = now + 0.25
+            lost_authority = not (_process_is_alive(server) and _process_is_alive(worker))
         return lost_authority
 
+    if cancelled():
+        raise ApplicationError("Session maintenance lost its verification server or update worker")
     try:
         compacted = compact_session_database(data_dir, admit=admit, cancelled=cancelled)
-    except CompactionSpaceError as exc:
+    except (DatabaseUnavailableError, CompactionUnregisteredError, ServerAdmissionBusyError) as exc:
+        if cancelled():
+            raise ApplicationError(
+                "Session maintenance lost its verification server or update worker"
+            ) from exc
         return f"Session database compaction was deferred to a later update. {exc}."
     if not compacted.compacted:
         return "Session database compaction is already complete."

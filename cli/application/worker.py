@@ -65,6 +65,7 @@ from core.database import (
 )
 from core.utils.file_status import exists_strict
 from core.utils.server_control import (
+    ServerAdmissionBusyError,
     live_server_ports,
     offline_data_change,
     process_started,
@@ -72,7 +73,7 @@ from core.utils.server_control import (
 )
 
 _LOGGER = logging.getLogger("vbot.application.update")
-#: How long a just-stopped server's lifetime claim may take to disappear.
+#: How long a just-stopped verification server or its helper may need to release its locks.
 _CLAIM_SETTLE_SECONDS = 10.0
 
 
@@ -262,6 +263,7 @@ def _restore_failed_candidate_data(
     data_dir: Path, operation: Operation, snapshot: UpdateSnapshot
 ) -> str:
     from core.database.update_rollback import data_stamp, describe_change
+    from core.sessions._space_reclaim import clear_update_compaction
 
     snapshot_id = snapshot.snapshot_id
     not_restored = (
@@ -368,6 +370,7 @@ def _restore_failed_candidate_data(
             f"the data snapshot {snapshot_id} did not complete: {exc}. Run "
             f"`vbot data-store snapshot restore {snapshot_id} --all --yes` before starting vBot"
         ) from exc
+    clear_update_compaction(data_dir, operation.id)
     _LOGGER.warning(
         "Update data restored from its pre-update snapshot (operation=%s snapshot=%s)",
         operation.id,
@@ -379,11 +382,20 @@ def _restore_failed_candidate_data(
 @contextmanager
 def _offline_restore(data_dir: Path, snapshot_id: str, *, kind: str) -> Iterator[None]:
     """Keep new servers off the data through restore planning and replacement."""
+    deadline = time.monotonic() + _CLAIM_SETTLE_SECONDS
     with ExitStack() as admission:
-        try:
-            admission.enter_context(offline_data_change(data_dir))
-        except OSError as exc:
-            raise _restore_conflict(snapshot_id, str(exc), kind=kind) from exc
+        while True:
+            try:
+                admission.enter_context(offline_data_change(data_dir))
+            except ServerAdmissionBusyError as exc:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise _restore_conflict(snapshot_id, str(exc), kind=kind) from exc
+                time.sleep(min(0.25, remaining))
+            except OSError as exc:
+                raise _restore_conflict(snapshot_id, str(exc), kind=kind) from exc
+            else:
+                break
         yield
 
 
@@ -770,6 +782,7 @@ def _execute(
                 return
             from core.database.recovery import restore_data_snapshot
             from core.database.snapshots import snapshot_root
+            from core.sessions._space_reclaim import clear_update_compaction
 
             data_dir = _data_dir(install)
             selected = snapshot_root(data_dir) / operation.restore_snapshot
@@ -804,6 +817,7 @@ def _execute(
                         cause="user-approved application rollback",
                         before_restore=admit_restore,
                     )
+                    clear_update_compaction(data_dir)
             except _RestoreConflictError:
                 raise
             except ApplicationError as exc:
