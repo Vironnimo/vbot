@@ -18,7 +18,7 @@ import os
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -77,9 +77,9 @@ class ActivityJournal:
         self._path = path
         self._now = now or (lambda: datetime.now(UTC))
         self._lock = threading.Lock()
-        self._entries, self._lines = _load(path)
-        self._revision = 0
-        self._rendered: tuple[tuple[int, object], tuple[str, ...]] | None = None
+        entries, self._lines = _load(path)
+        self._entries = tuple(entries)
+        self._rendered: tuple[tuple[ActivityEntry, ...], date, tuple[str, ...]] | None = None
 
     def lines(self) -> tuple[str, ...]:
         """The entries rendered for display, oldest first.
@@ -88,23 +88,22 @@ class ActivityJournal:
         so the tray's once-per-second state poll stays cheap.
         """
 
-        key = (self._revision, datetime.now().astimezone().date())
+        entries = self._entries
+        today = datetime.now().astimezone().date()
         rendered = self._rendered
-        if rendered is not None and rendered[0] == key:
-            return rendered[1]
-        lines = tuple(entry.line() for entry in self.entries())
-        self._rendered = (key, lines)
+        if rendered is not None and rendered[0] is entries and rendered[1] == today:
+            return rendered[2]
+        lines = tuple(entry.line() for entry in sorted(entries, key=lambda entry: entry.at))
+        self._rendered = (entries, today, lines)
         return lines
 
     def entries(self) -> tuple[ActivityEntry, ...]:
         """All kept entries, oldest first."""
 
-        with self._lock:
-            return tuple(sorted(self._entries, key=lambda entry: entry.at))
+        return tuple(sorted(self._entries, key=lambda entry: entry.at))
 
     def has(self, ref: str) -> bool:
-        with self._lock:
-            return any(entry.ref == ref for entry in self._entries)
+        return any(entry.ref == ref for entry in self._entries)
 
     def record(
         self, kind: str, text: str, *, level: str = "info", ref: str = "", at: str = ""
@@ -119,17 +118,16 @@ class ActivityJournal:
             ref,
         )
         with self._lock:
-            if ref and any(item.ref == ref for item in self._entries):
+            if ref and self.has(ref):
                 return
-            self._entries.append(entry)
-            self._revision += 1
+            self._entries += (entry,)
             self._persist(entry)
 
     def _persist(self, entry: ActivityEntry) -> None:
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
             if self._lines + 1 >= 2 * KEEP_ENTRIES:
-                del self._entries[:-KEEP_ENTRIES]
+                self._entries = self._entries[-KEEP_ENTRIES:]
                 temporary = self._path.with_name(f"{self._path.name}.tmp")
                 temporary.write_text(
                     "".join(_serialize(item) for item in self._entries), encoding="utf-8"
@@ -142,7 +140,7 @@ class ActivityJournal:
                 self._lines += 1
         except OSError as error:
             # The history is a convenience; the tray keeps it in memory meanwhile.
-            del self._entries[:-KEEP_ENTRIES]
+            self._entries = self._entries[-KEEP_ENTRIES:]
             _LOGGER.warning("Could not write the tray activity journal: %s", error)
 
 

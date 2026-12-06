@@ -117,7 +117,9 @@ class ApplicationFacade:
         # The newest update check; written by the controller's availability
         # thread and the check action, read by the once-per-second state poll.
         self._availability: tuple[Availability | None, bool, bool] = (None, False, False)
-        self._availability_lock = threading.Lock()
+        # Serialize observers' announcements. The poll reads the published tuple
+        # directly, even while one observer is writing the journal or showing a toast.
+        self._availability_notice_lock = threading.Lock()
         # Tells how the owned server process ended when it bypassed its shutdown.
         self._server_exit = (
             ServerExitWatch(
@@ -687,7 +689,7 @@ class ApplicationFacade:
         pending = newer is not None and preparation.pending(self._install, newer.version_id)
         ready = newer is not None and preparation.ready(self._install, newer.version_id)
         preparing = pending and not ready
-        with self._availability_lock:
+        with self._availability_notice_lock:
             self._availability = (result, ready, preparing)
             if newer is None or result is None:
                 if requested and self._notifier is not None:
@@ -728,8 +730,7 @@ class ApplicationFacade:
         Compares the active id that :meth:`_version` caches, so it reads no file.
         """
 
-        with self._availability_lock:
-            result, ready, preparing = self._availability
+        result, ready, preparing = self._availability
         if result is None or result.active_version_id != self._active_version_id:
             return None, False, False
         return result, ready, preparing

@@ -51,7 +51,7 @@ The tray prepares its own installation's published update in the background, inc
 
 After the user requests an update, the tray disables a second request and server lifecycle actions until it reads update status after dispatch returns. The operation's phase then determines which actions the tray enables.
 
-- The availability thread checks for a due release check and schedules preparation at start and every 15 minutes. While preparation runs it reads local readiness every five seconds. The 1 s UI state poll uses the cached projection.
+- The availability thread checks for a due release check and schedules preparation at start and every 15 minutes. While preparation runs it reads local readiness every five seconds. The 1 s UI state poll reads the published availability and activity entries without waiting for journal writes or toast delivery.
 - The tray menu and Status button offer `Prepare and update to vBot <label>` when a newer version is published and `Update to vBot <label>` when it is ready. Both carry the exact displayed version id through review and dispatch. A superseded offer is refused. When the release carries pre-update notices, the native dialog shows every affected release, newest first, before accepting the update.
 - `Check for updates` runs on the open thread, asks the channel and answers with the current preparation or up-to-date status, including when ready notifications are off. A failed check becomes the last error.
 - Readiness records an `update_available` activity entry (`ready:<version id>`) and shows the matching toast once per version and at most once a day for automatic notices. Clicking the toast opens Status.
