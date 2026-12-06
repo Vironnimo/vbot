@@ -106,9 +106,9 @@ const BUILTIN_ENTRIES = {
     ['core:chat.session.actions', () => t('sessions.actions'), 20],
   ],
   'agent.editor.sections': [
-    ['core:agent.editor.overview', () => t('agents.detail.identity'), 10],
+    ['core:agent.editor.overview', () => t('agents.detail.general'), 10],
     ['core:agent.editor.behavior', () => t('agents.contextMemory'), 20],
-    ['core:agent.editor.access', () => t('agents.form.toolAccess'), 30],
+    ['core:agent.editor.access', () => t('agents.access.title'), 30],
     ['core:agent.editor.details', () => t('agents.storageDetails'), 40],
   ],
   'project.editor.sections': [

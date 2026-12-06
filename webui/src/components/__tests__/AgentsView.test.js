@@ -509,9 +509,9 @@ describe('AgentsView', () => {
     document.querySelector('.agent-item').click();
     flushSync();
     expect(document.querySelector('#agent-temperature').value).toBe('');
-    expect(
-      document.querySelector('.agent-model-settings').textContent,
-    ).toContain('0.73');
+    expect(document.querySelector('#agent-sampling').textContent).toContain(
+      '0.73',
+    );
     expect(getAgentUpdateCalls()).toHaveLength(0);
   });
 
@@ -696,17 +696,17 @@ describe('AgentsView', () => {
   it.each([
     [
       'agent-thinking-effort',
-      'agent-model-settings',
+      '#agent-detail-panel-overview .s-group',
       'agent-model-settings__thinking-list',
     ],
     [
       'agent-memory-prompt-mode',
-      'agents-view__memory-group',
+      '.s-group.agents-view__memory-group',
       'agents-view__memory-list',
     ],
   ])(
-    'renders the %s dropdown inside its %s with a portaled list',
-    async (dropdownId, groupClass, listClass) => {
+    'renders the %s dropdown inside its group %s with a portaled list',
+    async (dropdownId, groupSelector, listClass) => {
       rpcMock.mockImplementation(createAgentsRpcMock());
       mountedComponent = mount(AgentsView, { target: document.body });
       flushSync();
@@ -715,7 +715,7 @@ describe('AgentsView', () => {
       );
 
       expect(getSimpleRoot(dropdownId).closest('.s-group')).toBe(
-        document.body.querySelector(`.s-group.${groupClass}`),
+        document.body.querySelector(groupSelector),
       );
       openSimpleDropdown(dropdownId);
       const list = getSimpleList(dropdownId);
@@ -798,16 +798,14 @@ describe('AgentsView', () => {
     flushSync();
 
     const soulRow = () => document.body.querySelector('.agent-soul');
-    await waitForCondition(
-      () => soulRow()?.querySelector('.agent-soul__preview h1'),
-      100,
-    );
-    expect(soulRow().querySelector('.agent-soul__meta').textContent).toContain(
+    const preview = () => document.getElementById('agent-soul-preview');
+    await waitForCondition(() => preview()?.querySelector('h1'), 100);
+    expect(soulRow().querySelector('.s-row-desc').textContent).toContain(
       '3 lines',
     );
 
     const editSoul = async () => {
-      soulRow().querySelector('button').click();
+      soulRow().querySelector('button:not(.info-hint)').click();
       await waitForCondition(
         () => document.getElementById('agent-soul-content'),
         100,
@@ -830,9 +828,7 @@ describe('AgentsView', () => {
       content: '# Alpha\n\nCurious.\n',
       revision: 'r1',
     });
-    expect(soulRow().querySelector('.agent-soul__preview p').textContent).toBe(
-      'Curious.',
-    );
+    expect(preview().querySelector('p').textContent).toBe('Curious.');
 
     // The Agent rewrites its SOUL.md while the user edits it.
     await editSoul();
@@ -1571,9 +1567,12 @@ describe('AgentsView', () => {
     expect(
       document.querySelector('label[for="agent-project"]').textContent.trim(),
     ).toBe('Default project');
-    expect(document.getElementById('agent-project-help').textContent).toContain(
-      'Existing sessions keep the project they started in.',
-    );
+    expect(
+      document
+        .querySelector('label[for="agent-project"]')
+        .parentElement.querySelector('.info-hint')
+        .getAttribute('data-help-text'),
+    ).toContain('Existing sessions keep the project they started in.');
 
     vi.useFakeTimers();
     try {

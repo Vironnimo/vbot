@@ -93,12 +93,16 @@ describe('AgentsView models', () => {
 
     await waitForCondition(() => modelTriggerLabel() === 'openai/gpt-5.2', 100);
 
-    expect(
-      Array.from(
-        document.body.querySelectorAll('.agent-model-settings .s-row-label'),
-        (label) => label.textContent.trim(),
+    // The Model rows sit in the Agent's General group between Description
+    // and Placement.
+    const labels = Array.from(
+      document.body.querySelectorAll(
+        '#agent-detail-panel-overview .s-group .s-row-label',
       ),
-    ).toEqual([
+      (label) => label.textContent.trim(),
+    );
+    const modelIndex = labels.indexOf(t('agents.form.model'));
+    expect(labels.slice(modelIndex, modelIndex + 6)).toEqual([
       t('agents.form.model'),
       t('agents.form.thinkingEffort'),
       t('agents.form.fallbackModels'),
@@ -141,15 +145,23 @@ describe('AgentsView models', () => {
     expect(toggle.getAttribute('aria-controls')).toBe('agent-sampling');
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
     expect(options.hidden).toBe(true);
+    // Sampling sits in the closed Model details.
+    const details = getButtonByAriaLabel(t('agents.form.modelDetailsAria'));
+    expect(toggle.hidden).toBe(true);
+    details.click();
+    flushSync();
+    expect(details.getAttribute('aria-expanded')).toBe('true');
+    expect(toggle.hidden).toBe(false);
     toggle.click();
     flushSync();
     expect(options.hidden).toBe(false);
     setTextInputValue('agent-temperature', 'invalid');
-    toggle.click();
+    details.click();
     flushSync();
     expect(options.hidden).toBe(true);
     getButton(t('common.save')).click();
     await waitForCondition(() => document.activeElement === temperature);
+    expect(details.getAttribute('aria-expanded')).toBe('true');
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
     expect(options.hidden).toBe(false);
     expect(temperature.getAttribute('aria-invalid')).toBe('true');

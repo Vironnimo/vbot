@@ -12,8 +12,20 @@
 }
 
 /* The fallback chain grows downward; its label stays at the top. */
-.agent-model-settings > .agent-model-settings__fallbacks {
+.s-row.agent-model-settings__fallbacks {
   align-items: start;
+}
+
+/* A collapsible Model row ends in its details button after the picker. */
+.agent-model-settings__control {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.agent-model-settings__control > .searchable-dropdown {
+  min-width: 0;
+  flex: 1;
 }
 
 /* The fallback chain stacks its entries in the control column. */

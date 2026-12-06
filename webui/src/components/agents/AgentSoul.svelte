@@ -1,6 +1,7 @@
 <script>
-  // The Agent's SOUL.md in the Identity section: a rendered preview that
-  // opens a docked editor with Write and Preview tabs. The Agent may rewrite
+  // The Agent's SOUL.md as a row of the Agent's main group: its size, Edit,
+  // and a closed rendered preview under the row's disclosure button. Edit and
+  // the preview open a docked editor with Write and Preview tabs. The Agent may rewrite
   // its own SOUL.md at any time, so the editor saves explicitly with the
   // revision it read; a conflict offers the current file instead of silently
   // overwriting it.
@@ -15,6 +16,7 @@
   import MarkdownContent from '../chat/MarkdownContent.svelte';
   import Banner from '../ui/Banner.svelte';
   import Button from '../ui/Button.svelte';
+  import InfoHint from '../ui/InfoHint.svelte';
   import ConfirmDialog from '../ui/ConfirmDialog.svelte';
   import Modal from '../ui/Modal.svelte';
   import TabList from '../ui/TabList.svelte';
@@ -45,16 +47,19 @@
   let conflict = $state(null);
   let confirmDiscard = $state(false);
   let loadGeneration = 0;
-  let previewElement = $state();
-  // Only a preview cut off at its height fades out at the bottom.
-  let previewClipped = $state(false);
+  let previewOpen = $state(false);
+  let hasContent = $derived(Boolean(soul?.content.trim()));
 
-  $effect(() => {
-    void soul?.content;
-    if (!previewElement) return;
-    previewClipped =
-      previewElement.scrollHeight > previewElement.clientHeight + 1;
-  });
+  // The row's text toggles the preview too; its buttons keep their own
+  // clicks.
+  function handleRowClick(event) {
+    if (
+      event.target.closest('button, a, input, select, textarea') ||
+      window.getSelection()?.toString()
+    )
+      return;
+    previewOpen = !previewOpen;
+  }
 
   let savedStats = $derived(soulStats(soul?.content));
   let draftStats = $derived(soulStats(draft));
@@ -176,49 +181,74 @@
   }
 </script>
 
-<div class="s-row s-row--stacked agent-soul">
-  <div class="agent-soul__head">
-    <div class="s-row-info">
-      <span class="s-row-label" id="agent-soul-label">
-        {t('agents.soul.title')}
-      </span>
-      <div class="s-row-desc" id="agent-soul-help">
-        {t('agents.soul.help')}
-      </div>
+<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (pointer shortcut for the row; the preview button is the keyboard control) -->
+<div
+  class="s-row s-row--compact agent-soul"
+  class:s-entity__head--toggle={hasContent}
+  onclick={hasContent ? handleRowClick : undefined}
+>
+  <div class="s-row-info">
+    <div class="s-row-label" id="agent-soul-label">
+      {t('agents.soul.title')}
+      <InfoHint text={t('agents.soul.help')} />
     </div>
-    {#if soul?.content.trim()}
-      <Button
-        variant="secondary"
-        aria-describedby="agent-soul-help"
-        onClick={openEditor}
-      >
-        {t('agents.soul.edit')}
-      </Button>
+    {#if loadError}
+      <p class="agents-view__row-error" role="alert">
+        {t('agents.soul.loadError', { error: loadError })}
+      </p>
+    {:else}
+      <div class="s-row-desc">
+        {#if !soul}
+          {t('agents.soul.loading')}
+        {:else if !hasContent}
+          {t('agents.soul.empty')}
+        {:else}
+          {statsText(savedStats)}
+        {/if}
+      </div>
     {/if}
   </div>
-
-  {#if loadError}
-    <Banner variant="error" role="alert">
-      {t('agents.soul.loadError', { error: loadError })}
+  <div class="s-row-control agent-soul__control">
+    {#if loadError}
       <Button variant="secondary" onClick={load}>{t('common.retry')}</Button>
-    </Banner>
-  {:else if !soul}
-    <p class="agent-soul__placeholder">{t('agents.soul.loading')}</p>
-  {:else if !soul.content.trim()}
-    <div class="agent-soul__empty">
-      <p>{t('agents.soul.empty')}</p>
-      <Button variant="secondary" onClick={openEditor}>
-        {t('agents.soul.write')}
-      </Button>
-    </div>
-  {:else}
-    <div class="agent-soul__card">
-      <div
-        class="agent-soul__preview"
-        class:agent-soul__preview--clipped={previewClipped}
-        bind:this={previewElement}
-        inert
+    {:else if soul}
+      <Button
+        variant="secondary"
+        aria-describedby="agent-soul-label"
+        onClick={openEditor}
       >
+        {hasContent ? t('agents.soul.edit') : t('agents.soul.write')}
+      </Button>
+    {/if}
+    {#if hasContent}
+      <Button
+        variant="tertiary"
+        icon
+        class="s-disclosure-btn"
+        aria-controls="agent-soul-preview"
+        aria-expanded={previewOpen}
+        ariaLabel={t('agents.soul.previewAria')}
+        onClick={() => (previewOpen = !previewOpen)}
+      >
+        <span
+          class="disclosure-chevron"
+          class:disclosure-chevron--open={previewOpen}
+          aria-hidden="true"
+        ></span>
+      </Button>
+    {:else}
+      <span class="s-disclosure-spacer" aria-hidden="true"></span>
+    {/if}
+  </div>
+</div>
+{#if hasContent}
+  <div
+    class="s-group__block s-group__block--attached agent-soul__body"
+    id="agent-soul-preview"
+    hidden={!previewOpen}
+  >
+    <div class="agent-soul__card">
+      <div class="agent-soul__preview" inert>
         <MarkdownContent
           class="msg-markdown md-document agent-soul__markdown"
           source={soul.content}
@@ -234,9 +264,8 @@
         onclick={openEditor}
       ></button>
     </div>
-    <p class="agent-soul__meta">{statsText(savedStats)}</p>
-  {/if}
-</div>
+  </div>
+{/if}
 
 {#if editorOpen}
   <Modal

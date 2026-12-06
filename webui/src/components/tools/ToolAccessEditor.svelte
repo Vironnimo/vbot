@@ -60,6 +60,9 @@
     onToolLoadingChange = noop,
     onReset = noop,
     onOpenExtensions = noop,
+    // Reports `{enabled, total}` of the catalog, for an owner that names the
+    // selection while the editor is closed.
+    onCountChange = noop,
   } = $props();
 
   const editorId = $props.id();
@@ -112,6 +115,13 @@
         notes: toolNotes(tool),
       })),
   );
+
+  $effect(() => {
+    onCountChange({
+      enabled: catalogItems.filter((tool) => tool.allowed).length,
+      total: catalogItems.length,
+    });
+  });
 
   function catalogWithStoredTools() {
     const catalog = toolCatalogForEditor(tools, { liveCall });

@@ -408,7 +408,7 @@ describe('AgentsView behavior and access', () => {
     flushSync();
     await waitForElement('button[aria-label="Use an Agent Policy"]');
 
-    const group = document.querySelector('.agents-view__compaction-group');
+    const group = document.querySelector('.agents-view__memory-group');
     expect(
       group.querySelector('[data-testid="agent-compaction-editor"]'),
     ).toBeNull();
@@ -502,7 +502,7 @@ describe('AgentsView behavior and access', () => {
     });
   });
 
-  it('orders access sections as Tools, Permissions, Skills, then Sub-Agents', async () => {
+  it('leads Access with the permission profile, then closed Tools, Skills and Sub-Agents with their counts', async () => {
     rpcMock.mockImplementation(
       createAgentsRpcMock({
         agents: [baseAgent(), { ...baseAgent(), id: 'worker' }],
@@ -514,19 +514,33 @@ describe('AgentsView behavior and access', () => {
     await waitForElement('button[aria-label="Toggle agent worker"]');
 
     const panel = document.querySelector('#agent-detail-panel-access');
-    expect(panel.hidden).toBe(false);
-    const sections = Array.from(panel.querySelectorAll(':scope > .s-section'));
-    expect(sections).toHaveLength(4);
-    expect(sections[0].contains(toolAccessToggle('subagent'))).toBe(true);
+    const body = panel.querySelector('.s-section__body');
+    expect(body.firstElementChild.matches('[data-permission-profile]')).toBe(
+      true,
+    );
+    const parts = Array.from(body.querySelectorAll('.agents-access-part'));
+    expect(parts).toHaveLength(3);
+    expect(parts[0].contains(toolAccessToggle('subagent'))).toBe(true);
     expect(
-      sections[1].querySelector('[data-permission-profile]'),
-    ).not.toBeNull();
-    expect(
-      sections[2].contains(getButtonByAriaLabel('Toggle skill sample-skill')),
+      parts[1].contains(getButtonByAriaLabel('Toggle skill sample-skill')),
     ).toBe(true);
+    expect(parts[2].contains(getButtonByAriaLabel('Toggle agent worker'))).toBe(
+      true,
+    );
+    for (const part of parts) {
+      expect(part.querySelector('.agents-access-part__body').hidden).toBe(true);
+    }
     expect(
-      sections[3].contains(getButtonByAriaLabel('Toggle agent worker')),
-    ).toBe(true);
+      parts[2].querySelector('.agents-access-part__meta').textContent,
+    ).toBe(t('toolAccess.selectionCount', { enabled: 1, total: 1 }));
+
+    const toggle = parts[0].querySelector('.agents-access-part__toggle');
+    toggle.click();
+    flushSync();
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(parts[0].querySelector('.agents-access-part__body').hidden).toBe(
+      false,
+    );
   });
 
   it('hides Sub-Agent settings when neither Sub-Agent tool is allowed', async () => {
@@ -544,8 +558,10 @@ describe('AgentsView behavior and access', () => {
 
     mountedComponent = mount(AgentsView, { target: document.body });
     const accessSections = () =>
-      document.body.querySelectorAll('#agent-detail-panel-access > .s-section');
-    await waitForCondition(() => accessSections().length === 3, 100);
+      document.body.querySelectorAll(
+        '#agent-detail-panel-access .agents-access-part',
+      );
+    await waitForCondition(() => accessSections().length === 2, 100);
 
     expect(document.body.textContent).not.toContain(
       t('agents.form.subagentTargets'),

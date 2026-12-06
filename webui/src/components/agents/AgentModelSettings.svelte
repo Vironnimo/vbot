@@ -8,7 +8,9 @@
   // continues the group with more rows of the same Agent (Live voice adds
   // its Tools there). `nested` renders the rows inside a disclosure of a
   // larger group (Live voice's Agent for requests) instead of a group of
-  // their own.
+  // their own. `collapsible` renders the rows straight into the caller's
+  // group: the Model row leads, and Thinking effort, the fallback chain and
+  // Advanced sampling stay hidden until its disclosure button opens them.
   import '../../styles/agentModelSettings.css';
   import { t } from '$lib/i18n.js';
   import {
@@ -21,6 +23,7 @@
   import SearchableDropdown from '../SearchableDropdown.svelte';
   import Dropdown from '../Dropdown.svelte';
   import SamplingSettings from '../sampling/SamplingSettings.svelte';
+  import Button from '../ui/Button.svelte';
   import {
     selectModelValue,
     filterModelSelectOptions,
@@ -49,8 +52,55 @@
     onModelDropdownOpenChange = noop,
     idPrefix = 'agent',
     nested = false,
+    collapsible = false,
     children,
   } = $props();
+
+  // Whether a collapsible Model row shows its details. They stay mounted, so
+  // settings search and validation still reach them; a sampling error opens
+  // them.
+  let detailsOpen = $state(false);
+  let detailsHidden = $derived(collapsible && !detailsOpen);
+  let rowClass = $derived(collapsible ? 'agent-model-settings' : '');
+
+  $effect(() => {
+    if (collapsible && (formErrors.temperature || formErrors.top_p)) {
+      detailsOpen = true;
+    }
+  });
+
+  // The closed Model row names the details that differ from what it
+  // inherits: its own thinking effort and the fallback count.
+  let detailsSummary = $derived(
+    [
+      formValues.thinking_effort
+        ? t('agents.form.thinkingSummary', {
+            effort: effortLabel(formValues.thinking_effort),
+          })
+        : '',
+      formValues.fallback_models.length
+        ? t(
+            formValues.fallback_models.length === 1
+              ? 'agents.form.fallbackSummaryOne'
+              : 'agents.form.fallbackSummary',
+            { count: formValues.fallback_models.length },
+          )
+        : '',
+    ]
+      .filter(Boolean)
+      .join(' · '),
+  );
+
+  // The row's text toggles its details too; its controls keep their own
+  // clicks.
+  function handleModelRowClick(event) {
+    if (
+      event.target.closest('button, a, input, select, textarea') ||
+      window.getSelection()?.toString()
+    )
+      return;
+    detailsOpen = !detailsOpen;
+  }
 
   let showAllModels = $state(false);
 
@@ -255,18 +305,23 @@
   }
 </script>
 
-<div
-  class={nested
-    ? 's-group__rows agent-model-settings'
-    : 's-group agent-model-settings'}
->
-  <div class="s-row">
+{#snippet rows()}
+  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (pointer shortcut for the row; the details button is the keyboard control) -->
+  <div
+    class={['s-row', rowClass, collapsible && 's-entity__head--toggle']}
+    onclick={collapsible ? handleModelRowClick : undefined}
+  >
     <div class="s-row-info">
       <label class="s-row-label" for={`${idPrefix}-model`}>
         {t('agents.form.model')}
       </label>
+      {#if collapsible && !detailsOpen && detailsSummary}
+        <div class="s-row-desc">{detailsSummary}</div>
+      {/if}
     </div>
-    <div class="s-row-control">
+    <div
+      class={['s-row-control', collapsible && 'agent-model-settings__control']}
+    >
       <SearchableDropdown
         id={`${idPrefix}-model`}
         value={modelSelectValue}
@@ -282,10 +337,31 @@
         onOpenChange={onModelDropdownOpenChange}
         onValueChange={updateModelSelection}
       />
+      {#if collapsible}
+        <Button
+          variant="tertiary"
+          icon
+          class="s-disclosure-btn"
+          aria-controls={`${idPrefix}-model-details`}
+          aria-expanded={detailsOpen}
+          ariaLabel={t('agents.form.modelDetailsAria')}
+          onClick={() => (detailsOpen = !detailsOpen)}
+        >
+          <span
+            class="disclosure-chevron"
+            class:disclosure-chevron--open={detailsOpen}
+            aria-hidden="true"
+          ></span>
+        </Button>
+      {/if}
     </div>
   </div>
 
-  <div class="s-row">
+  <div
+    class={['s-row', rowClass]}
+    id={collapsible ? `${idPrefix}-model-details` : undefined}
+    hidden={detailsHidden}
+  >
     <div class="s-row-info">
       <label class="s-row-label" for={`${idPrefix}-thinking-effort`}>
         {t('agents.form.thinkingEffort')}
@@ -313,7 +389,10 @@
     </div>
   </div>
 
-  <div class="s-row agent-model-settings__fallbacks">
+  <div
+    class={['s-row', 'agent-model-settings__fallbacks', rowClass]}
+    hidden={detailsHidden}
+  >
     <div class="s-row-info">
       <div class="s-row-label" id={`${idPrefix}-fallback-models-label`}>
         {t('agents.form.fallbackModels')}
@@ -365,6 +444,20 @@
     fields={samplingFields}
     onChange={(fieldName, value) => (formValues[fieldName] = value)}
     onClear={(fieldName) => (formValues[fieldName] = '')}
+    hidden={detailsHidden}
   />
+{/snippet}
+
+{#if collapsible}
+  {@render rows()}
   {@render children?.()}
-</div>
+{:else}
+  <div
+    class={nested
+      ? 's-group__rows agent-model-settings'
+      : 's-group agent-model-settings'}
+  >
+    {@render rows()}
+    {@render children?.()}
+  </div>
+{/if}

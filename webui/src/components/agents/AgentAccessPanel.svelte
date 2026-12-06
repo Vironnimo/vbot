@@ -12,13 +12,14 @@
   import PermissionProfilePicker from '../permissions/PermissionProfilePicker.svelte';
   import Button from '../ui/Button.svelte';
   import StatusChip from '../ui/StatusChip.svelte';
+  import InfoHint from '../ui/InfoHint.svelte';
   import TextField from '../ui/TextField.svelte';
   import ContextMenu from '../ui/ContextMenu.svelte';
   import { contextMenuAnchor } from '../ui/contextMenu.js';
   import AgentSkillsPanel from '../skills/AgentSkillsPanel.svelte';
   import SkillDialogs from '../skills/SkillDialogs.svelte';
   import { createSkillActions } from '../skills/actions.svelte.js';
-  import { skillAccessOf } from '../skills/skillAccess.js';
+  import { agentSkillView, skillAccessOf } from '../skills/skillAccess.js';
   import { agentRowMenu } from '../skills/skillMenus.js';
   import AgentSelectionGroup from './AgentSelectionGroup.svelte';
   import {
@@ -58,6 +59,13 @@
   } = $props();
 
   const WILDCARD_ACCESS = '*';
+  const uid = $props.id();
+
+  // Tools, Skills and Sub-Agent targets stay closed under a head that counts
+  // the selection; their editors stay mounted, so search and validation
+  // still reach them.
+  let openParts = $state({ tools: false, skills: false, agents: false });
+  let toolCount = $state({ enabled: 0, total: 0 });
 
   let projectAgentsOpen = $state(false);
   let helperAgentsOpen = $state(false);
@@ -191,6 +199,22 @@
     agentTargetItems.filter((target) => target.kind === 'project'),
   );
 
+  let skillCount = $derived(
+    agentSkillView(skillAgent, skillAccessOf(formValues), {
+      inventory: skillCatalog.skills,
+      projects: skillCatalog.projects,
+      agents: skillCatalog.agents,
+      agentId: formValues.id,
+    }),
+  );
+
+  let agentTargetCount = $derived({
+    enabled:
+      automaticItems.length +
+      agentTargetItems.filter((item) => item.allowed).length,
+    total: automaticItems.length + agentTargetItems.length,
+  });
+
   let configuredAgentTargets = $derived(
     subagentAllowedAgents(formValues.tools),
   );
@@ -278,49 +302,14 @@
 </script>
 
 <div class="agents-view__part" id="agent-detail-panel-access">
-  <section class="s-section" aria-labelledby="agent-section-tools">
+  <section class="s-section" aria-labelledby="agent-section-access">
     <header class="s-section__head">
-      <h3 class="s-section__title" id="agent-section-tools">
-        {t('agents.form.toolAccess')}
+      <h3 class="s-section__title" id="agent-section-access">
+        {t('agents.access.title')}
       </h3>
     </header>
-    <p class="s-section__desc">
-      {t('agents.form.toolAccessHelp')}
-    </p>
     <div class="s-section__body">
-      {#if toolAccessDefault}
-        {@render sharedDefaultNote(formValues.tool_access_inherited, () => {
-          formValues.tool_access = structuredClone(toolAccessDefault);
-          formValues.tool_access_inherited = true;
-        })}
-      {/if}
-      <ToolAccessEditor
-        value={formValues.tool_access}
-        tools={availableTools}
-        memoryPromptMode={formValues.memory_prompt_mode}
-        projectMemoryEnabled={formValues.project_memory_enabled}
-        {toolLoadingEditable}
-        toolLoading={formValues.tool_loading}
-        {toolLoadingDefault}
-        onChange={(next) => {
-          formValues.tool_access = next;
-          formValues.tool_access_inherited = false;
-        }}
-        onToolLoadingChange={(next) => (formValues.tool_loading = next)}
-        onOpenExtensions={navigateToExtensions}
-      />
-    </div>
-  </section>
-
-  {#if permissionRulesEditable}
-    <section class="s-section" aria-labelledby="agent-section-permissions">
-      <header class="s-section__head">
-        <h3 class="s-section__title" id="agent-section-permissions">
-          {t('permissions.title')}
-        </h3>
-      </header>
-      <p class="s-section__desc">{t('permissions.agentDescription')}</p>
-      <div class="s-section__body">
+      {#if permissionRulesEditable}
         <PermissionProfilePicker
           profile={formValues.permission_profile}
           rules={formValues.permission_rules}
@@ -332,165 +321,239 @@
             formValues.permission_rules = rules;
           }}
         />
-      </div>
-    </section>
-  {/if}
-
-  <section class="s-section" aria-labelledby="agent-section-skills">
-    <header class="s-section__head">
-      <h3 class="s-section__title" id="agent-section-skills">
-        {t('agents.form.skills')}
-      </h3>
-    </header>
-    <p class="s-section__desc">
-      {t('agents.form.skillsDescription')}
-    </p>
-    <div class="s-section__body">
-      {#if allowedSkillsDefault}
-        {@render sharedDefaultNote(formValues.allowed_skills_inherited, () => {
-          formValues.allowed_skills = [...allowedSkillsDefault];
-          formValues.allowed_skills_inherited = true;
-        })}
       {/if}
-      <AgentSkillsPanel
-        agent={skillAgent}
-        agentId={formValues.id}
-        access={skillAccessOf(formValues)}
-        inventory={skillCatalog.skills}
-        agents={skillCatalog.agents}
-        projects={skillCatalog.projects}
-        query={skillQuery}
-        showFilter
-        onQuery={(next) => (skillQuery = next)}
-        onChange={(next) => {
-          if (
-            JSON.stringify(next.allowed) !==
-            JSON.stringify(formValues.allowed_skills)
-          )
-            formValues.allowed_skills_inherited = false;
-          formValues.allowed_skills = next.allowed;
-          formValues.excluded_skills = next.excluded;
-        }}
-        onContextMenu={skillAgent ? openSkillMenu : null}
-        columns
-      />
-      {#if invalidSkills.length > 0}
-        <div class="s-subhead">
-          <h4 class="s-subhead__title">
-            {t('agents.access.invalidSkillsTitle')}
+
+      {#snippet partHead(key, titleId, title, help, meta)}
+        <div class="agents-access-part__head">
+          <h4 class="agents-access-part__title" id={titleId}>
+            <button
+              type="button"
+              class="agents-access-part__toggle"
+              aria-expanded={openParts[key]}
+              aria-controls={`${uid}-${key}`}
+              onclick={() => (openParts[key] = !openParts[key])}
+            >
+              <span
+                class="disclosure-chevron"
+                class:disclosure-chevron--open={openParts[key]}
+                aria-hidden="true"
+              ></span>
+              {title}
+            </button>
           </h4>
+          <InfoHint text={help} />
+          <span class="agents-access-part__meta">{meta}</span>
         </div>
-        <div class="s-group agents-view__invalid-skills">
-          {#each invalidSkills as item (item.id)}
-            <div class="s-row s-row--compact">
-              <div class="s-row-info">
-                <div class="agents-view__invalid-skill-name">
-                  {item.name || t('agents.access.unknownSkillName')}
-                </div>
-                {#if Array.isArray(item.warnings) && item.warnings.length > 0}
-                  <ul class="agents-view__skill-warnings">
-                    {#each item.warnings as warning, index (`${item.id}-warning-${index}`)}
-                      <li>{warning}</li>
-                    {/each}
-                  </ul>
-                {/if}
-              </div>
-              <div class="s-row-control">
-                <StatusChip variant="warn">
-                  {t('agents.access.notLoadable')}
-                </StatusChip>
-              </div>
+      {/snippet}
+
+      <div class="agents-access-part">
+        {@render partHead(
+          'tools',
+          'agent-section-tools',
+          t('agents.form.toolAccess'),
+          t('agents.form.toolAccessHelp'),
+          t('toolAccess.selectionCount', toolCount),
+        )}
+        <div
+          class="agents-access-part__body"
+          id={`${uid}-tools`}
+          hidden={!openParts.tools}
+        >
+          {#if toolAccessDefault}
+            {@render sharedDefaultNote(formValues.tool_access_inherited, () => {
+              formValues.tool_access = structuredClone(toolAccessDefault);
+              formValues.tool_access_inherited = true;
+            })}
+          {/if}
+          <ToolAccessEditor
+            value={formValues.tool_access}
+            tools={availableTools}
+            memoryPromptMode={formValues.memory_prompt_mode}
+            projectMemoryEnabled={formValues.project_memory_enabled}
+            {toolLoadingEditable}
+            toolLoading={formValues.tool_loading}
+            {toolLoadingDefault}
+            onChange={(next) => {
+              formValues.tool_access = next;
+              formValues.tool_access_inherited = false;
+            }}
+            onToolLoadingChange={(next) => (formValues.tool_loading = next)}
+            onCountChange={(next) => (toolCount = next)}
+            onOpenExtensions={navigateToExtensions}
+          />
+        </div>
+      </div>
+
+      <div class="agents-access-part">
+        {@render partHead(
+          'skills',
+          'agent-section-skills',
+          t('agents.form.skills'),
+          t('agents.form.skillsDescription'),
+          t('skills.panel.count', {
+            active: skillCount.active,
+            total: skillCount.total,
+          }),
+        )}
+        <div
+          class="agents-access-part__body"
+          id={`${uid}-skills`}
+          hidden={!openParts.skills}
+        >
+          {#if allowedSkillsDefault}
+            {@render sharedDefaultNote(
+              formValues.allowed_skills_inherited,
+              () => {
+                formValues.allowed_skills = [...allowedSkillsDefault];
+                formValues.allowed_skills_inherited = true;
+              },
+            )}
+          {/if}
+          <AgentSkillsPanel
+            agent={skillAgent}
+            agentId={formValues.id}
+            access={skillAccessOf(formValues)}
+            inventory={skillCatalog.skills}
+            agents={skillCatalog.agents}
+            projects={skillCatalog.projects}
+            query={skillQuery}
+            showFilter
+            onQuery={(next) => (skillQuery = next)}
+            onChange={(next) => {
+              if (
+                JSON.stringify(next.allowed) !==
+                JSON.stringify(formValues.allowed_skills)
+              )
+                formValues.allowed_skills_inherited = false;
+              formValues.allowed_skills = next.allowed;
+              formValues.excluded_skills = next.excluded;
+            }}
+            onContextMenu={skillAgent ? openSkillMenu : null}
+            columns
+          />
+          {#if invalidSkills.length > 0}
+            <div class="s-subhead">
+              <h4 class="s-subhead__title">
+                {t('agents.access.invalidSkillsTitle')}
+              </h4>
             </div>
-          {/each}
+            <div class="s-group agents-view__invalid-skills">
+              {#each invalidSkills as item (item.id)}
+                <div class="s-row s-row--compact">
+                  <div class="s-row-info">
+                    <div class="agents-view__invalid-skill-name">
+                      {item.name || t('agents.access.unknownSkillName')}
+                    </div>
+                    {#if Array.isArray(item.warnings) && item.warnings.length > 0}
+                      <ul class="agents-view__skill-warnings">
+                        {#each item.warnings as warning, index (`${item.id}-warning-${index}`)}
+                          <li>{warning}</li>
+                        {/each}
+                      </ul>
+                    {/if}
+                  </div>
+                  <div class="s-row-control">
+                    <StatusChip variant="warn">
+                      {t('agents.access.notLoadable')}
+                    </StatusChip>
+                  </div>
+                </div>
+              {/each}
+            </div>
+          {/if}
+        </div>
+      </div>
+
+      {#if subagentToolEnabled}
+        <div class="agents-access-part">
+          {@render partHead(
+            'agents',
+            'agent-section-subagents',
+            t('agents.form.subagentTargets'),
+            agentsAreWildcard && visibleAgentTargetItems.length > 0
+              ? t('agents.form.agentWildcardNote')
+              : t('agents.form.agentAddressNote'),
+            t('toolAccess.selectionCount', agentTargetCount),
+          )}
+          <div
+            class="agents-access-part__body"
+            id={`${uid}-agents`}
+            hidden={!openParts.agents}
+          >
+            {#if agentTargetItems.length > 1}
+              {@render filterToolbar(
+                agentQuery,
+                (next) => (agentQuery = next),
+                t('agents.access.filterAgents'),
+                t('agents.access.filterAgentsPlaceholder'),
+              )}
+            {/if}
+            {#if automaticItems.length}
+              <AgentSelectionGroup
+                title={t('agents.access.alwaysAvailable')}
+                titleId="agent-automatic-targets-label"
+                items={automaticItems}
+                query={agentQuery}
+                groupToggle={false}
+              />
+            {/if}
+            <AgentSelectionGroup
+              title={t('agents.access.identityAgents')}
+              titleId="agent-identity-targets-label"
+              items={identityAgentItems}
+              query={agentQuery}
+              allLabel={t('agents.access.allIdentityAgents')}
+              toggleLabel={agentToggleLabel}
+              emptyLabel={t('agents.access.noIdentityAgentTargets')}
+              onToggle={updateAgentTargetAccessItem}
+              onSetAll={(next) => setAgentGroupAccess(identityAgentItems, next)}
+            />
+            {#if helperAgentItems.length > 0}
+              <AgentSelectionGroup
+                title={t('agents.access.helperAgents')}
+                titleId="agent-helper-targets-label"
+                items={helperAgentItems}
+                query={agentQuery}
+                allLabel={t('agents.access.helperAgents')}
+                toggleLabel={agentToggleLabel}
+                collapsible
+                open={helperAgentsOpen}
+                toggleId="agent-helper-targets-toggle"
+                contentId="agent-helper-targets"
+                onOpenChange={(next) => (helperAgentsOpen = next)}
+                onToggle={updateAgentTargetAccessItem}
+                onSetAll={(next) => setAgentGroupAccess(helperAgentItems, next)}
+              />
+            {/if}
+            {#if projectAgentItems.length > 0}
+              <AgentSelectionGroup
+                class="agents-view__project-targets"
+                title={t('agents.access.projectAgents')}
+                titleId="agent-project-targets-label"
+                items={projectAgentItems}
+                query={agentQuery}
+                allLabel={t('agents.access.allProjectAgents')}
+                toggleLabel={agentToggleLabel}
+                collapsible
+                open={projectAgentsOpen}
+                toggleId="agent-project-targets-toggle"
+                contentId="agent-project-targets"
+                onOpenChange={(next) => (projectAgentsOpen = next)}
+                onToggle={updateAgentTargetAccessItem}
+                onSetAll={(next) =>
+                  setAgentGroupAccess(projectAgentItems, next)}
+              />
+            {/if}
+            {#if agentTargetCatalogError}
+              <p class="agents-view__catalog-error" role="status">
+                {agentTargetCatalogError}
+              </p>
+            {/if}
+          </div>
         </div>
       {/if}
     </div>
   </section>
-
-  {#if subagentToolEnabled}
-    <section class="s-section" aria-labelledby="agent-section-subagents">
-      <header class="s-section__head">
-        <h3 class="s-section__title" id="agent-section-subagents">
-          {t('agents.form.subagentTargets')}
-        </h3>
-      </header>
-      <p class="s-section__desc">
-        {agentsAreWildcard && visibleAgentTargetItems.length > 0
-          ? t('agents.form.agentWildcardNote')
-          : t('agents.form.agentAddressNote')}
-      </p>
-      <div class="s-section__body">
-        {#if agentTargetItems.length > 1}
-          {@render filterToolbar(
-            agentQuery,
-            (next) => (agentQuery = next),
-            t('agents.access.filterAgents'),
-            t('agents.access.filterAgentsPlaceholder'),
-          )}
-        {/if}
-        {#if automaticItems.length}
-          <AgentSelectionGroup
-            title={t('agents.access.alwaysAvailable')}
-            titleId="agent-automatic-targets-label"
-            items={automaticItems}
-            query={agentQuery}
-            groupToggle={false}
-          />
-        {/if}
-        <AgentSelectionGroup
-          title={t('agents.access.identityAgents')}
-          titleId="agent-identity-targets-label"
-          items={identityAgentItems}
-          query={agentQuery}
-          allLabel={t('agents.access.allIdentityAgents')}
-          toggleLabel={agentToggleLabel}
-          emptyLabel={t('agents.access.noIdentityAgentTargets')}
-          onToggle={updateAgentTargetAccessItem}
-          onSetAll={(next) => setAgentGroupAccess(identityAgentItems, next)}
-        />
-        {#if helperAgentItems.length > 0}
-          <AgentSelectionGroup
-            title={t('agents.access.helperAgents')}
-            titleId="agent-helper-targets-label"
-            items={helperAgentItems}
-            query={agentQuery}
-            allLabel={t('agents.access.helperAgents')}
-            toggleLabel={agentToggleLabel}
-            collapsible
-            open={helperAgentsOpen}
-            toggleId="agent-helper-targets-toggle"
-            contentId="agent-helper-targets"
-            onOpenChange={(next) => (helperAgentsOpen = next)}
-            onToggle={updateAgentTargetAccessItem}
-            onSetAll={(next) => setAgentGroupAccess(helperAgentItems, next)}
-          />
-        {/if}
-        {#if projectAgentItems.length > 0}
-          <AgentSelectionGroup
-            class="agents-view__project-targets"
-            title={t('agents.access.projectAgents')}
-            titleId="agent-project-targets-label"
-            items={projectAgentItems}
-            query={agentQuery}
-            allLabel={t('agents.access.allProjectAgents')}
-            toggleLabel={agentToggleLabel}
-            collapsible
-            open={projectAgentsOpen}
-            toggleId="agent-project-targets-toggle"
-            contentId="agent-project-targets"
-            onOpenChange={(next) => (projectAgentsOpen = next)}
-            onToggle={updateAgentTargetAccessItem}
-            onSetAll={(next) => setAgentGroupAccess(projectAgentItems, next)}
-          />
-        {/if}
-        {#if agentTargetCatalogError}
-          <p class="agents-view__catalog-error" role="status">
-            {agentTargetCatalogError}
-          </p>
-        {/if}
-      </div>
-    </section>
-  {/if}
 
   <!-- Inside the part: as direct children of the page's scroll container the
        dialog overlays would take the page's content measure and spacing. -->

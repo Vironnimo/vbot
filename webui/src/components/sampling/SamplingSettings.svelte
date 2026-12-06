@@ -15,12 +15,13 @@
   //   clearLabel  – tooltip and accessible name of the clear action
   // `onChange(field, value)` receives the new text; `onClear(field)` (optional)
   // adds the clear action. A Model recommendation is only offered: its "Use"
-  // action is the one way it fills a field.
+  // action is the one way it fills a field. `hidden` hides the disclosure row
+  // and its block while they stay mounted (a closed Model row's details).
   import { t } from '$lib/i18n.js';
   import Button from '../ui/Button.svelte';
   import TextField from '../ui/TextField.svelte';
 
-  let { idPrefix, fields, onChange, onClear = null } = $props();
+  let { idPrefix, fields, onChange, onClear = null, hidden = false } = $props();
 
   const CLEAR_GLYPH = '—';
 
@@ -100,6 +101,7 @@
   id={`${idPrefix}-sampling-toggle`}
   aria-expanded={open}
   aria-controls={`${idPrefix}-sampling`}
+  {hidden}
   onclick={() => (open = !open)}
 >
   <span class="s-row-label" id={`${idPrefix}-sampling-label`}>
@@ -122,7 +124,7 @@
   role="group"
   aria-labelledby={`${idPrefix}-sampling-label`}
   aria-describedby={`${idPrefix}-sampling-note`}
-  hidden={!open}
+  hidden={hidden || !open}
 >
   <p class="sampling-settings__note" id={`${idPrefix}-sampling-note`}>
     {t('sampling.note')}

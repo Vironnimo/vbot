@@ -741,7 +741,7 @@
       builtins={[
         {
           id: 'core:agent.editor.overview',
-          title: t('agents.detail.identity'),
+          title: t('agents.detail.general'),
           order: 10,
           render: overviewSection,
         },
@@ -753,7 +753,7 @@
         },
         {
           id: 'core:agent.editor.access',
-          title: t('agents.form.toolAccess'),
+          title: t('agents.access.title'),
           order: 30,
           render: accessSection,
         },
