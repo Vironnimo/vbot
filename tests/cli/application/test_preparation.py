@@ -198,6 +198,30 @@ def test_newer_offer_retires_the_previous_candidate_and_empty_offer_settles(
     assert list((install.root / "staging").glob("retired-*")) == []
 
 
+def test_scheduling_failure_is_logged_once_until_dispatch_recovers(
+    install: Installation,
+    spawned: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    checked = _publish(install, monkeypatch, "rel_candidate")
+    caplog.set_level("INFO", logger="vbot.application.preparation")
+
+    def unreadable(_root):
+        raise OSError("test installation unreadable")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(preparation, "load_installation", unreadable)
+        preparation.schedule(install, checked)
+        preparation.schedule(install, checked)
+    preparation.schedule(install, checked)
+    assert len(spawned) == 1
+    records = [line for line in caplog.records if line.name == "vbot.application.preparation"]
+    assert [line.levelname for line in records] == ["WARNING", "INFO"]
+    assert "test installation unreadable" in records[0].message
+    assert "recovered" in records[1].message
+
+
 def test_failed_preparation_is_retried_on_a_later_observation(
     install: Installation, spawned: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -224,8 +248,12 @@ def test_failed_preparation_is_retried_on_a_later_observation(
     assert preparation.pending(install, "rel_candidate")
 
 
+@pytest.mark.parametrize("failure_record_writable", [True, False])
 def test_prepared_manifest_must_match_the_manifest_verified_during_download(
-    install: Installation, spawned: list[str], monkeypatch: pytest.MonkeyPatch
+    install: Installation,
+    spawned: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    failure_record_writable: bool,
 ) -> None:
     checked = _publish(install, monkeypatch, "rel_candidate")
     monkeypatch.setattr(
@@ -244,13 +272,20 @@ def test_prepared_manifest_must_match_the_manifest_verified_during_download(
 
     write_json(install.version("rel_candidate") / "release.json", {"tampered": True})
     monkeypatch.setattr(preparation, "stage_package", lambda *_a: pytest.fail("tampered manifest"))
+    if not failure_record_writable:
+
+        def write_failed(*_args):
+            raise OSError("preparation record is read-only")
+
+        monkeypatch.setattr(preparation._Preparation, "save", write_failed)
     operation = Operation(
         "upd_candidate", previous_version="rel_active", reviewed_version_id="rel_candidate"
     )
     operation.save(install)
     worker.run(install, operation.id)
 
-    assert load_operation(install, operation.id).phase == "failed"
+    failed = load_operation(install, operation.id)
+    assert failed.phase == "failed" and "manifest changed" in (failed.error or "")
     assert not preparation.ready(install, "rel_candidate")
     assert install.version().name == "rel_active"
     assert not install.version("rel_candidate").exists()

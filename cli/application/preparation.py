@@ -42,8 +42,9 @@ from cli.application.state import (
     timestamp,
     write_json,
 )
-from core.utils.file_status import is_file_strict
+from core.utils.file_status import exists_strict, is_file_strict
 from core.utils.ids import is_safe_id, new_id
+from core.utils.log_conditions import LoggedConditions
 from core.utils.server_control import process_started
 from core.utils.timestamps import parse_timestamp
 
@@ -51,6 +52,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 _LOGGER = logging.getLogger("vbot.application.preparation")
+_SCHEDULE_FAILURES = LoggedConditions()
 _RECORD = "update-preparation.json"
 WORKSPACE_NAME = "update-preparation"
 _RETRY_INTERVAL = timedelta(hours=1)
@@ -198,7 +200,8 @@ def schedule(install: Installation, checked: availability.Availability) -> None:
     try:
         _schedule(install, checked)
     except (ApplicationError, OSError) as exc:
-        _LOGGER.debug("Could not schedule application update preparation (reason=%s)", exc)
+        if _SCHEDULE_FAILURES.started(install.root, (type(exc), str(exc))):
+            _LOGGER.warning("Could not schedule application update preparation (reason=%s)", exc)
 
 
 def _schedule(install: Installation, checked: availability.Availability) -> None:
@@ -256,6 +259,8 @@ def _schedule(install: Installation, checked: availability.Availability) -> None
         except ApplicationError, OSError:
             replace(record, phase="failed").save(current)
             raise
+        if _SCHEDULE_FAILURES.ended(current.root):
+            _LOGGER.info("Application update preparation scheduling recovered")
 
 
 def run(install: Installation, attempt_id: str) -> None:
@@ -356,6 +361,9 @@ def prepared_path(install: Installation, version_id: str) -> tuple[Path, str] | 
     if record is None or record.phase != "ready" or not record.matches(install, version_id):
         return None
     path = install.version(version_id)
+    if not exists_strict(path, follow_symlinks=False):
+        # Cleanup can retire the tree even when its status record is unwritable.
+        return None
     manifest_path = path / "release.json"
     if not is_file_strict(manifest_path) or digest(manifest_path) != record.manifest_sha256:
         raise PreparedCandidateError(
@@ -364,6 +372,15 @@ def prepared_path(install: Installation, version_id: str) -> tuple[Path, str] | 
             "The prepared update's signed manifest changed after verification",
         )
     return path, record.id
+
+
+def _mark_damaged(install: Installation, record: _Preparation) -> None:
+    try:
+        replace(record, phase="failed", attempted_at=timestamp()).save(install)
+    except ApplicationError, OSError:
+        _LOGGER.warning(
+            "Could not record damaged update candidate (attempt=%s)", record.id, exc_info=True
+        )
 
 
 def invalidate(install: Installation, error: PreparedCandidateError) -> None:
@@ -384,7 +401,7 @@ def invalidate(install: Installation, error: PreparedCandidateError) -> None:
                 or not record.matches(install, error.version_id)
             ):
                 return
-            replace(record, phase="failed", attempted_at=timestamp()).save(install)
+            _mark_damaged(install, record)
             paths, _ = retire(install, damaged_candidate=error.version_id)
         remove_retired(install, paths)
     except ApplicationError, OSError:
@@ -412,7 +429,7 @@ def adopt(
     try:
         prepared = prepared_path(install, offered)
         if prepared is None:
-            raise ApplicationError("The prepared update is no longer installed")
+            return None
         path, _ = prepared
         progress("Verifying the prepared version", None)
         assert record.manifest_sha256 is not None
@@ -427,6 +444,5 @@ def adopt(
         )
         return stage_package(install, path, verification=verification)
     except (ApplicationError, OSError) as exc:
-        # Never offer this tree as prepared after verification refused it.
-        replace(record, phase="failed", attempted_at=timestamp()).save(install)
+        _mark_damaged(install, record)
         raise PreparedCandidateError(offered, record.id, str(exc)) from exc
