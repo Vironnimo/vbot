@@ -422,6 +422,7 @@ def exclusive(
     timeout: float = 0,
     allow_removal: bool = False,
     create_root: bool = True,
+    busy_message: str = "Another application operation is running",
 ) -> Iterator[None]:
     """An OS-owned lock: process death releases it; age never breaks it."""
     path = contained(root, f".{safe_id(name)}.lock")
@@ -435,7 +436,7 @@ def exclusive(
                 break
             except OSError as exc:
                 if time.monotonic() >= deadline:
-                    raise ApplicationError("Another application operation is running") from exc
+                    raise ApplicationError(busy_message) from exc
                 time.sleep(0.1)
         try:
             if name in {"operation", "host"} and not allow_removal:

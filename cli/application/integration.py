@@ -9,7 +9,8 @@ import subprocess
 import sys
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import replace
 from enum import Enum
 from pathlib import Path
@@ -225,14 +226,8 @@ def uninstall(
     # may need that lock to stop its server.
     with (
         exclusive(install.root, "dispatch", timeout=5),
-        exclusive(install.root, "preparation"),
-        exclusive(install.root, update_checkpoints.FINALIZATION_LOCK),
+        _exclude_update_workers(install),
     ):
-        pending = [item for item in operations(install) if not item.terminal]
-        if pending:
-            raise ApplicationError(
-                f"Update {pending[0].id} is still active; wait for it before removing vBot"
-            )
         if mode is RemovalMode.APPLICATION:
             update_checkpoints.require_settled_for_removal(install)
         finished = finished_data_removal(install.root) if mode is RemovalMode.ALL else None
@@ -324,6 +319,30 @@ def uninstall(
             }
 
 
+@contextmanager
+def _exclude_update_workers(install: Installation) -> Iterator[None]:
+    # The caller holds dispatch, so no new update can start while removal is admitted.
+    for operation in operations(install):
+        if not operation.terminal:
+            raise ApplicationError(
+                f"Update {operation.id} is still active; wait for it before removing vBot"
+            )
+    with (
+        exclusive(
+            install.root,
+            "preparation",
+            busy_message="An update is being prepared. Retry removal when it finishes.",
+        ),
+        exclusive(
+            install.root,
+            update_checkpoints.FINALIZATION_LOCK,
+            timeout=5,
+            busy_message="An update checkpoint is being finalized. Retry removal when it finishes.",
+        ),
+    ):
+        yield
+
+
 def begin_removal(install: Installation) -> dict[str, Any]:
     """Reserve actual Inno deletion after its normal stop/exit preflight."""
     import psutil  # type: ignore[import-untyped]
@@ -331,12 +350,9 @@ def begin_removal(install: Installation) -> dict[str, Any]:
     install = _normalized_removal_installation(install)
     with (
         exclusive(install.root, "dispatch", timeout=15),
-        exclusive(install.root, "preparation"),
-        exclusive(install.root, update_checkpoints.FINALIZATION_LOCK),
+        _exclude_update_workers(install),
         exclusive(install.root),
     ):
-        if any(not operation.terminal for operation in operations(install)):
-            raise ApplicationError("An update is still pending; wait before removing vBot")
         update_checkpoints.require_settled_for_removal(install)
         if install.owns_server:
             # Removal refuses and never stops: `server stop` ran before this step.

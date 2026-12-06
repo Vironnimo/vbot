@@ -75,7 +75,12 @@ def test_begin_removal_claims_dispatch_and_operation_with_actual_parent_identity
 
     @contextmanager
     def tracked_lock(
-        _root: Path, name: str = "operation", *, timeout: int = 0, allow_removal: bool = False
+        _root: Path,
+        name: str = "operation",
+        *,
+        timeout: int = 0,
+        allow_removal: bool = False,
+        **_options,
     ):
         locks.append((name, timeout, allow_removal))
         yield
@@ -120,7 +125,7 @@ def test_begin_removal_claims_dispatch_and_operation_with_actual_parent_identity
     assert locks == [
         ("dispatch", 15, False),
         ("preparation", 0, False),
-        ("checkpoint-finalization", 0, False),
+        ("checkpoint-finalization", 5, False),
         ("operation", 0, False),
     ]
     assert json.loads((install.root / "removal-pending.json").read_text(encoding="utf-8")) == {
@@ -156,13 +161,30 @@ def test_native_removal_refuses_overlapping_data_before_reserving_deletion(
     assert sentinel.read_bytes() == b"keep"
 
 
+@pytest.mark.parametrize("entry", ["uninstall", "begin_removal"])
+def test_removal_reports_active_preparation_before_removing_anything(
+    tmp_path: Path, entry: str
+) -> None:
+    install = _install(tmp_path / "app")
+    with (
+        exclusive(install.root, "preparation"),
+        pytest.raises(ApplicationError, match="being prepared"),
+    ):
+        if entry == "uninstall":
+            integration.uninstall(install, platform="linux")
+        else:
+            integration.begin_removal(install)
+    assert install.root.is_dir()
+    assert not (install.root / "removal-pending.json").exists()
+
+
 def test_begin_removal_rejects_pending_update_before_writing_a_marker(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     install = _install(tmp_path / "app")
     monkeypatch.setattr(integration, "operations", lambda _install: [Operation(id="upd_busy")])
 
-    with pytest.raises(ApplicationError, match="update is still pending"):
+    with pytest.raises(ApplicationError, match="upd_busy is still active"):
         integration.begin_removal(install)
     assert not (install.root / "removal-pending.json").exists()
 

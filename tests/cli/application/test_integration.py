@@ -50,7 +50,7 @@ def _short_path_alias(path: Path) -> str | None:
 
 @pytest.mark.parametrize("mode", [RemovalMode.DATA, RemovalMode.APPLICATION])
 def test_removal_preserves_application_and_data_while_checkpoint_worker_owns_them(
-    tmp_path: Path, mode: RemovalMode
+    tmp_path: Path, mode: RemovalMode, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     install = _install(tmp_path / "app")
     assert install.server_data_directory is not None
@@ -62,9 +62,14 @@ def test_removal_preserves_application_and_data_while_checkpoint_worker_owns_the
     def unexpected(*_args, **_kwargs):
         pytest.fail("uninstall must refuse before stopping or removing anything")
 
+    # Advance the bounded wait for finalization without sleeping.
+    ticks = iter(range(0, 100, 10))
+    monkeypatch.setattr(
+        "cli.application.state.time", SimpleNamespace(monotonic=lambda: next(ticks))
+    )
     with (
         exclusive(install.root, update_checkpoints.FINALIZATION_LOCK),
-        pytest.raises(ApplicationError),
+        pytest.raises(ApplicationError, match="checkpoint is being finalized"),
     ):
         uninstall(
             install,
