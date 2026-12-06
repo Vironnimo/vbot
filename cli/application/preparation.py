@@ -198,28 +198,27 @@ def _utc_now() -> datetime:
 def schedule(install: Installation, checked: availability.Availability) -> None:
     """Start preparation from a background observer and return after dispatch."""
     try:
-        _schedule(install, checked)
+        if _schedule(install, checked) and _SCHEDULE_FAILURES.ended(install.root):
+            _LOGGER.info("Application update preparation scheduling recovered")
     except (ApplicationError, OSError) as exc:
         if _SCHEDULE_FAILURES.started(install.root, (type(exc), str(exc))):
             _LOGGER.warning("Could not schedule application update preparation (reason=%s)", exc)
 
 
-def _schedule(install: Installation, checked: availability.Availability) -> None:
+def _schedule(install: Installation, checked: availability.Availability) -> bool:
+    """Whether this observation confirms scheduling is healthy."""
     offered = checked.available.version_id if checked.available else None
     if checked.error or (offered is not None and not is_safe_id(offered)):
-        return
+        return False
     current = load_installation(install.root)
     record = _read(current)
-    if (offered is None and record is None) or (
-        record is not None
-        and record.matches(current, offered)
-        and (
-            record.alive()
-            or (offered is not None and _ready(current, record, offered))
-            or not _retry_due(record)
-        )
-    ):
-        return
+    if offered is None and record is None:
+        return True
+    if record is not None and record.matches(current, offered):
+        if record.alive() or (offered is not None and _ready(current, record, offered)):
+            return True
+        if not _retry_due(record):
+            return False
     with exclusive(current.root, "dispatch", timeout=5):
         ensure_not_removing(current.root)
         current = load_installation(current.root)
@@ -230,16 +229,16 @@ def _schedule(install: Installation, checked: availability.Availability) -> None
             or _offer(current) != offered
             or any(not item.terminal for item in operations(current))
         ):
-            return
+            return False
         record = _read(current)
         if record is not None and record.alive():
-            return
-        if record is not None and record.matches(current, offered) and not _retry_due(record):
-            return
+            return True
         if offered is None and record is None:
-            return
+            return True
         if offered is not None and _ready(current, record, offered):
-            return
+            return True
+        if record is not None and record.matches(current, offered) and not _retry_due(record):
+            return False
         record = _Preparation(
             new_id("prep"),
             current.channel,
@@ -259,8 +258,7 @@ def _schedule(install: Installation, checked: availability.Availability) -> None
         except ApplicationError, OSError:
             replace(record, phase="failed").save(current)
             raise
-        if _SCHEDULE_FAILURES.ended(current.root):
-            _LOGGER.info("Application update preparation scheduling recovered")
+        return True
 
 
 def run(install: Installation, attempt_id: str) -> None:

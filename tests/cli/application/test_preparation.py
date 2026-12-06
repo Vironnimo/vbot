@@ -198,13 +198,15 @@ def test_newer_offer_retires_the_previous_candidate_and_empty_offer_settles(
     assert list((install.root / "staging").glob("retired-*")) == []
 
 
-def test_scheduling_failure_is_logged_once_until_dispatch_recovers(
+@pytest.mark.parametrize("offer", ["rel_candidate", None])
+def test_scheduling_failure_is_logged_once_until_a_healthy_observation(
+    offer: str | None,
     install: Installation,
     spawned: list[str],
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    checked = _publish(install, monkeypatch, "rel_candidate")
+    checked = _publish(install, monkeypatch, offer)
     caplog.set_level("INFO", logger="vbot.application.preparation")
 
     def unreadable(_root):
@@ -215,9 +217,12 @@ def test_scheduling_failure_is_logged_once_until_dispatch_recovers(
         preparation.schedule(install, checked)
         preparation.schedule(install, checked)
     preparation.schedule(install, checked)
-    assert len(spawned) == 1
+    assert len(spawned) == int(offer is not None)
+    with monkeypatch.context() as fault:
+        fault.setattr(preparation, "load_installation", unreadable)
+        preparation.schedule(install, checked)
     records = [line for line in caplog.records if line.name == "vbot.application.preparation"]
-    assert [line.levelname for line in records] == ["WARNING", "INFO"]
+    assert [line.levelname for line in records] == ["WARNING", "INFO", "WARNING"]
     assert "test installation unreadable" in records[0].message
     assert "recovered" in records[1].message
 
