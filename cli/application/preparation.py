@@ -341,8 +341,17 @@ def _prepare(install: Installation, record: _Preparation) -> None:
     receipt_sha256 = save_receipt(install.root, AUTOMATIC_RECEIPT, verification.receipt)
     with exclusive(install.root, timeout=30):
         install = load_installation(install.root)
-        if not record.matches(install, _offer(install)):
+        checked = availability.read(install)
+        if (
+            checked is None
+            or checked.available is None
+            or not record.matches(install, checked.available.version_id)
+        ):
             return
+        # The older tray also reads this ready record. Establish the notice
+        # requirement against the bound manifest before publishing that record.
+        if verification.notes_expected or checked.notes_expected:
+            availability.require_advertised_notice(manifest)
         require_access_compatible_release(manifest, install.access)
         replace(
             record,
@@ -417,11 +426,12 @@ def adopt(
     record = _read(install)
     if record is None or record.phase != "ready":
         return None
-    offered = _offer(install)
-    if (
-        offered is None
-        or (reviewed_version_id is not None and reviewed_version_id != offered)
-        or not record.matches(install, offered)
+    checked = availability.read(install)
+    if checked is None or checked.available is None:
+        return None
+    offered = checked.available.version_id
+    if (reviewed_version_id is not None and reviewed_version_id != offered) or not record.matches(
+        install, offered
     ):
         return None
     try:
@@ -433,6 +443,7 @@ def adopt(
         assert record.manifest_sha256 is not None
         verification.require_manifest(record.manifest_sha256)
         verification.manifest_sha256 = record.manifest_sha256
+        verification.notes_expected = checked.notes_expected
         verification.collect_receipt = True
         verification.receipt = load_receipt(
             install.root,

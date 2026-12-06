@@ -311,8 +311,9 @@ def test_prepared_manifest_must_match_the_manifest_verified_during_download(
     assert install.version().name == "rel_candidate"
 
 
+@pytest.mark.parametrize("bundled", [True, False])
 def test_review_waits_for_verified_notices_when_the_advertised_asset_failed(
-    install: Installation, spawned: list[str], monkeypatch: pytest.MonkeyPatch
+    install: Installation, spawned: list[str], monkeypatch: pytest.MonkeyPatch, bundled: bool
 ) -> None:
     identity = {
         "version_id": "rel_candidate",
@@ -352,6 +353,8 @@ def test_review_waits_for_verified_notices_when_the_advertised_asset_failed(
 
     def stage(current: Installation, _archive_path: Path, **_kwargs) -> str:
         candidate = _write_release(current, "rel_candidate", "1.0.1")
+        if not bundled:
+            return candidate.name
         notes = f"# v1.0.1 - 2026-11-20\n\n## Before you update\n\n{warning}\n".encode()
         member = "app/changelog/1.0.1.md"
         (candidate / member).parent.mkdir(parents=True)
@@ -369,6 +372,12 @@ def test_review_waits_for_verified_notices_when_the_advertised_asset_failed(
     monkeypatch.setattr(preparation, "stage_package", stage)
     preparation.schedule(install, checked)
     preparation.run(install, spawned[0])
+
+    if not bundled:
+        assert not preparation.ready(install, "rel_candidate")
+        with pytest.raises(ApplicationError, match="notices could not be verified"):
+            availability.review(install, offered="rel_candidate")
+        return
 
     notes, offered = availability.review(install, offered="rel_candidate")
     assert offered == "rel_candidate" and warning in changelog.pre_update_text(notes)

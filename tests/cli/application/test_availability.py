@@ -251,9 +251,12 @@ def test_prepared_release_review_checks_the_bound_manifest_and_only_its_notice(
     path.write_bytes(content)
     manifest_sha256 = hashlib.sha256(content).hexdigest()
 
-    def review():
+    def review(*, required: bool = False):
         return availability.review(
-            install, prepared="rel_prepared", prepared_manifest_sha256=manifest_sha256
+            install,
+            prepared="rel_prepared",
+            prepared_manifest_sha256=manifest_sha256,
+            prepared_notes_expected=required,
         )
 
     notes, _ = review()
@@ -265,6 +268,15 @@ def test_prepared_release_review_checks_the_bound_manifest_and_only_its_notice(
     notice.write_bytes(data.replace(b"Restart", b"Reopen!"))
     with pytest.raises(ApplicationError, match="release notes changed"):
         review()
+
+    # A rebuild of the active version has no applicable notices. The target
+    # notice still has to verify when the publisher advertised it.
+    active = install.version() / "release.json"
+    active.write_text('{"version": "0.4.36"}', encoding="utf-8")
+    with pytest.raises(ApplicationError, match="release notes changed"):
+        review(required=True)
+    notice.write_bytes(data)
+    assert review(required=True) == ([], None)
 
     # Older packages may omit a version label and have no bundled notices.
     content = b'{"channel":"release","files":{"app/cli/main.py":"unused"}}'

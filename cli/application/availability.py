@@ -218,6 +218,7 @@ def review(
     selected: str | None = None,
     prepared: str | None = None,
     prepared_manifest_sha256: str | None = None,
+    prepared_notes_expected: bool = False,
     offered: str | None = None,
     activation: bool = True,
 ) -> tuple[list[changelog.Release], str | None]:
@@ -232,7 +233,7 @@ def review(
             return [], None
         try:
             cached = read(install)
-            expected = bool(
+            expected = prepared_notes_expected or bool(
                 cached
                 and cached.available
                 and cached.available.version_id == prepared
@@ -344,6 +345,12 @@ def _bundled_offer_notes(
         raise PreparedCandidateError(cached.available.version_id, attempt_id, str(error)) from error
 
 
+def require_advertised_notice(manifest: dict[str, Any]) -> None:
+    """Require the target release's advertised notice in its signed inventory."""
+    if f"app/changelog/{manifest.get('version')}.md" not in manifest.get("files", {}):
+        raise ApplicationError("The prepared release is missing its advertised release notes")
+
+
 def _verified_bundled_notes(
     install: Installation,
     root: Path,
@@ -361,6 +368,9 @@ def _verified_bundled_notes(
     }
     if not members and not notes_expected:
         return []
+    target_member = f"{prefix}{manifest.get('version')}.md"
+    if notes_expected:
+        require_advertised_notice(manifest)
     active = read_json(install.version() / "release.json", limit=32 * 1024**2)
     lower = _notice_version(active.get("version"))
     upper = _notice_version(manifest.get("version"))
@@ -368,16 +378,17 @@ def _verified_bundled_notes(
     for member, expected in members.items():
         version = member.removeprefix(prefix).removesuffix(".md")
         key = changelog.version_key(version)
-        if (lower is not None and key <= lower) or (upper is not None and key > upper):
+        applicable = (lower is None or lower < key) and (upper is None or key <= upper)
+        if not applicable and member != target_member:
             continue
         path = contained(root, member)
         with path.open("rb") as handle:
             data = handle.read(changelog.MAX_BYTES + 1)
         if len(data) > changelog.MAX_BYTES or hashlib.sha256(data).hexdigest() != expected:
             raise ApplicationError("The prepared update's release notes changed after verification")
-        notes.append(changelog.parse_release(data.decode("utf-8"), version))
-    if notes_expected and not any(note["version"] == manifest.get("version") for note in notes):
-        raise ApplicationError("The prepared release is missing its advertised release notes")
+        release = changelog.parse_release(data.decode("utf-8"), version)
+        if applicable:
+            notes.append(release)
     return sorted(
         notes, key=lambda release: changelog.version_key(release["version"]), reverse=True
     )

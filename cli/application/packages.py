@@ -49,6 +49,7 @@ from cli.application.state import (
     safe_id,
 )
 from core.access.config import AccessConfig
+from core.utils import changelog
 from core.utils.atomic import atomic_write_text
 from core.utils.file_status import exists_strict, is_link_status
 from core.utils.timestamps import parse_timestamp
@@ -376,6 +377,7 @@ class ActivationVerification:
     release: dict[str, Any] | None = None
     collect_receipt: bool = False
     hold_files: bool = False
+    notes_expected: bool = False
     _held: dict[str, tuple[_ntfs_revision.NtfsFile, Revision]] = field(default_factory=dict)
     _held_lock: Lock = field(default_factory=Lock)
 
@@ -666,6 +668,11 @@ def stage_package(
                 )
             if identity is not None:
                 _require_matching_identity(manifest, identity)
+                if verification is not None and selected_channel == "release":
+                    assets = identity.get("assets") or {}
+                    if not isinstance(assets, dict):
+                        raise ApplicationError("Invalid release asset inventory")
+                    verification.notes_expected = bool(assets.get(changelog.ASSET))
             runtime = None
             if split:
                 if not _split_offered(manifest):
