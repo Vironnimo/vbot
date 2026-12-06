@@ -12,12 +12,7 @@
   import InfoHint from '../ui/InfoHint.svelte';
   import StatusChip from '../ui/StatusChip.svelte';
   import Toggle from '../ui/Toggle.svelte';
-  import SearchableDropdown from '../SearchableDropdown.svelte';
-  import {
-    listClients,
-    listSettingsTimezones,
-    updateSettings,
-  } from '$lib/api.js';
+  import { listClients, updateSettings } from '$lib/api.js';
   import { resolveClientConnectionId } from '$lib/clientIdentity.js';
   import { activeLocaleTag, t } from '$lib/i18n.js';
   import { formatDateTimeInApplicationZone } from '$lib/dateTimePrefs.svelte.js';
@@ -34,7 +29,6 @@
   let {
     settings = null,
     page = 'system',
-    active = true,
     clientsRefreshToken = 0,
     onOpenSetupGuide = noop,
     onCommit = noop,
@@ -59,81 +53,44 @@
   let keepAwakeValue = $state(
     untrack(() => settings?.general?.keep_awake === true),
   );
-  let timezoneValue = $state(
-    untrack(() => settings?.general?.timezone ?? 'UTC'),
-  );
-  let timezones = $state(null);
-  let timezoneLoadFailed = $state(false);
-  let timezoneOptions = $derived(
-    (timezones ?? [timezoneValue]).map((timezone) => ({
-      value: timezone,
-      label: timezone,
-    })),
-  );
-  $effect(() => {
-    if (page === 'preferences' && active && timezones === null)
-      void loadTimezones();
-  });
-
-  async function loadTimezones() {
-    timezoneLoadFailed = false;
-    try {
-      timezones = (await listSettingsTimezones()).timezones;
-    } catch {
-      timezoneLoadFailed = true;
-    }
-  }
-
   let baselineKeepAwake = untrack(() => keepAwakeValue);
-  let baselineTimezone = untrack(() => timezoneValue);
-  let savingField = null;
+  let writing = false;
   $effect(() => {
     const nextKeepAwake = settings?.general?.keep_awake === true;
-    const nextTimezone = settings?.general?.timezone ?? 'UTC';
     untrack(() => {
       // A revert to the old baseline is still a newer choice while its write
       // runs. Refreshes may update the baseline, but cannot consume that edit.
-      if (savingField !== 'keep_awake' && keepAwakeValue === baselineKeepAwake)
+      if (!writing && keepAwakeValue === baselineKeepAwake)
         keepAwakeValue = nextKeepAwake;
-      if (savingField !== 'timezone' && timezoneValue === baselineTimezone)
-        timezoneValue = nextTimezone;
       baselineKeepAwake = nextKeepAwake;
-      baselineTimezone = nextTimezone;
     });
   });
   let saving = $state(false);
   const autosaveContext = useAutosaveContext();
   const autosave = createDebouncedAutosave({
-    getSnapshot: () =>
-      page === 'preferences' ? timezoneValue : keepAwakeValue,
+    getSnapshot: () => keepAwakeValue,
     hasChanges: () =>
-      page === 'preferences'
-        ? timezoneValue !== (settings?.general?.timezone ?? 'UTC')
-        : keepAwakeValue !== (settings?.general?.keep_awake === true),
+      keepAwakeValue !== (settings?.general?.keep_awake === true),
     save: async () => {
       onError('');
       saving = true;
-      const field = page === 'preferences' ? 'timezone' : 'keep_awake';
-      const submitted = field === 'timezone' ? timezoneValue : keepAwakeValue;
-      savingField = field;
+      const submitted = keepAwakeValue;
+      writing = true;
       try {
-        const next = await updateSettings({ server: { [field]: submitted } });
+        const next = await updateSettings({
+          server: { keep_awake: submitted },
+        });
         // Reconcile against the value sent, before the committed snapshot
         // reaches the refresh effect or the participant checks its next pass.
-        if (field === 'timezone') {
-          baselineTimezone = next?.general?.timezone ?? 'UTC';
-          if (timezoneValue === submitted) timezoneValue = baselineTimezone;
-        } else {
-          baselineKeepAwake = next?.general?.keep_awake === true;
-          if (keepAwakeValue === submitted) keepAwakeValue = baselineKeepAwake;
-        }
-        onCommit(next, field);
+        baselineKeepAwake = next?.general?.keep_awake === true;
+        if (keepAwakeValue === submitted) keepAwakeValue = baselineKeepAwake;
+        onCommit(next, 'keep_awake');
         return true;
       } catch (error) {
         onError(`${t('settings.saveError')} ${error.message}`);
         return false;
       } finally {
-        savingField = null;
+        writing = false;
         saving = false;
       }
     },
@@ -144,10 +101,6 @@
     unregisterAutosave();
     autosave.cancelPendingTimer();
   });
-  function handleTimezoneChange(next) {
-    timezoneValue = next;
-    void autosave.participant.runSave();
-  }
   function handleKeepAwakeChange(next) {
     keepAwakeValue = next;
     void autosave.participant.runSave();
@@ -241,42 +194,8 @@
 </script>
 
 {#if page === 'preferences'}
-  <div class="s-group">
-    <div class="s-row" data-setting-path="server.timezone">
-      <div class="s-row-info">
-        <div class="s-row-label">
-          {t('settings.general.timezone')}
-          <InfoHint text={t('settings.general.timezoneHelp')} />
-        </div>
-      </div>
-      <div
-        class="s-row-control s-row-control--input"
-        aria-busy={timezones === null && !timezoneLoadFailed}
-      >
-        <SearchableDropdown
-          id="settings-general-timezone"
-          value={timezoneValue}
-          options={timezoneOptions}
-          ariaLabel={t('settings.general.timezone')}
-          searchPlaceholder={t('settings.general.timezoneSearch')}
-          onValueChange={handleTimezoneChange}
-        />
-      </div>
-    </div>
-  </div>
-  {#if timezoneLoadFailed}
-    <Banner variant="error">
-      {t('settings.general.timezoneLoadError')}
-      <Button variant="tertiary" onClick={loadTimezones}
-        >{t('common.retry')}</Button
-      >
-    </Banner>
-  {/if}
-
-  {@render saveFooter()}
-
-  <!-- The setup guide is an action, not a setting: its own group after the
-       region settings. -->
+  <!-- The setup guide is an action, not a setting; the time zone moved to
+       Appearance. -->
   <div class="s-group">
     <div class="s-row s-row--compact">
       <div class="s-row-info">

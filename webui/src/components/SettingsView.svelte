@@ -478,7 +478,6 @@
   {#if panelId === 'preferences'}
     <Panel
       page="preferences"
-      {active}
       {settings}
       {onOpenSetupGuide}
       onCommit={commitGeneralSettings}
@@ -623,7 +622,9 @@
     <Panel
       {settings}
       {desktopZoom}
+      {active}
       onCommit={(next) => commitSettings(next, ['appearance'])}
+      onTimezoneCommit={(next) => commitGeneralSettings(next, 'timezone')}
       onError={(message) => reportSettingsError(message)}
     />
   {:else if panelId === 'archive_retention'}

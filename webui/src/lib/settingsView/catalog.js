@@ -129,7 +129,7 @@ export function settingsPages(desktopCapabilities) {
       id: 'general',
       label: () => t('settings.pages.general'),
       description: () => t('settings.pages.generalDescription'),
-      // Everyday display first; the time zone and the setup guide are
+      // Everyday display first, the time zone among it; the setup guide is
       // rarely revisited.
       sections: [
         'appearance',
@@ -148,16 +148,19 @@ export function settingsPages(desktopCapabilities) {
       id: 'voice',
       label: () => t('settings.voice.title'),
       description: () => t('settings.pages.voiceDescription'),
-      // Models first, then the Desktop: its microphone, the Live voice
-      // shortcut right after the Live voice Model, dictation and the wakeword.
-      // The rarely changed recording format comes last.
+      // The voice features first: the Wakeword where the Desktop offers it,
+      // Live voice with its shortcut, dictation. Then their setup: the
+      // microphone and the speech Models, chosen once. The rarely changed
+      // recording format comes last; without a Desktop the Wakeword row is
+      // only a notice and sits above it.
       sections: [
-        'speech_models',
+        ...(desktopCapabilities?.wakeword ? ['voice_controls'] : []),
         'live_voice_model',
-        ...(desktopCapabilities?.microphone ? ['microphone'] : []),
         ...(desktopCapabilities?.liveHotkey ? ['live_voice_shortcut'] : []),
         ...(desktopCapabilities?.dictation ? ['desktop_dictation'] : []),
-        'voice_controls',
+        ...(desktopCapabilities?.microphone ? ['microphone'] : []),
+        'speech_models',
+        ...(desktopCapabilities?.wakeword ? [] : ['voice_controls']),
         'transcription_audio',
       ],
     },

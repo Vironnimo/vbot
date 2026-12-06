@@ -6,7 +6,7 @@
   import ToolAccessEditor from '../tools/ToolAccessEditor.svelte';
   import Banner from '../ui/Banner.svelte';
   import Button from '../ui/Button.svelte';
-  import EmptyState from '../ui/EmptyState.svelte';
+  import InfoHint from '../ui/InfoHint.svelte';
   import SaveStatus from '../ui/SaveStatus.svelte';
   import SettingsSpecializedModelsPanel from './SettingsSpecializedModelsPanel.svelte';
   import { createBuiltinAgentEditor } from './builtinAgentEditor.svelte.js';
@@ -21,6 +21,11 @@
     LIVE_BACKEND_AGENT_ID,
     LIVE_VOICE_AGENT_ID,
   } from '$lib/liveAgents.js';
+  import {
+    groupToolCatalog,
+    toolAccessPreferenceEnabled,
+    toolCatalogForEditor,
+  } from '$lib/toolAccess.js';
 
   // Live voice: the `live_voice` Task Model binding (the voice model and
   // its options, among them who answers its requests), the Tools of the
@@ -161,6 +166,28 @@
     );
   }
 
+  // The closed Recent calls row names how many calls it lists.
+  function callsSummary() {
+    if (callsError) return '';
+    if (calls === null) return t('settings.liveVoice.callsLoading');
+    if (calls.length === 0) return t('settings.liveVoice.callsEmpty');
+    return String(calls.length);
+  }
+
+  // The closed Tools row counts the allowed Tools as the editor does.
+  function toolsSummary(editor) {
+    if (!editor.agent || !tools) return '';
+    const items = groupToolCatalog(
+      toolCatalogForEditor(tools, { liveCall: true }),
+    ).flatMap((group) => group.members);
+    return t('toolAccess.selectionCount', {
+      enabled: items.filter((tool) =>
+        toolAccessPreferenceEnabled(editor.form.tool_access, tool),
+      ).length,
+      total: items.length,
+    });
+  }
+
   function saveNow() {
     void voiceAgent.participant.runSave('manual');
     void backendAgent.participant.runSave('manual');
@@ -179,20 +206,34 @@
 
 <!-- The binding editor's save state sits on the section heading; the Agent
      settings below keep their own after them, so their footer is not a
-     direct child of the section body. -->
-<div>
-  <div class="s-subhead">
-    <h4 class="s-subhead__title">{t('settings.liveVoice.voiceTools')}</h4>
-    <p class="s-subhead__desc">
-      {t('settings.liveVoice.voiceToolsDescription')}
-    </p>
-    <p class="s-subhead__desc">{t('settings.liveVoice.voiceToolsHint')}</p>
+     direct child of the section body. Recent calls and Tool lists stay
+     closed until opened: they are long and rarely changed. -->
+<div class="live-voice-agents">
+  <div class="s-group">
+    <details class="s-disclosure" data-live-calls open={Boolean(callsError)}>
+      <summary>
+        <span class="s-row-label">{t('settings.liveVoice.calls')}</span>
+        <span class="s-disclosure__meta">{callsSummary()}</span>
+      </summary>
+      {@render recentCalls()}
+    </details>
+    {@render toolsDisclosure(
+      voiceAgent,
+      'voice',
+      t('settings.liveVoice.voiceTools'),
+    )}
   </div>
-  {@render agentTools(voiceAgent)}
 
   <div class="s-subhead">
-    <h4 class="s-subhead__title">{t('settings.liveVoice.backend')}</h4>
-    <p class="s-subhead__desc">{t('settings.liveVoice.backendDescription')}</p>
+    <h4 class="s-subhead__title">
+      {t('settings.liveVoice.backend')}
+      <InfoHint
+        text={t('settings.liveVoice.backendDescription')}
+        ariaLabel={t('settings.specializedModels.aboutAria', {
+          name: t('settings.liveVoice.backend'),
+        })}
+      />
+    </h4>
   </div>
   {#if backendAgent.agent}
     <AgentModelSettings
@@ -204,12 +245,22 @@
       inheritSource={backendAgent.inheritSource}
       inheritDisplayValue={backendAgent.inheritDisplayValue}
       idPrefix="settings-live-backend"
-    />
-    <div class="s-subhead">
-      <h4 class="s-subhead__title">{t('settings.liveVoice.backendTools')}</h4>
+    >
+      {@render toolsDisclosure(
+        backendAgent,
+        'backend',
+        t('settings.liveVoice.backendTools'),
+      )}
+    </AgentModelSettings>
+  {:else}
+    <div class="s-group">
+      {@render toolsDisclosure(
+        backendAgent,
+        'backend',
+        t('settings.liveVoice.backendTools'),
+      )}
     </div>
   {/if}
-  {@render agentTools(backendAgent)}
 
   <div class="s-footer">
     <SaveStatus
@@ -221,57 +272,92 @@
   </div>
 </div>
 
-<div class="s-subhead">
-  <h4 class="s-subhead__title">{t('settings.liveVoice.calls')}</h4>
-  <p class="s-subhead__desc">{t('settings.liveVoice.callsDescription')}</p>
-</div>
-
-{#if callsError}
-  <Banner variant="error"
-    >{t('settings.liveVoice.callsError')} {callsError}</Banner
-  >
-{:else if calls === null}
-  <Banner variant="neutral">{t('settings.liveVoice.callsLoading')}</Banner>
-{:else if calls.length === 0}
-  <EmptyState
-    density="compact"
-    description={t('settings.liveVoice.callsEmpty')}
-  />
-{:else}
-  <div class="s-group">
-    {#each calls as call (call.id)}
-      <div class="s-row s-row--compact" data-live-call={call.id}>
-        <div class="s-row-info">
-          <div class="s-row-label">{callTitle(call)}</div>
-          {#if call.has_active_run}
-            <div class="s-row-desc">{t('settings.liveVoice.callRunning')}</div>
-          {/if}
-        </div>
-        <div class="s-row-control">
-          <Button
-            variant="secondary"
-            ariaLabel={t('settings.liveVoice.openSessionLabel', {
-              title: callTitle(call),
-            })}
-            onClick={() => onOpenSession(LIVE_VOICE_AGENT_ID, call.id)}
-            >{t('live.activity.voiceSession')}</Button
-          >
-          {#if call.live_backend_session_id}
+{#snippet recentCalls()}
+  {#if callsError}
+    <div class="s-disclosure__body">
+      <Banner variant="error"
+        >{t('settings.liveVoice.callsError')} {callsError}</Banner
+      >
+    </div>
+  {:else if calls === null}
+    <p class="s-disclosure__body live-voice-more__note">
+      {t('settings.liveVoice.callsLoading')}
+    </p>
+  {:else if calls.length === 0}
+    <p class="s-disclosure__body live-voice-more__note">
+      {t('settings.liveVoice.callsEmpty')}
+    </p>
+  {:else}
+    <div class="s-group__rows live-voice-more__rows">
+      {#each calls as call (call.id)}
+        <div class="s-row s-row--compact" data-live-call={call.id}>
+          <div class="s-row-info">
+            <div class="s-row-label">{callTitle(call)}</div>
+            {#if call.has_active_run}
+              <div class="s-row-desc">
+                {t('settings.liveVoice.callRunning')}
+              </div>
+            {/if}
+          </div>
+          <div class="s-row-control">
             <Button
               variant="secondary"
-              ariaLabel={`${t('live.activity.backendSession')}: ${callTitle(call)}`}
-              onClick={() =>
-                onOpenSession(
-                  LIVE_BACKEND_AGENT_ID,
-                  call.live_backend_session_id,
-                )}>{t('live.activity.backendSession')}</Button
+              ariaLabel={t('settings.liveVoice.openSessionLabel', {
+                title: callTitle(call),
+              })}
+              onClick={() => onOpenSession(LIVE_VOICE_AGENT_ID, call.id)}
+              >{t('live.activity.voiceSession')}</Button
             >
-          {/if}
+            {#if call.live_backend_session_id}
+              <Button
+                variant="secondary"
+                ariaLabel={`${t('live.activity.backendSession')}: ${callTitle(call)}`}
+                onClick={() =>
+                  onOpenSession(
+                    LIVE_BACKEND_AGENT_ID,
+                    call.live_backend_session_id,
+                  )}>{t('live.activity.backendSession')}</Button
+              >
+            {/if}
+          </div>
         </div>
-      </div>
-    {/each}
-  </div>
-{/if}
+      {/each}
+    </div>
+  {/if}
+{/snippet}
+
+<!-- One Live Agent's Tools behind a disclosure row whose head counts the
+     allowed ones. The editor stays mounted while closed, so its filter
+     survives closing it; a load problem opens the row to show it. -->
+{#snippet toolsDisclosure(editor, kind, label)}
+  <details
+    class="s-disclosure"
+    data-live-tools={kind}
+    open={Boolean(
+      editor.loadError || toolsError || (editor.loaded && !editor.agent),
+    )}
+  >
+    <summary>
+      <span class="s-row-label">
+        {label}
+        {#if kind === 'voice'}
+          <InfoHint
+            text={`${t('settings.liveVoice.voiceToolsDescription')}
+
+${t('settings.liveVoice.voiceToolsHint')}`}
+            ariaLabel={t('settings.specializedModels.aboutAria', {
+              name: label,
+            })}
+          />
+        {/if}
+      </span>
+      <span class="s-disclosure__meta">{toolsSummary(editor)}</span>
+    </summary>
+    <div class="s-disclosure__body">
+      {@render agentTools(editor)}
+    </div>
+  </details>
+{/snippet}
 
 <!-- One Live Agent's Tools: only the configurable ones, the Live call Tools
      among them, because its policy is its whole Tool set. -->
@@ -295,3 +381,22 @@
     <Banner variant="warn">{t('settings.liveVoice.agentUnavailable')}</Banner>
   {/if}
 {/snippet}
+
+<style>
+  /* Spaces its parts like the section body it continues. */
+  .live-voice-agents {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .live-voice-more__note {
+    color: var(--text-lo);
+    font-size: var(--fs-body-sm);
+  }
+
+  .live-voice-more__rows {
+    border-top: 1px solid var(--border);
+  }
+</style>

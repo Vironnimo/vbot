@@ -40,6 +40,8 @@ vi.mock('svelte', async () => {
 const { default: SettingsView } = await import('../SettingsView.svelte');
 const { default: SettingsGeneralPanel } =
   await import('../settings/SettingsGeneralPanel.svelte');
+const { default: TimezoneSetting } =
+  await import('../settings/TimezoneSetting.svelte');
 const { default: AutosaveContextHost } =
   await import('./AutosaveContextHost.support.svelte');
 
@@ -586,7 +588,9 @@ describe('SettingsView editor saving', () => {
       mountedComponent = mount(AutosaveContextHost, {
         target: document.body,
         props: {
-          component: SettingsGeneralPanel,
+          // The time zone row lives in Appearance as its own editor.
+          component:
+            field === 'timezone' ? TimezoneSetting : SettingsGeneralPanel,
           componentProps: props,
           coordinator,
         },

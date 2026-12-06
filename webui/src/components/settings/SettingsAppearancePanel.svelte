@@ -10,6 +10,7 @@
   import InfoHint from '../ui/InfoHint.svelte';
   import SaveStatus from '../ui/SaveStatus.svelte';
   import DesktopZoomSetting from './DesktopZoomSetting.svelte';
+  import TimezoneSetting from './TimezoneSetting.svelte';
   import ContributionPreferences from '../extensions/ContributionPreferences.svelte';
   import {
     createDebouncedAutosave,
@@ -34,9 +35,14 @@
     settings = null,
     // The Desktop window zoom owner, only in a Desktop that offers it.
     desktopZoom = null,
+    active = true,
     onCommit = noop,
+    // The time zone row saves `server.timezone` on its own.
+    onTimezoneCommit = noop,
     onError = noop,
   } = $props();
+
+  let timezoneSetting = $state(null);
 
   let selectedLanguageId = $state(
     untrack(() => settings?.appearance?.language ?? 'en'),
@@ -271,6 +277,14 @@
     <DesktopZoomSetting {desktopZoom} />
   {/if}
 
+  <TimezoneSetting
+    bind:this={timezoneSetting}
+    {settings}
+    {active}
+    onCommit={onTimezoneCommit}
+    {onError}
+  />
+
   <details class="s-disclosure" data-setting-path="appearance.ui_layout">
     <summary
       ><span class="s-row-label">{t('contributions.title')}</span></summary
@@ -281,8 +295,12 @@
 
 <div class="s-footer">
   <SaveStatus
-    {saving}
-    pending={appearanceAutosave.participant.hasChanges()}
-    onClick={() => appearanceAutosave.participant.runSave('manual')}
+    saving={saving || timezoneSetting?.isSaving()}
+    pending={appearanceAutosave.participant.hasChanges() ||
+      timezoneSetting?.hasChanges()}
+    onClick={() => {
+      void appearanceAutosave.participant.runSave('manual');
+      void timezoneSetting?.saveNow();
+    }}
   />
 </div>

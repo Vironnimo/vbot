@@ -367,8 +367,8 @@ describe('SettingsView', () => {
           'preferences',
         ],
         voice: [
-          'speech_models',
           'live_voice_model',
+          'speech_models',
           'voice_controls',
           'transcription_audio',
         ],
@@ -548,8 +548,8 @@ describe('SettingsView', () => {
       document.querySelector('.settings-search-result').click();
       await new Promise((resolve) => setTimeout(resolve, 0));
       flushSync();
-      expect(navigate).toHaveBeenLastCalledWith(['general', 'preferences']);
-      expect(navigation.place).toEqual(['general', 'preferences']);
+      expect(navigate).toHaveBeenLastCalledWith(['general', 'appearance']);
+      expect(navigation.place).toEqual(['general', 'appearance']);
       // The found setting takes focus; revealing it is no further step.
       expect(document.activeElement.id).toBe('settings-general-timezone');
       expect(navigate).toHaveBeenCalledTimes(1);
@@ -655,11 +655,11 @@ describe('SettingsView', () => {
         title: t('settings.general.timezone'),
         location: searchLocation(
           t('settings.pages.general'),
-          t('settings.preferences.title'),
+          t('settings.appearance.title'),
         ),
       });
       await openFirstSearchResult();
-      expect(isSectionHidden('preferences')).toBe(false);
+      expect(isSectionHidden('appearance')).toBe(false);
       expect(isSectionHidden('server')).toBe(true);
       expect(document.activeElement.id).toBe('settings-general-timezone');
       expect(document.querySelector('#settings-recall-backend')).toBeNull();
@@ -1015,7 +1015,7 @@ describe('SettingsView', () => {
       });
     });
 
-    it('persists the application timezone from General settings', async () => {
+    it('persists the application timezone from the Appearance section', async () => {
       const settings = settingsPayload();
       settings.general.timezone = 'UTC';
       await mountSettings(
@@ -1023,7 +1023,7 @@ describe('SettingsView', () => {
         { navigation: createStandaloneNavigation(['system']) },
       );
       expect(rpcMock).not.toHaveBeenCalledWith('settings.timezones');
-      await openSettingsSection('General', 'preferences');
+      await openSettingsSection('General', 'appearance');
       expect(rpcMock).toHaveBeenCalledWith('settings.timezones');
 
       await openSearchableDropdown('settings-general-timezone');
@@ -1137,11 +1137,11 @@ describe('SettingsView', () => {
           (section) => section.dataset.settingsSection,
         ),
       ).toEqual([
-        'speech_models',
         'live_voice_model',
-        'microphone',
         'live_voice_shortcut',
         'desktop_dictation',
+        'microphone',
+        'speech_models',
         'voice_controls',
         'transcription_audio',
       ]);

@@ -4,7 +4,9 @@
   // Agent form values (`createAgentFormValues`), and an empty field shows
   // what it inherits (`inheritSource`/`inheritDisplayValue` read the Agent's
   // `effective` block). An Agent's page and the Librarian's Settings panel
-  // both use it; `idPrefix` keeps their element ids apart.
+  // both use it; `idPrefix` keeps their element ids apart. `children`
+  // continues the group with more rows of the same Agent (Live voice adds
+  // its Tools there).
   import '../../styles/agentModelSettings.css';
   import { t } from '$lib/i18n.js';
   import {
@@ -44,6 +46,7 @@
     inheritDisplayValue,
     onModelDropdownOpenChange = noop,
     idPrefix = 'agent',
+    children,
   } = $props();
 
   let showAllModels = $state(false);
@@ -356,4 +359,5 @@
     onChange={(fieldName, value) => (formValues[fieldName] = value)}
     onClear={(fieldName) => (formValues[fieldName] = '')}
   />
+  {@render children?.()}
 </div>

@@ -247,6 +247,16 @@
   font-variant-numeric: tabular-nums;
 }
 
+.s-group .s-disclosure > summary > .s-disclosure__meta {
+  margin-left: auto;
+  padding-left: 12px;
+}
+
+/* The open body shows what the closed row summarized. */
+.s-group .s-disclosure[open] > summary > .s-disclosure__meta {
+  display: none;
+}
+
 /* Setting rows opened by a disclosure: they keep the group's control column
    and indent their labels to the disclosure label. */
 .s-group__rows > .s-row {
