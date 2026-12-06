@@ -10,7 +10,6 @@
   import { formatSkillTime } from '../skills/skillRecords.js';
   import Banner from '../ui/Banner.svelte';
   import Button from '../ui/Button.svelte';
-  import EmptyState from '../ui/EmptyState.svelte';
   import InfoHint from '../ui/InfoHint.svelte';
   import SaveStatus from '../ui/SaveStatus.svelte';
   import TextField from '../ui/TextField.svelte';
@@ -267,6 +266,17 @@
     ].join(' · ');
   }
 
+  // The closed Recent passes row says what runs now or how many passes
+  // it lists.
+  function passesSummary() {
+    if (overviewError) return '';
+    if (!overview) return t('settings.librarian.passesLoading');
+    if (runningName)
+      return t('settings.librarian.running', { name: runningName });
+    if (passes.length === 0) return t('settings.librarian.passesEmpty');
+    return String(passes.length);
+  }
+
   function librarianSettingsMatch(left, right) {
     const normalizedLeft = getLibrarianSettings({ librarian: left });
     const normalizedRight = getLibrarianSettings({ librarian: right });
@@ -441,71 +451,107 @@
     inheritDisplayValue={agentEditor.inheritDisplayValue}
     onModelDropdownOpenChange={modelCatalogLoader.trackPickerOpen}
     idPrefix="settings-librarian"
-  />
-{/if}
-
-<div class="s-subhead">
-  <h4 class="s-subhead__title">{t('settings.librarian.passes')}</h4>
-  <p class="s-subhead__desc">{t('settings.librarian.passesDescription')}</p>
-</div>
-
-{#if overviewError}
-  <Banner variant="error"
-    >{t('settings.librarian.passesError')} {overviewError}</Banner
   >
-{:else if !overview}
-  <Banner variant="neutral">{t('settings.librarian.passesLoading')}</Banner>
-{:else}
-  {#if runningName}
-    <div class="s-row s-row--compact">
-      <div class="s-row-info">
-        <div class="s-row-desc">
-          {t('settings.librarian.running', { name: runningName })}
-        </div>
-      </div>
-      {#if runningSessionId}
-        <div class="s-row-control">
-          <Button
-            variant="secondary"
-            ariaLabel={t('settings.librarian.openRunningSessionLabel', {
-              name: runningName,
-            })}
-            onClick={() => onOpenSession(LIBRARIAN_AGENT_ID, runningSessionId)}
-            >{t('settings.librarian.openSession')}</Button
-          >
-        </div>
-      {/if}
-    </div>
-  {/if}
-  {#if passes.length === 0}
-    <EmptyState
-      density="compact"
-      description={t('settings.librarian.passesEmpty')}
-    />
-  {:else}
-    <div class="s-group">
-      {#each passes as pass (`${pass.agent_id}:${pass.started_at}`)}
-        <div class="s-row s-row--compact">
-          <div class="s-row-info">
-            <div class="s-row-label">{passAgentName(pass)}</div>
-            <div class="s-row-desc">{passText(pass)}</div>
-          </div>
-          {#if typeof pass.session_id === 'string' && pass.session_id}
-            <div class="s-row-control">
-              <Button
-                variant="secondary"
-                ariaLabel={t('settings.librarian.openSessionLabel', {
-                  name: passAgentName(pass),
-                  time: formatSkillTime(pass.finished_at),
-                })}
-                onClick={() =>
-                  onOpenSession(LIBRARIAN_AGENT_ID, pass.session_id)}
-                >{t('settings.librarian.openSession')}</Button
-              >
-            </div>
-          {/if}
-        </div>
-      {/each}
-    </div>
-  {/if}
+    {@render passesDisclosure()}
+  </AgentModelSettings>
 {/if}
+{#if problem || agentEditor.loadError || !agentEditor.agent}
+  <div class="s-group">{@render passesDisclosure()}</div>
+{/if}
+
+<!-- The Librarian's passes belong to it, so they close its group: a
+     disclosure row whose head says what is running or how many passes it
+     lists. A load problem opens it to show the problem. -->
+{#snippet passesDisclosure()}
+  <details
+    class="s-disclosure"
+    data-librarian-passes
+    open={Boolean(overviewError)}
+  >
+    <summary>
+      <span class="s-row-label">
+        {t('settings.librarian.passes')}
+        <InfoHint
+          text={t('settings.librarian.passesDescription')}
+          ariaLabel={t('settings.specializedModels.aboutAria', {
+            name: t('settings.librarian.passes'),
+          })}
+        />
+      </span>
+      <span class="s-disclosure__meta">{passesSummary()}</span>
+    </summary>
+    {#if overviewError}
+      <div class="s-disclosure__body">
+        <Banner variant="error"
+          >{t('settings.librarian.passesError')} {overviewError}</Banner
+        >
+      </div>
+    {:else if !overview}
+      <p class="s-disclosure__body librarian-passes__note">
+        {t('settings.librarian.passesLoading')}
+      </p>
+    {:else if !runningName && passes.length === 0}
+      <p class="s-disclosure__body librarian-passes__note">
+        {t('settings.librarian.passesEmpty')}
+      </p>
+    {:else}
+      <div class="s-group__rows librarian-passes__rows">
+        {#if runningName}
+          <div class="s-row s-row--compact">
+            <div class="s-row-info">
+              <div class="s-row-desc">
+                {t('settings.librarian.running', { name: runningName })}
+              </div>
+            </div>
+            {#if runningSessionId}
+              <div class="s-row-control">
+                <Button
+                  variant="secondary"
+                  ariaLabel={t('settings.librarian.openRunningSessionLabel', {
+                    name: runningName,
+                  })}
+                  onClick={() =>
+                    onOpenSession(LIBRARIAN_AGENT_ID, runningSessionId)}
+                  >{t('settings.librarian.openSession')}</Button
+                >
+              </div>
+            {/if}
+          </div>
+        {/if}
+        {#each passes as pass (`${pass.agent_id}:${pass.started_at}`)}
+          <div class="s-row s-row--compact">
+            <div class="s-row-info">
+              <div class="s-row-label">{passAgentName(pass)}</div>
+              <div class="s-row-desc">{passText(pass)}</div>
+            </div>
+            {#if typeof pass.session_id === 'string' && pass.session_id}
+              <div class="s-row-control">
+                <Button
+                  variant="secondary"
+                  ariaLabel={t('settings.librarian.openSessionLabel', {
+                    name: passAgentName(pass),
+                    time: formatSkillTime(pass.finished_at),
+                  })}
+                  onClick={() =>
+                    onOpenSession(LIBRARIAN_AGENT_ID, pass.session_id)}
+                  >{t('settings.librarian.openSession')}</Button
+                >
+              </div>
+            {/if}
+          </div>
+        {/each}
+      </div>
+    {/if}
+  </details>
+{/snippet}
+
+<style>
+  .librarian-passes__note {
+    color: var(--text-lo);
+    font-size: var(--fs-body-sm);
+  }
+
+  .librarian-passes__rows {
+    border-top: 1px solid var(--border);
+  }
+</style>
