@@ -10,14 +10,16 @@ import json
 import os
 import re
 import stat
+from collections.abc import Callable
 from difflib import SequenceMatcher
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 from core.model_tasks.artifacts import os_error_reason
 from core.model_tasks.image_profile import match_choice, unsupported_reference_message
 from core.permissions import PermissionBoundary
-from core.tools._argument_repair import json_argument_decoder
+from core.tools._argument_repair import coerce_boolean, json_argument_decoder
 from core.tools._image_downloads import ImageDownloadError, download_images, image_address
 from core.tools._path_suggestions import corrected_paths
 from core.tools.call_syntax import SpellingAliases, normalize_call_arguments, spelling
@@ -64,7 +66,6 @@ _VISUAL_ARGUMENTS_REQUIRED = "Nothing was generated. Send one JSON argument obje
 _VISUAL_PROMPT_FIELDS = frozenset({"composition", "lighting", "mood", "negativeprompt", "style"})
 _VISUAL_CONTROLS = frozenset(
     {
-        "aspect",
         "count",
         "format",
         "fps",
@@ -93,6 +94,7 @@ _IMAGE_CONTROLS = _VISUAL_CONTROLS | {
     "strength",
 }
 _VIDEO_CONTROLS = _VISUAL_CONTROLS | {"background", "numvideos", "videocount"}
+_MUSIC_CONTROLS = frozenset({"format", "outputformat", "model", "provider", "seed", "quality"})
 _MUSIC_PROMPT_FIELDS = frozenset(
     {
         "bpm",
@@ -118,6 +120,7 @@ _MUSIC_PROMPT_FIELDS = frozenset(
 # Names other image generators use for generate_image fields.
 GENERATION_FIELD_ALIASES = SpellingAliases(
     {
+        "aspect_ratio": ("aspect",),
         "source_images": _SOURCE_IMAGE_ALIASES,
         "output_dir": _OUTPUT_DIR_ALIASES,
     }
@@ -126,6 +129,9 @@ GENERATION_FIELD_ALIASES = SpellingAliases(
 # Names other video generators use for generate_video fields.
 VIDEO_FIELD_ALIASES = SpellingAliases(
     {
+        "aspect_ratio": ("aspect",),
+        "generate_audio": ("audio", "with_audio", "sound"),
+        "mute": ("muted",),
         "duration": ("duration_seconds",),
         "first_frame": ("start_frame", "start_image", "first_frame_image"),
         "last_frame": ("end_frame", "end_image", "last_frame_image"),
@@ -221,6 +227,22 @@ def normalize_analyze_image_arguments(contract: ToolContract, arguments: Any) ->
     )
 
 
+def _choice_value(choices: tuple[str, ...], value: Any) -> Any:
+    if isinstance(value, str):
+        return match_choice(value, choices) or value
+    return value
+
+
+def _profile_choices(profile: ToolContract | None) -> dict[str, Callable[[Any], Any]]:
+    """Canonicalize offered values before comparing aliases or nested call fields."""
+    properties = profile.input_schema["properties"] if profile else {}
+    return {
+        name: partial(_choice_value, tuple(choices))
+        for name in ("aspect_ratio", "resolution", "background")
+        if (choices := properties.get(name, {}).get("enum"))
+    }
+
+
 def _visual_choices(fields: Any, profile: ToolContract | None, *, medium: str) -> Any:
     """Keep requested rendering choices intact before submitting a paid generation."""
     if not isinstance(fields, dict):
@@ -249,11 +271,12 @@ def _visual_choices(fields: Any, profile: ToolContract | None, *, medium: str) -
         for field in refs:
             if field in fields and field not in properties:
                 raise ToolContractError(unsupported_reference_message(medium, field))
-        for field in ("aspect_ratio", "resolution", "background"):
-            value = fields.get(field)
-            offered = properties.get(field, {}).get("enum")
-            if isinstance(value, str) and offered:
-                fields[field] = match_choice(value, tuple(offered)) or value
+        for field in ("aspect_ratio", "generate_audio"):
+            if field in fields and field not in properties:
+                raise ToolContractError(
+                    f"Nothing was generated. The configured {medium} model has no {field} choice. "
+                    "If that choice is required, tell the user before generating."
+                )
     return fields
 
 
@@ -266,11 +289,13 @@ def normalize_generate_image_arguments(
             contract,
             arguments,
             field_aliases=GENERATION_FIELD_ALIASES,
-            field_normalizers={"source_images": image_list},
+            field_normalizers={"source_images": image_list, **_profile_choices(profile)},
             empty_as_omitted=("output_dir", "aspect_ratio", "resolution", "background"),
         )
     except json.JSONDecodeError as error:
         raise ToolContractError(_VISUAL_ARGUMENTS_REQUIRED) from error
+    if isinstance(fields, dict) and fields.get("source_images") == []:
+        del fields["source_images"]
     return _visual_choices(fields, profile, medium="image")
 
 
@@ -286,6 +311,18 @@ def _seconds(value: Any) -> Any:
     return value
 
 
+def _mute_flag(value: Any) -> bool | None:
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    muted = coerce_boolean(value)
+    if muted is None:
+        raise ToolContractError(
+            "Nothing was generated. Use generate_audio: false for a silent video "
+            "or true for a video with audio."
+        )
+    return muted
+
+
 def normalize_generate_video_arguments(
     contract: ToolContract, arguments: Any, profile: ToolContract | None
 ) -> Any:
@@ -295,7 +332,13 @@ def normalize_generate_video_arguments(
             contract,
             arguments,
             field_aliases=VIDEO_FIELD_ALIASES,
-            field_normalizers={"duration": _seconds, "first_frame": _item, "last_frame": _item},
+            field_normalizers={
+                "duration": _seconds,
+                "first_frame": _item,
+                "last_frame": _item,
+                "mute": _mute_flag,
+                **_profile_choices(profile),
+            },
             empty_as_omitted=(
                 "output_dir",
                 "first_frame",
@@ -308,10 +351,23 @@ def normalize_generate_video_arguments(
         )
     except json.JSONDecodeError as error:
         raise ToolContractError(_VISUAL_ARGUMENTS_REQUIRED) from error
+    if isinstance(fields, dict) and "mute" in fields:
+        muted = fields.pop("mute")
+        audio = not muted
+        if "generate_audio" in fields and fields["generate_audio"] is not audio:
+            raise ToolContractError.conflicting_values(
+                "generate_audio",
+                ("generate_audio", fields["generate_audio"]),
+                ("mute", muted),
+                tool_name=contract.name,
+            )
+        fields["generate_audio"] = audio
     return _visual_choices(fields, profile, medium="video")
 
 
-def normalize_generate_music_arguments(contract: ToolContract, arguments: Any) -> Any:
+def normalize_generate_music_arguments(
+    contract: ToolContract, arguments: Any, profile: ToolContract | None
+) -> Any:
     """Return canonical generate_music arguments for calls written in other dialects."""
     normalized = normalize_call_arguments(
         contract,
@@ -324,10 +380,24 @@ def normalize_generate_music_arguments(contract: ToolContract, arguments: Any) -
         return normalized
     if normalized.get("source_images") == []:
         del normalized["source_images"]
+    if (
+        profile
+        and "source_images" in normalized
+        and "source_images" not in profile.input_schema["properties"]
+    ):
+        raise ToolContractError(unsupported_reference_message("music", "source_images"))
     # These describe the track itself. Discarding even a short lyric or a false
     # instrumental flag would submit a different, billable generation request.
     misplaced = []
     for key, value in list(normalized.items()):
+        if spelling(key) in _MUSIC_CONTROLS:
+            if isinstance(value, str) and not value.strip():
+                del normalized[key]
+                continue
+            raise ToolContractError(
+                f"Nothing was generated. generate_music cannot set {key!r} per call. "
+                "If that choice is required, tell the user before generating."
+            )
         if spelling(key) in _MUSIC_PROMPT_FIELDS:
             if isinstance(value, str) and not value.strip():
                 del normalized[key]

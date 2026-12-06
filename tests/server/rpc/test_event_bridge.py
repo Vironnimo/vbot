@@ -399,7 +399,8 @@ async def test_speech_result_keeps_playback_facts(autoplay: bool | None) -> None
     result = (
         {
             "ok": True,
-            "data": {"artifact": {**artifact, "autoplay": autoplay, "path": "/local/audio"}},
+            "data": {"artifact": {"path": "/local/audio"}},
+            "artifacts": [{**artifact, "autoplay": autoplay}],
         }
         if autoplay is not None
         else {"ok": False, "error": {"message": "failed"}}

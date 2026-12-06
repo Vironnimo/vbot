@@ -264,6 +264,19 @@ async def test_data_urls_are_decoded(workspace: Path, web: _Web, address: str) -
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("local", ["/work/cat.png", "file://other-host/work/cat.png"])
+async def test_ssh_local_path_refuses_mixed_analysis_before_download(
+    workspace: Path, web: _Web, local: str
+) -> None:
+    call = _Call(workspace)
+    call.context = replace(call.context, ssh_directory=SshDirectory("host", "/work"))
+    result = await call(["https://example.com/cat.png", local])
+    assert result["error"]["code"] == "invalid_arguments"
+    assert all(word in result["error"]["message"] for word in ("SSH", "http(s)", "data:"))
+    assert web.requested == [] and call.service.analyzed is None
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("url", "message"),
     [

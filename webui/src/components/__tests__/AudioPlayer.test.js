@@ -328,7 +328,7 @@ it.each(['completed', 'failed'])(
     const envelope = {
       ok: true,
       error: null,
-      data: { artifact: { id: 'aud_history', kind: 'speech', url } },
+      data: { artifact: { media_type: 'audio/wav', size_bytes: 24 } },
       artifacts: [{ id: 'aud_history', kind: 'speech', url }],
     };
     const sessionState = ensureSessionState(

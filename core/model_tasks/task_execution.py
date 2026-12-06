@@ -29,7 +29,7 @@ from core.model_tasks.model_tasks import (
 from core.providers._opencode_usage import opencode_usage
 from core.providers.errors import NetworkError, ProviderError, ProviderRateLimitError
 from core.usage import UsageRecorder, normalize_request_usage, request_token_count
-from core.utils.errors import ConfigError, FailureClass, TaskError
+from core.utils.errors import ConfigError, FailureClass, TaskError, VBotError
 from core.utils.logging import get_logger
 from core.utils.retry import caller_owns_retries, compute_retry_delay
 from core.utils.workers import BoundedWorkerPool
@@ -62,21 +62,31 @@ class TaskCandidateMismatchError(Exception):
         super().__init__(str(error))
 
 
-def _recoverable(error: BaseException) -> tuple[bool, BaseException]:
-    """Inspect explicit causes; a wrapper must not erase an unsafe outcome."""
-    from core.model_tasks._speech_context import LocalSpeechError
-
+def _explicit_causes(error: BaseException) -> list[BaseException]:
     causes: list[BaseException] = []
     current: BaseException | None = error
     while current is not None and current not in causes:
         causes.append(current)
         current = current.__cause__
+    return causes
+
+
+def _provider_error(causes: list[BaseException]) -> ProviderError | NetworkError | None:
+    return next(
+        (cause for cause in causes if isinstance(cause, (ProviderError, NetworkError))), None
+    )
+
+
+def _recoverable(causes: list[BaseException]) -> tuple[bool, BaseException]:
+    """Inspect explicit causes; a wrapper must not erase an unsafe outcome."""
+    from core.model_tasks._speech_context import LocalSpeechError
+
     if any(
         getattr(cause, "failure_class", None) in {"refused", "outcome_unknown"}
         or getattr(cause, "code", None) in {"generation_refused", "provider_outcome_unknown"}
         for cause in causes
     ):
-        return False, error
+        return False, causes[0]
     for cause in reversed(causes):
         if isinstance(cause, ProviderError):
             return (
@@ -87,7 +97,7 @@ def _recoverable(error: BaseException) -> tuple[bool, BaseException]:
             ), cause
         if isinstance(cause, NetworkError | ConfigError | TaskModelError | LocalSpeechError):
             return True, cause
-    return False, error
+    return False, causes[0]
 
 
 @dataclass(frozen=True)
@@ -342,8 +352,17 @@ class TaskBindingResolver:
                 return await operation(TaskAttempt(*resolved))
             except TaskCandidateMismatchError as exc:
                 raise exc.error from exc
+            except TaskError as exc:
+                # Domain-specific refusals and unknown outcomes keep the wire's count
+                # even though repeating either kind of request is unsafe.
+                if provider := _provider_error(_explicit_causes(exc)):
+                    count = provider.attempts_made
+                    if isinstance(count, int) and not isinstance(count, bool) and count > 0:
+                        exc.attempts_made = count
+                raise
         candidates = self._candidates(bindings)
         last: Exception | None = None
+        provider_attempts = 0
         for index, (binding, key) in enumerate(candidates):
             incompatible = False
             follows = index + 1 < len(candidates)
@@ -369,7 +388,13 @@ class TaskBindingResolver:
                     incompatible = True
                     break
                 except Exception as exc:
-                    allowed, cause = _recoverable(exc)
+                    causes = _explicit_causes(exc)
+                    if _provider_error(causes) is not None and isinstance(exc, VBotError):
+                        # Nested wire retries are disabled. Count each failed Provider
+                        # attempt, including a final refusal or unknown outcome.
+                        provider_attempts += 1
+                        exc.attempts_made = provider_attempts
+                    allowed, cause = _recoverable(causes)
                     if (attempt is not None and attempt.sealed) or not allowed:
                         raise
                     last = exc

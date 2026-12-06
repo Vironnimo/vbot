@@ -300,6 +300,10 @@ async def test_fallback_never_replays_an_unsafe_or_unrelated_failure(failure):
 
     async def execute(attempt):
         calls.append(attempt.target.local_id)
+        if failure in {"ambiguous", "refused"} and len(calls) == 1:
+            from core.providers.errors import ProviderRateLimitError
+
+            raise ProviderRateLimitError("busy")
         if failure == "sealed":
             attempt.seal()
             raise NetworkError("stream lost")
@@ -324,9 +328,13 @@ async def test_fallback_never_replays_an_unsafe_or_unrelated_failure(failure):
         "input": ValueError,
         "unexpected": RuntimeError,
     }.get(failure, NetworkError)
-    with pytest.raises(expected):
+    with pytest.raises(expected) as caught:
         await resolver.execute("text_to_speech", execute)
-    assert calls == ["primary"]
+    if failure in {"ambiguous", "refused"}:
+        assert calls == ["primary", "backup"]
+        assert caught.value.attempts_made == 2
+    else:
+        assert calls == ["primary"]
 
 
 @pytest.mark.asyncio
@@ -388,8 +396,9 @@ async def test_route_recovery_can_overlap_a_cooldown_preflight(monkeypatch):
         raise error
 
     monkeypatch.setattr(task_execution, "_clock", clock)
-    with pytest.raises(ProviderError):
+    with pytest.raises(ProviderError) as caught:
         await resolver.execute(task_type, reject)
+    assert caught.value.attempts_made == 2
 
     async def recover(attempt):
         await selecting.wait()

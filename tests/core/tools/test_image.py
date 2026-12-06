@@ -296,7 +296,13 @@ async def test_provider_batch_preserves_files_failures_and_each_images_metadata(
             id="same-repeated-reference",
         ),
         pytest.param(
-            {"aspect_ratio": "16x9", "resolution": "4k", "background": "Transparent"},
+            {
+                "aspect": "16x9",
+                "aspect_ratio": "16:9",
+                "resolution": "4k",
+                "background": "Transparent",
+                "source_images": [],
+            },
             {"aspect_ratio": "16:9", "resolution": "4K", "background": "transparent"},
             (),
             id="profile-choice-spellings",
@@ -359,11 +365,6 @@ async def test_the_call_reaches_the_image_model(
                 'generate_image was not run: "aspect_ratio" must not be blank; received "  ".'
             ),
             id="blank-options",
-        ),
-        pytest.param(
-            {"prompt": "a", "source_images": []},
-            contract_refusal('generate_image was not run: "source_images" must not be empty.'),
-            id="no-source-images",
         ),
         pytest.param(
             {"prompt": "a", "source_images": {"path": "a.png", "url": "b.png"}},
@@ -465,6 +466,11 @@ async def test_a_text_only_model_refuses_source_images(tmp_path: Path) -> None:
     assert "reference is required" in offered["error"]["message"]
     assert unoffered["error"] == failure("invalid_arguments", _TEXT_ONLY_REFUSAL)
     assert service.output_dirs == []
+    prompt_only = await registry.dispatch(
+        replace(context, input_contract=contract), {"prompt": "rain", "source_images": []}
+    )
+    assert prompt_only["ok"] and service.generated is not None
+    assert service.generated["source_paths"] == ()
 
 
 def _provider_failure(cause: Exception, status: int) -> ImageExecutionError:
@@ -560,8 +566,7 @@ _UNOFFERED_ASPECT_RATIO = (
             failure(
                 "output_dir_unusable",
                 "Nothing was generated. The output folder notes.txt cannot be used: a file with "
-                "that name exists. Pass another output_dir, or omit output_dir to use the "
-                "default folder.",
+                "that name exists. Pass a writable folder as output_dir.",
             ),
             id="unusable-folder",
         ),
@@ -596,3 +601,10 @@ async def test_generation_failures_say_what_happened_and_what_to_do(
     result = await generate(tmp_path, {"prompt": "a red bicycle"}, ImageService(error=error))
 
     assert result["error"] == expected
+    if isinstance(error, OutputDirectoryError):
+        explicit = await generate(
+            tmp_path,
+            {"prompt": "a red bicycle", "output_dir": "notes.txt"},
+            ImageService(error=error),
+        )
+        assert "omit output_dir" in explicit["error"]["message"]

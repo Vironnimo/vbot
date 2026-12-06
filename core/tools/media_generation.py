@@ -76,7 +76,7 @@ GENERATE_VIDEO_PARAMETERS: JsonObject = {
             "type": "string",
             "minLength": 1,
             "description": (
-                "The text prompt for the video. Be specific and concrete: name the subject "
+                "Be specific and concrete: name the subject "
                 "and its appearance, the action and how it unfolds over the clip, the setting, "
                 "the shot and camera movement (for example close-up, wide shot, slow dolly-in, "
                 "handheld tracking shot), lighting, mood, and the visual style (for example "
@@ -128,7 +128,7 @@ GENERATE_VIDEO_PARAMETERS: JsonObject = {
             "description": (
                 "Destination folder, created if missing. Relative paths start at the working "
                 "directory. Omit for video-gen in your Workspace, or in the working directory "
-                "for a Project Agent."
+                "if you have no Workspace."
             ),
         },
     },
@@ -166,7 +166,7 @@ GENERATE_MUSIC_PARAMETERS: JsonObject = {
             "description": (
                 "Destination folder, created if missing. Relative paths start at the working "
                 "directory. Omit for music-gen in your Workspace, or in the working directory "
-                "for a Project Agent."
+                "if you have no Workspace."
             ),
         },
     },
@@ -190,8 +190,8 @@ def _normalize_video_arguments(context: ToolContext, arguments: Any) -> Any:
     return normalize_generate_video_arguments(_VIDEO_CONTRACT, arguments, context.input_contract)
 
 
-def _normalize_music_arguments(arguments: Any) -> Any:
-    return normalize_generate_music_arguments(_MUSIC_CONTRACT, arguments)
+def _normalize_music_arguments(context: ToolContext, arguments: Any) -> Any:
+    return normalize_generate_music_arguments(_MUSIC_CONTRACT, arguments, context.input_contract)
 
 
 def _invalid(message: str) -> JsonObject:
@@ -231,11 +231,19 @@ def _media_failure(
         message = provider_failure_message(error, task=task, setting=setting)
     elif isinstance(error, (VideoConfigurationError, MusicConfigurationError)):
         message = unavailable_message(error, setting=setting)
-    return tool_failure(error.code, message, retryable=bool(getattr(error, "retryable", False)))
+    return tool_failure(
+        error.code, message, retryable=error.retryable, attempts_made=error.attempts_made
+    )
 
 
-def _output_failure(error: OutputDirectoryError | OutputWriteError, product: str) -> JsonObject:
-    return tool_failure(error.code, output_failure_message(error, product=product), retryable=False)
+def _output_failure(
+    error: OutputDirectoryError | OutputWriteError, product: str, *, explicit_dir: bool
+) -> JsonObject:
+    return tool_failure(
+        error.code,
+        output_failure_message(error, product=product, explicit_dir=explicit_dir),
+        retryable=False,
+    )
 
 
 def generate_video_parameters(profile: VideoProfile) -> JsonObject:
@@ -286,7 +294,12 @@ def _video_profile_resolver(video_service: Any):
                 f"frames={','.join(profile.frame_images)};pair={profile.paired_frame_max_seconds};"
                 f"audio={profile.generate_audio};{choices}"
             ),
-            description=GENERATE_VIDEO_DESCRIPTION,
+            description=(
+                "Generate a video from a text prompt and optional local frame images "
+                "and save it as a local file."
+                if profile.frame_images
+                else GENERATE_VIDEO_DESCRIPTION
+            ),
             parameters=generate_video_parameters(profile),
         )
 
@@ -336,7 +349,8 @@ def make_generate_video_handler(video_service: Any):
         except UnusableImageError as problem:
             return tool_failure(problem.code, str(problem), retryable=False)
 
-        root = optional_string(arguments.get("output_dir"), field_name="output_dir") or (
+        explicit_dir = optional_string(arguments.get("output_dir"), field_name="output_dir")
+        root = explicit_dir or (
             (context.workspace if context.project_id is None else context.effective_cwd)
             / _VIDEO_DIRECTORY_NAME
         )
@@ -380,7 +394,7 @@ def make_generate_video_handler(video_service: Any):
         except VideoError as exc:
             return _media_failure(exc, "video-generation", "Video generation", "video")
         except (OutputDirectoryError, OutputWriteError) as exc:
-            return _output_failure(exc, "video")
+            return _output_failure(exc, "video", explicit_dir=bool(explicit_dir))
         context.add_display_media(artifact.file_path, artifact.media_type)
         return tool_success({"video": _artifact_payload(artifact)})
 
@@ -414,7 +428,8 @@ def make_generate_music_handler(music_service: Any):
             except UnusableImageError as problem:
                 return tool_failure(problem.code, str(problem), retryable=False)
 
-        root = optional_string(arguments.get("output_dir"), field_name="output_dir") or (
+        explicit_dir = optional_string(arguments.get("output_dir"), field_name="output_dir")
+        root = explicit_dir or (
             (context.workspace if context.project_id is None else context.effective_cwd)
             / _MUSIC_DIRECTORY_NAME
         )
@@ -445,7 +460,7 @@ def make_generate_music_handler(music_service: Any):
         except MusicError as exc:
             return _media_failure(exc, "music-generation", "Music generation", "music track")
         except (OutputDirectoryError, OutputWriteError) as exc:
-            return _output_failure(exc, "music track")
+            return _output_failure(exc, "music track", explicit_dir=bool(explicit_dir))
         context.add_display_media(artifact.file_path, artifact.media_type)
         music = _artifact_payload(artifact)
         # The audio transcript and the text the music model sent beside the audio.
@@ -607,7 +622,7 @@ def register_generate_music_tool(registry: ToolRegistry, music_service: Any) -> 
         constraints=("local_working_directory",),
         family="media",
         open_input_schema=True,
-        argument_normalizer=_normalize_music_arguments,
+        contextual_argument_normalizer=_normalize_music_arguments,
         preflight=_preflight_music,
         result_schema={
             "type": "object",

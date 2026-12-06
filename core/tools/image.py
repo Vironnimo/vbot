@@ -46,7 +46,7 @@ from core.tools._media_failures import (
 from core.tools._media_permissions import check_generated_output
 from core.tools._permission_preflight import authorize_accesses, authorize_paths
 from core.tools.arguments import optional_string
-from core.tools.contracts import compile_tool_contract
+from core.tools.contracts import ToolContractError, compile_tool_contract
 from core.tools.tools import (
     JsonObject,
     ToolContext,
@@ -131,7 +131,7 @@ GENERATE_IMAGE_TOOL_PARAMETERS: JsonObject = {
             "type": "string",
             "minLength": 1,
             "description": (
-                "The text prompt for the image. Be specific and concrete: name the "
+                "Be specific and concrete: name the "
                 "subject and its key attributes, the setting, composition, lighting, "
                 "mood, color palette, and the visual medium or style (for example "
                 "photograph, oil painting, 3D render, anime, flat vector)."
@@ -157,7 +157,7 @@ GENERATE_IMAGE_TOOL_PARAMETERS: JsonObject = {
             "description": (
                 "Destination folder, created if missing. Relative paths start at the working "
                 "directory. Omit for image-gen in your Workspace, or in the working directory "
-                "for a Project Agent."
+                "if you have no Workspace."
             ),
         },
     },
@@ -374,8 +374,16 @@ async def _preflight_analyze_image(context: ToolContext, arguments: JsonObject) 
         return
     if not isinstance(images, list) or len(images) > DEFAULT_IMAGE_ANALYSIS_MAX_IMAGES:
         return
+    if context.ssh_directory is not None and any(
+        isinstance(item, str) and item.strip() and image_address(item.strip()) is None
+        for item in images
+    ):
+        raise ToolContractError(
+            "In this SSH Session, pass each image as a direct public http(s) image URL "
+            "or a data: URL. Local image paths cannot be opened here."
+        )
     try:
-        paths = preflight_image_paths(arguments.get("images"), "images", allow_urls=True)
+        paths = preflight_image_paths(images, "images", allow_urls=True)
     except UnusableImageError:
         return
     urls = [
@@ -442,7 +450,8 @@ def make_generate_image_handler(image_service: Any):
             except UnusableImageError as problem:
                 return _unusable(problem)
 
-        root = optional_string(arguments.get("output_dir"), field_name="output_dir") or (
+        explicit_dir = optional_string(arguments.get("output_dir"), field_name="output_dir")
+        root = explicit_dir or (
             (context.workspace if context.project_id is None else context.effective_cwd)
             / _GENERATE_IMAGE_DIRECTORY_NAME
         )
@@ -473,7 +482,9 @@ def make_generate_image_handler(image_service: Any):
             return _image_failure(exc, _GENERATION)
         except (OutputDirectoryError, OutputWriteError) as exc:
             return tool_failure(
-                exc.code, output_failure_message(exc, product="images"), retryable=False
+                exc.code,
+                output_failure_message(exc, product="images", explicit_dir=bool(explicit_dir)),
+                retryable=False,
             )
 
         image_payloads: list[JsonObject] = []

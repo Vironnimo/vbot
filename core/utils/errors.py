@@ -3,7 +3,7 @@
 Base classes for all vBot-specific errors.
 """
 
-from typing import ClassVar, Literal
+from typing import ClassVar, Literal, Self
 
 # Why a Model attempt failed, as the Usage ledger persists it (``usage.md`` ->
 # Failures). A stable Generation 1 vocabulary: add values, never rename them.
@@ -96,6 +96,15 @@ class TaskError(VBotError):
     callers can treat "a task-model execution failed" uniformly without
     importing every domain.
     """
+
+    retryable = False
+
+    @classmethod
+    def from_provider(cls, error: VBotError, *, message: str | None = None) -> Self:
+        """Translate a Provider failure and its retryability into this task domain."""
+        failure = cls(str(error) if message is None else message)
+        failure.retryable = bool(getattr(error, "retryable", False))
+        return failure
 
 
 class EmbeddingError(TaskError):

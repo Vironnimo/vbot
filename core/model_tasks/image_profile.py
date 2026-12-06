@@ -250,6 +250,12 @@ def missing_choice_message(medium: str, name: str) -> str:
 
 
 def unsupported_reference_message(medium: str, field: str) -> str:
+    if medium == "music":
+        return (
+            "Nothing was generated. The configured music model does not accept source_images. "
+            "If the images are required, ask the user to choose a Music generation model that "
+            "accepts images. Omit source_images only for a track based on the prompt alone."
+        )
     return (
         f"Nothing was generated. The configured {medium} model does not accept {field}. "
         "If the reference is required, ask the user to choose a model that accepts it. "
