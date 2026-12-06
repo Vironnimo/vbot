@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import os
@@ -435,6 +436,8 @@ def exclusive(
                 acquire_file_lock(handle.fileno())
                 break
             except OSError as exc:
+                if exc.errno not in {errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK}:
+                    raise
                 if time.monotonic() >= deadline:
                     raise ApplicationError(busy_message) from exc
                 time.sleep(0.1)
