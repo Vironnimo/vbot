@@ -562,7 +562,7 @@ async def _handle_create(
         raise CronCallRefusedError(_watch_runs_without_watch(arguments))
     # A restricted Session's job never runs with more access than it has.
     ceiling = context.permissions.to_ceiling_dict(source="cron")
-    execution = execution_changes(arguments, creating=True)
+    execution, execution_note = execution_changes(arguments, creating=True)
     await _check_watch(
         cron_service,
         watch,
@@ -603,6 +603,8 @@ async def _handle_create(
         actor="tool",
     )
     notes = [note] if note else []
+    if execution_note:
+        notes.append(execution_note)
     if delivery_note:
         notes.append(delivery_note)
     if paused:
@@ -666,7 +668,10 @@ async def _handle_update(
     was_webhook = stored.schedule_type == "webhook"
     notes = [note] if note else []
     updates: dict[str, Any] = {}
-    updates.update(execution_changes(arguments, creating=False))
+    execution, execution_note = execution_changes(arguments, creating=False)
+    updates.update(execution)
+    if execution_note:
+        notes.append(execution_note)
     if "target" in arguments:
         updates["agent_id"], updates["project_id"] = _target_agent(context, arguments["target"])
     for name in ("name", "prompt", "notification_policy"):

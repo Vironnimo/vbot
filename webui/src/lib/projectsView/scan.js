@@ -76,7 +76,8 @@ export function projectTeam(scan) {
     ),
     // The provenance-aware resolved values, one entry per run field:
     // `{ value, source }`. A null value means "not configured" (model) or
-    // "provider default" (sampling/thinking); a null source means no tier won.
+    // "provider default" (sampling); thinking_effort always resolves to a level.
+    // A null source means no tier won.
     effective: normalizeEffective(member?.effective),
   }));
 }

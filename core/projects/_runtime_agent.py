@@ -61,8 +61,8 @@ class RuntimeAgent(Protocol):
       config agent, the model chain has already run; never empty).
     - ``fallback_models`` — ordered fallback chain (empty for a config agent in v1).
     - ``workspace`` — identity/memory home; **empty** for a config agent.
-    - ``temperature`` / ``top_p`` / ``thinking_effort`` — run knobs (``None`` leaves
-      them to the Provider).
+    - ``temperature`` / ``top_p`` — sampling knobs (``None`` leaves them to the
+      Provider); ``thinking_effort`` — resolved reasoning effort level.
     - ``tool_access`` — explicit Tool Access Policy; ``allowed_skills`` remains
       an allow-list and ``tools`` carries optional Tool-owned settings (for a
       config agent, Project-derived).
@@ -443,8 +443,9 @@ class ConfigAgent:
     source_path: Path
     source: str
     # Resolved through the chain (agent → project default → global default);
-    # ``temperature``, ``top_p`` and ``thinking_effort`` carry the first tier that
-    # delivered, or ``None`` when all tiers fell through → the provider default.
+    # ``temperature`` and ``top_p`` carry the first tier that delivered (or
+    # ``None`` for the Provider default), while ``thinking_effort`` falls back
+    # to the shipped default level.
     project_id: str | None = None
     top_p: float | None = None
     thinking_effort: str | None = None

@@ -698,8 +698,7 @@ def _validate_override_value(
 
     ``model`` reuses the ``/model`` usable-model gate (configured in this instance +
     any pinned connection allowed); ``temperature`` / ``top_p`` / ``thinking_effort`` reuse the
-    canonical agent field validators (``""`` thinking effort forces the provider
-    default). ``None`` is never a valid override value — clearing is
+    canonical agent field validators. ``None`` is never a valid override value — clearing is
     ``project.clear_override``.
     """
     if field == "model":
@@ -949,8 +948,8 @@ def _validate_default_top_p(value: Any) -> float | None:
 def _validate_default_thinking_effort(value: Any) -> str | None:
     """Validate the optional project-default thinking effort (null = no default).
 
-    Delegates to the canonical ``core.settings`` rule, which accepts ``""`` as the
-    explicit "provider default" value; wraps its error as ``invalid_request``.
+    Delegates to the canonical ``core.settings`` rule and wraps its error as
+    ``invalid_request``.
     """
     try:
         return validate_thinking_effort(
