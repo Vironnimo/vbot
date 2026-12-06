@@ -73,13 +73,18 @@ async def _call(
         ),
         ({"plan": ["Ship"], "explanation": 42}, "explanation"),
         ({"plan": ["Ship"], "explanation": {"reason": "Starting"}}, "explanation"),
-        ({"plan": ["Ship"], "explanation": {}}, "explanation"),
     ],
 )
 async def test_update_plan_reports_progress(arguments: Any, expected: str) -> None:
     ok, text, _ = await _call(arguments)
 
     assert ok and expected in text
+
+
+@pytest.mark.parametrize("placeholder", [None, "", " <none> ", {}, []])
+async def test_empty_explanation_adds_no_instruction(placeholder: Any) -> None:
+    ok, text, _ = await _call({"plan": ["Ship"], "explanation": placeholder})
+    assert ok and "0 of 1 steps" in text and "explanation" not in text
 
 
 class _Sessions:

@@ -16,7 +16,12 @@ from typing import TYPE_CHECKING, Any, Final
 
 from core.sessions import SessionAddress
 from core.tools._argument_repair import coerce_boolean
-from core.tools.call_syntax import SpellingAliases, normalize_call_arguments, spelling
+from core.tools.call_syntax import (
+    SpellingAliases,
+    is_placeholder,
+    normalize_call_arguments,
+    spelling,
+)
 from core.tools.contracts import ToolContractError, compile_tool_contract, decode_json_argument
 from core.tools.tools import (
     JsonObject,
@@ -323,7 +328,9 @@ def _normalize(arguments: Any) -> Any:
             "plan": read_plan,
             "merge": read_merge,
             # Only the presence of an explanation affects the result.
-            "explanation": lambda _: True,
+            "explanation": lambda value: (
+                None if is_placeholder(value) or value in ({}, []) else True
+            ),
         },
         wrapping_fields=("plan",),
     )

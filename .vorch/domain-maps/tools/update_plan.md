@@ -61,7 +61,7 @@ work will wake the Agent, and keeps an open plan visible after a Compaction
 Results: `Plan updated: <done> of <n> steps completed.`, `Plan updated: all
 steps completed.`, or `Plan cleared.` for an empty plan. Steps left out as
 cancelled are named: `Left out as cancelled: "<step>".` An unadvertised
-`explanation` (Codex) accepts any value and the result for a supplied explanation adds `explanation has no
+`explanation` (Codex) is omitted when empty or a placeholder. A meaningful value adds `explanation has no
 effect; tell the user in your reply.`
 
 Tolerance (`argument_normalizer`, `call_syntax.normalize_call_arguments`):
@@ -129,7 +129,7 @@ definition keeps what a call does.
 | `Step <n> contains another plan.` | A mixed step and plan has two plausible readings; storing only the outer step would lose the inner steps (F3). |
 | Refusals of conflicting status fields, invalid completion flags or supplied result fields | A guessed status can close unfinished work. A cancellation claim in the result must agree with the steps actually removed. The refusal gives the field to correct (F3, F5). |
 | `Left out as cancelled: "<step>".` | Reports the interpretation of a cancelled status, so the Agent knows the step is gone rather than open. |
-| `explanation has no effect; tell the user in your reply.` | Codex-trained Models send `explanation`; the note keeps them from assuming the user saw it. |
+| `explanation has no effect; tell the user in your reply.` | Codex-trained Models send `explanation`; the note keeps them from assuming the user saw their explanation. An empty field gives them nothing to relay. |
 | Refusals start `Nothing was changed.` and name the step and the valid statuses | Gives the repair in one round trip (F5). |
 | `update_plan has no merge: send every step of the plan with its status, also the steps that did not change.` | Cursor-trained Models send only changed items with `merge: true`; the refusal names the whole-plan call instead (F3, F5). |
 | Open-steps note and post-Compaction plan note (`chat/agent-facing-text.md`) | Owned by Chat; their reasons are there. |
