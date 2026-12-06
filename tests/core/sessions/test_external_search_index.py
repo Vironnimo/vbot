@@ -366,6 +366,51 @@ def test_incremental_write_cannot_certify_corrupted_existing_rank_totals(tmp_pat
         assert hits.method == "fts" and len(hits.hits) == 2
 
 
+@pytest.mark.parametrize(
+    ("damage", "concurrent_repair"),
+    [("header", False), ("version", False), ("state", False), ("state", True)],
+)
+def test_explicit_verification_schedules_repair_of_unreadable_metadata(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damage: str, concurrent_repair: bool
+) -> None:
+    with closing(ChatSessionManager(tmp_path)) as sessions:
+        source = ChatMessage.user("needle canonical posting")
+        sessions.create("agent", session_id="search").append(source)
+        sessions._store.reconcile_search()
+        original = sessions.fts_health()
+        path = _store_fts.search_index_path(sessions.database.path)
+        if damage == "header":
+            path.write_bytes(b"not a database")
+        else:
+            with closing(sqlite3.connect(path)) as connection, connection:
+                if damage == "version":
+                    connection.execute(
+                        "UPDATE kernel_meta SET value = '0' WHERE key = 'projection_version'"
+                    )
+                else:
+                    connection.execute("UPDATE search_projection SET state_json = '['")
+
+        scheduled = []
+        monkeypatch.setattr(_store_fts.SearchIndex, "kick", lambda index: scheduled.append(index))
+        damaged = sessions.fts_health()
+        assert damaged.state == "degraded" and damaged.generation is None
+        [worker] = scheduled
+        replacement = None
+        if concurrent_repair:
+            with closing(ChatSessionManager(tmp_path)) as other:
+                other._store.reconcile_search()
+                replacement = other.fts_health().generation
+                assert replacement is not None
+        worker.reconcile()
+
+        repaired = sessions.fts_health()
+        assert repaired.available and repaired.generation != original.generation
+        if replacement is not None:
+            assert repaired.generation == replacement
+        search = _search(sessions, "needle")
+        assert search.method == "fts" and [hit.message_id for hit in search.hits] == [source.id]
+
+
 @pytest.mark.parametrize("error_code", [sqlite3.SQLITE_BUSY, sqlite3.SQLITE_FULL])
 def test_unavailable_posting_verification_does_not_invalidate_the_index(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error_code: int
@@ -384,7 +429,10 @@ def test_unavailable_posting_verification_does_not_invalidate_the_index(
             return original(connection, vocabulary)
 
         monkeypatch.setattr(_search_postings, "_postings", unavailable)
+        scheduled = []
+        monkeypatch.setattr(_store_fts.SearchIndex, "kick", lambda index: scheduled.append(index))
         assert sessions.fts_health().state == "unavailable"
+        assert not scheduled
         search = _search(sessions, "needle")
         assert search.method == "fts" and [hit.message_id for hit in search.hits] == [source.id]
 

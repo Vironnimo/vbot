@@ -177,7 +177,9 @@ def _read_projection(connection: sqlite3.Connection, *, schema: str = "main") ->
         state = _Projection(**json.loads(row[0]))
         if (
             type(state.has_trigram) is not bool
+            or not isinstance(state.generation, str)
             or not state.generation
+            or not isinstance(state.history_id, str)
             or not state.history_id
             or not all(
                 type(value) is int and value >= 0
@@ -611,10 +613,23 @@ def fts_health(
                 target_high_water=source.revision,
             )
         with closing(connect_tracked(path, readonly=True, timeout=0)) as derived:
-            derived.execute("BEGIN")
-            if not _index_format(derived, "main"):
-                return FtsHealth("unavailable", "Session search index format is unsupported")
-            state = _read_projection(derived)
+            try:
+                derived.execute("BEGIN")
+                if not _index_format(derived, "main"):
+                    return FtsHealth(
+                        "degraded",
+                        "Session search index format is unsupported",
+                        target_high_water=source.revision,
+                    )
+                state = _read_projection(derived)
+            except (sqlite3.Error, DatabaseError) as exc:
+                if projection_failure(exc) != "rebuild":
+                    raise
+                return FtsHealth(
+                    "degraded",
+                    "Session search index metadata is damaged",
+                    target_high_water=source.revision,
+                )
             if state is None:
                 return FtsHealth(
                     "rebuilding", "Session search is building", target_high_water=source.revision
