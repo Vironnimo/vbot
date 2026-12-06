@@ -171,79 +171,6 @@
   white-space: nowrap;
 }
 
-/* ── Model settings (an Agent's page, Settings → Skill maintenance) ─────── */
-
-.agent-model-settings .agent-model-settings__dropdown {
-  width: 100%;
-}
-
-.agent-model-settings__thinking-list {
-  max-height: 280px;
-  overflow-y: auto;
-}
-
-/* The fallback chain grows downward; its label stays at the top. */
-.agent-model-settings > .agent-model-settings__fallbacks {
-  align-items: start;
-}
-
-/* The fallback chain stacks its entries in the control column. */
-.agent-model-settings .agent-model-settings__fallback-list {
-  flex-direction: column;
-  align-items: stretch;
-  gap: 8px;
-}
-
-.agent-model-settings .agent-model-settings__fallback-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0;
-}
-
-.agent-model-settings
-  .agent-model-settings__fallback-row
-  > .searchable-dropdown {
-  min-width: 0;
-  flex: 1;
-}
-
-.agent-model-settings .agent-model-settings__fallback-remove,
-.agent-model-settings .agent-model-settings__fallback-add {
-  border: 1px solid var(--border);
-  border-radius: var(--r-md);
-  color: var(--text-med);
-  background: transparent;
-  cursor: pointer;
-}
-
-/* The remove button carries only the × glyph, so its size stays literal. */
-.agent-model-settings .agent-model-settings__fallback-remove {
-  flex: none;
-  width: 28px;
-  height: 28px;
-  font-size: 14px;
-  line-height: 1;
-}
-
-.agent-model-settings .agent-model-settings__fallback-remove:hover {
-  border-color: var(--red);
-  color: var(--red);
-}
-
-.agent-model-settings .agent-model-settings__fallback-add {
-  align-self: flex-end;
-  padding: 5px 10px;
-  font-size: var(--fs-body-sm);
-  white-space: nowrap;
-}
-
-.agent-model-settings .agent-model-settings__fallback-add:hover {
-  border-color: var(--border-2);
-  color: var(--text-hi);
-  background: var(--surface-3);
-}
-
 /* An input with its action (Change ID, Set to default) on one line. */
 .agents-view .agents-view__field-with-action {
   display: flex;
@@ -391,7 +318,6 @@
 }
 
 @media (max-width: 640px) {
-  .agent-model-settings .agent-model-settings__fallback-add,
   .agents-view .agent-defaults-fallbacks .settings-view__fallback-add {
     align-self: flex-start;
   }

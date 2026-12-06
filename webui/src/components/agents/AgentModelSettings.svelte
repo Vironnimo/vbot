@@ -5,6 +5,7 @@
   // what it inherits (`inheritSource`/`inheritDisplayValue` read the Agent's
   // `effective` block). An Agent's page and the Librarian's Settings panel
   // both use it; `idPrefix` keeps their element ids apart.
+  import '../../styles/agentModelSettings.css';
   import { t } from '$lib/i18n.js';
   import {
     reasoningForModelValue,
