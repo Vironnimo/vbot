@@ -29,7 +29,9 @@ def test_deploy_builds_and_passes_the_package_the_installed_updater_supports(
     exit_code: int,
     split: bool,
 ) -> None:
-    install = Installation(tmp_path / "install", "desktop-client", None, None, None)
+    install = Installation(
+        tmp_path / "install", "server", "127.0.0.1", 22332, str(tmp_path / "data")
+    )
     active = install.version("v1_abcdefabcdef")
     active.mkdir(parents=True)
     manifest = {} if installed_protocol is None else {"split_package_protocol": installed_protocol}
@@ -40,9 +42,9 @@ def test_deploy_builds_and_passes_the_package_the_installed_updater_supports(
     source = work / "source"
     output = work / "build"
     artifacts = output / "artifacts"
-    full_archive = artifacts / "vbot-windows-x86_64-desktop-client.zip"
-    app_part = artifacts / "vbot-windows-x86_64-desktop-client-app.zip"
-    runtime_part = artifacts / "vbot-windows-x86_64-desktop-client-runtime.zip"
+    full_archive = artifacts / "vbot-windows-x86_64-server.zip"
+    app_part = artifacts / "vbot-windows-x86_64-server-app.zip"
+    runtime_part = artifacts / "vbot-windows-x86_64-server-runtime.zip"
     produced = {app_part, runtime_part} if split else {full_archive}
 
     def export_head(destination: Path) -> None:
@@ -61,10 +63,14 @@ def test_deploy_builds_and_passes_the_package_the_installed_updater_supports(
 
     update_calls = []
 
-    def update(command: list[str], *, cwd: Path, check: bool) -> subprocess.CompletedProcess[str]:
+    def update(
+        command: list[str], *, cwd: Path, check: bool, env: dict[str, str]
+    ) -> subprocess.CompletedProcess[str]:
         args = [str(install.root / "vBot.exe"), "update", "--package"]
         assert command == [*args, str(app_part if split else full_archive)]
         assert cwd == Path.home() and not check
+        assert "VBOT_UPDATE_HANDOFF" not in env
+        assert env["VBOT_TEST_OTHER_ENVIRONMENT_VARIABLE"] == "preserved"
         assert set(artifacts.iterdir()) == produced
         update_calls.append(command)
         return subprocess.CompletedProcess(command, exit_code)
@@ -74,9 +80,12 @@ def test_deploy_builds_and_passes_the_package_the_installed_updater_supports(
     monkeypatch.setattr(deploy_local, "_committed_revision", lambda: "f" * 40)
     monkeypatch.setattr(deploy_local, "_export_head", export_head)
     monkeypatch.setattr(deploy_local, "_git", lambda *_: "2026-12-05T13:00:00+00:00\n")
+    monkeypatch.setattr(deploy_local, "_build_webui", lambda _: None)
     monkeypatch.setattr(deploy_local, "_run", build)
     monkeypatch.setattr(deploy_local, "confinement_warning", lambda: None)
     monkeypatch.setattr(deploy_local.subprocess, "run", update)
+    monkeypatch.setenv("VBOT_UPDATE_HANDOFF", "inherited-handoff")
+    monkeypatch.setenv("VBOT_TEST_OTHER_ENVIRONMENT_VARIABLE", "preserved")
 
     assert deploy_local.deploy(install.root, keep_build=keep_build) == exit_code
     assert len(update_calls) == 1
