@@ -155,7 +155,8 @@
 .skills-rows {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  padding: 4px 6px;
+  /* Row text lines up with the toolbar above (`--s-group-inset`). */
+  padding: 4px calc(var(--s-group-inset) - 9px);
 }
 .skills-row {
   display: flex;

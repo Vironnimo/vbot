@@ -189,5 +189,6 @@
     align-items: center;
     gap: 6px;
     margin: -4px 0 0;
+    padding-inline: var(--s-group-inset);
   }
 </style>

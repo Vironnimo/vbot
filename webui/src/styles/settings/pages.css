@@ -26,14 +26,14 @@
    in keyboard order. */
 .settings-section-heading {
   /* Leaves room for the save state on this line. */
-  padding-right: 96px;
+  padding-right: calc(96px + var(--s-group-inset));
 }
 .settings-editor:has(> .settings-section-heading)
   > .settings-editor-body
   > .s-footer {
   position: absolute;
   top: 0;
-  right: 0;
+  right: var(--s-group-inset);
   display: flex;
   align-items: center;
   height: 32px;

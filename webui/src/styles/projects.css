@@ -208,7 +208,8 @@
   align-items: center;
   gap: 8px;
   min-height: 44px;
-  padding: 6px 14px 6px 10px;
+  /* The path starts where the rows' text starts (`--s-group-inset`). */
+  padding: 6px 14px 6px calc(var(--s-group-inset) - 1px);
 }
 
 .projects-view .projects-file-row + .projects-file-row {

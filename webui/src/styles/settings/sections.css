@@ -12,7 +12,34 @@
    - More of the same topic opens inside the group through a disclosure row
      (`.s-disclosure`, `.s-disclosure-row`), never as a nested card.
    - A section's save state or single quiet action sits on its heading line
-     (`.s-section__aside`), not on a row of its own. */
+     (`.s-section__aside`), not on a row of its own.
+   - Headings and the context lines above a group (section heading and
+     description, sub-heading, group toolbar) are inset by `--s-group-inset`,
+     so their text starts where the rows' text starts inside the rounded
+     group instead of at its outer edge. */
+:root {
+  /* The group's border plus its row padding. */
+  --s-group-inset: 19px;
+}
+
+@media (max-width: 640px) {
+  :root {
+    --s-group-inset: 15px;
+  }
+}
+
+.s-section__head,
+.s-section__desc,
+.s-subhead,
+.s-group-toolbar {
+  padding-inline: var(--s-group-inset);
+}
+
+/* Inside a group the rows already inset their content. */
+.s-group :is(.s-section__head, .s-section__desc, .s-subhead, .s-group-toolbar) {
+  padding-inline: 0;
+}
+
 .s-section {
   position: relative;
   min-width: 0;
@@ -68,13 +95,13 @@
    it moves onto the heading line and stays after the fields in keyboard
    order. (Settings pages place it the same way in pages.css.) */
 .s-section:has(> .s-section__body > .s-footer) > .s-section__head {
-  padding-right: 96px;
+  padding-right: calc(96px + var(--s-group-inset));
 }
 
 .s-section > .s-section__body > .s-footer {
   position: absolute;
   top: 0;
-  right: 0;
+  right: var(--s-group-inset);
   display: flex;
   align-items: center;
   height: 32px;
