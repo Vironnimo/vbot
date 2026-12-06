@@ -38,6 +38,7 @@ from cli.application.state import (
 )
 from core.utils import changelog
 from core.utils.timestamps import format_canonical_timestamp, parse_timestamp
+from core.utils.tls import ssl_context_for
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -393,7 +394,10 @@ def _check_channel(
         import httpx
 
         with httpx.Client(
-            timeout=_TIMEOUT_SECONDS, follow_redirects=True, trust_env=False
+            timeout=_TIMEOUT_SECONDS,
+            follow_redirects=True,
+            trust_env=False,
+            verify=ssl_context_for(install.download_base),
         ) as owned:
             return _check_channel(install, owned, version=version)
     base: str | None = None

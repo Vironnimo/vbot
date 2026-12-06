@@ -18,9 +18,11 @@ _HTTPX_CONSTRUCTORS = frozenset({"AsyncClient", "Client", "AsyncHTTPTransport", 
 _SERVER_SOURCE_ROOTS = ("core", "server", "resources/extensions")
 
 
-def _server_modules(marker: str) -> list[tuple[str, ast.Module]]:
+def _modules(
+    marker: str, roots: tuple[str, ...] = _SERVER_SOURCE_ROOTS
+) -> list[tuple[str, ast.Module]]:
     modules: list[tuple[str, ast.Module]] = []
-    for package in _SERVER_SOURCE_ROOTS:
+    for package in roots:
         for source_path in (_REPO_ROOT / package).rglob("*.py"):
             source = source_path.read_text(encoding="utf-8")
             if marker not in source:
@@ -134,7 +136,7 @@ def test_prewarm_builds_and_imports_off_the_calling_thread_once(
     assert tls.shared_ssl_context() is context
 
 
-def test_every_server_httpx_client_uses_an_explicit_tls_context() -> None:
+def test_every_server_and_cli_httpx_client_uses_an_explicit_tls_context() -> None:
     """A bare httpx client re-parses the CA bundle, blocking the Event Loop per client.
 
     ``httpx2`` (the MCP SDK's client) would instead verify through the system trust
@@ -144,7 +146,7 @@ def test_every_server_httpx_client_uses_an_explicit_tls_context() -> None:
     ``verify``.
     """
     missing: list[str] = []
-    for relative, tree in _server_modules("httpx"):
+    for relative, tree in _modules("httpx", (*_SERVER_SOURCE_ROOTS, "cli")):
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
                 continue
@@ -156,6 +158,14 @@ def test_every_server_httpx_client_uses_an_explicit_tls_context() -> None:
             keywords = {keyword.arg: keyword.value for keyword in node.keywords}
             if "verify" in keywords or isinstance(keywords.get("transport"), ast.Call):
                 continue
+            if relative.startswith("cli/") and any(
+                keyword.arg is None
+                and isinstance(keyword.value, ast.Call)
+                and isinstance(keyword.value.func, ast.Name)
+                and keyword.value.func.id == "http_options"
+                for keyword in node.keywords
+            ):
+                continue  # The shared CLI target options supply verify.
             missing.append(f"{relative}:{node.lineno}")
 
     assert missing == []
@@ -164,7 +174,7 @@ def test_every_server_httpx_client_uses_an_explicit_tls_context() -> None:
 def test_every_server_websocket_connection_passes_a_tls_context() -> None:
     """websockets builds a fresh default context per ``wss://`` connection without ``ssl``."""
     missing: list[str] = []
-    for relative, tree in _server_modules("websockets.asyncio.client"):
+    for relative, tree in _modules("websockets.asyncio.client"):
         connect_names = {
             alias.asname or alias.name
             for node in ast.walk(tree)
