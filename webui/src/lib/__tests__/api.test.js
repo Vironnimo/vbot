@@ -185,23 +185,26 @@ describe('rpc()', () => {
 // label) and the params it sends, and the result it resolves to.
 describe('RPC wrappers', () => {
   it('applies roster defaults without replacing an explicit Agent selection', async () => {
-    const shared = { mode: 'selected', allowed: ['read'] };
+    const firstAccess = { mode: 'selected', allowed: ['read'] };
     const own = { mode: 'selected', allowed: ['bash'] };
     const defaults = {
-      tool_access_default: shared,
-      allowed_skills_default: ['*'],
       tool_loading_default: { on_demand: true },
       permission_rules_default: null,
     };
     const fetch = rpcFetch({
       defaults,
       agents: [
-        { id: 'one', config: {} },
+        {
+          id: 'one',
+          tool_access: firstAccess,
+          allowed_skills: ['*'],
+          config: { tool_access: firstAccess, allowed_skills: ['*'] },
+        },
         {
           id: 'two',
           tool_access: own,
           allowed_skills: [],
-          config: { tool_access: own },
+          config: { tool_access: own, allowed_skills: [] },
         },
       ],
       order_revision: 4,
@@ -211,15 +214,36 @@ describe('RPC wrappers', () => {
     expect(roster.order_revision).toBe(4);
     expect(roster.agents[0]).toMatchObject({
       ...defaults,
-      tool_access: shared,
+      tool_access: firstAccess,
       allowed_skills: ['*'],
-      config: {},
+      config: { tool_access: firstAccess, allowed_skills: ['*'] },
     });
     expect(roster.agents[1]).toMatchObject({
       ...defaults,
       tool_access: own,
       allowed_skills: [],
-      config: { tool_access: own },
+      config: { tool_access: own, allowed_skills: [] },
+    });
+  });
+
+  it('sends agent.apply_access_defaults with selected ids and template values', async () => {
+    const fetch = rpcFetch({ updated: ['alpha'], unchanged: ['beta'] });
+    const result = await api.applyAgentAccessDefaults(
+      {
+        agentIds: ['alpha', 'beta'],
+        toolAccess: { mode: 'selected', allowed: ['read'] },
+        allowedSkills: ['*'],
+      },
+      { fetch },
+    );
+    expect(result).toEqual({ updated: ['alpha'], unchanged: ['beta'] });
+    expect(JSON.parse(fetch.mock.calls[0][1].body)).toMatchObject({
+      method: 'agent.apply_access_defaults',
+      params: {
+        agent_ids: ['alpha', 'beta'],
+        tool_access: { mode: 'selected', allowed: ['read'] },
+        allowed_skills: ['*'],
+      },
     });
   });
 

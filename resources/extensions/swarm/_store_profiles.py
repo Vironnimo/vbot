@@ -43,6 +43,68 @@ from ._store_values import (
 )
 
 
+def _has_unmigrated_access(db: SwarmDatabase) -> bool:
+    """Whether any saved profile or Swarm snapshot lacks ``tool_access`` or ``allowed_skills``."""
+    with db._read() as connection:
+        profile_rows = connection.execute("SELECT payload FROM profiles").fetchall()
+        for row in profile_rows:
+            payload = _load(row["payload"])
+            if "tool_access" not in payload or "allowed_skills" not in payload:
+                return True
+        swarm_rows = connection.execute("SELECT profile_snapshot FROM swarms").fetchall()
+        for row in swarm_rows:
+            snapshot = _load(row["profile_snapshot"])
+            if "tool_access" not in snapshot or "allowed_skills" not in snapshot:
+                return True
+    return False
+
+
+def _migrate_inherited_access(
+    db: SwarmDatabase, tool_access: Json, allowed_skills: list[str]
+) -> int:
+    """Stamp ``tool_access`` and ``allowed_skills`` onto rows saved without them.
+
+    Idempotent: rows that already persist both keys stay untouched. Returns the
+    number of updated rows across profiles and Swarm snapshots.
+    """
+
+    def operation(connection: sqlite3.Connection) -> int:
+        updated = 0
+        for row in connection.execute("SELECT id, payload FROM profiles").fetchall():
+            payload = _load(row["payload"])
+            changed = False
+            if "tool_access" not in payload:
+                payload["tool_access"] = _copy(tool_access)
+                changed = True
+            if "allowed_skills" not in payload:
+                payload["allowed_skills"] = list(allowed_skills)
+                changed = True
+            if changed:
+                connection.execute(
+                    "UPDATE profiles SET payload = ? WHERE id = ?",
+                    (_dump(payload), row["id"]),
+                )
+                updated += 1
+        for row in connection.execute("SELECT id, profile_snapshot FROM swarms").fetchall():
+            snapshot = _load(row["profile_snapshot"])
+            changed = False
+            if "tool_access" not in snapshot:
+                snapshot["tool_access"] = _copy(tool_access)
+                changed = True
+            if "allowed_skills" not in snapshot:
+                snapshot["allowed_skills"] = list(allowed_skills)
+                changed = True
+            if changed:
+                connection.execute(
+                    "UPDATE swarms SET profile_snapshot = ? WHERE id = ?",
+                    (_dump(snapshot), row["id"]),
+                )
+                updated += 1
+        return updated
+
+    return db._write(operation)
+
+
 def _save_profile(
     db: SwarmDatabase, profile: Json, expected_revision: int | None, automatic_slug: bool = False
 ) -> Json:

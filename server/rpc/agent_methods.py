@@ -44,6 +44,7 @@ from core.tools.availability import (
 from core.tools.tool_loading import normalize_tool_loading
 from core.utils.context_commands import normalize_context_commands
 from core.utils.logging import get_logger
+from server.access import ACCESS_DENIED, current_principal
 from server.events import (
     RESOURCE_KIND_AGENTS,
     RESOURCE_KIND_CHANNELS,
@@ -152,10 +153,6 @@ def _agent_list_response(state: Any, listing: Any, *, compact: bool = False) -> 
             row = {field: value for field, value in row.items() if value is not None}
             config = row["config"]
             row["config"] = {field: value for field, value in config.items() if value is not None}
-            if row["tool_access"] == inherited["tool_access_default"]:
-                del row["tool_access"]
-            if row["allowed_skills"] == inherited["allowed_skills_default"]:
-                del row["allowed_skills"]
             if not row["custom_system_prompt_enabled"]:
                 del row["custom_system_prompt_enabled"]
         rows.append(row)
@@ -402,6 +399,56 @@ async def _update_agent(state: Any, params: JsonObject) -> JsonObject:
             ",".join(changed_fields),
         )
     return response
+
+
+async def _apply_access_defaults(state: Any, params: JsonObject) -> JsonObject:
+    """Stamp Tool access and/or Skills onto selected personal Identity Agents."""
+    if current_principal() is None:
+        raise RpcError(
+            ACCESS_DENIED,
+            "Applying shared Tool and Skill defaults requires a request from a signed-in client",
+        )
+    return await _apply_access_defaults_guarded(state, params)
+
+
+@_guard_agent_lifecycle
+async def _apply_access_defaults_guarded(state: Any, params: JsonObject) -> JsonObject:
+    _reject_unsupported(
+        params,
+        frozenset({"agent_ids", "tool_access", "allowed_skills"}),
+        "agent.apply_access_defaults",
+    )
+    agent_ids = _validate_string_list("agent_ids", params.get("agent_ids"))
+    if not agent_ids:
+        raise RpcError(RPC_ERROR_INVALID_REQUEST, "params.agent_ids must not be empty")
+    tool_access = (
+        _validate_agent_field(state, "tool_access", params["tool_access"])
+        if "tool_access" in params
+        else None
+    )
+    allowed_skills = (
+        _validate_agent_field(state, "allowed_skills", params["allowed_skills"])
+        if "allowed_skills" in params
+        else None
+    )
+
+    def apply() -> tuple[list[str], list[str]]:
+        updated_ids, unchanged_ids, _ = state.runtime.agents.apply_access_defaults(
+            agent_ids,
+            tool_access=tool_access,
+            allowed_skills=allowed_skills,
+        )
+        return updated_ids, unchanged_ids
+
+    updated_ids, unchanged_ids = await _run_agent_operation(state, apply)
+    if updated_ids:
+        publish_resource_changed(state, RESOURCE_KIND_AGENTS)
+        _LOGGER.info(
+            "Applied Tool and Skill defaults to %d Agent(s) (agents=%s)",
+            len(updated_ids),
+            ",".join(updated_ids),
+        )
+    return {"updated": updated_ids, "unchanged": unchanged_ids}
 
 
 @_guard_agent_lifecycle
@@ -682,10 +729,9 @@ def _validate_agent_field(state: Any, key: str, value: Any) -> Any:
         return _validate_thinking_effort(value, allow_none=True)
     if key == "memory_prompt_mode":
         return _validate_memory_prompt_mode(value)
-    if key in {"tool_access", "allowed_skills"} and value is None:
-        # Leaves the field to the shared default (``defaults.agent``).
-        return None
     if key == "tool_access":
+        if value is None:
+            raise RpcError(RPC_ERROR_INVALID_REQUEST, "params.tool_access must be an object")
         try:
             return normalize_tool_access(value)
         except ValueError as exc:
@@ -828,6 +874,7 @@ def method_handlers() -> dict[str, RpcMethodHandler]:
         "agent.soul.set": _set_agent_soul,
         "agent.create": guard_profile_assignment(_create_agent),
         "agent.update": guard_profile_assignment(_update_agent),
+        "agent.apply_access_defaults": _apply_access_defaults,
         "agent.rename": _rename_agent,
         "agent.delete": _delete_agent,
     }

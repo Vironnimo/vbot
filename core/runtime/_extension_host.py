@@ -1166,10 +1166,11 @@ class ExtensionHostFactory:
         }
 
     def _inherited_agent_defaults(self) -> dict[str, Any]:
-        """Return the Tool access, Skills and thinking effort an Agent inherits while it sets none.
+        """Return the Agent default template values and live default thinking effort.
 
-        The effective shared defaults (``defaults.agent``), read on every call, so an
-        Extension resolving such an Agent follows later changes. Tool names no
+        ``tool_access`` and ``allowed_skills`` are the starting template values for
+        newly created Agents and Swarm profiles (``defaults.agent``);
+        ``thinking_effort`` remains the live shared default. Tool names no
         registered Tool has are left out: they grant and deny nothing.
         """
         defaults = self.agent_resolver.agent_defaults()

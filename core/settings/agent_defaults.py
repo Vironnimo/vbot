@@ -528,8 +528,8 @@ _AGENT_DEFAULT_SPECS: dict[str, AgentDefaultSpec] = {
         kind=KIND_TOOL_ACCESS,
         value_type="object",
         description=(
-            "Default Tool access {mode, allowed, denied} of every Agent that sets none "
-            "itself. Unset gives vBot's working set of Tools."
+            "Starting Tool access {mode, allowed, denied} for newly created Agents. "
+            "Unset gives vBot's working set of Tools."
         ),
         parse=_parse_tool_access,
         diagnose=_diagnose_tool_access,
@@ -540,8 +540,7 @@ _AGENT_DEFAULT_SPECS: dict[str, AgentDefaultSpec] = {
         kind=KIND_SKILL_LIST,
         value_type="array",
         description=(
-            'Default Skill names of every Agent that sets none itself; "*" allows all. '
-            "Unset allows all."
+            'Starting Skill names for newly created Agents; "*" allows all. Unset allows all.'
         ),
         parse=_parse_allowed_skills,
         diagnose=_diagnose_allowed_skills,
@@ -724,28 +723,19 @@ def bake_agent_defaults(
     tool_loading: Mapping[str, Any] | None,
     defaults: AgentDefaults,
     permission_rules: PermissionRules | None = None,
-    inherits: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
     """Compute the fields changed by baking global defaults into one agent.
 
     Mirrors the resolver's identity-branch provenance exactly: a default applies
     only when the agent's own value is empty/absent, and ``tool_loading`` fills in each
-    part (``on_demand``, ``always_loaded``) the agent does not set, and each field
-    named in ``inherits`` (``tool_access``, ``allowed_skills``) takes the default
-    whatever the agent's stand-in value is. Every applied value passes
-    through the field's storage normalizer first, so a stale or hand-edited
+    part (``on_demand``, ``always_loaded``) the agent does not set. Every applied value
+    passes through the field's storage normalizer first, so a stale or hand-edited
     settings file cannot bake an invalid chain, range, or enum into agents.
     Returns the changed fields; an empty dict means nothing changed. Shared by
     ``AgentStore._apply_defaults`` and the server test double so the baking rule
     lives in one place.
     """
     changes: dict[str, Any] = {}
-    if "tool_access" in inherits:
-        from core.tools.availability import normalize_tool_access
-
-        changes["tool_access"] = normalize_tool_access(_normalize_tool_access(defaults.tool_access))
-    if "allowed_skills" in inherits:
-        changes["allowed_skills"] = _normalize_allowed_skills(defaults.allowed_skills)
     if model == "" and defaults.model is not None:
         changes["model"] = _normalize_model_binding(defaults.model)
     if fallback_models == [] and defaults.fallback_models is not None:

@@ -61,9 +61,9 @@ def test_create_writes_agent_json_and_workspace_without_a_session(store: AgentSt
     assert data["thinking_effort"] is None
     assert data["memory_prompt_mode"] == "agent_user"
     assert data["project_memory_enabled"] is True
-    # Tool access and Skills follow the shared default until the Agent sets its own.
-    assert "tool_access" not in data
-    assert "allowed_skills" not in data
+    # New Agents stamp the effective shared template into agent.json.
+    assert data["tool_access"] == {"mode": "selected", "allowed": list(SHIPPED_AGENT_TOOLS)}
+    assert data["allowed_skills"] == ["*"]
     assert "tools" not in data
     # No exclusions is the default and is not written.
     assert "excluded_skills" not in data

@@ -31,10 +31,8 @@ describe('createAgentFormValues', () => {
       thinking_effort: '',
       memory_prompt_mode: 'agent_user',
       project_memory_enabled: true,
-      tool_access: { mode: 'all' },
-      tool_access_inherited: true,
-      allowed_skills: ['*'],
-      allowed_skills_inherited: true,
+      tool_access: null,
+      allowed_skills: null,
       excluded_skills: [],
       context_commands: '',
       tools: {},
@@ -258,7 +256,7 @@ describe('normalizeAgentForm', () => {
     });
 
     expect(result.isValid).toBe(true);
-    expect(result.payload.tool_access).toEqual({ mode: 'all' });
+    expect(result.payload).not.toHaveProperty('tool_access');
     expect(result.payload.allowed_skills).toEqual(['*']);
     expect(result.payload).not.toHaveProperty('allowed_tools');
   });
@@ -325,46 +323,31 @@ describe('normalizeAgentForm', () => {
     });
   });
 
-  it('leaves Tool access and Skills to the shared default until the Agent sets its own', () => {
-    // A new Agent sends null for both: the server leaves them to the default.
-    expect(
-      normalizeAgentForm(createAgentFormValues({ id: 'coder' })).payload,
-    ).toMatchObject({ tool_access: null, allowed_skills: null });
+  it('omits Tool access and Skills on create so the server seeds them, and sends own edits', () => {
+    const createPayload = normalizeAgentForm(
+      createAgentFormValues({ id: 'coder' }),
+    ).payload;
+    expect(createPayload).not.toHaveProperty('tool_access');
+    expect(createPayload).not.toHaveProperty('allowed_skills');
 
-    const inheriting = createAgentFormValues({
+    const own = createAgentFormValues({
       id: 'coder',
       tool_access: { mode: 'selected', allowed: ['read'] },
       allowed_skills: ['*'],
-      config: { tool_access: null, allowed_skills: null },
-    });
-    expect(inheriting).toMatchObject({
-      tool_access: { mode: 'selected', allowed: ['read'] },
-      tool_access_inherited: true,
-      allowed_skills_inherited: true,
     });
     const edit = (initialValues, change) =>
       normalizeAgentForm(
         { ...initialValues, ...change },
         { mode: AGENT_FORM_MODE_EDIT, initialValues },
       ).payload;
-    expect(edit(inheriting, {})).toEqual({ id: 'coder' });
-    expect(
-      edit(inheriting, {
-        tool_access: { mode: 'all' },
-        tool_access_inherited: false,
-      }),
-    ).toEqual({ id: 'coder', tool_access: { mode: 'all' } });
-
-    // Choosing the shared default again sends null.
-    const own = createAgentFormValues({
+    expect(edit(own, {})).toEqual({ id: 'coder' });
+    expect(edit(own, { tool_access: { mode: 'all' } })).toEqual({
+      id: 'coder',
+      tool_access: { mode: 'all' },
+    });
+    expect(edit(own, { allowed_skills: ['debugging'] })).toEqual({
       id: 'coder',
       allowed_skills: ['debugging'],
-      config: { tool_access: { mode: 'all' }, allowed_skills: ['debugging'] },
-    });
-    expect(own.allowed_skills_inherited).toBe(false);
-    expect(edit(own, { allowed_skills_inherited: true })).toEqual({
-      id: 'coder',
-      allowed_skills: null,
     });
   });
 

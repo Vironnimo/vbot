@@ -48,7 +48,7 @@ class AgentProfile:
     source: str
     source_path: Path
     # An explicit Tool list; ``None`` when the definition names no Tools, which
-    # gives the shared default Tool access (``AgentResolver.default_tool_access``).
+    # uses vBot's fixed working set (``AgentResolver.default_tool_access``).
     allowed_tools: frozenset[str] | None = None
     denied_tools: frozenset[str] = frozenset()
     tool_rules: tuple[ToolRule, ...] = ()

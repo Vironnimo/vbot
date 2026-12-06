@@ -986,6 +986,21 @@
                       'tool_access',
                       'allowed_skills',
                     ])}
+                  onApplied={async (result) => {
+                    const count = Array.isArray(result?.updated)
+                      ? result.updated.length
+                      : 0;
+                    if (count > 0) {
+                      onToast({
+                        title:
+                          count === 1
+                            ? t('agents.shared.applyDoneOne')
+                            : t('agents.shared.applyDoneMany', { count }),
+                        variant: 'success',
+                      });
+                    }
+                    await loadAgents();
+                  }}
                   onError={sharedSettingsFailure}
                 />
               </div>

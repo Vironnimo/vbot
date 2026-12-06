@@ -71,14 +71,13 @@ def _override_tool_access(
 
 
 def _project_agent_tool_access(
-    project: Project, scanned: AgentProfile, inherited: ToolAccess
+    project: Project, scanned: AgentProfile, default_access: ToolAccess
 ) -> ToolAccess:
     """Return the Tool policy of one Team member.
 
     A vBot override replaces the repository-scanned Tool policy. Without one the
-    member starts from its Profile's Tools, or from ``inherited`` when its
-    definition names none: the shared default Tool access as a selection
-    (``AgentResolver.default_tool_access``), with its denials.
+    member starts from its Profile's Tools, or from ``default_access`` when its
+    definition names none (vBot's fixed working set ``SHIPPED_AGENT_TOOLS``).
     """
 
     from core.tools.availability import ToolAccess
@@ -90,8 +89,8 @@ def _project_agent_tool_access(
         return ToolAccess(mode="none")
     if scanned.allowed_tools is not None:
         return profile_tool_access(scanned, tuple(sorted(scanned.allowed_tools)))
-    access = profile_tool_access(scanned, inherited.allowed)
-    return replace(access, denied=tuple(sorted({*access.denied, *inherited.denied})))
+    access = profile_tool_access(scanned, default_access.allowed)
+    return replace(access, denied=tuple(sorted({*access.denied, *default_access.denied})))
 
 
 def _participant_tool_access(

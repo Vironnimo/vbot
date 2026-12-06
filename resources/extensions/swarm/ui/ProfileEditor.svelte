@@ -59,11 +59,50 @@
   // `${DELIVERY_ID}-${limit.id}` (DeliverySettings.svelte).
   const DELIVERY_ID = 'swarm-delivery';
   const deliveryFieldId = (limit) => `${DELIVERY_ID}-${limit.id}`;
+  function templateToolAccess(source) {
+    const raw = source?.agent_defaults?.tool_access;
+    if (!raw || typeof raw !== 'object') {
+      return { mode: 'selected', allowed: [] };
+    }
+    const denied = Array.isArray(raw.denied) ? [...raw.denied] : [];
+    if (raw.mode === 'none') {
+      return {
+        mode: 'selected',
+        allowed: [],
+        ...(denied.length ? { denied } : {}),
+      };
+    }
+    if (raw.mode === 'all') {
+      const deniedSet = new Set(denied);
+      const allowed = (source?.tools ?? [])
+        .filter(
+          (tool) =>
+            !(tool.constraints ?? []).includes('identity_agent') &&
+            tool.family !== 'swarm' &&
+            !deniedSet.has(tool.name),
+        )
+        .map((tool) => tool.name);
+      return {
+        mode: 'selected',
+        allowed,
+        ...(denied.length ? { denied } : {}),
+      };
+    }
+    return {
+      mode: 'selected',
+      allowed: Array.isArray(raw.allowed) ? [...raw.allowed] : [],
+      ...(denied.length ? { denied } : {}),
+    };
+  }
   const defaults = {
     schema_version: 1,
     name: '',
     participants: [{ model: '', count: 2, thinking_effort: '' }],
     working_directory: { kind: 'directory', path: '' },
+    tool_access: templateToolAccess(untrack(() => catalog)),
+    allowed_skills: [
+      ...(untrack(() => catalog.agent_defaults?.allowed_skills) ?? ['*']),
+    ],
     tools: {},
     ...untrack(() => catalog.prompt_defaults),
     delivery: {

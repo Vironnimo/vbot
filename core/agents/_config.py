@@ -80,7 +80,7 @@ from core.settings import (
     validate_thinking_effort,
     validate_top_p,
 )
-from core.settings.agent_defaults import validate_fallback_chain
+from core.settings.agent_defaults import shipped_agent_default, validate_fallback_chain
 from core.settings.validation import (
     COMPACTION_POLICY_SHAPE,
     validate_optional_compaction_policy,
@@ -113,9 +113,6 @@ DEFAULT_TEMPERATURE: float | None = None
 DEFAULT_THINKING_EFFORT: str | None = None
 
 DEFAULT_ALLOWED_ITEMS = ("*",)
-# The Agent fields an Agent may leave unset to inherit them from ``defaults.agent``
-# (``Agent.inherits``); every other inherited field has an empty value instead.
-INHERITABLE_AGENT_FIELDS = ("tool_access", "allowed_skills")
 
 _ALLOWLIST_WILDCARD = "*"
 
@@ -821,12 +818,16 @@ def _agent_from_dict(
             if project_memory_enabled is None
             else bool(project_memory_enabled)
         ),
-        tool_access=_validate_tool_access(data.get("tool_access")),
-        allowed_skills=_validate_allowed_items("allowed_skills", data.get("allowed_skills")),
-        inherits=frozenset(
-            name
-            for name in INHERITABLE_AGENT_FIELDS
-            if data.get(name) is None and data.get("builtin") is None
+        tool_access=_validate_tool_access(
+            data.get("tool_access")
+            if data.get("tool_access") is not None
+            else shipped_agent_default("tool_access")
+        ),
+        allowed_skills=_validate_allowed_items(
+            "allowed_skills",
+            data.get("allowed_skills")
+            if data.get("allowed_skills") is not None
+            else shipped_agent_default("allowed_skills"),
         ),
         excluded_skills=_validate_excluded_skills(data.get("excluded_skills")),
         context_commands=_validate_context_commands(data.get("context_commands")),
@@ -903,8 +904,6 @@ def _agent_document(agent: Agent, *, workspace: str) -> JsonObject:
     """Return the persisted ``agent.json`` fields of one Agent."""
     persisted = asdict(agent)
     persisted["tool_access"] = agent.tool_access.to_dict()
-    for name in persisted.pop("inherits"):
-        persisted.pop(name)
     if agent.placement is None:
         persisted.pop("placement")
     else:
@@ -1010,7 +1009,6 @@ def _apply_defaults(agent: Agent, defaults: AgentDefaults) -> Agent:
         thinking_effort=agent.thinking_effort,
         tool_loading=agent.tool_loading,
         permission_rules=agent.permission_rules,
-        inherits=agent.inherits,
         defaults=defaults,
     )
     if agent.builtin is not None:

@@ -117,13 +117,12 @@ async def test_agent_crud_round_trip(tmp_path: Path) -> None:
     assert compact_agent["config"]["temperature"] == 0.0
     assert "top_p" not in compact_agent["config"]
     assert "custom_system_prompt_enabled" not in compact_agent
-    assert "tool_access_default" not in compact_agent
+    assert "tool_access_default" not in listed
+    assert "allowed_skills_default" not in listed
     assert compact_list["defaults"] == {
         key: listed[key]
         for key in (
-            "tool_access_default",
             "tool_loading_default",
-            "allowed_skills_default",
             "permission_rules_default",
         )
     }
@@ -433,11 +432,69 @@ async def test_agent_get_reports_raw_config_and_the_effective_source(
     else:
         assert result["config"]["permission_rules"] == {"write": "scratch"}
         assert result["permission_rules"] == {**_RESTRICTED_RULES, "write": "scratch"}
-    # Without its own Tool access and Skills the Agent follows the shared default.
-    assert result["config"]["tool_access"] is None
-    assert result["config"]["allowed_skills"] is None
+    # Agents always store their own Tool access and Skills (seeded on create).
+    assert result["config"]["tool_access"] == {
+        "mode": "selected",
+        "allowed": list(SHIPPED_AGENT_TOOLS),
+    }
+    assert result["config"]["allowed_skills"] == ["*"]
     assert result["tool_access"] == {"mode": "selected", "allowed": list(SHIPPED_AGENT_TOOLS)}
     assert result["allowed_skills"] == ["*"]
+
+
+@pytest.mark.asyncio
+async def test_apply_access_defaults_updates_selected_personal_agents_only(tmp_path: Path) -> None:
+    state = _real_agent_state(tmp_path, {})
+    state.agent_delete_lock = asyncio.Lock()
+    events: list[dict[str, Any]] = []
+    state.event_bus = SimpleNamespace(
+        publish=lambda event, payload: events.append({"event": event, **payload})
+    )
+    state.runtime.agents.create("alpha", "Alpha", tool_access={"mode": "all"}, allowed_skills=["*"])
+    state.runtime.agents.create(
+        "beta",
+        "Beta",
+        tool_access={"mode": "selected", "allowed": ["read"]},
+        allowed_skills=["debugging"],
+    )
+    state.runtime.agents.ensure_builtin_agents()
+
+    # Unauthenticated / internal calls cannot bulk-apply defaults.
+    denied = await rpc_error(
+        state,
+        "agent.apply_access_defaults",
+        agent_ids=["alpha"],
+        tool_access={"mode": "selected", "allowed": ["read"]},
+        allowed_skills=["debugging"],
+    )
+    assert denied["code"] == "access_denied"
+
+    with bound_principal(HOST):
+        applied = await rpc_result(
+            state,
+            "agent.apply_access_defaults",
+            agent_ids=["alpha", "beta"],
+            tool_access={"mode": "selected", "allowed": ["read"]},
+            allowed_skills=["debugging"],
+        )
+        assert applied == {"updated": ["alpha"], "unchanged": ["beta"]}
+        assert state.runtime.agents.get("alpha").tool_access.to_dict() == {
+            "mode": "selected",
+            "allowed": ["read"],
+        }
+        assert state.runtime.agents.get("alpha").allowed_skills == ["debugging"]
+        assert len(events) == 1
+
+        # Built-in Agents are refused; null tool_access on update is refused.
+        builtin_error = await rpc_error(
+            state,
+            "agent.apply_access_defaults",
+            agent_ids=["librarian"],
+            tool_access={"mode": "all"},
+        )
+        assert builtin_error["code"] == "domain_error"
+        null_error = await rpc_error(state, "agent.update", id="alpha", tool_access=None)
+        assert null_error["code"] == "invalid_request"
 
 
 @pytest.mark.asyncio

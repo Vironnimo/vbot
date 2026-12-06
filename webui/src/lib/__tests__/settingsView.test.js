@@ -51,6 +51,7 @@ import {
   normalizeAgentDefaultsSettings,
   normalizeAgentAccessDefaultSettings,
   buildAgentAccessDefaultPayload,
+  planAgentAccessDefaultsApply,
   normalizeSessionTitleSettings,
   normalizeSubAgentSettings,
   normalizeTranscriptionAudio,
@@ -917,4 +918,74 @@ it('localizes unconfirmed subscriptions separately from API billing', () => {
   expect(describeExternalStatus(provider, 'subscription_unconfirmed')).not.toBe(
     describeExternalStatus(provider, 'api_billing'),
   );
+});
+
+it('plans Apply to Agents preview excluding built-ins, extension-owned, and unchanged Agents', () => {
+  const target = {
+    tool_access: { mode: 'selected', allowed: ['read', 'bash'] },
+    allowed_skills: ['*'],
+  };
+  const plan = planAgentAccessDefaultsApply(
+    [
+      {
+        id: 'same',
+        name: 'Same',
+        tool_access: { mode: 'selected', allowed: ['bash', 'read'] },
+        allowed_skills: ['*'],
+      },
+      {
+        id: 'diff-tools',
+        name: 'Diff Tools',
+        tool_access: { mode: 'selected', allowed: ['read', 'write'] },
+        allowed_skills: ['*'],
+      },
+      {
+        id: 'diff-both',
+        name: 'Diff Both',
+        tool_access: { mode: 'all' },
+        allowed_skills: ['debugging'],
+      },
+      {
+        id: 'librarian',
+        name: 'Librarian',
+        builtin: 'librarian',
+        tool_access: { mode: 'selected', allowed: ['skill'] },
+        allowed_skills: ['*'],
+      },
+      {
+        id: 'worker',
+        name: 'Worker',
+        extension_owner: 'factory',
+        tool_access: { mode: 'none' },
+        allowed_skills: [],
+      },
+    ],
+    target,
+  );
+  expect(plan.unchangedCount).toBe(1);
+  expect(plan.changes).toEqual([
+    {
+      id: 'diff-tools',
+      name: 'Diff Tools',
+      toolsChanged: true,
+      skillsChanged: false,
+      toolDiff: { kind: 'delta', added: ['bash'], removed: ['write'] },
+      skillDiff: null,
+    },
+    {
+      id: 'diff-both',
+      name: 'Diff Both',
+      toolsChanged: true,
+      skillsChanged: true,
+      toolDiff: {
+        kind: 'replace',
+        from: { mode: 'all', count: 0 },
+        to: { mode: 'selected', count: 2 },
+      },
+      skillDiff: {
+        from: { kind: 'selected', count: 1 },
+        to: { kind: 'all', count: 0 },
+      },
+    },
+  ]);
 });

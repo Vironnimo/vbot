@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import shutil
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -140,6 +140,12 @@ class AgentMutations:
                 if project_memory_enabled is None
                 else _validate_bool_field("project_memory_enabled", project_memory_enabled)
             )
+            if builtin is None and (tool_access is None or allowed_skills is None):
+                template = self._owner._agent_defaults()
+                if tool_access is None:
+                    tool_access = template.tool_access
+                if allowed_skills is None:
+                    allowed_skills = list(template.allowed_skills)
             validated_tool_access = _validate_tool_access(tool_access)
             validated_allowed_skills = _validate_allowed_items("allowed_skills", allowed_skills)
             validated_excluded_skills = _validate_excluded_skills(excluded_skills)
@@ -186,16 +192,6 @@ class AgentMutations:
                 project_memory_enabled=validated_project_memory_enabled,
                 tool_access=validated_tool_access,
                 allowed_skills=validated_allowed_skills,
-                # A built-in Agent keeps its own capabilities; any other Agent
-                # inherits what it is not given.
-                inherits=frozenset(
-                    ()
-                    if builtin is not None
-                    else (
-                        *(("tool_access",) if tool_access is None else ()),
-                        *(("allowed_skills",) if allowed_skills is None else ()),
-                    )
-                ),
                 excluded_skills=validated_excluded_skills,
                 tools=validated_tools,
                 custom_system_prompt_enabled=validated_custom_system_prompt_enabled,
@@ -301,7 +297,6 @@ class AgentMutations:
                 "updated_at",
                 "delegation_bindings",
                 "placement",
-                "inherits",
             }
             unknown_fields = sorted(set(changes) - allowed_fields)
             if unknown_fields:
@@ -348,25 +343,16 @@ class AgentMutations:
                 changes["memory_prompt_mode"] = _validate_memory_prompt_mode(
                     changes["memory_prompt_mode"]
                 )
-            # ``None`` leaves the field to ``defaults.agent`` again; a built-in
-            # Agent keeps its own value.
-            inherits = set(agent.inherits)
             if "tool_access" in changes:
-                if changes["tool_access"] is None and agent.builtin is None:
-                    inherits.add("tool_access")
-                else:
-                    inherits.discard("tool_access")
+                if changes["tool_access"] is None:
+                    raise AgentError("tool_access must be an object")
                 changes["tool_access"] = _validate_tool_access(changes["tool_access"])
             if "allowed_skills" in changes:
-                if changes["allowed_skills"] is None and agent.builtin is None:
-                    inherits.add("allowed_skills")
-                else:
-                    inherits.discard("allowed_skills")
+                if changes["allowed_skills"] is None:
+                    raise AgentError("allowed_skills must be a list of strings")
                 changes["allowed_skills"] = _validate_allowed_items(
                     "allowed_skills", changes["allowed_skills"]
                 )
-            if inherits != agent.inherits:
-                changes["inherits"] = frozenset(inherits)
             if "excluded_skills" in changes:
                 changes["excluded_skills"] = _validate_excluded_skills(changes["excluded_skills"])
             if "context_commands" in changes:
@@ -448,6 +434,86 @@ class AgentMutations:
                 created_files=relocation.created_files,
                 destination=str(relocation.destination) if relocation.destination else None,
             )
+
+    def apply_access_defaults(
+        self,
+        agent_ids: Sequence[str],
+        *,
+        tool_access: ToolAccess | Mapping[str, Any] | None = None,
+        allowed_skills: Sequence[str] | None = None,
+    ) -> tuple[list[str], list[str], list[Agent]]:
+        """Stamp Tool access and/or Skill selection onto personal Identity Agents.
+
+        Validates every target Agent before writing any file. Built-in Agents and
+        Extension-owned identities are refused so callers can only update the
+        user's personal Identity Agents. Returns ``(updated_ids, unchanged_ids,
+        baked_agents)`` in the deduplicated request order.
+        """
+        with self._owner._change():
+            defaults = self._owner._agent_defaults()
+            if tool_access is None and allowed_skills is None:
+                target_tool_access: ToolAccess | None = _validate_tool_access(defaults.tool_access)
+                target_allowed_skills: list[str] | None = _validate_allowed_items(
+                    "allowed_skills", list(defaults.allowed_skills)
+                )
+            else:
+                target_tool_access = (
+                    _validate_tool_access(tool_access) if tool_access is not None else None
+                )
+                target_allowed_skills = (
+                    _validate_allowed_items("allowed_skills", list(allowed_skills))
+                    if allowed_skills is not None
+                    else None
+                )
+
+            unique_ids = list(dict.fromkeys(agent_ids))
+            targets: list[Agent] = []
+            for agent_id in unique_ids:
+                _validate_agent_id(agent_id)
+                agent_path = self._owner._require_agent_path(agent_id)
+                agent = self._owner._load_verified_agent(agent_path)
+                if agent.builtin is not None:
+                    raise BuiltinAgentError(
+                        f"The {agent.name} Agent is built into vBot and cannot receive "
+                        "shared Tool and Skill defaults"
+                    )
+                if agent.extension_owner is not None:
+                    raise AgentError(
+                        f"Agent {agent.id} is managed by Extension {agent.extension_owner} "
+                        "and cannot receive shared Tool and Skill defaults"
+                    )
+                targets.append(agent)
+
+            updated_ids: list[str] = []
+            unchanged_ids: list[str] = []
+            results: list[Agent] = []
+            now = utc_now_timestamp()
+            for agent in targets:
+                next_tool_access = (
+                    target_tool_access if target_tool_access is not None else agent.tool_access
+                )
+                next_allowed_skills = (
+                    list(target_allowed_skills)
+                    if target_allowed_skills is not None
+                    else agent.allowed_skills
+                )
+                if (
+                    next_tool_access == agent.tool_access
+                    and next_allowed_skills == agent.allowed_skills
+                ):
+                    unchanged_ids.append(agent.id)
+                    results.append(_apply_defaults(agent, defaults))
+                    continue
+                updated = replace(
+                    agent,
+                    tool_access=next_tool_access,
+                    allowed_skills=next_allowed_skills,
+                    updated_at=now,
+                )
+                self._owner._write_agent(updated)
+                updated_ids.append(agent.id)
+                results.append(_apply_defaults(updated, defaults))
+            return updated_ids, unchanged_ids, results
 
     def restore_update(self, previous_agent: Agent, result: AgentUpdateResult) -> None:
         """Compensate a completed update during a larger coordinated operation."""

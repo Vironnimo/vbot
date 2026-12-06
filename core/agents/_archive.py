@@ -258,6 +258,21 @@ def _restored_agent(
     root_project_id: str | None,
     owner_id: str | None = None,
 ) -> Agent:
+    if data.get("builtin") is None and (
+        data.get("tool_access") is None or data.get("allowed_skills") is None
+    ):
+        # An archive entry written while Agents inherited Tool access or Skills
+        # keeps the current shared template values on restore.
+        defaults = store._agent_defaults()
+        data = {
+            **data,
+            **({"tool_access": defaults.tool_access} if data.get("tool_access") is None else {}),
+            **(
+                {"allowed_skills": list(defaults.allowed_skills)}
+                if data.get("allowed_skills") is None
+                else {}
+            ),
+        }
     agent = _agent_from_dict(
         data, data_dir=store.data_dir, default_workspace=store._default_workspace(data["id"])
     )

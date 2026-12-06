@@ -109,9 +109,9 @@ export function buildPermissionRulesDefaultPayload(formValues) {
   };
 }
 
-// The shared Tool access and Skills defaults (`defaults.agent.tool_access`,
-// `.allowed_skills`) every Agent without its own follows. settings.get reports
-// them always, vBot's own values standing in for unset ones.
+// The starting Tool access and Skills template (`defaults.agent.tool_access`,
+// `.allowed_skills`) for newly created Agents. settings.get reports them
+// always, vBot's own values standing in for unset ones.
 export function normalizeAgentAccessDefaultSettings(rawSettings) {
   const source =
     isPlainObject(rawSettings) && !('defaults' in rawSettings)
@@ -137,6 +137,98 @@ export function buildAgentAccessDefaultPayload(formValues) {
       },
     },
   };
+}
+
+function canonicalToolAccess(access) {
+  const normalized = normalizeToolAccess(access);
+  return {
+    mode: normalized.mode,
+    allowed:
+      normalized.mode === 'selected'
+        ? [...new Set(normalized.allowed ?? [])].sort()
+        : [],
+    denied: [...new Set(normalized.denied ?? [])].sort(),
+    granted: [...new Set(normalized.granted ?? [])].sort(),
+  };
+}
+
+function canonicalSkills(skills) {
+  const items = Array.isArray(skills)
+    ? skills
+        .map((item) => String(item ?? '').trim())
+        .filter((item) => item.length > 0)
+    : ['*'];
+  return items.includes('*') ? ['*'] : [...new Set(items)].sort();
+}
+
+function describeToolDiff(current, target) {
+  if (
+    current.mode === 'selected' &&
+    target.mode === 'selected' &&
+    JSON.stringify(current.denied) === JSON.stringify(target.denied) &&
+    JSON.stringify(current.granted) === JSON.stringify(target.granted)
+  ) {
+    const currentSet = new Set(current.allowed);
+    const targetSet = new Set(target.allowed);
+    return {
+      kind: 'delta',
+      added: target.allowed.filter((name) => !currentSet.has(name)),
+      removed: current.allowed.filter((name) => !targetSet.has(name)),
+    };
+  }
+  return {
+    kind: 'replace',
+    from: { mode: current.mode, count: current.allowed.length },
+    to: { mode: target.mode, count: target.allowed.length },
+  };
+}
+
+function describeSkillScope(skills) {
+  if (skills.includes('*')) return { kind: 'all', count: 0 };
+  if (skills.length === 0) return { kind: 'none', count: 0 };
+  return { kind: 'selected', count: skills.length };
+}
+
+// Preview applying the Tool and Skill template to personal Identity Agents:
+// Built-in Agents and Extension-owned identities are excluded; only Agents
+// whose Tool access or Skills would actually change appear in `changes`.
+export function planAgentAccessDefaultsApply(agents, target) {
+  const normalizedTarget = normalizeAgentAccessDefaultSettings(target);
+  const targetTools = canonicalToolAccess(normalizedTarget.tool_access);
+  const targetSkills = canonicalSkills(normalizedTarget.allowed_skills);
+  const changes = [];
+  let unchangedCount = 0;
+
+  for (const agent of Array.isArray(agents) ? agents : []) {
+    if (!agent || agent.builtin || agent.extension_owner) continue;
+    const currentTools = canonicalToolAccess(agent.tool_access);
+    const currentSkills = canonicalSkills(agent.allowed_skills);
+    const toolsChanged =
+      JSON.stringify(currentTools) !== JSON.stringify(targetTools);
+    const skillsChanged =
+      JSON.stringify(currentSkills) !== JSON.stringify(targetSkills);
+    if (!toolsChanged && !skillsChanged) {
+      unchangedCount += 1;
+      continue;
+    }
+    changes.push({
+      id: String(agent.id ?? ''),
+      name: String(agent.name ?? agent.id ?? ''),
+      toolsChanged,
+      skillsChanged,
+      toolDiff: toolsChanged
+        ? describeToolDiff(currentTools, targetTools)
+        : null,
+      skillDiff: skillsChanged
+        ? {
+            from: describeSkillScope(currentSkills),
+            to: describeSkillScope(targetSkills),
+          }
+        : null,
+    });
+  }
+
+  return { changes, unchangedCount };
 }
 
 export function normalizeSessionTitleSettings(rawSettings) {
