@@ -926,9 +926,11 @@
           >
             <!-- A quiet heading over the rows it folds: a spinner and
                  "Working…", or "Thinking…" while the Agent thinks, while it is
-                 still at it here, else a Tool icon; then how many calls and
-                 thoughts and how long it took. The Tools used are named in the
-                 tooltip; row states stay on the rows themselves. -->
+                 still at it here, else a Tool icon; then how many calls
+                 (thoughts only in a group without calls), the Sub-Agents it
+                 started, failed and still running calls, and the time, bare
+                 like the Run footer's. Thinking and the Tools used are counted
+                 in the tooltip; row states stay on the rows themselves. -->
             {#if summary.active}
               <svg
                 class="working-block__icon working-block__icon--active"
@@ -976,11 +978,6 @@
                       })}
                 </span>
               {/if}
-              {#if summary.toolCount > 0 && summary.thoughtCount > 0}
-                <span class="working-block__fact working-block__note">
-                  {thoughtsLabel(summary.thoughtCount)}
-                </span>
-              {/if}
               {#if summary.failedCount > 0}
                 <span class="working-block__fact working-block__note">
                   {t('chat.working.failedCount', {
@@ -997,11 +994,7 @@
               {/if}
               {#if summary.durationLabel}
                 <span class="working-block__fact working-block__time">
-                  {summary.active
-                    ? summary.durationLabel
-                    : t('chat.working.took', {
-                        duration: summary.durationLabel,
-                      })}
+                  {summary.durationLabel}
                 </span>
               {/if}
             </span>

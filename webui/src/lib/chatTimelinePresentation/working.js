@@ -122,8 +122,9 @@ export function workingGroupSummary(
   };
 }
 
-// The tooltip behind a Working line: the counts and which Tools ran, which
-// the line leaves out so it stays quieter than the Agent's text.
+// The tooltip behind a Working line: the counts, Thinking included, and which
+// Tools ran, which the line leaves out so it stays quieter than the Agent's
+// text.
 export function workingGroupDetails(summary) {
   return {
     rows: [
@@ -136,6 +137,10 @@ export function workingGroupDetails(summary) {
         value: summary.toolKinds
           .map(({ name, count }) => (count > 1 ? `${name} ${count}` : name))
           .join(', '),
+      },
+      {
+        label: t('chat.working.thoughts'),
+        value: String(summary.thoughtCount),
       },
       {
         label: t('chat.working.failed'),

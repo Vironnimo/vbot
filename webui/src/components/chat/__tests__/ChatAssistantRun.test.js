@@ -494,7 +494,8 @@ describe('ChatAssistantRun', () => {
       expect(summaryText('.working-block__label')).toBeNull();
       expect(block.querySelector('.working-block__icon--active')).toBeNull();
       expect(summaryText('.working-block__count')).toBe('1 Tool call');
-      expect(summaryText('.working-block__note')).toBe('1 thought');
+      // Thinking beside Tool calls is counted only in the tooltip.
+      expect(summaryText('.working-block__note')).toBeNull();
       expect(block.querySelector('summary .te-dot')).toBeNull();
       expect(
         block.querySelectorAll('.reasoning-block, .tool-event'),
@@ -772,7 +773,7 @@ describe('ChatAssistantRun', () => {
             },
           }),
         ],
-        { tools: 'read, bash', count: '2 Tool calls', time: 'took 5.0s' },
+        { tools: 'read, bash', count: '2 Tool calls', time: '5.0s' },
       ],
       [
         'Thinking before and after a near-instant Tool call',
@@ -790,8 +791,7 @@ describe('ChatAssistantRun', () => {
         {
           tools: 'read',
           count: '1 Tool call',
-          note: '2 thoughts',
-          time: 'took 2.7s',
+          time: '2.7s',
         },
       ],
       [
@@ -816,8 +816,7 @@ describe('ChatAssistantRun', () => {
         {
           tools: 'read, bash',
           count: '2 Tool calls',
-          note: '1 thought',
-          time: 'took 5.0s',
+          time: '5.0s',
         },
       ],
       [
@@ -829,8 +828,7 @@ describe('ChatAssistantRun', () => {
         {
           tools: 'read',
           count: '1 Tool call',
-          note: '1 thought',
-          time: 'took 2.7s',
+          time: '2.7s',
         },
       ],
       [
@@ -842,7 +840,6 @@ describe('ChatAssistantRun', () => {
         {
           tools: 'read',
           count: '1 Tool call',
-          note: '1 thought',
           time: null,
         },
       ],

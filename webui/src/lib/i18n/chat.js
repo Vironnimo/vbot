@@ -291,7 +291,7 @@ export default Object.freeze({
   'chat.working.stillRunning': 'Still running',
   'chat.working.duration': 'Duration',
   'chat.working.tools': 'Tools',
-  'chat.working.took': 'took {duration}',
+  'chat.working.thoughts': 'Thoughts',
   'chat.event.toolStarted': 'Tool started',
   'chat.event.toolResult': 'Tool result',
   'chat.widget.untitled': 'Widget',
