@@ -19,7 +19,7 @@ if __package__ in {None, ""}:
 
 from cli.application.payload import APP_FILES, SHAPES, app_paths, copy_application
 from cli.application.runtime_sqlite import RuntimeSQLiteError, provision_runtime_sqlite
-from cli.application.state import package_name
+from cli.application.state import ApplicationLockBusyError, exclusive, package_name
 from core.utils.file_status import is_file_strict
 from core.utils.processes import subprocess_creation_flags
 from scripts.package_build import (
@@ -220,10 +220,21 @@ def prepare_runtime(
     The cache keeps one prepared runtime per shape, keyed by the input runtime's files,
     the shape's dependency lock, the SQLite lock and the code that prepares it.
     """
-    if cache is None:
-        copy_runtime(source, destination, app_source=app_source, shape=shape)
-        remove_bytecode_caches(destination)
-        return
+    if cache is not None:
+        try:
+            with exclusive(cache, f"runtime-{shape}"):
+                _prepare_cached_runtime(source, destination, app_source, shape, cache)
+                return
+        except ApplicationLockBusyError:
+            # Another build is using this shape's cache. Provision this build's own copy.
+            pass
+    copy_runtime(source, destination, app_source=app_source, shape=shape)
+    remove_bytecode_caches(destination)
+
+
+def _prepare_cached_runtime(
+    source: Path, destination: Path, app_source: Path, shape: str, cache: Path
+) -> None:
     key = _runtime_key(source, app_source=app_source, shape=shape)
     entry = cache / shape
     cached_runtime = entry / "runtime"

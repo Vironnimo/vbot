@@ -20,6 +20,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 import tomllib
 from collections.abc import Sequence
@@ -29,7 +30,14 @@ if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from cli.application.package_parts import SPLIT_PACKAGE_PROTOCOL, part_name
-from cli.application.state import ApplicationError, load_installation, package_name, read_json
+from cli.application.state import (
+    ApplicationError,
+    Installation,
+    load_installation,
+    operations,
+    package_name,
+    read_json,
+)
 from core.utils.processes import foreign_job
 from scripts.package_build import version_id
 
@@ -75,10 +83,10 @@ def _committed_revision() -> str:
     return _git("rev-parse", "HEAD").strip()
 
 
-def _export_head(destination: Path) -> None:
+def _export_revision(revision: str, destination: Path) -> None:
     destination.mkdir(parents=True)
     with subprocess.Popen(
-        ["git", "-C", str(CHECKOUT), "archive", "--format=tar", "HEAD"], stdout=subprocess.PIPE
+        ["git", "-C", str(CHECKOUT), "archive", "--format=tar", revision], stdout=subprocess.PIPE
     ) as process:
         assert process.stdout is not None
         with tarfile.open(fileobj=process.stdout, mode="r|") as archive:
@@ -87,7 +95,7 @@ def _export_head(destination: Path) -> None:
         # after it and fails on a closed pipe unless the rest is read.
         process.stdout.read()
     if process.returncode != 0:
-        raise DeployError("git archive HEAD failed")
+        raise DeployError(f"git archive {revision} failed")
     # The digest-locked search engine is verified again when the package collects it;
     # reusing the checkout's copy only saves the download.
     native = CHECKOUT / "resources" / "native"
@@ -133,9 +141,20 @@ def confinement_warning() -> str | None:
     )
 
 
-def _remove(path: Path) -> None:
-    if path.exists():
-        shutil.rmtree(path)
+def _check_activation(install: Installation, target: str) -> None:
+    """Check the latest switch to this version, including an interrupted normal start."""
+    for update in operations(install):
+        if (
+            update.candidate_version == target
+            and update.previous_version != target
+            and update.restart
+        ):
+            if update.phase != "completed":
+                raise DeployError(
+                    f"{target} is active, but update {update.id} is {update.phase}. "
+                    f"Inspect it with vbot update status {update.id}"
+                )
+            break
 
 
 def deploy(install_root: Path, *, keep_build: bool) -> int:
@@ -150,22 +169,12 @@ def deploy(install_root: Path, *, keep_build: bool) -> int:
         raise DeployError(f"no vBot installation at {install_root}: {error}") from error
     revision = _committed_revision()
 
-    source = WORK_ROOT / "source"
-    output = WORK_ROOT / "build"
-    _remove(source)
-    _remove(output)
-    step(f"Exporting HEAD {revision[:12]}")
-    _export_head(source)
-    with (source / "pyproject.toml").open("rb") as stream:
-        project = tomllib.load(stream)
+    project = tomllib.loads(_git("show", f"{revision}:pyproject.toml"))
     version = str(project["project"]["version"])
     target = version_id(version, revision)
-    try:
-        active = install.version()
-    except ApplicationError as error:
-        raise DeployError(str(error)) from error
+    active = install.version()
     if target == active.name:
-        _remove(source)
+        _check_activation(install, target)
         step(f"{target} is already the active version of {install.root}")
         return 0
 
@@ -180,6 +189,12 @@ def deploy(install_root: Path, *, keep_build: bool) -> int:
         active_protocol = manifest.get("split_package_protocol")
         split = type(active_protocol) is int and active_protocol == SPLIT_PACKAGE_PROTOCOL
 
+    WORK_ROOT.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix=f"{revision[:12]}-", dir=WORK_ROOT))
+    source = work / "source"
+    output = work / "build"
+    step(f"Exporting {revision[:12]} into {work}")
+    _export_revision(revision, source)
     if install.install_shape != "desktop-client":
         step("Building the WebUI")
         _build_webui(source)
@@ -229,11 +244,15 @@ def deploy(install_root: Path, *, keep_build: bool) -> int:
         env=env,
     )
     if result.returncode != 0:
-        step(f"Update failed with exit code {result.returncode}; build kept in {WORK_ROOT}")
+        step(f"Update failed with exit code {result.returncode}; build kept in {work}")
         return result.returncode
+    if install.version().name != target:
+        raise DeployError(
+            f"The update returned success but {target} is not active; build kept in {work}"
+        )
+    _check_activation(install, target)
     if not keep_build:
-        _remove(source)
-        _remove(output)
+        shutil.rmtree(work)
     step(f"Installed {target}")
     return 0
 
@@ -261,7 +280,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
     try:
         return deploy(args.install, keep_build=args.keep_build)
-    except DeployError as error:
+    except (DeployError, ApplicationError, OSError) as error:
         print(f"deploy_local: {error}", file=sys.stderr)
         return 1
 

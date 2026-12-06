@@ -16,6 +16,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from cli.application.payload import APP_DESKTOP_TARGET, SHAPES
+from cli.application.state import exclusive
 from desktop import _windows
 from scripts import build_windows
 from scripts.windows import native_hosts
@@ -451,6 +452,13 @@ def test_runtime_cache_reuses_a_runtime_only_for_the_same_inputs(
     build_lock.write_text(build_lock.read_text(encoding="utf-8") + "# changed\n", encoding="utf-8")
     prepare("fifth")
     assert len(pip_commands) == 4
+
+    cache = tmp_path / "cache"
+    with exclusive(cache, "runtime-server"):
+        (runtime / "python.exe").write_bytes(b"concurrent build")
+        private = prepare("concurrent")
+        assert (private / "python.exe").read_bytes() == b"concurrent build"
+        assert (cache / "server" / "runtime" / "python.exe").read_bytes() == b"python, upgraded"
 
 
 def test_desktop_runtime_cache_rejects_proxy_tools_without_code(
