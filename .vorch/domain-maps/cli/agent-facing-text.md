@@ -572,6 +572,7 @@ The source `references/extension-index.md` is replaced by the runtime's generate
 | `The vBot tray exited.` / `The vBot tray is already stopped.` / `The vBot tray is already running.` | Local tray commands must expose the observed state to people and scripts, including no-ops. |
 | `The exit request was sent, but the vBot tray did not exit within ... seconds.` | The same request serves standalone exit and uninstall; a timeout proves neither a stopped tray nor an attempted removal. |
 | `The vBot tray requires Windows.` / `Use vbot server status to inspect the installed server.` | A Linux operator gets a supported inspection path before opening a native tray. |
+| `Run vbot update --no-restart to prepare the update` | Gives installations without a tray or running server a way to review verified bundled notices when the release asset is unavailable. |
 | `An update is being prepared.` / `An update checkpoint is being finalized.` | Names the work holding removal and tells the operator when to retry. |
 | `Invalid full uninstall receipt; data removal refused` | The receipt cannot establish whether this installation already removed its data. Repeating deletion could erase a newly created data directory. |
 | `Cannot identify the directory selected for data removal: ...` | The installer needs a stable directory identity to recognize the same tree after an interruption. |

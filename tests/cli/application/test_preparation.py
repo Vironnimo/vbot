@@ -317,8 +317,26 @@ def test_review_waits_for_verified_notices_when_the_advertised_asset_failed(
     monkeypatch.setattr(availability, "_check_channel", lambda *_a, **_kw: (identity, None))
     checked = availability.check(install)
     assert checked.notes is None and checked.notes_expected
-    with pytest.raises(ApplicationError):
+    with pytest.raises(ApplicationError, match="vbot update --no-restart"):
         availability.review(install, offered="rel_candidate")
+    recovered = [
+        changelog.Release(
+            version="1.0.1", date="2026-11-20", before_update="Save your work.", markdown=""
+        )
+    ]
+    with monkeypatch.context() as restored:
+        restored.setattr(availability, "_check_channel", lambda *_a, **_kw: (identity, recovered))
+        assert availability.review(install) == (recovered, "rel_candidate")
+    availability.check(install)
+    with monkeypatch.context() as changed:
+        changed.setattr(
+            availability,
+            "_check_channel",
+            lambda *_a, **_kw: ({**identity, "version_id": "rel_other"}, recovered),
+        )
+        with pytest.raises(ApplicationError, match="offered update changed"):
+            availability.review(install, offered="rel_candidate")
+    availability.check(install)
     assert availability.review(install, activation=False) == ([], "rel_candidate")
     monkeypatch.setattr(
         preparation,
