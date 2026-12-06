@@ -116,7 +116,6 @@ def test_prepared_release_activation_keeps_the_explicit_selection(
         candidate_version="rel_selected",
         release_version="1.2.2",
         candidate_manifest_sha256=manifest_sha256,
-        candidate_receipt_sha256="c" * 64,
     )
     prepared.save(install)
     captured: list[dict[str, object]] = []
@@ -134,7 +133,6 @@ def test_prepared_release_activation_keeps_the_explicit_selection(
     assert len(captured) == 1
     assert captured[0]["prepared_version"] == "rel_selected"
     assert captured[0]["prepared_manifest_sha256"] == manifest_sha256
-    assert captured[0]["prepared_receipt_sha256"] == "c" * 64
     assert captured[0]["release_version"] == "1.2.2"
     assert captured[0]["package"] is None
     assert captured[0]["restart"] is True

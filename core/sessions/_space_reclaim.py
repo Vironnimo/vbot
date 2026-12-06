@@ -87,6 +87,16 @@ def last_update_compaction(data_dir: Path, operation_id: str | None = None) -> s
     return message if isinstance(message, str) else None
 
 
+def clear_update_compaction(data_dir: Path, operation_id: str | None = None) -> None:
+    """Drop the status of an update whose Session storage was superseded."""
+    if operation_id is not None and last_update_compaction(data_dir, operation_id) is None:
+        return
+    try:
+        _update_compaction_path(data_dir).unlink(missing_ok=True)
+    except OSError:
+        _LOGGER.warning("Could not clear Session database compaction status", exc_info=True)
+
+
 async def reclaim_session_space(database: Database) -> None:
     """Poll cheaply and yield both the writer and the Event Loop between batches."""
     delay = _IDLE_SECONDS

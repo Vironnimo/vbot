@@ -114,6 +114,10 @@ class ApplicationError(ValueError):
     """An installation cannot safely perform the requested operation."""
 
 
+class ApplicationLockBusyError(ApplicationError):
+    """Another process owns the requested application lock."""
+
+
 def normalize_release_version(value: str) -> str:
     """Accept an exact published release, with or without its tag's leading v."""
     version = value.removeprefix("v")
@@ -439,7 +443,7 @@ def exclusive(
                 if exc.errno not in {errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK}:
                     raise
                 if time.monotonic() >= deadline:
-                    raise ApplicationError(busy_message) from exc
+                    raise ApplicationLockBusyError(busy_message) from exc
                 time.sleep(0.1)
         try:
             if name in {"operation", "host"} and not allow_removal:
@@ -471,7 +475,6 @@ class Operation:
     release_version: str | None = None
     reviewed_version_id: str | None = None
     candidate_manifest_sha256: str | None = None
-    candidate_receipt_sha256: str | None = None
     candidate_notes_expected: bool = False
     rollback: bool = False
     rollback_source: str | None = None
@@ -491,7 +494,6 @@ class Operation:
         labels = {name: value.pop(name) for name in _OPERATION_DETAILS}
         labels["reviewed_version_id"] = value.pop("reviewed_version_id")
         labels["candidate_manifest_sha256"] = value.pop("candidate_manifest_sha256")
-        labels["candidate_receipt_sha256"] = value.pop("candidate_receipt_sha256")
         labels["candidate_notes_expected"] = value.pop("candidate_notes_expected")
         write_json(contained(install.root, f"operations/details/{safe_id(self.id)}.json"), labels)
         # Ordinary updates retain the original record shape. Explicit switches
@@ -625,9 +627,6 @@ def load_operation(install: Installation, operation_id: str) -> Operation:
             ):
                 raise ApplicationError("Invalid update candidate manifest digest")
             value["candidate_manifest_sha256"] = manifest_sha256
-        receipt_sha256 = labels.get("candidate_receipt_sha256")
-        if isinstance(receipt_sha256, str) and re.fullmatch(r"[0-9a-f]{64}", receipt_sha256):
-            value["candidate_receipt_sha256"] = receipt_sha256
         release_version = labels.get("release_version")
         if release_version is not None:
             if not isinstance(release_version, str):

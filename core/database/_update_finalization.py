@@ -11,8 +11,8 @@ import sqlite3
 import stat
 import time
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
-from contextlib import AbstractContextManager, closing, contextmanager, suppress
-from dataclasses import replace
+from contextlib import AbstractContextManager, ExitStack, closing, contextmanager, suppress
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import core.json_documents as json_documents
@@ -63,6 +63,10 @@ _FINALIZATION_TIMEOUT = 3600.0
 _BLOCK = 1024 * 1024
 
 
+class _FinalizationLockBusyError(DatabaseUnavailableError):
+    """A finalizer still owns its private workspace."""
+
+
 @contextmanager
 def finalization_lock(data_dir: Path, *, wait: bool = True) -> Iterator[None]:
     """Own raw checkpoint compaction or GC before taking the data-store lock."""
@@ -85,7 +89,7 @@ def finalization_lock(data_dir: Path, *, wait: bool = True) -> Iterator[None]:
                 break
             except OSError as exc:
                 if time.monotonic() >= deadline:
-                    raise DatabaseUnavailableError(
+                    raise _FinalizationLockBusyError(
                         "update checkpoint finalization is busy"
                     ) from exc
                 time.sleep(0.1)
@@ -400,7 +404,10 @@ def finalize_update_snapshot(
                 member.file_size for member in checkpoint.documents.values()
             )
             with operation_lock(data_dir):
-                if not _make_room(data_dir, needed, reclaim=False):
+                require_no_maintenance(data_dir)
+                if snapshot_id not in retained_snapshot_ids(data_dir):
+                    raise DatabaseUnavailableError("the update checkpoint was released")
+                if not _make_room(data_dir, needed):
                     raise DatabaseUnavailableError("insufficient compact update snapshot reserve")
             staging.mkdir(mode=0o700)
             try:
@@ -501,55 +508,146 @@ def _remove_interrupted_finalization_locked(data_dir: Path) -> None:
                 _LOGGER.warning("Deferred removal of interrupted update compaction", exc_info=True)
 
 
-def _real_children(root: Path) -> Iterator[Path]:
+def _workspace_children(root: Path) -> list[Path]:
     status = stat_or_none(root, follow_symlinks=False)
     if status is None:
-        return
+        return []
     if is_link_status(status) or not stat.S_ISDIR(status.st_mode):
         raise DatabaseUnavailableError("the update checkpoint workspace is unsafe")
-    for path in root.iterdir():
-        status = stat_or_none(path, follow_symlinks=False)
-        if status is not None and not is_link_status(status) and stat.S_ISDIR(status.st_mode):
+    return list(root.iterdir())
+
+
+def _is_real_directory(path: Path) -> bool:
+    status = stat_or_none(path, follow_symlinks=False)
+    return status is not None and not is_link_status(status) and stat.S_ISDIR(status.st_mode)
+
+
+def _real_children(
+    root: Path, *, name_matches: Callable[[str], object] | None = None
+) -> Iterator[Path]:
+    for path in _workspace_children(root):
+        if (name_matches is None or name_matches(path.name)) and _is_real_directory(path):
             yield path
+
+
+@dataclass(frozen=True)
+class _CheckpointDocumentPurge:
+    removed: int
+    # None means the raw or snapshot inventory could not be safely enumerated.
+    blocked_snapshot_ids: set[str] | None
+    failures: list[DatabaseUnavailableError | OSError]
 
 
 def remove_retired_checkpoint_document_copies_locked(
     data_dir: Path, patterns: tuple[str, ...]
-) -> int:
-    """Purge retired documents from unpublished work and redact retained raw copies."""
+) -> _CheckpointDocumentPurge:
+    """Purge retired documents from raw checkpoints and operation-locked staging."""
     removed = 0
-    raw_root = raw_update_work_root(data_dir)
-    for child in _real_children(raw_root):
-        if _SNAPSHOT_ID_PATTERN.fullmatch(child.name):
-            checkpoint = read_raw_update_checkpoint(data_dir, child.name)
-            if checkpoint is None:
+    failures: list[DatabaseUnavailableError | OSError] = []
+    blocked: set[str] | None = set()
+    try:
+        raw_children = _workspace_children(raw_update_work_root(data_dir))
+    except (DatabaseUnavailableError, OSError) as exc:
+        failures.append(exc)
+        raw_children = []
+        blocked = None
+    for child in raw_children:
+        is_checkpoint = _SNAPSHOT_ID_PATTERN.fullmatch(child.name) is not None
+        if not is_checkpoint and not is_snapshot_staging(child.name):
+            continue
+        damaged = False
+        try:
+            if not _is_real_directory(child):
                 continue
             paths = _retired_documents(child, patterns)
-            redacted = _read_redactions(child, checkpoint)
-            updated = redacted | (paths & checkpoint.documents.keys())
-            if updated != redacted:
-                atomic_write_text(
-                    child / _REDACTIONS,
-                    json.dumps(
-                        {
-                            "format_version": 1,
-                            "snapshot_id": checkpoint.snapshot_id,
-                            "documents": documents_payload(
-                                {path: checkpoint.documents[path] for path in updated}
-                            ),
-                        }
-                    )
-                    + "\n",
-                    mode=0o600,
-                    write_through=True,
-                )
+            if not paths:
+                continue
+            if is_checkpoint:
+                damaged = _record_checkpoint_redactions(data_dir, child, paths)
+        except (DatabaseUnavailableError, OSError) as exc:
+            failures.append(exc)
+            if is_checkpoint and blocked is not None:
+                blocked.add(child.name)
+            continue
+        try:
             removed += _remove_documents(child, paths)
-        elif _FINALIZED.fullmatch(child.name) or is_snapshot_staging(child.name):
-            removed += _remove_documents(child, _retired_documents(child, patterns))
-    for child in _real_children(snapshot_root(data_dir)):
-        if _FINALIZING.fullmatch(child.name) or is_snapshot_staging(child.name):
-            removed += _remove_documents(child, _retired_documents(child, patterns))
-    return removed
+        except OSError as exc:
+            failures.append(exc)
+            continue
+        if damaged:
+            _LOGGER.warning(
+                "Purged retired documents despite damaged update checkpoint metadata (snapshot=%s)",
+                child.name,
+            )
+
+    try:
+        snapshot_children = _workspace_children(snapshot_root(data_dir))
+    except (DatabaseUnavailableError, OSError) as exc:
+        failures.append(exc)
+        snapshot_children = []
+        blocked = None
+    for child in snapshot_children:
+        try:
+            if is_snapshot_staging(child.name) and _is_real_directory(child):
+                removed += _remove_documents(child, _retired_documents(child, patterns))
+        except OSError as exc:
+            failures.append(exc)
+    return _CheckpointDocumentPurge(removed, blocked, failures)
+
+
+def _record_checkpoint_redactions(data_dir: Path, directory: Path, paths: set[str]) -> bool:
+    """Persist deletions against the capture, or return True if the evidence is corrupt."""
+    try:
+        checkpoint = read_raw_update_checkpoint(data_dir, directory.name)
+        if checkpoint is None:
+            return False
+        redacted = _read_redactions(directory, checkpoint)
+    except DatabaseCorruptError:
+        # A finalizer already refuses this evidence. Leave it untouched.
+        return True
+    updated = redacted | (paths & checkpoint.documents.keys())
+    if updated != redacted:
+        atomic_write_text(
+            directory / _REDACTIONS,
+            json.dumps(
+                {
+                    "format_version": 1,
+                    "snapshot_id": checkpoint.snapshot_id,
+                    "documents": documents_payload(
+                        {path: checkpoint.documents[path] for path in updated}
+                    ),
+                }
+            )
+            + "\n",
+            mode=0o600,
+            write_through=True,
+        )
+    return False
+
+
+def remove_retired_finalization_document_copies(data_dir: Path, patterns: tuple[str, ...]) -> int:
+    """Purge private finalizer work under its lease, or report a pending purge."""
+    raw_root = raw_update_work_root(data_dir)
+    root = snapshot_root(data_dir)
+
+    def workspaces() -> Iterator[Path]:
+        yield from _real_children(raw_root, name_matches=_FINALIZED.fullmatch)
+        yield from _real_children(root, name_matches=_FINALIZING.fullmatch)
+
+    if not exists_strict(raw_root, follow_symlinks=False) and not any(workspaces()):
+        return 0
+    with ExitStack() as lease:
+        try:
+            lease.enter_context(finalization_lock(data_dir, wait=False))
+        except _FinalizationLockBusyError:
+            # Raw redactions are committed already. The worker may still be
+            # discarding old copies from its staging or retired checkpoint.
+            if any(_retired_documents(child, patterns) for child in workspaces()):
+                raise
+            return 0
+        return sum(
+            _remove_documents(child, _retired_documents(child, patterns)) for child in workspaces()
+        )
 
 
 def _retired_documents(root: Path, patterns: tuple[str, ...]) -> set[str]:

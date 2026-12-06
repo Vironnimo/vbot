@@ -17,6 +17,7 @@ from cli.application.state import (
     Operation,
     exclusive,
     load_operation,
+    read_json,
     write_json,
 )
 from core.utils import changelog
@@ -131,6 +132,11 @@ def test_click_during_preparation_joins_the_same_signed_candidate(
     assert load_operation(install, clicks[0]).phase == "queued"
 
     monkeypatch.setattr(dependencies, "prepare_for_version", lambda *_a: None)
+    # Previous versions wrote a disposable receipt alongside the manifest binding.
+    path = install.root / "update-preparation.json"
+    record = read_json(path)
+    record["receipt_sha256"] = "a" * 64
+    write_json(path, record)
     worker.run(install, clicks[0])
 
     assert downloads == ["rel_candidate"]
@@ -379,11 +385,83 @@ def test_review_waits_for_verified_notices_when_the_advertised_asset_failed(
             availability.review(install, offered="rel_candidate")
         return
 
+    root = install.version("rel_candidate")
+    read_json = availability.read_json
+
+    def read_review_record(path: Path, **kwargs):
+        assert path != root / "release.json"
+        return read_json(path, **kwargs)
+
+    monkeypatch.setattr(availability, "read_json", read_review_record)
     notes, offered = availability.review(install, offered="rel_candidate")
     assert offered == "rel_candidate" and warning in changelog.pre_update_text(notes)
-    path = install.version(offered) / "app/changelog/1.0.1.md"
+
+    active_manifest = install.version() / "release.json"
+    active_record = active_manifest.read_bytes()
+    active_manifest.write_bytes(b"{")
+    with pytest.raises(ApplicationError) as active_error:
+        availability.review(install, offered=offered)
+    assert not isinstance(active_error.value, preparation.PreparedCandidateError)
+    assert preparation.ready(install, offered)
+    active_manifest.write_bytes(active_record)
+
+    save = preparation._Preparation.save
+
+    def save_failed_preparation(record: preparation._Preparation, current: Installation) -> None:
+        if record.phase == "failed":
+            # Scheduling cannot replace the attempt while review invalidates it.
+            with pytest.raises(ApplicationError), exclusive(current.root, "dispatch"):
+                pytest.fail("dispatch lock is available during invalidation")
+        save(record, current)
+
+    monkeypatch.setattr(preparation._Preparation, "save", save_failed_preparation)
+    path = root / "app/changelog/1.0.1.md"
     path.write_text("changed", encoding="utf-8")
-    with pytest.raises(ApplicationError):
+    with pytest.raises(preparation.PreparedCandidateError):
         availability.review(install, offered=offered)
     assert not preparation.ready(install, offered)
     assert not install.version(offered).exists()
+
+
+def test_invalidation_leaves_dispatch_available_while_waiting_and_keeps_a_new_attempt(
+    install: Installation, spawned: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checked = _publish(install, monkeypatch, "rel_candidate")
+    monkeypatch.setattr(
+        preparation,
+        "download_release",
+        lambda current, download_id, **_kw: _archive(current, download_id),
+    )
+    monkeypatch.setattr(
+        preparation,
+        "stage_package",
+        lambda current, _archive_path, **_kw: (
+            _write_release(current, "rel_candidate", "1.0.1").name
+        ),
+    )
+    preparation.schedule(install, checked)
+    preparation.run(install, spawned[0])
+    assert preparation.ready(install, "rel_candidate")
+    error = preparation.PreparedCandidateError(
+        "rel_candidate", spawned[0], "test candidate failure"
+    )
+    newer = _publish(install, monkeypatch, "rel_new", "1.0.2")
+
+    def exclusive_with_concurrent_dispatch(root: Path, name: str = "operation", **kwargs):
+        if name in {"preparation", "operation"}:
+            # A worker settling a checkpoint needs dispatch before it can
+            # release either of these locks.
+            with exclusive(root, "dispatch"):
+                pass
+        if name == "operation":
+            # The scheduler can publish an attempt while holding dispatch
+            # even if preparation is busy.
+            preparation.schedule(install, newer)
+        return exclusive(root, name, **kwargs)
+
+    monkeypatch.setattr(preparation, "exclusive", exclusive_with_concurrent_dispatch)
+    preparation.invalidate(install, error)
+
+    assert len(spawned) == 2
+    assert preparation.pending(install, "rel_new")
+    assert install.version("rel_candidate").exists()

@@ -127,11 +127,13 @@ def test_sessions_reads_a_copy_and_leaves_the_source_untouched(
 
     result_decodes = 0
 
-    def count_result_decode(plain: str | None, compressed: bytes | None) -> str | None:
+    def count_result_decode(
+        plain: str | None, compressed: bytes | None, *, placeholder: str | None = None
+    ) -> str | None:
         nonlocal result_decodes
         if compressed == frame:
             result_decodes += 1
-        return decode_payload(plain, compressed)
+        return decode_payload(plain, compressed, placeholder=placeholder)
 
     monkeypatch.setattr(sessions, "decode_payload", count_result_decode)
     assert main(["sessions", str(live)]) == 0

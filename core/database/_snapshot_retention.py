@@ -9,7 +9,8 @@ is still needed. Owners release their own claims after publishing a successor.
 from __future__ import annotations
 
 import json
-from collections.abc import Collection
+from collections.abc import Collection, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -20,8 +21,12 @@ from core.utils.atomic import atomic_write_text
 from core.utils.ids import is_safe_id
 
 
+def retention_path(data_dir: Path) -> Path:
+    return snapshot_root(data_dir) / "retention.json"
+
+
 def _read(data_dir: Path) -> dict[str, Any]:
-    path = snapshot_root(data_dir) / "retention.json"
+    path = retention_path(data_dir)
     try:
         if path.stat().st_size > 64 * 1024:
             raise ValueError("record too large")
@@ -65,6 +70,26 @@ def retain_snapshot_locked(data_dir: Path, owner: str, snapshot_id: str) -> None
     _write(data_dir, value)
 
 
+@contextmanager
+def retain_snapshot_for_publication_locked(
+    data_dir: Path, owners: Collection[str], snapshot_id: str
+) -> Iterator[None]:
+    """Set claims before publishing a raw checkpoint and restore them if publication fails."""
+    if any(not is_safe_id(owner) for owner in owners) or (
+        _SNAPSHOT_ID_PATTERN.fullmatch(snapshot_id) is None
+    ):
+        raise ValueError("invalid snapshot retention owner or snapshot id")
+    previous = _read(data_dir)
+    claims = previous["owners"] | dict.fromkeys(owners, snapshot_id)
+    try:
+        _write(data_dir, {**previous, "owners": claims})
+        yield
+    except BaseException:
+        if _read(data_dir) != previous:
+            _write(data_dir, previous)
+        raise
+
+
 def release_snapshot_retention(data_dir: Path, owner: str) -> None:
     """Release one owner's claim, leaving other owners and the snapshot intact."""
     with operation_lock(data_dir):
@@ -90,7 +115,7 @@ def release_snapshot_retentions_locked(
 
 def _write(data_dir: Path, value: dict[str, Any]) -> None:
     atomic_write_text(
-        snapshot_root(data_dir) / "retention.json",
+        retention_path(data_dir),
         json.dumps(value, ensure_ascii=False, indent=2) + "\n",
         mode=0o600,
         write_through=True,

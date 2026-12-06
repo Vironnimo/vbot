@@ -15,12 +15,13 @@ from core.database._update_checkpoint import (
     read_raw_update_checkpoint,
 )
 from core.database.errors import DatabaseCorruptError, DatabaseError
-from core.utils.atomic import atomic_write_text
+from core.utils.atomic import atomic_write_text, read_replaced_bytes
 from core.utils.file_status import is_link_status, stat_or_none
 from core.utils.timestamps import is_canonical_timestamp, utc_now_timestamp
 
 _LOGGER = logging.getLogger("vbot.database")
 _FAILURE_FILE = "verification.json"
+_FAILURE_LIMIT = 1024
 _FAILURE_REASONS = {
     "integrity_check_failed": "The captured files failed hash or integrity verification.",
     "verification_unavailable": (
@@ -68,11 +69,14 @@ def read_checkpoint_verification_failure(data_dir: Path, snapshot_id: str) -> di
     status = stat_or_none(path, follow_symlinks=False)
     if status is None:
         return None
-    if is_link_status(status) or not stat.S_ISREG(status.st_mode) or status.st_size > 1024:
+    if (
+        is_link_status(status)
+        or not stat.S_ISREG(status.st_mode)
+        or status.st_size > _FAILURE_LIMIT
+    ):
         raise DatabaseCorruptError("the update checkpoint verification record is invalid")
     try:
-        with path.open("rb") as file:
-            record = json.loads(file.read(1025))
+        record = json.loads(read_replaced_bytes(path, limit=_FAILURE_LIMIT))
     except FileNotFoundError:
         # Publication may have just retired the source directory.
         return None

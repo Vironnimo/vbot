@@ -274,7 +274,31 @@ def _replace_path_write_through(temp_path: Path, target_path: Path) -> None:
 
 
 def read_replaced_text(path: Path, *, owner_only: bool = False) -> str:
-    """Read a UTF-8 file that atomic writes replace, outlasting a replace on Windows.
+    """Read a UTF-8 file that atomic writes replace, outlasting a replace on Windows."""
+
+    def read() -> str:
+        return read_owner_only_text(path) if owner_only else path.read_text(encoding="utf-8")
+
+    return _read_replaced(path, read)
+
+
+def read_replaced_bytes(path: Path, *, limit: int) -> bytes:
+    """Read an atomically replaced file and reject content larger than the byte limit."""
+    if limit < 0:
+        raise ValueError("The byte limit must be non-negative")
+
+    def read() -> bytes:
+        with path.open("rb") as file:
+            data = file.read(limit + 1)
+        if len(data) > limit:
+            raise ValueError(f"{path.name} exceeds {limit} bytes")
+        return data
+
+    return _read_replaced(path, read)
+
+
+def _read_replaced[T](path: Path, read: Callable[[], T]) -> T:
+    """Retry a read refused by a brief atomic replacement on Windows.
 
     While ``os.replace`` swaps a file on Windows, opening it fails with
     "permission denied" for a moment: a live probe (2026-10-22) saw about one
@@ -283,9 +307,6 @@ def read_replaced_text(path: Path, *, owner_only: bool = False) -> str:
     ``PermissionError`` except a directory's is retried with the replace's
     delays (about 0.4 s in total) before it surfaces.
     """
-
-    def read() -> str:
-        return read_owner_only_text(path) if owner_only else path.read_text(encoding="utf-8")
 
     for delay in _REPLACE_RETRY_DELAYS:
         try:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import math
@@ -68,10 +69,19 @@ def _unlock_claim(handle: IO[bytes]) -> None:
         release_file_lock(handle.fileno())
 
 
+class ServerAdmissionBusyError(OSError):
+    """Another process holds the data directory's server-admission fence."""
+
+
 @contextmanager
 def _lock_handle(handle: IO[bytes]) -> Iterator[None]:
     with handle:
-        acquire_file_lock(handle.fileno())
+        try:
+            acquire_file_lock(handle.fileno())
+        except OSError as exc:
+            if exc.errno in (errno.EACCES, errno.EAGAIN):
+                raise ServerAdmissionBusyError(exc.errno, "Server admission is busy") from exc
+            raise
         try:
             yield
         finally:
@@ -397,6 +407,7 @@ __all__ = [
     "CONTROL_TOKEN_HEADER",
     "STOP_INITIATORS",
     "UNKNOWN_STOP_INITIATOR",
+    "ServerAdmissionBusyError",
     "ServerControlRecord",
     "control_record_path",
     "create_server_control",

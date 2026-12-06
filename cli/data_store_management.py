@@ -107,11 +107,13 @@ def data_store_compact(instance: ServerInstance, name: str, confirm: bool) -> Co
             refused=True,
         )
     from core.sessions import compact_session_database
+    from core.sessions._space_reclaim import clear_update_compaction
 
     try:
         compacted = compact_session_database(instance.data_dir)
     except (OSError, ValueError, DatabaseError, StorageError) as exc:
         return CommandResult(ok=False, message=str(exc), instance=instance)
+    clear_update_compaction(instance.data_dir)
     if compacted.compacted:
         message = (
             f"Compacted sessions.db from {compacted.bytes_before:,} to "

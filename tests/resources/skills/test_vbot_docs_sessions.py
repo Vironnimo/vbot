@@ -152,7 +152,9 @@ def test_sessions_script_reads_scope_current_history_forks_blocks_and_exact_resu
         sessions.close()
 
 
-def _write_searchable_fixture(data_dir: Path, frame: bytes | None = None) -> None:
+def _write_searchable_fixture(
+    data_dir: Path, frame: bytes | None = None, *, plain: str | None = None
+) -> None:
     data_dir.mkdir()
     database = sqlite3.connect(data_dir / "sessions.db")
     try:
@@ -169,7 +171,7 @@ INSERT INTO entry_text VALUES (2, 'Legacy text', NULL);
         )
         if frame is not None:
             database.execute("ALTER TABLE entry_text ADD COLUMN content_zstd BLOB")
-            database.execute("UPDATE entry_text SET content = NULL, content_zstd = ?", (frame,))
+            database.execute("UPDATE entry_text SET content = ?, content_zstd = ?", (plain, frame))
             database.commit()
     finally:
         database.close()
@@ -206,11 +208,12 @@ _GOOD_FRAME = zstd.compress(b"legacy and compressed", options=_CHECKSUM)
 
 
 @pytest.mark.parametrize(
-    ("frame", "declare_limit"),
+    ("frame", "declare_limit", "plain"),
     [
-        pytest.param(_GOOD_FRAME * 2, None, id="concatenated"),
+        pytest.param(_GOOD_FRAME * 2, None, None, id="concatenated"),
         pytest.param(
             zstd.compress(b"legacy", options={zstd.CompressionParameter.checksum_flag: 0}),
+            None,
             None,
             id="without-checksum",
         ),
@@ -220,10 +223,14 @@ _GOOD_FRAME = zstd.compress(b"legacy and compressed", options=_CHECKSUM)
                 options={**_CHECKSUM, zstd.CompressionParameter.content_size_flag: 0},
             ),
             None,
+            None,
             id="unknown-size",
         ),
-        pytest.param(_GOOD_FRAME, 8, id="declared-size-above-limit"),
-        pytest.param(zstd.compress(b"legacy\xff", options=_CHECKSUM), None, id="invalid-utf8"),
+        pytest.param(_GOOD_FRAME, 8, None, id="declared-size-above-limit"),
+        pytest.param(
+            zstd.compress(b"legacy\xff", options=_CHECKSUM), None, None, id="invalid-utf8"
+        ),
+        pytest.param(_GOOD_FRAME, None, "{}", id="arguments-placeholder-in-content"),
     ],
 )
 def test_search_rejects_invalid_compressed_text(
@@ -232,9 +239,10 @@ def test_search_rejects_invalid_compressed_text(
     monkeypatch: pytest.MonkeyPatch,
     frame: bytes,
     declare_limit: int | None,
+    plain: str | None,
 ) -> None:
     data_dir = tmp_path / "invalid"
-    _write_searchable_fixture(data_dir, frame)
+    _write_searchable_fixture(data_dir, frame, plain=plain)
     script = _load_script()
     if declare_limit is not None:
         monkeypatch.setattr(script, "_MAX_TEXT_BYTES", declare_limit)

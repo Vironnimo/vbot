@@ -668,7 +668,7 @@ def run_tool_call(
     ).fetchone()
 
     def decode() -> JsonObject:
-        arguments_text = decode_payload(arguments, arguments_frame)
+        arguments_text = decode_payload(arguments, arguments_frame, placeholder="{}")
         return {
             "name": raw["name"],
             "arguments": json.loads(arguments_text) if arguments_text is not None else None,

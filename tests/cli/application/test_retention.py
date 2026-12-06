@@ -158,6 +158,22 @@ def test_an_uninspectable_vbot_process_keeps_every_version(
     assert _versions(install) == {"rel_active", "rel_unused"}
 
 
+def test_cleanup_keeps_the_package_of_a_pending_activation_under_a_linked_ancestor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    physical = tmp_path / "physical"
+    physical.mkdir()
+    alias = tmp_path / "alias"
+    link_directory(alias, physical)
+    install = _install(alias / "install", ["rel_active", "rel_pending"], active="rel_active")
+    selected = install.version("rel_pending").resolve()
+    Operation(id="upd_activating", package=str(selected)).save(install)
+    _processes(monkeypatch)
+
+    assert retention.retire_unneeded(install) == []
+    assert _versions(install) == {"rel_active", "rel_pending"}
+
+
 @pytest.mark.parametrize("unreadable", ["record", "inventory"])
 def test_an_unreadable_record_keeps_every_version(
     tmp_path: Path,
@@ -285,16 +301,22 @@ def test_trees_left_by_an_interrupted_cleanup_are_removed_even_when_versions_are
     install = _install(tmp_path, ["rel_active", "rel_unused"], active="rel_active")
     leftover = tmp_path / "staging" / "retired-versions-rel_gone"
     (leftover / "runtime").mkdir(parents=True)
-    unrelated = tmp_path / "staging" / "release-extracting"
+    interrupted = tmp_path / "staging" / "release-extracting"
+    (interrupted / "runtime").mkdir(parents=True)
+    unrelated = tmp_path / "staging" / "other-directory"
     unrelated.mkdir()
+    linked = tmp_path / "staging" / "release-link"
+    link_directory(linked, unrelated)
     _processes(monkeypatch, _Process(30, None, name="vBot.exe"))
 
     retired = retention.retire_unneeded(install)
     retention.remove_retired(install, retired)
 
-    assert retired == [leftover]
-    assert not leftover.exists()
+    assert retired == [leftover, tmp_path / "staging" / "retired-staging-release-extracting"]
+    assert not any(path.exists() for path in retired)
+    assert not interrupted.exists()
     assert unrelated.is_dir()
+    assert linked.is_dir()
     assert _versions(install) == {"rel_active", "rel_unused"}
 
 

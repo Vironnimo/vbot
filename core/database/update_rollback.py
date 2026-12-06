@@ -37,6 +37,7 @@ from core.database._snapshot_retention import (
     release_snapshot_retentions_locked,
     retain_snapshot_locked,
     retained_snapshot_id,
+    retention_path,
 )
 from core.database._snapshot_source import SNAPSHOT_DATABASE_SUFFIXES
 from core.database._update_checkpoint import (
@@ -70,6 +71,7 @@ from core.database.snapshots import (
     snapshot_root,
 )
 from core.database.spec import DatabaseSpec, canonical_database_path, canonical_relative_path
+from core.utils.file_status import exists_strict
 from core.utils.ids import is_safe_id
 
 UPDATE_ROLLBACK_CAUSE = "automatic update rollback: the new version failed its startup check"
@@ -475,7 +477,7 @@ def update_checkpoint_member_identity(
 
 def release_obsolete_update_claims(data_dir: Path, owners: Collection[str]) -> None:
     """Release finished owners only once their raw checkpoints are settled."""
-    if not owners:
+    if not owners or not exists_strict(retention_path(data_dir), follow_symlinks=False):
         return
     with operation_lock(data_dir):
         release_snapshot_retentions_locked(

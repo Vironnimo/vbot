@@ -28,7 +28,6 @@ from pathlib import Path
 import psutil  # type: ignore[import-untyped]
 
 from cli.application import preparation, processes, update_checkpoints
-from cli.application._payload_receipt import MANUAL_RECEIPT, load_receipt, save_receipt
 from cli.application.packages import (
     ActivationVerification,
     OlderReleaseError,
@@ -65,6 +64,7 @@ from core.database import (
 )
 from core.utils.file_status import exists_strict
 from core.utils.server_control import (
+    ServerAdmissionBusyError,
     live_server_ports,
     offline_data_change,
     process_started,
@@ -72,7 +72,7 @@ from core.utils.server_control import (
 )
 
 _LOGGER = logging.getLogger("vbot.application.update")
-#: How long a just-stopped server's lifetime claim may take to disappear.
+#: How long a just-stopped verification server or its helper may need to release its locks.
 _CLAIM_SETTLE_SECONDS = 10.0
 
 
@@ -262,6 +262,7 @@ def _restore_failed_candidate_data(
     data_dir: Path, operation: Operation, snapshot: UpdateSnapshot
 ) -> str:
     from core.database.update_rollback import data_stamp, describe_change
+    from core.sessions._space_reclaim import clear_update_compaction
 
     snapshot_id = snapshot.snapshot_id
     not_restored = (
@@ -368,6 +369,7 @@ def _restore_failed_candidate_data(
             f"the data snapshot {snapshot_id} did not complete: {exc}. Run "
             f"`vbot data-store snapshot restore {snapshot_id} --all --yes` before starting vBot"
         ) from exc
+    clear_update_compaction(data_dir, operation.id)
     _LOGGER.warning(
         "Update data restored from its pre-update snapshot (operation=%s snapshot=%s)",
         operation.id,
@@ -379,11 +381,20 @@ def _restore_failed_candidate_data(
 @contextmanager
 def _offline_restore(data_dir: Path, snapshot_id: str, *, kind: str) -> Iterator[None]:
     """Keep new servers off the data through restore planning and replacement."""
+    deadline = time.monotonic() + _CLAIM_SETTLE_SECONDS
     with ExitStack() as admission:
-        try:
-            admission.enter_context(offline_data_change(data_dir))
-        except OSError as exc:
-            raise _restore_conflict(snapshot_id, str(exc), kind=kind) from exc
+        while True:
+            try:
+                admission.enter_context(offline_data_change(data_dir))
+            except ServerAdmissionBusyError as exc:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise _restore_conflict(snapshot_id, str(exc), kind=kind) from exc
+                time.sleep(min(0.25, remaining))
+            except OSError as exc:
+                raise _restore_conflict(snapshot_id, str(exc), kind=kind) from exc
+            else:
+                break
         yield
 
 
@@ -547,15 +558,13 @@ def recover_interrupted(install: Installation, operation: Operation) -> bool:
 
 
 def execute(install: Installation, operation: Operation) -> None:
-    verification = ActivationVerification(
-        operation.candidate_manifest_sha256,
-        collect_receipt=not operation.restart,
-        hold_files=operation.restart and not operation.rollback,
-    )
-    try:
+    with ExitStack() as protected_files:
+        hold_files = operation.restart and not operation.rollback
+        verification = ActivationVerification(
+            operation.candidate_manifest_sha256,
+            protected_files=protected_files if hold_files else None,
+        )
         _execute(install, operation, verification)
-    finally:
-        verification.close()
 
 
 def _execute(
@@ -591,14 +600,6 @@ def _execute(
     if operation.package:
         package = Path(operation.package)
         installed = package.is_dir()
-        if installed and not operation.rollback:
-            verification.collect_receipt = True
-            verification.receipt = load_receipt(
-                install.root,
-                MANUAL_RECEIPT,
-                digest=operation.candidate_receipt_sha256,
-                manifest_sha256=operation.candidate_manifest_sha256,
-            )
         # A prepared version (`update activate`) is already unpacked.
         progress(
             "Verifying the prepared version"
@@ -692,9 +693,6 @@ def _execute(
         return
     if not operation.restart:
         operation.candidate_notes_expected = verification.notes_expected
-        operation.candidate_receipt_sha256 = save_receipt(
-            install.root, MANUAL_RECEIPT, verification.receipt
-        )
         operation.transition(
             install, "prepared", "New version prepared; the active version has not changed"
         )
@@ -707,6 +705,7 @@ def _execute(
         if update_checkpoints.has_pending(install):
             progress("Verifying a saved recovery checkpoint")
         update_checkpoints.settle_before_switch(install)
+        update_checkpoints.release_obsolete_claims(install, operation_locked=True)
         # One classification decides the server's part: only a running server is
         # stopped, and only a server that ran is started again.
         state = processes.server_state(install, version_id=operation.previous_version)
@@ -770,6 +769,7 @@ def _execute(
                 return
             from core.database.recovery import restore_data_snapshot
             from core.database.snapshots import snapshot_root
+            from core.sessions._space_reclaim import clear_update_compaction
 
             data_dir = _data_dir(install)
             selected = snapshot_root(data_dir) / operation.restore_snapshot
@@ -804,6 +804,7 @@ def _execute(
                         cause="user-approved application rollback",
                         before_restore=admit_restore,
                     )
+                    clear_update_compaction(data_dir)
             except _RestoreConflictError:
                 raise
             except ApplicationError as exc:
@@ -897,8 +898,6 @@ def _execute(
     operation.transition(install, "verifying", "Verifying the active application version")
     if install.owns_server and operation.server_was_running:
         require_ok(processes.start(install, breakaway=False))
-    verification.collect_receipt = False
-    verification.hold_files = False
     validate_release(
         install.version(),
         shape=install.install_shape,
@@ -989,7 +988,7 @@ def run(install: Installation, operation_id: str) -> None:
     if (
         admitted
         and install.owns_server
-        and operation.phase in {"completed", "rolled_back", "failed"}
+        and operation.phase in {"completed", "rolled_back", "failed", "needs_attention"}
         and operation.data_snapshot
     ):
         try:

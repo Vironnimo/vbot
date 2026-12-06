@@ -50,7 +50,7 @@ _LOGGER = logging.getLogger("vbot.application.availability")
 RECORD_NAME = "update-check.json"
 #: How old an answer may get before the next reader asks the channel again.
 CHECK_INTERVAL = timedelta(hours=6)
-#: After a failed check (offline, GitHub unavailable) the next one is due sooner.
+#: A failed check or missing advertised notices make the next check due sooner.
 RETRY_INTERVAL = timedelta(hours=1)
 _TIMEOUT_SECONDS = 20.0
 _RECORD_LIMIT = changelog.MAX_BYTES + 16 * 1024
@@ -239,7 +239,7 @@ def review(
                 and cached.available.version_id == prepared
                 and cached.notes_expected
             )
-            return _verified_bundled_notes(install, root, expected, manifest=manifest), None
+            return _verified_bundled_notes(install, root, manifest, expected), None
         except ApplicationError:
             raise
         except (KeyError, OSError, TypeError, ValueError) as error:
@@ -267,6 +267,8 @@ def review(
         except Exception as error:
             _LOGGER.info("Could not read pre-update notices (error=%s)", error)
             return [], None
+    if install.channel != "release":
+        return [], None
     # An earlier "up to date" answer cannot identify an offered release or its warnings.
     cached = read(install)
     if cached is not None and cached.available is not None:
@@ -275,8 +277,6 @@ def review(
         offer = cached.available.version_id
         if not _due(cached, _utc_now()) or preparation.ready(install, offer):
             return _review_offer(install, offer, cached, activation=activation), offer
-    if install.channel != "release":
-        return [], None
     checked = check(install)
     if checked.available:
         offer = checked.available.version_id
@@ -305,10 +305,12 @@ def _review_offer(
     from cli.application import preparation
 
     try:
-        prepared = preparation.prepared_path(install, offered)
+        prepared = preparation.prepared_manifest(install, offered)
         if prepared is not None:
-            root, attempt_id = prepared
-            return _bundled_offer_notes(install, root, attempt_id, cached)
+            root, manifest, attempt_id = prepared
+            return _verified_bundled_notes(
+                install, root, manifest, cached.notes_expected, attempt_id=attempt_id
+            )
     except preparation.PreparedCandidateError as error:
         preparation.invalidate(install, error)
         raise
@@ -333,18 +335,6 @@ def _review_offer(
     )
 
 
-def _bundled_offer_notes(
-    install: Installation, root: Path, attempt_id: str, cached: Availability
-) -> list[changelog.Release]:
-    from cli.application.preparation import PreparedCandidateError
-
-    assert cached.available is not None
-    try:
-        return _verified_bundled_notes(install, root, cached.notes_expected)
-    except (KeyError, OSError, TypeError, ValueError) as error:
-        raise PreparedCandidateError(cached.available.version_id, attempt_id, str(error)) from error
-
-
 def require_advertised_notice(manifest: dict[str, Any]) -> None:
     """Require the target release's advertised notice in its signed inventory."""
     if f"app/changelog/{manifest.get('version')}.md" not in manifest.get("files", {}):
@@ -354,12 +344,11 @@ def require_advertised_notice(manifest: dict[str, Any]) -> None:
 def _verified_bundled_notes(
     install: Installation,
     root: Path,
+    manifest: dict[str, Any],
     notes_expected: bool,
     *,
-    manifest: dict[str, Any] | None = None,
+    attempt_id: str | None = None,
 ) -> list[changelog.Release]:
-    if manifest is None:
-        manifest = read_json(root / "release.json", limit=32 * 1024**2)
     prefix = "app/changelog/"
     members = {
         member: expected
@@ -369,26 +358,35 @@ def _verified_bundled_notes(
     if not members and not notes_expected:
         return []
     target_member = f"{prefix}{manifest.get('version')}.md"
-    if notes_expected:
-        require_advertised_notice(manifest)
     active = read_json(install.version() / "release.json", limit=32 * 1024**2)
     lower = _notice_version(active.get("version"))
     upper = _notice_version(manifest.get("version"))
     notes: list[changelog.Release] = []
-    for member, expected in members.items():
-        version = member.removeprefix(prefix).removesuffix(".md")
-        key = changelog.version_key(version)
-        applicable = (lower is None or lower < key) and (upper is None or key <= upper)
-        if not applicable and member != target_member:
-            continue
-        path = contained(root, member)
-        with path.open("rb") as handle:
-            data = handle.read(changelog.MAX_BYTES + 1)
-        if len(data) > changelog.MAX_BYTES or hashlib.sha256(data).hexdigest() != expected:
-            raise ApplicationError("The prepared update's release notes changed after verification")
-        release = changelog.parse_release(data.decode("utf-8"), version)
-        if applicable:
-            notes.append(release)
+    try:
+        if notes_expected:
+            require_advertised_notice(manifest)
+        for member, expected in members.items():
+            version = member.removeprefix(prefix).removesuffix(".md")
+            key = changelog.version_key(version)
+            applicable = (lower is None or lower < key) and (upper is None or key <= upper)
+            if not applicable and member != target_member:
+                continue
+            path = contained(root, member)
+            with path.open("rb") as handle:
+                data = handle.read(changelog.MAX_BYTES + 1)
+            if len(data) > changelog.MAX_BYTES or hashlib.sha256(data).hexdigest() != expected:
+                raise ApplicationError(
+                    "The prepared update's release notes changed after verification"
+                )
+            release = changelog.parse_release(data.decode("utf-8"), version)
+            if applicable:
+                notes.append(release)
+    except (OSError, ValueError) as error:
+        if attempt_id is None:
+            raise
+        from cli.application.preparation import PreparedCandidateError
+
+        raise PreparedCandidateError(root.name, attempt_id, str(error)) from error
     return sorted(
         notes, key=lambda release: changelog.version_key(release["version"]), reverse=True
     )
@@ -521,7 +519,8 @@ def _due(stored: Availability, now: datetime) -> bool:
         attempted = parse_timestamp(stored.attempted_at)
     except ValueError:
         return True
-    interval = RETRY_INTERVAL if stored.error else CHECK_INTERVAL
+    retry = stored.error or (stored.notes_expected and stored.notes is None)
+    interval = RETRY_INTERVAL if retry else CHECK_INTERVAL
     return not attempted <= now < attempted + interval
 
 

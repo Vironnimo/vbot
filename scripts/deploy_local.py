@@ -218,11 +218,15 @@ def deploy(install_root: Path, *, keep_build: bool) -> int:
     warning = confinement_warning()
     if warning:
         print(f"deploy_local: warning: {warning}", file=sys.stderr, flush=True)
+    # Keep both archives available until the updater has finished using them.
+    env = os.environ.copy()
+    env.pop("VBOT_UPDATE_HANDOFF", None)
     # Outside the checkout, so nothing of the development checkout applies to the installation.
     result = subprocess.run(
         [str(install.root / "vBot.exe"), "update", "--package", str(archive)],
         cwd=Path.home(),
         check=False,
+        env=env,
     )
     if result.returncode != 0:
         step(f"Update failed with exit code {result.returncode}; build kept in {WORK_ROOT}")

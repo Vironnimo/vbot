@@ -27,11 +27,13 @@ from __future__ import annotations
 import logging
 import os
 import shutil
+import stat
 from collections.abc import Iterable
 from pathlib import Path
 
 import psutil  # type: ignore[import-untyped]
 
+from cli.application.packages import RELEASE_STAGING_PREFIX
 from cli.application.preparation import WORKSPACE_NAME, retained_version
 from cli.application.state import (
     NATIVE_HOST_NAMES,
@@ -41,7 +43,7 @@ from cli.application.state import (
     contained,
     operations,
 )
-from core.utils.file_status import is_dir_strict, is_file_strict
+from core.utils.file_status import is_dir_strict, is_file_strict, is_link_status, stat_or_none
 from core.utils.ids import is_safe_id
 
 _LOGGER = logging.getLogger("vbot.application.retention")
@@ -55,8 +57,8 @@ class _UndecidableError(Exception):
 def retire_unneeded(install: Installation) -> list[Path]:
     """Move unneeded versions and finished downloads below ``staging/``.
 
-    The caller holds the operation lock and passes the result to
-    ``remove_retired`` after releasing it. Never raises.
+    The caller holds the preparation and operation locks and passes the result
+    to ``remove_retired`` after releasing them. Never raises.
     """
     return retire(install)[0]
 
@@ -64,7 +66,7 @@ def retire_unneeded(install: Installation) -> list[Path]:
 def retire(
     install: Installation, *, damaged_candidate: str | None = None
 ) -> tuple[list[Path], bool]:
-    """Return retired paths and whether any eligible cleanup had to be deferred."""
+    """Retire unused files under both locks and report whether cleanup was complete."""
     try:
         staging = contained(install.root, "staging")
         # Trees an interrupted cleanup already moved out of use.
@@ -107,6 +109,10 @@ def retire(
         # Only the automatic preparation worker uses this extraction workspace.
         temporary = contained(install.root, f"staging/{WORKSPACE_NAME}")
         if is_dir_strict(temporary):
+            complete = _retire(temporary, staging, retired) and complete
+        # Staging holds the preparation lock, so no explicit extraction can be
+        # using these private directories now.
+        for temporary in _plain_directories(staging, prefix=RELEASE_STAGING_PREFIX):
             complete = _retire(temporary, staging, retired) and complete
         # Earlier versions' `update activate` zipped the prepared version here and
         # never removed the archive.
@@ -169,17 +175,18 @@ def _activation_archives(staging: Path) -> list[Path]:
     ]
 
 
-def _plain_directories(root: Path) -> list[Path]:
+def _plain_directories(root: Path, *, prefix: str = "") -> list[Path]:
     """Managed entries only: safe names, real directories, never links or junctions."""
     if not is_dir_strict(root):
         return []
     return [
         path
         for path in sorted(root.iterdir())
-        if is_safe_id(path.name)
-        and is_dir_strict(path)
-        and not path.is_symlink()
-        and not path.is_junction()
+        if path.name.startswith(prefix)
+        and is_safe_id(path.name)
+        and (status := stat_or_none(path, follow_symlinks=False)) is not None
+        and stat.S_ISDIR(status.st_mode)
+        and not is_link_status(status)
     ]
 
 
@@ -204,7 +211,8 @@ def _needed_versions(
 def _operation_versions(install: Installation, history: list[Operation]) -> set[str]:
     needed: set[str] = set()
     changed_active = False
-    versions = contained(install.root, "versions")
+    # Admission resolves the package path before recording it.
+    versions = contained(install.root, "versions").resolve()
     for operation in history:  # newest first
         named = {operation.previous_version, operation.candidate_version} - {None}
         if not changed_active or not operation.terminal:

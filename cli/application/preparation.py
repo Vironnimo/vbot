@@ -14,18 +14,18 @@ import os
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import psutil  # type: ignore[import-untyped]
 
 from cli.application import availability
-from cli.application._payload_receipt import AUTOMATIC_RECEIPT, load_receipt, save_receipt
 from cli.application.operations import spawn_update_process, worker_identity_alive
 from cli.application.packages import (
     ActivationVerification,
     ReleaseOfferChangedError,
     digest,
     download_release,
+    read_bound_manifest,
     require_access_compatible_release,
     require_version_switch_release,
     stage_package,
@@ -79,7 +79,6 @@ class _Preparation:
     worker_pid: int | None = None
     worker_created: float | None = None
     manifest_sha256: str | None = None
-    receipt_sha256: str | None = None
 
     def save(self, install: Installation) -> None:
         write_json(contained(install.root, _RECORD), {"schema_version": 1, **asdict(self)})
@@ -103,6 +102,7 @@ def _read(install: Installation) -> _Preparation | None:
         value = read_json(contained(install.root, _RECORD), limit=4096)
         if value.pop("schema_version", None) != 1:
             return None
+        value.pop("receipt_sha256", None)  # Older preparations also saved a disposable receipt.
         record = _Preparation(**value)
         if record.phase not in {"preparing", "ready", "failed"}:
             return None
@@ -322,7 +322,7 @@ def _prepare(install: Installation, record: _Preparation) -> None:
         return
     # Version publication and removal both take the preparation lock. Staging
     # can fetch a runtime, so it leaves the server lifecycle lock available.
-    verification = ActivationVerification(collect_receipt=True)
+    verification = ActivationVerification()
     candidate = stage_package(
         install, archive, staging_name=WORKSPACE_NAME, verification=verification
     )
@@ -338,7 +338,6 @@ def _prepare(install: Installation, record: _Preparation) -> None:
     # runtime writes only that inactive fingerprint; the activation worker will
     # check again against the current recipe before it stops the server.
     prepare_for_version(install, candidate)
-    receipt_sha256 = save_receipt(install.root, AUTOMATIC_RECEIPT, verification.receipt)
     with exclusive(install.root, timeout=30):
         install = load_installation(install.root)
         checked = availability.read(install)
@@ -357,13 +356,14 @@ def _prepare(install: Installation, record: _Preparation) -> None:
             record,
             phase="ready",
             manifest_sha256=manifest_sha256,
-            receipt_sha256=receipt_sha256,
         ).save(install)
         _LOGGER.info("Application update prepared (version=%s)", candidate)
 
 
-def prepared_path(install: Installation, version_id: str) -> tuple[Path, str] | None:
-    """Check the ready record's binding to the manifest from the signed package."""
+def prepared_manifest(
+    install: Installation, version_id: str
+) -> tuple[Path, dict[str, Any], str] | None:
+    """Return the manifest from the signed package and the attempt that binds it."""
     record = _read(install)
     if record is None or record.phase != "ready" or not record.matches(install, version_id):
         return None
@@ -371,14 +371,15 @@ def prepared_path(install: Installation, version_id: str) -> tuple[Path, str] | 
     if not exists_strict(path, follow_symlinks=False):
         # Cleanup can retire the tree even when its status record is unwritable.
         return None
-    manifest_path = path / "release.json"
-    if not is_file_strict(manifest_path) or digest(manifest_path) != record.manifest_sha256:
-        raise PreparedCandidateError(
-            version_id,
-            record.id,
-            "The prepared update's signed manifest changed after verification",
-        )
-    return path, record.id
+    assert record.manifest_sha256 is not None
+    try:
+        if is_file_strict(path / "release.json"):
+            return path, read_bound_manifest(path, record.manifest_sha256), record.id
+    except (ApplicationError, OSError) as error:
+        raise PreparedCandidateError(version_id, record.id, str(error)) from error
+    raise PreparedCandidateError(
+        version_id, record.id, "The prepared update's signed manifest changed after verification"
+    )
 
 
 def _mark_damaged(install: Installation, record: _Preparation) -> None:
@@ -400,15 +401,18 @@ def invalidate(install: Installation, error: PreparedCandidateError) -> None:
             exclusive(install.root, timeout=5),
         ):
             install = load_installation(install.root)
-            record = _read(install)
-            if (
-                record is None
-                or record.id != error.attempt_id
-                or record.phase != "ready"
-                or not record.matches(install, error.version_id)
-            ):
-                return
-            _mark_damaged(install, record)
+            # The update worker can need dispatch to settle a checkpoint
+            # before releasing its preparation and operation locks.
+            with exclusive(install.root, "dispatch", timeout=5):
+                record = _read(install)
+                if (
+                    record is None
+                    or record.id != error.attempt_id
+                    or record.phase != "ready"
+                    or not record.matches(install, error.version_id)
+                ):
+                    return
+                _mark_damaged(install, record)
             paths, _ = retire(install, damaged_candidate=error.version_id)
         remove_retired(install, paths)
     except ApplicationError, OSError:
@@ -435,22 +439,15 @@ def adopt(
     ):
         return None
     try:
-        prepared = prepared_path(install, offered)
+        prepared = prepared_manifest(install, offered)
         if prepared is None:
             return None
-        path, _ = prepared
+        path, _, _ = prepared
         progress("Verifying the prepared version", None)
         assert record.manifest_sha256 is not None
         verification.require_manifest(record.manifest_sha256)
         verification.manifest_sha256 = record.manifest_sha256
         verification.notes_expected = checked.notes_expected
-        verification.collect_receipt = True
-        verification.receipt = load_receipt(
-            install.root,
-            AUTOMATIC_RECEIPT,
-            digest=record.receipt_sha256,
-            manifest_sha256=record.manifest_sha256,
-        )
         return stage_package(install, path, verification=verification)
     except (ApplicationError, OSError) as exc:
         _mark_damaged(install, record)

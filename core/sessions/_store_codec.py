@@ -591,7 +591,8 @@ def link_tool_result(
 
 
 def _payload_text(row: sqlite3.Row, name: str) -> str | None:
-    return decode_payload(row[name], row[f"{name}_zstd"])
+    placeholder = "{}" if name == "arguments_json" else None
+    return decode_payload(row[name], row[f"{name}_zstd"], placeholder=placeholder)
 
 
 @dataclass

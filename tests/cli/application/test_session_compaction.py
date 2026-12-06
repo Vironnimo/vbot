@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import shutil
+import signal
 import sqlite3
 import subprocess
-from contextlib import closing
+import sys
+from contextlib import ExitStack, closing, nullcontext
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,9 +17,17 @@ import pytest
 
 from cli.application import session_compaction as maintenance
 from cli.application.state import ApplicationError, Operation
-from core.database import create_update_snapshot, open_database, write_bootstrap_marker
+from core.database import (
+    DatabaseError,
+    create_update_snapshot,
+    open_database,
+    recovery,
+    space,
+    write_bootstrap_marker,
+)
+from core.database.marker import marker_path
 from core.database.snapshots import snapshot_root
-from core.sessions import session_database_spec
+from core.sessions import _store_schema, session_database_spec
 from core.sessions._space_reclaim import last_update_compaction, update_compaction_needed_on_disk
 from tests.cli.application.test_worker import _install
 
@@ -43,9 +53,12 @@ def activation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         data_snapshot=snapshot.snapshot_id,
     )
     operation.save(install)
-    worker = SimpleNamespace(pid=100, is_running=lambda: True)
+    worker = SimpleNamespace(pid=100, is_running=lambda: True, status=lambda: "running")
     server = SimpleNamespace(
-        parent=lambda: worker, is_running=lambda: True, create_time=lambda: 97.0
+        parent=lambda: worker,
+        is_running=lambda: True,
+        status=lambda: "running",
+        create_time=lambda: 97.0,
     )
     monkeypatch.setattr(maintenance, "discover", lambda: install)
     monkeypatch.setattr(maintenance, "loaded_version_id", lambda _source: "rel_new")
@@ -55,7 +68,19 @@ def activation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.mark.parametrize(
-    "outcome", ["completed", "legacy-record", "no-space", "foreign-checkpoint", "missing-member"]
+    "outcome",
+    [
+        "completed",
+        "legacy-record",
+        "no-space",
+        "sqlite-full",
+        "sqlite-error",
+        "busy",
+        "pending-restore",
+        "unregistered",
+        "foreign-checkpoint",
+        "missing-member",
+    ],
 )
 def test_candidate_compacts_only_its_recoverable_activation(activation, monkeypatch, outcome):
     install, data, operation, _worker, server = activation
@@ -74,11 +99,37 @@ def test_candidate_compacts_only_its_recoverable_activation(activation, monkeypa
     if outcome == "legacy-record":
         operation.data_snapshot = None
         operation.save(install)
-    if outcome in {"foreign-checkpoint", "missing-member"}:
-        with pytest.raises(ApplicationError):
-            maintenance._compact(operation.id)
-    else:
-        maintenance._compact(operation.id)
+    if outcome == "unregistered":
+        path = marker_path(data)
+        marker = json.loads(path.read_text(encoding="utf-8"))
+        del marker["databases"]["sessions"]
+        path.write_text(json.dumps(marker), encoding="utf-8")
+    if outcome == "pending-restore":
+        monkeypatch.setattr(recovery, "pending_restore", lambda *_args: True)
+    if outcome in {"sqlite-full", "sqlite-error"}:
+
+        def fail_vacuum(_connection):
+            exc = sqlite3.OperationalError("test VACUUM failure")
+            exc.sqlite_errorcode = (
+                sqlite3.SQLITE_FULL if outcome == "sqlite-full" else sqlite3.SQLITE_ERROR
+            )
+            raise exc
+
+        monkeypatch.setattr(space, "_vacuum", fail_vacuum)
+    with ExitStack() as stack:
+        if outcome == "busy":
+            reader = stack.enter_context(closing(sqlite3.connect(data / "sessions.db")))
+            reader.execute("BEGIN")
+            reader.execute("SELECT key FROM kernel_meta").fetchall()
+        if outcome in {"foreign-checkpoint", "missing-member"}:
+            with pytest.raises(ApplicationError):
+                maintenance._compact(operation.id)
+        elif outcome == "sqlite-error":
+            with pytest.raises(DatabaseError):
+                maintenance._compact(operation.id)
+        else:
+            message = maintenance._compact(operation.id)
+            assert ("deferred" in message) is (outcome not in {"completed", "legacy-record"})
     completed = outcome in {"completed", "legacy-record"}
     assert update_compaction_needed_on_disk(data) is not completed
     if not completed:
@@ -128,9 +179,14 @@ def test_verification_reserves_startup_time_and_records_deferred_work(
         assert update_compaction_needed_on_disk(data)
 
 
-def test_compactor_is_killed_and_drained_if_the_update_worker_exits(activation, monkeypatch):
+@pytest.mark.parametrize("interrupted_by", ["worker-exit", "sigterm"])
+def test_compactor_is_killed_and_drained_before_the_verification_process_exits(
+    activation, monkeypatch, interrupted_by
+):
     install, _data, operation, worker, _server = activation
-    worker.is_running = lambda: False
+    if interrupted_by == "sigterm" and sys.platform == "win32":
+        pytest.skip("On Windows process containment handles a forced termination")
+    worker.is_running = lambda: interrupted_by != "worker-exit"
     monkeypatch.setattr(maintenance.psutil, "Process", lambda _pid: worker)
     monkeypatch.setattr(type(install), "interpreter", lambda *_args: Path("candidate-python"))
     calls = []
@@ -139,14 +195,49 @@ def test_compactor_is_killed_and_drained_if_the_update_worker_exits(activation, 
         def kill(self):
             calls.append("kill")
 
-        def communicate(self):
+        def communicate(self, timeout=None):
+            if timeout is not None:
+                signal.raise_signal(signal.SIGTERM)
+                pytest.fail("the termination signal must reach the compactor's cleanup")
             calls.append("drain")
-
-    from contextlib import nullcontext
 
     monkeypatch.setattr(
         maintenance.subprocess, "Popen", lambda *_args, **_kwargs: nullcontext(Process())
     )
-    with pytest.raises(ApplicationError):
+    previous_handler = signal.getsignal(signal.SIGTERM)
+    with pytest.raises(SystemExit if interrupted_by == "sigterm" else ApplicationError):
         maintenance._run_compactor(install, "rel_new", operation, 10.0)
     assert calls == ["kill", "drain"]
+    assert signal.getsignal(signal.SIGTERM) == previous_handler
+
+
+@pytest.mark.parametrize("failure", ["zombie", "access-denied"])
+def test_compactor_interrupts_writes_when_the_verification_parent_is_lost(
+    activation, monkeypatch, failure
+):
+    _install_obj, data, operation, _worker, server = activation
+    monkeypatch.setattr(
+        maintenance.psutil, "Process", lambda: SimpleNamespace(parent=lambda: server)
+    )
+    now = 0.0
+    monkeypatch.setattr(maintenance, "time", SimpleNamespace(monotonic=lambda: now))
+    before = (data / "sessions.db").read_bytes()
+
+    def status():
+        if failure == "access-denied":
+            raise maintenance.psutil.AccessDenied()
+        return maintenance.psutil.STATUS_ZOMBIE
+
+    def prepare(connection):
+        nonlocal now
+        changed = connection.execute(
+            "INSERT INTO kernel_meta(key, value) VALUES ('cancelled_test_write', '1')"
+        ).rowcount
+        server.status = status
+        now = 1.0
+        yield changed
+
+    monkeypatch.setattr(_store_schema, "_prepare_compaction", prepare)
+    with pytest.raises(ApplicationError):
+        maintenance._compact(operation.id)
+    assert (data / "sessions.db").read_bytes() == before

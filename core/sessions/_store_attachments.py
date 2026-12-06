@@ -83,7 +83,8 @@ def _stored_values(connection: sqlite3.Connection) -> Iterator[tuple[int, Any]]:
             for column, legacy in zip(
                 selected_columns, row[1 : 1 + len(selected_columns)], strict=True
             ):
-                value = decode_payload(legacy, frames.get(column))
+                placeholder = "{}" if column == "arguments_json" else None
+                value = decode_payload(legacy, frames.get(column), placeholder=placeholder)
                 if value is not None:
                     try:
                         decoded = json.loads(value) if column.endswith("_json") else value

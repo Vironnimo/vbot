@@ -1384,7 +1384,11 @@ class SessionStore:
                 )
             )
         )
-        if result.generation is not None:
+        if result.state == "degraded" and result.generation is None:
+            # The worker reopens under its lease. It repairs unreadable metadata
+            # without discarding a healthy projection that has already replaced it.
+            self._index.kick()
+        elif result.generation is not None:
             trusted = self._health.trusts(result.generation)
             if result.state == "degraded" and not trusted:
                 self._index.mark_damaged(result.generation)

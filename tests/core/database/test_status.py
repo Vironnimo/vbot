@@ -150,12 +150,19 @@ def test_health_reports_failed_pending_update_until_verified(
     assert captured.snapshot_id in {item["snapshot_id"] for item in verified["snapshots"]}
 
 
-def test_malformed_pending_checkpoint_is_reported_as_unavailable(data_dir: Path) -> None:
+@pytest.mark.parametrize("metadata", ["missing", "malformed"])
+def test_invalid_pending_checkpoint_is_reported_as_unavailable(
+    data_dir: Path, metadata: str
+) -> None:
     snapshot_with_notes(data_dir, "saved")
     captured = capture_update_checkpoint(data_dir, operation_id="upd_pending")
     assert captured is not None and captured.raw is True
     raw = raw_update_checkpoint_path(data_dir, captured.snapshot_id)
-    (raw / RAW_CHECKPOINT_MANIFEST_NAME).write_text("{}", encoding="utf-8")
+    manifest = raw / RAW_CHECKPOINT_MANIFEST_NAME
+    if metadata == "missing":
+        manifest.unlink()
+    else:
+        manifest.write_text("{}", encoding="utf-8")
 
     status = data_store_status(data_dir)
     assert status["state"] == "snapshot_degraded"

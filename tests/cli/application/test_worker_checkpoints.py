@@ -3,19 +3,29 @@
 from __future__ import annotations
 
 import json
-from contextlib import contextmanager
+import logging
+import sys
+from contextlib import ExitStack, contextmanager
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from cli.application import update_checkpoints, worker
-from cli.application.state import Installation, Operation, exclusive, load_operation
-from core.database import DatabaseCorruptError, DatabaseUnavailableError, update_rollback
+from cli.application import operations, update_checkpoints, worker
+from cli.application.state import Installation, Operation, exclusive, load_operation, write_json
+from core.database import (
+    DatabaseCorruptError,
+    DatabaseUnavailableError,
+    begin_maintenance,
+    update_rollback,
+)
 from core.database import _update_finalization as finalization
+from core.database._snapshot_retention import retained_snapshot_id
 from core.database._update_checkpoint import raw_update_checkpoint_path
 from core.database._update_checkpoint_health import record_checkpoint_verification_failure
 from core.database.snapshots import read_manifest, snapshot_root
+from core.utils import atomic
 from core.utils.server_control import offline_data_change
 from tests.cli.application.test_worker import (
     _candidate_writes,
@@ -57,9 +67,17 @@ def forward_update(
     return install, data_dir, operation
 
 
-@pytest.mark.parametrize("finalization_fails", [False, True])
-def test_candidate_starts_after_durable_capture_and_completes_before_finalization(
-    forward_update, monkeypatch: pytest.MonkeyPatch, finalization_fails: bool
+@pytest.mark.parametrize(
+    ("outcome", "snapshot_state"),
+    [
+        ("completed", "verified"),
+        ("completed", "verification_failed"),
+        ("needs_attention", "verified"),
+        ("needs_attention", "pending_verification"),
+    ],
+)
+def test_candidate_starts_after_durable_capture_and_reports_outcome_before_finalization(
+    forward_update, monkeypatch: pytest.MonkeyPatch, outcome: str, snapshot_state: str
 ) -> None:
     install, data_dir, operation = forward_update
     guarded = False
@@ -89,14 +107,18 @@ def test_candidate_starts_after_durable_capture_and_completes_before_finalizatio
         assert not guarded
         assert update_checkpoints.snapshot_state(install, record) == "pending_verification"
         starts.append((version_id, verification))
+        if not verification and outcome == "needs_attention":
+            if snapshot_state == "pending_verification":
+                begin_maintenance(data_dir, "restore")
+            return SimpleNamespace(ok=False, message="test normal startup failed")
         return _ok()
 
     def finalize_after_completion(current, record):
-        assert load_operation(install, record.id).phase == "completed"
+        assert load_operation(install, record.id).phase == outcome
         assert install.version().name == "rel_new"
         with exclusive(install.root, "operation"):
             pass
-        if finalization_fails:
+        if snapshot_state == "verification_failed":
             assert record.data_snapshot is not None
             refusal = DatabaseUnavailableError("test finalization failure")
             record_checkpoint_verification_failure(data_dir, record.data_snapshot, refusal)
@@ -110,18 +132,16 @@ def test_candidate_starts_after_durable_capture_and_completes_before_finalizatio
     worker.run(install, operation.id)
 
     final = load_operation(install, operation.id)
-    assert final.phase == "completed"
+    assert final.phase == outcome
     assert starts == [("rel_new", True), (None, False)]
     assert final.data_snapshot is not None
-    expected = "verification_failed" if finalization_fails else "verified"
-    assert update_checkpoints.snapshot_state(install, final) == expected
-    assert (
-        update_rollback.has_raw_update_checkpoint(data_dir, final.id, final.data_snapshot)
-        is finalization_fails
+    assert update_checkpoints.snapshot_state(install, final) == snapshot_state
+    assert (update_rollback.has_raw_update_checkpoint(data_dir, final.id, final.data_snapshot)) is (
+        snapshot_state != "verified"
     )
-    assert (
-        read_manifest(data_dir, snapshot_root(data_dir) / final.data_snapshot) is not None
-    ) is not finalization_fails
+    assert (read_manifest(data_dir, snapshot_root(data_dir) / final.data_snapshot) is not None) is (
+        snapshot_state == "verified"
+    )
 
 
 @pytest.mark.parametrize("concurrent_edit", [False, True])
@@ -168,8 +188,9 @@ def test_failed_candidate_verifies_the_capture_then_checks_for_any_later_writer(
         assert notes == ["before the update"]
 
 
+@pytest.mark.parametrize("damaged_record", ["verification.json", "checkpoint.json"])
 def test_recovery_keeps_capture_identity_and_dispatches_with_its_source_version(
-    forward_update, monkeypatch: pytest.MonkeyPatch
+    forward_update, monkeypatch: pytest.MonkeyPatch, damaged_record: str
 ) -> None:
     install, data_dir, operation = forward_update
     with offline_data_change(data_dir):
@@ -183,7 +204,7 @@ def test_recovery_keeps_capture_identity_and_dispatches_with_its_source_version(
 
     monkeypatch.setattr(update_checkpoints, "spawn_update_process", spawn)
     monkeypatch.setattr(
-        update_checkpoints, "worker_identity_alive", lambda pid, _started: pid == 23456
+        update_checkpoints, "worker_identity_alive", lambda pid, _started, **_kwargs: pid == 23456
     )
     retried_legacy: set[str] = set()
     # The capture was published before the operation's phase and its pointer.
@@ -201,6 +222,11 @@ def test_recovery_keeps_capture_identity_and_dispatches_with_its_source_version(
     record_checkpoint_verification_failure(
         data_dir, snapshot.snapshot_id, DatabaseUnavailableError("offline")
     )
+    with offline_data_change(data_dir):
+        other = update_rollback.capture_update_checkpoint(data_dir, operation_id="upd_other")
+    assert other is not None and other.raw
+    failure_path = raw_update_checkpoint_path(data_dir, other.snapshot_id) / damaged_record
+    failure_path.write_text("{", encoding="utf-8")
     assert update_checkpoints.resume_pending_checkpoints(install, retried_legacy)
     assert update_checkpoints.resume_pending_checkpoints(install, retried_legacy)
     assert launched == [(["--finalize-checkpoint", operation.id], "rel_old")]
@@ -214,7 +240,9 @@ def test_recovery_keeps_capture_identity_and_dispatches_with_its_source_version(
     failure_path.write_text(json.dumps(failure), encoding="utf-8")
     assert update_checkpoints.resume_pending_checkpoints(install, retried_legacy)
     assert not retried_legacy  # An already running worker did not use the retry.
-    monkeypatch.setattr(update_checkpoints, "worker_identity_alive", lambda *_: False)
+    monkeypatch.setattr(
+        update_checkpoints, "worker_identity_alive", lambda *_args, **_kwargs: False
+    )
     assert update_checkpoints.resume_pending_checkpoints(install, retried_legacy)
     assert not update_checkpoints.resume_pending_checkpoints(install, retried_legacy)
     assert len(launched) == 2
@@ -226,8 +254,196 @@ def test_recovery_keeps_capture_identity_and_dispatches_with_its_source_version(
     assert recorded.data_snapshot == snapshot.snapshot_id
 
 
-def test_recovery_after_switch_does_not_finalize_with_the_candidates_owner_facts(
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows can refuse a read during replace")
+def test_startup_outlasts_a_windows_replace_before_classifying_checkpoint_damage(
     forward_update, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install, data_dir, operation = forward_update
+    with offline_data_change(data_dir):
+        snapshot = update_rollback.capture_update_checkpoint(data_dir, operation_id=operation.id)
+    assert snapshot is not None and snapshot.raw
+    operation.phase = "completed"
+    operation.data_snapshot = snapshot.snapshot_id
+    operation.save(install)
+    record_checkpoint_verification_failure(
+        data_dir, snapshot.snapshot_id, DatabaseCorruptError("bad hash")
+    )
+    failure_path = raw_update_checkpoint_path(data_dir, snapshot.snapshot_id) / "verification.json"
+    open_file = Path.open
+    retries: list[float] = []
+
+    def read(path, *args, **kwargs):
+        if path == failure_path and not retries:
+            raise PermissionError("temporary sharing violation")
+        return open_file(path, *args, **kwargs)
+
+    monkeypatch.setattr(atomic, "_sleep", retries.append)
+    monkeypatch.setattr(Path, "open", read)
+    monkeypatch.setattr(
+        update_checkpoints, "spawn_update_process", lambda *_args, **_kwargs: pytest.fail()
+    )
+    assert not update_checkpoints.resume_pending_checkpoints(install, set())
+    assert len(retries) == 1
+
+
+def test_snapshot_status_rejects_an_oversized_replacement_of_the_verification_record(
+    forward_update, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install, data_dir, operation = forward_update
+    with offline_data_change(data_dir):
+        snapshot = update_rollback.capture_update_checkpoint(data_dir, operation_id=operation.id)
+    assert snapshot is not None and snapshot.raw
+    operation.data_snapshot = snapshot.snapshot_id
+    record_checkpoint_verification_failure(
+        data_dir, snapshot.snapshot_id, DatabaseCorruptError("bad hash")
+    )
+    failure_path = raw_update_checkpoint_path(data_dir, snapshot.snapshot_id) / "verification.json"
+    oversized_status = failure_path.read_bytes().ljust(1025, b" ")
+    open_file = Path.open
+
+    def read(path, *args, **kwargs):
+        if path == failure_path:
+            return BytesIO(oversized_status)
+        return open_file(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", read)
+    assert update_checkpoints.snapshot_state(install, operation) == "unavailable"
+
+
+@pytest.mark.parametrize("already_published", [False, True])
+def test_version_switch_waits_for_source_process_and_releases_obsolete_claim(
+    forward_update,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    already_published: bool,
+) -> None:
+    install, data_dir, operation = forward_update
+    with offline_data_change(data_dir):
+        snapshot = update_rollback.capture_update_checkpoint(data_dir, operation_id=operation.id)
+    assert snapshot is not None and snapshot.raw
+    operation.phase = "rolled_back"
+    operation.data_snapshot = snapshot.snapshot_id
+    operation.save(install)
+    following = Operation(
+        id="upd_next",
+        previous_version="rel_old",
+        package="release.zip",
+        local_package=True,
+    )
+    following.save(install)
+    detached_pid = 23456
+    steps = []
+    with ExitStack() as finalizer:
+
+        def spawn(_install, arguments, _log_name, *, version_id):
+            assert arguments == ["--finalize-checkpoint", operation.id]
+            assert version_id == "rel_old"
+            steps.append("launched")
+            return detached_pid, 1.0
+
+        def advance(_delay):
+            match steps[-1]:
+                case "launched":
+                    update_checkpoints.finish(install, operation)
+                    finalizer.enter_context(
+                        exclusive(install.root, update_checkpoints.FINALIZATION_LOCK)
+                    )
+                    steps.append("published")
+                case "published":
+                    finalizer.close()
+                    steps.append("lease released")
+                case "lease released":
+                    steps.append("worker exited")
+                case _:
+                    pytest.fail("the source worker already exited")
+
+        def start(_install, *, verification=False, **_kwargs):
+            assert steps[-1] == "worker exited"
+            assert retained_snapshot_id(data_dir, operation.id) is None
+            return (
+                _ok() if verification else SimpleNamespace(ok=False, message="normal start failed")
+            )
+
+        monkeypatch.setattr(update_checkpoints, "spawn_update_process", spawn)
+        monkeypatch.setattr(
+            update_checkpoints,
+            "worker_identity_alive",
+            lambda pid, _started, **_kwargs: pid == detached_pid and steps[-1] != "worker exited",
+        )
+        monkeypatch.setattr(update_checkpoints, "_sleep", advance)
+        monkeypatch.setattr(worker.processes, "start", start)
+        if already_published:
+            assert update_checkpoints.resume_pending_checkpoints(install, set())
+            advance(0)
+        worker.run(install, following.id)
+
+    assert steps == ["launched", "published", "lease released", "worker exited"]
+    assert load_operation(install, following.id).phase == "needs_attention"
+    assert not [
+        record
+        for record in caplog.records
+        if record.name == "vbot.application.update" and record.levelno == logging.WARNING
+    ]
+
+
+@pytest.mark.parametrize("entry", ["already_published", "switch", "startup"])
+def test_historical_worker_pids_do_not_block_checkpoint_settlement(
+    forward_update, monkeypatch: pytest.MonkeyPatch, entry: str
+) -> None:
+    install, data_dir, operation = forward_update
+    with offline_data_change(data_dir):
+        snapshot = update_rollback.capture_update_checkpoint(data_dir, operation_id=operation.id)
+    assert snapshot is not None and snapshot.raw
+    operation.phase = "completed"
+    operation.data_snapshot = snapshot.snapshot_id
+    operation.worker_pid = 516
+    operation.worker_created = 1.0
+    operation.save(install)
+    write_json(
+        install.root / "checkpoint-finalization.json",
+        {"operation": "upd_older", "pid": 517, "started": 2.0},
+    )
+    if entry == "already_published":
+        finalization.finalize_update_snapshot(data_dir, snapshot.snapshot_id)
+
+    def protected_process(pid):
+        if pid in {516, 517}:
+            raise operations.psutil.AccessDenied(pid)
+        assert pid == 518
+        raise operations.psutil.NoSuchProcess(pid)
+
+    launches = []
+    waits: list[float] = []
+
+    def spawn(_install, arguments, _log_name, *, version_id):
+        launches.append((arguments, version_id))
+        finalization.finalize_update_snapshot(data_dir, snapshot.snapshot_id)
+        return 518, 3.0
+
+    def wait(delay: float) -> None:
+        assert launches and not waits
+        waits.append(delay)
+
+    monkeypatch.setattr(operations.psutil, "Process", protected_process)
+    monkeypatch.setattr(update_checkpoints, "spawn_update_process", spawn)
+    monkeypatch.setattr(update_checkpoints, "_sleep", wait)
+    if entry == "startup":
+        assert update_checkpoints.resume_pending_checkpoints(install, set())
+    else:
+        update_checkpoints.settle_before_switch(install)
+    assert launches == (
+        []
+        if entry == "already_published"
+        else [(["--finalize-checkpoint", operation.id], "rel_old")]
+    )
+    assert not update_rollback.has_raw_update_checkpoint(
+        data_dir, operation.id, snapshot.snapshot_id
+    )
+
+
+@pytest.mark.parametrize("candidate_running", [True, False])
+def test_recovery_after_switch_does_not_finalize_with_the_candidates_owner_facts(
+    forward_update, monkeypatch: pytest.MonkeyPatch, candidate_running: bool
 ) -> None:
     install, data_dir, operation = forward_update
     operation.phase = "verifying"
@@ -251,9 +467,15 @@ def test_recovery_after_switch_does_not_finalize_with_the_candidates_owner_facts
         update_checkpoints, "finish", lambda *_args: pytest.fail("candidate facts must not run")
     )
     monkeypatch.setattr(update_checkpoints, "spawn_update_process", spawn)
-    monkeypatch.setattr(worker.processes, "server_state", lambda *_args, **_kwargs: "running")
+    monkeypatch.setattr(
+        worker.processes,
+        "server_state",
+        lambda *_args, **_kwargs: "running" if candidate_running else "absent",
+    )
     worker.run(install, operation.id)
-    assert load_operation(install, operation.id).phase == "completed"
+    assert load_operation(install, operation.id).phase == (
+        "completed" if candidate_running else "needs_attention"
+    )
     assert dispatched == [(["--finalize-checkpoint", operation.id], "rel_old")]
     assert update_rollback.has_raw_update_checkpoint(data_dir, operation.id, snapshot.snapshot_id)
 
