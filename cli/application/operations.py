@@ -75,21 +75,22 @@ def worker_alive(operation: Operation) -> bool:
     return worker_identity_alive(operation.worker_pid, operation.worker_created)
 
 
-def worker_identity_alive(pid: int | None, created: float | None) -> bool:
+def worker_identity_alive(
+    pid: int | None, created: float | None, *, allow_unverified: bool = True
+) -> bool:
+    """Check a recorded process identity, with conservative recovery by default."""
     if type(pid) is not int or not isinstance(created, (float, int)):
         return False
+    matched = False
     try:
         process = psutil.Process(pid)
-        return bool(
-            abs(process_started(process) - created) < 0.001
-            and process.is_running()
-            and process.status() != psutil.STATUS_ZOMBIE
-        )
+        matched = abs(process_started(process) - created) < 0.001
+        return bool(matched and process.is_running() and process.status() != psutil.STATUS_ZOMBIE)
     except psutil.NoSuchProcess:
         return False
     except psutil.Error:
         # An inaccessible process is not evidence that its transaction ended.
-        return True
+        return matched or allow_unverified
 
 
 def spawn_worker(install: Installation, operation: Operation) -> None:

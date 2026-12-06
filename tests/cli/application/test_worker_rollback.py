@@ -135,6 +135,21 @@ def test_unresolved_data_rollback_keeps_both_the_selected_and_safety_snapshots(
     )
 
 
+def test_obsolete_claim_cleanup_leaves_a_removed_data_root_absent(tmp_path: Path) -> None:
+    install = _install(tmp_path)
+    assert install.server_data_directory is not None
+    data_dir = Path(install.server_data_directory)
+    Operation(
+        id="upd_old",
+        phase="rolled_back",
+        data_snapshot="20261206T150000Z-00000000",
+    ).save(install)
+
+    rollback.release_unused_snapshot_claims(install)
+
+    assert not data_dir.exists()
+
+
 @pytest.mark.parametrize(
     "state, prior_outcome",
     [

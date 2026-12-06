@@ -15,7 +15,7 @@ from cli.application import _data_removal, integration, services, update_checkpo
 from cli.application._data_removal import DataRemoval
 from cli.application.autostart import UNIT_NAME, CommandRun, autostart, owned_unit, user_unit_dir
 from cli.application.integration import RemovalMode, request_host_exit, uninstall
-from cli.application.state import ApplicationError, Installation, exclusive
+from cli.application.state import ApplicationError, Installation, Operation, exclusive, write_json
 from cli.server_management import ServerState
 from core.utils import server_control, tree_move
 from core.utils.server_control import server_control_claim
@@ -81,6 +81,53 @@ def test_removal_preserves_application_and_data_while_checkpoint_worker_owns_the
         )
     assert (install.root / "vBot.exe").is_file()
     assert sentinel.read_bytes() == b"keep"
+
+
+@pytest.mark.parametrize("detached", [False, True])
+def test_app_only_removal_waits_for_source_worker_after_checkpoint_publication(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, detached: bool
+) -> None:
+    install = _install(tmp_path / "app")
+    uninstaller = install.root / "unins000.exe"
+    uninstaller.write_bytes(b"exe")
+    uninstaller.with_suffix(".dat").write_bytes(b"data")
+    operation = Operation(
+        id="upd_finished", phase="completed", data_snapshot="20261206T150000Z-00000000"
+    )
+    worker_pid, worker_started = 516, 1.0
+    if detached:
+        write_json(
+            install.root / "checkpoint-finalization.json",
+            {"operation": operation.id, "pid": worker_pid, "started": worker_started},
+        )
+    else:
+        operation.worker_pid = worker_pid
+        operation.worker_created = worker_started
+    operation.save(install)
+    events: list[str] = []
+
+    def wait_for_exit(_delay):
+        events.append("exit-source-worker")
+
+    monkeypatch.setattr(services, "remove_for_uninstall", lambda _: None)
+    monkeypatch.setattr(update_checkpoints, "_sleep", wait_for_exit)
+    monkeypatch.setattr(
+        update_checkpoints,
+        "worker_identity_alive",
+        lambda pid, started, **_kwargs: (
+            (pid, started) == (worker_pid, worker_started) and not events
+        ),
+    )
+    result = uninstall(
+        install,
+        platform="win32",
+        runner=lambda _command: CommandRun(3, "", ""),
+        exit_host=lambda _: events.append("exit-host"),
+        stop=lambda _: SimpleNamespace(ok=True, message="stopped"),
+        launcher=lambda _: events.append("launch-uninstaller"),
+    )
+    assert result["launched"]
+    assert events == ["exit-source-worker", "exit-host", "launch-uninstaller"]
 
 
 @pytest.mark.parametrize(

@@ -719,6 +719,7 @@ def _execute(
         if update_checkpoints.has_pending(install):
             progress("Verifying a saved recovery checkpoint")
         update_checkpoints.settle_before_switch(install)
+        update_checkpoints.release_obsolete_claims(install, operation_locked=True)
         # One classification decides the server's part: only a running server is
         # stopped, and only a server that ran is started again.
         state = processes.server_state(install, version_id=operation.previous_version)
@@ -1003,7 +1004,7 @@ def run(install: Installation, operation_id: str) -> None:
     if (
         admitted
         and install.owns_server
-        and operation.phase in {"completed", "rolled_back", "failed"}
+        and operation.phase in {"completed", "rolled_back", "failed", "needs_attention"}
         and operation.data_snapshot
     ):
         try:

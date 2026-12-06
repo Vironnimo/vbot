@@ -114,6 +114,10 @@ class ApplicationError(ValueError):
     """An installation cannot safely perform the requested operation."""
 
 
+class ApplicationLockBusyError(ApplicationError):
+    """Another process owns the requested application lock."""
+
+
 def normalize_release_version(value: str) -> str:
     """Accept an exact published release, with or without its tag's leading v."""
     version = value.removeprefix("v")
@@ -439,7 +443,7 @@ def exclusive(
                 if exc.errno not in {errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK}:
                     raise
                 if time.monotonic() >= deadline:
-                    raise ApplicationError(busy_message) from exc
+                    raise ApplicationLockBusyError(busy_message) from exc
                 time.sleep(0.1)
         try:
             if name in {"operation", "host"} and not allow_removal:

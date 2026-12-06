@@ -21,8 +21,12 @@ from core.utils.atomic import atomic_write_text
 from core.utils.ids import is_safe_id
 
 
+def retention_path(data_dir: Path) -> Path:
+    return snapshot_root(data_dir) / "retention.json"
+
+
 def _read(data_dir: Path) -> dict[str, Any]:
-    path = snapshot_root(data_dir) / "retention.json"
+    path = retention_path(data_dir)
     try:
         if path.stat().st_size > 64 * 1024:
             raise ValueError("record too large")
@@ -111,7 +115,7 @@ def release_snapshot_retentions_locked(
 
 def _write(data_dir: Path, value: dict[str, Any]) -> None:
     atomic_write_text(
-        snapshot_root(data_dir) / "retention.json",
+        retention_path(data_dir),
         json.dumps(value, ensure_ascii=False, indent=2) + "\n",
         mode=0o600,
         write_through=True,

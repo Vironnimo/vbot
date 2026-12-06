@@ -215,7 +215,7 @@ def uninstall(
     )
     if Path.cwd().resolve().is_relative_to(install.root.resolve()):
         raise ApplicationError("Change to a directory outside the application before uninstalling")
-    if mode is RemovalMode.APPLICATION and update_checkpoints.has_pending(install):
+    if mode is RemovalMode.APPLICATION and install.owns_server:
         if any(not item.terminal for item in operations(install)):
             raise ApplicationError("An update is still pending; wait before removing vBot")
         # Keep the originating interpreter until its checkpoint is independently
