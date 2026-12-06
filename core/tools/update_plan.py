@@ -8,13 +8,15 @@ from the Session summary. The calls in the history are only the record.
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
 from core.sessions import SessionAddress
-from core.tools.call_syntax import normalize_call_arguments, spelling
+from core.tools._argument_repair import coerce_boolean
+from core.tools.call_syntax import SpellingAliases, normalize_call_arguments, spelling
 from core.tools.contracts import ToolContractError, compile_tool_contract, decode_json_argument
 from core.tools.tools import (
     JsonObject,
@@ -79,12 +81,18 @@ _CONTRACT = compile_tool_contract(
     input_schema=UPDATE_PLAN_TOOL_PARAMETERS,
     require_closed_input=False,
 )
-_PLAN_ALIASES: Final = {"todos": "plan", "steps": "plan", "tasks": "plan", "items": "plan"}
+_PLAN_ALIASES: Final = SpellingAliases(
+    {
+        "plan": ("plan", "todos", "steps", "tasks", "items"),
+        "merge": ("merge",),
+        "explanation": ("explanation",),
+    }
+)
 _STEP_KEYS: Final = ("step", "content", "title", "task", "text", "description", "name")
 _CANCELLED: Final = "cancelled"
 _READ_AS_LINES: Final = "read_as_lines"
 _UNADVERTISED_PARAMETERS: Final[JsonObject] = {
-    "explanation": {"type": "string"},
+    "explanation": {"type": "boolean"},  # Presence marker supplied by the normalizer.
     # Interpretation details supplied to the result by the normalizer.
     _CANCELLED: {"type": "array", "items": {"type": "string"}},
     _READ_AS_LINES: {"type": "boolean"},
@@ -284,6 +292,11 @@ def _normalize(arguments: Any) -> Any:
     def read_plan(value: Any) -> list[JsonObject]:
         nonlocal read_as_lines
         if isinstance(value, str) and not value.lstrip().startswith(("[", "{")):
+            if value.strip().casefold() in {"null", "none"}:
+                raise ToolContractError(
+                    f"Nothing was changed. Received {json.dumps(value.strip())} for plan. "
+                    "Send the steps as a list, or [] to clear it."
+                )
             read_as_lines = True
             lines = [line.strip() for line in value.splitlines() if line.strip()]
             if not lines:
@@ -291,18 +304,35 @@ def _normalize(arguments: Any) -> Any:
             return [{"step": line, "status": "pending"} for line in lines]
         return _structured_steps(value)
 
+    # Cursor's todo_write merges a partial list into the plan; replacing the
+    # plan with that partial list would drop the steps it left out.
+    def read_merge(value: Any) -> None:
+        if value is not None and coerce_boolean(value) is not False:
+            raise ToolContractError(
+                "Nothing was changed. update_plan has no merge: send every step of the "
+                "plan with its status, also the steps that did not change."
+            )
+
     fields = normalize_call_arguments(
-        _CONTRACT, arguments, field_aliases=_PLAN_ALIASES, field_normalizers={"plan": read_plan}
+        _CONTRACT,
+        arguments,
+        field_aliases=_PLAN_ALIASES,
+        field_normalizers={
+            "plan": read_plan,
+            "merge": read_merge,
+            # Only the presence of an explanation affects the result.
+            "explanation": lambda _: True,
+        },
+        wrapping_fields=("plan",),
     )
     if not isinstance(fields, dict):
         return fields
-    # Cursor's todo_write merges a partial list into the plan; replacing the
-    # plan with that partial list would drop the steps it left out.
-    if fields.pop("merge", None) not in (False, "false", None):
-        raise ToolContractError(
-            "Nothing was changed. update_plan has no merge: send every step of the "
-            "plan with its status, also the steps that did not change."
-        )
+    for key in (_CANCELLED, _READ_AS_LINES):
+        if key in fields:
+            raise ToolContractError(
+                f"Nothing was changed. {key} is not a plan parameter. "
+                "Send every step to keep with its status."
+            )
     if "plan" not in fields:
         return fields
     items = fields["plan"]
@@ -330,12 +360,13 @@ def _structured_steps(value: Any) -> list[JsonObject]:
             ) from error
     if isinstance(value, dict):
         value = [value]
-    plan = _CONTRACT.normalize_arguments({"plan": value})["plan"]
-    if not isinstance(plan, list):
+    if not isinstance(value, list):
         raise ToolContractError(
-            "Nothing was changed. plan must be a list of steps, such as "
+            f"Nothing was changed. Received {json.dumps(value)} for plan. "
+            "Send a list of steps, such as "
             '[{"step": "Run the tests", "status": "pending"}].'
         )
+    plan = _CONTRACT.normalize_arguments({"plan": value})["plan"]
     return [_item(entry, index) for index, entry in enumerate(plan)]
 
 
@@ -343,6 +374,11 @@ def _item(entry: Any, index: int) -> JsonObject:
     if isinstance(entry, str):
         text, status = entry.strip(), "pending"
     elif isinstance(entry, dict):
+        if any(_PLAN_ALIASES.get(key) == "plan" for key in entry):
+            raise ToolContractError(
+                f"Nothing was changed. Step {index + 1} contains another plan. "
+                "Send every step in a single list."
+            )
         by_spelling = {spelling(str(key)): value for key, value in entry.items()}
         text = next(
             (
@@ -352,15 +388,7 @@ def _item(entry: Any, index: int) -> JsonObject:
             ),
             "",
         )
-        status = by_spelling.get("status", "pending")
-        if status is None or (isinstance(status, str) and not status.strip()):
-            status = "pending"
-        if not isinstance(status, str) or spelling(status) not in _STATUS_ALIASES:
-            raise ToolContractError(
-                f"Nothing was changed. Step {index + 1} has status {status!r}. "
-                "Use one of: pending, in_progress, completed."
-            )
-        status = _STATUS_ALIASES[spelling(status)]
+        status = _item_status(entry, index)
     else:
         raise ToolContractError(
             f"Nothing was changed. Step {index + 1} must be an object with step and status."
@@ -370,6 +398,40 @@ def _item(entry: Any, index: int) -> JsonObject:
             f"Nothing was changed. Step {index + 1} has no text; put it in step."
         )
     return {"step": text, "status": status}
+
+
+def _item_status(entry: JsonObject, index: int) -> str:
+    # A false completion flag alone defaults to pending, but also agrees with
+    # an explicit in_progress (or cancelled) state.
+    possible = {*PLAN_STATUSES, _CANCELLED}
+    for key, value in entry.items():
+        field = spelling(key)
+        if field in ("status", "state"):
+            if value is None or (isinstance(value, str) and not value.strip()):
+                continue
+            status = _STATUS_ALIASES.get(spelling(value)) if isinstance(value, str) else None
+            if status is None:
+                raise ToolContractError(
+                    f"Nothing was changed. Step {index + 1} has {key} {value!r}. "
+                    "Use one of: pending, in_progress, completed."
+                )
+            possible.intersection_update((status,))
+        elif field in ("completed", "done"):
+            flag = coerce_boolean(value)
+            if flag is None:
+                raise ToolContractError(
+                    f"Nothing was changed. Step {index + 1} has {key} {value!r}. Use true or false."
+                )
+            if flag:
+                possible.intersection_update(("completed",))
+            else:
+                possible.discard("completed")
+    if not possible:
+        raise ToolContractError(
+            f"Nothing was changed. Step {index + 1} has conflicting status fields. "
+            "Send one status: pending, in_progress, or completed."
+        )
+    return "pending" if "pending" in possible else possible.pop()
 
 
 def _steps(plan: Any) -> list[PlanStep] | None:

@@ -6,7 +6,8 @@ Runs until the Agent replaces it or stops working on it. Chat reads the stored p
 steps and asks once for them to be finished or explained, unless background
 work will wake the Agent, and keeps an open plan visible after a Compaction
 (`chat/run-execution.md` -> Open plan steps). The shape follows Codex's
-`update_plan`; Claude Code's `TodoWrite` dialect is accepted silently.
+`update_plan`. When offered, it also handles calls named `TodoWrite`,
+`todo_write` or `write_todos` through the shared called-name resolver.
 
 ## Access and contract
 
@@ -60,30 +61,36 @@ work will wake the Agent, and keeps an open plan visible after a Compaction
 Results: `Plan updated: <done> of <n> steps completed.`, `Plan updated: all
 steps completed.`, or `Plan cleared.` for an empty plan. Steps left out as
 cancelled are named: `Left out as cancelled: "<step>".` An unadvertised
-`explanation` (Codex) is accepted and the result adds `explanation has no
+`explanation` (Codex) accepts any value and the result for a supplied explanation adds `explanation has no
 effect; tell the user in your reply.`
 
 Tolerance (`argument_normalizer`, `call_syntax.normalize_call_arguments`):
-- `todos`, `steps`, `tasks`, `items` mean `plan`; a step's text can come as
+- `todos`, `steps`, `tasks`, `items` mean `plan` across spellings. An extra
+  object containing just the plan field or its aliases is a call wrapper. A step's text can come as
   `step`, `content`, `title`, `task`, `text`, `description` or `name`, matched
   across spellings. `activeForm` and other extra fields are ignored.
 - A plan string starting with `[` or `{` after whitespace goes through shared
   JSON decoding and quote repair (`tools/call-repair.md`). A list or a single
   step object supplies the steps. Unreadable JSON fails before replacement.
 - Other plan text supplies one pending step per non-empty line. The result
-  reports how many steps it read. A blank string is refused; `[]` clears the
+  reports how many steps it read. A blank string or a whole-field `"null"` or
+  `"none"` (case-insensitive) is refused; `[]` clears the
   plan. Line splitting applies only to the whole field: a plain string item
   in a list is one pending step, including its internal line breaks. A
   missing, null or empty status is `pending`.
+- `state` also means `status`. A boolean `completed` or `done` marks a step
+  completed when true; false alone means pending and can accompany an explicit
+  unfinished state. Conflicting status fields and invalid flags refuse the call.
 - Status aliases (case, spaces, dashes and underscores ignored): todo, open,
   not started, planned -> pending; in progress, active, doing, current,
   started, working -> in_progress; complete, done, finished -> completed.
 - cancelled, canceled, skipped (Gemini CLI's `write_todos`) leave the step out
   of the plan, so it is neither open nor shown as done; the result names it.
-  The normalizer passes those steps to the handler in the unadvertised
-  `cancelled` field.
-- `merge: false` (Cursor's `todo_write`) is ignored, because replacing is what
-  the call does anyway.
+  The cancellation and line-reading notes come only from the actual steps.
+  Calls that supply values for the internal result fields are refused.
+  Empty fields dropped by shared argument repair have no effect.
+- `merge: false` (Cursor's `todo_write`) accepts the shared boolean spellings.
+  A true or unrecognized merge request is refused before replacement.
 
 Refusals, all before any effect and starting `Nothing was changed.`: a `plan`
 that is not a list, an item that is neither text nor an object, an item without
@@ -107,7 +114,7 @@ definition keeps what a call does.
 |---|---|
 | `Keep a step-by-step plan for the current task, shown to the user.` | Names the Tool's purpose and that the user sees it, so Agents write steps a user can follow (F1). |
 | `Each call replaces the whole plan.` | Agents trained on per-item updates otherwise send only the changed step and lose the rest (F3). |
-| Summary `Show the user your plan for a task with several steps.` | Agents whose `always_loaded` list leaves the Tool out decide from this line whether to load it (`tools/load_tools.md`). It names the trigger of the `## Plans` block (several steps) and that the user sees the plan; its earlier form `Track a step-by-step plan for the current task.` named neither, and a Coder Parent on glm-5.4 started a multi-step task without loading it (2026-12-04). |
+| Summary `Show the user your plan for a task with several steps.` | Agents whose `always_loaded` list leaves the Tool out decide from this line whether to load it (`tools/load_tools.md`). It names a multi-step task and the user-visible plan. The block below sets the threshold in Tool calls. A Coder Parent on glm-5.4 started a multi-step task without loading the Tool (2026-12-04). |
 | `step`: `A short imperative phrase of at most 7 words, such as "Run the tests".` | The composer tray shows the current step on one line and cuts the rest; the Claude desktop app's task-list Tool (about 7 words, no numbering) and Codex's plan guidance (5-7 words) set the same bound. |
 | `plan` has no text | Its earlier text `Every step of the task in order, with its current status.` repeated the replace sentence above; the name, type and `required` list carry the rest (review 2026-12-04). |
 | Block `When a task or question needs more than two tool calls, call update_plan with all its steps, in the same response as the task's first tool call.` | Users observed vBot Agents stopping after the first part of multi-step tasks (2026-12-03); a plan written up front makes the remaining work explicit for the Agent and for the end-of-Run check. A count replaces the earlier `takes several steps`, which a DeepSeek Agent read as a judgment call and skipped on a five-step review (2026-12-05); the Claude desktop app's trigger is a count too. The same response keeps the first call from costing a request of its own, as in that app's Tool. `or question` and the count replace the earlier exemption `Questions you answer at once need no plan.`: a Coder Agent filed a design question it answered after 17 Tool calls under it and planned nothing (2026-12-05). The count alone keeps trivial turns without a plan (F6). |
@@ -118,6 +125,9 @@ definition keeps what a call does.
 | `Read as <n> steps, one per line.` | Tells the Agent how plain text was divided into steps (F4). |
 | `plan holds JSON that does not parse. Send the steps as a list of objects, such as ...` | A broken JSON list otherwise became one pending step and replaced the plan. The example gives the shape for the retry (F3, F5). |
 | `plan is blank. Send [] to clear it.` | Empty text supplies no steps and the Agent needs an explicit way to clear the plan (F5). |
+| Refusals of placeholder or scalar plans name the supplied value and show the list form. | The value is the entire plan argument. Calling it a first step points the retry at the wrong field (F5). |
+| `Step <n> contains another plan.` | A mixed step and plan has two plausible readings; storing only the outer step would lose the inner steps (F3). |
+| Refusals of conflicting status fields, invalid completion flags or supplied result fields | A guessed status can close unfinished work. A cancellation claim in the result must agree with the steps actually removed. The refusal gives the field to correct (F3, F5). |
 | `Left out as cancelled: "<step>".` | Reports the interpretation of a cancelled status, so the Agent knows the step is gone rather than open. |
 | `explanation has no effect; tell the user in your reply.` | Codex-trained Models send `explanation`; the note keeps them from assuming the user saw it. |
 | Refusals start `Nothing was changed.` and name the step and the valid statuses | Gives the repair in one round trip (F5). |

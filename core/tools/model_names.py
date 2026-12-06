@@ -44,6 +44,7 @@ _TYPO_MIN_LENGTH = 5
 # the target's own argument handling then decides whether the call runs.
 _HARNESS_NAMES: dict[str, tuple[str, ...]] = {
     "computeraction": ("computer",),
+    **dict.fromkeys(("todowrite", "writetodos"), ("update_plan",)),
     **dict.fromkeys(
         (
             "shell",
