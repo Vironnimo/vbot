@@ -436,7 +436,7 @@ class _RunRequest:
         return (
             not self.internal
             and (self.sender is None or self.session_message)
-            and (self.reply_surface is None or self.reply_surface.kind in {"webui", "tui"})
+            and (self.reply_surface is None or self.reply_surface.kind != "channel")
             and self.tool_restriction is None
             and self.tool_denial_resolver is None
             and self.max_tool_iterations is None

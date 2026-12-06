@@ -85,6 +85,7 @@ async def _submit(
     new_session=False,
     run_overrides=None,
     file_reads=(),
+    reply_surface=None,
 ):
     return await loop.submit_accessor_input(
         "coder",
@@ -95,7 +96,7 @@ async def _submit(
         new_session=new_session,
         run_overrides=run_overrides,
         file_reads=file_reads,
-        reply_surface=ReplySurface.webui(),
+        reply_surface=reply_surface or ReplySurface.webui(),
     )
 
 
@@ -325,6 +326,7 @@ async def test_queue_restart_preserves_edit_removal_and_steering_priority(tmp_pa
             "before",
             session_id=address.session_id,
             run_overrides=AgentOverrides(model="openai/recovered", thinking_effort="high"),
+            reply_surface=ReplySurface.cli(),
         )
         removed = await _submit(loop, "remove", "removed input", session_id=address.session_id)
         selected = await _submit(loop, "selected", "selected input", session_id=address.session_id)
@@ -379,6 +381,7 @@ async def test_queue_restart_preserves_edit_removal_and_steering_priority(tmp_pa
                 ("broken-notes",),
             )
             assert json.loads(payload)["format_version"] == 9 and json.loads(notes) == [None]
+        assert ReplySurface.cli().reminder_text() in str(resumed.requests[1]["messages"])
         assert resumed.requests[1]["model_id"] == "recovered"
         assert resumed.requests[1]["kwargs"]["thinking_effort"] == "high"
         history = runtime.chat_sessions.get(records[0].address).load()

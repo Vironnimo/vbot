@@ -719,7 +719,7 @@ SERVICE_DEFINITIONS: tuple[ServiceDefinition, ...] = (
                 "agent_id": _AGENT,
                 "session_id": nullable(_ID),
                 "working_project_id": nullable(_ID),
-                "reply_surface": enum("webui", "tui"),
+                "reply_surface": enum("webui", "tui", "cli"),
             }
         ),
         ("skills", "agents", "projects", "extensions"),

@@ -234,7 +234,7 @@ class CommandDispatcher:
             argument_hint="a question, or leave blank to open the latest side chat",
             catalog_result="state_change",
             execution_mode="immediate",
-            unavailable_surfaces=frozenset({"channel", "tui"}),
+            unavailable_surfaces=frozenset({"channel", "tui", "cli"}),
         ),
         "compact": CommandSpec(
             "compact",

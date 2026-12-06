@@ -200,8 +200,8 @@ class AccessorInputs:
     ) -> AccessorChatSubmission:
         from core.chat.chat import _NewSession, _reject_live_input, _stored_working_project
 
-        if reply_surface is not None and reply_surface.kind not in {"webui", "tui"}:
-            raise ChatError("ordinary Accessor input requires a WebUI or TUI reply surface")
+        if reply_surface is not None and reply_surface.kind == "channel":
+            raise ChatError("ordinary Accessor input requires a WebUI, TUI or CLI reply surface")
         if not fresh_input_id:
             prior = await self.lookup(input_id, request_hash)
             if prior is not None:
@@ -653,8 +653,8 @@ def _request(record: AccessorInputRecord) -> _RunRequest:
     message = ChatMessage.from_dict(payload["message"])
     if message.role != "user":
         raise ChatError("accepted input must contain a User message")
-    surface = payload.get("reply_surface")
-    if surface not in (None, "webui", "tui"):
+    surface = ReplySurface.from_accessor_kind(payload.get("reply_surface"))
+    if surface is None and payload.get("reply_surface") is not None:
         raise ChatError("accepted input has an invalid reply surface")
     note = payload.get("context_note")
     if isinstance(note, str):
@@ -686,7 +686,7 @@ def _request(record: AccessorInputRecord) -> _RunRequest:
         else None,
         sender=message.sender,
         input_origin=message.input_origin,
-        reply_surface=ReplySurface(kind=surface) if surface is not None else None,
+        reply_surface=surface,
         context_note=note,
         app_view=app_view,
     )

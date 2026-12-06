@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping
-from typing import cast
+from typing import cast, get_args
 
 from core.chat._command_types import (
     CommandArgumentMode,
@@ -121,10 +121,10 @@ class ExtensionCommandRegistry:
             or any(not isinstance(surface, str) for surface in unavailable_surfaces)
         ):
             raise ValueError(
-                "unavailable_surfaces must be a collection containing webui, tui or channel"
+                "unavailable_surfaces must be a collection containing webui, tui, cli or channel"
             )
         normalized_surfaces = frozenset(unavailable_surfaces)
-        invalid_surfaces = normalized_surfaces - {"webui", "tui", "channel"}
+        invalid_surfaces = normalized_surfaces.difference(get_args(CommandSurfaceKind))
         if invalid_surfaces:
             names = ", ".join(sorted(invalid_surfaces))
             raise ValueError(f"unavailable_surfaces contains unsupported values: {names}")

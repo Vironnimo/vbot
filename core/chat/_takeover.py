@@ -5,11 +5,11 @@ from __future__ import annotations
 import asyncio
 from contextlib import suppress
 from dataclasses import replace
-from typing import TYPE_CHECKING, Literal, cast
+from typing import TYPE_CHECKING, cast
 
 from core.agents import AgentNotFoundError
 from core.chat._command_types import CommandChangeObserver, CommandResourceChange
-from core.chat.messages import ReplySurface
+from core.chat.messages import ReplySurface, ReplySurfaceKind
 from core.sessions import TAKEOVER_TASK_INPUT_PREFIX, PendingSessionTakeover, SessionTakeover
 from core.tools.terminal_manager import TerminalOwner
 from core.utils.log_conditions import LoggedConditions
@@ -164,7 +164,7 @@ class TakeoverFollowUps:
             expected_generation_id=generation_id,
             input_id=receipt_id,
             request_hash=receipt_id,
-            reply_surface=ReplySurface(cast(Literal["webui", "tui"], takeover.reply_surface)),
+            reply_surface=ReplySurface(cast(ReplySurfaceKind, takeover.reply_surface)),
         )
 
     async def recover(self, on_change: CommandChangeObserver | None = None) -> bool:

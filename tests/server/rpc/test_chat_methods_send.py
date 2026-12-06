@@ -150,19 +150,24 @@ async def test_moved_queued_receipt_uses_canonical_address_but_no_queue_projecti
     ("method", "agent_address", "agent_id", "project_id", "surface"),
     [
         ("chat.send", "builder", "builder", None, None),
-        ("chat.send", "builder@vbot", "builder", "vbot", "webui"),
+        ("chat.send", "builder@vbot", "builder", "vbot", WEBUI),
         ("chat.stream", "tester", "tester", None, None),
-        ("chat.stream", "tester@vbot", "tester", "vbot", "tui"),
-        ("chat.send", "builder", "builder", None, "tui"),
+        ("chat.stream", "tester@vbot", "tester", "vbot", ReplySurface.tui()),
+        ("chat.stream", "tester", "tester", None, ReplySurface.cli()),
+        ("chat.send", "builder", "builder", None, ReplySurface.tui()),
     ],
 )
 async def test_submission_starts_the_run_for_the_addressed_agent(
-    method: str, agent_address: str, agent_id: str, project_id: str | None, surface: str | None
+    method: str,
+    agent_address: str,
+    agent_id: str,
+    project_id: str | None,
+    surface: ReplySurface | None,
 ) -> None:
     loop = _RecordingLoop()
     state = chat_state(loop)
 
-    params = {} if surface is None else {"reply_surface": surface}
+    params = {} if surface is None else {"reply_surface": surface.kind}
     response = await call(
         state, method, agent_id=agent_address, session_id="s1", content="hi", **params
     )
@@ -172,7 +177,7 @@ async def test_submission_starts_the_run_for_the_addressed_agent(
             "agent_id": agent_id,
             "content": "hi",
             "session_id": "s1",
-            "reply_surface": ReplySurface.tui() if surface == "tui" else WEBUI,
+            "reply_surface": surface or WEBUI,
             "project_id": project_id,
             "file_reads": [],
         }

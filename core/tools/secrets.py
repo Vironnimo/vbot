@@ -605,6 +605,8 @@ async def _request(
     description = (arguments.get("description") or "").strip()
     surface = context.reply_surface
     if not _has_request_form(context):
+        if surface is not None and surface.kind == "cli":
+            return tool_success({"content": _REQUEST_OUTSIDE_FORM})
         existing = requests.target(
             SessionAddress(context.project_id, context.agent_id, context.session_id),
             name,

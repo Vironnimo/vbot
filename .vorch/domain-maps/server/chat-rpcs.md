@@ -4,6 +4,8 @@ The server side of the chat RPCs: `server/rpc/chat_methods.py` owns submission, 
 
 ## Chat submission target
 
+Chat clients can submit `reply_surface` as `webui`, `tui` or `cli`. Omission defaults to WebUI/Desktop. The one-shot CLI sends its surface on both messages and Slash Commands.
+
 `session.create_app_chat {profile, session_id?}` opens a canonical Session of a verified built-in app Agent. A caller-allocated id lets concurrent requests and a retry recover the same launch through its `app_chat_launch_id` metadata. A collision with another Session or a user Agent occupying the reserved Agent id fails. The Session captures its specialist's Model. When that binding is empty, it captures the Model chosen in first setup, preserving the specialist's own prompt and capabilities. Sending in a specialist Session leaves the Agent roster's current-Session selection alone.
 
 The popup's first send resolves its target before submitting the message. A built-in profile such as the App Agent in Settings uses `session.create_app_chat`; an Extension-owned specialist uses `extensions.page_open_specialist`, which checks the registered page, profile and owner binding (`extensions/host.md` -> Operator chats in Extension pages). Both return the Session generation to the host for its first send.
@@ -60,7 +62,7 @@ Its `last_usage` preserves the newest public Assistant Usage before child window
 
 ## Queue and work
 
-`chat.queue_update` accepts an optional `reply_surface` when an accessor edits queued input. Omission preserves the original surface; an explicit terminal/WebUI surface replaces it with the edited input. Listing or selecting a Steer does not change the captured surface.
+`chat.queue_update` accepts an optional `reply_surface` when an accessor edits queued input. Omission preserves the original surface; an explicit client surface replaces it with the edited input. Listing or selecting a Steer does not change the captured surface.
 
 A Queue edit snapshots file mentions from the replacement text. Chat records the file read stamps against the Queue item's Session generation after the edit succeeds.
 

@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from core.chat.content_blocks import ContentBlock
-from core.chat.messages import MessageSender, ReplySurface
+from core.chat.messages import MessageSender, ReplySurface, ReplySurfaceKind
 from core.computers.ssh import SshDirectory
 from core.projects import AgentOverrides
 from core.runs import (
@@ -35,7 +35,7 @@ CommandNavigationKind = Literal[
 # message has created the Session.
 CommandNewSessionMode = Literal["session_less", "create_session", "needs_session"]
 CommandRunRole = Literal["primary", "follow_up"]
-CommandSurfaceKind = Literal["webui", "tui", "channel"]
+CommandSurfaceKind = ReplySurfaceKind
 
 
 @dataclass(frozen=True)

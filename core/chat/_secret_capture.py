@@ -36,7 +36,7 @@ async def prepare_run_input(
     current_masker = partial(deps.secret_masker_for, address, passed_only=passed_only)
     if content is not None:
         direct = reply_surface is not None and (
-            (run_kind == RunKind.USER and reply_surface.kind in {"webui", "tui"})
+            (run_kind == RunKind.USER and reply_surface.kind != "channel")
             or (
                 run_kind in {RunKind.USER, RunKind.CHANNEL}
                 and reply_surface.kind == "channel"

@@ -49,12 +49,10 @@ def service_request_fields(method: str) -> frozenset[str]:
 
 def _chat_reply_surface(params: JsonObject) -> ReplySurface:
     """Read the destination of this submission, independent of the Session's past."""
-    value = params.get("reply_surface", "webui")
-    if value == "webui":
-        return ReplySurface.webui()
-    if value == "tui":
-        return ReplySurface.tui()
-    raise RpcError(RPC_ERROR_INVALID_REQUEST, "params.reply_surface must be webui or tui")
+    surface = ReplySurface.from_accessor_kind(params.get("reply_surface", "webui"))
+    if surface is None:
+        raise RpcError(RPC_ERROR_INVALID_REQUEST, "params.reply_surface must be webui, tui or cli")
+    return surface
 
 
 def _parse_chat_content(params: JsonObject, key: str) -> str | list[ContentBlock]:

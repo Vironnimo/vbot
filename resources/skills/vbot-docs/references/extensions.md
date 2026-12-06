@@ -168,7 +168,7 @@ The handler, synchronous or asynchronous, receives `(context, argument)`: `argum
 | `catalog_result` | `"notice"`, `"detail"` or `"state_change"`; how clients show the result |
 | `execution_mode` | `"immediate"` or `"serialized"`; serialized Commands wait behind active Session work |
 | `argument_execution_mode` | a different mode when an argument is present |
-| `unavailable_surfaces` | any of `"webui"` and `"channel"` |
+| `unavailable_surfaces` | any of `"webui"`, `"tui"`, `"cli"` and `"channel"` |
 
 Names are lowercase, without `/`, of letters, digits, hyphens and underscores, starting with a letter or digit. Built-in Commands win collisions, then the earlier loaded Extension; a skipped declaration becomes a diagnostic. A Skill of the same name stays reachable as `$skill-name`. A Command removed or replaced while a call waits in the Queue answers that it is no longer available. A handler that raises or returns an invalid outcome is logged and answers with a neutral failure.
 

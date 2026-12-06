@@ -171,6 +171,7 @@ def chat(instance: ServerInstance, request: ChatRequest) -> CommandResult:
     params: JsonObject = {
         "agent_id": request.agent,
         "content": _message_content(prompt, report.attachments),
+        "reply_surface": "cli",
     }
     new = session_id is None
     if new:

@@ -209,6 +209,7 @@ def test_sender_tag_parts_are_sanitized(sender: MessageSender, expected: str) ->
 def test_reply_surface_notes_round_trip_and_render_reminders() -> None:
     webui = ReplySurface.webui()
     tui = ReplySurface.tui()
+    cli = ReplySurface.cli()
     telegram = ReplySurface.channel(
         platform="telegram",
         platform_display_name="Telegram",
@@ -224,7 +225,7 @@ def test_reply_surface_notes_round_trip_and_render_reminders() -> None:
     )
     notes = {
         surface: ChatMessage.note(surface.to_note_content())
-        for surface in (webui, tui, telegram, group)
+        for surface in (webui, tui, cli, telegram, group)
     }
 
     for surface, note in notes.items():
@@ -241,13 +242,20 @@ def test_reply_surface_notes_round_trip_and_render_reminders() -> None:
         }
     ]
     ssh_reminders = _embed_notes_into_request(
-        [notes[webui], notes[tui], ChatMessage.note("Your Scratch folder is /vbot/local.")],
+        [
+            notes[webui],
+            notes[tui],
+            notes[cli],
+            ChatMessage.note("Your Scratch folder is /vbot/local."),
+        ],
         server_files=False,
     )
-    assert len(ssh_reminders) == 2
+    assert len(ssh_reminders) == 3
     assert (
         "WebUI/Desktop" in ssh_reminders[0]["content"]
         and "terminal TUI" in ssh_reminders[1]["content"]
+        and "CLI" in ssh_reminders[2]["content"]
+        and "server path" not in ssh_reminders[2]["content"]
     )
     assert all(
         "file:" not in item["content"] and "/vbot/local" not in item["content"]
@@ -266,7 +274,8 @@ def test_reply_surface_notes_round_trip_and_render_reminders() -> None:
     tui_text = _embed_notes_into_request([notes[tui]])[0]["content"]
     assert "terminal TUI" in tui_text and "file:<filesystem-path>" in tui_text
     assert "not embedded" in tui_text and "WebUI" not in tui_text
-    assert tui.identity != webui.identity
+    assert "server path" in cli.reminder_text() and "file:" not in cli.reminder_text()
+    assert len({cli.identity, tui.identity, webui.identity}) == 3
     direct = ReplySurface.channel(
         platform="discord", platform_display_name="Discord", channel_id="discord-main"
     )
