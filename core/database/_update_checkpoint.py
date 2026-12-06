@@ -27,7 +27,7 @@ from core.database._snapshot_manifest import (
     member_file_name,
     snapshot_root,
 )
-from core.database._snapshot_retention import retain_snapshot_locked
+from core.database._snapshot_retention import retain_snapshot_for_publication_locked
 from core.database._snapshot_source import SNAPSHOT_DATABASE_SUFFIXES, read_offline_source
 from core.database._staging import remove_staging_locked, snapshot_staging_path
 from core.database.errors import DatabaseCorruptError, DatabaseUnavailableError
@@ -192,10 +192,21 @@ def read_raw_update_checkpoint(data_dir: Path, snapshot_id: str) -> RawUpdateChe
         if not _directory_present(directory.parent) or not _directory_present(directory):
             return None
         path = directory / RAW_CHECKPOINT_MANIFEST_NAME
-        status = stat_or_none(path, follow_symlinks=False)
-        if status is None or is_link_status(status) or not stat.S_ISREG(status.st_mode):
-            raise DatabaseCorruptError("the published update checkpoint has no safe metadata file")
-        return _parse_checkpoint(json.loads(path.read_text(encoding="utf-8")), snapshot_id)
+        try:
+            status = path.lstat()
+            if is_link_status(status) or not stat.S_ISREG(status.st_mode):
+                raise DatabaseCorruptError(
+                    "the published update checkpoint has no safe metadata file"
+                )
+            contents = path.read_text(encoding="utf-8")
+        except FileNotFoundError as exc:
+            # A finalizer can retire the entire directory while status polls it.
+            if not _directory_present(directory):
+                return None
+            raise DatabaseCorruptError(
+                "the published update checkpoint has no safe metadata file"
+            ) from exc
+        return _parse_checkpoint(json.loads(contents), snapshot_id)
     except (ValueError, RecursionError) as exc:
         raise DatabaseCorruptError("invalid update checkpoint metadata") from exc
     except OSError as exc:
@@ -362,11 +373,10 @@ def capture_raw_update_checkpoint(
         _write_raw_checkpoint_metadata(partial, checkpoint)
         fsync_dir(partial)
         source.require_unchanged(data_dir)
-        retain_snapshot_locked(data_dir, operation_id, snapshot_id)
-        if retain_as is not None and retain_as != operation_id:
-            retain_snapshot_locked(data_dir, retain_as, snapshot_id)
-        source.require_unchanged(data_dir)
-        replace_path(partial, final, write_through=True)
+        owners = (operation_id,) if retain_as is None else (operation_id, retain_as)
+        with retain_snapshot_for_publication_locked(data_dir, owners, snapshot_id):
+            source.require_unchanged(data_dir)
+            replace_path(partial, final, write_through=True)
         fsync_dir(root)
         fsync_dir(data_dir)
         return checkpoint

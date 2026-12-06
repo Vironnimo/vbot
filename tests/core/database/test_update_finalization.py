@@ -6,6 +6,7 @@ import json
 import sqlite3
 import sys
 from contextlib import closing
+from itertools import count
 from pathlib import Path
 
 import pytest
@@ -139,6 +140,34 @@ def test_a_damaged_capture_never_becomes_a_verified_snapshot(
     assert pending["code"] == "integrity_check_failed"
     assert raw.is_dir()
     assert not (snapshot_root(data_dir) / captured.snapshot_id).exists()
+
+
+def test_finalization_reclaims_an_unprotected_snapshot_when_space_runs_low(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured = _capture(data_dir)
+    seconds = count()
+    monkeypatch.setattr(
+        snapshots, "utc_now_timestamp", lambda: f"2026-09-01T10:00:{next(seconds):02}.000000Z"
+    )
+    claimed = snapshots.create_data_snapshot(data_dir, reason="claimed", retain_as="upd_kept")
+    removable = snapshots.create_data_snapshot(data_dir, reason="removable")
+    latest = snapshots.create_data_snapshot(data_dir, reason="latest")
+    assert claimed is not None and removable is not None and latest is not None
+
+    usage = snapshots.shutil.disk_usage
+    monkeypatch.setattr(
+        snapshots.shutil,
+        "disk_usage",
+        lambda path: usage(path)._replace(free=0 if removable.exists() else 1 << 30),
+    )
+
+    manifest = finalization.finalize_update_snapshot(data_dir, captured.snapshot_id)
+
+    assert manifest.snapshot_id == captured.snapshot_id
+    assert not removable.exists()
+    assert claimed.is_dir() and latest.is_dir()
+    assert not raw_update_checkpoint_path(data_dir, captured.snapshot_id).exists()
 
 
 def test_lost_worker_rechecks_the_published_copy_before_retiring_raw_bytes(

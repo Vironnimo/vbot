@@ -400,7 +400,10 @@ def finalize_update_snapshot(
                 member.file_size for member in checkpoint.documents.values()
             )
             with operation_lock(data_dir):
-                if not _make_room(data_dir, needed, reclaim=False):
+                require_no_maintenance(data_dir)
+                if snapshot_id not in retained_snapshot_ids(data_dir):
+                    raise DatabaseUnavailableError("the update checkpoint was released")
+                if not _make_room(data_dir, needed):
                     raise DatabaseUnavailableError("insufficient compact update snapshot reserve")
             staging.mkdir(mode=0o700)
             try:

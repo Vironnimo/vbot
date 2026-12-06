@@ -14,6 +14,7 @@ from core.database import (
     DatabaseCorruptError,
     DatabaseUnavailableError,
     capture_update_checkpoint,
+    create_data_snapshot,
     create_update_snapshot,
     find_update_snapshot,
     list_data_snapshots,
@@ -107,6 +108,46 @@ def test_offline_capture_publishes_only_durable_private_bytes(
     assert checkpoint_module.raw_update_checkpoint_ids(data_dir) == {snapshot.snapshot_id}
 
 
+@pytest.mark.parametrize("during", ["before stat", "before read"])
+def test_a_checkpoint_retired_during_polling_is_absent(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch, during: str
+) -> None:
+    _closed_database(data_dir)
+    snapshot = capture_update_checkpoint(data_dir, operation_id="upd_candidate")
+    assert snapshot is not None and snapshot.raw
+    directory = checkpoint_module.raw_update_checkpoint_path(data_dir, snapshot.snapshot_id)
+    metadata = directory / checkpoint_module.RAW_CHECKPOINT_MANIFEST_NAME
+    retired = directory.with_name(f".{directory.name}.finalized")
+
+    if during == "before stat":
+        present = checkpoint_module._directory_present
+
+        def retire_after_directory_check(path: Path) -> bool:
+            found = present(path)
+            if found and path == directory:
+                path.rename(retired)
+            return found
+
+        monkeypatch.setattr(checkpoint_module, "_directory_present", retire_after_directory_check)
+    else:
+        read = Path.read_text
+
+        def retire_before_read(
+            path: Path,
+            encoding: str | None = None,
+            errors: str | None = None,
+            newline: str | None = None,
+        ) -> str:
+            if path == metadata:
+                directory.rename(retired)
+            return read(path, encoding=encoding, errors=errors, newline=newline)
+
+        monkeypatch.setattr(Path, "read_text", retire_before_read)
+
+    assert not has_raw_update_checkpoint(data_dir, snapshot.operation_id, snapshot.snapshot_id)
+    assert retired.is_dir()
+
+
 @pytest.mark.parametrize("reason", ["wal", "journal", "capacity"])
 def test_ineligible_raw_capture_uses_the_verified_path(
     data_dir: Path, monkeypatch: pytest.MonkeyPatch, reason: str
@@ -140,18 +181,24 @@ def test_ineligible_raw_capture_uses_the_verified_path(
     assert not checkpoint_module.raw_update_checkpoint_ids(data_dir)
 
 
-@pytest.mark.parametrize("failure", ["source changed", "interrupted publication"])
+@pytest.mark.parametrize(
+    "failure",
+    ["source changed during copy", "source changed after claim", "interrupted publication"],
+)
 def test_failed_raw_capture_cannot_be_used_and_discards_partial_data(
     data_dir: Path, monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
     _closed_database(data_dir)
     write_document(data_dir, "settings.json", '{"format_version": 1}\n')
+    retain_as = "known_checkpoint"
+    previous = create_data_snapshot(data_dir, reason="a retained checkpoint", retain_as=retain_as)
+    assert previous is not None
     root = checkpoint_module.raw_update_work_root(data_dir)
     root.mkdir()
     abandoned = root / ".20261205T123400Z-a0b1c2d3.99.partial"
     abandoned.mkdir()
     (abandoned / "unfinished").write_bytes(b"unfinished checkpoint")
-    if failure == "source changed":
+    if failure == "source changed during copy":
         copy_database = checkpoint_module._copy_database_bytes
 
         def change_during_copy(source: Path, requested: Path) -> tuple[int, str, int]:
@@ -160,16 +207,36 @@ def test_failed_raw_capture_cannot_be_used_and_discards_partial_data(
             return copied
 
         monkeypatch.setattr(checkpoint_module, "_copy_database_bytes", change_during_copy)
+    elif failure == "source changed after claim":
+        require_unchanged = snapshot_source.OfflineSnapshotSource.require_unchanged
+
+        def change_after_claim(
+            source: snapshot_source.OfflineSnapshotSource, directory: Path
+        ) -> None:
+            claim = retained_snapshot_id(directory, "upd_interrupted")
+            if claim is not None:
+                assert retained_snapshot_id(directory, retain_as) == claim
+                write_document(
+                    directory, "settings.json", '{"format_version": 1, "theme": "light"}\n'
+                )
+            require_unchanged(source, directory)
+
+        monkeypatch.setattr(
+            snapshot_source.OfflineSnapshotSource, "require_unchanged", change_after_claim
+        )
     else:
 
         def interrupted_publish(_partial: Path, final: Path, *, write_through: bool) -> None:
             assert write_through
             assert final.parent == root
             assert retained_snapshot_id(data_dir, "upd_interrupted") == final.name
+            assert retained_snapshot_id(data_dir, retain_as) == final.name
             raise OSError("the directory could not be published")
 
         monkeypatch.setattr(checkpoint_module, "replace_path", interrupted_publish)
     with pytest.raises(DatabaseUnavailableError):
-        capture_update_checkpoint(data_dir, operation_id="upd_interrupted")
+        capture_update_checkpoint(data_dir, operation_id="upd_interrupted", retain_as=retain_as)
     assert not list(root.iterdir())
     assert find_update_snapshot(data_dir, "upd_interrupted") is None
+    assert retained_snapshot_id(data_dir, "upd_interrupted") is None
+    assert retained_snapshot_id(data_dir, retain_as) == previous.name

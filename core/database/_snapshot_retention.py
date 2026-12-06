@@ -9,7 +9,8 @@ is still needed. Owners release their own claims after publishing a successor.
 from __future__ import annotations
 
 import json
-from collections.abc import Collection
+from collections.abc import Collection, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -63,6 +64,26 @@ def retain_snapshot_locked(data_dir: Path, owner: str, snapshot_id: str) -> None
     value = _read(data_dir)
     value["owners"][owner] = snapshot_id
     _write(data_dir, value)
+
+
+@contextmanager
+def retain_snapshot_for_publication_locked(
+    data_dir: Path, owners: Collection[str], snapshot_id: str
+) -> Iterator[None]:
+    """Set claims before publishing a raw checkpoint and restore them if publication fails."""
+    if any(not is_safe_id(owner) for owner in owners) or (
+        _SNAPSHOT_ID_PATTERN.fullmatch(snapshot_id) is None
+    ):
+        raise ValueError("invalid snapshot retention owner or snapshot id")
+    previous = _read(data_dir)
+    claims = previous["owners"] | dict.fromkeys(owners, snapshot_id)
+    try:
+        _write(data_dir, {**previous, "owners": claims})
+        yield
+    except BaseException:
+        if _read(data_dir) != previous:
+            _write(data_dir, previous)
+        raise
 
 
 def release_snapshot_retention(data_dir: Path, owner: str) -> None:
