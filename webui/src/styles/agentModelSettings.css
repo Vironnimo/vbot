@@ -16,16 +16,28 @@
   align-items: start;
 }
 
-/* The Agent page's Model card (`card`): picker and effort segments on one
-   line; a full effort ladder takes its own line below the picker. The
-   opened fallback chain and sampling rows sit flush in the card. */
+/* The Agent page's Model card (`card`): picker and effort segments always
+   share one line (webui/design.md -> Configuration page design
+   requirement, rule 4); the picker takes the room the segments leave. Only
+   a card too narrow for both, on a phone, stacks them. The opened fallback
+   chain and sampling rows sit flush in the card. */
+.agent-model-card {
+  container-type: inline-size;
+}
+
+.agent-model-card .agent-model-card__pair {
+  grid-template-columns: minmax(200px, 1fr) auto;
+}
+
+@container (max-width: 560px) {
+  .agent-model-card .agent-model-card__pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .agent-model-card .agent-model-card__model,
 .agent-model-card .agent-model-card__effort {
   min-width: 0;
-}
-
-.agent-model-card .agent-model-card--stacked {
-  grid-template-columns: minmax(0, 1fr);
 }
 
 .agent-model-card .agent-model-card__no-effort {

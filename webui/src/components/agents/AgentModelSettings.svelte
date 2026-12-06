@@ -271,10 +271,6 @@
     ),
   );
 
-  // A full ladder (an unknown Model) is too wide beside the picker; it takes
-  // its own line.
-  let effortStacked = $derived(effortSegments.length > 6);
-
   let thinkingEffortValue = $derived(
     defaultChoiceValue(formValues.thinking_effort, {
       defaultValue: inheritedThinkingEffort,
@@ -380,7 +376,7 @@
 {/snippet}
 
 {#snippet cardContent()}
-  <div class={['cfg-pair', effortStacked && 'agent-model-card--stacked']}>
+  <div class="cfg-pair agent-model-card__pair">
     <div class="agent-model-card__model">
       <label class="cfg-label" for={`${idPrefix}-model`}>
         {t('agents.form.model')}
