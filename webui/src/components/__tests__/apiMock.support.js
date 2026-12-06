@@ -110,6 +110,14 @@ export function rpcBackedApiMock(rpcMock, overrides = {}) {
       profileCall('agent.soul.set', { id, content, revision }, options),
     createAgent: (params) => call('agent.create', params),
     updateAgent: (params) => call('agent.update', params),
+    applyAgentAccessDefaults: ({ agentIds, toolAccess, allowedSkills }) =>
+      call('agent.apply_access_defaults', {
+        agent_ids: agentIds,
+        ...(toolAccess === undefined ? {} : { tool_access: toolAccess }),
+        ...(allowedSkills === undefined
+          ? {}
+          : { allowed_skills: allowedSkills }),
+      }),
     renameAgent: (id, newId) => call('agent.rename', { id, new_id: newId }),
     deleteAgent: (id, { permanent = false } = {}) =>
       call('agent.delete', { id, ...(permanent ? { permanent } : {}) }),

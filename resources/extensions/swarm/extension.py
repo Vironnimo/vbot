@@ -49,6 +49,8 @@ from ._extension_values import (
     _profile_cwd,
     _reminder,
     _swarm_command_argument,
+    _template_allowed_skills,
+    _template_tool_access,
     _validate_profile_catalog,
     _validate_state,
 )
@@ -175,6 +177,17 @@ class SwarmExtension:
         database = await host.open_database(DATABASE_NAME, SCHEMA_SQL)
         self.store = SwarmStore(database, lookup_delivery_receipt=receipt)
         await self.store.open()
+        if await self.store.has_unmigrated_access() and host.catalog is not None:
+            catalog = await host.catalog()
+            migrated = await self.store.migrate_inherited_access(
+                tool_access=_template_tool_access(catalog),
+                allowed_skills=_template_allowed_skills(catalog),
+            )
+            if migrated:
+                _LOGGER.info(
+                    "Migrated inherited Tool access and Skills for %d Swarm record(s)",
+                    migrated,
+                )
         await self.store.recover_interrupted()
         reconciled = await self.store.reconcile_prepared_deliveries()
         # Unreachable batches recur on every start, so they alone stay silent.
@@ -758,7 +771,7 @@ class SwarmExtension:
                     binding = await group.create(
                         snapshot["id"],
                         participant["id"],
-                        _participant_config(profile, participant, cwd, catalog),
+                        _participant_config(profile, participant, cwd),
                         project_id=project_id,
                     )
                     bindings[participant["id"]] = binding
@@ -816,18 +829,13 @@ class SwarmExtension:
             profile = snapshot["profile_snapshot"]
             cwd = Path(snapshot["effective_configuration"]["cwd"])
             project_id = snapshot["effective_configuration"].get("project_id")
-            catalog: Json | None = None
             for participant in snapshot["participants"]:
                 binding = existing.get(participant["id"])
                 if binding is None:
-                    if catalog is None:
-                        if host.catalog is None:
-                            raise SwarmStoreError("swarm_closed")
-                        catalog = await host.catalog()
                     binding = await group.create(
                         swarm_id,
                         participant["id"],
-                        _participant_config(profile, participant, cwd, catalog),
+                        _participant_config(profile, participant, cwd),
                         project_id=project_id,
                     )
                     existing[participant["id"]] = binding

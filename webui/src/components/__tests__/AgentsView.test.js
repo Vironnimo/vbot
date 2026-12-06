@@ -567,6 +567,134 @@ describe('AgentsView', () => {
     ).toHaveLength(2);
   });
 
+  it('saves pending access defaults, previews changed personal Agents, and applies to checked ones', async () => {
+    const targetAccess = { mode: 'selected', allowed: ['bash'] };
+    const settings = {
+      defaults: {
+        agent: {
+          tool_access: { mode: 'selected', allowed: ['bash', 'read'] },
+          allowed_skills: ['*'],
+        },
+      },
+    };
+    const agents = [
+      {
+        ...baseAgent(),
+        id: 'alpha',
+        name: 'Alpha',
+        tool_access: { mode: 'selected', allowed: ['bash', 'read'] },
+        allowed_skills: ['*'],
+      },
+      {
+        ...baseAgent(),
+        id: 'beta',
+        name: 'Beta',
+        tool_access: { mode: 'all' },
+        allowed_skills: ['*'],
+      },
+      {
+        ...baseAgent(),
+        id: 'same',
+        name: 'Same',
+        tool_access: targetAccess,
+        allowed_skills: [],
+      },
+      {
+        ...baseAgent(),
+        id: 'librarian',
+        name: 'Librarian',
+        builtin: 'librarian',
+        tool_access: { mode: 'selected', allowed: ['read'] },
+        allowed_skills: [],
+      },
+    ];
+    const handler = createAgentsRpcMock({
+      agents,
+      tools: [
+        { name: 'bash', description: 'Run shell.' },
+        { name: 'read', description: 'Read files.' },
+      ],
+    });
+    rpcMock.mockImplementation(async (method, params) => {
+      if (method === 'settings.get') return structuredClone(settings);
+      if (method === 'settings.update') {
+        Object.assign(settings.defaults.agent, params.defaults.agent);
+        return structuredClone(settings);
+      }
+      if (method === 'agent.apply_access_defaults') {
+        return { updated: params.agent_ids.map((id) => ({ id })) };
+      }
+      return handler(method, params);
+    });
+
+    mountedComponent = mount(AgentsView, {
+      target: document.body,
+      props: { navigation: createStandaloneNavigation(['~defaults']) },
+    });
+    flushSync();
+    await waitForCondition(() =>
+      document.querySelector(
+        '[data-settings-section="tool_access"] [data-tool-name="read"][data-tool-access-toggle]',
+      ),
+    );
+
+    // Edit both Tools and Skills without manually saving first.
+    document
+      .querySelector(
+        '[data-settings-section="tool_access"] [data-tool-name="read"][data-tool-access-toggle]',
+      )
+      .click();
+    flushSync();
+    openSimpleDropdown('agent-access-defaults-skills');
+    selectSimpleOption(
+      'agent-access-defaults-skills',
+      t('agents.shared.skillsNone'),
+    );
+
+    getButton(t('agents.shared.applyToAgents')).click();
+    flushSync();
+    await waitForCondition(() =>
+      document.body.querySelector('.apply-agent-access__list'),
+    );
+
+    // Pending defaults were saved before previewing.
+    expect(
+      rpcMock.mock.calls.filter(([method]) => method === 'settings.update'),
+    ).toHaveLength(1);
+
+    const dialog = document.body.querySelector('[role="dialog"]');
+    const items = [...dialog.querySelectorAll('.apply-agent-access__item')];
+    expect(items).toHaveLength(2);
+    expect(dialog.textContent).toContain('Alpha');
+    expect(dialog.textContent).toContain('Beta');
+    expect(dialog.textContent).not.toContain('Same');
+    expect(dialog.textContent).not.toContain('Librarian');
+    expect(dialog.textContent).toContain(t('agents.shared.applyUnchangedOne'));
+
+    // Uncheck Beta and apply only to Alpha.
+    items[1].querySelector('[role="checkbox"]').click();
+    flushSync();
+    getButton(t('agents.shared.applyConfirmOne')).click();
+    flushSync();
+    await waitForCondition(() =>
+      rpcMock.mock.calls.some(
+        ([method]) => method === 'agent.apply_access_defaults',
+      ),
+    );
+    await flushAsyncUpdates();
+
+    expect(
+      rpcMock.mock.calls.find(
+        ([method]) => method === 'agent.apply_access_defaults',
+      )[1],
+    ).toEqual({
+      agent_ids: ['alpha'],
+      tool_access: targetAccess,
+      allowed_skills: [],
+    });
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+  });
+
   it('opens shared defaults at the Compaction section its place names', async () => {
     rpcMock.mockImplementation(createAgentsRpcMock());
     // jsdom has no layout, so the scroll target is recorded instead.

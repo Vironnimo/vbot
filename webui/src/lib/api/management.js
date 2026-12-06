@@ -52,8 +52,6 @@ export async function listAgents(options = {}) {
   return {
     ...result,
     agents: result.agents.map((agent) => ({
-      tool_access: defaults.tool_access_default,
-      allowed_skills: defaults.allowed_skills_default,
       ...defaults,
       ...agent,
     })),
@@ -128,6 +126,27 @@ export function createAgent(params = {}, options = {}) {
 export function updateAgent(params = {}, options = {}) {
   requirePlainObject(params, 'Agent payload must be an object', 'agent.update');
   return rpc('agent.update', params, options);
+}
+
+export function applyAgentAccessDefaults(
+  { agentIds, toolAccess, allowedSkills } = {},
+  options = {},
+) {
+  if (
+    !Array.isArray(agentIds) ||
+    agentIds.length === 0 ||
+    agentIds.some((id) => typeof id !== 'string' || !id)
+  ) {
+    throw new ApiClientError(
+      RPC_ERROR_INVALID_CLIENT_REQUEST,
+      'Agent ids must be a non-empty list of ids',
+      { method: 'agent.apply_access_defaults' },
+    );
+  }
+  const params = { agent_ids: agentIds };
+  if (toolAccess !== undefined) params.tool_access = toolAccess;
+  if (allowedSkills !== undefined) params.allowed_skills = allowedSkills;
+  return rpc('agent.apply_access_defaults', params, options);
 }
 
 export function listPermissionProfiles() {

@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from core.agents import AgentStore
+from core.agents import AgentError, AgentStore
 from core.settings.agent_defaults import SHIPPED_AGENT_TOOLS
 from core.tools.availability import ToolAccess
 from tests.core.agents.agents_test_support import persisted, rewrite
@@ -122,22 +122,75 @@ def test_tool_access_and_skills_follow_the_shared_default_until_the_agent_sets_i
     )
     assert store.get("inherits").allowed_skills == ["*"]
     data = persisted(store, "inherits")
-    assert "tool_access" not in data and "allowed_skills" not in data
-    assert store.get_raw("inherits").inherits == {"tool_access", "allowed_skills"}
+    assert data["tool_access"] == {"mode": "selected", "allowed": list(SHIPPED_AGENT_TOOLS)}
+    assert data["allowed_skills"] == ["*"]
 
-    # A changed default reaches the inheriting Agent, never one with its own values.
+    # Changing defaults.agent only seeds newly created Agents, never existing ones.
     defaults.update(tool_access={"mode": "none"}, allowed_skills=[])
-    assert store.get("inherits").tool_access == ToolAccess(mode="none")
-    assert store.get("inherits").allowed_skills == []
+    assert store.get("inherits").tool_access == ToolAccess(
+        mode="selected", allowed=SHIPPED_AGENT_TOOLS
+    )
+    assert store.get("inherits").allowed_skills == ["*"]
     assert store.get("own").tool_access == ToolAccess(mode="all")
     assert store.get("own").allowed_skills == ["debugging"]
-    # An own value is written; null hands the field back to the default.
-    store.update("inherits", tool_access={"mode": "all"})
-    assert persisted(store, "inherits")["tool_access"] == {"mode": "all"}
-    assert store.get("inherits").tool_access == ToolAccess(mode="all")
-    store.update("inherits", tool_access=None)
-    assert "tool_access" not in persisted(store, "inherits")
-    assert store.get("inherits").tool_access == ToolAccess(mode="none")
+
+    fresh = store.create("fresh", "Fresh Agent")
+    assert fresh.tool_access == ToolAccess(mode="none")
+    assert fresh.allowed_skills == []
+    assert persisted(store, "fresh")["tool_access"] == {"mode": "none"}
+    assert persisted(store, "fresh")["allowed_skills"] == []
+
+    # Null is no longer accepted to inherit Tool access or Skills.
+    with pytest.raises(AgentError):
+        store.update("inherits", tool_access=None)
+    with pytest.raises(AgentError):
+        store.update("inherits", allowed_skills=None)
+
+
+def test_migrate_inherited_access_and_apply_access_defaults(
+    tmp_path: Path, template_dir: Path
+) -> None:
+    defaults: dict[str, Any] = {
+        "tool_access": {"mode": "selected", "allowed": ["read", "bash"]},
+        "allowed_skills": ["debugging"],
+    }
+    store = AgentStore(
+        tmp_path / "data", template_dir=template_dir, defaults_provider=lambda: dict(defaults)
+    )
+    store.ensure_builtin_agents()
+    store.create("explicit", "Explicit", tool_access={"mode": "all"}, allowed_skills=["*"])
+    store.create("legacy", "Legacy")
+    rewrite(store, "legacy", "tool_access", "allowed_skills")
+
+    # One-time migration materializes the current effective defaults and is idempotent.
+    assert store.migrate_inherited_access() == ("legacy",)
+    assert persisted(store, "legacy")["tool_access"] == {
+        "mode": "selected",
+        "allowed": ["read", "bash"],
+    }
+    assert persisted(store, "legacy")["allowed_skills"] == ["debugging"]
+    assert persisted(store, "explicit")["tool_access"] == {"mode": "all"}
+    assert store.migrate_inherited_access() == ()
+
+    # Apply to selected personal Agents updates only changed ones and refuses built-ins.
+    updated, unchanged, _ = store.apply_access_defaults(
+        ["explicit", "legacy"],
+        tool_access={"mode": "selected", "allowed": ["read", "bash"]},
+        allowed_skills=["debugging"],
+    )
+    assert updated == ["explicit"]
+    assert unchanged == ["legacy"]
+    assert store.get("explicit").tool_access == ToolAccess(
+        mode="selected", allowed=("read", "bash")
+    )
+    assert store.get("explicit").allowed_skills == ["debugging"]
+
+    with pytest.raises(AgentError):
+        store.apply_access_defaults(
+            ["librarian"],
+            tool_access={"mode": "all"},
+            allowed_skills=["*"],
+        )
 
 
 def test_missing_session_pointer_stays_empty_and_missing_workspace_is_repaired_on_load(

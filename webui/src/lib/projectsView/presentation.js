@@ -620,10 +620,9 @@ function normalizeProjectNumber(value) {
   return Number.isFinite(numberValue) ? numberValue : null;
 }
 
-// Form thinking effort (sentinel|''|level) → null|''|level for the payload.
-// Mirrors settingsView.js' normalizeAgentDefaultsThinkingEffortForPayload: the
-// sentinel means "no default" (null), '' means "provider default", and only a
-// known level passes through (anything else → null).
+// Form thinking effort (sentinel|level) → null|level for the payload: the
+// empty sentinel means "no default" (null), and only a known level passes
+// through (anything else → null).
 function normalizeProjectThinkingEffortForPayload(value) {
   const normalized = String(value ?? '').trim();
   return PROJECT_THINKING_EFFORT_OPTIONS.includes(normalized)

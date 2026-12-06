@@ -145,8 +145,8 @@ AGENT_FIELDS = {
     "temperature": nullable(_TEMPERATURE),
     "top_p": nullable(_TOP_P),
     "thinking_effort": nullable(_THINKING),
-    "tool_access": nullable(TOOL_ACCESS),
-    "allowed_skills": nullable(_STRINGS),
+    "tool_access": TOOL_ACCESS,
+    "allowed_skills": _STRINGS,
     "excluded_skills": array({**_nonempty(), "not": {"const": "*"}}),
     "tools": _TOOLS,
     "custom_system_prompt_enabled": boolean(),
@@ -1162,4 +1162,7 @@ SERVICE_EXCLUSIONS = {
     "chat.edit": "Replaces human input and submits a human rerun; Extensions use SYSTEM input.",
     "chat.queue_update": "Edits human content while retaining human provenance; accessor-only.",
     "chat.stop_command": "Records a user stop and delivers a user-stop notice; accessor-only.",
+    "agent.apply_access_defaults": (
+        "Applying shared Tool and Skill defaults across Agents is an operator-only action."
+    ),
 }

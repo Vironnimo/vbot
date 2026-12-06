@@ -472,29 +472,10 @@ def test_repository_denials_narrow_the_shared_default_tools(
     assert not set(actual.allowed) & set(tool_access.denied)
 
 
-@pytest.mark.parametrize(
-    ("default", "expected"),
-    [
-        pytest.param(
-            {"mode": "selected", "allowed": ["read", "bash", "analyze_image"]},
-            ToolAccess(mode="selected", allowed=("read", "bash", "analyze_image")),
-            id="selected",
-        ),
-        # all is every registered Tool; its denials stay denied (followers too).
-        pytest.param(
-            {"mode": "all", "denied": ["bash"]},
-            ToolAccess(mode="selected", allowed=("read", "analyze_image"), denied=("bash",)),
-            id="all",
-        ),
-        pytest.param({"mode": "none"}, ToolAccess(mode="selected"), id="none"),
-    ],
-)
-def test_shared_default_tools_reach_a_member_without_a_tool_list_live(
+def test_repository_member_without_tool_list_uses_fixed_shipped_tools(
     agents: AgentStore,
     projects: ProjectStore,
     repo: Path,
-    default: dict[str, Any],
-    expected: ToolAccess,
 ) -> None:
     _write_agent(repo, "builder.md", model="openai/gpt-5.2")
     _project(projects, repo)
@@ -508,14 +489,15 @@ def test_shared_default_tools_reach_a_member_without_a_tool_list_live(
     )
 
     shipped = resolver.resolve_agent("vbot", "builder").tool_access
-    # The member inherits defaults.agent.tool_access at resolution time, so a
-    # changed default applies on the next resolution.
-    shared["tool_access"] = default
-    changed = resolver.resolve_agent("vbot", "builder").tool_access
+    # Changing defaults.agent.tool_access only affects newly created Agents, never
+    # existing Repository Agents; per-member Project overrides remain explicit.
+    shared["tool_access"] = {"mode": "none"}
+    after = resolver.resolve_agent("vbot", "builder").tool_access
     effective = resolver.effective_config("vbot", "builder")["tool_access"]
 
-    assert shipped == ToolAccess(mode="selected", allowed=SHIPPED_AGENT_TOOLS)
-    assert changed == expected
+    expected = ToolAccess(mode="selected", allowed=SHIPPED_AGENT_TOOLS)
+    assert shipped == expected
+    assert after == expected
     assert effective == {"value": expected.to_dict(), "source": "agent"}
 
 

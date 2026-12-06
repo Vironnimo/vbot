@@ -541,11 +541,6 @@ export default Object.freeze({
   'agents.form.toolAccess': 'Tool access',
   'agents.form.toolAccessHelp':
     'Choose which Tools this Agent may use. Automatic Tools become available when their condition is met; permission does not guarantee current availability.',
-  'agents.form.sharedDefault': 'Shared default',
-  'agents.form.sharedDefaultFollowed':
-    'Follows the Shared defaults. Changing the selection gives this Agent its own.',
-  'agents.form.ownSetting': 'Own setting',
-  'agents.form.useSharedDefault': 'Use shared default',
   'agents.form.customSystemPrompt': 'Custom system prompt',
   'agents.form.librarian': 'Librarian',
   'agents.form.librarianDescription':
@@ -1189,11 +1184,39 @@ export default Object.freeze({
     'The inherited policy for keeping long conversations within the Model context.',
   'agents.shared.toolAccessTitle': 'Tools and Skills',
   'agents.shared.toolAccessDescription':
-    'The Tools and Skills of every Agent that does not set its own, including Project Agents, Factory members and Swarm Agents. Changes apply to those Agents right away and to every Agent created later.',
+    'Starting Tools and Skills for newly created Agents and Swarms. Existing Agents keep their own selection unless you apply these settings to them.',
   'agents.shared.skills': 'Skills',
   'agents.shared.skillsAll': 'All Skills',
   'agents.shared.skillsNone': 'No Skills',
   'agents.shared.skillsSelected': 'Selected Skills ({count})',
+  'agents.shared.applyToAgents': 'Apply to Agents…',
+  'agents.shared.applyDialogTitle': 'Apply Tool and Skill defaults to Agents',
+  'agents.shared.applyDialogDescription':
+    'Choose which Agents should receive these Tools and Skills as their own setting. Built-in Agents are not affected.',
+  'agents.shared.applyLoading': 'Checking Agents…',
+  'agents.shared.applyLoadError': 'Could not load Agents.',
+  'agents.shared.applyNoneChanged':
+    'Every Agent already has these Tool and Skill settings.',
+  'agents.shared.applySelectAll': 'Select all ({selected} of {total})',
+  'agents.shared.applyUnchangedOne':
+    '1 Agent already has these settings and will not change.',
+  'agents.shared.applyUnchangedMany':
+    '{count} Agents already have these settings and will not change.',
+  'agents.shared.applyConfirmOne': 'Apply to 1 Agent',
+  'agents.shared.applyConfirmMany': 'Apply to {count} Agents',
+  'agents.shared.applyApplying': 'Applying…',
+  'agents.shared.applyDoneOne': 'Applied Tool and Skill defaults to 1 Agent.',
+  'agents.shared.applyDoneMany':
+    'Applied Tool and Skill defaults to {count} Agents.',
+  'agents.shared.applyError': 'Could not apply defaults to Agents.',
+  'agents.shared.applyToolsDelta': 'Tools: {changes}',
+  'agents.shared.applyToolsReplace': 'Tools: {from} → {to}',
+  'agents.shared.applySkillsReplace': 'Skills: {from} → {to}',
+  'agents.shared.applyToolsModeAll': 'All Tools',
+  'agents.shared.applyToolsModeNone': 'No Tools',
+  'agents.shared.applyToolsModeSelected': '{count} selected',
+  'agents.shared.applyToolsAddedCount': '+{count} Tools',
+  'agents.shared.applyToolsRemovedCount': '−{count} Tools',
   'agents.shared.toolLoadingTitle': 'On-demand Tools',
   'agents.shared.toolLoadingDescription':
     'Whether Agents load Tools on demand, and which Tools they always load. Agents and Project Agents can override either part.',

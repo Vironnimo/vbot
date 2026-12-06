@@ -155,15 +155,55 @@ def _validate_permission_profiles(selections: list[tuple[str, Any]], catalog: Js
             raise SwarmStoreError("permission_profile_unavailable", field=field)
 
 
-def _participant_config(
-    profile: Json, participant: Json, cwd: Path, catalog: Json
-) -> TemporaryAgentConfig:
-    """Return one participant's configuration when its Session is created.
+def _template_tool_access(catalog: Json) -> Json:
+    """Turn ``catalog["agent_defaults"]["tool_access"]`` into a Swarm ``selected`` policy.
 
-    A profile without its own Tool access or Skills takes what an Agent inherits
-    from the shared defaults now (``catalog["agent_defaults"]``); the profile keeps
-    inheriting, so later participants follow changes to the defaults.
+    Swarm profiles store only ``mode: selected``; an inherited ``none`` becomes
+    an empty selection so private Swarm Tools stay controllable by denial, and
+    ``all`` materializes the non-identity catalog Tools.
     """
+    raw = (catalog.get("agent_defaults") or {}).get("tool_access")
+    access = dict(raw) if isinstance(raw, dict) else {"mode": "selected", "allowed": []}
+    denied = list(access.get("denied", []))
+    mode = access.get("mode", "selected")
+    if mode == "none":
+        result: Json = {"mode": "selected", "allowed": []}
+    elif mode == "all":
+        denied_set = set(denied)
+        allowed = [
+            tool["name"]
+            for tool in catalog.get("tools", [])
+            if "identity_agent" not in (tool.get("constraints") or ())
+            and tool["name"] not in denied_set
+        ]
+        result = {"mode": "selected", "allowed": allowed}
+    else:
+        result = {"mode": "selected", "allowed": list(access.get("allowed", []))}
+    if denied:
+        result["denied"] = denied
+    return result
+
+
+def _template_allowed_skills(catalog: Json) -> list[str]:
+    """Return the starting Skill selection from ``catalog["agent_defaults"]``."""
+    raw = (catalog.get("agent_defaults") or {}).get("allowed_skills")
+    return list(raw) if isinstance(raw, list) else ["*"]
+
+
+def _with_template_access(profile: Json, catalog: Json) -> Json:
+    """Fill omitted ``tool_access`` / ``allowed_skills`` from the starting template."""
+    if "tool_access" in profile and "allowed_skills" in profile:
+        return profile
+    patched = dict(profile)
+    if "tool_access" not in patched:
+        patched["tool_access"] = _template_tool_access(catalog)
+    if "allowed_skills" not in patched:
+        patched["allowed_skills"] = _template_allowed_skills(catalog)
+    return patched
+
+
+def _participant_config(profile: Json, participant: Json, cwd: Path) -> TemporaryAgentConfig:
+    """Return one participant's configuration when its Session is created."""
     ordinal = participant["ordinal"]
     formation = next(
         item for item in profile["participants"] if (ordinal := ordinal - item["count"]) <= 0
@@ -176,10 +216,8 @@ def _participant_config(
         and not formation.get("permission_profile"),
         permission_ceiling_profile=profile.get("permission_ceiling_profile"),
         cwd=cwd,
-        tool_access=normalize_tool_access(_tool_access(profile, catalog)),
-        allowed_skills=profile["allowed_skills"]
-        if "allowed_skills" in profile
-        else catalog["agent_defaults"]["allowed_skills"],
+        tool_access=normalize_tool_access(_tool_access(profile)),
+        allowed_skills=list(profile.get("allowed_skills", [])),
         tools=profile["tools"],
         name=participant["display_name"],
         temperature=formation.get("temperature"),
@@ -198,22 +236,14 @@ def _reminder(swarm: Json, event: str) -> str:
     return REMINDER_TEXTS[event] if enabled else ""
 
 
-def _tool_access(profile: Json, catalog: Json) -> Json:
+def _tool_access(profile: Json) -> Json:
     """Return the profile's Tool access, without swarm_inbox when it cannot help.
 
-    A profile without its own takes the inherited shared default. When every
-    route delivers automatically, pending messages reach the Agent before its
-    next request anyway; the Inbox would only add round trips.
+    When every route delivers automatically, pending messages reach the Agent
+    before its next request anyway; the Inbox would only add round trips.
     """
 
-    if "tool_access" in profile:
-        access = dict(profile["tool_access"])
-    else:
-        access = dict(catalog["agent_defaults"]["tool_access"])
-        # Mode none would also switch off the Swarm's own Tools, which the
-        # profile controls by denial; inherit it as no ordinary Tools instead.
-        if access["mode"] == "none":
-            access = {**access, "mode": "selected", "allowed": []}
+    access = dict(profile.get("tool_access") or {"mode": "selected", "allowed": []})
     delivery = profile["delivery"]
     if all(delivery[route]["mode"] == "all" for route in ("main", "discussion", "ping")):
         denied = list(access.get("denied", []))

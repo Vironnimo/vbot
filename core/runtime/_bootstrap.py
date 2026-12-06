@@ -692,6 +692,7 @@ def bootstrap(runtime: Runtime, *, defer_background: bool = False) -> None:
         # waits there: no request, and so no data snapshot, is served before startup
         # completes.
         agents = runtime._agents
+        agents.migrate_inherited_access()
         agents.ensure_bootstrap()
         agents.ensure_builtin_agents()
         runtime._recall = RecallIntegration(

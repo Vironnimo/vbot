@@ -46,6 +46,7 @@ export {
   buildPermissionRulesDefaultPayload,
   normalizeAgentAccessDefaultSettings,
   buildAgentAccessDefaultPayload,
+  planAgentAccessDefaultsApply,
   normalizeSessionTitleSettings,
   buildSessionTitleSettingsPayload,
   normalizeSubAgentSettings,

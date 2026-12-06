@@ -267,8 +267,11 @@ describe('Swarm profile settings', () => {
         }),
       }),
     );
-    expect(lastSaved(operation)).not.toHaveProperty('tool_access');
-    expect(lastSaved(operation)).not.toHaveProperty('allowed_skills');
+    expect(lastSaved(operation).tool_access).toEqual({
+      mode: 'selected',
+      allowed: ['read'],
+    });
+    expect(lastSaved(operation).allowed_skills).toEqual(['*']);
     await reopenEditor(bridge);
     expect(document.getElementById('swarm-instructions').value).toBe(prompt);
   });
@@ -354,13 +357,6 @@ describe('Swarm profile settings', () => {
       mode: 'selected',
       allowed: [],
     });
-    await settle();
-    button(t('swarm.profile.useSharedDefault')).click();
-    await tick();
-    saveButton().click();
-    await tick();
-    await tick();
-    expect(lastSaved(operation)).not.toHaveProperty('tool_access');
   });
 
   it('shows and saves each private Swarm Tool independently', async () => {

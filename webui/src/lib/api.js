@@ -169,6 +169,7 @@ export {
   setAgentSoul,
   createAgent,
   updateAgent,
+  applyAgentAccessDefaults,
   validatePermissionRules,
   listPermissionProfiles,
   savePermissionProfile,

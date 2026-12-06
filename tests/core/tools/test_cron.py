@@ -374,10 +374,12 @@ def test_update_changes_only_the_named_fields(tmp_path: Path) -> None:
     assert job.run_overrides is not None
     assert job.run_overrides.as_dict() == {"model": "test/model", "thinking_effort": "low"}
     assert "working_project: builds" in text and "model: test/model" in text
-    defaulted, _ = tool.call(
+    defaulted, defaulted_text = tool.call(
         {"action": "update", "id": job_id, "working_project": "none", "thinking_effort": "default"}
     )
     assert defaulted["ok"] is True
+    assert "inherit" in defaulted["data"].get("note", "")
+    assert "inherit" in defaulted_text
     job = tool.only_job()
     assert job.working_project_id is None
     assert job.run_overrides is not None
@@ -387,6 +389,7 @@ def test_update_changes_only_the_named_fields(tmp_path: Path) -> None:
         {"action": "update", "id": job_id, "model": "inherit", "thinking_effort": "inherit"}
     )
     assert cleared["ok"] is True
+    assert "note" not in cleared["data"]
     assert tool.only_job().run_overrides is None
 
 

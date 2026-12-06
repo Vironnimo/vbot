@@ -37,7 +37,7 @@ Every abbreviated command below starts with `vbot extensions run swarm`. Use nam
 }
 ```
 
-Replace the name, Model id and server directory for the requested task; Model ids come from `catalog`. Without `tool_access` and `allowed_skills`, participants get the Tools and Skills that `catalog` shows as `agent_defaults`. Add them only when the work needs others, with names from the same catalog: `"tool_access": {"mode": "selected", "allowed": [<tool-names>]}`. To use a Project, replace `working_directory` with `{"kind":"project","project_id":"<project-id>"}` from the catalog; this also supplies its Project Context.
+Replace the name, Model id and server directory for the requested task; Model ids come from `catalog`. When `tool_access` or `allowed_skills` is omitted on save, vBot stores the starting values from `catalog.agent_defaults` on the profile. Add them explicitly when the work needs others, with names from the same catalog: `"tool_access": {"mode": "selected", "allowed": [<tool-names>]}`. To use a Project, replace `working_directory` with `{"kind":"project","project_id":"<project-id>"}` from the catalog; this also supplies its Project Context.
 
 Write the argument object to a UTF-8 file `<arguments-file>` on the CLI's computer, then send it through stdin:
 

@@ -10,9 +10,17 @@ from core.sessions import AGENT_DEFAULT_PROJECT
 EXECUTION_FIELDS = ("working_project", "model", "thinking_effort")
 
 
-def execution_changes(arguments: dict[str, Any], *, creating: bool) -> dict[str, Any]:
+_DEFAULT_EFFORT_NOTE = (
+    'thinking_effort "default" was read as inherit: the Session or Agent effort applies.'
+)
+
+
+def execution_changes(
+    arguments: dict[str, Any], *, creating: bool
+) -> tuple[dict[str, Any], str | None]:
     """Translate explicit Tool choices; the Cron owner validates the resulting target."""
     changes: dict[str, Any] = {}
+    note: str | None = None
     if "working_project" in arguments:
         project = arguments["working_project"].strip()
         changes["working_project_id"] = None if project.casefold() == "none" else project
@@ -24,10 +32,12 @@ def execution_changes(arguments: dict[str, Any], *, creating: bool) -> dict[str,
         effort = arguments["thinking_effort"].strip().casefold()
         # "default" (the Model's default) reads as inherit: the Session or Agent setting
         # applies, and that always names a level.
+        if effort == "default":
+            note = _DEFAULT_EFFORT_NOTE
         overrides["thinking_effort"] = None if effort in {"inherit", "default"} else effort
     if overrides:
         changes["run_overrides"] = cron_run_overrides(overrides) if creating else overrides
-    return changes
+    return changes, note
 
 
 def execution_fields(job: CronJob) -> dict[str, Any]:

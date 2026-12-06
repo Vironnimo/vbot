@@ -23,6 +23,7 @@ from ._extension_values import (
     _swarm_projection,
     _validate_permission_profiles,
     _validate_profile_catalog,
+    _with_template_access,
 )
 from ._registration import session_tool_catalog
 from ._store_values import _permission_selections, _validate_profile
@@ -176,14 +177,16 @@ class SwarmManagement:
         value = arguments.get("profile")
         if not isinstance(value, dict):
             raise SwarmStoreError("invalid_arguments", field="profile")
-        profile = _validate_profile({**value, "name": value.get("name") or "Preview"})
-        index = arguments.get("formation_index", 0)
-        if type(index) is not int or not 0 <= index < len(profile["participants"]):
-            raise SwarmStoreError("invalid_arguments", field="formation_index")
         host = self._extension.host
         if host is None or host.inspect_prompt is None or host.catalog is None:
             raise SwarmStoreError("swarm_closed")
         catalog = await host.catalog()
+        profile = _validate_profile(
+            _with_template_access({**value, "name": value.get("name") or "Preview"}, catalog)
+        )
+        index = arguments.get("formation_index", 0)
+        if type(index) is not int or not 0 <= index < len(profile["participants"]):
+            raise SwarmStoreError("invalid_arguments", field="formation_index")
         _validate_profile_catalog(profile, catalog)
         directory = profile["working_directory"]
         project_id = directory.get("project_id")
@@ -201,7 +204,7 @@ class SwarmManagement:
         }
         return {
             "preview": await host.inspect_prompt(
-                _participant_config(profile, participant, cwd, catalog), project_id
+                _participant_config(profile, participant, cwd), project_id
             )
         }
 
@@ -230,11 +233,16 @@ class SwarmManagement:
             except SwarmStoreError:
                 previous = None  # The save reports the missing profile.
         selections = _permission_selections(profile)
-        if selections:
+        needs_template = "tool_access" not in profile or "allowed_skills" not in profile
+        if selections or needs_template:
             host = self._extension.host
             if host is None or host.catalog is None:
                 raise SwarmStoreError("swarm_closed")
-            _validate_permission_profiles(selections, await host.catalog())
+            catalog = await host.catalog()
+            if selections:
+                _validate_permission_profiles(selections, catalog)
+            if needs_template:
+                profile = _with_template_access(profile, catalog)
         saved = await self._extension._store().save_profile(profile, expected_revision=expected)
         self._extension._changed("profiles", saved["id"], saved["revision"])
         if expected is None:

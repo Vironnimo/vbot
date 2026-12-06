@@ -57,9 +57,11 @@ from ._store_profiles import (
     _existing_swarm_ids,
     _get_profile,
     _get_swarm,
+    _has_unmigrated_access,
     _list_events,
     _list_profiles,
     _list_swarms,
+    _migrate_inherited_access,
     _replay_start,
     _save_profile,
 )
@@ -119,6 +121,14 @@ class SwarmStore:
 
     async def close(self) -> None:
         self._database._close()
+
+    async def has_unmigrated_access(self) -> bool:
+        return await self._run(_has_unmigrated_access)
+
+    async def migrate_inherited_access(
+        self, *, tool_access: Json, allowed_skills: list[str]
+    ) -> int:
+        return await self._run(_migrate_inherited_access, tool_access, allowed_skills)
 
     async def save_profile(
         self, profile: Mapping[str, Any], *, expected_revision: int | None

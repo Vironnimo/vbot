@@ -169,11 +169,15 @@ def _validate_profile(value: Mapping[str, Any]) -> Json:
     cwd_key = "project_id" if cwd["kind"] == "project" else "path"
     if set(cwd) != {"kind", cwd_key} or not isinstance(cwd.get(cwd_key), str) or not cwd[cwd_key]:
         raise SwarmStoreError("invalid_arguments", field="working_directory")
-    # Without its own Tool access or Skills a profile inherits the shared
-    # defaults whenever a participant is created (``_participant_config``).
-    if "tool_access" in profile:
+    # Every saved profile stores its own Tool access and Skills explicitly.
+    raw_tool_access = profile.get("tool_access")
+    if raw_tool_access is None:
+        if "tool_access" in profile:
+            raise SwarmStoreError("invalid_arguments", field="tool_access")
+        profile["tool_access"] = {"mode": "selected", "allowed": []}
+    else:
         try:
-            normalized_access = normalize_tool_access(profile["tool_access"])
+            normalized_access = normalize_tool_access(raw_tool_access)
         except ValueError as error:
             raise SwarmStoreError("invalid_arguments", field="tool_access") from error
         if normalized_access.mode != "selected":
@@ -190,6 +194,7 @@ def _validate_profile(value: Mapping[str, Any]) -> Json:
         not isinstance(skill, str) or not skill for skill in allowed_skills
     ):
         raise SwarmStoreError("invalid_arguments", field="allowed_skills")
+    profile["allowed_skills"] = list(allowed_skills)
     instructions = profile.get("instructions", "")
     if not isinstance(instructions, str):
         raise SwarmStoreError("invalid_arguments", field="instructions")

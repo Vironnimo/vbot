@@ -463,6 +463,87 @@ class AgentStore:
         """Why the built-in Librarian is unavailable (:meth:`builtin_problem`)."""
         return self._builtins.librarian_problem()
 
+    def migrate_inherited_access(self) -> tuple[str, ...]:
+        """Materialize ``tool_access`` and ``allowed_skills`` on legacy inheriting Agents.
+
+        One-time idempotent startup migration: every non-built-in ``agent.json``
+        missing either field (or storing ``null``) receives the currently
+        effective ``defaults.agent`` value (falling back to
+        ``shipped_agent_default``). Agents that already store both fields are
+        untouched.
+        """
+        with self._change():
+            agents_dir = self._data_dir / "agents"
+            try:
+                entries = sorted(agents_dir.iterdir())
+            except FileNotFoundError:
+                return ()
+            except OSError as error:
+                _LOGGER.warning("Could not scan Agent configs for migration: %s", error)
+                return ()
+
+            defaults: AgentDefaults | None = None
+            migrated: list[str] = []
+            for entry in entries:
+                if entry.name.startswith("."):
+                    continue
+                agent_path = entry / "agent.json"
+                try:
+                    if not is_file_strict(agent_path):
+                        continue
+                    data = _validated_agent_data(agent_path)
+                except (AgentError, OSError) as error:
+                    _LOGGER.warning(
+                        "Skipping invalid Agent config during migration %s: %s",
+                        agent_path,
+                        error,
+                    )
+                    continue
+                if data.get("builtin") is not None:
+                    continue
+                missing_tools = data.get("tool_access") is None
+                missing_skills = data.get("allowed_skills") is None
+                if not missing_tools and not missing_skills:
+                    continue
+                if defaults is None:
+                    defaults = self._agent_defaults()
+                patched = {
+                    **data,
+                    **({"tool_access": defaults.tool_access} if missing_tools else {}),
+                    **({"allowed_skills": list(defaults.allowed_skills)} if missing_skills else {}),
+                }
+                agent = _agent_from_dict(
+                    patched,
+                    data_dir=self._data_dir,
+                    default_workspace=self._default_workspace(entry.name),
+                )
+                try:
+                    self._write_agent(agent)
+                except (AgentError, OSError) as error:
+                    _LOGGER.warning("Could not migrate Agent %s: %s", agent.id, error)
+                    continue
+                migrated.append(agent.id)
+            if migrated:
+                _LOGGER.info(
+                    "Migrated inherited Tool access and Skills for %d Agent(s)",
+                    len(migrated),
+                )
+            return tuple(migrated)
+
+    def apply_access_defaults(
+        self,
+        agent_ids: Sequence[str],
+        *,
+        tool_access: ToolAccess | Mapping[str, Any] | None = None,
+        allowed_skills: Sequence[str] | None = None,
+    ) -> tuple[builtins.list[str], builtins.list[str], builtins.list[Agent]]:
+        """Stamp Tool access and/or Skill selection onto personal Identity Agents."""
+        return self._mutations.apply_access_defaults(
+            agent_ids,
+            tool_access=tool_access,
+            allowed_skills=allowed_skills,
+        )
+
     def ensure_builtin_agents(self) -> None:
         """Create each built-in Agent that is missing.
 
