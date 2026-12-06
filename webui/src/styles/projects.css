@@ -135,7 +135,11 @@
   margin-top: 20px;
 }
 
+/* The part's title with its "?" (what the part applies to). */
 .projects-view .projects-part__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   padding-inline: var(--s-group-inset);
 }
 
@@ -144,14 +148,6 @@
   color: var(--text-hi);
   font: 600 var(--fs-heading-md) / 1.4 var(--font-ui);
   letter-spacing: -0.01em;
-}
-
-.projects-view .projects-part__desc {
-  max-width: 66ch;
-  margin: 2px 0 0;
-  color: var(--text-lo);
-  font-size: var(--fs-body-sm);
-  line-height: 1.5;
 }
 
 .projects-view .project-detail-scroll > .management-footer {
@@ -192,11 +188,16 @@
 
 /* ── Repository and Agent defaults ────────────────────────────────────────── */
 
-/* The jump link to Settings → Agent defaults, under the row description. */
-.projects-view .projects-inherit-link {
-  margin: 4px 0 0 -8px;
-  padding: 2px 8px;
-  font-size: var(--fs-label-sm);
+/* The default Model's dropdown with the button for its closed details. */
+.projects-view .projects-model-control {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.projects-view .projects-model-control > .searchable-dropdown {
+  flex: 1;
+  min-width: 0;
 }
 
 /* ── Auto-load files ──────────────────────────────────────────────────────── */
@@ -220,8 +221,14 @@
   border-top: 1px solid var(--border);
 }
 
-.projects-view .projects-file-list > .projects-file-row:first-child {
-  border-radius: var(--r-lg) var(--r-lg) 0 0;
+/* The Additional files row opens the list and the add field as the group's
+   next item (`DisclosureRow`, not attached). */
+.projects-view .s-group > .projects-auto-load {
+  padding: 0;
+}
+
+.projects-view .projects-auto-load > .projects-file-list + .projects-file-add {
+  border-top: 1px solid var(--border);
 }
 
 .projects-view .projects-file-name {
@@ -277,7 +284,7 @@
   opacity: 0.5;
 }
 
-.projects-view .s-group > .projects-file-add {
+.projects-view :is(.s-group, .projects-auto-load) > .projects-file-add {
   display: flex;
   gap: 8px;
   padding: 12px 18px;
@@ -588,7 +595,7 @@
 @media (max-width: 640px) {
   .projects-view .projects-team-header,
   .projects-view .projects-finding,
-  .projects-view .s-group > .projects-file-add {
+  .projects-view :is(.s-group, .projects-auto-load) > .projects-file-add {
     padding-inline: 14px;
   }
 
@@ -644,10 +651,6 @@
   display: flex;
   align-items: center;
   gap: 8px;
-}
-
-.projects-view .projects-sources-help {
-  margin: 0 0 8px;
 }
 
 .projects-view .projects-source-problem {

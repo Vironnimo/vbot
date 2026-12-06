@@ -1,6 +1,8 @@
 <script>
+  import { contextCommandsSummary } from '$lib/contextCommands.js';
   import { t } from '$lib/i18n.js';
   import Button from '../ui/Button.svelte';
+  import DisclosureRow from '../ui/DisclosureRow.svelte';
   import InfoHint from '../ui/InfoHint.svelte';
   import Toggle from '../ui/Toggle.svelte';
   import CompactionPolicyEditor from '../compaction/CompactionPolicyEditor.svelte';
@@ -33,22 +35,6 @@
 
   // Commands at Session start stay closed under their row; a count says
   // whether there are any.
-  let commandsOpen = $state(false);
-  let commandCount = $derived(
-    String(formValues.context_commands ?? '')
-      .split('\n')
-      .filter((line) => line.trim()).length,
-  );
-
-  function handleCommandsRowClick(event) {
-    if (
-      event.target.closest('button, a, input, select, textarea') ||
-      window.getSelection()?.toString()
-    )
-      return;
-    commandsOpen = !commandsOpen;
-  }
-
   function setOwnCompactionPolicy(enabled) {
     formValues.compaction_policy = enabled
       ? $state.snapshot(agent?.effective_compaction_policy ?? {})
@@ -118,52 +104,14 @@
             {viewErrorMessage}
           />
 
-          <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (pointer shortcut for the row; the details button is the keyboard control) -->
-          <div
-            class="s-row s-row--compact s-entity__head--toggle"
-            onclick={handleCommandsRowClick}
-          >
-            <div class="s-row-info">
-              <div class="s-row-label">
-                <label for="agent-context-commands">
-                  {t('agents.form.contextCommands')}
-                </label>
-                <InfoHint text={t('agents.form.contextCommandsHelp')} />
-              </div>
-              {#if !commandsOpen}
-                <div class="s-row-desc">
-                  {commandCount === 0
-                    ? t('agents.form.contextCommandsNone')
-                    : commandCount === 1
-                      ? t('agents.form.contextCommandsOne')
-                      : t('agents.form.contextCommandsCount', {
-                          count: commandCount,
-                        })}
-                </div>
-              {/if}
-            </div>
-            <div class="s-row-control">
-              <Button
-                variant="tertiary"
-                icon
-                class="s-disclosure-btn"
-                aria-controls="agent-context-commands-block"
-                aria-expanded={commandsOpen}
-                ariaLabel={t('agents.form.contextCommandsAria')}
-                onClick={() => (commandsOpen = !commandsOpen)}
-              >
-                <span
-                  class="disclosure-chevron"
-                  class:disclosure-chevron--open={commandsOpen}
-                  aria-hidden="true"
-                ></span>
-              </Button>
-            </div>
-          </div>
-          <div
-            class="s-group__block s-group__block--attached agents-view__commands"
-            id="agent-context-commands-block"
-            hidden={!commandsOpen}
+          <DisclosureRow
+            label={t('agents.form.contextCommands')}
+            labelFor="agent-context-commands"
+            help={t('agents.form.contextCommandsHelp')}
+            summary={contextCommandsSummary(formValues.context_commands)}
+            toggleLabel={t('contextCommands.aria')}
+            blockId="agent-context-commands-block"
+            blockClass="agents-view__commands"
           >
             <TextArea
               id="agent-context-commands"
@@ -177,7 +125,7 @@
                 formValues.context_commands = next;
               }}
             />
-          </div>
+          </DisclosureRow>
         {/if}
 
         <div class="s-row s-row--compact">

@@ -3,6 +3,7 @@
   import Dropdown from '../Dropdown.svelte';
   import SearchableDropdown from '../SearchableDropdown.svelte';
   import Button from '../ui/Button.svelte';
+  import InfoHint from '../ui/InfoHint.svelte';
   import SamplingSettings from '../sampling/SamplingSettings.svelte';
   import {
     buildDefaultAgentOptions,
@@ -99,6 +100,42 @@
     top_p: samplingField('top_p'),
   });
 
+  // Thinking effort and sampling stay closed under the Model row, whose
+  // description names the values the Project sets itself while closed.
+  let detailsOpen = $state(false);
+  let detailsSummary = $derived(
+    [
+      projectsState.editForm.default_thinking_effort !==
+      PROJECT_THINKING_EFFORT_NO_DEFAULT
+        ? t('agents.form.thinkingSummary', {
+            effort:
+              thinkingEffortOptions.find(
+                (option) => option.value === thinkingEffortValue,
+              )?.label ?? '',
+          })
+        : '',
+      samplingFields.temperature.value
+        ? t('sampling.summaryTemperature', {
+            value: samplingFields.temperature.value,
+          })
+        : '',
+      samplingFields.top_p.value
+        ? t('sampling.summaryTopP', { value: samplingFields.top_p.value })
+        : '',
+    ]
+      .filter(Boolean)
+      .join(' · '),
+  );
+
+  function handleModelRowClick(event) {
+    if (
+      event.target.closest('button, a, input, select, textarea') ||
+      window.getSelection()?.toString()
+    )
+      return;
+    detailsOpen = !detailsOpen;
+  }
+
   function samplingField(fieldName) {
     const inherited = globalDefaultText(fieldName);
     return {
@@ -147,19 +184,22 @@
       <h3 class="s-section__title" id="project-section-defaults">
         {t('projects.defaultsSection')}
       </h3>
+      <InfoHint text={t('projects.defaultsSummary')} />
+      <div class="s-section__aside">
+        <Button variant="tertiary" onClick={navigateToAgentDefaults}>
+          {t('inherit.editGlobalDefaults')}
+        </Button>
+      </div>
     </header>
-    <p class="s-section__desc">
-      {t('projects.defaultsSummary')}
-    </p>
     <div class="s-section__body">
       <div class="s-group">
         <div class="s-row">
           <div class="s-row-info">
-            <label class="s-row-label" for="project-edit-agent">
-              {t('projects.manage.defaultAgent')}
-            </label>
-            <div class="s-row-desc">
-              {t('projects.manage.defaultAgentHelp')}
+            <div class="s-row-label">
+              <label for="project-edit-agent">
+                {t('projects.manage.defaultAgent')}
+              </label>
+              <InfoHint text={t('projects.manage.defaultAgentHelp')} />
             </div>
           </div>
           <div class="s-row-control">
@@ -174,23 +214,20 @@
             />
           </div>
         </div>
-        <div class="s-row">
+        <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (pointer shortcut for the row; the details button is the keyboard control) -->
+        <div class="s-row s-entity__head--toggle" onclick={handleModelRowClick}>
           <div class="s-row-info">
-            <label class="s-row-label" for="project-edit-model">
-              {t('projects.manage.defaultModel')}
-            </label>
-            <div class="s-row-desc">
-              {t('projects.manage.defaultModelHelp')}
+            <div class="s-row-label">
+              <label for="project-edit-model">
+                {t('projects.manage.defaultModel')}
+              </label>
+              <InfoHint text={t('projects.manage.defaultModelHelp')} />
             </div>
-            <Button
-              variant="tertiary"
-              class="projects-inherit-link"
-              onClick={navigateToAgentDefaults}
-            >
-              {t('inherit.editGlobalDefaults')}
-            </Button>
+            {#if !detailsOpen && detailsSummary}
+              <div class="s-row-desc">{detailsSummary}</div>
+            {/if}
           </div>
-          <div class="s-row-control">
+          <div class="s-row-control projects-model-control">
             <SearchableDropdown
               id="project-edit-model"
               value={modelSelectValue}
@@ -207,15 +244,30 @@
               onOpenChange={trackModelDropdownOpen}
               onValueChange={updateModelSelection}
             />
+            <Button
+              variant="tertiary"
+              icon
+              class="s-disclosure-btn"
+              aria-controls="project-model-details"
+              aria-expanded={detailsOpen}
+              ariaLabel={t('agents.form.modelDetailsAria')}
+              onClick={() => (detailsOpen = !detailsOpen)}
+            >
+              <span
+                class="disclosure-chevron"
+                class:disclosure-chevron--open={detailsOpen}
+                aria-hidden="true"
+              ></span>
+            </Button>
           </div>
         </div>
-        <div class="s-row">
+        <div class="s-row" id="project-model-details" hidden={!detailsOpen}>
           <div class="s-row-info">
-            <label class="s-row-label" for="project-edit-thinking-effort">
-              {t('projects.manage.defaultThinkingEffort')}
-            </label>
-            <div class="s-row-desc">
-              {t('projects.manage.defaultThinkingEffortHelp')}
+            <div class="s-row-label">
+              <label for="project-edit-thinking-effort">
+                {t('projects.manage.defaultThinkingEffort')}
+              </label>
+              <InfoHint text={t('projects.manage.defaultThinkingEffortHelp')} />
             </div>
           </div>
           <div class="s-row-control">
@@ -232,6 +284,7 @@
         </div>
         <SamplingSettings
           idPrefix="project-edit"
+          hidden={!detailsOpen}
           fields={samplingFields}
           onChange={(fieldName, value) =>
             updateEditField(`default_${fieldName}`, value)}

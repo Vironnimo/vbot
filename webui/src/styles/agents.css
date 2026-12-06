@@ -432,57 +432,8 @@
   }
 }
 
-/* Access: Tools, Skills and Sub-Agent targets each stay closed under a head
-   with a chevron, the title, its "?" and the selection count
-   (`AgentAccessPanel.svelte`). */
-.agents-access-part__head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 32px;
-  padding-inline: var(--s-group-inset);
-}
-
-.permission-profile + .agents-access-part {
+/* Access: the permission profile, then Tools, Skills and Sub-Agent targets
+   as closed parts (`DisclosurePart`, sections.css). */
+.permission-profile + .s-part {
   margin-top: 8px;
-}
-
-.agents-access-part__title {
-  margin: 0;
-  font: 600 var(--fs-body-md) / 1.4 var(--font-ui);
-}
-
-.agents-access-part__toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 0;
-  margin: 0 0 0 -4px;
-  padding: 4px;
-  border: 0;
-  border-radius: var(--r-sm);
-  color: var(--text-hi);
-  background: transparent;
-  font: inherit;
-  cursor: pointer;
-}
-
-.agents-access-part__toggle:hover .disclosure-chevron {
-  color: var(--text-hi);
-}
-
-.agents-access-part__meta {
-  margin-left: auto;
-  color: var(--text-lo);
-  font-size: var(--fs-label-sm);
-  font-variant-numeric: tabular-nums;
-}
-
-.agents-access-part__body {
-  display: grid;
-  gap: 12px;
-  margin: 8px 0 20px;
-}
-
-.agents-access-part__body[hidden] {
-  display: none;
 }

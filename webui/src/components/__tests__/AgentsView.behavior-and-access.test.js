@@ -528,19 +528,17 @@ describe('AgentsView behavior and access', () => {
       true,
     );
     for (const part of parts) {
-      expect(part.querySelector('.agents-access-part__body').hidden).toBe(true);
+      expect(part.querySelector('.s-part__body').hidden).toBe(true);
     }
-    expect(
-      parts[2].querySelector('.agents-access-part__meta').textContent,
-    ).toBe(t('toolAccess.selectionCount', { enabled: 1, total: 1 }));
+    expect(parts[2].querySelector('.s-part__meta').textContent).toBe(
+      t('toolAccess.selectionCount', { enabled: 1, total: 1 }),
+    );
 
-    const toggle = parts[0].querySelector('.agents-access-part__toggle');
+    const toggle = parts[0].querySelector('.s-part__toggle');
     toggle.click();
     flushSync();
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
-    expect(parts[0].querySelector('.agents-access-part__body').hidden).toBe(
-      false,
-    );
+    expect(parts[0].querySelector('.s-part__body').hidden).toBe(false);
   });
 
   it('hides Sub-Agent settings when neither Sub-Agent tool is allowed', async () => {

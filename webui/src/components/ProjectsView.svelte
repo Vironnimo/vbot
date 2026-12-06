@@ -12,6 +12,7 @@
   import ContextMenu from './ui/ContextMenu.svelte';
   import { contextMenuAnchor, isContextMenuKey } from './ui/contextMenu.js';
   import EmptyState from './ui/EmptyState.svelte';
+  import InfoHint from './ui/InfoHint.svelte';
   import SortableList from './ui/SortableList.svelte';
   import { moveItem } from './ui/sortable.js';
   import {
@@ -520,19 +521,18 @@
                   <p class="projects-part__title" id="project-part-context">
                     {t('projects.part.context')}
                   </p>
-                  <p class="projects-part__desc">
-                    {t('projects.part.contextSummary')}
-                  </p>
+                  <InfoHint text={t('projects.part.contextSummary')} />
                 </header>
-                <ProjectContextPanel bind:projectsState {projectsController} />
-                <ProjectMemoryPanel
-                  projectId={selectedProject.project_id}
-                  enabled={projectsState.editForm.memory_enabled}
-                  onEnabledChange={(value) =>
-                    (projectsState.editForm.memory_enabled = value)}
-                  refreshToken={memoriesRefreshToken}
-                  {onToast}
-                />
+                <ProjectContextPanel bind:projectsState {projectsController}>
+                  <ProjectMemoryPanel
+                    projectId={selectedProject.project_id}
+                    enabled={projectsState.editForm.memory_enabled}
+                    onEnabledChange={(value) =>
+                      (projectsState.editForm.memory_enabled = value)}
+                    refreshToken={memoriesRefreshToken}
+                    {onToast}
+                  />
+                </ProjectContextPanel>
                 <ProjectAccessPanel
                   {projectsState}
                   {projectsController}
@@ -554,9 +554,7 @@
                   <p class="projects-part__title" id="project-part-team">
                     {t('projects.part.team')}
                   </p>
-                  <p class="projects-part__desc">
-                    {t('projects.part.teamSummary')}
-                  </p>
+                  <InfoHint text={t('projects.part.teamSummary')} />
                 </header>
                 <ProjectDefaultsPanel
                   bind:projectsState

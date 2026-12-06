@@ -62,13 +62,26 @@ describe('ProjectsView list and selection', () => {
     ).toBeTruthy();
     expectSectionOrder([
       'Repository',
-      'Instructions',
-      'Commands at Session start',
-      'Project Memory',
+      'Instructions & Memory',
       'Skills',
       'Defaults',
       'Agents',
     ]);
+    // Lists and their explanations stay closed: Additional files, Commands
+    // at Session start, the Skill parts and Agent sources open on request.
+    for (const id of [
+      'project-auto-load-block',
+      'project-context-commands-block',
+      'project-model-details',
+    ])
+      expect(document.getElementById(id).hidden).toBe(true);
+    expect(
+      Array.from(document.querySelectorAll('.s-part__title'), (title) =>
+        title.textContent.trim(),
+      ),
+    ).toEqual(['Skill folders', 'Skill selection', 'Agent sources']);
+    for (const body of document.querySelectorAll('.s-part__body'))
+      expect(body.hidden).toBe(true);
     // Below the Repository, what every Agent in the Project shares comes
     // before what only the repository's Team uses.
     expect(

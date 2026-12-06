@@ -2,6 +2,8 @@
   import { createServerFile } from '$lib/api.js';
   import { t } from '$lib/i18n.js';
   import { isImeComposing } from '$lib/keyboard.js';
+  import { contextCommandsSummary } from '$lib/contextCommands.js';
+  import DisclosureRow from '../ui/DisclosureRow.svelte';
   import InfoHint from '../ui/InfoHint.svelte';
   import SortableList from '../ui/SortableList.svelte';
   import PathField from '../ui/PathField.svelte';
@@ -9,7 +11,7 @@
   import Toggle from '../ui/Toggle.svelte';
   import TextField from '../ui/TextField.svelte';
   import TextArea from '../ui/TextArea.svelte';
-  let { projectsState = $bindable(), projectsController } = $props();
+  let { projectsState = $bindable(), projectsController, children } = $props();
 
   // Additional files are picked inside the Project folder, relative to it.
   let project = $derived(projectsController.selectedProject());
@@ -31,6 +33,23 @@
           })
       : t('projects.instructions.mainNone'),
   );
+
+  // Closed, the Additional files row counts the files and the missing ones.
+  let additionalFilesSummary = $derived.by(() => {
+    const files = projectsState.editForm.auto_load;
+    const count =
+      files.length === 0
+        ? t('projects.instructions.additionalNone')
+        : files.length === 1
+          ? t('projects.instructions.additionalOne')
+          : t('projects.instructions.additionalCount', { count: files.length });
+    const missing = files.filter((file) =>
+      instructionStatus.missing.includes(file),
+    ).length;
+    return missing
+      ? `${count} · ${t('projects.instructions.additionalMissing', { count: missing })}`
+      : count;
+  });
 
   function addAutoLoadEntries(paths) {
     const previous = projectsState.editForm.auto_load;
@@ -71,7 +90,7 @@
       <InfoHint text={t('projects.detail.autoLoadInfo')} />
     </header>
     <div class="s-section__body">
-      <div class="s-group">
+      <div class="s-group projects-context-group">
         <div class="s-row s-row--compact">
           <div class="s-row-info">
             <div class="s-row-label">{t('projects.instructions.main')}</div>
@@ -90,9 +109,9 @@
         </div>
         <div class="s-row s-row--compact">
           <div class="s-row-info">
-            <div class="s-row-label">{t('projects.instructions.folders')}</div>
-            <div class="s-row-desc">
-              {t('projects.instructions.foldersHelp')}
+            <div class="s-row-label">
+              {t('projects.instructions.folders')}
+              <InfoHint text={t('projects.instructions.foldersHelp')} />
             </div>
           </div>
           <div class="s-row-control">
@@ -104,118 +123,114 @@
             />
           </div>
         </div>
-      </div>
-      <div class="s-subhead">
-        <h4 class="s-subhead__title">
-          {t('projects.instructions.additional')}
-        </h4>
-      </div>
-      <div class="s-group projects-auto-load">
-        {#if projectsState.editForm.auto_load.length > 0}
-          <SortableList
-            class="projects-file-list"
-            itemClass="projects-file-row"
-            itemFocusable
-            items={projectsState.editForm.auto_load}
-            getKey={(filePath) => filePath}
-            getLabel={(filePath) => filePath}
-            disabled={projectsState.editSaving}
-            aria-label={t('projects.instructions.additional')}
-            onReorder={(from, to) =>
-              projectsController.moveAutoLoadEntry(from, to)}
-          >
-            {#snippet item(filePath, index)}
-              <span
-                class="projects-file-name"
-                use:tooltip={{
-                  text: filePath,
-                  mono: true,
-                  whenTruncated: true,
-                }}>{filePath}</span
-              >
-              {#if instructionStatus.missing.includes(filePath)}
-                <span class="projects-file-missing"
-                  >{t('projects.instructions.missing')}</span
+        <DisclosureRow
+          label={t('projects.instructions.additional')}
+          summary={additionalFilesSummary}
+          toggleLabel={t('projects.instructions.additionalAria')}
+          attached={false}
+          blockId="project-auto-load-block"
+          blockClass="projects-auto-load"
+        >
+          {#if projectsState.editForm.auto_load.length > 0}
+            <SortableList
+              class="projects-file-list"
+              itemClass="projects-file-row"
+              itemFocusable
+              items={projectsState.editForm.auto_load}
+              getKey={(filePath) => filePath}
+              getLabel={(filePath) => filePath}
+              disabled={projectsState.editSaving}
+              aria-label={t('projects.instructions.additional')}
+              onReorder={(from, to) =>
+                projectsController.moveAutoLoadEntry(from, to)}
+            >
+              {#snippet item(filePath, index)}
+                <span
+                  class="projects-file-name"
+                  use:tooltip={{
+                    text: filePath,
+                    mono: true,
+                    whenTruncated: true,
+                  }}>{filePath}</span
                 >
-              {/if}
-              <button
-                type="button"
-                class="projects-file-remove"
-                data-testid={`project-auto-load-remove-${index}`}
-                aria-label={t('projects.manage.autoLoadRemove', {
-                  file: filePath,
-                })}
-                onclick={() => removeAutoLoadEntry(index)}
-              >
-                ×
-              </button>
-            {/snippet}
-          </SortableList>
-        {:else}
-          <div class="s-group__block s-group__note">
-            {t('projects.manage.autoLoadEmpty')}
-          </div>
-        {/if}
-        <div class="s-group__block projects-file-add">
-          {#if project?.ssh_directory}
-            <TextField
-              id="project-edit-auto-load"
-              class="projects-file-input"
-              code
-              value={projectsState.autoLoadDraft}
-              placeholder={t('projects.manage.autoLoadPlaceholder')}
-              ariaLabel={t('projects.manage.autoLoad')}
-              onInput={(next) => (projectsState.autoLoadDraft = next)}
-              onkeydown={handleAutoLoadKeydown}
-            />
-          {:else}
-            <PathField
-              id="project-edit-auto-load"
-              class="projects-file-input"
-              mode="file"
-              createFile={createServerFile}
-              root={project?.cwd ?? ''}
-              value={projectsState.autoLoadDraft}
-              placeholder={t('projects.manage.autoLoadPlaceholder')}
-              ariaLabel={t('projects.manage.autoLoad')}
-              browseLabel={t('projects.manage.autoLoadBrowse')}
-              onInput={(next) => {
-                projectsState.autoLoadDraft = next;
-              }}
-              onSelect={(path) => addAutoLoadEntries([path])}
-              onSelectMany={addAutoLoadEntries}
-              rememberLocation="project-additional-files"
-              onkeydown={handleAutoLoadKeydown}
-            />
+                {#if instructionStatus.missing.includes(filePath)}
+                  <span class="projects-file-missing"
+                    >{t('projects.instructions.missing')}</span
+                  >
+                {/if}
+                <button
+                  type="button"
+                  class="projects-file-remove"
+                  data-testid={`project-auto-load-remove-${index}`}
+                  aria-label={t('projects.manage.autoLoadRemove', {
+                    file: filePath,
+                  })}
+                  onclick={() => removeAutoLoadEntry(index)}
+                >
+                  ×
+                </button>
+              {/snippet}
+            </SortableList>
           {/if}
-        </div>
+          <div class="projects-file-add">
+            {#if project?.ssh_directory}
+              <TextField
+                id="project-edit-auto-load"
+                class="projects-file-input"
+                code
+                value={projectsState.autoLoadDraft}
+                placeholder={t('projects.manage.autoLoadPlaceholder')}
+                ariaLabel={t('projects.manage.autoLoad')}
+                onInput={(next) => (projectsState.autoLoadDraft = next)}
+                onkeydown={handleAutoLoadKeydown}
+              />
+            {:else}
+              <PathField
+                id="project-edit-auto-load"
+                class="projects-file-input"
+                mode="file"
+                createFile={createServerFile}
+                root={project?.cwd ?? ''}
+                value={projectsState.autoLoadDraft}
+                placeholder={t('projects.manage.autoLoadPlaceholder')}
+                ariaLabel={t('projects.manage.autoLoad')}
+                browseLabel={t('projects.manage.autoLoadBrowse')}
+                onInput={(next) => {
+                  projectsState.autoLoadDraft = next;
+                }}
+                onSelect={(path) => addAutoLoadEntries([path])}
+                onSelectMany={addAutoLoadEntries}
+                rememberLocation="project-additional-files"
+                onkeydown={handleAutoLoadKeydown}
+              />
+            {/if}
+          </div>
+        </DisclosureRow>
+        <DisclosureRow
+          label={t('projects.contextCommands.title')}
+          labelFor="project-context-commands"
+          help={t('projects.contextCommands.help')}
+          summary={contextCommandsSummary(
+            projectsState.editForm.context_commands,
+          )}
+          toggleLabel={t('contextCommands.aria')}
+          blockId="project-context-commands-block"
+        >
+          <TextArea
+            id="project-context-commands"
+            code
+            autoGrow
+            rows={2}
+            value={projectsState.editForm.context_commands}
+            placeholder={t('projects.contextCommands.placeholder')}
+            ariaLabel={t('projects.contextCommands.title')}
+            disabled={projectsState.editSaving}
+            onInput={(next) =>
+              projectsController.updateEditField('context_commands', next)}
+          />
+        </DisclosureRow>
+        {@render children?.()}
       </div>
-    </div>
-  </section>
-
-  <section class="s-section" aria-labelledby="project-section-context-commands">
-    <header class="s-section__head">
-      <h3 class="s-section__title" id="project-section-context-commands">
-        {t('projects.contextCommands.title')}
-      </h3>
-    </header>
-    <p class="s-section__desc" id="project-context-commands-help">
-      {t('projects.contextCommands.help')}
-    </p>
-    <div class="s-section__body">
-      <TextArea
-        id="project-context-commands"
-        code
-        autoGrow
-        rows={2}
-        value={projectsState.editForm.context_commands}
-        placeholder={t('projects.contextCommands.placeholder')}
-        ariaLabel={t('projects.contextCommands.title')}
-        aria-describedby="project-context-commands-help"
-        disabled={projectsState.editSaving}
-        onInput={(next) =>
-          projectsController.updateEditField('context_commands', next)}
-      />
     </div>
   </section>
 </div>

@@ -17,7 +17,9 @@
   import Button from '../ui/Button.svelte';
   import ContextMenu from '../ui/ContextMenu.svelte';
   import { contextMenuAnchor } from '../ui/contextMenu.js';
-  import { buildProjectSkillRows } from '$lib/projectsView.js';
+  import { buildProjectSkillRows, sourceKind } from '$lib/projectsView.js';
+  import DisclosurePart from '../ui/DisclosurePart.svelte';
+  import { sourceCountLabel } from './projectLabels.js';
 
   const noop = () => {};
 
@@ -92,6 +94,12 @@
   );
 
   let skillQuery = $state('');
+
+  let skillSources = $derived(
+    projectsState.editForm.sources.filter(
+      (source) => sourceKind(source, projectsState.activeSources) === 'skills',
+    ),
+  );
 
   // The package each row's name resolves to in this Project (the inventory's
   // Project pool), so the row menu acts on the copy the Project uses.
@@ -186,86 +194,92 @@
       </h3>
     </header>
     <div class="s-section__body">
-      <div class="s-subhead">
-        <h4 class="s-subhead__title">{t('projects.sources.skillsTitle')}</h4>
-      </div>
-      <p class="s-group__note projects-sources-help">
-        {t('projects.sources.skillsHelp')}
-      </p>
-      <ProjectSourceList {projectsState} {projectsController} kind="skills" />
-      <div class="s-group">
-        <div class="s-group__block projects-file-add">
-          {#if projectsController.selectedProject()?.ssh_directory}
-            <TextField
-              id="project-skill-folder-add"
-              class="projects-file-input"
-              code
-              disabled={folderAdding}
-              value={folderDraft}
-              invalid={folderError !== ''}
-              placeholder={t('projects.sources.folderPlaceholder')}
-              ariaLabel={t('projects.sources.addFolder')}
-              onInput={setFolderDraft}
-              onkeydown={addOnEnter}
-            />
-          {:else}
-            <PathField
-              id="project-skill-folder-add"
-              class="projects-file-input"
-              mode="directory"
-              startPath={projectsController.selectedProject()?.cwd ?? ''}
-              projectShortcuts
-              rememberLocation={`project-skill-folders.${projectsState.selectedProjectId}`}
-              onSelectMany={addFolders}
-              disabled={folderAdding}
-              value={folderDraft}
-              invalid={folderError !== ''}
-              placeholder={t('projects.sources.folderPlaceholder')}
-              ariaLabel={t('projects.sources.addFolder')}
-              onInput={setFolderDraft}
-              onkeydown={addOnEnter}
-            />
-          {/if}
-          <Button
-            variant="secondary"
-            data-testid="project-skill-folder-add"
-            loading={folderAdding}
-            disabled={folderDraft.trim().length === 0}
-            onClick={() => addFolders([folderDraft])}
-          >
-            {t('projects.sources.addFolder')}
-          </Button>
-        </div>
-        {#if folderError}
-          <div
-            class="s-group__block s-group__note projects-source-problem"
-            role="alert"
-          >
-            {folderError}
+      <DisclosurePart
+        titleId="project-skill-folders"
+        title={t('projects.sources.skillsTitle')}
+        help={t('projects.sources.skillsHelp')}
+        meta={sourceCountLabel(skillSources)}
+      >
+        <ProjectSourceList {projectsState} {projectsController} kind="skills" />
+        <div class="s-group">
+          <div class="s-group__block projects-file-add">
+            {#if projectsController.selectedProject()?.ssh_directory}
+              <TextField
+                id="project-skill-folder-add"
+                class="projects-file-input"
+                code
+                disabled={folderAdding}
+                value={folderDraft}
+                invalid={folderError !== ''}
+                placeholder={t('projects.sources.folderPlaceholder')}
+                ariaLabel={t('projects.sources.addFolder')}
+                onInput={setFolderDraft}
+                onkeydown={addOnEnter}
+              />
+            {:else}
+              <PathField
+                id="project-skill-folder-add"
+                class="projects-file-input"
+                mode="directory"
+                startPath={projectsController.selectedProject()?.cwd ?? ''}
+                projectShortcuts
+                rememberLocation={`project-skill-folders.${projectsState.selectedProjectId}`}
+                onSelectMany={addFolders}
+                disabled={folderAdding}
+                value={folderDraft}
+                invalid={folderError !== ''}
+                placeholder={t('projects.sources.folderPlaceholder')}
+                ariaLabel={t('projects.sources.addFolder')}
+                onInput={setFolderDraft}
+                onkeydown={addOnEnter}
+              />
+            {/if}
+            <Button
+              variant="secondary"
+              data-testid="project-skill-folder-add"
+              loading={folderAdding}
+              disabled={folderDraft.trim().length === 0}
+              onClick={() => addFolders([folderDraft])}
+            >
+              {t('projects.sources.addFolder')}
+            </Button>
           </div>
-        {/if}
-      </div>
+          {#if folderError}
+            <div
+              class="s-group__block s-group__note projects-source-problem"
+              role="alert"
+            >
+              {folderError}
+            </div>
+          {/if}
+        </div>
+      </DisclosurePart>
 
-      <div class="s-subhead">
-        <h4 class="s-subhead__title">{t('projects.sources.selectionTitle')}</h4>
-      </div>
-      <p class="s-group__note projects-sources-help">
-        {t('projects.manage.allowedSkillsHelp')}
-      </p>
-      <SkillSelectionPanel
-        groups={skillView.groups}
-        active={skillView.active}
-        total={skillView.total}
-        query={skillQuery}
-        showFilter
-        onQuery={(next) => (skillQuery = next)}
-        onToggle={(_groupId, name, active) => setProjectSkills([name], active)}
-        onSetAll={setSkillGroup}
-        onContextMenu={openSkillMenu}
-        columns
-        emptyTitle={t('skills.empty.project')}
-        emptyHelp={t('skills.empty.projectHelp')}
-      />
+      <DisclosurePart
+        titleId="project-skill-selection"
+        title={t('projects.sources.selectionTitle')}
+        help={t('projects.manage.allowedSkillsHelp')}
+        meta={t('skills.panel.count', {
+          active: skillView.active,
+          total: skillView.total,
+        })}
+      >
+        <SkillSelectionPanel
+          groups={skillView.groups}
+          active={skillView.active}
+          total={skillView.total}
+          query={skillQuery}
+          showFilter
+          onQuery={(next) => (skillQuery = next)}
+          onToggle={(_groupId, name, active) =>
+            setProjectSkills([name], active)}
+          onSetAll={setSkillGroup}
+          onContextMenu={openSkillMenu}
+          columns
+          emptyTitle={t('skills.empty.project')}
+          emptyHelp={t('skills.empty.projectHelp')}
+        />
+      </DisclosurePart>
     </div>
   </section>
 </div>

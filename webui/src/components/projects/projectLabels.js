@@ -47,3 +47,11 @@ export function projectRowDetails(project) {
     selectable: true,
   };
 }
+
+// The count on a closed sources part: how many of its sources are on.
+export function sourceCountLabel(sources) {
+  return t('projects.sources.count', {
+    enabled: sources.filter((source) => source.enabled).length,
+    total: sources.length,
+  });
+}

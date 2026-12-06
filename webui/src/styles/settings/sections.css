@@ -688,3 +688,63 @@
     padding: 14px;
   }
 }
+
+/* Closed part of a section (`ui/DisclosurePart.svelte`): long lists such as
+   Tools, Skills or sources stay closed under a head with a chevron, the
+   title, its "?" and a count; the body holds the part's own groups. */
+.s-part__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding-inline: var(--s-group-inset);
+}
+
+.s-part + .s-part {
+  margin-top: 4px;
+}
+
+.s-part__title {
+  margin: 0;
+  font: 600 var(--fs-body-md) / 1.4 var(--font-ui);
+}
+
+.s-part__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0;
+  margin: 0 0 0 -4px;
+  padding: 4px;
+  border: 0;
+  border-radius: var(--r-sm);
+  color: var(--text-hi);
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+
+.s-part__toggle:hover .disclosure-chevron {
+  color: var(--text-hi);
+}
+
+.s-part__toggle:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.s-part__meta {
+  margin-left: auto;
+  color: var(--text-lo);
+  font-size: var(--fs-label-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.s-part__body {
+  display: grid;
+  gap: 12px;
+  margin: 8px 0 20px;
+}
+
+.s-part__body[hidden] {
+  display: none;
+}

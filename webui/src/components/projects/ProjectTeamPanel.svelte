@@ -20,6 +20,7 @@
     memberFieldIsOverridden,
     projectAgentTargetSummary,
     projectTeamToolNames,
+    sourceKind,
   } from '$lib/projectsView.js';
   import Dropdown from '../Dropdown.svelte';
   import CompactionPolicyEditor from '../compaction/CompactionPolicyEditor.svelte';
@@ -29,6 +30,8 @@
   import { permissionProfileLabel } from '$lib/permissionRules.js';
   import PermissionProfilePicker from '../permissions/PermissionProfilePicker.svelte';
   import ProjectSourceList from './ProjectSourceList.svelte';
+  import DisclosurePart from '../ui/DisclosurePart.svelte';
+  import { sourceCountLabel } from './projectLabels.js';
   import ProjectModelMappings from './ProjectModelMappings.svelte';
   import {
     effortOptionsForReasoning,
@@ -318,6 +321,12 @@
   function applyClearOverride(agentId, field) {
     void clearOverride(agentId, field);
   }
+
+  let agentSources = $derived(
+    projectsState.editForm.sources.filter(
+      (source) => sourceKind(source, projectsState.activeSources) === 'agents',
+    ),
+  );
 
   function groupLabel(type) {
     return tOr(`projects.report.group.${type}`, type);
@@ -845,13 +854,14 @@
         {/if}
       {/if}
 
-      <div class="s-subhead">
-        <h4 class="s-subhead__title">{t('projects.sources.agentsTitle')}</h4>
-      </div>
-      <p class="s-group__note projects-sources-help">
-        {t('projects.sources.agentsHelp')}
-      </p>
-      <ProjectSourceList {projectsState} {projectsController} kind="agents" />
+      <DisclosurePart
+        titleId="project-agent-sources"
+        title={t('projects.sources.agentsTitle')}
+        help={t('projects.sources.agentsHelp')}
+        meta={sourceCountLabel(agentSources)}
+      >
+        <ProjectSourceList {projectsState} {projectsController} kind="agents" />
+      </DisclosurePart>
       <ProjectModelMappings {projectsState} {projectsController} />
     </div>
   </section>

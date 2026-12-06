@@ -78,14 +78,13 @@
             effort: effortLabel(formValues.thinking_effort),
           })
         : '',
-      formValues.fallback_models.length
-        ? t(
-            formValues.fallback_models.length === 1
-              ? 'agents.form.fallbackSummaryOne'
-              : 'agents.form.fallbackSummary',
-            { count: formValues.fallback_models.length },
-          )
-        : '',
+      formValues.fallback_models.length === 1
+        ? t('agents.form.fallbackSummaryOne')
+        : formValues.fallback_models.length > 1
+          ? t('agents.form.fallbackSummary', {
+              count: formValues.fallback_models.length,
+            })
+          : '',
     ]
       .filter(Boolean)
       .join(' · '),
