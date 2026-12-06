@@ -110,6 +110,7 @@ def register_update_goal_tool(registry: ToolRegistry, goals: GoalService) -> Non
         announce_changes=("description", "parameters"),
         result_schema={"type": "object"},
         display=ToolDisplay(summary_builder=_summary),
+        family="planning",
     )
 
 

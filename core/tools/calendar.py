@@ -260,6 +260,7 @@ def register_calendar_tool(
                 or result_count_fact_builder("events")(arguments, result)
             ),
         ),
+        family="planning",
     )
 
 

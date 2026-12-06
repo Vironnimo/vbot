@@ -514,4 +514,5 @@ def register_status_tool(
         result_schema={"type": "object", "required": ["text", "agent_id", "session_id"]},
         display=ToolDisplay(),
         parallel_safe=True,
+        family="sessions",
     )

@@ -356,6 +356,7 @@ def register_channel_send_tool(
         # buttons for Telegram; the Channel itself is announced by the System Prompt's
         # channel list.
         announce_changes=["parameters"],
+        family="sessions",
     )
 
 

@@ -401,6 +401,7 @@ def register_cron_tool(
             parts_builder=_cron_display_parts,
             fact_builder=result_count_fact_builder("jobs"),
         ),
+        family="planning",
     )
 
 

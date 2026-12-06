@@ -11,6 +11,9 @@ export const TOOL_ACCESS_MODES = Object.freeze([
 ]);
 
 export const TOOL_ACTIVATION_CONFIGURABLE = 'configurable';
+// Group id of Extension Tools that belong to no family; registered families
+// of Extensions are namespaced (`extension:<name>:<id>`), so it cannot clash.
+export const EXTENSIONS_TOOL_GROUP = 'extensions';
 
 // Tools with this constraint work only for the Agents of a Live voice call.
 const TOOL_CONSTRAINT_LIVE_CALL = 'live_call';
@@ -303,8 +306,21 @@ export function groupToolCatalog(catalog = [], ceiling = null) {
       members: sortTools(members),
     });
   }
-  if (singles.length > 0) {
-    result.push({ id: null, family: false, members: sortTools(singles) });
+  // Extension Tools outside a family of their own share one Extensions
+  // group, even a single one; the rest stay Individual Tools.
+  const fromExtensions = singles.filter(
+    (tool) => typeof tool.extension === 'string' && tool.extension,
+  );
+  const individual = singles.filter((tool) => !fromExtensions.includes(tool));
+  if (fromExtensions.length > 0) {
+    result.push({
+      id: EXTENSIONS_TOOL_GROUP,
+      family: true,
+      members: sortTools(fromExtensions),
+    });
+  }
+  if (individual.length > 0) {
+    result.push({ id: null, family: false, members: sortTools(individual) });
   }
   return result;
 }

@@ -234,7 +234,7 @@ def register_portal_tool(registry: ToolRegistry, portals: PortalRegistry) -> Non
         PORTAL_PARAMETERS,
         handler,
         summary="Show the user a web app running on the vBot server.",
-        family="media",
+        family="vbot",
         open_input_schema=True,
         argument_normalizer=_normalize_arguments,
         result_schema={"type": "object", "required": ["content"]},

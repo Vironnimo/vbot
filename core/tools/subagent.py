@@ -200,6 +200,7 @@ def register_subagent_tools(
             detail_builder=_subagent_detail_blocks,
             hidden_argument_keys=("content",),
         ),
+        family="sessions",
     )
     # Offered only in Sessions linked to a Parent Agent, through a Session grant.
     registry.register(
@@ -213,6 +214,7 @@ def register_subagent_tools(
         activation=TOOL_ACTIVATION_SESSION_GRANT,
         result_schema={"type": "object"},
         display=ToolDisplay(detail_builder=_message_parent_detail_blocks),
+        family="sessions",
     )
     if prompt_blocks is not None:
         prompt_blocks.register(

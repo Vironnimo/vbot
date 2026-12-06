@@ -482,6 +482,7 @@ def register_project_tool(
             detail_builder=_project_detail_blocks,
         ),
         parallel_safe=True,
+        family="vbot",
     )
 
 

@@ -2,7 +2,7 @@
   import Checkbox from '../ui/Checkbox.svelte';
   import EmptyState from '../ui/EmptyState.svelte';
   import ToolReadinessNotice from '../ui/ToolReadinessNotice.svelte';
-  import { groupToolCatalog } from '$lib/toolAccess.js';
+  import { EXTENSIONS_TOOL_GROUP, groupToolCatalog } from '$lib/toolAccess.js';
   import { t } from '$lib/i18n.js';
   import { floatingHoverCard } from '$lib/tooltip.js';
 
@@ -28,14 +28,18 @@
   const catalogId = $props.id();
   let search = $state('');
   // The Live call Tools lead because only the Live voice editors list them.
+  // Families of Extensions follow the built-in ones, then the Extensions
+  // group, then Individual Tools.
   const order = [
     'live',
     'files',
     'execution',
     'web',
     'sessions',
+    'planning',
     'skills',
     'media',
+    'vbot',
   ];
   let allGroups = $derived(
     groupToolCatalog(items).sort((a, b) => rank(a.id) - rank(b.id)),
@@ -45,7 +49,7 @@
       .map((group) => ({
         ...group,
         members: group.members.filter((tool) =>
-          [tool.name, tool.description, familyLabel(group)]
+          [tool.name, tool.description, toolExtension(tool), familyLabel(group)]
             .join(' ')
             .toLocaleLowerCase()
             .includes(search.trim().toLocaleLowerCase()),
@@ -57,7 +61,9 @@
 
   function rank(id) {
     const i = order.indexOf(id);
-    return i < 0 ? order.length + (id ? 0 : 1) : i;
+    if (i >= 0) return i;
+    if (!id) return order.length + 2;
+    return order.length + (id === EXTENSIONS_TOOL_GROUP ? 1 : 0);
   }
   function familyLabel(group) {
     const labels = {
@@ -66,8 +72,11 @@
       execution: t('toolAccess.family.execution'),
       web: t('toolAccess.family.web'),
       sessions: t('toolAccess.family.sessions'),
+      planning: t('toolAccess.family.planning'),
       skills: t('toolAccess.family.skills'),
       media: t('toolAccess.family.media'),
+      vbot: t('toolAccess.family.vbot'),
+      [EXTENSIONS_TOOL_GROUP]: t('toolAccess.family.extensions'),
     };
     return !group.family
       ? t('toolAccess.family.individual')
@@ -113,7 +122,7 @@
 </script>
 
 <!-- The Tool's Checkbox row; the wrapper anchors its hover card. -->
-{#snippet toolRow(tool, status)}
+{#snippet toolRow(tool, status, source)}
   <div
     class="tool-access-chip-wrap"
     class:is-unavailable={tool.ready === false}
@@ -129,6 +138,7 @@
       onChange={(next) => onToggle(tool, next)}
     >
       <span class="s-check-row__name">{tool.name}</span>
+      {#if source}<span class="tool-catalog-source">{source}</span>{/if}
       {#if status}
         <span
           id="{catalogId}-{tool.name}-status"
@@ -224,13 +234,15 @@
         <div class="s-check-group__rows">
           {#each group.members as tool (tool.name)}
             {@const status = toolStatus(tool, group)}
+            {@const source =
+              group.id === EXTENSIONS_TOOL_GROUP ? toolExtension(tool) : ''}
             {#if rowAction}
               <div class="s-check-item tool-catalog-row">
-                {@render toolRow(tool, status)}
+                {@render toolRow(tool, status, source)}
                 {@render rowAction(tool)}
               </div>
             {:else}
-              {@render toolRow(tool, status)}
+              {@render toolRow(tool, status, source)}
             {/if}
           {/each}
         </div>
@@ -305,6 +317,16 @@
   }
   .tool-catalog-unavailable {
     color: var(--amber);
+  }
+  /* The providing Extension in the Extensions group, quieter than the name. */
+  .tool-catalog-source {
+    min-width: 0;
+    overflow: hidden;
+    padding-left: 8px;
+    color: var(--text-lo);
+    font-size: var(--fs-label-sm);
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .tool-catalog-family-status {
     font-size: var(--fs-label-sm);

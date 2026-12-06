@@ -147,9 +147,11 @@ BUILTIN_TOOL_FAMILY_LABELS = {
     "files": "Files",
     "execution": "Execution",
     "web": "Web",
-    "sessions": "Sessions",
+    "sessions": "Sessions & Agents",
+    "planning": "Planning",
     "skills": "Skills",
     "media": "Media",
+    "vbot": "vBot",
     "live": "Live voice",
 }
 

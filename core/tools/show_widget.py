@@ -264,7 +264,7 @@ def register_show_widget_tool(registry: ToolRegistry) -> None:
         SHOW_WIDGET_PARAMETERS,
         handler,
         summary="Show design options, UI previews, charts or diagrams directly in the chat.",
-        family="media",
+        family="vbot",
         open_input_schema=True,
         argument_normalizer=_normalize_arguments,
         preflight=_preflight,

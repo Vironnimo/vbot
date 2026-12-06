@@ -243,15 +243,34 @@ describe('Tool Access Policy UI helpers', () => {
     ]);
   });
 
-  it('keeps a one-member declared family in Individual Tools', () => {
-    const extensionTool = {
+  it('gathers Extension Tools outside a multi-member family in the Extensions group', () => {
+    const oneMemberFamily = {
       name: 'weather_today',
       family: 'extension:weather:forecast',
       family_label: 'Weather Forecast',
+      extension: 'weather',
+      activation: 'configurable',
+    };
+    const withoutFamily = {
+      name: 'mcp_github',
+      family: null,
+      extension: 'mcp',
+      activation: 'configurable',
+    };
+    const builtInOneMemberFamily = {
+      name: 'cron',
+      family: 'planning',
       activation: 'configurable',
     };
 
-    expect(groupToolCatalog([...catalog, extensionTool])).toEqual([
+    expect(
+      groupToolCatalog([
+        ...catalog,
+        oneMemberFamily,
+        withoutFamily,
+        builtInOneMemberFamily,
+      ]),
+    ).toEqual([
       { id: 'files', family: true, members: catalog.slice(0, 2) },
       {
         id: 'sessions',
@@ -259,9 +278,14 @@ describe('Tool Access Policy UI helpers', () => {
         members: [catalog[3], catalog[2]],
       },
       {
+        id: 'extensions',
+        family: true,
+        members: [withoutFamily, oneMemberFamily],
+      },
+      {
         id: null,
         family: false,
-        members: [catalog[4], catalog[5], extensionTool],
+        members: [builtInOneMemberFamily, catalog[4], catalog[5]],
       },
     ]);
   });

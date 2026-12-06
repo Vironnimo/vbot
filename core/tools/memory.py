@@ -873,6 +873,7 @@ def register_memory_tool(
             ),
             "arguments_only",
         ),
+        family="vbot",
     )
 
 

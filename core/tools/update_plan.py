@@ -277,6 +277,7 @@ def register_update_plan_tool(
         announce_changes=("description", "parameters"),
         result_schema={"type": "object"},
         display=ToolDisplay(summary_builder=_summary, detail_builder=_details),
+        family="planning",
     )
 
 

@@ -75,6 +75,13 @@ const tools = [
     activation: 'configurable',
     ready: true,
   },
+  {
+    name: 'mcp_github',
+    family: null,
+    activation: 'configurable',
+    ready: true,
+    extension: 'mcp',
+  },
 ];
 
 describe('ToolAccessEditor', () => {
@@ -217,6 +224,10 @@ describe('ToolAccessEditor', () => {
       toolTipWithText('ha_get_state').querySelector('.tool-access-facts code')
         .textContent,
     ).toBe('homeassistant');
+    // A row in the Extensions group names its Extension.
+    expect(
+      toolChip('mcp_github').querySelector('.tool-catalog-source').textContent,
+    ).toBe('mcp');
     expect(readTip.dataset.floatingOpen).toBe('false');
 
     vi.useFakeTimers();
@@ -287,6 +298,8 @@ describe('ToolAccessEditor', () => {
     ['All Files Tools', ['read'], ['read', 'write']],
     // An Extension-declared family is labelled by its declared name.
     ['All Home Assistant Tools', [], ['ha_call_service', 'ha_get_state']],
+    // Extension Tools without a family of their own share one group.
+    ['All Extensions Tools', [], ['mcp_github']],
   ])(
     'uses one family checkbox (%s) for every member',
     (familyLabel, allowed, expected) => {

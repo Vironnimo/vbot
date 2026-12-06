@@ -230,6 +230,7 @@ def register_secrets_tool(
         announce_changes=("parameters.lifetime",),
         result_schema={"type": "object"},
         display=ToolDisplay(summary_builder=_summary),
+        family="vbot",
     )
 
 

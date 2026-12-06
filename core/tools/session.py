@@ -204,6 +204,7 @@ def register_session_tool(registry: ToolRegistry, peers: SessionPeers, chat: Cha
             detail_builder=_details,
             hidden_argument_keys=("id", "cursor", "content"),
         ),
+        family="sessions",
     )
 
 
