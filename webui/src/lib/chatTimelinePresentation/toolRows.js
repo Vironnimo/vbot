@@ -535,8 +535,6 @@ const TOOL_CATEGORIES = new Map([
     'generate_music',
     'generate_speech',
     'generate_video',
-    'portal',
-    'show_widget',
   ].map((name) => [name, 'media']),
   ...['subagent', 'message_parent'].map((name) => [name, 'agent']),
 ]);
