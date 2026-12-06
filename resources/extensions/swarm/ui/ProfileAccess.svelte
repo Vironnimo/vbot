@@ -117,24 +117,26 @@
   </header>
   <p class="s-section__desc">{t('permissions.profile.groupLimitHelp')}</p>
   <div class="s-section__body">
-    <div class="s-row">
-      <div class="s-row-info">
-        <label class="s-row-label" for="swarm-permission-limit"
-          >{t('permissions.profile.label')}</label
-        >
-      </div>
-      <div class="s-row-control">
-        <PermissionProfileSelect
-          id="swarm-permission-limit"
-          label={t('permissions.profile.groupLimit')}
-          emptyLabel={t('permissions.profile.noGroupLimit')}
-          names={catalog.permission_profiles}
-          value={draft.permission_ceiling_profile}
-          onChange={(value) => {
-            if (value) draft.permission_ceiling_profile = value;
-            else delete draft.permission_ceiling_profile;
-          }}
-        />
+    <div class="s-group">
+      <div class="s-row">
+        <div class="s-row-info">
+          <label class="s-row-label" for="swarm-permission-limit"
+            >{t('permissions.profile.label')}</label
+          >
+        </div>
+        <div class="s-row-control">
+          <PermissionProfileSelect
+            id="swarm-permission-limit"
+            label={t('permissions.profile.groupLimit')}
+            emptyLabel={t('permissions.profile.noGroupLimit')}
+            names={catalog.permission_profiles}
+            value={draft.permission_ceiling_profile}
+            onChange={(value) => {
+              if (value) draft.permission_ceiling_profile = value;
+              else delete draft.permission_ceiling_profile;
+            }}
+          />
+        </div>
       </div>
     </div>
   </div>
