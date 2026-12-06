@@ -533,7 +533,7 @@ def _real_children(
 @dataclass(frozen=True)
 class _CheckpointDocumentPurge:
     removed: int
-    # None means the raw inventory itself could not be enumerated.
+    # None means the raw or snapshot inventory could not be safely enumerated.
     blocked_snapshot_ids: set[str] | None
     failures: list[DatabaseUnavailableError | OSError]
 
@@ -585,6 +585,7 @@ def remove_retired_checkpoint_document_copies_locked(
     except (DatabaseUnavailableError, OSError) as exc:
         failures.append(exc)
         snapshot_children = []
+        blocked = None
     for child in snapshot_children:
         try:
             if is_snapshot_staging(child.name) and _is_real_directory(child):
