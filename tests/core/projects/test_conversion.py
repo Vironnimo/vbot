@@ -269,3 +269,30 @@ def test_version_three_project_keeps_its_location_and_refuses_legacy_readers(
     assert not validate_format_version([], restored, 3)
     project = ProjectStore(data_dir).get("repo")
     assert (project.ssh_directory is not None) == remote
+
+
+def test_version_four_conversion_drops_bundled_and_global_skill_lists(
+    data_dir: Path, tmp_path: Path
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    path = _write_v1(
+        data_dir,
+        repo,
+        version=4,
+        skills_bundled_enabled=["pdf"],
+        skills_global_enabled=["deploy"],
+        skills_project_disabled=["debugging"],
+        future={"keep": True},
+    )
+
+    assert pending_project_documents(data_dir) == ("projects/repo/project.json",)
+    convert_project_documents(data_dir)
+
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    assert stored["format_version"] == PROJECT_FORMAT_VERSION
+    assert "skills_bundled_enabled" not in stored
+    assert "skills_global_enabled" not in stored
+    assert stored["skills_project_disabled"] == ["debugging"]
+    assert stored["future"] == {"keep": True}
+    assert ProjectStore(data_dir).get("repo").skills_project_disabled == ["debugging"]

@@ -136,8 +136,6 @@ _SKILL_INVENTORY_FIELDS = frozenset(
         "display_name",
         "sources",
         "model_mappings",
-        "skills_bundled_enabled",
-        "skills_global_enabled",
         "skills_project_disabled",
     }
 )
@@ -224,15 +222,11 @@ def _add_project_record(state: Any, params: JsonObject) -> Project:
     auto_instructions = _optional_bool(params, "auto_instructions", default=True)
     folder_instructions = _optional_bool(params, "folder_instructions", default=True)
     memory_enabled = _optional_bool(params, "memory_enabled", default=True)
-    skill_lists = {
-        field: _string_list_field(params, field)
-        for field in (
-            "skills_bundled_enabled",
-            "skills_global_enabled",
-            "skills_project_disabled",
-        )
-        if field in params
-    }
+    skill_lists = (
+        {"skills_project_disabled": _string_list_field(params, "skills_project_disabled")}
+        if "skills_project_disabled" in params
+        else {}
+    )
     resolved_display_name = display_name or (
         PurePosixPath(cwd).name or remote.host if remote else _display_name_from_cwd(cwd)
     )
@@ -837,32 +831,21 @@ def _scan_saved_project(state: Any, project: Project) -> JsonObject | None:
         return None
 
 
-def _project_skill_pool(state: Any, project_id: str) -> JsonObject:
-    """Return the project's skill pool for the whitelist editor.
+def _project_skill_pool(state: Any, project_id: str) -> list[JsonObject]:
+    """Return the Project's own scanned Skills for the Skill selection editor.
 
-    ``project`` is the project's own scanned skills (auto-on, off-exception list).
-    ``global`` is the user's global home, the configured ``skill_directories`` and
-    loaded Extension skills; ``bundled`` is the skills shipped with vBot — both
-    opt-in lists, each with names a project skill shadows removed (project wins the
-    collision). Policy-disabled skills are absent. All sorted by name. The
-    classification is the Skill runtime's ``project_skill_pool``, shared with the
-    Skill inventory.
+    Project Skills are active unless listed in ``skills_project_disabled``;
+    policy-disabled Skills are absent. Each entry carries ``{"name",
+    "description"}`` so rows can show descriptions on hover.
 
-    Each pool entry is a ``{"name", "description"}`` object so the whitelist editor's
-    chips can show the skill's description on hover, matching the tool pool.
-
-    Guarded with ``getattr`` so a minimal test runtime without the skill seam degrades
-    to empty pools rather than raising.
+    Guarded with ``getattr`` so a minimal test runtime without the skill seam
+    degrades to an empty list rather than raising.
     """
     project_skill_pool = getattr(state.runtime, "project_skill_pool", None)
-    pool = project_skill_pool(project_id) if callable(project_skill_pool) else {}
-    return {
-        source: [
-            {"name": skill.name, "description": getattr(skill, "description", "")}
-            for skill in pool.get(source, [])
-        ]
-        for source in ("project", "bundled", "global")
-    }
+    pool = project_skill_pool(project_id) if callable(project_skill_pool) else []
+    return [
+        {"name": skill.name, "description": getattr(skill, "description", "")} for skill in pool
+    ]
 
 
 def _set_changes(params: JsonObject) -> JsonObject:
@@ -908,16 +891,10 @@ def _set_changes(params: JsonObject) -> JsonObject:
             changes["context_commands"] = normalize_context_commands(params["context_commands"])
         except ValueError as error:
             raise RpcError(RPC_ERROR_INVALID_REQUEST, f"params.context_commands {error}") from error
-    # The Skill Whitelist fields are lists of non-empty strings; an explicit empty
-    # list is a real value, so presence in params — not truthiness — decides
-    # whether the field changes.
-    for list_field in (
-        "skills_bundled_enabled",
-        "skills_global_enabled",
-        "skills_project_disabled",
-    ):
-        if list_field in params:
-            changes[list_field] = _string_list_field(params, list_field)
+    # An explicit empty list is a real value, so presence in params — not
+    # truthiness — decides whether the field changes.
+    if "skills_project_disabled" in params:
+        changes["skills_project_disabled"] = _string_list_field(params, "skills_project_disabled")
     return changes
 
 
@@ -1142,8 +1119,6 @@ def _project_response(project: Project) -> JsonObject:
         "memory_enabled": project.memory_enabled,
         "instruction_status": _instruction_status(project, root if exists else None),
         "context_commands": list(project.context_commands),
-        "skills_bundled_enabled": list(project.skills_bundled_enabled),
-        "skills_global_enabled": list(project.skills_global_enabled),
         "skills_project_disabled": list(project.skills_project_disabled),
         "created_at": project.created_at,
         "updated_at": project.updated_at,

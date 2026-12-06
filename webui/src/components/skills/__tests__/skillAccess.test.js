@@ -81,13 +81,7 @@ const repo = {
   project_id: 'repo',
   name: 'Repo',
   skills_project_disabled: ['old'],
-  skills_global_enabled: ['deploy'],
-  skills_bundled_enabled: [],
-  skills: [
-    { name: 'deploy', package_id: 'g-deploy', source: 'global', active: true },
-    { name: 'lint', package_id: 'p-lint', source: 'project', active: true },
-    { name: 'teach', package_id: 'b-teach', source: 'bundled', active: false },
-  ],
+  skills: [{ name: 'lint', package_id: 'p-lint', active: true }],
 };
 const allowingReviewer = {
   ...reviewer,
@@ -199,13 +193,10 @@ describe('allowlist rules', () => {
   });
 
   it.each([
-    ['project', 'lint', false, { skills_project_disabled: ['old', 'lint'] }],
-    ['project', 'old', true, { skills_project_disabled: [] }],
-    ['bundled', 'teach', true, { skills_bundled_enabled: ['teach'] }],
-    ['global', 'deploy', false, { skills_global_enabled: [] }],
-    ['agent', 'deploy', true, {}],
-  ])('writes the %s pool list for %s active=%s', (source, name, on, patch) => {
-    expect(projectSkillPatch(repo, source, [name], on)).toEqual(patch);
+    ['lint', false, { skills_project_disabled: ['old', 'lint'] }],
+    ['old', true, { skills_project_disabled: [] }],
+  ])('writes skills_project_disabled for %s active=%s', (name, on, patch) => {
+    expect(projectSkillPatch(repo, [name], on)).toEqual(patch);
   });
 });
 
@@ -342,12 +333,11 @@ describe('skillAccessView', () => {
 
   it.each([
     [
-      'a global Skill: Agent selections and Project activation',
+      'a global Skill: Agent selections only, no Project rows',
       'g-deploy',
       [
         ['Main', 'grant', true, null],
         ['Reviewer', 'grant', true, null],
-        ['Repo', 'project', true, null],
       ],
     ],
     [
@@ -356,7 +346,6 @@ describe('skillAccessView', () => {
       [
         ['Main', 'locked', false, 'Uses the global copy'],
         ['Reviewer', 'locked', false, 'Uses the global copy'],
-        ['Repo', 'locked', false, 'Uses the global copy'],
       ],
     ],
     [
@@ -365,7 +354,6 @@ describe('skillAccessView', () => {
       [
         ['Main', 'grant', false, 'Excluded'],
         ['Reviewer', 'grant', false, null],
-        ['Repo', 'project', false, null],
       ],
     ],
     [
@@ -383,7 +371,6 @@ describe('skillAccessView', () => {
       [
         ['Main', 'grant', true, 'env:TOKEN'],
         ['Reviewer', 'locked', false, 'Not visible to this Agent'],
-        ['Repo', 'locked', false, 'Not in this project'],
       ],
     ],
   ])('presents %s', (_label, id, expected) => {
@@ -445,7 +432,7 @@ describe('library summaries', () => {
 
   it('explains where another copy with the same name wins', () => {
     expect(skillDuplicateNotes(byId('b-deploy'), context)).toEqual([
-      'Also exists as the global copy; that copy wins in project Repo and for Main, Reviewer.',
+      'Also exists as the global copy; that copy wins for Main, Reviewer.',
     ]);
     expect(skillDuplicateNotes(byId('g-deploy'), context)).toEqual([
       'Also exists as the bundled copy.',

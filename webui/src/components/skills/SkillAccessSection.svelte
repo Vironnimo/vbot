@@ -58,8 +58,7 @@
     const project = projects.find(
       (candidate) => candidate.project_id === item.projectId,
     );
-    if (project && item.source)
-      onProjectSkills(project, item.source, [entry.name], on);
+    if (project) onProjectSkills(project, [entry.name], on);
   }
 
   function agentToggleLabel(name, item) {

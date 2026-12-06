@@ -214,7 +214,6 @@ def test_temporary_profile_keeps_its_selection_inside_a_narrower_project(
     project = _project(projects, repo)
     project = projects.update(
         project.project_id,
-        skills_global_enabled=["global-skill"],
         skills_project_disabled=["disabled-skill"],
     )
     temporary = TemporaryAgent(
@@ -773,57 +772,33 @@ def test_effective_agent_targets_are_materialized_from_current_project_team(
 
 
 @pytest.mark.parametrize(
-    ("project_skills", "whitelist", "allowed_skills"),
+    ("project_skills", "disabled", "allowed_skills"),
     [
-        # With empty rule lists, the Agent gets exactly the Project's own Skills.
-        pytest.param({"debugging", "refactoring"}, {}, ["debugging", "refactoring"], id="default"),
-        # (project skills - disabled) + enabled bundled + enabled global, sorted.
+        # With an empty denylist, the Agent gets exactly the Project's own Skills.
+        pytest.param({"debugging", "refactoring"}, [], ["debugging", "refactoring"], id="default"),
+        # Disabled Project Skills are removed; unknown disabled names stay inert.
         pytest.param(
             {"debugging", "refactoring"},
-            {
-                "skills_project_disabled": ["refactoring"],
-                "skills_bundled_enabled": ["pdf"],
-                "skills_global_enabled": ["deploy"],
-            },
-            ["debugging", "deploy", "pdf"],
-            id="disabled-bundled-global",
-        ),
-        # The Project copy wins a name collision, so an opt-in of the same name cannot
-        # resurrect a disabled Project Skill.
-        pytest.param(
-            {"debugging", "deploy"},
-            {"skills_project_disabled": ["deploy"], "skills_global_enabled": ["deploy"]},
+            ["refactoring", "pdf"],
             ["debugging"],
-            id="disabled-project-skill-beats-opt-in",
+            id="disabled-project-skill",
         ),
-        # Disabling applies to Project Skills only; the same-named opt-in stays.
-        pytest.param(
-            {"debugging"},
-            {"skills_project_disabled": ["pdf"], "skills_bundled_enabled": ["pdf"]},
-            ["debugging", "pdf"],
-            id="disabled-non-project-name-is-inert",
-        ),
-        # A Skill literally named "*" must not smuggle the wildcard past the whitelist.
-        pytest.param(
-            {"*", "debugging"},
-            {"skills_global_enabled": ["*"]},
-            ["debugging"],
-            id="literal-wildcard",
-        ),
+        # A Skill literally named "*" must not smuggle the wildcard into allowed_skills.
+        pytest.param({"*", "debugging"}, [], ["debugging"], id="literal-wildcard"),
     ],
 )
-def test_effective_skills_follow_the_project_skill_whitelist(
+def test_effective_skills_follow_the_project_skill_selection(
     agents: AgentStore,
     projects: ProjectStore,
     repo: Path,
     project_skills: set[str],
-    whitelist: dict[str, list[str]],
+    disabled: list[str],
     allowed_skills: list[str],
 ) -> None:
     _write_agent(repo, "builder.md", model="openai/gpt-5.2")
     _project(projects, repo)
-    if whitelist:
-        projects.update("vbot", **whitelist)
+    if disabled:
+        projects.update("vbot", skills_project_disabled=disabled)
     resolver = _resolver(
         agents,
         projects,

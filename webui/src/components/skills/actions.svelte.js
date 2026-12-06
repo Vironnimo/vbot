@@ -233,9 +233,9 @@ export function createSkillActions(context) {
     );
   }
 
-  // Activates or deactivates Skills of one pool in a Project.
-  function updateProjectSkills(project, source, names, active) {
-    const patch = projectSkillPatch(project, source, names, active);
+  // Activates or deactivates Project Skills in a Project.
+  function updateProjectSkills(project, names, active) {
+    const patch = projectSkillPatch(project, names, active);
     if (!Object.keys(patch).length) return Promise.resolve(true);
     return run(
       () => setProject(project.project_id, patch),

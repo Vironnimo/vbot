@@ -270,8 +270,6 @@ class ProjectStore:
         folder_instructions: bool = True,
         memory_enabled: bool = True,
         context_commands: list[str] | None = None,
-        skills_bundled_enabled: list[str] | None = None,
-        skills_global_enabled: list[str] | None = None,
         skills_project_disabled: list[str] | None = None,
     ) -> Project:
         """Create and persist a project anchor.
@@ -301,8 +299,6 @@ class ProjectStore:
             folder_instructions=folder_instructions,
             memory_enabled=memory_enabled,
             context_commands=context_commands,
-            skills_bundled_enabled=skills_bundled_enabled,
-            skills_global_enabled=skills_global_enabled,
             skills_project_disabled=skills_project_disabled,
         )
         _reject_reserved_project_id(project.project_id)
@@ -722,8 +718,6 @@ class ProjectStore:
                 "folder_instructions",
                 "memory_enabled",
                 "context_commands",
-                "skills_bundled_enabled",
-                "skills_global_enabled",
                 "skills_project_disabled",
             }
             unknown_fields = sorted(set(changes) - allowed_fields)
@@ -754,12 +748,6 @@ class ProjectStore:
                 folder_instructions=changes.get("folder_instructions", project.folder_instructions),
                 memory_enabled=changes.get("memory_enabled", project.memory_enabled),
                 context_commands=changes.get("context_commands", list(project.context_commands)),
-                skills_bundled_enabled=changes.get(
-                    "skills_bundled_enabled", list(project.skills_bundled_enabled)
-                ),
-                skills_global_enabled=changes.get(
-                    "skills_global_enabled", list(project.skills_global_enabled)
-                ),
                 skills_project_disabled=changes.get(
                     "skills_project_disabled", list(project.skills_project_disabled)
                 ),
@@ -902,8 +890,6 @@ class ProjectStore:
             folder_instructions=project.folder_instructions,
             memory_enabled=project.memory_enabled,
             context_commands=list(project.context_commands),
-            skills_bundled_enabled=list(project.skills_bundled_enabled),
-            skills_global_enabled=list(project.skills_global_enabled),
             skills_project_disabled=list(project.skills_project_disabled),
             overrides=overrides,
             created_at=project.created_at,

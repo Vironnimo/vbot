@@ -392,15 +392,9 @@ def _apply_project_instruction_switches(args: argparse.Namespace, target: dict[s
 
 
 def _apply_project_capability_fields(args: argparse.Namespace, target: dict[str, Any]) -> None:
-    mappings = {
-        "enabled_bundled_skills": "skills_bundled_enabled",
-        "enabled_global_skills": "skills_global_enabled",
-        "disabled_project_skills": "skills_project_disabled",
-    }
-    for argument, field in mappings.items():
-        value = getattr(args, argument, None)
-        if value is not None:
-            target[field] = list(value)
+    value = getattr(args, "disabled_project_skills", None)
+    if value is not None:
+        target["skills_project_disabled"] = list(value)
 
 
 def _apply_project_default_knobs(args: argparse.Namespace, target: dict[str, Any]) -> None:

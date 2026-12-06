@@ -160,7 +160,7 @@ export default Object.freeze({
     'Use + to install or create a skill, or give this Agent a private skill.',
   'skills.empty.project': 'No skills available in this project',
   'skills.empty.projectHelp':
-    'Add skills to the project’s skill folder, or install global skills with +.',
+    'Add skills to the project’s skill folder, or add a skill folder on the project.',
   'skills.searchLibrary': 'Search names, descriptions, or owners…',
   'skills.filter.label': 'Filter by status',
   'skills.filter.all': 'All statuses',
@@ -811,7 +811,7 @@ export default Object.freeze({
   'projects.manage.autoLoadRemove': 'Remove {file}',
   'projects.manage.autoLoadEmpty': 'No additional files',
   'projects.manage.allowedSkillsHelp':
-    'Project skills are active by default; bundled and global skills are opt-in.',
+    'Project skills are active by default when working in this project. Turn off any you do not want loaded.',
   'projects.manage.saveError': 'Project changes could not be saved.',
   'projects.remove': 'Remove',
   'projects.menu.label': 'Actions for {name}',

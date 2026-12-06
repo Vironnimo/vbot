@@ -139,10 +139,7 @@ def test_project_skills_layer_between_the_agent_and_the_bundled_pool(
     assert registry.get(bundled_name).origin == "bundled"
 
 
-def test_project_context_grants_its_enabled_project_and_bundled_skills(
-    runtime: Runtime, tmp_path: Path
-) -> None:
-    bundled_name = runtime.skills.filter_allowed(["*"])[0].name
+def test_project_context_grants_its_active_project_skills(runtime: Runtime, tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     repo.mkdir()
     write_project_skill(repo, "active-project-skill", "Active Project workflow.")
@@ -151,19 +148,14 @@ def test_project_context_grants_its_enabled_project_and_bundled_skills(
     project = runtime.projects.update(
         "p",
         skills_project_disabled=["disabled-project-skill"],
-        skills_bundled_enabled=[bundled_name],
     )
 
-    # The Project Context grants its effective set even to an identity Agent
-    # with an empty personal allowlist.
+    # Project Context grants only active Project Skills even to an Identity Agent
+    # with an empty personal allowlist (never bundled or global vBot Skills).
     registry = runtime.skills_for(project.project_id, "main")
-    assert {skill.name for skill in registry.filter_allowed([])} == {
-        "active-project-skill",
-        bundled_name,
-    }
+    assert {skill.name for skill in registry.filter_allowed([])} == {"active-project-skill"}
     assert {skill.name for skill in runtime.project_context_skills(project.project_id)} == {
         "active-project-skill",
-        bundled_name,
     }
 
     # A claude-format project reads only ``.claude/skills/``; one format per project.
@@ -687,9 +679,11 @@ def test_extension_documentation_keeps_bundled_identity_policy_and_scoped_access
         assert entry["source_kind"] == "bundled"
         assert entry["editable_scope"] is None
         assert entry["package"] == {"source": "bundled", "name": "vbot-docs", "location": None}
-        for scope in [*inventory["agents"], *inventory["projects"]]:
+        for scope in inventory["agents"]:
             [access] = [item for item in scope["skills"] if item["name"] == "vbot-docs"]
             assert access["package_id"] == entry["id"]
+        for project_scope in inventory["projects"]:
+            assert not [item for item in project_scope["skills"] if item["name"] == "vbot-docs"]
 
         runtime.set_skill_package_disabled(entry["id"], disabled=True)
         runtime.reload_skills()

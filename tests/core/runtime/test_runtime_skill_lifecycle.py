@@ -406,7 +406,7 @@ async def test_merge_keeps_its_access_check_with_deletion(
             elif operation == "rename":
                 runtime.agents.rename("main", "renamed")
             else:
-                runtime.projects.update("p", skills_global_enabled=["deploy-web"])
+                runtime.projects.update("p", skills_project_disabled=["deploy-web"])
 
         concurrent = asyncio.create_task(asyncio.to_thread(change))
         tasks.append(concurrent)

@@ -490,8 +490,6 @@ async def test_shared_skill_mutations_target_the_package_that_activation_resolve
         "shared_target",
         "project_target",
         "project_old_shadow",
-        "project_grant",
-        "project_grant_blocked",
         "missing_requirement",
         "removed_dependency",
         "removed_dependency_fallback",
@@ -508,8 +506,6 @@ async def test_a_deleted_skills_shares_and_automations_follow_it_or_are_named(
         excluded = {
             "excluded_target": ["deploy"],
             "excluded_old": ["deploy-web", "deploy"],
-            "project_grant": ["deploy-web", "deploy"],
-            "project_grant_blocked": ["deploy-web", "deploy"],
         }.get(selection, [])
         runtime.agents.create(
             "receiver", "Receiver", allowed_skills=allowed, excluded_skills=excluded
@@ -558,15 +554,6 @@ async def test_a_deleted_skills_shares_and_automations_follow_it_or_are_named(
             if selection == "project_old_shadow":
                 write_project_skill(repo, "deploy-web", "The Project's old playbook.")
             runtime.projects.create("p", "P", repo)
-        elif selection in {"project_grant", "project_grant_blocked"}:
-            # Project Context can grant a shared name that the Agent personally
-            # excludes. Its prior access must also survive the merge.
-            repo = tmp_path / "repo"
-            if selection == "project_grant_blocked":
-                write_project_skill(repo, "deploy", "The Project's playbook.")
-            write_skill(data_dir / "skills", "deploy-web", "Global fallback.")
-            runtime.projects.create("p", "P", repo)
-            runtime.projects.update("p", skills_global_enabled=["deploy-web"])
         elif selection in {
             "missing_requirement",
             "removed_dependency",
@@ -641,7 +628,6 @@ async def test_a_deleted_skills_shares_and_automations_follow_it_or_are_named(
             "missing_requirement",
             "removed_dependency",
             "removed_dependency_fallback",
-            "project_grant_blocked",
         }:
             assert result["error"]["code"] == "skill_merge_blocked"
             assert all(path.read_bytes() == content for path, content in before.items())
@@ -655,7 +641,7 @@ async def test_a_deleted_skills_shares_and_automations_follow_it_or_are_named(
                     agent_id="receiver",
                     tool_name="skill",
                     allowed_skills=allowed,
-                    project_id="p" if selection == "project_grant_blocked" else None,
+                    project_id=None,
                 ),
                 {"name": "deploy-web"},
                 ["skill"],
@@ -1056,8 +1042,8 @@ def test_manager_projects_each_agents_effective_skill_access(
     runtime.reload_skills()
     repo = tmp_path / "repo"
     write_skill(repo / ".opencode" / "skills", "project-playbook", "Project playbook.")
+    write_skill(repo / ".opencode" / "skills", "zeta", "Project zeta playbook.")
     runtime.projects.create("p", "P", repo)
-    runtime.projects.update("p", skills_global_enabled=["zeta"])
     for name in ("main-private", "main-off", "zeta"):
         write_agent_skill(runtime.storage.data_dir, "main", name, "Main playbook.")
     runtime.agents.update(
@@ -1160,12 +1146,7 @@ def test_manager_projects_each_projects_skill_pool(runtime: Runtime, tmp_path: P
     for name in ("project-playbook", "muted", shadowed):
         write_skill(project_root, name, f"Project {name}.")
     runtime.projects.create("b-project", "Beta", repo)
-    runtime.projects.update(
-        "b-project",
-        skills_project_disabled=["muted"],
-        skills_global_enabled=["deploy"],
-        skills_bundled_enabled=[bundled],
-    )
+    runtime.projects.update("b-project", skills_project_disabled=["muted"])
     other_repo = tmp_path / "other"
     other_repo.mkdir()
     runtime.projects.create(
@@ -1187,23 +1168,16 @@ def test_manager_projects_each_projects_skill_pool(runtime: Runtime, tmp_path: P
         "project_id": "b-project",
         "name": "Beta",
         "skills_project_disabled": ["muted"],
-        "skills_global_enabled": ["deploy"],
-        "skills_bundled_enabled": [bundled],
     }
-    pool = {skill["name"]: (skill["source"], skill["active"]) for skill in project["skills"]}
+    pool = {skill["name"]: skill["active"] for skill in project["skills"]}
     assert [skill["name"] for skill in project["skills"]] == sorted(pool)
-    assert {
-        name: pool[name]
-        for name in ("project-playbook", "muted", shadowed, "deploy", "external", bundled)
-    } == {
-        "project-playbook": ("project", True),
-        "muted": ("project", False),
-        # A Project Skill shadows the same-named bundled Skill.
-        shadowed: ("project", True),
-        "deploy": ("global", True),
-        "external": ("global", False),
-        bundled: ("bundled", True),
+    # Only the Project's own Skills belong to its pool (never global or bundled).
+    assert pool == {
+        "project-playbook": True,
+        "muted": False,
+        shadowed: True,
     }
+    assert {bundled, "deploy", "external"}.isdisjoint(pool)
     # Every package names the Project whose directory holds it.
     project_entries = {
         entry["name"]: entry for entry in inventory["skills"] if entry["project_id"] == "b-project"

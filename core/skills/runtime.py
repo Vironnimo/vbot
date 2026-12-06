@@ -87,8 +87,6 @@ class _ProjectSkillBundle:
             and self.project.display_name == project.display_name
             and self.project.sources == project.sources
             and self.project.skills_project_disabled == project.skills_project_disabled
-            and self.project.skills_global_enabled == project.skills_global_enabled
-            and self.project.skills_bundled_enabled == project.skills_bundled_enabled
         )
 
     def same_as(self, other: _ProjectSkillBundle) -> bool:
@@ -634,9 +632,8 @@ class SkillRuntime:
         """Return the complete effective Skill set carried by Project Context.
 
         Project-owned Skills are active by default except explicit Project
-        disables; bundled and global Skills join only through the Project's opt-in
-        lists. This is the same Project policy used for Config Agents and the
-        temporary Project grant applied to Identity Runs.
+        disables. This is the same Project policy used for Project Agents and
+        the temporary Project grant applied to Identity Runs.
         """
         self._projects.refresh_sources(project_id)
         bundle = self._project_skill_bundle(project_id)
@@ -700,37 +697,24 @@ class SkillRuntime:
         """
         return self._inventory.skill_inventory()
 
-    def project_skill_pool(self, project_id: str) -> dict[str, list[SkillMetadata]]:
-        """Return the Skills a Project can activate, grouped by source.
+    def project_skill_pool(self, project_id: str) -> list[SkillMetadata]:
+        """Return the Project's own scanned Skills, sorted by name.
 
-        ``project`` holds the Project's own Skills, active unless the Project
-        disables them. ``global`` holds the user's global home, configured
-        ``skill_directories`` and loaded Extension Skills; ``bundled`` holds the
-        Skills shipped with vBot. Global and bundled Skills become active only
-        when the Project opts them in. A Project Skill shadows same-named global
-        and bundled ones, and Skills disabled by the Skill Policy are absent. Each
-        group is sorted by name.
+        Project Skills are active unless listed in ``skills_project_disabled``.
+        Skills disabled by the Skill Policy are absent.
         """
         bundle = self._project_skill_bundle(project_id)
-        return self._classify_project_skills(bundle)
+        return self._project_skills_in_bundle(bundle)
 
     @staticmethod
-    def _classify_project_skills(bundle: _ProjectSkillBundle) -> dict[str, list[SkillMetadata]]:
-        pool: dict[str, list[SkillMetadata]] = {"project": [], "global": [], "bundled": []}
-        for skill in bundle.registry.list_all():
-            if skill.name in bundle.names:
-                pool["project"].append(skill)
-            elif skill.origin == SKILL_ORIGIN_GLOBAL:
-                pool["global"].append(skill)
-            else:
-                pool["bundled"].append(skill)
-        return pool
+    def _project_skills_in_bundle(bundle: _ProjectSkillBundle) -> list[SkillMetadata]:
+        return [skill for skill in bundle.registry.list_all() if skill.name in bundle.names]
 
     def project_skill_names(self, project_id: str | None) -> frozenset[str]:
         """Return the names of a project's own scanned skills (empty for identity).
 
-        The resolver uses this to compute a config agent's effective skills
-        ``(project skills − disabled) ∪ enabled-bundled``. Cached with the project's
+        The resolver uses this to compute a Project Agent's active skills
+        ``project skills − skills_project_disabled``. Cached with the project's
         merged registry so it does not re-scan the repo every resolve.
         """
         if project_id is None:

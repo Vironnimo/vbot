@@ -17,7 +17,7 @@
   import Button from '../ui/Button.svelte';
   import ContextMenu from '../ui/ContextMenu.svelte';
   import { contextMenuAnchor } from '../ui/contextMenu.js';
-  import { buildSkillToggleSections } from '$lib/projectsView.js';
+  import { buildProjectSkillRows } from '$lib/projectsView.js';
 
   const noop = () => {};
 
@@ -72,29 +72,23 @@
     loadInventory: loadSkillCatalog,
   });
 
-  let skillToggleSections = $derived(
-    buildSkillToggleSections({
-      projectSkills: projectsState.activeScanSkills.project,
-      bundledSkills: projectsState.activeScanSkills.bundled,
-      globalSkills: projectsState.activeScanSkills.global,
-      skillsBundledEnabled: projectsState.editForm.skills_bundled_enabled,
-      skillsGlobalEnabled: projectsState.editForm.skills_global_enabled,
+  let projectSkillRows = $derived(
+    buildProjectSkillRows({
+      projectSkills: projectsState.activeScanSkills,
       skillsProjectDisabled: projectsState.editForm.skills_project_disabled,
     }),
   );
 
-  // Each Skill pool is one selection group, shared with the Skills manager's
-  // Project view; toggles edit the draft's Project Skill lists.
+  // Project Skills as one selection group, shared with the Skills manager's
+  // Project view; toggles edit the draft's disabled list.
   let skillView = $derived(
-    projectSkillView({
-      project: skillToggleSections.project.map((row) =>
-        activeRow(row, 'project'),
-      ),
-      bundled: skillToggleSections.bundled.map((row) =>
-        activeRow(row, 'bundled'),
-      ),
-      global: skillToggleSections.global.map((row) => activeRow(row, 'global')),
-    }),
+    projectSkillView(
+      projectSkillRows.map((row) => ({
+        ...row,
+        active: row.enabled,
+        packageId: packageIds.get(row.name) ?? null,
+      })),
+    ),
   );
 
   let skillQuery = $state('');
@@ -107,21 +101,13 @@
         skillCatalog.projects.find(
           (project) => project.project_id === projectsState.selectedProjectId,
         )?.skills ?? []
-      ).map((row) => [`${row.source}:${row.name}`, row.package_id]),
+      ).map((row) => [row.name, row.package_id]),
     ),
   );
 
-  function activeRow(skill, source) {
-    return {
-      ...skill,
-      active: skill.enabled,
-      packageId: packageIds.get(`${source}:${skill.name}`) ?? null,
-    };
-  }
-
   let skillMenu = $state(null);
 
-  function openSkillMenu(source, item, event) {
+  function openSkillMenu(_groupId, item, event) {
     const projectId = projectsState.selectedProjectId;
     skillMenu = {
       ...contextMenuAnchor(event),
@@ -135,7 +121,7 @@
           entry:
             skillCatalog.skills.find((entry) => entry.id === item.packageId) ??
             null,
-          toggle: (on) => setProjectSkills(source, [item.name], on),
+          toggle: (on) => setProjectSkills([item.name], on),
         },
         {
           open: (entry) => onOpenSkill(projectId, entry.id),
@@ -149,22 +135,16 @@
     };
   }
 
-  function setProjectSkills(source, names, active) {
-    const patch = projectSkillPatch(
-      projectsState.editForm,
-      source,
-      names,
-      active,
-    );
+  function setProjectSkills(names, active) {
+    const patch = projectSkillPatch(projectsState.editForm, names, active);
     for (const [field, values] of Object.entries(patch))
       projectsController.replaceListField(field, values);
   }
 
-  function setSkillGroup(source, active) {
-    const group = skillView.groups.find((item) => item.id === source);
+  function setSkillGroup(_groupId, active) {
+    const group = skillView.groups[0];
     if (group)
       setProjectSkills(
-        source,
         group.items.map((item) => item.name),
         active,
       );
@@ -279,8 +259,7 @@
         query={skillQuery}
         showFilter
         onQuery={(next) => (skillQuery = next)}
-        onToggle={(source, name, active) =>
-          setProjectSkills(source, [name], active)}
+        onToggle={(_groupId, name, active) => setProjectSkills([name], active)}
         onSetAll={setSkillGroup}
         onContextMenu={openSkillMenu}
         columns

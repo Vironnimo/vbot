@@ -1499,16 +1499,15 @@ describe('ProjectsView auto-load files', () => {
 describe('ProjectsView Skill whitelist', () => {
   const view = setupProjectsViewSuite();
 
-  it('defaults project Skills on and bundled or global Skills off, and persists exceptions', async () => {
+  it('defaults Project Skills on and persists disabled exceptions', async () => {
     serveProject(
       {},
       {
-        skills: {
-          project: [{ name: 'debugging', description: 'Debug the repo.' }, ' '],
-          // A project Skill shadows a bundled Skill of the same name.
-          bundled: ['pdf', 'debugging'],
-          global: ['deploy'],
-        },
+        skills: [
+          { name: 'debugging', description: 'Debug the repo.' },
+          ' ',
+          { name: 'deploy', description: 'Deploy the repo.' },
+        ],
       },
     );
     view.mount();
@@ -1518,14 +1517,13 @@ describe('ProjectsView Skill whitelist', () => {
     const checked = (name) =>
       toggleByAriaLabel(`Toggle skill ${name}`).getAttribute('aria-checked');
     expect(checked('debugging')).toBe('true');
-    expect(checked('pdf')).toBe('false');
-    expect(checked('deploy')).toBe('false');
+    expect(checked('deploy')).toBe('true');
     expect(
       document.querySelectorAll('button[aria-label="Toggle skill debugging"]'),
     ).toHaveLength(1);
     expect(
       document.querySelectorAll('button[aria-label^="Toggle skill "]'),
-    ).toHaveLength(3);
+    ).toHaveLength(2);
     // Descriptions are never inline; the row tooltip carries them.
     expect(document.body.textContent).not.toContain('Debug the repo.');
     document.body.dispatchEvent(
@@ -1537,25 +1535,26 @@ describe('ProjectsView Skill whitelist', () => {
     ).toBe('Debug the repo.');
 
     toggleByAriaLabel('Toggle skill debugging').click();
-    toggleByAriaLabel('Toggle skill deploy').click();
     flushSync();
     buttonByTestId('project-save-demo').click();
 
     await waitForCondition(() => setProjectMock.mock.calls.length === 1);
     expect(setProjectMock).toHaveBeenCalledWith('demo', {
-      skills_global_enabled: ['deploy'],
       skills_project_disabled: ['debugging'],
     });
   });
 
-  it("offers a listed Skill's package actions from its row menu", async () => {
-    serveProject({}, { skills: { bundled: ['pdf'], global: ['deploy'] } });
+  it("offers a listed Project Skill's package actions from its row menu", async () => {
+    serveProject(
+      { skills_project_disabled: ['lint'] },
+      { skills: ['lint', 'deploy'] },
+    );
     const pkg = (id, name, extra) => ({
       id,
       name,
       description: '',
       owner_id: null,
-      project_id: null,
+      project_id: 'demo',
       shared: false,
       shared_with: [],
       disabled: false,
@@ -1571,13 +1570,13 @@ describe('ProjectsView Skill whitelist', () => {
         return Promise.resolve({
           skills: [
             pkg('pkg-deploy', 'deploy', {
-              origin: 'global',
-              source_kind: 'home',
-              editable_scope: 'global',
+              origin: 'project:Demo',
+              source_kind: 'project',
+              editable_scope: null,
             }),
-            pkg('pkg-pdf', 'pdf', {
-              origin: 'bundled',
-              source_kind: 'bundled',
+            pkg('pkg-lint', 'lint', {
+              origin: 'project:Demo',
+              source_kind: 'project',
               editable_scope: null,
             }),
           ],
@@ -1586,13 +1585,12 @@ describe('ProjectsView Skill whitelist', () => {
             {
               project_id: 'demo',
               skills: [
-                { name: 'pdf', source: 'bundled', package_id: 'pkg-pdf' },
-                { name: 'deploy', source: 'global', package_id: 'pkg-deploy' },
+                { name: 'lint', package_id: 'pkg-lint', active: false },
+                { name: 'deploy', package_id: 'pkg-deploy', active: true },
               ],
             },
           ],
         });
-      if (method === 'skill.delete') return Promise.resolve({});
       return catalogRpc(method, params);
     });
     view.mount();
@@ -1612,8 +1610,9 @@ describe('ProjectsView Skill whitelist', () => {
       await waitForCondition(() => menuItem('Copy name'));
     };
 
-    // A bundled Skill names why it cannot be edited or deleted.
-    await openMenu('pdf');
+    // A disabled Project Skill offers Activate and keeps repository-owned
+    // Edit/Delete disabled.
+    await openMenu('lint');
     expect(menuItem('Activate in Demo')).toBeTruthy();
     expect(menuItem('Edit instructions').disabled).toBe(true);
     expect(menuItem('Delete…').disabled).toBe(true);
@@ -1622,25 +1621,14 @@ describe('ProjectsView Skill whitelist', () => {
     );
     flushSync();
 
-    // A global Skill is deleted from here after confirmation.
+    // An active Project Skill offers Deactivate and opens the Skill page.
     await openMenu('deploy');
-    expect(menuItem('Edit instructions').disabled).toBe(false);
-    menuItem('Delete…').click();
-    flushSync();
-    const dialog = document.querySelector('[role="dialog"]');
-    [...dialog.querySelectorAll('button')]
-      .find((item) => item.textContent.trim() === 'Delete')
-      .click();
-    await waitForCondition(() =>
-      rpcMock.mock.calls.some(([method]) => method === 'skill.delete'),
-    );
-    expect(
-      rpcMock.mock.calls.find(([method]) => method === 'skill.delete')[1],
-    ).toEqual({ scope: 'global', name: 'deploy' });
+    expect(menuItem('Deactivate in Demo')).toBeTruthy();
+    expect(menuItem('Open skill')).toBeTruthy();
   });
 
   it('re-scans Team and Skills through the single repository action', async () => {
-    serveProject({}, { skills: {} });
+    serveProject({}, { skills: [] });
     view.mount();
 
     await waitForCondition(() => showProjectMock.mock.calls.length === 1);

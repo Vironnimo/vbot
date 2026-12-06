@@ -72,8 +72,6 @@ def _diagnostics(data: object) -> list[tuple[str, str, str]]:
                 "model_mappings": {},
                 "auto_instructions": False,
                 "folder_instructions": True,
-                "skills_bundled_enabled": ["frontend-design"],
-                "skills_global_enabled": ["pdf"],
                 "skills_project_disabled": ["debugging"],
                 "overrides": {
                     "builder": {
@@ -183,14 +181,9 @@ def test_validate_project_data_accepts_only_identity_and_cwd() -> None:
             id="switch-not-a-bool",
         ),
         pytest.param(
-            {"skills_bundled_enabled": ["frontend-design", "  "]},
-            [("error", "$.skills_bundled_enabled[1]", "must be a non-empty string")],
-            id="empty-bundled-skill",
-        ),
-        pytest.param(
-            {"skills_global_enabled": ["pdf", "  "]},
-            [("error", "$.skills_global_enabled[1]", "must be a non-empty string")],
-            id="empty-global-skill",
+            {"skills_project_disabled": ["debugging", "  "]},
+            [("error", "$.skills_project_disabled[1]", "must be a non-empty string")],
+            id="empty-disabled-project-skill",
         ),
         pytest.param(
             {"overrides": ["builder"]},

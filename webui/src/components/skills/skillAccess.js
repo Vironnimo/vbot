@@ -144,25 +144,15 @@ export function accessPatch(before, after) {
 
 // ── Project lists ───────────────────────────────────────────────────────────
 
-const PROJECT_FIELDS = {
-  project: 'skills_project_disabled',
-  bundled: 'skills_bundled_enabled',
-  global: 'skills_global_enabled',
-};
-
 /**
- * The single Project field that activates or deactivates Skills of one pool:
- * Project Skills are active unless disabled; bundled and global ones only when
- * enabled.
+ * The Project update that activates or deactivates Project Skills: they are
+ * active unless listed in `skills_project_disabled`.
  */
-export function projectSkillPatch(project, source, skillNames, active) {
-  const field = PROJECT_FIELDS[source];
-  if (!field) return {};
-  const current = names(project?.[field]);
-  const listed = source === 'project' ? !active : active;
+export function projectSkillPatch(project, skillNames, active) {
+  const current = names(project?.skills_project_disabled);
   const targets = new Set(skillNames);
   return {
-    [field]: listed
+    skills_project_disabled: !active
       ? unique([...current, ...skillNames])
       : current.filter((name) => !targets.has(name)),
   };
@@ -373,57 +363,48 @@ export function agentSkillView(
 
 // ── Project perspective ─────────────────────────────────────────────────────
 
-const PROJECT_GROUPS = ['project', 'bundled', 'global'];
-
-function projectGroupTitle(source) {
-  if (source === 'project') return t('skills.panel.projectPoolGroup');
-  if (source === 'bundled') return t('skills.panel.bundledGroup');
-  return t('skills.panel.globalGroup');
-}
-
 /**
- * Project Skill pools as selection groups. `sections` maps each pool
- * (project, bundled, global) to rows `{name, description, active, packageId}`.
+ * Project Skills as one selection group. `rows` holds entries
+ * `{name, description, active, packageId}`.
  */
-export function projectSkillView(sections) {
-  const groups = PROJECT_GROUPS.map((source) => ({
-    id: source,
-    title: projectGroupTitle(source),
-    allLabel: t('skills.panel.allInGroup', {
-      group: projectGroupTitle(source),
-    }),
-    items: (sections?.[source] ?? []).map((row) => ({
-      key: row.name,
-      name: row.name,
-      packageId: row.packageId ?? null,
-      allowed: Boolean(row.active),
-      locked: false,
-      lockedReason: '',
-      detail: row.description || '',
-      state: null,
-    })),
-  })).filter((group) => group.items.length);
-  const listed = groups.flatMap((group) => group.items);
+export function projectSkillView(rows) {
+  const title = t('skills.panel.projectPoolGroup');
+  const items = (rows ?? []).map((row) => ({
+    key: row.name,
+    name: row.name,
+    packageId: row.packageId ?? null,
+    allowed: Boolean(row.active),
+    locked: false,
+    lockedReason: '',
+    detail: row.description || '',
+    state: null,
+  }));
+  const groups = items.length
+    ? [
+        {
+          id: 'project',
+          title,
+          allLabel: t('skills.panel.allInGroup', { group: title }),
+          items,
+        },
+      ]
+    : [];
   return {
     groups,
-    active: listed.filter((item) => item.allowed).length,
-    total: listed.length,
+    active: items.filter((item) => item.allowed).length,
+    total: items.length,
   };
 }
 
-/** A Project projection as the pool sections of `projectSkillView`. */
-export function projectionSkillSections(project, inventory) {
+/** A Project projection as the rows of `projectSkillView`. */
+export function projectionSkillRows(project, inventory) {
   const byId = entryIndex(inventory);
-  const sections = { project: [], bundled: [], global: [] };
-  for (const row of project?.skills ?? []) {
-    sections[row.source]?.push({
-      name: row.name,
-      description: byId.get(row.package_id)?.description || '',
-      active: row.active,
-      packageId: row.package_id,
-    });
-  }
-  return sections;
+  return (project?.skills ?? []).map((row) => ({
+    name: row.name,
+    description: byId.get(row.package_id)?.description || '',
+    active: row.active,
+    packageId: row.package_id,
+  }));
 }
 
 // ── Skill perspective ───────────────────────────────────────────────────────
@@ -543,7 +524,6 @@ function projectAccessRow(entry, project, context) {
     allowed: false,
     locked: true,
     kind: 'locked',
-    source: row?.source ?? null,
     state: null,
     action: null,
   };
@@ -577,14 +557,11 @@ export function skillAccessView(
   const agentRows = agents.map((agent) =>
     agentAccessRow(entry, agent, context),
   );
-  const projectRows = entry.owner_id
-    ? []
-    : projects
-        .filter(
-          (project) =>
-            !entry.project_id || project.project_id === entry.project_id,
-        )
-        .map((project) => projectAccessRow(entry, project, context));
+  const projectRows = entry.project_id
+    ? projects
+        .filter((project) => project.project_id === entry.project_id)
+        .map((project) => projectAccessRow(entry, project, context))
+    : [];
   return { agents: agentRows, projects: projectRows };
 }
 

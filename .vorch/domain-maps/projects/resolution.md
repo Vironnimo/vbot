@@ -102,12 +102,10 @@ With `overrides.<agent_id>.tool_access`, that vBot Tool Access Policy is the eff
 Effective Skills are:
 
 ```text
-(discovered Project Skills + enabled bundled Skills + enabled global Skills)
-- explicitly disabled Project Skills
-- {"*"}
+discovered Project Skills - explicitly disabled Project Skills - {"*"}
 ```
 
-The disabled-name subtraction applies to the combined set, so a disabled Project Skill cannot be resurrected by a bundled or global Skill with the same name. The `"*"` sentinel is configuration syntax, never an effective Skill name.
+The `"*"` sentinel is configuration syntax, never an effective Skill name. Project Agents see only these active Project Skills (further narrowed by Profile Skill rules), never bundled or global vBot Skills (user decision 2026-12-06).
 
 The same exact effective names form the temporary Skill grant when an Identity Session works in a Project (its Working Project) or through explicitly loaded Project Context. Runtime layers those names into the Identity-scoped `SkillRegistry.always_allowed` set beside the Agent's private Skills, so neither an empty personal `allowed_skills` nor its `excluded_skills` can prevent the Agent or its Self-Subagent from using what the Project requires; the persisted Agent configuration is not mutated.
 

@@ -112,8 +112,6 @@ describe('Projects controller loading', () => {
       sources: [],
       model_mappings: {},
       auto_load: [],
-      skills_bundled_enabled: [],
-      skills_global_enabled: [],
       skills_project_disabled: [],
     });
     // The form seeded from the normalized record starts without changes.
@@ -384,7 +382,7 @@ describe('Projects controller editing', () => {
     sources: [],
     model_mappings: {},
     auto_load: ['AGENTS.md'],
-    skills_global_enabled: ['pdf', 'deploy'],
+    skills_project_disabled: ['pdf', 'deploy'],
   };
 
   // Each case edits the form of the stored Project above (plus `stored`
@@ -527,26 +525,24 @@ describe('Projects controller editing', () => {
       { default_thinking_effort: 'low' },
     ],
     [
-      'nothing for reordered whitelist Skills',
+      'nothing for reordered disabled Project Skills',
       {},
-      { skills_global_enabled: ['deploy', 'pdf'] },
+      { skills_project_disabled: ['deploy', 'pdf'] },
       null,
     ],
     [
-      'an empty Skill whitelist as every global Skill off',
+      'an empty disabled Project Skills list as every Project Skill on',
       {},
-      { skills_global_enabled: [] },
-      { skills_global_enabled: [] },
+      { skills_project_disabled: [] },
+      { skills_project_disabled: [] },
     ],
     [
-      'changed Skill rules',
+      'changed disabled Project Skills',
       {},
       {
-        skills_bundled_enabled: ['pdf'],
         skills_project_disabled: ['debugging'],
       },
       {
-        skills_bundled_enabled: ['pdf'],
         skills_project_disabled: ['debugging'],
       },
     ],

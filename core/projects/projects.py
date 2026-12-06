@@ -143,8 +143,6 @@ _PROJECT_CONFIG_FIELDS = frozenset(
         "folder_instructions",
         "overrides",
         "project_id",
-        "skills_bundled_enabled",
-        "skills_global_enabled",
         "skills_project_disabled",
         "sources",
         "model_mappings",
@@ -152,10 +150,11 @@ _PROJECT_CONFIG_FIELDS = frozenset(
         "updated_at",
     }
 )
-# Version 2 changed the meaning of the instruction settings and version 3 removed
-# the Project Tool Whitelist; older documents are converted by
-# ``core/projects/conversion.py``, never read.
-PROJECT_FORMAT_VERSION = 4
+# Version 2 changed the meaning of the instruction settings, version 3 removed
+# the Project Tool Whitelist, version 4 fenced SSH Projects, and version 5
+# removed the bundled/global Project Skill allowlists; older documents are
+# converted by ``core/projects/conversion.py``, never read.
+PROJECT_FORMAT_VERSION = 5
 _SSH_DIRECTORY_FIELDS = frozenset({"host", "path", "platform", "os_name"})
 
 
@@ -324,12 +323,6 @@ def validate_project_data(data: Any) -> list[JsonDiagnostic]:
         if switch in data and not isinstance(data[switch], bool):
             add_error(diagnostics, f"$.{switch}", "must be true or false")
     validate_optional_string_list(
-        diagnostics, "$.skills_bundled_enabled", data.get("skills_bundled_enabled")
-    )
-    validate_optional_string_list(
-        diagnostics, "$.skills_global_enabled", data.get("skills_global_enabled")
-    )
-    validate_optional_string_list(
         diagnostics, "$.skills_project_disabled", data.get("skills_project_disabled")
     )
     _validate_override_schema(diagnostics, "$.overrides", data.get("overrides"))
@@ -456,11 +449,7 @@ class Project:
     # Shell lines every new Session working in this Project runs before its first
     # Model request (``core.utils.context_commands``); written only when set.
     context_commands: list[str]
-    # The Project Skill Whitelist as a rule, not a resolved set (decision 3): which
-    # bundled and global skills are opted in, and which project skills are exceptionally
-    # off. All empty by default → only the project's own scanned skills are active.
-    skills_bundled_enabled: list[str]
-    skills_global_enabled: list[str]
+    # Project Skills are active by default; names listed here stay off in this Project.
     skills_project_disabled: list[str]
     # Per-agent overrides keyed by scanned ``agent_id`` → an override object with
     # optional ``model`` (user-facing ``<provider>/<model-id>[::connection]``),
@@ -558,8 +547,6 @@ class Project:
             "sources": [source.to_dict() for source in self.sources],
             "model_mappings": dict(self.model_mappings),
             "auto_load": list(self.auto_load),
-            "skills_bundled_enabled": list(self.skills_bundled_enabled),
-            "skills_global_enabled": list(self.skills_global_enabled),
             "skills_project_disabled": list(self.skills_project_disabled),
             "overrides": {
                 agent_id: dict(override) for agent_id, override in self.overrides.items()
@@ -603,8 +590,6 @@ def build_project(
     folder_instructions: bool = True,
     memory_enabled: bool = True,
     context_commands: list[str] | None = None,
-    skills_bundled_enabled: list[str] | None = None,
-    skills_global_enabled: list[str] | None = None,
     skills_project_disabled: list[str] | None = None,
     overrides: dict[str, dict[str, Any]] | None = None,
     created_at: str | None = None,
@@ -645,10 +630,6 @@ def build_project(
     except ValueError as error:
         raise ProjectError(str(error)) from error
     validated_mappings = _validate_model_mappings({} if model_mappings is None else model_mappings)
-    validated_skills_bundled = _validate_string_list(
-        "skills_bundled_enabled", skills_bundled_enabled
-    )
-    validated_skills_global = _validate_string_list("skills_global_enabled", skills_global_enabled)
     validated_skills_disabled = _validate_string_list(
         "skills_project_disabled", skills_project_disabled
     )
@@ -672,8 +653,6 @@ def build_project(
         folder_instructions=_validate_switch("folder_instructions", folder_instructions),
         memory_enabled=_validate_switch("memory_enabled", memory_enabled),
         context_commands=validated_context_commands,
-        skills_bundled_enabled=validated_skills_bundled,
-        skills_global_enabled=validated_skills_global,
         skills_project_disabled=validated_skills_disabled,
         overrides=validated_overrides,
         created_at=created_at or now,
@@ -711,8 +690,6 @@ def project_from_dict(data: dict[str, Any]) -> Project:
         folder_instructions=data.get("folder_instructions", True),
         memory_enabled=data.get("memory_enabled", True),
         context_commands=normalize_context_commands(data.get("context_commands")),
-        skills_bundled_enabled=list(cast("list[str]", data.get("skills_bundled_enabled") or [])),
-        skills_global_enabled=list(cast("list[str]", data.get("skills_global_enabled") or [])),
         skills_project_disabled=list(cast("list[str]", data.get("skills_project_disabled") or [])),
         overrides=_overrides_from_data(data.get("overrides")),
         created_at=data.get("created_at") or timestamp_default,

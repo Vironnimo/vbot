@@ -58,8 +58,6 @@ PROJECT_SET_FLAGS = (
     "--auto-instructions",
     "--folder-instructions",
     "--memory",
-    "--enabled-bundled-skills",
-    "--enabled-global-skills",
     "--disabled-project-skills",
 )
 
@@ -434,14 +432,9 @@ def _project_config_lines(project: object) -> list[str]:
     missing = status.get("missing") if isinstance(status, dict) else None
     if missing:
         lines.append(f"  auto_load_missing: {_format_string_list(missing)}")
-    optional_fields = (
-        ("skills_bundled_enabled", "enabled_bundled_skills"),
-        ("skills_global_enabled", "enabled_global_skills"),
-        ("skills_project_disabled", "disabled_project_skills"),
-    )
-    for field, label in optional_fields:
-        if field in project:
-            lines.append(f"  {label}: {_format_string_list(project.get(field))}")
+    if "skills_project_disabled" in project:
+        disabled = _format_string_list(project.get("skills_project_disabled"))
+        lines.append(f"  disabled_project_skills: {disabled}")
     for source in project.get("sources", []):
         if isinstance(source, dict):
             lines.append(

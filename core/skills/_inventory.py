@@ -454,13 +454,10 @@ class SkillInventory:
                         "project_id": cold.project_id,
                         "name": cold.display_name,
                         "skills_project_disabled": list(cold.skills_project_disabled),
-                        "skills_global_enabled": list(cold.skills_global_enabled),
-                        "skills_bundled_enabled": list(cold.skills_bundled_enabled),
                         "skills": [
                             {
                                 "name": row["name"],
                                 "package_id": row["id"],
-                                "source": "project",
                                 "active": not row["disabled"],
                             }
                             for row in rows
@@ -587,27 +584,21 @@ class SkillInventory:
         package_ids: dict[tuple[Path, str | None], str],
         bundle: _ProjectSkillBundle,
     ) -> dict[str, Any]:
-        """Project one Project's Skill pool and which Skills it activates."""
-        pool = self._owner._classify_project_skills(bundle)
+        """Project one Project's own Skills and which ones are active."""
+        project_skills = self._owner._project_skills_in_bundle(bundle)
         active = set(effective_project_allowed_skills(project, bundle.names))
         entries = [
             {
                 "name": skill.name,
-                "package_id": package_ids.get(
-                    (skill.path, project.project_id if source == "project" else None)
-                ),
-                "source": source,
+                "package_id": package_ids.get((skill.path, project.project_id)),
                 "active": skill.name in active,
             }
-            for source, skills in pool.items()
-            for skill in skills
+            for skill in project_skills
         ]
         return {
             "project_id": project.project_id,
             "name": project.display_name,
             "skills_project_disabled": list(project.skills_project_disabled),
-            "skills_global_enabled": list(project.skills_global_enabled),
-            "skills_bundled_enabled": list(project.skills_bundled_enabled),
             "skills": sorted(entries, key=lambda entry: str(entry["name"])),
         }
 

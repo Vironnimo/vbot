@@ -37,8 +37,6 @@ _SEEDED_FIELDS = (
     "sources",
     "model_mappings",
     "auto_load",
-    "skills_bundled_enabled",
-    "skills_global_enabled",
     "skills_project_disabled",
 )
 
@@ -78,9 +76,7 @@ def test_create_writes_the_anchor_with_seeded_defaults(data_dir: Path, repo: Pat
         "model_mappings": {},
         # The main instruction file is found automatically; no file is listed.
         "auto_load": [],
-        # Skill rule lists start empty.
-        "skills_bundled_enabled": [],
-        "skills_global_enabled": [],
+        # Disabled Project Skill list starts empty.
         "skills_project_disabled": [],
     }
 
@@ -101,8 +97,6 @@ def test_create_persists_explicit_fields(data_dir: Path, repo: Path) -> None:
             {"id": "claude.skills", "enabled": True},
         ],
         auto_load=["docs/guide.md", "CONTEXT.md"],
-        skills_bundled_enabled=["pdf"],
-        skills_global_enabled=["project-workflow"],
         skills_project_disabled=["debugging"],
     )
 
@@ -115,8 +109,6 @@ def test_create_persists_explicit_fields(data_dir: Path, repo: Path) -> None:
         [item.id for item in project.sources],
     ) == ("orchestrator", "openai/gpt-5", 0.4, "high", ["claude.agents", "claude.skills"])
     assert project.auto_load == ["docs/guide.md", "CONTEXT.md"]
-    assert project.skills_bundled_enabled == ["pdf"]
-    assert project.skills_global_enabled == ["project-workflow"]
     assert project.skills_project_disabled == ["debugging"]
 
 
@@ -550,7 +542,6 @@ def test_update_rebuilds_changed_fields_and_keeps_the_rest(
             {"id": "claude.agents", "enabled": True},
             {"id": "claude.skills", "enabled": True},
         ],
-        skills_bundled_enabled=["frontend-design"],
         skills_project_disabled=["debugging"],
         default_temperature=0.1,
         auto_load=[],
@@ -567,7 +558,6 @@ def test_update_rebuilds_changed_fields_and_keeps_the_rest(
             {"id": "claude.skills", "enabled": True},
         ],
         "model_mappings": {},
-        "skills_bundled_enabled": ["frontend-design"],
         "skills_project_disabled": ["debugging"],
         "default_temperature": 0.1,
         # Seeding is creation-only: a removed AGENTS.md is not re-seeded.
@@ -715,20 +705,16 @@ def test_invalid_requests_are_rejected_without_changes(
     assert store.list() == before
 
 
-def test_load_requires_the_tool_whitelist_but_defaults_skill_lists(
-    data_dir: Path, repo: Path
-) -> None:
+def test_load_defaults_optional_skill_list(data_dir: Path, repo: Path) -> None:
     store = ProjectStore(data_dir)
     store.create("vbot", "vBot", repo)
     config_path = data_dir / "projects" / "vbot" / "project.json"
     payload = json.loads(config_path.read_text("utf-8"))
-    del payload["skills_bundled_enabled"]
     del payload["skills_project_disabled"]
     config_path.write_text(json.dumps(payload), encoding="utf-8")
 
     reloaded = store.get("vbot")
 
-    assert reloaded.skills_bundled_enabled == []
     assert reloaded.skills_project_disabled == []
 
 

@@ -42,8 +42,6 @@ def test_build_project_fills_every_optional_field_with_its_default(tmp_path: Pat
         "sources": [],
         "model_mappings": {},
         "auto_load": [],
-        "skills_bundled_enabled": [],
-        "skills_global_enabled": [],
         "skills_project_disabled": [],
         "overrides": {},
     }
@@ -70,8 +68,6 @@ def test_build_project_keeps_every_explicit_field_through_a_round_trip(tmp_path:
         "memory_enabled": False,
         "auto_load": ["AGENTS.md"],
         "context_commands": ["git status --short", "npm outdated"],
-        "skills_bundled_enabled": ["frontend-design"],
-        "skills_global_enabled": ["pdf", "deploy"],
         "skills_project_disabled": ["debugging"],
         "overrides": {
             "builder": {"model": "openai/gpt-5", "temperature": 0.4, "thinking_effort": "high"},
@@ -160,18 +156,10 @@ def test_build_project_keeps_every_explicit_field_through_a_round_trip(tmp_path:
         pytest.param(
             "vbot",
             None,
-            {"skills_bundled_enabled": "frontend"},
+            {"skills_project_disabled": "debugging"},
             ProjectError,
-            "skills_bundled_enabled must be a list of strings",
-            id="bundled-skills",
-        ),
-        pytest.param(
-            "vbot",
-            None,
-            {"skills_global_enabled": "pdf"},
-            ProjectError,
-            "skills_global_enabled must be a list of strings",
-            id="global-skills",
+            "skills_project_disabled must be a list of strings",
+            id="disabled-project-skills",
         ),
         pytest.param(
             "vbot",
@@ -315,8 +303,6 @@ def test_project_from_dict_defaults_optional_fields() -> None:
         "sources": [],
         "model_mappings": {},
         "auto_load": [],
-        "skills_bundled_enabled": [],
-        "skills_global_enabled": [],
         "skills_project_disabled": [],
         "overrides": {},
     }

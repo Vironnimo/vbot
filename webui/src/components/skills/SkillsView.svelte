@@ -27,7 +27,7 @@
   import { createSkillActions } from './actions.svelte.js';
   import {
     projectSkillView,
-    projectionSkillSections,
+    projectionSkillRows,
     skillAccessOf,
   } from './skillAccess.js';
   import {
@@ -163,7 +163,7 @@
   );
   let projectView = $derived(
     scopeProject
-      ? projectSkillView(projectionSkillSections(scopeProject, inventory))
+      ? projectSkillView(projectionSkillRows(scopeProject, inventory))
       : null,
   );
   let filtered = $derived(
@@ -607,7 +607,7 @@
     );
   }
 
-  function openProjectMenu(groupId, item, event) {
+  function openProjectMenu(_groupId, item, event) {
     const project = scopeProject;
     openMenu(
       event,
@@ -616,20 +616,18 @@
         {
           projectName: collection?.label ?? '',
           entry: packageOf(item),
-          toggle: (on) =>
-            actions.updateProjectSkills(project, groupId, [item.name], on),
+          toggle: (on) => actions.updateProjectSkills(project, [item.name], on),
         },
         menuActions,
       ),
     );
   }
 
-  function setProjectGroup(groupId, on) {
-    const group = projectView?.groups.find((item) => item.id === groupId);
+  function setProjectGroup(_groupId, on) {
+    const group = projectView?.groups[0];
     if (group)
       void actions.updateProjectSkills(
         scopeProject,
-        groupId,
         group.items.map((item) => item.name),
         on,
       );
@@ -898,13 +896,8 @@
                 active={projectView.active}
                 total={projectView.total}
                 query={searchQuery}
-                onToggle={(groupId, name, on) =>
-                  actions.updateProjectSkills(
-                    scopeProject,
-                    groupId,
-                    [name],
-                    on,
-                  )}
+                onToggle={(_groupId, name, on) =>
+                  actions.updateProjectSkills(scopeProject, [name], on)}
                 onSetAll={setProjectGroup}
                 onOpen={openPackage}
                 onContextMenu={openProjectMenu}
