@@ -766,10 +766,12 @@ def remove_retired_document_copies(data_dir: Path, patterns: Iterable[str]) -> i
     copy is neither verified nor restored any more and every snapshot stays
     usable; a pattern of the current document set is refused. Returns how many
     copies were deleted. Raises ``DatabaseUnavailableError`` while the operation
-    lock is busy or a snapshot cannot be listed.
+    lock is busy, a snapshot cannot be listed, or a busy finalizer still owns
+    private copies after the published copies have been purged.
     """
     from core.database._update_finalization import (
         remove_retired_checkpoint_document_copies_locked,
+        remove_retired_finalization_document_copies,
     )
 
     selected = tuple(patterns)
@@ -804,6 +806,9 @@ def remove_retired_document_copies(data_dir: Path, patterns: Iterable[str]) -> i
             for directory in sorted(directories, key=lambda item: len(item.parts), reverse=True):
                 with suppress(OSError):
                     directory.rmdir()
+    # A finalizer can delete its private trees without the operation lock.
+    # Clean them under its separate lease after the published snapshots.
+    removed += remove_retired_finalization_document_copies(data_dir, selected)
     if removed:
         _LOGGER.info("Deleted retired document copies from data snapshots (copies=%d)", removed)
     return removed

@@ -39,8 +39,8 @@ line that cannot be imported, which may be a pasted secret.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from contextlib import suppress
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -552,24 +552,38 @@ def _purge_copies(store: SecretStore) -> _Purge:
         remove_retired_document_copies,
     )
 
+    complete = True
+
+    @contextmanager
+    def attempt(source: str) -> Iterator[None]:
+        nonlocal complete
+        try:
+            yield
+        except (DatabaseError, OSError) as exc:
+            complete = False
+            _LOGGER.warning(
+                "Could not finish purging plaintext credential copies from %s; "
+                "the next start tries again: %s",
+                source,
+                exc,
+            )
+
     data_dir = store.data_dir
-    try:
+    backup_entries = copies = quarantined = 0
+    with attempt("configuration backups"):
         purge = purge_config_backup_files(data_dir, PLAINTEXT_CREDENTIAL_PATTERNS)
+        backup_entries = purge.removed_entries
+        if not purge.complete:
+            complete = False
+            _LOGGER.warning(
+                "Plaintext credential copies stay in configuration backups while a backup "
+                "manifest cannot be read; the next start tries again"
+            )
+    with attempt("data snapshots"):
         copies = remove_retired_document_copies(data_dir, (OAUTH_TOKEN_PATTERN,))
+    with attempt("the document quarantine"):
         quarantined = _purge_quarantined_copies(store)
-    except (DatabaseError, OSError) as exc:
-        _LOGGER.warning(
-            "Plaintext credential copies in configuration backups, data snapshots or the "
-            "document quarantine were not purged; the next start tries again: %s",
-            exc,
-        )
-        return _Purge(complete=False)
-    if not purge.complete:
-        _LOGGER.warning(
-            "Plaintext credential copies stay in configuration backups while a backup "
-            "manifest cannot be read; the next start tries again"
-        )
-    return _Purge(purge.removed_entries, copies, quarantined, purge.complete)
+    return _Purge(backup_entries, copies, quarantined, complete)
 
 
 def _purge_quarantined_copies(store: SecretStore) -> int:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import sys
 from collections.abc import Callable
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Literal
 
@@ -12,6 +13,7 @@ import pytest
 
 from core.database import capture_config_backup, list_config_backups, write_bootstrap_marker
 from core.database import config_backups as config_backups_module
+from core.database._update_finalization import finalization_lock
 from core.providers.accounts import Account
 from core.providers.token_store import TokenStore
 from core.secrets import (
@@ -245,8 +247,16 @@ def test_a_template_without_credentials_is_neither_imported_nor_deleted(
     assert ignored_plaintext_files(store) == (".env",)
 
 
+@pytest.mark.parametrize(
+    "private_tree",
+    [
+        None,
+        "update-checkpoints/.20250101T000000Z-0a1b2c3d.finalized",
+        "snapshots/.20250101T000000Z-0a1b2c3d.finalizing",
+    ],
+)
 def test_retiring_deletes_only_unchanged_imported_files_and_their_backup_copies(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, private_tree: str | None
 ) -> None:
     data_dir = _data_dir(tmp_path)
     env = _write(data_dir, ".env", "OPENAI_API_KEY=sk-openai\n")
@@ -260,6 +270,14 @@ def test_retiring_deletes_only_unchanged_imported_files_and_their_backup_copies(
             (*config_backups_module.CONFIGURATION_FILE_PATTERNS, ".env", "oauth/*.json"),
         )
         assert capture_config_backup(data_dir, reason="older") is not None
+    published = _write(
+        data_dir / "snapshots/20250101T000000Z-0a1b2c3d/documents", TOKEN, TOKEN_TEXT
+    )
+    private = (
+        None
+        if private_tree is None
+        else _write(data_dir / private_tree / "documents", TOKEN, TOKEN_TEXT)
+    )
     # Token files an older vBot's snapshot restore moved to quarantine: a copy of
     # what the store holds goes, another login stays and is reported.
     batch = data_dir / "quarantine" / "json-documents" / "20250101T000000-0a1b2c3d"
@@ -269,17 +287,25 @@ def test_retiring_deletes_only_unchanged_imported_files_and_their_backup_copies(
     import_plaintext_credentials(store)
     changed.write_text(TOKEN_TEXT.replace("token-value", "edited"), encoding="utf-8")
 
-    retired = retire_plaintext_credentials(store)
+    with finalization_lock(data_dir) if private is not None else nullcontext():
+        retired = retire_plaintext_credentials(store)
 
     assert retired is not None
     assert retired.deleted == (".env", TOKEN)
     assert dict(retired.kept) == {"oauth/openai-codex.json": "changed after the import"}
-    assert (retired.backup_entries, retired.backups_complete) == (3, True)
+    assert (retired.backup_entries, retired.backups_complete) == (3, private is None)
     assert retired.quarantine_copies == 1
+    assert not published.exists()
     assert not env.exists() and not token.exists() and changed.exists()
     assert all(not backup.files for backup in list_config_backups(data_dir))
     assert store.entries(CREDENTIALS) == {"OPENAI_API_KEY": "sk-openai"}
     assert sorted(store.entries(OAUTH_TOKENS)) == ["github-copilot-oauth", "openai-codex"]
+    if private is not None:
+        assert private.is_file()
+        assert (store.import_record() or {}).get("backups_pending") is True
+        retried = retire_plaintext_credentials(store)
+        assert retried is not None and retried.backups_complete and retried.snapshot_copies == 1
+        assert not private.exists()
     assert store.import_record() is None
     assert ignored_plaintext_files(store) == ("oauth/openai-codex.json",)
     assert retire_plaintext_credentials(store) is None

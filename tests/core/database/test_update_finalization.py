@@ -383,3 +383,32 @@ def test_older_worker_settles_publication_after_a_newer_runtime_retires_document
     with monkeypatch.context() as newer_runtime:
         newer_runtime.setattr(json_documents, "SNAPSHOT_DOCUMENTS", current_catalog)
         assert read_verified_manifest(data_dir, destination) == verified
+
+
+@pytest.mark.parametrize("damaged_record", ["checkpoint.json", "checkpoint-redactions.json"])
+def test_damaged_checkpoint_metadata_does_not_keep_retired_document_copies(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch, damaged_record: str
+) -> None:
+    current_catalog = json_documents.SNAPSHOT_DOCUMENTS
+    older_catalog = {**current_catalog, "oauth_before_conversion": "oauth/*.json"}
+    retired_path = "oauth/provider.json"
+    with monkeypatch.context() as older_runtime:
+        older_runtime.setattr(json_documents, "SNAPSHOT_DOCUMENTS", older_catalog)
+        write_document(data_dir, retired_path, '{"access_token": "fixture"}\n')
+        captured = _capture(data_dir)
+        _interrupt_after_publication(data_dir, captured, monkeypatch)
+
+    raw = raw_update_checkpoint_path(data_dir, captured.snapshot_id)
+    published = snapshot_root(data_dir) / captured.snapshot_id
+    damage = raw / damaged_record
+    damage.write_bytes(b"{")
+
+    assert remove_retired_document_copies(data_dir, ("oauth/*.json",)) == 2
+
+    for checkpoint in (raw, published):
+        assert not (checkpoint / "documents" / retired_path).exists()
+        assert (checkpoint / "documents/settings.json").read_text(encoding="utf-8") == _SETTINGS
+    assert damage.read_bytes() == b"{"
+    assert read_verified_manifest(data_dir, published)
+    with pytest.raises(DatabaseCorruptError):
+        finalization.finalize_update_snapshot(data_dir, captured.snapshot_id)

@@ -11,7 +11,7 @@ import sqlite3
 import stat
 import time
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
-from contextlib import AbstractContextManager, closing, contextmanager, suppress
+from contextlib import AbstractContextManager, ExitStack, closing, contextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
 
@@ -63,6 +63,10 @@ _FINALIZATION_TIMEOUT = 3600.0
 _BLOCK = 1024 * 1024
 
 
+class _FinalizationLockBusyError(DatabaseUnavailableError):
+    """A finalizer still owns its private workspace."""
+
+
 @contextmanager
 def finalization_lock(data_dir: Path, *, wait: bool = True) -> Iterator[None]:
     """Own raw checkpoint compaction or GC before taking the data-store lock."""
@@ -85,7 +89,7 @@ def finalization_lock(data_dir: Path, *, wait: bool = True) -> Iterator[None]:
                 break
             except OSError as exc:
                 if time.monotonic() >= deadline:
-                    raise DatabaseUnavailableError(
+                    raise _FinalizationLockBusyError(
                         "update checkpoint finalization is busy"
                     ) from exc
                 time.sleep(0.1)
@@ -504,13 +508,17 @@ def _remove_interrupted_finalization_locked(data_dir: Path) -> None:
                 _LOGGER.warning("Deferred removal of interrupted update compaction", exc_info=True)
 
 
-def _real_children(root: Path) -> Iterator[Path]:
+def _real_children(
+    root: Path, *, name_matches: Callable[[str], object] | None = None
+) -> Iterator[Path]:
     status = stat_or_none(root, follow_symlinks=False)
     if status is None:
         return
     if is_link_status(status) or not stat.S_ISDIR(status.st_mode):
         raise DatabaseUnavailableError("the update checkpoint workspace is unsafe")
     for path in root.iterdir():
+        if name_matches is not None and not name_matches(path.name):
+            continue
         status = stat_or_none(path, follow_symlinks=False)
         if status is not None and not is_link_status(status) and stat.S_ISDIR(status.st_mode):
             yield path
@@ -519,40 +527,82 @@ def _real_children(root: Path) -> Iterator[Path]:
 def remove_retired_checkpoint_document_copies_locked(
     data_dir: Path, patterns: tuple[str, ...]
 ) -> int:
-    """Purge retired documents from unpublished work and redact retained raw copies."""
+    """Purge retired documents from raw checkpoints and operation-locked staging."""
+
+    def is_raw_work(name: str) -> bool:
+        return is_snapshot_staging(name) or _SNAPSHOT_ID_PATTERN.fullmatch(name) is not None
+
     removed = 0
-    raw_root = raw_update_work_root(data_dir)
-    for child in _real_children(raw_root):
+    for child in _real_children(raw_update_work_root(data_dir), name_matches=is_raw_work):
+        paths = _retired_documents(child, patterns)
+        if not paths:
+            continue
+        damaged = False
         if _SNAPSHOT_ID_PATTERN.fullmatch(child.name):
-            checkpoint = read_raw_update_checkpoint(data_dir, child.name)
-            if checkpoint is None:
-                continue
-            paths = _retired_documents(child, patterns)
-            redacted = _read_redactions(child, checkpoint)
-            updated = redacted | (paths & checkpoint.documents.keys())
-            if updated != redacted:
-                atomic_write_text(
-                    child / _REDACTIONS,
-                    json.dumps(
-                        {
-                            "format_version": 1,
-                            "snapshot_id": checkpoint.snapshot_id,
-                            "documents": documents_payload(
-                                {path: checkpoint.documents[path] for path in updated}
-                            ),
-                        }
-                    )
-                    + "\n",
-                    mode=0o600,
-                    write_through=True,
-                )
-            removed += _remove_documents(child, paths)
-        elif _FINALIZED.fullmatch(child.name) or is_snapshot_staging(child.name):
-            removed += _remove_documents(child, _retired_documents(child, patterns))
-    for child in _real_children(snapshot_root(data_dir)):
-        if _FINALIZING.fullmatch(child.name) or is_snapshot_staging(child.name):
-            removed += _remove_documents(child, _retired_documents(child, patterns))
+            try:
+                _record_checkpoint_redactions(data_dir, child, paths)
+            except DatabaseCorruptError:
+                # Finalization already refuses this checkpoint. Keep the
+                # damaged evidence and purge only the retired document paths.
+                damaged = True
+        removed += _remove_documents(child, paths)
+        if damaged:
+            _LOGGER.warning(
+                "Purged retired documents despite damaged update checkpoint metadata (snapshot=%s)",
+                child.name,
+            )
+    for child in _real_children(snapshot_root(data_dir), name_matches=is_snapshot_staging):
+        removed += _remove_documents(child, _retired_documents(child, patterns))
     return removed
+
+
+def _record_checkpoint_redactions(data_dir: Path, directory: Path, paths: set[str]) -> None:
+    checkpoint = read_raw_update_checkpoint(data_dir, directory.name)
+    if checkpoint is None:
+        return
+    redacted = _read_redactions(directory, checkpoint)
+    updated = redacted | (paths & checkpoint.documents.keys())
+    if updated != redacted:
+        atomic_write_text(
+            directory / _REDACTIONS,
+            json.dumps(
+                {
+                    "format_version": 1,
+                    "snapshot_id": checkpoint.snapshot_id,
+                    "documents": documents_payload(
+                        {path: checkpoint.documents[path] for path in updated}
+                    ),
+                }
+            )
+            + "\n",
+            mode=0o600,
+            write_through=True,
+        )
+
+
+def remove_retired_finalization_document_copies(data_dir: Path, patterns: tuple[str, ...]) -> int:
+    """Purge private finalizer work under its lease, or report a pending purge."""
+    raw_root = raw_update_work_root(data_dir)
+    root = snapshot_root(data_dir)
+
+    def workspaces() -> Iterator[Path]:
+        yield from _real_children(raw_root, name_matches=_FINALIZED.fullmatch)
+        yield from _real_children(root, name_matches=_FINALIZING.fullmatch)
+
+    if not exists_strict(raw_root, follow_symlinks=False) and not any(workspaces()):
+        return 0
+    with ExitStack() as lease:
+        try:
+            lease.enter_context(finalization_lock(data_dir, wait=False))
+        except _FinalizationLockBusyError:
+            # Raw redactions are committed already. The worker may still be
+            # discarding old copies from its staging or retired checkpoint.
+            if any(_retired_documents(child, patterns) for child in workspaces()):
+                raise
+            return 0
+        return sum(
+            _remove_documents(child, _retired_documents(child, patterns)) for child in workspaces()
+        )
 
 
 def _retired_documents(root: Path, patterns: tuple[str, ...]) -> set[str]:
