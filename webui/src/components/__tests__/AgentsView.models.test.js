@@ -20,10 +20,9 @@ import {
   getSearchableRoot,
   getSearchableTrigger,
   getSearchablePanel,
-  openSimpleDropdown,
-  selectSimpleOption,
-  simpleOptionLabels,
-  getSimpleTrigger,
+  chooseSegment,
+  segmentLabels,
+  segmentOptions,
   setTextInputValue,
   getButton,
   getButtonByAriaLabel,
@@ -93,23 +92,23 @@ describe('AgentsView models', () => {
 
     await waitForCondition(() => modelTriggerLabel() === 'openai/gpt-5.2', 100);
 
-    // The Model rows sit in the Agent's General group between Description
-    // and Placement.
-    const labels = Array.from(
-      document.body.querySelectorAll(
-        '#agent-detail-panel-overview .s-group .s-row-label',
-      ),
-      (label) => label.textContent.trim(),
-    );
-    const modelIndex = labels.indexOf(t('agents.form.model'));
-    expect(labels.slice(modelIndex, modelIndex + 6)).toEqual([
+    // The Model card holds Model and thinking effort; fallbacks and sampling
+    // sit in its closed details.
+    // A label's own text, without its "?".
+    const labelsOf = (selector) =>
+      Array.from(document.body.querySelectorAll(selector), (label) =>
+        label.childNodes[0].textContent.trim(),
+      );
+    expect(labelsOf('#agent-detail-panel-overview .cfg-label')).toEqual([
       t('agents.form.model'),
       t('agents.form.thinkingEffort'),
+    ]);
+    expect(labelsOf('#agent-model-details .s-row-label')).toEqual([
       t('agents.form.fallbackModels'),
-      t('sampling.title'),
       t('sampling.temperature'),
       t('sampling.topP'),
     ]);
+    expect(document.getElementById('agent-model-details').hidden).toBe(true);
     expect(document.querySelectorAll('#agent-model')).toHaveLength(1);
     // The trigger's card splits the choice into Model and Connection.
     document.body.dispatchEvent(
@@ -139,21 +138,18 @@ describe('AgentsView models', () => {
     flushSync();
     await waitForCondition(() => document.querySelector('#agent-temperature'));
     const temperature = document.querySelector('#agent-temperature');
-    const toggle = document.querySelector('#agent-sampling-toggle');
-    const options = document.querySelector('#agent-sampling');
+    const options = document.querySelector('#agent-model-details');
     expect(options.contains(temperature)).toBe(true);
-    expect(toggle.getAttribute('aria-controls')).toBe('agent-sampling');
-    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    // Sampling sits in the Model card's closed details, opened by the
+    // summary strip's Edit.
+    const details = document.querySelector(
+      '[aria-controls="agent-model-details"]',
+    );
+    expect(details.getAttribute('aria-expanded')).toBe('false');
     expect(options.hidden).toBe(true);
-    // Sampling sits in the closed Model details.
-    const details = getButtonByAriaLabel(t('agents.form.modelDetailsAria'));
-    expect(toggle.hidden).toBe(true);
     details.click();
     flushSync();
     expect(details.getAttribute('aria-expanded')).toBe('true');
-    expect(toggle.hidden).toBe(false);
-    toggle.click();
-    flushSync();
     expect(options.hidden).toBe(false);
     setTextInputValue('agent-temperature', 'invalid');
     details.click();
@@ -162,7 +158,6 @@ describe('AgentsView models', () => {
     getButton(t('common.save')).click();
     await waitForCondition(() => document.activeElement === temperature);
     expect(details.getAttribute('aria-expanded')).toBe('true');
-    expect(toggle.getAttribute('aria-expanded')).toBe('true');
     expect(options.hidden).toBe(false);
     expect(temperature.getAttribute('aria-invalid')).toBe('true');
 
@@ -425,7 +420,7 @@ describe('AgentsView models', () => {
       () =>
         modelTriggerLabel() === 'openai/gpt-5.2' &&
         fallbackTriggerLabel() === ANTHROPIC_MODEL &&
-        thinkingTriggerLabel() === 'high',
+        thinkingTriggerLabel() === t('agents.form.effortLevel.high'),
       100,
     );
 
@@ -434,8 +429,7 @@ describe('AgentsView models', () => {
     temperature.dispatchEvent(new Event('input', { bubbles: true }));
     flushSync();
 
-    openSimpleDropdown('agent-thinking-effort');
-    selectSimpleOption('agent-thinking-effort', PROVIDER_DEFAULT());
+    chooseSegment('agent-thinking-effort', PROVIDER_DEFAULT());
 
     const notConfigured = t('inherit.optionNotConfigured');
     await openSearchableDropdown('agent-model');
@@ -443,6 +437,8 @@ describe('AgentsView models', () => {
     await waitForCondition(() => modelTriggerLabel() === notConfigured, 100);
 
     // Removing the only chain row clears the fallback list.
+    document.querySelector('[aria-controls="agent-model-details"]').click();
+    flushSync();
     document.body
       .querySelector('.agent-model-settings__fallback-remove')
       .dispatchEvent(new MouseEvent('click', { bubbles: true }));
@@ -457,7 +453,7 @@ describe('AgentsView models', () => {
     });
   });
 
-  it('disables the thinking-effort dropdown for a non-reasoning model', async () => {
+  it('replaces the thinking effort with a note for a non-reasoning model', async () => {
     rpcMock.mockImplementation(
       createAgentsRpcMock({
         agents: [
@@ -472,10 +468,10 @@ describe('AgentsView models', () => {
 
     await waitForCondition(() => modelTriggerLabel() === 'openai/gpt-5.2', 100);
 
-    expect(getSimpleTrigger('agent-thinking-effort').disabled).toBe(true);
+    expect(segmentOptions('agent-thinking-effort')).toHaveLength(0);
     expect(
-      document.body.querySelector('#agent-thinking-effort-help').textContent,
-    ).toContain(t('agents.form.thinkingEffortUnsupported'));
+      document.body.querySelector('#agent-thinking-effort').textContent,
+    ).toContain(t('agents.form.thinkingEffortNone'));
   });
 
   it('offers the model ladder and saves the nearest effort when switching models', async () => {
@@ -495,26 +491,25 @@ describe('AgentsView models', () => {
     flushSync();
 
     await waitForCondition(() => modelTriggerLabel() === ANTHROPIC_MODEL, 100);
-    expect(thinkingTriggerLabel()).toBe('medium');
+    const level = (name) => t(`agents.form.effortLevel.${name}`);
+    expect(thinkingTriggerLabel()).toBe(level('medium'));
     await openSearchableDropdown('agent-model');
     selectSearchableOption('agent-model', 'openai/gpt-5.2');
     await flushAsyncUpdates();
-    expect(thinkingTriggerLabel()).toBe('high');
-    expect(getSimpleTrigger('agent-thinking-effort').disabled).toBe(false);
+    // The effort snaps to the nearest offered level and says so.
+    expect(thinkingTriggerLabel()).toBe(level('high'));
+    expect(document.querySelector('.cfg-note[role="status"]')).not.toBeNull();
 
-    openSimpleDropdown('agent-thinking-effort');
     // The inherit option (empty value) and "none" always apply; the rest are
     // exactly the ladder. With no effective source in the fixture the inherit
     // option reads as the provider-default variant.
-    expect(simpleOptionLabels('agent-thinking-effort')).toEqual([
+    expect(segmentLabels('agent-thinking-effort')).toEqual([
       PROVIDER_DEFAULT(),
-      'none',
-      'high',
-      'xhigh',
+      level('none'),
+      level('high'),
+      level('xhigh'),
     ]);
 
-    getSimpleTrigger('agent-thinking-effort').click();
-    flushSync();
     const update = await submitAndReadUpdate();
     expect(update).toMatchObject({
       model: 'openai/gpt-5.2::api-key',
@@ -560,7 +555,7 @@ describe('AgentsView models', () => {
     ).toBe(0);
     // The inherited effort is its own level, marked "(default)".
     expect(thinkingTriggerLabel()).toBe(
-      marked(t('agents.form.thinkingEffortOption.high')),
+      marked(t('agents.form.effortLevel.high')),
     );
   });
 

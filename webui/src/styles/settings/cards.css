@@ -1,0 +1,232 @@
+/* Content-driven configuration pieces (webui/design.md -> Configuration
+   page design requirement): cards that hold one decision or a few related
+   ones, labels above their controls, setting tiles,
+   summary strips, list toolbars and chip rows. The segmented control's
+   styles are global (app/controls/selection.css). Pages migrated to this grammar use
+   these instead of `.s-group` / `.s-row` (sections.css). */
+
+.cfg-stack {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.cfg-card {
+  min-width: 0;
+  padding: 16px 18px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+}
+
+/* A field label above its control, with its optional "?". */
+.cfg-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 18px;
+  margin: 0 0 6px;
+  color: var(--text-med);
+  font: 500 var(--fs-label-sm) / 1.4 var(--font-ui);
+}
+
+/* Two controls on one line, the second sized by its content. */
+.cfg-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 16px;
+  align-items: end;
+}
+
+.cfg-pair--center {
+  align-items: center;
+}
+
+/* A one-line consequence or note under a card's control. */
+.cfg-note {
+  margin: 8px 0 0;
+  color: var(--text-med);
+  font-size: var(--fs-label-sm);
+  line-height: 1.45;
+}
+
+.cfg-note--quiet {
+  color: var(--text-lo);
+}
+
+.cfg-error {
+  margin: 6px 0 0;
+  color: var(--red);
+  font-size: var(--fs-body-sm);
+  line-height: 1.4;
+}
+
+/* Summary strip: rarely changed values as one quiet line under a hairline,
+   with a tertiary Edit at its end. */
+.cfg-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  color: var(--text-lo);
+  font-size: var(--fs-label-sm);
+}
+
+.cfg-strip__value {
+  color: var(--text-med);
+}
+
+.cfg-strip > .cfg-strip__end {
+  margin-left: auto;
+}
+
+.cfg-strip-body {
+  margin-top: 12px;
+}
+
+/* Two-column grid of setting tiles. */
+.cfg-tiles {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.setting-tile {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  min-height: 60px;
+  padding: 11px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+}
+
+.setting-tile__text {
+  flex: 1;
+  min-width: 0;
+}
+
+.setting-tile__label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-hi);
+  font: 500 var(--fs-label-md) / 1.4 var(--font-ui);
+}
+
+.setting-tile__summary {
+  overflow: hidden;
+  color: var(--text-lo);
+  font-size: var(--fs-label-sm);
+  line-height: 1.45;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A tile's inline link (Edit prompt) keeps the tertiary button's look but
+   sits on the summary line. */
+.setting-tile__summary .btn-tertiary {
+  min-height: 0;
+  margin-left: -8px;
+  padding: 0 8px;
+  font-size: var(--fs-label-sm);
+}
+
+/* A list's toolbar above its panel: title, quiet count, filters, search. */
+.cfg-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  min-height: 32px;
+  margin: 24px 0 8px;
+  padding-inline: var(--s-group-inset);
+}
+
+.cfg-toolbar__title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  color: var(--text-hi);
+  font: 600 var(--fs-body-md) / 1.4 var(--font-ui);
+}
+
+.cfg-count {
+  color: var(--text-lo);
+  font-size: var(--fs-label-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.cfg-toolbar__end {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.cfg-inline-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--text-med);
+  font-size: var(--fs-label-sm);
+}
+
+/* Rows of chips: one row per group, the group's label on the left. */
+.cfg-rows {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+}
+
+.cfg-row {
+  display: grid;
+  grid-template-columns: 140px minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+  padding: 10px 16px;
+}
+
+.cfg-row + .cfg-row {
+  border-top: 1px solid var(--border);
+}
+
+.cfg-row__label {
+  color: var(--text-lo);
+  font-size: var(--fs-label-sm);
+}
+
+.cfg-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+@media (max-width: 640px) {
+  .cfg-card {
+    padding: 14px;
+  }
+
+  .cfg-pair,
+  .cfg-tiles {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .cfg-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+
+  .cfg-toolbar__end {
+    width: 100%;
+    margin-left: 0;
+  }
+}

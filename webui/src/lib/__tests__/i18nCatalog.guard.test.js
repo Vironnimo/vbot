@@ -57,6 +57,18 @@ const COMPOSED_KEYS = {
   ],
   // agentForm.js AGENT_MEMORY_PROMPT_MODES
   'agents.form.memoryPromptModeOption.*': ['off', 'agent', 'agent_user'],
+  // The same modes as the Agent page's segment labels
+  'agents.form.memoryModeShort.*': ['off', 'agent', 'agent_user'],
+  // THINKING_EFFORT_OPTIONS as the Agent page's effort segment labels
+  'agents.form.effortLevel.*': [
+    'none',
+    'minimal',
+    'low',
+    'medium',
+    'high',
+    'xhigh',
+    'max',
+  ],
   // agentForm.js THINKING_EFFORT_OPTIONS without the inherit option ''
   'agents.form.thinkingEffortOption.*': [
     'none',

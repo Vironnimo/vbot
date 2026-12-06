@@ -1,6 +1,6 @@
 <script>
   import Button from '../ui/Button.svelte';
-  import Dropdown from '../Dropdown.svelte';
+  import SegmentedControl from '../ui/SegmentedControl.svelte';
   import ToolCatalogEditor from './ToolCatalogEditor.svelte';
   import FormField from '../ui/FormField.svelte';
   import InfoHint from '../ui/InfoHint.svelte';
@@ -60,9 +60,6 @@
     onToolLoadingChange = noop,
     onReset = noop,
     onOpenExtensions = noop,
-    // Reports `{enabled, total}` of the catalog, for an owner that names the
-    // selection while the editor is closed.
-    onCountChange = noop,
   } = $props();
 
   const editorId = $props.id();
@@ -115,13 +112,6 @@
         notes: toolNotes(tool),
       })),
   );
-
-  $effect(() => {
-    onCountChange({
-      enabled: catalogItems.filter((tool) => tool.allowed).length,
-      total: catalogItems.length,
-    });
-  });
 
   function catalogWithStoredTools() {
     const catalog = toolCatalogForEditor(tools, { liveCall });
@@ -260,58 +250,49 @@
 
 <div class="tool-access-editor" bind:this={editorRoot}>
   {#if showToolLoading}
-    <div class="s-group tool-loading-group">
-      <div class="s-row s-row--compact">
-        <div class="s-row-info">
-          <div class="s-row-label">
-            {t('toolAccess.onDemand.label')}
-            <InfoHint text={t('toolAccess.onDemand.help')} />
-          </div>
-          <div class="s-row-desc">{t('toolAccess.onDemand.description')}</div>
-        </div>
-        <div class="s-row-control">
-          <Dropdown
-            id={`${editorId}-on-demand`}
-            value={onDemandChoice}
-            options={onDemandOptions}
-            disabled={loadingLocked}
-            ariaLabel={t('toolAccess.onDemand.label')}
-            onValueChange={(choice) =>
-              onToolLoadingChange(
-                setToolsOnDemand(
-                  loading,
-                  choice === 'default' ? null : choice === 'on',
-                ),
-              )}
-          />
-        </div>
-      </div>
+    <!-- On-demand loading as one quiet line above the list: the choice as a
+         small segment, then how many allowed Tools stay loaded. -->
+    <div class="tool-loading-line">
+      <span class="tool-loading-line__label" id={`${editorId}-on-demand-label`}
+        >{t('toolAccess.onDemand.label')}</span
+      >
+      <InfoHint
+        text={`${t('toolAccess.onDemand.description')}\n\n${t('toolAccess.onDemand.help')}`}
+      />
+      <SegmentedControl
+        id={`${editorId}-on-demand`}
+        size="sm"
+        ariaLabelledby={`${editorId}-on-demand-label`}
+        value={onDemandChoice}
+        options={onDemandOptions}
+        disabled={loadingLocked}
+        onChange={(choice) =>
+          onToolLoadingChange(
+            setToolsOnDemand(
+              loading,
+              choice === 'default' ? null : choice === 'on',
+            ),
+          )}
+      />
       {#if onDemand}
-        <div class="s-row s-row--compact">
-          <div class="s-row-info">
-            <div class="s-row-label">{t('toolAccess.alwaysLoaded.title')}</div>
-            <div class="s-row-desc" data-tool-loading-summary>
-              {t('toolAccess.alwaysLoaded.summary', {
-                alwaysLoaded: loadingCounts.alwaysLoaded,
-                onDemand: loadingCounts.onDemand,
-              })}
-              {#if toolLoadingInheritsList(loading)}
-                {t('toolAccess.alwaysLoaded.followsDefault')}
-              {/if}
-            </div>
-          </div>
-          <div class="s-row-control">
-            {#if !toolLoadingInheritsList(loading)}
-              <Button
-                variant="tertiary"
-                disabled={loadingLocked}
-                tooltip={t('toolAccess.alwaysLoaded.resetHint')}
-                onClick={resetAlwaysLoaded}
-                >{t('toolAccess.alwaysLoaded.reset')}</Button
-              >
-            {/if}
-          </div>
-        </div>
+        <span class="tool-loading-line__summary" data-tool-loading-summary>
+          {t('toolAccess.alwaysLoaded.summary', {
+            alwaysLoaded: loadingCounts.alwaysLoaded,
+            onDemand: loadingCounts.onDemand,
+          })}
+          {#if toolLoadingInheritsList(loading)}
+            {t('toolAccess.alwaysLoaded.followsDefault')}
+          {/if}
+        </span>
+        {#if !toolLoadingInheritsList(loading)}
+          <Button
+            variant="tertiary"
+            disabled={loadingLocked}
+            tooltip={t('toolAccess.alwaysLoaded.resetHint')}
+            onClick={resetAlwaysLoaded}
+            >{t('toolAccess.alwaysLoaded.reset')}</Button
+          >
+        {/if}
       {/if}
     </div>
   {/if}
@@ -396,8 +377,24 @@
 <style>
   .tool-access-editor {
     display: grid;
-    gap: 14px;
+    gap: 10px;
     min-width: 0;
+  }
+  .tool-loading-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
+    padding-inline: var(--s-group-inset);
+    color: var(--text-med);
+    font-size: var(--fs-label-sm);
+  }
+  .tool-loading-line__label {
+    color: var(--text-hi);
+    font-weight: 500;
+  }
+  .tool-loading-line__summary {
+    color: var(--text-lo);
   }
   /* The pin shares the row's "⋯" button geometry. An on-demand Tool's pin
      shows while the row is hovered or focused (always on touch screens), so

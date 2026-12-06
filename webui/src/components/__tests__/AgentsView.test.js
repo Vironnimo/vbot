@@ -21,7 +21,6 @@ import {
   selectSimpleOption,
   simpleOptionLabels,
   getSimpleRoot,
-  getSimpleList,
   setTextInputValue,
   getButton,
   getButtonByAriaLabel,
@@ -37,6 +36,7 @@ import {
   usableConnection,
   baseAgent,
   waitForCondition,
+  chooseSegment,
 } from './AgentsView.support.js';
 
 vi.mock('svelte', async () => {
@@ -363,8 +363,7 @@ describe('AgentsView', () => {
     );
     mountedComponent = mount(AgentsView, { target: document.body });
     await waitForCondition(() => document.getElementById('agent-placement'));
-    openSimpleDropdown('agent-placement');
-    selectSimpleOption('agent-placement', t('agents.placement.private'));
+    chooseSegment('agent-placement', t('agents.placement.privateShort'));
     await flushAsyncUpdates();
     expect(getAgentUpdateCalls()).toHaveLength(0);
     const dialog = document.querySelector('[role="dialog"]');
@@ -689,40 +688,9 @@ describe('AgentsView', () => {
     expect(document.querySelector('#agent-name')).toBe(name);
     expect(name.value).toBe('Draft name');
     expect(
-      document.querySelector('.agent-detail-scroll .management-header'),
+      document.querySelector('.agent-detail-scroll .agent-identity'),
     ).not.toBeNull();
   });
-
-  it.each([
-    [
-      'agent-thinking-effort',
-      '#agent-detail-panel-overview .s-group',
-      'agent-model-settings__thinking-list',
-    ],
-    [
-      'agent-memory-prompt-mode',
-      '.s-group.agents-view__memory-group',
-      'agents-view__memory-list',
-    ],
-  ])(
-    'renders the %s dropdown inside its group %s with a portaled list',
-    async (dropdownId, groupSelector, listClass) => {
-      rpcMock.mockImplementation(createAgentsRpcMock());
-      mountedComponent = mount(AgentsView, { target: document.body });
-      flushSync();
-      await waitForCondition(() =>
-        document.body.querySelector(`button#${dropdownId}`),
-      );
-
-      expect(getSimpleRoot(dropdownId).closest('.s-group')).toBe(
-        document.body.querySelector(groupSelector),
-      );
-      openSimpleDropdown(dropdownId);
-      const list = getSimpleList(dropdownId);
-      expect(list.classList.contains(listClass)).toBe(true);
-      expect(list.closest('.s-group')).toBeNull();
-    },
-  );
 
   it('reports model and Project catalog load failures in their sections', async () => {
     const handler = createAgentsRpcMock();
@@ -800,7 +768,7 @@ describe('AgentsView', () => {
     const soulRow = () => document.body.querySelector('.agent-soul');
     const preview = () => document.getElementById('agent-soul-preview');
     await waitForCondition(() => preview()?.querySelector('h1'), 100);
-    expect(soulRow().querySelector('.s-row-desc').textContent).toContain(
+    expect(soulRow().querySelector('.agent-soul__stats').textContent).toContain(
       '3 lines',
     );
 
@@ -1564,14 +1532,12 @@ describe('AgentsView', () => {
     mountedComponent = mounted.component;
     await waitForCondition(() => document.body.querySelector('#agent-project'));
     // The selection is where new Sessions work; existing ones keep theirs.
+    const projectField = document
+      .querySelector('#agent-project')
+      .closest('.agent-identity__field');
+    expect(projectField.textContent).toContain(t('agents.form.projectShort'));
     expect(
-      document.querySelector('label[for="agent-project"]').textContent.trim(),
-    ).toBe('Default project');
-    expect(
-      document
-        .querySelector('label[for="agent-project"]')
-        .parentElement.querySelector('.info-hint')
-        .getAttribute('data-help-text'),
+      projectField.querySelector('.info-hint').getAttribute('data-help-text'),
     ).toContain('Existing sessions keep the project they started in.');
 
     vi.useFakeTimers();
@@ -1789,10 +1755,9 @@ describe('AgentsView', () => {
 
     // No automatic save may land meanwhile; it would rebase the form itself.
     vi.useFakeTimers();
-    openSimpleDropdown('agent-memory-prompt-mode');
-    selectSimpleOption(
+    chooseSegment(
       'agent-memory-prompt-mode',
-      t('agents.form.memoryPromptModeOption.off'),
+      t('agents.form.memoryModeShort.off'),
     );
 
     // The Agent renames itself while another window changes the Memory

@@ -832,17 +832,18 @@ describe('ProjectsView Team', () => {
       const offDefault = t('common.defaultOption', {
         label: t('toolAccess.onDemand.off'),
       });
-      const loadingSwitch = () =>
-        memberDetail('builder')?.querySelector(
-          `button[aria-label="${t('toolAccess.onDemand.label')}"]`,
-        );
-      await waitForCondition(loadingSwitch);
-      expect(loadingSwitch().textContent.trim()).toBe(
-        stored ? t('toolAccess.onDemand.on') : offDefault,
-      );
-      loadingSwitch().click();
-      flushSync();
-      [...document.querySelectorAll('.dropdown-primitive__option')]
+      const loadingOptions = () => [
+        ...(memberDetail('builder')?.querySelectorAll(
+          '.tool-loading-line [role="radio"]',
+        ) ?? []),
+      ];
+      await waitForCondition(() => loadingOptions().length > 0);
+      expect(
+        loadingOptions()
+          .find((option) => option.getAttribute('aria-checked') === 'true')
+          .textContent.trim(),
+      ).toBe(stored ? t('toolAccess.onDemand.on') : offDefault);
+      loadingOptions()
         .find(
           (option) =>
             option.textContent.trim() ===

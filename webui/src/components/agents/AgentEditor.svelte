@@ -33,6 +33,7 @@
     createDebouncedAutosave,
     useAutosaveContext,
   } from '$lib/autosave.js';
+  import AgentIdentityHeader from './AgentIdentityHeader.svelte';
   import AgentOverviewPanel from './AgentOverviewPanel.svelte';
   import AgentBehaviorPanel from './AgentBehaviorPanel.svelte';
   import AgentAccessPanel from './AgentAccessPanel.svelte';
@@ -122,14 +123,6 @@
       ? t('agents.form.submitCreate')
       : t('agents.form.submitUpdate'),
   );
-  let detailSubtitle = $derived(
-    formMode === AGENT_FORM_MODE_CREATE
-      ? t('agents.detail.newSubtitle')
-      : t('agents.detail.idValue', {
-          id: agent?.id ?? formValues.id,
-        }),
-  );
-
   // The per-field effective value + winning source from the agent payload, so an
   // empty (inherit) field can describe what it inherits. Absent for the create
   // form (no persisted agent yet) — the create modal builds its own labels.
@@ -624,18 +617,17 @@
   onsubmit={handleAgentSubmit}
 >
   <div class="agent-detail-scroll page-scroll">
-    <div class="management-header">
-      <div class="detail-top">
-        <div>
-          <h2 class="detail-heading view-header__title">
-            {formMode === AGENT_FORM_MODE_CREATE
-              ? t('agents.create')
-              : agent?.name || formValues.name || agent?.id}
-          </h2>
-          <div class="detail-sub">{detailSubtitle}</div>
-        </div>
-      </div>
-    </div>
+    <AgentIdentityHeader
+      {agent}
+      {agents}
+      {onPlacementChanged}
+      {projectOptions}
+      {projectCatalogError}
+      bind:formValues
+      {formMode}
+      {formErrors}
+      {fieldError}
+    />
     {#if errorMessage}
       <Banner variant="error" role="alert">
         {errorMessage}
@@ -647,13 +639,8 @@
 
     {#snippet overviewSection()}
       <AgentOverviewPanel
-        {agent}
-        {agents}
-        {onPlacementChanged}
         {availableModels}
         {availableConnections}
-        {projectOptions}
-        {projectCatalogError}
         {onModelDropdownOpenChange}
         bind:formValues
         {formMode}
@@ -679,6 +666,9 @@
     {/snippet}
     {#snippet accessSection()}
       <AgentAccessPanel
+        {agent}
+        {onPlacementChanged}
+        placementAgents={agents}
         agents={delegationAgents ?? agents}
         {availableTools}
         {skillCatalog}
@@ -741,13 +731,13 @@
       builtins={[
         {
           id: 'core:agent.editor.overview',
-          title: t('agents.detail.general'),
+          title: t('agents.detail.model'),
           order: 10,
           render: overviewSection,
         },
         {
           id: 'core:agent.editor.behavior',
-          title: t('agents.contextMemory'),
+          title: t('agents.personalityMemory'),
           order: 20,
           render: behaviorSection,
         },

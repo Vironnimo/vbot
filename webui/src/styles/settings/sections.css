@@ -404,22 +404,30 @@
   flex-shrink: 0;
 }
 
-/* Checkbox groups select the members of a list inside one group (Tool
-   families, an Agent's Skills and Sub-Agent targets, Project Skill
-   ceilings, Skill access). The head carries the group Checkbox (mixed when
-   partly selected), the title and a selected/total count on `--surface-2`;
-   every member is one single-line row: the Checkbox, the Mono name (an
-   identifier) and an optional short state at its end. Descriptions never
-   show inline; rows carry them in their tooltip. `.s-check-groups` flows
-   several groups through two balanced columns without splitting one. */
+/* Checkbox groups select the members of a list (Tool families, an Agent's
+   Skills, Project Skill ceilings, Skill access) as a quiet list
+   (webui/design.md -> Configuration page design requirement): a quiet head
+   with the optional group Checkbox, the title and a selected/total count,
+   then one borderless single-line row per member: the Checkbox, the name
+   and an optional short state at its end. Descriptions never show inline;
+   rows carry them in their tooltip. `.s-check-groups` is one bordered panel
+   that flows its groups through CSS columns without splitting one; a group
+   outside it is its own bordered panel. */
 .s-check-groups {
-  columns: 2;
-  column-gap: 16px;
+  columns: var(--s-check-columns, 2) var(--s-check-column-min, 240px);
+  column-gap: 14px;
+  padding: 10px 6px 0;
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--surface);
 }
 
 .s-check-groups > .s-check-group {
   display: block;
-  margin-bottom: 16px;
+  padding-bottom: 10px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
   break-inside: avoid;
 }
 
@@ -427,34 +435,48 @@
   overflow: hidden;
 }
 
+.s-group.s-check-group > * + * {
+  border-top: 0;
+}
+
 .s-check-group__head {
   display: flex;
   align-items: center;
-  gap: 10px;
-  min-height: 44px;
-  padding: 8px 14px;
-  background: var(--surface-2);
+  gap: 8px;
+  min-height: 28px;
+  padding: 2px 8px;
+}
+
+.s-group.s-check-group:not(.s-check-groups > *) > .s-check-group__head {
+  padding: 8px 14px 2px;
+}
+
+.s-check-group__head .checkbox:not(.checkbox--labelled) {
+  margin-right: 2px;
 }
 
 .s-check-group__title {
   margin: 0;
-  color: var(--text-hi);
-  font: 600 var(--fs-body-md) / 1.4 var(--font-ui);
+  color: var(--text-med);
+  font: 600 var(--fs-label-sm) / 1.4 var(--font-ui);
 }
 
 .s-check-group__count {
-  margin-left: auto;
   color: var(--text-lo);
   font: var(--fs-label-sm) var(--font-ui);
   font-variant-numeric: tabular-nums;
 }
 
-/* Rows sit inset from the group's edges, so a row's rounded hover band never
-   touches the card border; the box lines up with the head's Checkbox. */
+/* Rows sit inset from the panel's edges, so a row's rounded hover band
+   never touches the border; the box lines up with the head's Checkbox. */
 .s-check-group__rows {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  padding: 4px 6px;
+  padding: 0;
+}
+
+.s-group.s-check-group:not(.s-check-groups > *) > .s-check-group__rows {
+  padding: 0 6px 6px;
 }
 
 .s-check-group__rows[hidden] {
@@ -463,7 +485,7 @@
 
 .s-check-group__note {
   margin: 0;
-  padding: 8px;
+  padding: 4px 8px 6px;
   color: var(--text-lo);
   font-size: var(--fs-body-sm);
 }
@@ -481,8 +503,8 @@
 
 .s-check-group .s-check-row {
   align-items: center;
-  min-height: 34px;
-  padding: 6px 8px;
+  min-height: 30px;
+  padding: 4px 8px;
   border-radius: var(--r-md);
 }
 
@@ -505,6 +527,12 @@
   line-height: 1.5;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* An unselected member recedes; the selected ones carry the list. */
+.checkbox[aria-checked='false'] .s-check-row__name,
+.s-check-item:has(> .checkbox[aria-checked='false']) .s-check-row__name {
+  color: var(--text-lo);
 }
 
 /* One short state at the row end (Automatic, unavailable, via project ...). */
@@ -565,8 +593,8 @@
   flex: 1;
   align-items: center;
   min-width: 0;
-  min-height: 34px;
-  padding: 6px 8px 6px 10px;
+  min-height: 30px;
+  padding: 4px 8px 4px 10px;
   border: 0;
   border-radius: var(--r-md);
   color: inherit;

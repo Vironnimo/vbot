@@ -41,6 +41,12 @@
   // (`{ariaLabel, tooltip}`) also gets a "⋯" button at the row end that asks for the
   // same menu, shown while the row is hovered or focused (always on touch
   // screens).
+  //
+  // `layout="chips"` draws a short target set (Sub-Agent targets, Used by)
+  // as one `.cfg-row` of a `.cfg-rows` list (styles/settings/cards.css): the
+  // title, count and optional group checkbox on the left, one chip per
+  // member on the right (webui/design.md -> Configuration page design
+  // requirement). It has no inline actions, or menus.
   import { isContextMenuKey } from '../ui/contextMenu.js';
   import { tooltip } from '$lib/tooltip.js';
   import Button from '../ui/Button.svelte';
@@ -58,17 +64,14 @@
     allLabel = '',
     toggleLabel = (name) => name,
     emptyLabel = '',
-    collapsible = false,
-    open = true,
-    toggleId = undefined,
     contentId = undefined,
     groupToggle = true,
-    onOpenChange = noop,
     onToggle = noop,
     onSetAll = noop,
     onOpen = null,
     onAction = noop,
     onContextMenu = null,
+    layout = 'list',
     class: className = '',
   } = $props();
 
@@ -97,7 +100,7 @@
   // At the cursor: a card headed by the member's complete name (or its
   // display name) with the description, detail rows and why a locked member
   // cannot change; a member without details shows only a clipped name.
-  function rowTooltip(item) {
+  function rowTooltip(item, alignTo = '.s-check-row__name') {
     const text = item.detail || '';
     const rows = [
       ...(item.detailRows ?? []),
@@ -105,7 +108,7 @@
         ? [{ value: item.lockedReason }]
         : []),
     ];
-    const placement = { placement: 'pointer', alignTo: '.s-check-row__name' };
+    const placement = { placement: 'pointer', alignTo };
     if (!item.detailTitle && !text && rows.length === 0) {
       return {
         text: item.name,
@@ -175,107 +178,135 @@
   {/if}
 {/snippet}
 
-<section
-  class={['s-group', 's-check-group', className].filter(Boolean).join(' ')}
-  aria-labelledby={titleId}
->
-  <div class="s-check-group__head">
-    {#if groupToggle && changeable.length > 0}
-      <Checkbox
-        checked={groupState === 'on'}
-        indeterminate={groupState === 'mixed'}
-        ariaLabel={allLabel}
-        onChange={onSetAll}
-      />
-    {/if}
-    {#if collapsible}
-      <button
-        type="button"
-        class="agents-selection__toggle"
-        id={toggleId}
-        aria-expanded={open}
-        aria-controls={contentId}
-        onclick={() => onOpenChange(!open)}
-      >
-        <span
-          class="disclosure-chevron"
-          class:disclosure-chevron--open={open}
-          aria-hidden="true"
-        ></span>
-        <span class="s-check-group__title" id={titleId}>{title}</span>
-        <span class="s-check-group__count">
-          {selectedCount}/{items.length}
-        </span>
-      </button>
-    {:else}
+{#if layout === 'chips'}
+  <div
+    class={['cfg-row', 'agents-selection--chips', className]
+      .filter(Boolean)
+      .join(' ')}
+    role="group"
+    aria-labelledby={titleId}
+  >
+    <div class="cfg-row__label agents-selection__label">
+      {#if groupToggle && changeable.length > 1}
+        <Checkbox
+          checked={groupState === 'on'}
+          indeterminate={groupState === 'mixed'}
+          ariaLabel={allLabel}
+          onChange={onSetAll}
+        />
+      {/if}
+      <span id={titleId}>{title}</span>
+      <span class="cfg-count">{selectedCount}/{items.length}</span>
+    </div>
+    <div class="cfg-chips" id={contentId}>
+      {#if items.length === 0}
+        <span class="agents-selection__note">{emptyLabel}</span>
+      {:else if visibleItems.length === 0}
+        <span class="agents-selection__note">{t('access.noMatches')}</span>
+      {:else}
+        {#each visibleItems as item, index (item.key ?? item.name)}
+          <span
+            class="agents-selection__chip"
+            use:tooltip={rowTooltip(item, '.checkbox__label')}
+          >
+            <Checkbox
+              variant="chip"
+              checked={item.allowed}
+              locked={item.locked}
+              ariaLabel={toggleLabel(item.name, item)}
+              aria-describedby={item.state?.text ? stateId(index) : undefined}
+              onChange={(next) => onToggle(item.name, next, item)}
+            >
+              {item.name}
+              {@render memberState(item, index)}
+            </Checkbox>
+          </span>
+        {/each}
+      {/if}
+    </div>
+  </div>
+{:else}
+  <section
+    class={['s-group', 's-check-group', className].filter(Boolean).join(' ')}
+    aria-labelledby={titleId}
+  >
+    <div class="s-check-group__head">
+      {#if groupToggle && changeable.length > 0}
+        <Checkbox
+          checked={groupState === 'on'}
+          indeterminate={groupState === 'mixed'}
+          ariaLabel={allLabel}
+          onChange={onSetAll}
+        />
+      {/if}
       <h4 class="s-check-group__title" id={titleId}>{title}</h4>
       <span class="s-check-group__count">
         {selectedCount}/{items.length}
       </span>
-    {/if}
-  </div>
-  <div class="s-check-group__rows" id={contentId} hidden={collapsible && !open}>
-    {#if items.length === 0}
-      <p class="s-check-group__note">{emptyLabel}</p>
-    {:else if visibleItems.length === 0}
-      <p class="s-check-group__note">
-        {t('access.noMatches')}
-      </p>
-    {:else}
-      {#each visibleItems as item, index (item.key ?? item.name)}
-        <!-- svelte-ignore a11y_no_static_element_interactions (Right click anywhere on the row, including a locked row's disabled box; the context menu key on the row's controls is the keyboard path.) -->
-        <div
-          class="s-check-item"
-          class:s-check-item--inert={item.locked && !onOpen && !item.action}
-          use:tooltip={rowTooltip(item)}
-          oncontextmenu={rowContextMenu(item)}
-        >
-          {#if onOpen}
-            <Checkbox
-              class="s-check-item__box"
-              checked={item.allowed}
-              disabled={item.locked}
-              ariaLabel={toggleLabel(item.name, item)}
-              aria-describedby={item.state?.text ? stateId(index) : undefined}
-              onkeydown={controlKeydown(item)}
-              onChange={(next) => onToggle(item.name, next, item)}
-            />
-            <button
-              type="button"
-              class="s-check-item__open"
-              data-item-key={item.key ?? item.name}
-              onclick={() => onOpen(item)}
-              onkeydown={controlKeydown(item)}
-            >
-              {@render memberName(item)}
-            </button>
-            {@render memberState(item, index)}
-            {@render memberMenu(item)}
-          {:else}
-            <Checkbox
-              class="s-check-row"
-              checked={item.allowed}
-              disabled={item.locked}
-              ariaLabel={toggleLabel(item.name, item)}
-              aria-describedby={item.state?.text ? stateId(index) : undefined}
-              onkeydown={controlKeydown(item)}
-              onChange={(next) => onToggle(item.name, next, item)}
-            >
-              {@render memberName(item)}
-              {@render memberState(item, index)}
-            </Checkbox>
-            {#if item.action}
-              <Button
-                variant="tertiary"
-                class="s-check-item__action"
-                ariaLabel={item.action.ariaLabel || undefined}
-                onClick={() => onAction(item)}>{item.action.label}</Button
+    </div>
+    <div class="s-check-group__rows" id={contentId}>
+      {#if items.length === 0}
+        <p class="s-check-group__note">{emptyLabel}</p>
+      {:else if visibleItems.length === 0}
+        <p class="s-check-group__note">
+          {t('access.noMatches')}
+        </p>
+      {:else}
+        {#each visibleItems as item, index (item.key ?? item.name)}
+          <!-- svelte-ignore a11y_no_static_element_interactions (Right click anywhere on the row, including a locked row's disabled box; the context menu key on the row's controls is the keyboard path.) -->
+          <div
+            class="s-check-item"
+            class:s-check-item--inert={item.locked && !onOpen && !item.action}
+            use:tooltip={rowTooltip(item)}
+            oncontextmenu={rowContextMenu(item)}
+          >
+            {#if onOpen}
+              <Checkbox
+                class="s-check-item__box"
+                checked={item.allowed}
+                disabled={item.locked}
+                ariaLabel={toggleLabel(item.name, item)}
+                aria-describedby={item.state?.text ? stateId(index) : undefined}
+                onkeydown={controlKeydown(item)}
+                onChange={(next) => onToggle(item.name, next, item)}
+              />
+              <button
+                type="button"
+                class="s-check-item__open"
+                data-item-key={item.key ?? item.name}
+                onclick={() => onOpen(item)}
+                onkeydown={controlKeydown(item)}
               >
+                {@render memberName(item)}
+              </button>
+              {@render memberState(item, index)}
+              {@render memberMenu(item)}
+            {:else}
+              <Checkbox
+                class="s-check-row"
+                checked={item.allowed}
+                disabled={item.locked}
+                ariaLabel={toggleLabel(item.name, item)}
+                aria-describedby={item.state?.text ? stateId(index) : undefined}
+                onkeydown={controlKeydown(item)}
+                onChange={(next) => onToggle(item.name, next, item)}
+              >
+                {@render memberName(item)}
+                {@render memberState(item, index)}
+              </Checkbox>
+              {#if item.action}
+                <Button
+                  variant="tertiary"
+                  class="s-check-item__action"
+                  ariaLabel={item.action.ariaLabel || undefined}
+                  onClick={() => onAction(item)}>{item.action.label}</Button
+                >
+              {/if}
+              {@render memberMenu(item)}
             {/if}
-            {@render memberMenu(item)}
-          {/if}
-        </div>
-      {/each}
-    {/if}
-  </div>
-</section>
+          </div>
+        {/each}
+      {/if}
+    </div>
+  </section>
+{/if}

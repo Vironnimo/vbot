@@ -7,9 +7,8 @@ import { init, t } from '../../lib/i18n.js';
 import { rpcBackedApiMock } from './apiMock.support.js';
 import {
   rpcMock,
-  openSimpleDropdown,
-  selectSimpleOption,
-  simpleOptionLabels,
+  chooseSegment,
+  segmentLabels,
   getButton,
   getDialog,
   getButtonByAriaLabel,
@@ -145,7 +144,7 @@ describe('AgentsView behavior and access', () => {
     ];
     rpcMock.mockImplementation(createAgentsRpcMock({ agents }));
     mountedComponent = mount(AgentsView, { target: document.body });
-    await waitForElement('#agent-helper-targets-toggle');
+    await waitForElement('#agent-helper-targets');
     const access = document.getElementById('agent-detail-panel-access');
     const automatic = access.querySelector(
       '[aria-labelledby="agent-automatic-targets-label"]',
@@ -156,7 +155,6 @@ describe('AgentsView behavior and access', () => {
     expect(access.textContent).not.toContain('orphan');
     const helperToggle = getButtonByAriaLabel('Toggle agent helper');
     expect(helperToggle.getAttribute('aria-checked')).toBe('false');
-    document.getElementById('agent-helper-targets-toggle').click();
     vi.useFakeTimers();
     helperToggle.click();
     flushSync();
@@ -245,15 +243,14 @@ describe('AgentsView behavior and access', () => {
 
     mountedComponent = mount(AgentsView, { target: document.body });
     flushSync();
-    await waitForElement('button#agent-memory-prompt-mode');
+    await waitForElement('#agent-memory-prompt-mode [role="radio"]');
 
-    openSimpleDropdown('agent-memory-prompt-mode');
-    const modeLabel = (mode) => t(`agents.form.memoryPromptModeOption.${mode}`);
-    expect(simpleOptionLabels('agent-memory-prompt-mode')).toEqual(
-      ['off', 'agent', 'agent_user'].map(modeLabel),
+    const modeLabel = (mode) => t(`agents.form.memoryModeShort.${mode}`);
+    expect(segmentLabels('agent-memory-prompt-mode')).toEqual(
+      ['agent_user', 'agent', 'off'].map(modeLabel),
     );
 
-    selectSimpleOption('agent-memory-prompt-mode', modeLabel('agent'));
+    chooseSegment('agent-memory-prompt-mode', modeLabel('agent'));
     // An Agent saved before the switch existed has the Librarian on.
     const librarianToggle = document.body.querySelector(
       '.agents-view__librarian-toggle',
@@ -408,7 +405,7 @@ describe('AgentsView behavior and access', () => {
     flushSync();
     await waitForElement('button[aria-label="Use an Agent Policy"]');
 
-    const group = document.querySelector('.agents-view__memory-group');
+    const group = document.getElementById('agent-detail-panel-behavior');
     expect(
       group.querySelector('[data-testid="agent-compaction-editor"]'),
     ).toBeNull();
@@ -502,7 +499,7 @@ describe('AgentsView behavior and access', () => {
     });
   });
 
-  it('leads Access with the permission profile, then closed Tools, Skills and Sub-Agents with their counts', async () => {
+  it('leads Access with the permission profile, then Tools, Skills and Sub-Agents under their toolbars', async () => {
     rpcMock.mockImplementation(
       createAgentsRpcMock({
         agents: [baseAgent(), { ...baseAgent(), id: 'worker' }],
@@ -518,7 +515,7 @@ describe('AgentsView behavior and access', () => {
     expect(body.firstElementChild.matches('[data-permission-profile]')).toBe(
       true,
     );
-    const parts = Array.from(body.querySelectorAll('.agents-access-part'));
+    const parts = Array.from(body.querySelectorAll('.agents-access-list'));
     expect(parts).toHaveLength(3);
     expect(parts[0].contains(toolAccessToggle('subagent'))).toBe(true);
     expect(
@@ -527,18 +524,20 @@ describe('AgentsView behavior and access', () => {
     expect(parts[2].contains(getButtonByAriaLabel('Toggle agent worker'))).toBe(
       true,
     );
-    for (const part of parts) {
-      expect(part.querySelector('.s-part__body').hidden).toBe(true);
-    }
-    expect(parts[2].querySelector('.s-part__meta').textContent).toBe(
+    expect(
+      parts.map((part) =>
+        part
+          .querySelector('.cfg-toolbar__title')
+          .childNodes[0].textContent.trim(),
+      ),
+    ).toEqual([
+      t('agents.form.toolAccess'),
+      t('agents.form.skills'),
+      t('agents.form.subagentTargets'),
+    ]);
+    expect(parts[2].querySelector('.cfg-toolbar .cfg-count').textContent).toBe(
       t('toolAccess.selectionCount', { enabled: 1, total: 1 }),
     );
-
-    const toggle = parts[0].querySelector('.s-part__toggle');
-    toggle.click();
-    flushSync();
-    expect(toggle.getAttribute('aria-expanded')).toBe('true');
-    expect(parts[0].querySelector('.s-part__body').hidden).toBe(false);
   });
 
   it('hides Sub-Agent settings when neither Sub-Agent tool is allowed', async () => {
@@ -557,7 +556,7 @@ describe('AgentsView behavior and access', () => {
     mountedComponent = mount(AgentsView, { target: document.body });
     const accessSections = () =>
       document.body.querySelectorAll(
-        '#agent-detail-panel-access .agents-access-part',
+        '#agent-detail-panel-access .agents-access-list',
       );
     await waitForCondition(() => accessSections().length === 2, 100);
 
@@ -673,28 +672,23 @@ describe('AgentsView behavior and access', () => {
     },
   );
 
-  it('starts Project Agents collapsed and keeps their full selection count through filtering and toggles', async () => {
+  it('keeps the full Project Agent selection count through filtering and toggles', async () => {
     rpcMock.mockImplementation(
       createAgentsRpcMock(agentGroupsFixture(['worker', 'builder@vbot'])),
     );
     mountedComponent = mount(AgentsView, { target: document.body });
     await waitForText('builder@demo');
-    const disclosure = document.getElementById('agent-project-targets-toggle');
+    const count = document.querySelector(
+      '[aria-labelledby="agent-project-targets-label"] .cfg-count',
+    );
     const content = document.getElementById('agent-project-targets');
-    expect(disclosure.getAttribute('aria-expanded')).toBe('false');
-    expect(disclosure.textContent).toContain('1/2');
-    expect(content.hidden).toBe(true);
+    expect(count.textContent).toContain('1/2');
     expect(
       document
-        .querySelector(
-          'section[aria-labelledby="agent-identity-targets-label"]',
-        )
+        .querySelector('[aria-labelledby="agent-identity-targets-label"]')
         .contains(getButtonByAriaLabel('Toggle agent builder@vbot')),
     ).toBe(false);
 
-    disclosure.click();
-    flushSync();
-    expect(content.hidden).toBe(false);
     const search = document.querySelector(
       '#agent-detail-panel-access input[type="search"][aria-label="Filter Agents"]',
     );
@@ -703,15 +697,11 @@ describe('AgentsView behavior and access', () => {
     search.dispatchEvent(new Event('input', { bubbles: true }));
     flushSync();
     expect(content.querySelectorAll('[role="checkbox"]')).toHaveLength(1);
-    expect(disclosure.textContent).toContain('1/2');
+    expect(count.textContent).toContain('1/2');
     vi.useFakeTimers();
     getButtonByAriaLabel('Toggle agent builder@demo').click();
     flushSync();
-    expect(disclosure.textContent).toContain('2/2');
-    disclosure.click();
-    flushSync();
-    expect(content.hidden).toBe(true);
-    expect(disclosure.textContent).toContain('2/2');
+    expect(count.textContent).toContain('2/2');
     await advanceAutosave();
     expect(getAgentUpdateCalls()[0][1].tools.subagent.allowed_agents).toEqual([
       'worker',
@@ -729,7 +719,7 @@ describe('AgentsView behavior and access', () => {
     mountedComponent = mount(AgentsView, { target: document.body });
     await waitForText('builder@demo');
     const identity = document.querySelector(
-      'section[aria-labelledby="agent-identity-targets-label"]',
+      '[aria-labelledby="agent-identity-targets-label"]',
     );
     const project = document.getElementById('agent-project-targets');
     expect(
@@ -739,7 +729,9 @@ describe('AgentsView behavior and access', () => {
       project.contains(getButtonByAriaLabel('Toggle agent missing@retired')),
     ).toBe(true);
     expect(
-      document.getElementById('agent-project-targets-toggle').textContent,
+      document.querySelector(
+        '[aria-labelledby="agent-project-targets-label"] .cfg-count',
+      ).textContent,
     ).toContain('1/3');
     vi.useFakeTimers();
     // The mixed Identity group selects everything first, then clears.

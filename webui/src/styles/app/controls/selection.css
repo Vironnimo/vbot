@@ -98,9 +98,12 @@
   }
 }
 
-/* Checkbox primitive (`components/ui/Checkbox.svelte`): a 16px box that
-   takes the accent fill when checked or mixed. Used where the user selects
-   members of a list; a labelled checkbox makes its whole row the target. */
+/* Checkbox primitive (`components/ui/Checkbox.svelte`): a 16px box used
+   where the user selects members of a list; a labelled checkbox makes its
+   whole row the target. Selection is neutral (webui/design.md ->
+   Configuration page design requirement): a checked or mixed box fills
+   with `--text-med` behind a dark mark, an unchecked one stays a hollow
+   box. The chip variant draws a member of a short target set as a pill. */
 .checkbox {
   display: inline-flex;
   flex-shrink: 0;
@@ -130,7 +133,7 @@
   place-items: center;
   border: 1.5px solid color-mix(in srgb, var(--text-lo) 70%, transparent);
   border-radius: 4px;
-  background: var(--field-surface);
+  background: transparent;
   transition:
     background 120ms ease,
     border-color 120ms ease;
@@ -140,7 +143,7 @@
   width: 12px;
   height: 12px;
   fill: none;
-  stroke: var(--on-accent);
+  stroke: var(--surface);
   stroke-linecap: round;
   stroke-linejoin: round;
   stroke-width: 2.2;
@@ -148,8 +151,8 @@
 
 .checkbox[aria-checked='true'] .checkbox__box,
 .checkbox[aria-checked='mixed'] .checkbox__box {
-  border-color: var(--accent);
-  background: var(--accent);
+  border-color: var(--text-med);
+  background: var(--text-med);
 }
 
 .checkbox:hover:not(:disabled)[aria-checked='false'] .checkbox__box {
@@ -158,8 +161,19 @@
 
 .checkbox:hover:not(:disabled)[aria-checked='true'] .checkbox__box,
 .checkbox:hover:not(:disabled)[aria-checked='mixed'] .checkbox__box {
-  border-color: color-mix(in srgb, var(--accent) 88%, white);
-  background: color-mix(in srgb, var(--accent) 88%, white);
+  border-color: var(--text-hi);
+  background: var(--text-hi);
+}
+
+/* A selected fixed grant shows a lock in place of the box. */
+.checkbox--locked[aria-checked='true'] .checkbox__box {
+  border-color: transparent;
+  background: transparent;
+}
+
+.checkbox--locked .checkbox__box svg.checkbox__lock {
+  stroke: var(--text-lo);
+  stroke-width: 1.5;
 }
 
 .checkbox:focus-visible {
@@ -178,7 +192,7 @@
   cursor: default;
 }
 
-.checkbox:disabled .checkbox__box {
+.checkbox:disabled:not(.checkbox--locked) .checkbox__box {
   opacity: 0.45;
 }
 
@@ -190,14 +204,69 @@
   min-width: 0;
 }
 
+/* Chip: a pill with the mark before the name. Selected chips are solid
+   `--surface-3` with bright text; unselected ones a dashed outline with
+   receding text and a plus; locked ones keep their look without a hover. */
+.checkbox--chip {
+  gap: 6px;
+  min-height: 28px;
+  padding: 3px 11px 3px 8px;
+  border: 1px dashed var(--border-2);
+  border-radius: 999px;
+  color: var(--text-lo);
+  font-size: var(--fs-body-sm);
+  line-height: 1.4;
+}
+
+.checkbox--chip.checkbox--labelled {
+  display: inline-flex;
+  width: auto;
+  max-width: 100%;
+}
+
+.checkbox--chip .checkbox__box,
+.checkbox--chip[aria-checked='true'] .checkbox__box,
+.checkbox--chip:hover:not(:disabled) .checkbox__box {
+  width: 12px;
+  height: 12px;
+  border: 0;
+  background: transparent;
+}
+
+.checkbox--chip .checkbox__box svg {
+  width: 12px;
+  height: 12px;
+  stroke: currentColor;
+  stroke-width: 1.8;
+}
+
+.checkbox--chip[aria-checked='true'] {
+  border-style: solid;
+  border-color: var(--border-2);
+  background: var(--surface-3);
+  color: var(--text-hi);
+}
+
+.checkbox--chip:hover:not(:disabled) {
+  color: var(--text-hi);
+}
+
+.checkbox--chip:disabled:not(.checkbox--locked) {
+  opacity: 0.55;
+}
+
+.checkbox--chip.checkbox--labelled:focus-visible {
+  box-shadow: var(--focus-ring);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .checkbox__box {
     transition: none;
   }
 }
 
-/* Radio buttons: drawn in the Checkbox language (a 16px ring that fills with
-   the accent and shows a dark center when chosen) instead of the browser's own
+/* Radio buttons: drawn in the Checkbox language (a 16px ring that fills
+   with `--text-med` and shows a dark center when chosen) instead of the browser's own
    control, so a choice between a few options reads like the app's other
    selection controls. */
 input[type='radio'] {
@@ -221,7 +290,7 @@ input[type='radio']::before {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--on-accent);
+  background: var(--surface);
   content: '';
   transform: scale(0);
   transition: transform 120ms ease;
@@ -232,8 +301,8 @@ input[type='radio']:hover:not(:disabled) {
 }
 
 input[type='radio']:checked {
-  border-color: var(--accent);
-  background: var(--accent);
+  border-color: var(--text-med);
+  background: var(--text-med);
 }
 
 input[type='radio']:checked::before {
@@ -248,4 +317,75 @@ input[type='radio']:focus-visible {
 input[type='radio']:disabled {
   cursor: default;
   opacity: 0.5;
+}
+
+/* Segmented control (`ui/SegmentedControl.svelte`): equal, centered
+   segments in one track; the chosen one is a neutral raised surface. */
+.segmented {
+  display: inline-flex;
+  max-width: 100%;
+  gap: 2px;
+  padding: 3px;
+  overflow-x: auto;
+  border: 1px solid var(--border-2);
+  border-radius: 7px;
+  background: var(--field-surface);
+  scrollbar-width: none;
+}
+
+/* A filled control wraps its options onto more lines on a narrow screen
+   instead of hiding them behind a scroll. */
+.segmented--fill {
+  display: flex;
+  flex-wrap: wrap;
+  width: 100%;
+}
+
+.segmented__option {
+  min-height: 26px;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 5px;
+  color: var(--text-med);
+  background: transparent;
+  font: 500 var(--fs-label-sm) / 1.3 var(--font-ui);
+  text-align: center;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.segmented--fill .segmented__option {
+  flex: 1 1 0;
+  min-width: max-content;
+}
+
+.segmented__option:hover:not(:disabled) {
+  color: var(--text-hi);
+}
+
+.segmented__option[aria-checked='true'] {
+  color: var(--text-hi);
+  background: var(--selected-surface);
+  box-shadow: inset 0 0 0 1px var(--border-2);
+}
+
+.segmented__option:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.segmented__option:disabled {
+  color: var(--text-faint);
+  cursor: default;
+}
+
+.segmented--sm {
+  padding: 2px;
+  border-radius: 6px;
+}
+
+.segmented--sm .segmented__option {
+  min-height: 22px;
+  padding: 2px 9px;
+  font-size: var(--fs-mono-xs);
 }
