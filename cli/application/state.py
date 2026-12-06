@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import os
@@ -435,6 +436,8 @@ def exclusive(
                 acquire_file_lock(handle.fileno())
                 break
             except OSError as exc:
+                if exc.errno not in {errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK}:
+                    raise
                 if time.monotonic() >= deadline:
                     raise ApplicationError(busy_message) from exc
                 time.sleep(0.1)
@@ -469,6 +472,7 @@ class Operation:
     reviewed_version_id: str | None = None
     candidate_manifest_sha256: str | None = None
     candidate_receipt_sha256: str | None = None
+    candidate_notes_expected: bool = False
     rollback: bool = False
     rollback_source: str | None = None
     restore_snapshot: str | None = None
@@ -488,6 +492,7 @@ class Operation:
         labels["reviewed_version_id"] = value.pop("reviewed_version_id")
         labels["candidate_manifest_sha256"] = value.pop("candidate_manifest_sha256")
         labels["candidate_receipt_sha256"] = value.pop("candidate_receipt_sha256")
+        labels["candidate_notes_expected"] = value.pop("candidate_notes_expected")
         write_json(contained(install.root, f"operations/details/{safe_id(self.id)}.json"), labels)
         # Ordinary updates retain the original record shape. Explicit switches
         # also mark their target intent in the root record's schema version.
@@ -628,7 +633,7 @@ def load_operation(install: Installation, operation_id: str) -> Operation:
             if not isinstance(release_version, str):
                 raise ApplicationError("Invalid selected release version")
             value["release_version"] = normalize_release_version(release_version)
-        for name in ("rollback", "data_restore_started"):
+        for name in ("rollback", "data_restore_started", "candidate_notes_expected"):
             if name in labels:
                 if type(labels[name]) is not bool:
                     raise ApplicationError("Invalid version switching policy")

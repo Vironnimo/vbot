@@ -13,6 +13,7 @@ from cli.application import update_checkpoints, worker
 from cli.application.state import Installation, Operation, exclusive, load_operation
 from core.database import DatabaseCorruptError, DatabaseUnavailableError, update_rollback
 from core.database import _update_finalization as finalization
+from core.database._update_checkpoint import raw_update_checkpoint_path
 from core.database._update_checkpoint_health import record_checkpoint_verification_failure
 from core.database.snapshots import read_manifest, snapshot_root
 from core.utils.server_control import offline_data_change
@@ -184,8 +185,9 @@ def test_recovery_keeps_capture_identity_and_dispatches_with_its_source_version(
     monkeypatch.setattr(
         update_checkpoints, "worker_identity_alive", lambda pid, _started: pid == 23456
     )
+    retried_legacy: set[str] = set()
     # The capture was published before the operation's phase and its pointer.
-    assert update_checkpoints.resume_pending_checkpoints(install)
+    assert update_checkpoints.resume_pending_checkpoints(install, retried_legacy)
     assert launched == []
     operation.phase = "activating"
     operation.candidate_version = "rel_new"
@@ -194,14 +196,30 @@ def test_recovery_keeps_capture_identity_and_dispatches_with_its_source_version(
     record_checkpoint_verification_failure(
         data_dir, snapshot.snapshot_id, DatabaseCorruptError("bad hash")
     )
-    assert not update_checkpoints.resume_pending_checkpoints(install)
+    assert not update_checkpoints.resume_pending_checkpoints(install, retried_legacy)
     assert launched == []
     record_checkpoint_verification_failure(
         data_dir, snapshot.snapshot_id, DatabaseUnavailableError("offline")
     )
-    assert update_checkpoints.resume_pending_checkpoints(install)
-    assert update_checkpoints.resume_pending_checkpoints(install)
+    assert update_checkpoints.resume_pending_checkpoints(install, retried_legacy)
+    assert update_checkpoints.resume_pending_checkpoints(install, retried_legacy)
     assert launched == [(["--finalize-checkpoint", operation.id], "rel_old")]
+    assert not retried_legacy
+
+    # An older retained source uses the same code for a missing database and
+    # an unavailable disk. Give it one real retry on each normal startup.
+    failure_path = raw_update_checkpoint_path(data_dir, snapshot.snapshot_id) / "verification.json"
+    failure = json.loads(failure_path.read_text(encoding="utf-8"))
+    del failure["retry"]
+    failure_path.write_text(json.dumps(failure), encoding="utf-8")
+    assert update_checkpoints.resume_pending_checkpoints(install, retried_legacy)
+    assert not retried_legacy  # An already running worker did not use the retry.
+    monkeypatch.setattr(update_checkpoints, "worker_identity_alive", lambda *_: False)
+    assert update_checkpoints.resume_pending_checkpoints(install, retried_legacy)
+    assert not update_checkpoints.resume_pending_checkpoints(install, retried_legacy)
+    assert len(launched) == 2
+    assert update_checkpoints.resume_pending_checkpoints(install, set())
+    assert len(launched) == 3
     assert worker.recover_interrupted(install, operation)
     recorded = load_operation(install, operation.id)
     assert recorded.phase == "rolled_back"

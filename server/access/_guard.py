@@ -87,17 +87,25 @@ class AccessGuard:
     """
 
     def __init__(
-        self, app: Any, *, service: AccessService, file_delivery: FileDelivery | None = None
+        self,
+        app: Any,
+        *,
+        service: AccessService,
+        file_delivery: FileDelivery | None = None,
+        listener_ready: asyncio.Event | None = None,
     ) -> None:
         self._app = app
         self._service = service
         self._file_delivery = file_delivery
+        self._listener_ready = listener_ready
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         scope_type = scope.get("type")
         if scope_type not in {"http", "websocket"}:
             await self._app(scope, receive, send)
             return
+        if self._listener_ready is not None:
+            await self._listener_ready.wait()
         service = self._service
         path = str(scope.get("path") or "")
         route = classify_route(str(scope_type), str(scope.get("method") or ""), path)

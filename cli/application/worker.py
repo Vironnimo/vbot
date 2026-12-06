@@ -691,6 +691,7 @@ def _execute(
         )
         return
     if not operation.restart:
+        operation.candidate_notes_expected = verification.notes_expected
         operation.candidate_receipt_sha256 = save_receipt(
             install.root, MANUAL_RECEIPT, verification.receipt
         )

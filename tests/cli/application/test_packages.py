@@ -22,7 +22,7 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from cli.application import _ntfs_revision, dependencies, packages, worker
+from cli.application import _ntfs_revision, availability, command, dependencies, packages, worker
 from cli.application._payload_receipt import PayloadReceipt
 from cli.application.packages import (
     RELEASE_IDENTITY_ASSET,
@@ -41,6 +41,7 @@ from cli.application.state import (
     load_operation,
     package_name,
 )
+from cli.parser import parse_args
 from core.access.config import access_config
 from tests.directory_links import cloud_placeholder_status, link_directory
 
@@ -476,6 +477,49 @@ def test_prepared_manifest_is_bound_to_the_exact_signed_bytes(tmp_path: Path) ->
         stage_package(install, archive, verification=ActivationVerification())
     with pytest.raises(ApplicationError, match="manifest changed"):
         stage_package(install, install.version(_VERSION), verification=verified)
+
+
+def test_prepared_activation_keeps_the_advertised_notice_requirement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = _archive(
+        tmp_path / "old.zip", shape="desktop-client", version="rel_old", release_version="1.0.0"
+    )
+    new = _archive(
+        tmp_path / "new.zip", shape="desktop-client", channel="release", release_version="1.0.1"
+    )
+    public_key = _sign(new, Ed25519PrivateKey.generate())
+    install = _install(tmp_path / "install", shape="desktop-client", public_key=public_key)
+    stage_package(install, old, local=True)
+    install.activate("rel_old")
+    identity = {
+        "schema_version": 1,
+        "version_id": _VERSION,
+        "version": "1.0.1",
+        "channel": "release",
+        "assets": {"vbot-changelog.json": "a" * 64},
+    }
+    (tmp_path / RELEASE_IDENTITY_ASSET).write_text(json.dumps(identity), encoding="utf-8")
+    monkeypatch.setattr(worker, "download_release", lambda *_a, **_kw: new)
+    monkeypatch.setattr(dependencies, "prepare_for_version", lambda *_a: None)
+    monkeypatch.setattr(command, "discover", lambda: install)
+    pending = Operation("upd_prepare", previous_version="rel_old", restart=False)
+    worker.execute(install, pending)
+    assert load_operation(install, pending.id).phase == "prepared"
+    activate = parse_args(["update", "activate", pending.id])
+
+    # The activation reads the recorded operation in a separate invocation.
+    with pytest.raises(ApplicationError, match="missing its advertised release notes"):
+        command.dispatch(activate)
+    monkeypatch.setattr(
+        availability,
+        "_check_channel",
+        lambda *_a, **_kw: ({"version_id": "rel_other", "version": "1.0.2"}, []),
+    )
+    assert availability.check(install).offered_label == "1.0.2"
+    with pytest.raises(ApplicationError, match="missing its advertised release notes"):
+        command.dispatch(activate)
+    assert install.version().name == "rel_old"
 
 
 def test_manual_preparation_binds_activation_and_recovery_to_the_same_manifest(

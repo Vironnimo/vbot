@@ -534,6 +534,7 @@ def _dispatch_installed(
         prepared_version: str | None = None
         prepared_manifest_sha256: str | None = None
         prepared_receipt_sha256: str | None = None
+        prepared_notes_expected = False
         release_version = (
             args.update_action if args.update_action not in {None, "status", "activate"} else None
         )
@@ -544,6 +545,7 @@ def _dispatch_installed(
             prepared_version = prepared.candidate_version
             prepared_manifest_sha256 = prepared.candidate_manifest_sha256
             prepared_receipt_sha256 = prepared.candidate_receipt_sha256
+            prepared_notes_expected = prepared.candidate_notes_expected
             release_version = prepared.release_version
         elif args.package:
             package = Path(args.package)
@@ -560,6 +562,7 @@ def _dispatch_installed(
                 selected=release_version,
                 prepared=prepared_version,
                 prepared_manifest_sha256=prepared_manifest_sha256,
+                prepared_notes_expected=prepared_notes_expected,
                 activation=not args.no_restart,
             )
             if reviewed is not None:

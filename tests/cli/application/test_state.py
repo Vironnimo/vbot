@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import sys
@@ -310,6 +311,19 @@ def test_protocol_one_preserves_legacy_upgrades_but_requires_supported_switch_de
             load_operation(install, operation.id)
     else:
         assert load_operation(install, operation.id) == operation
+
+
+def test_lock_io_failure_is_reported_immediately(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    failure = OSError(errno.EIO, "test lock storage failure")
+
+    def fail(_descriptor: int) -> None:
+        raise failure
+
+    monkeypatch.setattr(state, "acquire_file_lock", fail)
+    monkeypatch.setattr(state.time, "sleep", lambda _: pytest.fail("retried an I/O failure"))
+    with pytest.raises(OSError) as raised, exclusive(tmp_path, timeout=5):
+        pytest.fail("acquired a broken lock")
+    assert raised.value is failure
 
 
 def test_os_lock_rejects_an_overlapping_operation(tmp_path: Path):

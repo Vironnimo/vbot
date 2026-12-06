@@ -23,12 +23,14 @@ from core.database import (
 from core.database import _update_finalization as finalization
 from core.database._staging import snapshot_staging_path
 from core.database._update_checkpoint import raw_update_checkpoint_path, raw_update_work_root
+from core.database.errors import DatabaseSchemaMismatchError
 from core.database.marker import operation_lock
 from core.database.snapshots import (
     read_verified_manifest,
     release_snapshot_retention,
     remove_interrupted_staging,
 )
+from core.database.spec import SnapshotFacts
 from core.database.update_rollback import UpdateSnapshot, capture_update_checkpoint
 from tests.core.database.database_test_support import (
     add_note,
@@ -110,19 +112,31 @@ def test_finalization_compacts_captured_data_while_live_data_stays_available(
     )
 
 
-@pytest.mark.parametrize("damaged_member", ["database", "documents"])
+@pytest.mark.parametrize("damaged_member", ["database", "documents", "missing", "schema"])
 def test_a_damaged_capture_never_becomes_a_verified_snapshot(
     data_dir: Path, damaged_member: str
 ) -> None:
     captured = _capture(data_dir)
     raw = raw_update_checkpoint_path(data_dir, captured.snapshot_id)
-    file = raw / ("notes.db" if damaged_member == "database" else "documents/settings.json")
-    with file.open("r+b") as output:
-        output.write(b"changed")
+    spec = notes_spec(data_dir)
+    if damaged_member == "missing":
+        (raw / "notes.db").unlink()
+    elif damaged_member == "schema":
+        spec = notes_spec(
+            data_dir, snapshot_facts=SnapshotFacts({"count": "SELECT count(*) FROM absent"})
+        )
+    else:
+        file = raw / ("notes.db" if damaged_member == "database" else "documents/settings.json")
+        with file.open("r+b") as output:
+            output.write(b"changed")
 
-    with pytest.raises(DatabaseCorruptError):
-        finalization.finalize_update_snapshot(data_dir, captured.snapshot_id)
+    with pytest.raises(
+        DatabaseSchemaMismatchError if damaged_member == "schema" else DatabaseCorruptError
+    ):
+        finalization.finalize_update_snapshot(data_dir, captured.snapshot_id, specs=(spec,))
 
+    [pending] = data_store_status(data_dir)["snapshot_health"]["pending_update_checkpoints"]
+    assert pending["code"] == "integrity_check_failed"
     assert raw.is_dir()
     assert not (snapshot_root(data_dir) / captured.snapshot_id).exists()
 

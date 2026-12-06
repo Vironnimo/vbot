@@ -196,6 +196,7 @@ def create_app(
     shutdown_token: str | None = None,
     request_shutdown: Callable[[str], None] | None = None,
     shutdown_event: asyncio.Event | None = None,
+    listener_ready: asyncio.Event | None = None,
     request_restart: Callable[[], None] | None = None,
     cli_launchers: CliLaunchers = NO_CLI_LAUNCHERS,
     safe_startup_mode: Literal["verification", "test"] | None = None,
@@ -436,7 +437,12 @@ def create_app(
         allow_same_origin_ip=resolved_server_bind["listen_host"] in {"0.0.0.0", "::"},
     )
     # Added last, so it runs first: before the Origin guard and routing.
-    app.add_middleware(AccessGuard, service=access_service, file_delivery=file_delivery)
+    app.add_middleware(
+        AccessGuard,
+        service=access_service,
+        file_delivery=file_delivery,
+        listener_ready=listener_ready,
+    )
     register_access_routes(app, access_service)
     register_webhook_routes(app, access_service)
     register_input_routes(app, access_service)

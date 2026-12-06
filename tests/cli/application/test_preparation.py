@@ -198,13 +198,15 @@ def test_newer_offer_retires_the_previous_candidate_and_empty_offer_settles(
     assert list((install.root / "staging").glob("retired-*")) == []
 
 
-def test_scheduling_failure_is_logged_once_until_dispatch_recovers(
+@pytest.mark.parametrize("offer", ["rel_candidate", None])
+def test_scheduling_failure_is_logged_once_until_a_healthy_observation(
+    offer: str | None,
     install: Installation,
     spawned: list[str],
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    checked = _publish(install, monkeypatch, "rel_candidate")
+    checked = _publish(install, monkeypatch, offer)
     caplog.set_level("INFO", logger="vbot.application.preparation")
 
     def unreadable(_root):
@@ -215,9 +217,12 @@ def test_scheduling_failure_is_logged_once_until_dispatch_recovers(
         preparation.schedule(install, checked)
         preparation.schedule(install, checked)
     preparation.schedule(install, checked)
-    assert len(spawned) == 1
+    assert len(spawned) == int(offer is not None)
+    with monkeypatch.context() as fault:
+        fault.setattr(preparation, "load_installation", unreadable)
+        preparation.schedule(install, checked)
     records = [line for line in caplog.records if line.name == "vbot.application.preparation"]
-    assert [line.levelname for line in records] == ["WARNING", "INFO"]
+    assert [line.levelname for line in records] == ["WARNING", "INFO", "WARNING"]
     assert "test installation unreadable" in records[0].message
     assert "recovered" in records[1].message
 
@@ -306,8 +311,9 @@ def test_prepared_manifest_must_match_the_manifest_verified_during_download(
     assert install.version().name == "rel_candidate"
 
 
+@pytest.mark.parametrize("bundled", [True, False])
 def test_review_waits_for_verified_notices_when_the_advertised_asset_failed(
-    install: Installation, spawned: list[str], monkeypatch: pytest.MonkeyPatch
+    install: Installation, spawned: list[str], monkeypatch: pytest.MonkeyPatch, bundled: bool
 ) -> None:
     identity = {
         "version_id": "rel_candidate",
@@ -347,6 +353,8 @@ def test_review_waits_for_verified_notices_when_the_advertised_asset_failed(
 
     def stage(current: Installation, _archive_path: Path, **_kwargs) -> str:
         candidate = _write_release(current, "rel_candidate", "1.0.1")
+        if not bundled:
+            return candidate.name
         notes = f"# v1.0.1 - 2026-11-20\n\n## Before you update\n\n{warning}\n".encode()
         member = "app/changelog/1.0.1.md"
         (candidate / member).parent.mkdir(parents=True)
@@ -364,6 +372,12 @@ def test_review_waits_for_verified_notices_when_the_advertised_asset_failed(
     monkeypatch.setattr(preparation, "stage_package", stage)
     preparation.schedule(install, checked)
     preparation.run(install, spawned[0])
+
+    if not bundled:
+        assert not preparation.ready(install, "rel_candidate")
+        with pytest.raises(ApplicationError, match="notices could not be verified"):
+            availability.review(install, offered="rel_candidate")
+        return
 
     notes, offered = availability.review(install, offered="rel_candidate")
     assert offered == "rel_candidate" and warning in changelog.pre_update_text(notes)
