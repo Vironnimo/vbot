@@ -454,12 +454,51 @@ def test_wire_media_support_follows_the_routed_wire() -> None:
 
     listed = go_adapter(listed_model)
     assert listed.wire_media_support("messages") == {"image/jpeg", "image/png", "image/webp"}
-    # The Responses codec only carries images on Go, even when the Model accepts PDFs.
+    # The default Go Responses profile admits images even when the catalog also lists PDFs.
     assert listed.wire_media_support("responses") == {"image/jpeg", "image/png"}
     gemini_images = {
         mime for mime in adapter.wire_media_support(GEMINI_MODEL) if mime.startswith("image/")
     }
     assert listed.wire_media_support("generate-content") == gemini_images | {"video/mp4"}
+
+
+@pytest.mark.asyncio
+async def test_savant_responses_estimates_and_sends_the_pdf() -> None:
+    adapter, _, config = bundled_go()
+    model_id = "subq-savant-1.4-free"
+    document = {
+        "type": "document",
+        "filename": "note.pdf",
+        "media_type": "application/pdf",
+        "base64": "JVBERi0=",
+    }
+    messages: list[dict[str, Any]] = [{"role": "user", "content": [document]}]
+
+    try:
+        assert adapter.wire_media_support(model_id) == {
+            "image/png",
+            "image/jpeg",
+            "image/webp",
+            "application/pdf",
+        }
+        assert adapter.estimate_request_input_tokens(messages, model_id=model_id) > 0
+        with respx.mock:
+            url = adapter.openai_compatible_base_url(config.base_url) + "/responses"
+            route = respx.post(url).mock(
+                return_value=success_response("responses", streaming=False)
+            )
+            await adapter.send(messages, model_id=model_id, thinking_effort="none")
+        body = json.loads(route.calls.last.request.content)
+        assert body["reasoning"]["effort"] == "low"
+        assert body["input"][0]["content"] == [
+            {
+                "type": "input_file",
+                "filename": "note.pdf",
+                "file_data": "data:application/pdf;base64,JVBERi0=",
+            }
+        ]
+    finally:
+        await adapter.aclose()
 
 
 _CHAT_SHAPE = {"choices": [{"message": {"role": "assistant", "content": "chat wire"}}]}

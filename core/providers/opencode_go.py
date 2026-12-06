@@ -17,6 +17,7 @@ from core.providers._opencode_session import (
     OpenCodeSessionRouting,
 )
 from core.providers._responses_profile import (
+    RESPONSES_DOCUMENT_TYPES,
     RESPONSES_REASONING_FIELDS,
     profile_responses_policy,
     take_reasoning_renderer,
@@ -327,13 +328,13 @@ class OpenCodeGoAdapter(OpenCodeSessionRouting, OpenAICompatibleAdapter):
                 messages, model_id=model_id, tools=tools
             )
         if protocol == "responses":
+            profile = self.wire_profile(model_id)
             return estimate_responses_input_tokens(
                 [dict(message) for message in messages],
                 model_id=model_id,
                 tools=tools,
-                policy=profile_responses_policy(
-                    self.wire_profile(model_id), self._catalog_model(model_id)
-                ),
+                policy=profile_responses_policy(profile, self._catalog_model(model_id)),
+                document_media_types=profile.media.types & RESPONSES_DOCUMENT_TYPES,
             )
         if protocol == "messages":
             return self._messages.estimate_request_input_tokens(
@@ -479,6 +480,7 @@ class OpenCodeGoAdapter(OpenCodeSessionRouting, OpenAICompatibleAdapter):
             model_id=model_id,
             policy=profile_responses_policy(profile, self._catalog_model(model_id)),
             stream=stream,
+            document_media_types=profile.media.types & RESPONSES_DOCUMENT_TYPES,
             reasoning_renderer=reasoning_renderer,
             output_limit=lambda request_kwargs: self._apply_model_output_limit(
                 request_kwargs, model_id, messages

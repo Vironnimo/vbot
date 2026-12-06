@@ -303,6 +303,7 @@ def test_opencode_go_current_endpoint_profiles_load(registry: ModelRegistry) -> 
             "gpt-6-luna",
             "muse-spark-1.2-contributor",
             "muse-spark-1.3-contributor",
+            "subq-savant-1.4-free",
         ),
         "gemini": ("gemini-4-argon",),
         "chat_completions": (
@@ -323,6 +324,7 @@ def test_opencode_go_current_endpoint_profiles_load(registry: ModelRegistry) -> 
             "hy4",
             "hy3",
             "minimax-m3.1-flash",
+            "minimax-m4",
             "step-5",
         ),
         "messages": (
@@ -405,7 +407,7 @@ _FIVE_LEVELS = (True, "levels", ("low", "medium", "high", "xhigh", "max"))
             {
                 "name": "MiniMax M3.1 Flash",
                 "context_window": 1_000_000,
-                "max_output_tokens": 512_000,
+                "max_output_tokens": 524_288,
                 "reasoning": _FIVE_LEVELS,
             },
             id="minimax-m3.1-flash",
@@ -481,7 +483,11 @@ def test_zen_snapshot_serves_models_only_on_admitted_connections(
 
     assert usable
     assert {model.model_id for model in usable}.isdisjoint(provider.catalog_exclusions)
-    api_key_restricted = {"glm-5.3-flash-free", "nemotron-3.5-super-vl-free"}
+    api_key_restricted = {
+        "glm-5.3-flash-free",
+        "nemotron-3.5-super-vl-free",
+        "subq-savant-1.4-free",
+    }
     for model in usable:
         expected = {"account"} if model.model_id in api_key_restricted else {"api-key", "account"}
         assert set(model.connections) == expected

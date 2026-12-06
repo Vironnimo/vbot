@@ -172,6 +172,16 @@
       "note": "Zen's earlier Qwen3.7 Max uses Messages, unlike the current Qwen Max generation (official endpoint table read 2026-10-15)."
     },
     {
+      "when": {"ids": ["subq-savant-1.4-free"], "connections": ["api-key"]},
+      "set": {
+        "admission": {
+          "state": "restricted",
+          "message": "OpenCode limits this free Zen Model to its own client. Choose SubQ Savant 1.4 Free on OpenCode Go."
+        }
+      },
+      "note": "On 2026-12-06 both a raw Responses request and a vBot stream returned HTTP 429 FreeUsageLimitError with the OpenCode-only message. The account Connection was not tested."
+    },
+    {
       "when": {"ids": ["fledge-alpha-free", "longcat-2.5-preview-free", "mimo-v2.6-flash-free"]},
       "set": {
         "admission": {

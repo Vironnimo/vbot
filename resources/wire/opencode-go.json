@@ -312,6 +312,16 @@
     }
   ],
   "models": {
+    "subq-savant-1.4-free": {
+      "set": {
+        "media": {"types": ["image/png", "image/jpeg", "image/webp", "application/pdf"]}
+      },
+      "verified": {
+        "connections": ["api-key"],
+        "date": "2026-12-06",
+        "evidence": "scripts/verify_wire_profile.py: send, stream, effort:low, effort:high, effort:max, effort:none, sampling, tool_replay, replay, image. A PDF through the Adapter returned its embedded code as schema-conforming JSON."
+      }
+    },
     "glm-5.1": {
       "set": {
         "response": {"reasoning_fields": ["reasoning_content", "reasoning", "reasoning_text", "thinking"]}

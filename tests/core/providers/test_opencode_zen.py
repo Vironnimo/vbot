@@ -101,6 +101,7 @@ def test_bundled_catalog_models_are_admitted_on_their_reviewed_wire(
         pytest.param("beam-free", CHAT_MODEL, False, id="beam-free-tier-send"),
         pytest.param("glm-5.3-flash-free", CHAT_MODEL, True, id="glm-free-tier-stream"),
         pytest.param("nemotron-3.5-super-vl-free", CHAT_MODEL, False, id="nemotron-free-tier-send"),
+        pytest.param("subq-savant-1.4-free", RESPONSES_MODEL, True, id="savant-free-tier-stream"),
         pytest.param("claude-opus-4-1", MESSAGES_MODEL, True, id="hinted-retired-stream"),
         pytest.param("gpt-live-1", RESPONSES_MODEL, False, id="missing-live-control-channel"),
     ],

@@ -1,6 +1,11 @@
 {
   "_comment": "Hand-authored OpenCode Go Model facts. Wire decisions live in resources/wire/opencode-go.json. Model-specific evidence and gateway divergences remain in providers/opencode-go.md.",
   "models": {
+    "subq-savant-1.4-free": {
+      "capabilities": {
+        "reasoning": {"mandatory": true}
+      }
+    },
     "step-5": {
       "capabilities": {
         "reasoning": {

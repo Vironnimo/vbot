@@ -1,5 +1,5 @@
 {
-  "fetched_at": "2026-12-02T22:42:57.118133+00:00",
+  "fetched_at": "2026-12-06T20:07:53.308568+00:00",
   "models": {
     "bigcode/starcoder2-15b": {
       "capabilities": {
@@ -104,7 +104,7 @@
           "image",
           "video"
         ],
-        "json_mode": false,
+        "json_mode": true,
         "output_modalities": [
           "text"
         ],
@@ -154,7 +154,7 @@
           "text",
           "image"
         ],
-        "json_mode": false,
+        "json_mode": true,
         "output_modalities": [
           "text"
         ],
@@ -206,15 +206,6 @@
         "output_modalities": [
           "text"
         ],
-        "reasoning": {
-          "control": "levels",
-          "levels": [
-            "low",
-            "high",
-            "max"
-          ],
-          "supported": true
-        },
         "supported_parameters": [],
         "supported_voices": [],
         "task_types": [
@@ -297,7 +288,7 @@
           "chat",
           "text_output"
         ],
-        "tools": true,
+        "tools": false,
         "vision": true
       },
       "connections": [
@@ -322,7 +313,7 @@
           "video",
           "audio"
         ],
-        "json_mode": false,
+        "json_mode": true,
         "output_modalities": [
           "text"
         ],
@@ -360,7 +351,7 @@
         "input_modalities": [
           "text"
         ],
-        "json_mode": false,
+        "json_mode": true,
         "output_modalities": [
           "text"
         ],
@@ -402,7 +393,7 @@
         "input_modalities": [
           "text"
         ],
-        "json_mode": false,
+        "json_mode": true,
         "output_modalities": [
           "text"
         ],
@@ -444,7 +435,7 @@
         "input_modalities": [
           "text"
         ],
-        "json_mode": false,
+        "json_mode": true,
         "output_modalities": [
           "text"
         ],
@@ -535,7 +526,7 @@
           "chat",
           "text_output"
         ],
-        "tools": true,
+        "tools": false,
         "vision": false
       },
       "connections": [
@@ -551,6 +542,34 @@
         },
         "source": "models.dev:nvidia/nvidia/riva-translate-4b-instruct-v2"
       }
+    },
+    "perplexity-ai/pplx-decider-v1.3": {
+      "capabilities": {
+        "input_modalities": [
+          "text"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "supported": null
+        },
+        "supported_parameters": [],
+        "supported_voices": [],
+        "task_types": [
+          "chat",
+          "text_output"
+        ],
+        "tools": true,
+        "vision": false
+      },
+      "connections": [
+        "api-key"
+      ],
+      "context_window": null,
+      "max_output_tokens": null,
+      "name": "perplexity-ai/pplx-decider-v1.3"
     },
     "poolside/laguna-xs-2.1": {
       "capabilities": {
@@ -640,12 +659,26 @@
     "thinkingmachines/inkling-2-small": {
       "capabilities": {
         "input_modalities": [
-          "text"
+          "text",
+          "image"
         ],
-        "json_mode": false,
+        "json_mode": true,
         "output_modalities": [
           "text"
         ],
+        "reasoning": {
+          "control": "levels",
+          "levels": [
+            "none",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "supported": true
+        },
         "supported_parameters": [],
         "supported_voices": [],
         "task_types": [
@@ -653,14 +686,27 @@
           "text_output"
         ],
         "tools": true,
-        "vision": false
+        "vision": true
       },
       "connections": [
         "api-key"
       ],
-      "context_window": null,
-      "max_output_tokens": null,
-      "name": "thinkingmachines/inkling-2-small"
+      "context_window": 1048576,
+      "family": "inkling-small",
+      "max_output_tokens": 131072,
+      "metadata": {
+        "nvidia": {
+          "interleaved_field": "reasoning_content"
+        }
+      },
+      "name": "thinkingmachines/inkling-2-small",
+      "pricing": {
+        "rates": {
+          "input": 0.0,
+          "output": 0.0
+        },
+        "source": "models.dev:nvidia/thinkingmachines/inkling-2-small"
+      }
     },
     "z-ai/glm-5.3-flash": {
       "capabilities": {
@@ -668,7 +714,7 @@
           "text",
           "image"
         ],
-        "json_mode": false,
+        "json_mode": true,
         "output_modalities": [
           "text"
         ],

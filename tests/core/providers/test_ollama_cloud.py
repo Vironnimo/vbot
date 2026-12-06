@@ -564,7 +564,7 @@ async def test_image_profile_converts_unsupported_gif_before_cloud_request(model
         ("deepseek-v4.1-flash:1017", 384_000),
         ("glm-5.4", 131_072),
         ("kimi-k3.1-pro", 131_072),
-        ("minimax-m3.1-flash", 512_000),
+        ("minimax-m3.1-flash", 524_288),
         ("mimo-v2.6-flash", 131_072),
         ("mimo-v2.6-pro", 131_072),
         ("beam", 131_072),

@@ -1,5 +1,5 @@
 {
-  "fetched_at": "2026-11-19T21:34:05.552857+00:00",
+  "fetched_at": "2026-12-06T20:07:53.313829+00:00",
   "models": {
     "gemini-2.5-computer-use-preview-10-2025": {
       "canonical": "google/gemini-2.5-computer-use-preview-10-2025",
@@ -126,7 +126,7 @@
         "api-key"
       ],
       "context_window": 32768,
-      "family": "gemini-flash",
+      "family": "nano-banana",
       "max_output_tokens": 32768,
       "name": "Nano Banana",
       "pricing": {
@@ -481,7 +481,7 @@
         "api-key"
       ],
       "context_window": 8192,
-      "family": "gemini-flash",
+      "family": "gemini-tts-flash",
       "max_output_tokens": 16384,
       "name": "Gemini 2.5 Flash Preview TTS",
       "pricing": {
@@ -599,7 +599,7 @@
         "api-key"
       ],
       "context_window": 8192,
-      "family": "gemini-flash",
+      "family": "gemini-tts-pro",
       "max_output_tokens": 16384,
       "name": "Gemini 2.5 Pro Preview TTS",
       "pricing": {
@@ -708,7 +708,7 @@
         "api-key"
       ],
       "context_window": 131072,
-      "family": "gemini-pro",
+      "family": "nano-banana-pro",
       "max_output_tokens": 32768,
       "name": "Nano Banana Pro",
       "pricing": {
@@ -853,7 +853,7 @@
         "api-key"
       ],
       "context_window": 65536,
-      "family": "gemini-flash",
+      "family": "nano-banana",
       "max_output_tokens": 65536,
       "name": "Nano Banana 2",
       "pricing": {
@@ -981,7 +981,9 @@
       "capabilities": {
         "input_modalities": [
           "text",
-          "image"
+          "image",
+          "video",
+          "pdf"
         ],
         "json_mode": false,
         "output_modalities": [
@@ -1031,7 +1033,7 @@
         "api-key"
       ],
       "context_window": 65536,
-      "family": "gemini-flash-lite",
+      "family": "nano-banana-lite",
       "max_output_tokens": 65536,
       "name": "Nano Banana 2 Lite",
       "pricing": {
@@ -1170,7 +1172,7 @@
         "api-key"
       ],
       "context_window": 131072,
-      "family": "gemini-flash",
+      "family": "gemini-live",
       "max_output_tokens": 65536,
       "name": "Gemini 3.1 Flash Live Preview",
       "pricing": {
@@ -1250,7 +1252,7 @@
         "api-key"
       ],
       "context_window": 8192,
-      "family": "gemini-flash",
+      "family": "gemini-tts-flash",
       "max_output_tokens": 16384,
       "name": "Gemini 3.1 Flash TTS Preview",
       "pricing": {
@@ -2141,6 +2143,164 @@
         "source": "models.dev:google/gemini-4-hydrogen"
       }
     },
+    "gemini-4-live": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "audio"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text",
+          "audio"
+        ],
+        "reasoning": {
+          "supported": false
+        },
+        "supported_parameters": [],
+        "supported_voices": [],
+        "task_options": {
+          "live_voice": {
+            "parameters": {
+              "backend": {
+                "default": "none",
+                "type": "enum",
+                "values": [
+                  "none",
+                  "vbot"
+                ]
+              },
+              "voice": {
+                "default": "kore",
+                "type": "enum",
+                "values": [
+                  "zephyr",
+                  "puck",
+                  "charon",
+                  "kore",
+                  "fenrir",
+                  "leda",
+                  "orus",
+                  "aoede",
+                  "callirrhoe",
+                  "autonoe",
+                  "enceladus",
+                  "iapetus",
+                  "umbriel",
+                  "algieba",
+                  "despina",
+                  "erinome",
+                  "algenib",
+                  "rasalgethi",
+                  "laomedeia",
+                  "achernar",
+                  "alnilam",
+                  "schedar",
+                  "gacrux",
+                  "pulcherrima",
+                  "achird",
+                  "zubenelgenubi",
+                  "vindemiatrix",
+                  "sadachbia",
+                  "sadaltager",
+                  "sulafat"
+                ]
+              }
+            }
+          }
+        },
+        "task_types": [
+          "live_voice"
+        ],
+        "tools": false,
+        "vision": false
+      },
+      "connections": [
+        "api-key"
+      ],
+      "context_window": 131072,
+      "max_output_tokens": 65536,
+      "name": "Gemini 4 Live"
+    },
+    "gemini-4-live-translate": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "audio"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text",
+          "audio"
+        ],
+        "reasoning": {
+          "supported": false
+        },
+        "supported_parameters": [],
+        "supported_voices": [],
+        "task_options": {
+          "live_voice": {
+            "parameters": {
+              "backend": {
+                "default": "none",
+                "type": "enum",
+                "values": [
+                  "none",
+                  "vbot"
+                ]
+              },
+              "voice": {
+                "default": "kore",
+                "type": "enum",
+                "values": [
+                  "zephyr",
+                  "puck",
+                  "charon",
+                  "kore",
+                  "fenrir",
+                  "leda",
+                  "orus",
+                  "aoede",
+                  "callirrhoe",
+                  "autonoe",
+                  "enceladus",
+                  "iapetus",
+                  "umbriel",
+                  "algieba",
+                  "despina",
+                  "erinome",
+                  "algenib",
+                  "rasalgethi",
+                  "laomedeia",
+                  "achernar",
+                  "alnilam",
+                  "schedar",
+                  "gacrux",
+                  "pulcherrima",
+                  "achird",
+                  "zubenelgenubi",
+                  "vindemiatrix",
+                  "sadachbia",
+                  "sadaltager",
+                  "sulafat"
+                ]
+              }
+            }
+          }
+        },
+        "task_types": [
+          "live_voice"
+        ],
+        "tools": false,
+        "vision": false
+      },
+      "connections": [
+        "api-key"
+      ],
+      "context_window": 16384,
+      "max_output_tokens": 32768,
+      "name": "Gemini 4 Live Translate"
+    },
     "gemini-4-neon": {
       "canonical": "google/gemini-4-neon",
       "capabilities": {
@@ -2251,7 +2411,7 @@
         "api-key"
       ],
       "context_window": 2048,
-      "family": "gemini",
+      "family": "gemini-embedding",
       "max_output_tokens": 1,
       "name": "Gemini Embedding 001",
       "pricing": {
@@ -2293,7 +2453,7 @@
         "api-key"
       ],
       "context_window": 8192,
-      "family": "gemini",
+      "family": "gemini-embedding",
       "max_output_tokens": 1,
       "name": "Gemini Embedding 2",
       "pricing": {
@@ -2889,7 +3049,7 @@
         "api-key"
       ],
       "context_window": 1048576,
-      "family": "lyria",
+      "family": "lyria-clip",
       "max_output_tokens": 65536,
       "name": "Lyria 3 Clip Preview"
     },
@@ -2921,7 +3081,7 @@
         "api-key"
       ],
       "context_window": 1048576,
-      "family": "lyria",
+      "family": "lyria-pro",
       "max_output_tokens": 65536,
       "name": "Lyria 3 Pro Preview"
     },

@@ -1,5 +1,5 @@
 {
-  "fetched_at": "2026-12-02T22:42:57.118919+00:00",
+  "fetched_at": "2026-12-06T20:07:53.309590+00:00",
   "models": {
     "beam": {
       "capabilities": {
@@ -233,6 +233,55 @@
         "source": "models.dev:ollama-cloud/deepseek-v4.1-flash:1017"
       }
     },
+    "ergo": {
+      "capabilities": {
+        "input_modalities": [
+          "text"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "control": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high",
+            "max"
+          ],
+          "supported": true
+        },
+        "supported_parameters": [],
+        "supported_voices": [],
+        "task_types": [
+          "chat",
+          "text_output"
+        ],
+        "tools": true,
+        "vision": false
+      },
+      "connections": [
+        "api-key"
+      ],
+      "context_window": 1048576,
+      "family": "ergo",
+      "max_output_tokens": 131072,
+      "metadata": {
+        "ollama": {
+          "remote": true
+        }
+      },
+      "name": "ergo",
+      "pricing": {
+        "rates": {
+          "cache_read": 0.033,
+          "input": 1.1,
+          "output": 3.3
+        },
+        "source": "models.dev:ollama-cloud/ergo"
+      }
+    },
     "gemma4:31b": {
       "capabilities": {
         "input_modalities": [
@@ -433,6 +482,60 @@
           "output": 0.5
         },
         "source": "models.dev:ollama-cloud/glm-5.3-flash"
+      }
+    },
+    "glm-5.4": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "control": "levels",
+          "levels": [
+            "low",
+            "high",
+            "max"
+          ],
+          "supported": true
+        },
+        "supported_parameters": [],
+        "supported_voices": [],
+        "task_types": [
+          "chat",
+          "text_output",
+          "image_input",
+          "image_understanding"
+        ],
+        "tools": true,
+        "vision": true
+      },
+      "connections": [
+        "api-key"
+      ],
+      "context_window": 1048576,
+      "family": "glm",
+      "max_output_tokens": 131072,
+      "metadata": {
+        "ollama": {
+          "remote": true
+        },
+        "ollama_cloud": {
+          "interleaved_field": "reasoning_content"
+        }
+      },
+      "name": "glm-5.4",
+      "pricing": {
+        "rates": {
+          "cache_read": 0.26,
+          "input": 1.4,
+          "output": 4.4
+        },
+        "source": "models.dev:ollama-cloud/glm-5.4"
       }
     },
     "gpt-oss:120b": {
@@ -928,13 +1031,7 @@
           "text"
         ],
         "reasoning": {
-          "control": "levels",
-          "levels": [
-            "low",
-            "medium",
-            "high",
-            "max"
-          ],
+          "control": "on_off",
           "supported": true
         },
         "supported_parameters": [],
@@ -1007,7 +1104,7 @@
       ],
       "context_window": 1000000,
       "family": "minimax-m-flash",
-      "max_output_tokens": 512000,
+      "max_output_tokens": 524288,
       "metadata": {
         "ollama": {
           "remote": true
