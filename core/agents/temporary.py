@@ -326,9 +326,13 @@ class TemporaryAgentRegistry:
             name, {}
         ),
         default_rules: Callable[[], PermissionRules | None] | None = None,
+        default_thinking_effort: Callable[[], str] | None = None,
     ) -> None:
         self._sessions = sessions
         self._prepare_config = prepare_config
+        # A participant without its own thinking effort uses the shared default,
+        # read on every resolution like an Agent that sets none.
+        self._default_thinking_effort = default_thinking_effort
         self._capture_delegation_bindings = capture_delegation_bindings
         self._resolve_identity = resolve_identity
         self._profile_rules = profile_rules
@@ -652,7 +656,9 @@ class TemporaryAgentRegistry:
                 prompt_blocks=deepcopy(config.get("prompt_blocks")),
                 temperature=config.get("temperature"),
                 top_p=config.get("top_p"),
-                thinking_effort=config.get("thinking_effort"),
+                # A stored "" is the retired Provider default: no own value.
+                thinking_effort=config.get("thinking_effort")
+                or (self._default_thinking_effort() if self._default_thinking_effort else None),
                 project_memory_enabled=project_memory_enabled and address.project_id is not None,
                 current_session_id=address.session_id,
                 compaction_policy=deepcopy(compaction_policy),

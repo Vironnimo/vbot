@@ -270,6 +270,7 @@ async def test_settings_update_persists_sections_and_returns_the_full_settings_p
             # Unset fields that always have a value show vBot's own.
             "tool_access": {"mode": "selected", "allowed": list(SHIPPED_AGENT_TOOLS)},
             "allowed_skills": ["*"],
+            "thinking_effort": "medium",
         }
     }
     # A partial section merges with its defaults.

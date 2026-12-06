@@ -832,7 +832,7 @@ def test_override_mutations_rewrite_exactly_one_field(data_dir: Path, repo: Path
             lambda: store.set_override("vbot", "builder", "model", "openai/gpt-mini"),
             {"builder": {"model": "openai/gpt-mini", "temperature": 0.4}, **planner},
         ),
-        # 0.0 (sampling floor) and "" (Provider default) are real values.
+        # 0.0 (sampling floor) and "none" (reasoning off) are real values.
         (
             lambda: store.set_override("vbot", "planner", "temperature", 0.0),
             {
@@ -841,9 +841,13 @@ def test_override_mutations_rewrite_exactly_one_field(data_dir: Path, repo: Path
             },
         ),
         (
-            lambda: store.set_override("vbot", "builder", "thinking_effort", ""),
+            lambda: store.set_override("vbot", "builder", "thinking_effort", "none"),
             {
-                "builder": {"model": "openai/gpt-mini", "temperature": 0.4, "thinking_effort": ""},
+                "builder": {
+                    "model": "openai/gpt-mini",
+                    "temperature": 0.4,
+                    "thinking_effort": "none",
+                },
                 "planner": {"model": "anthropic/claude-sonnet-4", "temperature": 0.0},
             },
         ),
@@ -851,19 +855,35 @@ def test_override_mutations_rewrite_exactly_one_field(data_dir: Path, repo: Path
         (
             lambda: store.clear_override("vbot", "planner", "temperature"),
             {
-                "builder": {"model": "openai/gpt-mini", "temperature": 0.4, "thinking_effort": ""},
+                "builder": {
+                    "model": "openai/gpt-mini",
+                    "temperature": 0.4,
+                    "thinking_effort": "none",
+                },
                 **planner,
             },
         ),
         # Clearing the last field removes the Agent's entry.
         (
             lambda: store.clear_override("vbot", "planner", "model"),
-            {"builder": {"model": "openai/gpt-mini", "temperature": 0.4, "thinking_effort": ""}},
+            {
+                "builder": {
+                    "model": "openai/gpt-mini",
+                    "temperature": 0.4,
+                    "thinking_effort": "none",
+                }
+            },
         ),
         # Clearing an absent field is a no-op.
         (
             lambda: store.clear_override("vbot", "planner", "model"),
-            {"builder": {"model": "openai/gpt-mini", "temperature": 0.4, "thinking_effort": ""}},
+            {
+                "builder": {
+                    "model": "openai/gpt-mini",
+                    "temperature": 0.4,
+                    "thinking_effort": "none",
+                }
+            },
         ),
     ]
 

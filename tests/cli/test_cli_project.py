@@ -183,12 +183,11 @@ def test_project_list_prints_one_row_per_project(
 @pytest.mark.parametrize(
     ("knobs", "shown"),
     [
-        # 0.0 is a real temperature; "" thinking is the explicit provider default,
-        # rendered distinctly from "no default" ("-").
+        # 0.0 is a real temperature; a legacy "" effort is no Project default ("-").
         pytest.param(
             {"default_temperature": 0.0, "default_thinking_effort": ""},
-            ("  default_temperature: 0.0", "  default_thinking_effort: (provider default)"),
-            id="provider-default-effort",
+            ("  default_temperature: 0.0", "  default_thinking_effort: -"),
+            id="legacy-empty-effort",
         ),
         pytest.param(
             {"default_temperature": 0.4, "default_thinking_effort": "high"},

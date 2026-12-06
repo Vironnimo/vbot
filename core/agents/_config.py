@@ -813,7 +813,8 @@ def _agent_from_dict(
         root_project_id=data.get("root_project_id"),
         temperature=None if temperature is None else float(temperature),
         top_p=None if top_p is None else float(top_p),
-        thinking_effort=data.get("thinking_effort"),
+        # ``""`` (the retired Provider default) reads as no own value.
+        thinking_effort=data.get("thinking_effort") or None,
         memory_prompt_mode=cast(MemoryPromptMode, memory_prompt_mode or DEFAULT_MEMORY_PROMPT_MODE),
         project_memory_enabled=(
             memory_prompt_mode != MEMORY_PROMPT_MODE_OFF

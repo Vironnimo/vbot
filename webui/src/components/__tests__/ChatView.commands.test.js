@@ -327,7 +327,6 @@ describe('ChatView slash commands', () => {
               working_project_id: null,
               agent_overrides: {
                 model: 'openrouter/anthropic/claude-sonnet-4',
-                thinking_effort_default: true,
               },
             },
             content: '/status',
@@ -339,7 +338,6 @@ describe('ChatView slash commands', () => {
               working_project_id: null,
               agent_overrides: {
                 model: 'openrouter/anthropic/claude-sonnet-4',
-                thinking_effort_default: true,
               },
             },
             content: 'First draft message',

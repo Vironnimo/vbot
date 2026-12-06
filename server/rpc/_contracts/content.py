@@ -74,18 +74,8 @@ _RUN_OVERRIDES = obj(
     {
         "model": nullable(_text("Provider/Model selection; null restores inheritance.")),
         "thinking_effort": enum("none", "minimal", "low", "medium", "high", "xhigh", "max", None),
-        "thinking_effort_default": boolean("Use the Provider default instead of a named effort."),
     }
 )
-_RUN_OVERRIDES["allOf"] = [
-    {
-        "if": {
-            "properties": {"thinking_effort_default": {"const": True}},
-            "required": ["thinking_effort_default"],
-        },
-        "then": {"properties": {"thinking_effort": {"type": "null"}}},
-    }
-]
 _DELIVERY = obj(
     {
         "kind": enum("none", "app", "chat"),

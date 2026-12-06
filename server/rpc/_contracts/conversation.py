@@ -225,8 +225,7 @@ _SESSION_OVERRIDE_FIELDS = {
     "model": _nonempty("Configured Model binding."),
     "temperature": _TEMPERATURE,
     "top_p": _TOP_P,
-    "thinking_effort": enum(*sorted(ALLOWED_THINKING_EFFORTS - {""})),
-    "thinking_effort_default": boolean(),
+    "thinking_effort": _THINKING,
 }
 _SESSION_FILTERS = {
     name: boolean()

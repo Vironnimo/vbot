@@ -1167,6 +1167,10 @@ describe('ProjectsView Project settings', () => {
 
   it('seeds the Agent defaults from the project and saves changed values', async () => {
     serveProject({ default_temperature: 0.4, default_thinking_effort: 'high' });
+    // The server always reports the shared default effort.
+    mockCatalogs({
+      settings: { defaults: { agent: { thinking_effort: 'medium' } } },
+    });
     view.mount();
     await selectDemo();
 
@@ -1189,11 +1193,10 @@ describe('ProjectsView Project settings', () => {
       default_thinking_effort: 'low',
     });
 
-    // The global default (none here, so the Provider's) is the option marked
-    // "(default)"; choosing it removes the project default instead of
-    // forcing the Provider default for the Team.
+    // The shared default is the option marked "(default)"; choosing it
+    // removes the project default.
     const followGlobal = t('common.defaultOption', {
-      label: t('inherit.optionProviderDefault'),
+      label: t('agents.form.thinkingEffortOption.medium'),
     });
     inputById('project-edit-thinking-effort').click();
     flushSync();

@@ -389,7 +389,7 @@ def _optional_agent_overrides(
     key = f"{label}.agent_overrides"
     if not isinstance(raw, dict):
         raise RpcError(RPC_ERROR_INVALID_REQUEST, f"{key} must be an object")
-    supported = (*AGENT_OVERRIDE_FIELDS, "thinking_effort_default")
+    supported = AGENT_OVERRIDE_FIELDS
     unknown = sorted(set(raw) - set(supported))
     if unknown:
         raise RpcError(

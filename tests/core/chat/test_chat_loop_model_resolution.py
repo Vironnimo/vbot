@@ -261,7 +261,6 @@ async def test_a_new_session_starts_with_its_agent_overrides_and_keeps_them(
     ("effort", "intent", "rendered"),
     [
         ("high", ReasoningIntent("effort", effort_level="high"), "high"),
-        (None, ReasoningIntent("default"), ""),
         ("none", ReasoningIntent("off"), "none"),
         ("max", ReasoningIntent("effort", effort_level="high"), "high"),
         ("high", ReasoningIntent("on"), "on"),
@@ -270,7 +269,6 @@ async def test_a_new_session_starts_with_its_agent_overrides_and_keeps_them(
     ],
     ids=[
         "effort",
-        "provider-default",
         "disabled",
         "provider-snapped",
         "toggle",
@@ -282,7 +280,7 @@ async def test_run_overrides_leave_session_defaults_for_the_next_run(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     path: str,
-    effort: str | None,
+    effort: str,
     intent: ReasoningIntent,
     rendered: str | None,
 ) -> None:
@@ -298,9 +296,7 @@ async def test_run_overrides_leave_session_defaults_for_the_next_run(
     )
     runtime: Any = StubRuntime(data_dir=tmp_path, agent=agent, adapter=adapter)
     loop = build_chat_loop(runtime)
-    overrides = AgentOverrides(
-        model="openai/gpt-mini", thinking_effort=effort, thinking_effort_default=effort is None
-    )
+    overrides = AgentOverrides(model="openai/gpt-mini", thinking_effort=effort)
     if path == "new":
         run = await loop.start_run_in_new_session("coder", "Automated", run_overrides=overrides)
         session_id = run.session_id

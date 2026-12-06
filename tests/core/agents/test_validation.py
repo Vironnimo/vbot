@@ -102,7 +102,7 @@ def test_validate_agent_data_accepts_a_document_that_names_only_its_id(
             {"thinking_effort": "extreme"},
             (
                 "$.thinking_effort",
-                "must be one of: '', 'high', 'low', 'max', 'medium', 'minimal', 'none', 'xhigh'",
+                "must be one of: 'high', 'low', 'max', 'medium', 'minimal', 'none', 'xhigh'",
             ),
         ),
         (

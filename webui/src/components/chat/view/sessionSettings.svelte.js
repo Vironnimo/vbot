@@ -323,10 +323,8 @@ export function createSessionSettings(context) {
     const override = (field) =>
       Object.hasOwn(changes, field)
         ? (changes[field] ?? '')
-        : field === 'thinking_effort' && stored.thinking_effort_default
-          ? ''
-          : text(stored[field]) ||
-            (field === 'model' ? defaults.model : defaults.thinkingEffort);
+        : text(stored[field]) ||
+          (field === 'model' ? defaults.model : defaults.thinkingEffort);
     return {
       ...base,
       sshDirectory: row?.sshDirectory ?? null,
@@ -802,9 +800,7 @@ export function createSessionSettings(context) {
           : {}),
         agentOverrides: {
           model: settings.model || defaults.model || undefined,
-          ...(effort
-            ? { thinking_effort: effort }
-            : { thinking_effort_default: true }),
+          ...(effort ? { thinking_effort: effort } : {}),
         },
       };
     },
@@ -852,10 +848,6 @@ export function createSessionSettings(context) {
             [
               ['model', draft.agentOverrides?.model],
               ['thinking_effort', draft.agentOverrides?.thinking_effort],
-              [
-                'thinking_effort_default',
-                !draft.agentOverrides?.thinking_effort,
-              ],
             ].filter(([, value]) => value),
           ),
         },

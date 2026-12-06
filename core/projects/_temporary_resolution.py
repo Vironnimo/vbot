@@ -323,7 +323,8 @@ class TemporaryResolution:
             prompt_blocks=config.prompt_blocks,
             temperature=config.temperature,
             top_p=config.top_p,
-            thinking_effort=config.thinking_effort,
+            thinking_effort=config.thinking_effort
+            or AgentDefaults.from_dict(self._owner._global_agent_defaults()).thinking_effort,
             project_memory_enabled=config.project_memory_enabled and project_id is not None,
             compaction_policy=config.compaction_policy,
             permission_rules=rules,

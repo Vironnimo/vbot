@@ -381,7 +381,8 @@ def test_update_changes_only_the_named_fields(tmp_path: Path) -> None:
     job = tool.only_job()
     assert job.working_project_id is None
     assert job.run_overrides is not None
-    assert job.run_overrides.as_dict() == {"model": "test/model", "thinking_effort_default": True}
+    # "default" reads as inherit: the Session or Agent effort applies again.
+    assert job.run_overrides.as_dict() == {"model": "test/model"}
     cleared, _ = tool.call(
         {"action": "update", "id": job_id, "model": "inherit", "thinking_effort": "inherit"}
     )

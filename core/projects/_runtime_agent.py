@@ -185,9 +185,6 @@ class AgentOverrides:
     thinking_effort: str | None = None
     temperature: float | None = None
     top_p: float | None = None
-    # An additive stored flag distinguishes a captured Provider default from
-    # an omitted effort, which continues to inherit the Agent's setting.
-    thinking_effort_default: bool = False
     permission_ceiling: Mapping[str, Any] | None = None
     permission_rules: Mapping[str, Any] | None = None
     permission_profile: str | None = None
@@ -224,10 +221,6 @@ class AgentOverrides:
             "read_folders",
             {key: normalize_read_folders(paths) for key, paths in self.read_folders.items()},
         )
-        if not isinstance(self.thinking_effort_default, bool):
-            raise ValueError("thinking_effort_default must be a boolean")
-        if self.thinking_effort_default and self.thinking_effort is not None:
-            raise ValueError("thinking_effort_default cannot accompany a thinking_effort")
         if self.model is not None and (not isinstance(self.model, str) or not self.model):
             raise ValueError("model must be a non-empty string")
         if self.thinking_effort is not None:
@@ -255,14 +248,9 @@ class AgentOverrides:
         if not isinstance(value, dict):
             raise ValueError("Session agent_overrides must be an object")
         return cls(
+            # A ``thinking_effort_default`` flag of older versions (the retired
+            # Provider default) is ignored: the Session inherits the Agent's effort.
             **{name: value.get(name) for name in AGENT_OVERRIDE_FIELDS},
-            # Older writers preserve the unknown flag when setting an effort.
-            # An explicit stored effort takes precedence on a later upgrade.
-            thinking_effort_default=(
-                value.get("thinking_effort_default", False)
-                if value.get("thinking_effort") is None
-                else False
-            ),
             permission_ceiling=value.get("permission_ceiling"),
             permission_rules=value.get("permission_rules"),
             permission_profile=value.get("permission_profile"),
@@ -376,22 +364,17 @@ class AgentOverrides:
 
     def capture(self, agent: RuntimeAgent) -> AgentOverrides:
         """Keep this Session's Model and effort independently of later Agent edits."""
-        effort = self.thinking_effort
-        if effort is None and not self.thinking_effort_default:
-            effort = agent.thinking_effort or None
         return replace(
             self,
             model=self.model or agent.model or None,
-            thinking_effort=effort,
-            thinking_effort_default=effort is None,
+            thinking_effort=self.thinking_effort or agent.thinking_effort or None,
         )
 
     @property
     def is_empty(self) -> bool:
         """Return whether this value replaces no Agent setting and carries no ceiling."""
         return (
-            not self.thinking_effort_default
-            and self.permission_ceiling is None
+            self.permission_ceiling is None
             and self.permission_rules is None
             and self.permission_profile is None
             and not self.permission_grants
@@ -406,21 +389,15 @@ class AgentOverrides:
         The permission fields stay out: they
         replace no plain Agent field, and :meth:`session_metadata` stores them.
         """
-        values = {
+        return {
             name: getattr(self, name)
             for name in AGENT_OVERRIDE_FIELDS
             if getattr(self, name) is not None
         }
-        if self.thinking_effort_default:
-            values["thinking_effort_default"] = True
-        return values
 
     def agent_changes(self) -> dict[str, Any]:
         """Return the runtime Agent fields these overrides replace, keyed by field name."""
-        values = self.as_dict()
-        if values.pop("thinking_effort_default", False) and self.thinking_effort is None:
-            values["thinking_effort"] = ""
-        return values
+        return self.as_dict()
 
     def session_metadata(self) -> dict[str, Any]:
         """Return the Session metadata that stores these overrides (empty for none)."""

@@ -17,7 +17,7 @@ from core.projects import (
 )
 from core.settings import is_valid_project_id
 
-_THINKING_EFFORTS = "'', 'high', 'low', 'max', 'medium', 'minimal', 'none', 'xhigh'"
+_THINKING_EFFORTS = "'high', 'low', 'max', 'medium', 'minimal', 'none', 'xhigh'"
 
 
 def _valid_project_data() -> dict[str, object]:
@@ -54,7 +54,7 @@ def _diagnostics(data: object) -> list[tuple[str, str, str]]:
                 "default_agent": "",
                 "default_model": "",
                 "default_temperature": None,
-                # "" is the explicit Provider default, not a missing value.
+                # "" (the retired Provider default of older files) reads as unset.
                 "default_thinking_effort": "",
                 "auto_load": [],
             },
@@ -80,7 +80,8 @@ def _diagnostics(data: object) -> list[tuple[str, str, str]]:
                         "thinking_effort": "high",
                     },
                     "planner": {"model": "anthropic/claude-sonnet-4"},
-                    # 0.0 (sampling floor) and "" (Provider default) are real values.
+                    # 0.0 is a real sampling floor; "" (the retired Provider default
+                    # of older files) loads as no override.
                     "floor": {"temperature": 0.0, "thinking_effort": ""},
                 },
             },

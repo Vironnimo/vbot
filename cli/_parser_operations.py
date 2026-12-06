@@ -452,8 +452,8 @@ def _add_cron_execution_arguments(parser: argparse.ArgumentParser, *, update: bo
     thinking = parser.add_mutually_exclusive_group()
     thinking.add_argument(
         "--thinking-effort",
-        choices=(*(effort for effort in THINKING_EFFORTS if effort), "default"),
-        help="Reasoning for this job's Runs only; default uses the Model's default. "
+        choices=THINKING_EFFORTS,
+        help="Reasoning for this job's Runs only. "
         + ("Omit to keep the override" if update else "Omit to inherit Session or Agent Reasoning"),
     )
     if update:

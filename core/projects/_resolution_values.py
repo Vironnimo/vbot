@@ -254,13 +254,10 @@ def _resolve_sampling(
 def _resolve_thinking_effort(
     scanned: AgentProfile, project: Project, global_defaults: AgentDefaults
 ) -> str | None:
-    """Resolve thinking effort: override → agent → project default → global default → None.
+    """Resolve thinking effort: override → agent → project default → global default.
 
-    The first tier that is not ``None`` wins. ``""`` is a real value meaning
-    "provider default" and stops the chain, so an override (or project
-    ``default_thinking_effort``) of ``""`` blocks the lower tiers (forces the
-    provider default) while ``None`` lets them through. An override present (not
-    ``None``, including ``""``) is the top tier. Falling through every tier yields ``None``.
+    The first tier that is not ``None`` wins. The global default always names a level
+    (``"medium"`` unless the user set another), so the chain always yields a level.
     """
     candidates = (
         _overridden_thinking_effort(project, scanned.agent_id),
@@ -303,8 +300,21 @@ def _config_thinking_effort_source(
     """Return the effective thinking effort + source for a config agent.
 
     Same chain as :func:`_resolve_thinking_effort` (override → agent → project default →
-    global default) but reporting which tier won; ``""`` is a real stopping value.
+    global default) but reporting which tier won. ``inherited`` is the level that applies
+    without the Project's override, the layer the user edits for a config agent.
     """
+    inherited = next(
+        (
+            candidate
+            for candidate in (
+                scanned.thinking_effort,
+                project.default_thinking_effort,
+                _global_default_thinking_effort(global_defaults),
+            )
+            if candidate is not None
+        ),
+        None,
+    )
     tiers = (
         ("override", _overridden_thinking_effort(project, scanned.agent_id)),
         ("agent", scanned.thinking_effort),
@@ -313,8 +323,8 @@ def _config_thinking_effort_source(
     )
     for source, candidate in tiers:
         if candidate is not None:
-            return {"value": candidate, "source": source}
-    return {"value": None, "source": None}
+            return {"value": candidate, "source": source, "inherited": inherited}
+    return {"value": None, "source": None, "inherited": inherited}
 
 
 def _identity_string_source(own_value: str, default_value: Any) -> dict[str, Any]:
@@ -355,7 +365,7 @@ def _identity_optional_source(own_value: Any, default_value: Any) -> dict[str, A
     Mirrors ``core.agents._config.apply_defaults``: the persisted own value wins unless it is
     ``None``, in which case the global default applies when present. Source is
     ``"agent"`` / ``"global_default"`` / ``None``. A present own value (including
-    ``0.0`` for temperature or ``""`` for thinking effort) stops the chain.
+    ``0.0`` for temperature) stops the chain.
     """
     if own_value is not None:
         return {"value": own_value, "source": "agent"}
@@ -368,9 +378,8 @@ def _number(value: Any) -> float | None:
     return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
 
-def _global_default_thinking_effort(global_defaults: AgentDefaults) -> str | None:
-    value = global_defaults.thinking_effort
-    return value if isinstance(value, str) else None
+def _global_default_thinking_effort(global_defaults: AgentDefaults) -> str:
+    return global_defaults.thinking_effort
 
 
 def _config_tool_access_source(
@@ -487,6 +496,6 @@ def _overridden_model(project: Project, agent_id: str) -> str:
 
 
 def _overridden_thinking_effort(project: Project, agent_id: str) -> str | None:
-    """Return the agent's overridden thinking effort (``""`` allowed), or ``None`` when not set."""
+    """Return the agent's overridden thinking effort, or ``None`` when not set."""
     value = project.overrides.get(agent_id, {}).get("thinking_effort")
-    return value if isinstance(value, str) else None
+    return value or None if isinstance(value, str) else None

@@ -569,12 +569,8 @@ def _number_or_default(value: object, default: str) -> str:
 
 
 def _thinking_effort_text(value: object) -> str:
-    # null = no project default; "" = explicit provider default; else the level.
-    if value is None:
-        return "-"
-    if value == "":
-        return "(provider default)"
-    if isinstance(value, str):
+    # null (or a legacy "") = no Project default; else the level.
+    if isinstance(value, str) and value:
         return value
     return "-"
 

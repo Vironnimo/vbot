@@ -186,7 +186,7 @@ def _add_agent_change_arguments(
     parser.add_argument(
         "--thinking-effort",
         choices=THINKING_EFFORTS,
-        help="Reasoning effort; empty string means provider default",
+        help="Reasoning effort",
     )
     parser.add_argument(
         "--clear-thinking-effort",
@@ -467,7 +467,7 @@ def _add_project_parsers(subparsers: argparse._SubParsersAction[argparse.Argumen
     add_parser.add_argument(
         "--default-thinking-effort",
         choices=THINKING_EFFORTS,
-        help="Project default reasoning effort; empty string means provider default",
+        help="Project default reasoning effort",
     )
     add_parser.add_argument(
         "--clear-default-thinking-effort",
@@ -567,7 +567,7 @@ def _add_project_parsers(subparsers: argparse._SubParsersAction[argparse.Argumen
     set_parser.add_argument(
         "--default-thinking-effort",
         choices=THINKING_EFFORTS,
-        help="New project default reasoning effort; empty string means provider default",
+        help="New project default reasoning effort",
     )
     set_parser.add_argument(
         "--clear-default-thinking-effort",
@@ -1081,8 +1081,8 @@ def _add_session_model_arguments(parser: argparse.ArgumentParser, *, clear: bool
     parser.add_argument("--top-p", type=float, help="Nucleus sampling threshold from 0 to 1")
     parser.add_argument(
         "--thinking-effort",
-        choices=(*THINKING_EFFORT_ORDER, "default"),
-        help="Reasoning effort or default for the Model's own effort",
+        choices=THINKING_EFFORT_ORDER,
+        help="Reasoning effort",
     )
     if clear:
         for name in ("model", "temperature", "top-p", "thinking-effort"):

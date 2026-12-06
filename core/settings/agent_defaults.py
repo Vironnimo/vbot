@@ -95,7 +95,16 @@ SHIPPED_AGENT_TOOLS: tuple[str, ...] = (
 
 # The fields that always have a value: a ``defaults.agent`` field of these the
 # user leaves unset takes vBot's own value (``shipped_agent_default``).
-SHIPPED_AGENT_DEFAULT_FIELDS = ("tool_access", "allowed_skills", "permission_rules")
+SHIPPED_AGENT_DEFAULT_FIELDS = (
+    "tool_access",
+    "allowed_skills",
+    "permission_rules",
+    "thinking_effort",
+)
+
+# The shared thinking effort when settings.json sets none: every Agent always
+# resolves to a level (user decision 2026-12-06).
+SHIPPED_THINKING_EFFORT = "medium"
 
 
 def shipped_agent_default(name: str) -> Any:
@@ -107,6 +116,8 @@ def shipped_agent_default(name: str) -> Any:
         return {"mode": "selected", "allowed": list(SHIPPED_AGENT_TOOLS)}
     if name == "allowed_skills":
         return ["*"]
+    if name == "thinking_effort":
+        return SHIPPED_THINKING_EFFORT
     if name == "permission_rules":
         from core.permissions import BUILTIN_PERMISSION_PROFILES, permission_rules_to_dict
 
@@ -118,7 +129,12 @@ def effective_agent_defaults(stored: Mapping[str, Any] | None) -> dict[str, Any]
     """Return ``defaults.agent`` as Agents inherit it: the stored values over the shipped ones."""
     effective = {name: shipped_agent_default(name) for name in SHIPPED_AGENT_DEFAULT_FIELDS}
     effective.update(
-        {name: copy.deepcopy(value) for name, value in (stored or {}).items() if value is not None}
+        {
+            name: copy.deepcopy(value)
+            for name, value in (stored or {}).items()
+            # ``""`` is the retired Provider default effort: the shipped level applies.
+            if value is not None and not (name == "thinking_effort" and value == "")
+        }
     )
     return effective
 
@@ -606,16 +622,16 @@ class AgentDefaults:
     """Typed ``defaults.agent`` map consumed internally by baking and resolution.
 
     ``None`` on a field means "no global default for that field" (absent key). A
-    present-but-empty value (``""`` model, ``[]`` fallback chain, ``""`` thinking
-    effort) is a real default and is preserved through ``to_dict`` so the persisted
-    shape round-trips unchanged.
+    present-but-empty value (``""`` model, ``[]`` fallback chain) is a real default
+    and is preserved through ``to_dict`` so the persisted shape round-trips unchanged.
     """
 
     model: str | None = None
     fallback_models: list[str] | None = None
     temperature: float | None = None
     top_p: float | None = None
-    thinking_effort: str | None = None
+    # Always a level (user decision 2026-12-06): unset in settings.json, the shipped one.
+    thinking_effort: str = SHIPPED_THINKING_EFFORT
     tool_loading: dict[str, Any] | None = None
     # Stored form, or ``INVALID_PERMISSION_RULES`` when the stored value is invalid.
     # This field and the two below always have a value: unset in settings.json,
@@ -642,7 +658,7 @@ class AgentDefaults:
             fallback_models=list(fallback_models) if fallback_models is not None else None,
             temperature=data.get("temperature"),
             top_p=data.get("top_p"),
-            thinking_effort=data.get("thinking_effort"),
+            thinking_effort=data["thinking_effort"],
             tool_loading=copy.deepcopy(dict(tool_loading)) if tool_loading is not None else None,
             permission_rules=(
                 copy.deepcopy(permission_rules)
@@ -664,8 +680,7 @@ class AgentDefaults:
             result["temperature"] = self.temperature
         if self.top_p is not None:
             result["top_p"] = self.top_p
-        if self.thinking_effort is not None:
-            result["thinking_effort"] = self.thinking_effort
+        result["thinking_effort"] = self.thinking_effort
         if self.tool_loading is not None:
             result["tool_loading"] = copy.deepcopy(self.tool_loading)
         if self.permission_rules is not None:

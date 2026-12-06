@@ -227,7 +227,7 @@ async def test_session_create_resolves_the_address_and_publishes_a_scoped_change
         "agent_id": "builder",
         "session_id": "new-session",
         "working_project_id": project_id,
-        "agent_overrides": {"model": "stub/model", "thinking_effort_default": True},
+        "agent_overrides": {"model": "stub/model"},
     }
     assert resolver.resolved == [(project_id, "builder")]
     # A Team Agent's Session works in its Team's Project and stores no other.
@@ -284,7 +284,7 @@ async def test_app_chat_launch_requires_its_builtin_and_retries_its_own_session(
         assert runtime.agents.get("app-assistant").current_session_id == ""
         assert runtime.sessions.metadata_value(address, "agent_overrides") == {
             "model": "openai/gpt-5.2",
-            "thinking_effort_default": True,
+            "thinking_effort": "medium",
         }
         runtime.sessions.create("app-assistant", session_id="other-session")
         refused = await rpc_error(
@@ -310,7 +310,7 @@ async def test_session_create_stores_an_explicit_id_and_makes_it_current(tmp_pat
         "agent_id": "coder",
         "session_id": "session-one",
         "working_project_id": None,
-        "agent_overrides": {"model": "openai/gpt-5.2", "thinking_effort_default": True},
+        "agent_overrides": {"model": "openai/gpt-5.2", "thinking_effort": "medium"},
     }
     address = SessionAddress(project_id=None, agent_id="coder", session_id="session-one")
     assert state.runtime.chat_sessions.get(address).id == "session-one"
@@ -375,15 +375,12 @@ async def test_session_create_refuses_a_working_project_it_cannot_use(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("effort", [{"thinking_effort": "high"}, {"thinking_effort_default": True}])
-async def test_session_create_stores_its_agent_overrides(
-    tmp_path: Path, effort: JsonObject
-) -> None:
+async def test_session_create_stores_its_agent_overrides(tmp_path: Path) -> None:
     state = make_state(tmp_path, StubAdapter())
     state.runtime.agent_resolver.models.unusable.add("openai/ghost")
     sessions = state.runtime.chat_sessions
     state.runtime.agents.update("coder", thinking_effort="low")
-    overrides = {"model": "openai/gpt-mini", **effort, "temperature": 0.4}
+    overrides = {"model": "openai/gpt-mini", "thinking_effort": "high", "temperature": 0.4}
 
     refused = await rpc_error(
         state,
@@ -436,7 +433,7 @@ async def test_project_session_creation_accepts_a_usable_session_model(tmp_path:
         address = SessionAddress("vbot", "builder", "s1")
         assert result["agent_overrides"] == {
             "model": "openai/gpt-mini",
-            "thinking_effort_default": True,
+            "thinking_effort": "medium",
         }
         assert runtime.sessions.metadata_value(address, "agent_overrides") == {
             **result["agent_overrides"],
@@ -1073,7 +1070,11 @@ async def test_session_agent_overrides_change_only_the_fields_named(tmp_path: Pa
         "agent_overrides": {"model": "openai/gpt-mini", "temperature": 0.4},
         "effective": {
             "model": {"value": "openai/gpt-mini", "source": "session"},
-            "thinking_effort": {"value": "", "source": "agent"},
+            "thinking_effort": {
+                "value": "medium",
+                "source": "global_default",
+                "inherited": "medium",
+            },
             "temperature": {"value": 0.4, "source": "session"},
         },
     }

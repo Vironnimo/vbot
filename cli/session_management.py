@@ -671,7 +671,7 @@ def _format_session_row(session: object) -> str:
 def _model_settings_text(value: object) -> str:
     if not isinstance(value, dict):
         return "-"
-    fields = ("model", "thinking_effort", "thinking_effort_default", "temperature", "top_p")
+    fields = ("model", "thinking_effort", "temperature", "top_p")
     return _json_text({field: value[field] for field in fields if field in value})
 
 

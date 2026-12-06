@@ -154,7 +154,6 @@ async def test_thinking_choices_use_effective_connection_ladder(
         assert isinstance(app.screen, Picker)
         assert server.model_get_requests == ["openai/gpt-5.2::preferred:account-one"]
         assert app.screen.choices == [
-            ("Provider default", ""),
             ("minimal", "minimal"),
             ("high · current", "high"),
             ("none", "none"),
@@ -178,13 +177,11 @@ async def test_unusable_pinned_connection_does_not_borrow_another_ladder() -> No
         await pilot.press("down", "enter")
         await pilot.pause()
 
-        assert isinstance(app.screen, Picker)
+        assert not isinstance(app.screen, Picker)
         assert server.model_get_requests == ["openai/gpt-5.2::missing:account-one"]
-        assert app.screen.choices == [
-            ("Provider default · pinned Connection missing unavailable", "")
-        ]
-
-        await pilot.press("escape")
+        assert app.last_notice == (
+            "The pinned Connection missing is unavailable; choose another Model first."
+        )
 
 
 @pytest.mark.asyncio
@@ -218,21 +215,13 @@ async def test_model_picker_marks_the_effective_model() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("initial_effort", [None, "high"])
-async def test_session_effort_default_uses_captured_model_and_saves_explicit_default(
-    initial_effort: str | None, monkeypatch: pytest.MonkeyPatch
+async def test_session_effort_uses_captured_model_and_keeps_the_confirmed_choice(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     captured_model = "openai/gpt-5.2::preferred:account-one"
     server = ModelServer(
         address="worker@project-one",
-        session_overrides={
-            "model": captured_model,
-            **(
-                {"thinking_effort": initial_effort}
-                if initial_effort
-                else {"thinking_effort_default": True}
-            ),
-        },
+        session_overrides={"model": captured_model, "thinking_effort": "high"},
     )
     app = ConversationApp(server, agent_id="worker@project-one", session_id="session-one")
     read_started, release_read = asyncio.Event(), asyncio.Event()
@@ -258,27 +247,22 @@ async def test_session_effort_default_uses_captured_model_and_saves_explicit_def
         await pilot.pause()
         assert isinstance(app.screen, Picker)
         assert f"Model {captured_model}" in app.screen.heading
-        assert f"effort {initial_effort or 'Provider default'}" in app.screen.heading
+        assert "effort high" in app.screen.heading
 
         await pilot.press("down", "enter")
         await pilot.pause()
         assert isinstance(app.screen, Picker)
         assert server.model_get_requests == [captured_model]
-        assert app.screen.choices[0] == (
-            "Provider default" if initial_effort else "Provider default · current",
-            "",
-        )
+        assert app.screen.choices[0] == ("minimal", "minimal")
 
         await pilot.press("enter")
         await pilot.pause()
-        assert server.override_updates == [
-            {"thinking_effort": None, "thinking_effort_default": True}
-        ]
+        assert server.override_updates == [{"thinking_effort": "minimal"}]
         release_read.set()
         assert refresh is not None
         await refresh
         assert app.conversation is not None
         assert app.conversation.overrides == {
             "model": captured_model,
-            "thinking_effort_default": True,
+            "thinking_effort": "minimal",
         }

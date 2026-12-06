@@ -402,8 +402,7 @@ def _apply_project_default_knobs(args: argparse.Namespace, target: dict[str, Any
 
     Mirrors ``_agent_changes_from_args``: a ``--clear-*`` flag wins and sends
     ``null`` (fall through to the global default); otherwise a provided value is
-    sent. An empty ``--default-thinking-effort ""`` is a real value (provider
-    default), so it passes the ``is not None`` gate and is sent verbatim.
+    sent.
     """
     if args.clear_default_temperature:
         target["default_temperature"] = None
@@ -515,12 +514,6 @@ def dispatch_session_command(
                 overrides[field] = None
             elif (value := getattr(args, field)) is not None:
                 overrides[field] = value
-        if overrides.get("thinking_effort") == "default":
-            if getattr(args, "remember", False):
-                overrides["thinking_effort"] = None
-            else:
-                del overrides["thinking_effort"]
-                overrides["thinking_effort_default"] = True
         if args.command == "create":
             initial: dict[str, Any] = {}
             if args.working_project is not None or args.workspace:

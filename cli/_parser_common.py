@@ -88,8 +88,8 @@ COMMAND_PATHS: dict[str, dict[str, tuple[str, ...]]] = {
 SERVER_COMMANDS = ("start", "stop", "restart", "status")
 
 
-# Empty string = provider default; the rest is the canonical effort ladder.
-THINKING_EFFORTS = ("", *THINKING_EFFORT_ORDER)
+# The canonical effort ladder; an unset effort inherits the next default.
+THINKING_EFFORTS = THINKING_EFFORT_ORDER
 
 
 # Argparse choices need a deterministic order; the canonical sets are unordered.

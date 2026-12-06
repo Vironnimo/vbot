@@ -410,7 +410,7 @@ async def test_add_detects_mixed_sources(tmp_path: Path) -> None:
         ),
         (
             "project.set",
-            {"project_id": "vbot", "default_thinking_effort": "ultra"},
+            {"project_id": "vbot", "default_thinking_effort": ""},
             "invalid_request",
             "",
         ),
@@ -473,10 +473,6 @@ async def test_a_refused_project_request_leaves_the_projects_unchanged(
             {"default_temperature": 0.2, "default_top_p": 0.9, "default_thinking_effort": "low"},
             {"default_temperature": 0.2, "default_top_p": 0.9, "default_thinking_effort": "low"},
             id="sampling-and-thinking",
-        ),
-        # "" (provider default) is a real value, distinct from null.
-        pytest.param(
-            {"default_thinking_effort": ""}, {"default_thinking_effort": ""}, id="provider-default"
         ),
         pytest.param(
             {"default_thinking_effort": None},

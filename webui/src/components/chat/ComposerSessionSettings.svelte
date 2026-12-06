@@ -11,8 +11,8 @@
   // - Fast: a Session-only toggle for supported routes, initially off.
   // - Model: the Session's concrete choice, initially copied from the Agent;
   //   the row names the Model by its catalog name, the tooltip by its id.
-  // - Thinking effort: Provider default or a level the effective Model
-  //   offers; hidden for a Model without reasoning.
+  // - Thinking effort: a level the effective Model offers, the Agent's own
+  //   marked; hidden for a Model without reasoning.
   // - Output speed: keep the last measured rate across requests. Until the
   //   first rate, show the latest first-token latency. The tooltip describes
   //   the same sample as the row.
@@ -463,22 +463,15 @@
       reasoning?.supported !== false,
   );
   let effortOptions = $derived.by(() => {
-    const levels = effortOptionsForReasoning(reasoning).filter(Boolean);
+    const levels = effortOptionsForReasoning(reasoning);
     // The Agent's own effort is marked like its default Project.
     const agentDefault = t('chat.sessionSettings.agentDefault');
     const defaultEffort = view.defaultThinkingEffort ?? '';
-    const options = [
-      {
-        value: '',
-        label: t('chat.sessionSettings.providerDefault'),
-        secondaryLabel: defaultEffort === '' ? agentDefault : '',
-      },
-      ...levels.map((level) => ({
-        value: level,
-        label: effortLabel(level),
-        secondaryLabel: level === defaultEffort ? agentDefault : '',
-      })),
-    ];
+    const options = levels.map((level) => ({
+      value: level,
+      label: effortLabel(level),
+      secondaryLabel: level === defaultEffort ? agentDefault : '',
+    }));
     if (view.thinkingEffort && !levels.includes(view.thinkingEffort)) {
       options.push({
         value: view.thinkingEffort,
@@ -764,7 +757,7 @@
         <path d="M6 13h4" />
       </svg>
       <Dropdown
-        value={view.thinkingEffort}
+        value={view.thinkingEffort || view.defaultThinkingEffort || ''}
         options={effortOptions}
         ariaLabel={t('chat.sessionSettings.thinkingEffort')}
         triggerClass="session-settings__picker"

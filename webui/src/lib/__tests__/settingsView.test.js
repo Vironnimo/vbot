@@ -3,7 +3,6 @@ import { describe, expect, it } from 'vitest';
 import { t } from '../i18n.js';
 
 import {
-  AGENT_DEFAULTS_THINKING_EFFORT_NO_DEFAULT,
   accountDisplayName,
   accountSourceTooltip,
   accountUnusableReason,
@@ -489,12 +488,12 @@ describe('agent defaults, sub-agents and session titles', () => {
       top_p: 0.9,
       thinking_effort: 'high',
     });
-    // An empty thinking effort is a stored choice, distinct from no default.
+    // A stored "" (the retired Provider default) reads as unset.
     expect(
       normalizeAgentDefaultsSettings({
         defaults: { agent: { thinking_effort: '' } },
       }).thinking_effort,
-    ).toBe('');
+    ).toBeNull();
   });
 
   it('builds the Agent defaults payload with cleared fields as null', () => {
@@ -505,7 +504,7 @@ describe('agent defaults, sub-agents and session titles', () => {
         // Comma decimal separator typed in comma-decimal locales.
         temperature: '0,7',
         top_p: '0.95',
-        thinking_effort: '',
+        thinking_effort: 'low',
       }),
     ).toEqual({
       defaults: {
@@ -514,7 +513,7 @@ describe('agent defaults, sub-agents and session titles', () => {
           fallback_models: ['openai/gpt-5.1'],
           temperature: 0.7,
           top_p: 0.95,
-          thinking_effort: '',
+          thinking_effort: 'low',
         },
       },
     });
@@ -524,7 +523,7 @@ describe('agent defaults, sub-agents and session titles', () => {
         fallback_models: [],
         temperature: '',
         top_p: '',
-        thinking_effort: AGENT_DEFAULTS_THINKING_EFFORT_NO_DEFAULT,
+        thinking_effort: '',
       }),
     ).toEqual({
       defaults: {

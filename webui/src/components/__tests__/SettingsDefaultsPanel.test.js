@@ -49,7 +49,7 @@ describe('SettingsDefaultsPanel', () => {
     mountedComponent = await cleanupSettingsViewHarness(mountedComponent);
   });
 
-  it('saves model, fallback chain, sampling and thinking effort, and clears them to no default', async () => {
+  it('saves model, fallback chain, sampling and thinking effort, and clears the optional ones to no default', async () => {
     rpcMock.mockImplementation(createSettingsRpcMock());
     // The host (AgentsView) passes each committed response back as settings.
     const props = reactiveProps({ settings: settingsPayload() });
@@ -131,35 +131,23 @@ describe('SettingsDefaultsPanel', () => {
       .parentElement.querySelector('button')
       .click();
     flushSync();
+    // The thinking effort always names a level: it changes, never clears.
     openSimpleDropdown('settings-defaults-thinking-effort');
-    selectSimpleOption('settings-defaults-thinking-effort', '— (no default)');
+    selectSimpleOption('settings-defaults-thinking-effort', 'low');
 
     getButton('Save').click();
     await waitForCondition(() => getSettingsUpdateCalls().length >= 2);
     expect(getSettingsUpdateCalls()[1][1]).toEqual({
-      ...cleared,
-      base: chosen,
-    });
-
-    // "Provider default" is an explicit empty effort, distinct from no default.
-    openSimpleDropdown('settings-defaults-thinking-effort');
-    selectSimpleOption(
-      'settings-defaults-thinking-effort',
-      '— (provider default)',
-    );
-    getButton('Save').click();
-    await waitForCondition(() => getSettingsUpdateCalls().length >= 3);
-    expect(getSettingsUpdateCalls()[2][1]).toEqual({
       defaults: {
         agent: {
           model: null,
           fallback_models: null,
           temperature: null,
           top_p: null,
-          thinking_effort: '',
+          thinking_effort: 'low',
         },
       },
-      base: cleared,
+      base: chosen,
     });
   });
 

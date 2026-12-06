@@ -898,7 +898,7 @@ def _format_job_row(job: object) -> str:
 
 
 def _format_execution(job: Mapping[str, Any]) -> list[str]:
-    """The saved choices, including an explicit Workspace and Model default."""
+    """The saved choices, including an explicit Workspace."""
     fields: list[str] = []
     if "working_project_id" in job:
         fields.append(f" working_project={job['working_project_id'] or 'Workspace'}")
@@ -906,9 +906,7 @@ def _format_execution(job: Mapping[str, Any]) -> list[str]:
     if isinstance(overrides, dict):
         if overrides.get("model"):
             fields.append(f" model={overrides['model']}")
-        if overrides.get("thinking_effort_default"):
-            fields.append(" thinking_effort=default")
-        elif overrides.get("thinking_effort"):
+        if overrides.get("thinking_effort"):
             fields.append(f" thinking_effort={overrides['thinking_effort']}")
     rules = job.get("permission_rules")
     if isinstance(rules, dict):

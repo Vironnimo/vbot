@@ -172,6 +172,14 @@ export function createBuiltinAgentEditor({ agentId, builtin, onError }) {
     return value === null || value === undefined ? '' : String(value);
   }
 
+  function inheritedValue(fieldName) {
+    const field = effective[fieldName];
+    if (!isPlainObject(field)) return '';
+    const value =
+      field.inherited ?? (field.source === 'agent' ? null : field.value);
+    return value === null || value === undefined ? '' : String(value);
+  }
+
   function fieldError(fieldName) {
     return formErrors[fieldName] ? t('errors.validation') : '';
   }
@@ -203,6 +211,7 @@ export function createBuiltinAgentEditor({ agentId, builtin, onError }) {
     clear,
     inheritSource,
     inheritDisplayValue,
+    inheritedValue,
     fieldError,
   };
 }

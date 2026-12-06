@@ -230,9 +230,7 @@ export default Object.freeze({
   'settings.defaults.thinkingEffortDescription':
     'Used when an agent thinking effort is unset.',
   'settings.defaults.thinkingEffortHelp':
-    'How much internal reasoning the Model may spend before answering. Every Agent and Project without its own Thinking effort uses this value. With either — option, vBot sends no effort and the Provider decides.',
-  'settings.defaults.noThinkingEffort': '— (no default)',
-  'settings.defaults.providerThinkingEffortDefault': '— (provider default)',
+    'How much internal reasoning the Model may spend before answering. Every Agent and Project without its own Thinking effort uses this value; a Model without this level gets its nearest one.',
   'settings.defaults.noModelDefault': '— (no default)',
   'settings.defaults.noFallbackModelDefault': '— (no default)',
   'settings.skills.defaultDirectory': 'Default skill directory',

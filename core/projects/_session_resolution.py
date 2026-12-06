@@ -527,15 +527,19 @@ class SessionResolution:
         self._owner._sessions.get(address)
         self.preserve_agent_sessions(address.project_id, address.agent_id)
         agent_changes = dict(changes)
-        if agent_changes.get("thinking_effort", False) is None:
-            agent_changes["thinking_effort"] = ""
         if address.project_id is None:
             self._owner._agents.update(address.agent_id, **agent_changes)
         else:
             for field, value in agent_changes.items():
-                self._owner._projects.set_override(
-                    address.project_id, address.agent_id, field, value
-                )
+                if value is None:
+                    # A cleared effort follows the Project and shared defaults again.
+                    self._owner._projects.clear_override(
+                        address.project_id, address.agent_id, field
+                    )
+                else:
+                    self._owner._projects.set_override(
+                        address.project_id, address.agent_id, field, value
+                    )
         self.update_session_overrides(address, changes)
         agent = self._owner.resolve_agent(address.project_id, address.agent_id, require_model=False)
         return self.capture_session_settings(address, agent)
@@ -601,7 +605,7 @@ class SessionResolution:
         vBot added survive. Every value is validated first, a Model also for
         usability, so an invalid change writes nothing.
         """
-        unknown = sorted(set(changes) - {*AGENT_OVERRIDE_FIELDS, "thinking_effort_default"})
+        unknown = sorted(set(changes) - set(AGENT_OVERRIDE_FIELDS))
         if unknown:
             raise ValueError("unknown Agent override: " + ", ".join(unknown))
         requested = AgentOverrides(
@@ -616,17 +620,13 @@ class SessionResolution:
         def mutate(metadata: Any) -> None:
             stored = metadata.get(AGENT_OVERRIDES_META_KEY)
             merged = dict(stored) if isinstance(stored, dict) else {}
-            if requested.thinking_effort_default:
-                merged.pop("thinking_effort", None)
+            # The retired Provider default flag of older versions.
+            merged.pop("thinking_effort_default", None)
             for name in changes:
-                if name == "thinking_effort":
-                    merged.pop("thinking_effort_default", None)
                 if name in normalized:
                     merged[name] = normalized[name]
                 else:
                     merged.pop(name, None)
-            if requested.thinking_effort_default:
-                merged["thinking_effort_default"] = True
             if merged:
                 metadata[AGENT_OVERRIDES_META_KEY] = merged
             else:

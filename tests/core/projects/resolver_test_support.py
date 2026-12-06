@@ -217,7 +217,7 @@ def _resolver(
 
     A key is present only when its argument is given, so each test injects exactly
     the global tier it wants — an absent key means "no global default" for that
-    field (the chain falls through). ``""`` is a real value for thinking effort.
+    field (the chain falls through); thinking effort then takes vBot's own level.
     ``project_skill_names`` injects the project-skill probe: a map of project id →
     its own scanned skill names (default: no project skills anywhere).
     ``live_defaults`` is the map the resolver reads on every call, for a test that

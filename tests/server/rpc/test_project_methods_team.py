@@ -126,7 +126,11 @@ async def test_set_override_is_the_winning_tier_until_cleared(
 
     assert stored == {"builder": {field: value}}
     assert _member(overridden)["overrides"] == {field: value}
-    assert _member(shown)["effective"][field] == {"value": value, "source": "override"}
+    effective = {"value": value, "source": "override"}
+    if field == "thinking_effort":
+        # Without the override the Agent inherits the shared default.
+        effective["inherited"] = "medium"
+    assert _member(shown)["effective"][field] == effective
     assert _member(cleared)["overrides"] is None
     assert state.runtime.projects.get("vbot").overrides == {}
     # Setting and clearing each change the member's effective configuration.

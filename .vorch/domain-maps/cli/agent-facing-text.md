@@ -38,7 +38,6 @@ Session preferences and message search:
 | `Set this Session's Fast Mode preference for subsequent Model requests` | The saved preference affects later requests; it cannot accelerate the active request. |
 | `Choose which Run completions send notifications for this Session` and `Notify on every completion, errors alone, or none` | Changes the Session's notification policy without acknowledging unread Runs. |
 | `Change this Session's Model settings without sending a message` and its per-setting values and clear flags | Distinguishes updates from sending a Chat message and explicit clears from omitted fields. |
-| `Reasoning effort or default for the Model's own effort` | A fixed Provider default and clearing the Session override have different inheritance behavior. |
 | `Also use the selected Model or effort for this Agent's new Sessions` and remembered-state result | Prevents a Session-only change from silently changing future Sessions. |
 | `Choose at least one Model setting to change or clear.` | A select-or-clear command with no change would report a misleading save. |
 | `--remember accepts an explicit Model or thinking effort. Omit it to change only this Session.` | The server cannot remember sampling parameters or a cleared Model. |

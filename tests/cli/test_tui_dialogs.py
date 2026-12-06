@@ -451,64 +451,6 @@ async def test_activity_inspects_and_stops_the_selected_child_not_its_parent(
 
 
 @pytest.mark.asyncio
-async def test_provider_default_thinking_is_saved_with_the_explicit_reset_contract(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    server = Server()
-    original_rpc = server.rpc
-
-    async def respond(method: str, params: JsonObject | None = None) -> JsonObject:
-        if method == "agent.list":
-            return {
-                "agents": [
-                    {
-                        "id": "main",
-                        "name": "Main",
-                        "current_session_id": "session-one",
-                        "effective": {
-                            "model": {"value": "openai/gpt-5.2", "source": "agent"},
-                            "thinking_effort": {"value": "high", "source": "agent"},
-                        },
-                    }
-                ]
-            }
-        if method == "model.get":
-            return {
-                "model": {
-                    "capabilities": {"reasoning": {"supported": True, "mandatory": False}},
-                    "usable_connections": ["default"],
-                    "wire_profiles": {"default": {"reasoning_ladder": ["low", "high"]}},
-                }
-            }
-        if method == "session.set_agent_overrides":
-            return {"agent_overrides": {"thinking_effort_default": True}}
-        return await original_rpc(method, params)
-
-    rpc = AsyncMock(side_effect=respond)
-    monkeypatch.setattr(server, "rpc", rpc)
-    app = ConversationApp(server, agent_id="main")
-    async with app.run_test(size=(120, 40)) as pilot:
-        await pilot.pause()
-        await pilot.press("f4")
-        await pilot.pause()
-        await pilot.press("down", "enter")
-        await pilot.pause()
-        await pilot.press("enter")
-        await pilot.pause()
-        rpc.assert_any_await("model.get", {"model": "openai/gpt-5.2"})
-        rpc.assert_any_await(
-            "session.set_agent_overrides",
-            {
-                "agent_id": "main",
-                "session_id": "session-one",
-                "agent_overrides": {"thinking_effort": None, "thinking_effort_default": True},
-            },
-        )
-        assert app.conversation is not None
-        assert app.conversation.overrides == {"thinking_effort_default": True}
-
-
-@pytest.mark.asyncio
 async def test_file_picker_keeps_local_uploads_separate_from_server_mentions(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

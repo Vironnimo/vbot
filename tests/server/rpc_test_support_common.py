@@ -107,7 +107,7 @@ class StubAgent:
     root_project_id: str | None = None
     temperature: float | None = 0.1
     top_p: float | None = None
-    thinking_effort: str | None = ""
+    thinking_effort: str | None = None
     memory_prompt_mode: str = DEFAULT_MEMORY_PROMPT_MODE
     project_memory_enabled: bool = True
     allowed_tools: list[str] | None = None
@@ -610,7 +610,7 @@ class StubAgentResolver:
         """Identity provenance seam the agent payload reads (agent CRUD is identity-only).
 
         Mirrors the real resolver's identity branch: the agent's raw own value wins
-        (source ``agent``) unless it is ``""``/``None``, in which case a global default
+        (source ``agent``) unless it is unset, in which case a global default
         applies (source ``global_default``), else ``None``. A Session's overrides win
         with source ``session``.
         """
@@ -645,9 +645,10 @@ class StubAgentResolver:
                 empty=[],
             ),
             "temperature": _identity_source(raw.temperature, values, "temperature", empty=None),
-            "thinking_effort": _identity_source(
-                raw.thinking_effort, values, "thinking_effort", empty=None
-            ),
+            "thinking_effort": {
+                **_identity_source(raw.thinking_effort, values, "thinking_effort", empty=None),
+                "inherited": values["thinking_effort"],
+            },
         }
 
 

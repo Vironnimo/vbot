@@ -371,6 +371,34 @@ def test_temporary_agent_compaction_policy_round_trips_and_absence_inherits(
         create("inherit", policy)
 
 
+def test_temporary_agent_without_its_own_effort_uses_the_live_shared_default(
+    tmp_path: Path, sessions: ChatSessionManager
+) -> None:
+    shared = {"thinking_effort": "medium"}
+    registry = TemporaryAgentRegistry(
+        sessions, default_thinking_effort=lambda: shared["thinking_effort"]
+    )
+
+    def resolve(participant_id: str, effort: str | None) -> Any:
+        binding = registry.create(
+            owner_name="extension",
+            group_id="group",
+            participant_id=participant_id,
+            config=_config(tmp_path, thinking_effort=effort),
+        )
+        return registry.resolve(binding.address, generation_id=binding.generation_id)
+
+    own = resolve("own", "low")
+    inheriting = resolve("inherit", None)
+    # A binding written before the Provider default was retired stores "".
+    legacy = resolve("legacy", "")
+    assert own is not None and own.thinking_effort == "low"
+    assert inheriting is not None and inheriting.thinking_effort == "medium"
+    assert legacy is not None and legacy.thinking_effort == "medium"
+    shared["thinking_effort"] = "high"
+    assert resolve("inherit", None).thinking_effort == "high"
+
+
 def test_temporary_agent_permission_rules_and_ceiling_round_trip(
     tmp_path: Path, sessions: ChatSessionManager
 ) -> None:

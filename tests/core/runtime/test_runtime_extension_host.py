@@ -498,11 +498,12 @@ async def test_owner_catalog_projects_registry_metadata_until_the_registration_r
     catalog = await host.catalog()
 
     assert {"restricted", "full_access"} <= set(catalog["permission_profiles"])
-    # What an Agent without its own Tool access or Skills inherits, read live;
-    # a Tool no longer registered is left out.
+    # What an Agent without its own Tool access, Skills or effort inherits, read
+    # live; a Tool no longer registered is left out.
     assert catalog["agent_defaults"] == {
         "tool_access": {"mode": "selected", "allowed": ["read"], "denied": ["bash"]},
         "allowed_skills": ["global-skill"],
+        "thinking_effort": "medium",
     }
     assert catalog["projects"] == [
         {

@@ -47,7 +47,9 @@ vi.mock('$lib/api.js', () => rpcBackedApiMock(rpcMock));
 const { default: AgentsView } = await import('../AgentsView.svelte');
 
 const ANTHROPIC_MODEL = 'anthropic/claude-sonnet-4-20250219';
-const PROVIDER_DEFAULT = () => t('inherit.optionProviderDefault');
+// The segment of the inherited level (the shared default in the fixture).
+const DEFAULT_LEVEL = (name) =>
+  t('common.defaultOption', { label: t(`agents.form.effortLevel.${name}`) });
 
 function reasoningModel(reasoning) {
   return {
@@ -429,7 +431,7 @@ describe('AgentsView models', () => {
     temperature.dispatchEvent(new Event('input', { bubbles: true }));
     flushSync();
 
-    chooseSegment('agent-thinking-effort', PROVIDER_DEFAULT());
+    chooseSegment('agent-thinking-effort', DEFAULT_LEVEL('medium'));
 
     const notConfigured = t('inherit.optionNotConfigured');
     await openSearchableDropdown('agent-model');
@@ -492,21 +494,20 @@ describe('AgentsView models', () => {
 
     await waitForCondition(() => modelTriggerLabel() === ANTHROPIC_MODEL, 100);
     const level = (name) => t(`agents.form.effortLevel.${name}`);
-    expect(thinkingTriggerLabel()).toBe(level('medium'));
+    // The own level equals the inherited one, so the marked option shows it.
+    expect(thinkingTriggerLabel()).toBe(DEFAULT_LEVEL('medium'));
     await openSearchableDropdown('agent-model');
     selectSearchableOption('agent-model', 'openai/gpt-5.2');
     await flushAsyncUpdates();
     // The effort snaps to the nearest offered level and says so.
-    expect(thinkingTriggerLabel()).toBe(level('high'));
+    expect(thinkingTriggerLabel()).toBe(DEFAULT_LEVEL('high'));
     expect(document.querySelector('.cfg-note[role="status"]')).not.toBeNull();
 
-    // The inherit option (empty value) and "none" always apply; the rest are
-    // exactly the ladder. With no effective source in the fixture the inherit
-    // option reads as the provider-default variant.
+    // "none" always applies; the rest are exactly the ladder, the inherited
+    // level (medium, snapped to high) marked "(default)".
     expect(segmentLabels('agent-thinking-effort')).toEqual([
-      PROVIDER_DEFAULT(),
       level('none'),
-      level('high'),
+      DEFAULT_LEVEL('high'),
       level('xhigh'),
     ]);
 

@@ -487,7 +487,6 @@ describe('thinking-effort gating', () => {
       THINKING_EFFORT_OPTIONS,
     );
     expect(effortOptionsForReasoning(reasoning)).toEqual([
-      '',
       'none',
       'high',
       'xhigh',
@@ -500,7 +499,7 @@ describe('thinking-effort gating', () => {
     ).toEqual(THINKING_EFFORT_OPTIONS.filter((option) => option !== 'none'));
     expect(
       effortOptionsForReasoning({ ...reasoning, mandatory: true }),
-    ).toEqual(['', 'high', 'xhigh']);
+    ).toEqual(['high', 'xhigh']);
   });
 
   it.each([

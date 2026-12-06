@@ -93,10 +93,6 @@ function settingsRpcMock(options = {}) {
       if (params.remember) {
         const agent = agents.find((entry) => entry.id === params.agent_id);
         if (agent) Object.assign(agent, params.agent_overrides);
-        if (params.agent_overrides.thinking_effort === null)
-          stored.thinking_effort_default = true;
-        else if (params.agent_overrides.thinking_effort)
-          delete stored.thinking_effort_default;
       }
       return {
         agent_id: params.agent_id,
@@ -908,7 +904,7 @@ describe('ChatView Session settings', () => {
         agent_id: 'alpha',
         new_session: {
           working_project_id: 'vbot',
-          agent_overrides: { model: R1, thinking_effort_default: true },
+          agent_overrides: { model: R1 },
         },
         content: 'First message',
         input_id: expect.any(String),
@@ -1253,7 +1249,6 @@ describe('ChatView Session settings', () => {
       expect(readOnlyProject().textContent.trim()).toBe('vBot');
       await waitForCondition(() => picker('Thinking effort') !== null);
       expect(await pickerOptions('Thinking effort')).toEqual([
-        'Provider default',
         'none',
         'low',
         'medium',
@@ -1270,11 +1265,7 @@ describe('ChatView Session settings', () => {
       );
       expect(pickerText('Model')).toBe(R1);
       expect(pickerText('Thinking effort')).toBe('high');
-      expect(await pickerOptions('Thinking effort')).toEqual([
-        'Provider default',
-        'high',
-        'max',
-      ]);
+      expect(await pickerOptions('Thinking effort')).toEqual(['high', 'max']);
       // A Model without reasoning hides the effort and drops the Session's.
       await choose('Model', MINI);
       await waitForCondition(

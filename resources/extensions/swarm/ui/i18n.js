@@ -236,7 +236,6 @@ export default Object.freeze({
   'swarm.profile.selectModel': 'Choose a Model',
   'swarm.profile.modelRequired': 'Choose a Model.',
   'swarm.profile.noModel': 'No Model chosen',
-  'swarm.profile.providerDefault': 'Provider default',
   'swarm.profile.effortHelp':
     'Reasoning effort for these participants. Provider default leaves it to the Provider; shared Agent defaults do not apply.',
   'swarm.profile.participants': 'Number of participants',

@@ -109,7 +109,9 @@ The in-memory wait after a participant's completed Run in which it used no Tool 
   catalog; Swarm no longer registers a separately appended orientation block.
   The visible value is saved as-is, including an intentionally empty value;
   existing profiles are not backfilled and runtime adds no fallback.
-  Omitted effort uses the Provider default, not shared Agent defaults.
+  Omitted effort uses the live shared default `defaults.agent.thinking_effort`
+  (`TemporaryAgentRegistry(default_thinking_effort=...)`); the editor marks that
+  level "(default)" and saves it as no own value.
   All/None Tool actions materialize a selected policy through `toolAccess.js`.
   A Swarm without its own `tool_access` or `allowed_skills` (every new one)
   shows `catalog.agent_defaults`, an inherited mode `none` as an empty

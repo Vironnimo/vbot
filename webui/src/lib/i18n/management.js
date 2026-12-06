@@ -457,7 +457,6 @@ export default Object.freeze({
   'skills.librarian.runError': 'Skill maintenance could not start.',
   'skills.librarian.loadError': 'Skill maintenance could not be loaded.',
   'inherit.optionNotConfigured': 'Inherit (not configured)',
-  'inherit.optionProviderDefault': 'Provider default',
   'inherit.hint': 'Inherited: {value} (global default)',
   'inherit.hintProviderDefault':
     'Provider default — nothing is set here or in the global defaults.',
@@ -577,7 +576,6 @@ export default Object.freeze({
   'agents.form.effortLevel.xhigh': 'XHigh',
   'agents.form.effortLevel.max': 'Max',
   'agents.form.effortDefaultShared': 'Follows the Shared defaults.',
-  'agents.form.effortDefaultProvider': 'The Provider decides.',
   'agents.form.thinkingEffortCardHelp':
     'How much internal reasoning the Model may spend before answering. Only the levels the chosen Model offers are shown; the level marked (default) follows the Shared defaults.',
   'agents.form.thinkingEffortNone': 'This Model has no thinking control.',
@@ -841,7 +839,6 @@ export default Object.freeze({
   'projects.manage.defaultAgentUnavailable': '{agentId} (not in team)',
   'projects.manage.defaultModel': 'Default model',
   'projects.manage.defaultThinkingEffort': 'Default thinking effort',
-  'projects.manage.providerThinkingEffortDefault': '— (provider default)',
   'projects.manage.modelSearchPlaceholder': 'Filter models…',
   'projects.manage.modelSearchEmpty': 'No models match',
   'projects.manage.autoLoad': 'Additional file',

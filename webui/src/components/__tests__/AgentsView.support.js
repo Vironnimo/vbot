@@ -639,7 +639,15 @@ export function baseAgent() {
     workspace: 'C:/agents/alpha',
     current_session_id: 'session-1',
     temperature: '0.1',
-    thinking_effort: '',
+    thinking_effort: null,
+    // The server always resolves the effort the Agent inherits.
+    effective: {
+      thinking_effort: {
+        value: 'medium',
+        source: 'global_default',
+        inherited: 'medium',
+      },
+    },
     memory_prompt_mode: 'agent_user',
     tool_access: { mode: 'all' },
     allowed_skills: ['*'],

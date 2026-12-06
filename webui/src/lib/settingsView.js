@@ -38,7 +38,6 @@ export {
   mergeChannelStatuses,
 } from './settingsView/channels.js';
 export {
-  AGENT_DEFAULTS_THINKING_EFFORT_NO_DEFAULT,
   normalizeAgentDefaultsSettings,
   buildAgentDefaultsPayload,
   normalizeToolLoadingDefaultSettings,

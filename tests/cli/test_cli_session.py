@@ -496,11 +496,11 @@ def test_session_list_json_resolution_failure_still_prints_one_document(capsys: 
         ),
         pytest.param((), {"agent_id": "assistant"}, "generated-id", id="server-generated"),
         pytest.param(
-            ("--workspace", "--thinking-effort", "default", "--temperature", "0"),
+            ("--workspace", "--thinking-effort", "high", "--temperature", "0"),
             {
                 "agent_id": "assistant",
                 "working_project_id": None,
-                "agent_overrides": {"thinking_effort_default": True, "temperature": 0.0},
+                "agent_overrides": {"thinking_effort": "high", "temperature": 0.0},
             },
             "generated-id",
             id="workspace-and-overrides",
@@ -721,7 +721,7 @@ def test_session_model_patches_selected_fields_and_remembers_only_on_request(
         (method, {**SESSION, "agent_overrides": {"temperature": 0, "top_p": None}})
     ]
     code, _, _ = run_cli(
-        "session", "model", "assistant", "session-one", "--remember", "--thinking-effort", "default"
+        "session", "model", "assistant", "session-one", "--remember", "--clear-thinking-effort"
     )
     assert code == 0 and rpc.calls[-1] == (
         method,

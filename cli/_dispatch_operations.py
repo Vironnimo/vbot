@@ -635,10 +635,7 @@ def _add_cron_execution_fields(args: argparse.Namespace, fields: dict[str, Any])
     elif getattr(args, "clear_model", False):
         overrides["model"] = None
     if args.thinking_effort is not None:
-        if args.thinking_effort in {"", "default"}:
-            overrides["thinking_effort_default"] = True
-        else:
-            overrides["thinking_effort"] = args.thinking_effort
+        overrides["thinking_effort"] = args.thinking_effort
     elif getattr(args, "clear_thinking_effort", False):
         overrides["thinking_effort"] = None
     if overrides:

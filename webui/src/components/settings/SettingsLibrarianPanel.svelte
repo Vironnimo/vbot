@@ -449,6 +449,7 @@
     fieldError={agentEditor.fieldError}
     inheritSource={agentEditor.inheritSource}
     inheritDisplayValue={agentEditor.inheritDisplayValue}
+    inheritedValue={agentEditor.inheritedValue}
     onModelDropdownOpenChange={modelCatalogLoader.trackPickerOpen}
     idPrefix="settings-librarian"
   >

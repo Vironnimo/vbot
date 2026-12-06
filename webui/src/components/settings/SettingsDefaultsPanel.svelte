@@ -29,7 +29,6 @@
     selectModelValue,
   } from '$lib/modelSelection.js';
   import {
-    AGENT_DEFAULTS_THINKING_EFFORT_NO_DEFAULT,
     buildAgentDefaultsPayload,
     normalizeAgentDefaultsSettings,
   } from '$lib/settingsView.js';
@@ -54,10 +53,7 @@
       temperature:
         normalized.temperature === null ? '' : String(normalized.temperature),
       top_p: normalized.top_p === null ? '' : String(normalized.top_p),
-      thinking_effort:
-        normalized.thinking_effort === null
-          ? AGENT_DEFAULTS_THINKING_EFFORT_NO_DEFAULT
-          : normalized.thinking_effort,
+      thinking_effort: normalized.thinking_effort ?? '',
     };
   }
 
@@ -126,20 +122,12 @@
   let canAddFallbackModelRow = $derived(
     agentDefaults.fallback_models.length < MAX_FALLBACK_MODEL_ROWS,
   );
-  let thinkingEffortOptions = $derived([
-    {
-      value: AGENT_DEFAULTS_THINKING_EFFORT_NO_DEFAULT,
-      label: t('settings.defaults.noThinkingEffort'),
-    },
-    {
-      value: '',
-      label: t('settings.defaults.providerThinkingEffortDefault'),
-    },
-    ...AGENT_THINKING_EFFORT_OPTIONS.map((option) => ({
+  let thinkingEffortOptions = $derived(
+    AGENT_THINKING_EFFORT_OPTIONS.map((option) => ({
       value: option,
       label: t(`agents.form.thinkingEffortOption.${option}`),
     })),
-  ]);
+  );
   // A global default serves every Model, so no single Model's recommendation
   // is offered here.
   let samplingFields = $derived({

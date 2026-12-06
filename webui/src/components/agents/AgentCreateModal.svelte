@@ -94,20 +94,20 @@
   let effortDropdownDisabled = $derived(
     selectedModelReasoning?.supported === false,
   );
-  // The global default effort is the level marked "(default)"; with none set
-  // the Provider decides.
-  let defaultThinkingEffort = $derived(defaultValueText('thinking_effort'));
+  // The shared default effort, snapped to the selected Model's levels, is the
+  // level marked "(default)".
+  let defaultThinkingEffort = $derived(
+    effortForReasoning(
+      defaultValueText('thinking_effort'),
+      selectedModelReasoning,
+    ),
+  );
   let thinkingEffortOptions = $derived(
     markDefaultOption(
       effortOptionsForReasoning(selectedModelReasoning)
         .filter(Boolean)
         .map((option) => ({ value: option, label: effortLabel(option) })),
-      {
-        defaultValue: defaultThinkingEffort,
-        fallbackLabel: defaultThinkingEffort
-          ? defaultOptionLabel(effortLabel(defaultThinkingEffort))
-          : t('inherit.optionProviderDefault'),
-      },
+      { defaultValue: defaultThinkingEffort },
     ),
   );
   let thinkingEffortValue = $derived(

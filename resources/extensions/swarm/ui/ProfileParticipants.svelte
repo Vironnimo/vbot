@@ -58,16 +58,34 @@
     });
   }
 
-  function effortOptions(model) {
-    return effortOptionsForReasoning(reasoningForModelValue(model, models)).map(
-      (value) => ({
-        value,
-        label:
-          value === ''
-            ? t('swarm.profile.providerDefault')
-            : t(`agents.form.thinkingEffortOption.${value}`),
-      }),
+  // A row without its own effort uses the shared default, snapped to the
+  // row's Model like a request would be. That level is the option marked
+  // "(default)"; its value '' keeps the row following the shared default.
+  function defaultEffort(model) {
+    return effortForReasoning(
+      catalog.agent_defaults?.thinking_effort ?? '',
+      reasoningForModelValue(model, models),
     );
+  }
+
+  function effortOptions(model) {
+    const reasoning = reasoningForModelValue(model, models);
+    // A Model without reasoning runs without effort; the control is disabled.
+    if (reasoning?.supported === false) {
+      return [{ value: '', label: t('agents.form.thinkingEffortOption.none') }];
+    }
+    const fallback = defaultEffort(model);
+    return effortOptionsForReasoning(reasoning).map((value) => {
+      const label = t(`agents.form.thinkingEffortOption.${value}`);
+      return value === fallback
+        ? { value: '', label: t('common.defaultOption', { label }) }
+        : { value, label };
+    });
+  }
+
+  function effortValue(row) {
+    const value = row.thinking_effort ?? '';
+    return value === defaultEffort(row.model) ? '' : value;
   }
 
   function selectModel(row, value) {
@@ -233,7 +251,7 @@
           <div class="s-row-control">
             <Dropdown
               id={effortId}
-              value={row.thinking_effort ?? ''}
+              value={effortValue(row)}
               options={effortOptions(row.model)}
               ariaLabel={t('agents.form.thinkingEffort')}
               ariaDescribedby={noReasoning ? `${effortId}-help` : undefined}
