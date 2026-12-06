@@ -718,12 +718,24 @@ describe('ChatAssistantRun', () => {
 
     it.each([
       [
-        'a failure as a highlighted note beside the count',
+        'a failure as a plain note beside the count',
         [
           readChild({ id: 'read-ok', status: 'success' }),
           bashChild({ status: 'failed' }),
         ],
         { tools: 'read, bash', count: '2 Tool calls', note: '1 failed' },
+      ],
+      [
+        'the Sub-Agents it started beside the count',
+        [
+          readChild({ id: 'read-ok', status: 'success' }),
+          subAgentChild({ status: 'success', runStatus: 'completed' }),
+        ],
+        {
+          tools: 'read, Sub-Agent',
+          count: '2 Tool calls',
+          subAgents: '1 Sub-Agent',
+        },
       ],
       [
         'every Tool in the tooltip, most used first, with its count',
@@ -845,6 +857,9 @@ describe('ChatAssistantRun', () => {
       );
       expect(summaryText('.working-block__count')).toBe(expected.count);
       expect(summaryText('.working-block__note')).toBe(expected.note ?? null);
+      expect(summaryText('.working-block__subagents')).toBe(
+        expected.subAgents ?? null,
+      );
       expect(workingBlock().querySelector('summary .te-dot')).toBeNull();
       if ('time' in expected) {
         expect(summaryText('.working-block__time')).toBe(expected.time);

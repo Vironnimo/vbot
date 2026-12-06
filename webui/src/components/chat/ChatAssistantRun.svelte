@@ -967,15 +967,22 @@
                   {thoughtsLabel(summary.thoughtCount)}
                 {/if}
               </span>
+              {#if summary.subAgentCount > 0}
+                <span class="working-block__fact working-block__subagents">
+                  {summary.subAgentCount === 1
+                    ? t('chat.working.subAgentOne')
+                    : t('chat.working.subAgentCount', {
+                        count: summary.subAgentCount,
+                      })}
+                </span>
+              {/if}
               {#if summary.toolCount > 0 && summary.thoughtCount > 0}
                 <span class="working-block__fact working-block__note">
                   {thoughtsLabel(summary.thoughtCount)}
                 </span>
               {/if}
               {#if summary.failedCount > 0}
-                <span
-                  class="working-block__fact working-block__note working-block__note--failed"
-                >
+                <span class="working-block__fact working-block__note">
                   {t('chat.working.failedCount', {
                     count: summary.failedCount,
                   })}

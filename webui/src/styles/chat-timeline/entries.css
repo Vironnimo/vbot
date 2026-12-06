@@ -304,11 +304,6 @@
   content: '·';
 }
 
-/* A failure is the one fact worth noticing while reading past the line. */
-.working-block__note--failed {
-  color: var(--red);
-}
-
 .working-block__time {
   font-variant-numeric: tabular-nums;
 }

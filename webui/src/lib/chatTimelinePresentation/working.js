@@ -8,6 +8,7 @@ import {
 import { reasoningDurationMs, visibleRunChildren } from './activity.js';
 import { isShowWidgetTool } from './widgets.js';
 import { isPortalTool } from './portals.js';
+import { isSubAgentSpawnTool } from './subagents.js';
 
 // Speech, widgets and Portal cards are output for the user, like an Agent
 // message. Keep their rows outside Working from the start of the call so
@@ -109,6 +110,8 @@ export function workingGroupSummary(
     toolKinds: kinds,
     toolCount: tools.length,
     thoughtCount: group.children.length - tools.length,
+    // Sub-Agents the group started; messages to existing ones do not count.
+    subAgentCount: tools.filter(isSubAgentSpawnTool).length,
     failedCount: statuses.filter((status) => status === 'failed').length,
     // Work still running in a finished group: Sub-Agents and background
     // commands that outlive the step that started them.

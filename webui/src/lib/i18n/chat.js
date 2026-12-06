@@ -283,6 +283,8 @@ export default Object.freeze({
   'chat.working.toolCallCount': '{count} Tool calls',
   'chat.working.thoughtOne': '1 thought',
   'chat.working.thoughtCount': '{count} thoughts',
+  'chat.working.subAgentOne': '1 Sub-Agent',
+  'chat.working.subAgentCount': '{count} Sub-Agents',
   'chat.working.failedCount': '{count} failed',
   'chat.working.runningCount': '{count} still running',
   'chat.working.failed': 'Failed',
