@@ -190,13 +190,15 @@ def _running_source(install: Installation, operation: Operation) -> bool:
     )
 
 
-def _dispatch_if_idle(install: Installation, operation: Operation) -> None:
+def _dispatch_if_idle(install: Installation, operation: Operation) -> bool:
     _id, pid, started = _attempt(install)
     if not worker_identity_alive(pid, started) and _pending_id(install, operation) is not None:
         _dispatch(install, operation)
+        return True
+    return False
 
 
-def resume_pending_checkpoints(install: Installation) -> bool:
+def resume_pending_checkpoints(install: Installation, retried_legacy: set[str]) -> bool:
     """Resume after normal startup and report whether another observation is needed."""
     if not install.owns_server:
         return False
@@ -207,24 +209,33 @@ def resume_pending_checkpoints(install: Installation) -> bool:
     try:
         # Check health before opening captured metadata: that metadata can itself
         # have failed verification. One damaged capture must not block another.
-        remaining = set()
+        remaining: set[str] = set()
+        legacy: set[str] = set()
         for snapshot_id in raw_update_checkpoint_ids(data_dir):
             failure = read_checkpoint_verification_failure(data_dir, snapshot_id)
-            if failure is None or failure["code"] != "integrity_check_failed":
-                remaining.add(snapshot_id)
+            if failure is not None:
+                if failure["retry"] == "explicit":
+                    continue
+                if failure["retry"] == "once":
+                    if snapshot_id in retried_legacy:
+                        continue
+                    legacy.add(snapshot_id)
+            remaining.add(snapshot_id)
         if not remaining:
             return False
         with exclusive(install.root, "dispatch", timeout=1):
             ensure_not_removing(install.root)
             active = install.version().name
-            for operation, _snapshot_id in _pending(install, remaining):
+            for operation, snapshot_id in _pending(install, remaining):
                 if (
                     active not in {operation.candidate_version, operation.previous_version}
                     or operation.phase not in _MAY_HAVE_CAPTURED
                 ):
                     continue
                 if not worker_alive(operation):
-                    _dispatch_if_idle(install, operation)
+                    dispatched = _dispatch_if_idle(install, operation)
+                    if dispatched and snapshot_id in legacy:
+                        retried_legacy.add(snapshot_id)
                 break
             # Publication can precede the operation record. Keep watching raw
             # captures that cannot be associated with an eligible operation yet.

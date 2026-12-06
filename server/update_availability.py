@@ -134,9 +134,12 @@ class UpdateAvailabilityWatch:
         # A normal server only inherits pending work at startup, after Runtime
         # settles credential storage. No channel request is needed to retry it.
         delay = _CHECKPOINT_RETRY_S
+        retried_legacy: set[str] = set()
         while True:
             try:
-                if not await _CHECKPOINT_WORKERS.run(_resume_pending_checkpoints, install):
+                if not await _CHECKPOINT_WORKERS.run(
+                    _resume_pending_checkpoints, install, retried_legacy
+                ):
                     return
             except asyncio.CancelledError:
                 raise
@@ -146,10 +149,10 @@ class UpdateAvailabilityWatch:
             delay = min(delay * 2, _CHECKPOINT_MAX_RETRY_S)
 
 
-def _resume_pending_checkpoints(install: Installation) -> bool:
+def _resume_pending_checkpoints(install: Installation, retried_legacy: set[str]) -> bool:
     from cli.application.update_checkpoints import resume_pending_checkpoints
 
-    return resume_pending_checkpoints(install)
+    return resume_pending_checkpoints(install, retried_legacy)
 
 
 def _check_and_schedule(install: Installation) -> None:

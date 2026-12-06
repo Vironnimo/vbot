@@ -43,7 +43,14 @@ def record_checkpoint_verification_failure(
         if _directory_present(directory.parent) and _directory_present(directory):
             atomic_write_text(
                 directory / _FAILURE_FILE,
-                json.dumps({"format_version": 1, "code": code, "observed_at": utc_now_timestamp()})
+                json.dumps(
+                    {
+                        "format_version": 1,
+                        "code": code,
+                        "observed_at": utc_now_timestamp(),
+                        "retry": "automatic" if code == "verification_unavailable" else "explicit",
+                    }
+                )
                 + "\n",
                 mode=0o600,
                 write_through=True,
@@ -82,7 +89,18 @@ def read_checkpoint_verification_failure(data_dir: Path, snapshot_id: str) -> di
         or not is_canonical_timestamp(observed_at)
     ):
         raise DatabaseCorruptError("the update checkpoint verification record is invalid")
-    return {"code": code, "reason": _FAILURE_REASONS[code], "observed_at": observed_at}
+    # Older writers also used verification_unavailable for some permanent failures.
+    retry = (
+        "explicit"
+        if code == "integrity_check_failed"
+        else ("automatic" if record.get("retry") == "automatic" else "once")
+    )
+    return {
+        "code": code,
+        "reason": _FAILURE_REASONS[code],
+        "observed_at": observed_at,
+        "retry": retry,
+    }
 
 
 def pending_update_checkpoint_status(
@@ -109,7 +127,9 @@ def pending_update_checkpoint_status(
             details = {"reason": "The update checkpoint metadata is unavailable."}
         else:
             state = "verification_failed" if failure is not None else "pending_verification"
-            details = failure or {}
+            details = (
+                {key: failure[key] for key in ("code", "reason", "observed_at")} if failure else {}
+            )
         if "reason" in details and problem is None:
             problem = f"Update checkpoint {snapshot_id}. {details['reason']}"
         pending.append(

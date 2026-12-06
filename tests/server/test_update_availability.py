@@ -151,7 +151,7 @@ async def test_packaged_start_retries_pending_checkpoint_independently_of_the_ch
         release_channel.wait()
         return _answer(None)
 
-    def resume(target: Installation) -> bool:
+    def resume(target: Installation, _retried_legacy: set[str]) -> bool:
         assert checking_channel.wait(timeout=1)
         attempts.append(target)
         if len(attempts) == 1:
