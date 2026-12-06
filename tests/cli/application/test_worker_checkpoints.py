@@ -11,7 +11,7 @@ import pytest
 
 from cli.application import update_checkpoints, worker
 from cli.application.state import Installation, Operation, exclusive, load_operation
-from core.database import DatabaseUnavailableError, update_rollback
+from core.database import DatabaseCorruptError, DatabaseUnavailableError, update_rollback
 from core.database import _update_finalization as finalization
 from core.database._update_checkpoint_health import record_checkpoint_verification_failure
 from core.database.snapshots import read_manifest, snapshot_root
@@ -171,10 +171,6 @@ def test_recovery_keeps_capture_identity_and_dispatches_with_its_source_version(
     forward_update, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     install, data_dir, operation = forward_update
-    operation.phase = "activating"
-    operation.candidate_version = "rel_new"
-    operation.server_was_running = True
-    operation.save(install)
     with offline_data_change(data_dir):
         snapshot = update_rollback.capture_update_checkpoint(data_dir, operation_id=operation.id)
     assert snapshot is not None and snapshot.raw
@@ -187,6 +183,21 @@ def test_recovery_keeps_capture_identity_and_dispatches_with_its_source_version(
     monkeypatch.setattr(update_checkpoints, "spawn_update_process", spawn)
     monkeypatch.setattr(
         update_checkpoints, "worker_identity_alive", lambda pid, _started: pid == 23456
+    )
+    # The capture was published before the operation's phase and its pointer.
+    assert update_checkpoints.resume_pending_checkpoints(install)
+    assert launched == []
+    operation.phase = "activating"
+    operation.candidate_version = "rel_new"
+    operation.server_was_running = True
+    operation.save(install)
+    record_checkpoint_verification_failure(
+        data_dir, snapshot.snapshot_id, DatabaseCorruptError("bad hash")
+    )
+    assert not update_checkpoints.resume_pending_checkpoints(install)
+    assert launched == []
+    record_checkpoint_verification_failure(
+        data_dir, snapshot.snapshot_id, DatabaseUnavailableError("offline")
     )
     assert update_checkpoints.resume_pending_checkpoints(install)
     assert update_checkpoints.resume_pending_checkpoints(install)

@@ -321,7 +321,17 @@ def test_a_newer_version_is_offered_early_and_only_announced_when_ready(
     assert not sink.toasts
 
     prepared.add("rel_new")
-    assert not facade.refresh_availability(check_channel=False)
+    # The status poll can see the ready offer while the journal writer is busy.
+    journal = facade._activity.journal
+    persist = journal._persist
+
+    def persist_while_polling(entry):
+        assert facade.state().update_ready
+        persist(entry)
+
+    with monkeypatch.context() as observing:
+        observing.setattr(journal, "_persist", persist_while_polling)
+        assert not facade.refresh_availability(check_channel=False)
     assert scheduled == [answers["refresh"]]
     state = facade.state()
     assert state.update_ready

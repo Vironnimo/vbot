@@ -88,18 +88,26 @@ def _pending_id(install: Installation, operation: Operation) -> str | None:
     return snapshot_id
 
 
-def _pending(install: Installation) -> list[tuple[Operation, str]]:
+def _pending(
+    install: Installation, snapshot_ids: set[str] | None = None
+) -> list[tuple[Operation, str]]:
     from core.database._update_checkpoint import (
-        list_raw_update_checkpoints,
         raw_update_checkpoint_ids,
+        read_raw_update_checkpoint,
     )
     from core.database.marker import operation_lock
 
     data_dir = _data_dir(install)
-    if not raw_update_checkpoint_ids(data_dir):
+    if snapshot_ids is None:
+        snapshot_ids = raw_update_checkpoint_ids(data_dir)
+    if not snapshot_ids:
         return []
     with operation_lock(data_dir):
-        checkpoints = list_raw_update_checkpoints(data_dir)
+        checkpoints = [
+            record
+            for snapshot_id in sorted(snapshot_ids)
+            if (record := read_raw_update_checkpoint(data_dir, snapshot_id)) is not None
+        ]
     raw = {item.operation_id: item.snapshot_id for item in checkpoints}
     if len(raw) != len(checkpoints):
         raise ApplicationError("An update operation has conflicting pending checkpoints")
@@ -189,18 +197,27 @@ def _dispatch_if_idle(install: Installation, operation: Operation) -> None:
 
 
 def resume_pending_checkpoints(install: Installation) -> bool:
-    """Resume after normal server startup and report whether work may remain."""
+    """Resume after normal startup and report whether another observation is needed."""
     if not install.owns_server:
         return False
     from core.database._update_checkpoint import raw_update_checkpoint_ids
+    from core.database._update_checkpoint_health import read_checkpoint_verification_failure
 
+    data_dir = _data_dir(install)
     try:
-        if not raw_update_checkpoint_ids(_data_dir(install)):
+        # Check health before opening captured metadata: that metadata can itself
+        # have failed verification. One damaged capture must not block another.
+        remaining = set()
+        for snapshot_id in raw_update_checkpoint_ids(data_dir):
+            failure = read_checkpoint_verification_failure(data_dir, snapshot_id)
+            if failure is None or failure["code"] != "integrity_check_failed":
+                remaining.add(snapshot_id)
+        if not remaining:
             return False
         with exclusive(install.root, "dispatch", timeout=1):
             ensure_not_removing(install.root)
             active = install.version().name
-            for operation, _snapshot_id in _pending(install):
+            for operation, _snapshot_id in _pending(install, remaining):
                 if (
                     active not in {operation.candidate_version, operation.previous_version}
                     or operation.phase not in _MAY_HAVE_CAPTURED
@@ -208,11 +225,13 @@ def resume_pending_checkpoints(install: Installation) -> bool:
                     continue
                 if not worker_alive(operation):
                     _dispatch_if_idle(install, operation)
-                return True
+                break
+            # Publication can precede the operation record. Keep watching raw
+            # captures that cannot be associated with an eligible operation yet.
+            return True
     except ApplicationError, DatabaseError, OSError, ValueError:
         _LOGGER.warning("Deferred update checkpoint could not be resumed", exc_info=True)
         return True
-    return False
 
 
 def settle_before_switch(install: Installation) -> None:

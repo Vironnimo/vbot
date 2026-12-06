@@ -38,6 +38,7 @@ from cli.application.state import (
 )
 from core.utils import changelog
 from core.utils.timestamps import format_canonical_timestamp, parse_timestamp
+from core.utils.tls import ssl_context_for
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -230,7 +231,14 @@ def review(
         if not install.release_public_key or manifest.get("channel") != "release":
             return [], None
         try:
-            return _verified_bundled_notes(install, root, False, manifest=manifest), None
+            cached = read(install)
+            expected = bool(
+                cached
+                and cached.available
+                and cached.available.version_id == prepared
+                and cached.notes_expected
+            )
+            return _verified_bundled_notes(install, root, expected, manifest=manifest), None
         except ApplicationError:
             raise
         except (KeyError, OSError, TypeError, ValueError) as error:
@@ -271,7 +279,9 @@ def review(
     checked = check(install)
     if checked.available:
         offer = checked.available.version_id
-        return _review_offer(install, offer, checked, activation=activation), offer
+        return _review_offer(
+            install, offer, checked, activation=activation, recheck_notes=False
+        ), offer
     return [], checked.active_version_id if checked.checked_at else None
 
 
@@ -281,6 +291,7 @@ def _review_offer(
     cached: Availability | None,
     *,
     activation: bool = True,
+    recheck_notes: bool = True,
 ) -> list[changelog.Release]:
     if cached is None or cached.available is None or offered != cached.available.version_id:
         raise ApplicationError("The offered update changed. Check for the current version again.")
@@ -300,12 +311,25 @@ def _review_offer(
     except preparation.PreparedCandidateError as error:
         preparation.invalidate(install, error)
         raise
-    if cached.notes_expected:
-        raise ApplicationError(
-            "The offered release's notices could not be verified. "
-            "Try again after the update has been prepared."
-        )
-    return []
+    if not cached.notes_expected:
+        return []
+    if recheck_notes:
+        refreshed = check(install)
+        if (
+            refreshed.available != cached.available
+            or refreshed.channel != cached.channel
+            or refreshed.active_version_id != cached.active_version_id
+        ):
+            raise ApplicationError(
+                "The offered update changed. Check for the current version again."
+            )
+        if refreshed.notes is not None:
+            return refreshed.notes
+    raise ApplicationError(
+        "The offered release's notices could not be verified. "
+        "Run vbot update --no-restart to prepare the update, then use the activation "
+        "command it prints to review the bundled notices."
+    )
 
 
 def _bundled_offer_notes(
@@ -393,7 +417,10 @@ def _check_channel(
         import httpx
 
         with httpx.Client(
-            timeout=_TIMEOUT_SECONDS, follow_redirects=True, trust_env=False
+            timeout=_TIMEOUT_SECONDS,
+            follow_redirects=True,
+            trust_env=False,
+            verify=ssl_context_for(install.download_base),
         ) as owned:
             return _check_channel(install, owned, version=version)
     base: str | None = None

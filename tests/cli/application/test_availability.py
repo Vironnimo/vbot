@@ -231,6 +231,7 @@ def test_selected_release_review_reads_the_selected_tag_from_the_main_channel(
 
 def test_prepared_release_review_checks_the_bound_manifest_and_only_its_notice(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     install = replace(_install(tmp_path), release_public_key="configured")
     root = install.version("rel_prepared")
@@ -270,3 +271,20 @@ def test_prepared_release_review_checks_the_bound_manifest_and_only_its_notice(
     path.write_bytes(content)
     manifest_sha256 = hashlib.sha256(content).hexdigest()
     assert review() == ([], None)
+
+    # For the same offered release, manual preparation must supply advertised notices.
+    monkeypatch.setattr(
+        availability,
+        "_check_channel",
+        lambda *_a, **_kw: (
+            {
+                "version_id": "rel_prepared",
+                "version": "0.4.36",
+                "assets": {"vbot-changelog.json": "a" * 64},
+            },
+            None,
+        ),
+    )
+    availability.check(install)
+    with pytest.raises(ApplicationError, match="missing its advertised release notes"):
+        review()

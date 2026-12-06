@@ -52,6 +52,7 @@ from core.access.config import AccessConfig
 from core.utils.atomic import atomic_write_text
 from core.utils.file_status import exists_strict, is_link_status
 from core.utils.timestamps import parse_timestamp
+from core.utils.tls import ssl_context_for
 
 if TYPE_CHECKING:
     import httpx
@@ -843,7 +844,9 @@ def _download_runtime(install: Installation, base: str, archive: Path) -> None:
     except ApplicationError, FileNotFoundError:
         import httpx
 
-        with httpx.Client(timeout=60, follow_redirects=True, trust_env=False) as client:
+        with httpx.Client(
+            timeout=60, follow_redirects=True, trust_env=False, verify=ssl_context_for(base)
+        ) as client:
             _download_archive(client, base, archive)
         _require_archive(archive, public_key=public_key)
 
@@ -904,7 +907,12 @@ def download_release(
 
     directory = contained(install.root, f"downloads/{safe_id(operation_id)}")
     expected = package_name(install.install_shape)
-    with httpx.Client(timeout=60, follow_redirects=True, trust_env=False) as client:
+    with httpx.Client(
+        timeout=60,
+        follow_redirects=True,
+        trust_env=False,
+        verify=ssl_context_for(install.download_base),
+    ) as client:
         if release_version is not None:
             base, identity = selected_published_release(client, release_version)
         else:

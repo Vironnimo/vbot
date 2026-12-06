@@ -63,6 +63,7 @@ from core.utils.server_control import (
     remove_server_control,
     server_control_claim,
 )
+from core.utils.workers import BoundedWorkerPool
 from server.app import create_app
 
 # Re-exported from core.utils.config so existing `from server.main import ...`
@@ -371,7 +372,7 @@ def main(argv: list[str] | None = None) -> None:
                 # Lifespan readiness precedes binding; only a bound server serves.
                 if server.started:
                     # Local clients send the token only to the addresses bound now.
-                    _publish_local_token(local_token, server)
+                    await _publish_local_token(local_token, server)
                     lifecycle.started(ready_runtime)
 
             def handle_exit(sig: int, frame: FrameType | None) -> None:
@@ -668,7 +669,7 @@ def _installed_version_id() -> str | None:
     return _APP_ROOT.parent.name
 
 
-def _publish_local_token(token: LocalAccessToken, server: Any) -> None:
+async def _publish_local_token(token: LocalAccessToken, server: Any) -> None:
     """Write the local access token file for the addresses the server's sockets hold."""
     bound = [
         str(sock.getsockname()[0])
@@ -676,11 +677,14 @@ def _publish_local_token(token: LocalAccessToken, server: Any) -> None:
         for sock in (listener.sockets or ())
         if sock.family in (socket.AF_INET, socket.AF_INET6)
     ]
+    workers = BoundedWorkerPool(name="server-local-token", max_workers=1)
     try:
-        publish_local_access_token(token, bound)
+        await workers.run(publish_local_access_token, token, bound)
     except OSError as exc:
         # Local tools then reach a server that requires login only after pairing.
         _LOGGER.warning("Local access token could not be written (%s)", type(exc).__name__)
+    finally:
+        workers.shutdown(wait=False)
 
 
 def _server_listening(server_holder: dict[str, Any]) -> bool:

@@ -7,6 +7,7 @@ import json
 import os
 import signal
 import socket
+import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -153,7 +154,14 @@ def test_main_starts_uvicorn_with_configured_app(tmp_path: Path, monkeypatch, ac
     schedule = MagicMock(return_value=SimpleNamespace(ok=action != "restart_failure"))
     loop = MagicMock()
     monkeypatch.setattr(server_management, "schedule_server_restart", schedule)
-    monkeypatch.setattr(server_main.asyncio, "get_running_loop", lambda: loop)
+    publish = server_main.publish_local_access_token
+    startup_thread = threading.get_ident()
+
+    def publish_off_loop(token, bound):
+        assert threading.get_ident() != startup_thread
+        return publish(token, bound)
+
+    monkeypatch.setattr(server_main, "publish_local_access_token", publish_off_loop)
 
     served_tokens: list[LocalAccess | None] = []
 
@@ -163,6 +171,7 @@ def test_main_starts_uvicorn_with_configured_app(tmp_path: Path, monkeypatch, ac
         served_tokens.append(read_local_access(tmp_path / "data", 8765))
         asyncio.run(server.startup())
         served_tokens.append(read_local_access(tmp_path / "data", 8765))
+        monkeypatch.setattr(server_main.asyncio, "get_running_loop", lambda: loop)
         if action == "restart_failure":
             with pytest.raises(RuntimeError):
                 app["request_restart"]()

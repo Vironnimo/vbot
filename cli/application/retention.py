@@ -84,7 +84,7 @@ def retire(
         return retired, False
     complete = True
     try:
-        needed = _needed_versions(install, history)
+        needed = _needed_versions(install, history, damaged_candidate)
         for version in _plain_directories(contained(install.root, "versions")):
             if os.path.normcase(version.name) not in needed and (
                 version.name == damaged_candidate or is_file_strict(version / "release.json")
@@ -183,13 +183,17 @@ def _plain_directories(root: Path) -> list[Path]:
     ]
 
 
-def _needed_versions(install: Installation, history: list[Operation]) -> set[str]:
+def _needed_versions(
+    install: Installation, history: list[Operation], damaged_candidate: str | None
+) -> set[str]:
     try:
         needed = {install.version().name}
         needed |= _operation_versions(install, history)
         needed |= _environment_versions(install)
         prepared = retained_version(install)
-        if prepared is not None:
+        # A failed status write can leave this exact damaged preparation marked ready.
+        # Active versions and every other independent retention reason still apply.
+        if prepared is not None and prepared != damaged_candidate:
             needed.add(prepared)
     except (OSError, ValueError) as exc:
         raise _UndecidableError(str(exc)) from exc
