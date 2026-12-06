@@ -158,6 +158,7 @@ def test_main_starts_uvicorn_with_configured_app(tmp_path: Path, monkeypatch, ac
     startup_thread = threading.get_ident()
 
     def publish_off_loop(token, bound):
+        assert not calls[0]["app"]["listener_ready"].is_set()
         assert threading.get_ident() != startup_thread
         return publish(token, bound)
 
@@ -170,6 +171,7 @@ def test_main_starts_uvicorn_with_configured_app(tmp_path: Path, monkeypatch, ac
         # Published once the server listens, for the addresses it is bound to.
         served_tokens.append(read_local_access(tmp_path / "data", 8765))
         asyncio.run(server.startup())
+        assert app["listener_ready"].is_set()
         served_tokens.append(read_local_access(tmp_path / "data", 8765))
         monkeypatch.setattr(server_main.asyncio, "get_running_loop", lambda: loop)
         if action == "restart_failure":

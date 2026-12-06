@@ -242,6 +242,7 @@ def main(argv: list[str] | None = None) -> None:
         server_holder: dict[str, Any] = {}
         ready_runtime: Any = None
         shutdown_event = asyncio.Event()
+        listener_ready = asyncio.Event()
         certificate_watch: list[asyncio.Task[None]] = []
         try:
 
@@ -302,6 +303,7 @@ def main(argv: list[str] | None = None) -> None:
                 "shutdown_token": control.token,
                 "request_shutdown": request_shutdown,
                 "shutdown_event": shutdown_event,
+                "listener_ready": listener_ready,
                 "request_restart": request_restart,
                 "on_ready": on_ready,
                 "on_stopped": on_stopped,
@@ -374,6 +376,7 @@ def main(argv: list[str] | None = None) -> None:
                     # Local clients send the token only to the addresses bound now.
                     await _publish_local_token(local_token, server)
                     lifecycle.started(ready_runtime)
+                    listener_ready.set()
 
             def handle_exit(sig: int, frame: FrameType | None) -> None:
                 lifecycle.request_stop("signal", signal=_signal_name(sig))

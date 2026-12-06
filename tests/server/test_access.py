@@ -1023,6 +1023,26 @@ def _local_scope(path: str = "/api/auth/pair/start") -> dict[str, Any]:
     }
 
 
+def test_http_and_websocket_wait_for_listener_startup(tmp_path: Path) -> None:
+    async def exercise() -> None:
+        ready = asyncio.Event()
+        app = create_app(runtime=ServerStubRuntime(tmp_path), listener_ready=ready)
+        async with app.router.lifespan_context(app):
+            http_send, ws_send = AsyncMock(), AsyncMock()
+            http = _local_scope("/health")
+            ws = {**_local_scope("/missing"), "type": "websocket", "scheme": "ws"}
+            async with asyncio.TaskGroup() as tasks:
+                tasks.create_task(app(http, AsyncMock(), http_send))
+                tasks.create_task(app(ws, AsyncMock(), ws_send))
+                await asyncio.sleep(0)
+                assert not http_send.called and not ws_send.called
+                ready.set()
+            assert http_send.await_args_list[0].args[0]["status"] == 200
+            assert ws_send.await_args_list[0].args[0]["type"] == "websocket.close"
+
+    asyncio.run(exercise())
+
+
 async def _service_device(service: AccessService, kind: str = "cli") -> tuple[str, str]:
     """Pair a device through the service as the host approves it; returns id and token."""
     facts = service.inspect(_internet_scope("/api/auth/pair/start"))
