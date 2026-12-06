@@ -51,7 +51,9 @@ async def execute_secret(
     except SecretCommandError as error:
         return _notice(str(error))
     if parsed.name is None or not parsed.value:
-        form = "" if context.reply_surface.kind == "channel" else " /secret alone opens a form."
+        form = (
+            " /secret alone opens a form." if context.reply_surface.kind in {"webui", "tui"} else ""
+        )
         return _notice(f"{SECRET_COMMAND_USAGE}{form}")
     try:
         name = normalize_secret_name(parsed.name)

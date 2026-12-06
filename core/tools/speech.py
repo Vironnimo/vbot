@@ -46,8 +46,7 @@ _SPEECH_ARTIFACT = OwnerWorkerPools[Path](name="speech_artifact", max_workers=1)
 
 GENERATE_SPEECH_TOOL_NAME = "generate_speech"
 GENERATE_SPEECH_TOOL_DESCRIPTION = (
-    "Convert text to a speech recording. The web chat plays it aloud by default, "
-    "sometimes before the call finishes."
+    "Convert text to a speech recording. Web chat playback can start before the call finishes."
 )
 GENERATE_SPEECH_TOOL_PARAMETERS: JsonObject = {
     "type": "object",
@@ -58,7 +57,10 @@ GENERATE_SPEECH_TOOL_PARAMETERS: JsonObject = {
         },
         "autoplay": {
             "type": "boolean",
-            "description": "Set false to return the recording for later playback.",
+            "description": (
+                "Play aloud in the web chat. Defaults to true for WebUI/Desktop replies "
+                "and false elsewhere."
+            ),
         },
     },
     "required": ["text"],
@@ -227,7 +229,8 @@ def make_generate_speech_handler(speech_service: Any):
 
         playback: SpeechPlayback | None = None
         announced = False
-        autoplay = arguments.get("autoplay", True)
+        surface = context.reply_surface
+        autoplay = arguments.get("autoplay", surface is not None and surface.kind == "webui")
 
         async def publish_audio(chunk: SpeechAudioChunk) -> None:
             nonlocal playback, announced
@@ -299,7 +302,6 @@ def make_generate_speech_handler(speech_service: Any):
             else:
                 recording["path"] = model_path(audio)
 
-        surface = context.reply_surface
         notes = [missing_path] if missing_path else []
         if surface is not None and surface.kind == "tui":
             notes.append(
@@ -314,6 +316,10 @@ def make_generate_speech_handler(speech_service: Any):
                 )
             else:
                 notes.append("The user can open the recording in the web chat.")
+        elif surface is not None and surface.kind == "cli" and not missing_path:
+            notes.append(
+                "The CLI does not play audio. Give the user the returned server file path."
+            )
         elif missing_path:
             notes.append("The user can open the recording in the web chat.")
         if notes:

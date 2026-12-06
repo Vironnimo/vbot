@@ -230,6 +230,7 @@ def test_chat_starts_a_session_and_prints_the_answer(
             {
                 "agent_id": "main",
                 "content": "What is vBot?",
+                "reply_surface": "cli",
                 "new_session": new_session,
                 "input_id": ANY,
             },
@@ -462,6 +463,7 @@ def test_chat_continue_without_a_conversation_starts_a_new_session(
     assert out == "Started.\n"
     assert rpc.methods == ["session.list", "chat.stream"]
     assert rpc.params("chat.stream") == {
+        "reply_surface": "cli",
         "agent_id": "coder@vbot",
         "content": "Go on",
         "new_session": {},
@@ -491,6 +493,7 @@ def test_chat_reads_the_message_from_piped_stdin(
 
     assert code == 0
     assert rpc.params("chat.stream") == {
+        "reply_surface": "cli",
         "agent_id": "main",
         "session_id": "s-given",
         "content": stdin if agent else stdin.rstrip("\n"),

@@ -31,7 +31,7 @@ MessageRole = Literal[
     "history_edit",
 ]
 InputOrigin = Literal["speech_transcription", "live_voice", "extension"]
-ReplySurfaceKind = Literal["webui", "tui", "channel"]
+ReplySurfaceKind = Literal["webui", "tui", "cli", "channel"]
 ConversationKind = Literal["direct", "group"]
 GroupRole = Literal["admin", "member"]
 JsonObject = dict[str, Any]
@@ -450,7 +450,7 @@ class ReplySurface:
     thread_id: str | None = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
-        if self.kind in {"webui", "tui"}:
+        if self.kind in {"webui", "tui", "cli"}:
             if any(
                 value is not None
                 for value in (
@@ -486,6 +486,22 @@ class ReplySurface:
         return cls(kind="tui")
 
     @classmethod
+    def cli(cls) -> ReplySurface:
+        """Return the one-shot command-line chat reply surface."""
+        return cls(kind="cli")
+
+    @classmethod
+    def from_accessor_kind(cls, value: object) -> ReplySurface | None:
+        """Decode a surface supplied by a chat client or saved in Session history."""
+        if value == "webui":
+            return cls.webui()
+        if value == "tui":
+            return cls.tui()
+        if value == "cli":
+            return cls.cli()
+        return None
+
+    @classmethod
     def channel(
         cls,
         *,
@@ -510,7 +526,7 @@ class ReplySurface:
     @property
     def identity(self) -> tuple[str, ...]:
         """Return the stable identity used to detect reply-surface switches."""
-        if self.kind in {"webui", "tui"}:
+        if self.kind != "channel":
             return (self.kind,)
         return (
             self.kind,
@@ -545,6 +561,9 @@ class ReplySurface:
                 if server_files
                 else "Reply surface: terminal TUI. Markdown and code render in the terminal."
             )
+        if self.kind == "cli":
+            text = "Reply surface: command-line chat. The CLI prints your answer as text."
+            return text + " To share a file, give its server path." if server_files else text
         conversation_kind = cast(ConversationKind, self.conversation_kind)
         conversation = "group chat" if conversation_kind == "group" else "direct message"
         return (

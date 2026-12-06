@@ -169,10 +169,9 @@ def reply_surface_from_note(message: _records.ChatMessage) -> _records.ReplySurf
         return None
     if not isinstance(payload, dict):
         return None
-    if payload.get("kind") == "webui":
-        return _records.ReplySurface.webui()
-    if payload.get("kind") == "tui":
-        return _records.ReplySurface.tui()
+    surface = _records.ReplySurface.from_accessor_kind(payload.get("kind"))
+    if surface is not None:
+        return surface
     if payload.get("kind") != "channel":
         return None
     platform = payload.get("platform")

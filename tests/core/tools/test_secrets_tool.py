@@ -228,6 +228,8 @@ async def test_a_channel_user_gets_the_command_instead_of_a_form(tmp_path: Path)
         {"action": "request", "name": "CODE"}, surface=replace(telegram, conversation_kind="group")
     )
     assert ok and "WebUI" in group and "<value>" not in group
+    ok, cli = await tool.call({"action": "request", "name": "CODE"}, surface=ReplySurface.cli())
+    assert ok and "WebUI" in cli and "<value>" not in cli
     ok, unattended = await tool.call(
         {"action": "request", "name": "CODE", "kind": "text"}, run_kind=RunKind.CRON
     )

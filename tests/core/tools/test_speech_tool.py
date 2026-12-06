@@ -88,6 +88,7 @@ async def _speak(
         vbot_root=tmp_path,
         data_root=tmp_path,
         permissions=PermissionBoundary.UNRESTRICTED,
+        reply_surface=ReplySurface.webui(),
     )
     try:
         return await registry.dispatch(replace(tool_context, **context), arguments)
@@ -174,7 +175,14 @@ async def test_restricted_speech_only_returns_a_readable_session_copy(tmp_path: 
     assert audio_copy != audio
     assert audio_copy.read_bytes() == audio.read_bytes()
 
-    unavailable = await _speak(tmp_path, arguments, service, permissions=boundary, data_root=audio)
+    unavailable = await _speak(
+        tmp_path,
+        arguments,
+        service,
+        permissions=boundary,
+        data_root=audio,
+        reply_surface=ReplySurface.cli(),
+    )
     assert unavailable["artifacts"] == [
         {**_ARTIFACT_PAYLOAD, "audience": "user", "autoplay": False}
     ]
@@ -277,23 +285,46 @@ async def test_file_only_speech_returns_a_manual_recording_without_starting_play
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "surface",
+    ("surface", "options", "plays", "guidance"),
     [
-        ReplySurface.tui(),
-        ReplySurface.channel(
-            platform="telegram", platform_display_name="Telegram", channel_id="voice"
+        (None, {}, False, None),
+        (ReplySurface.tui(), {}, False, "F8"),
+        (ReplySurface.cli(), {}, False, "server file path"),
+        (ReplySurface.cli(), {"autoplay": True}, True, "server file path"),
+        (
+            ReplySurface.channel(
+                platform="telegram", platform_display_name="Telegram", channel_id="voice"
+            ),
+            {},
+            False,
+            "channel_send",
         ),
     ],
 )
-async def test_speech_explains_delivery_outside_web_chat(
-    tmp_path: Path, surface: ReplySurface
+async def test_speech_playback_and_delivery_outside_web_chat(
+    tmp_path: Path,
+    surface: ReplySurface | None,
+    options: dict[str, bool],
+    plays: bool,
+    guidance: str | None,
 ) -> None:
+    events = []
+
+    async def emit(event_type: str, payload: dict[str, Any]) -> None:
+        events.append(event_type)
+
     result = await _speak(
-        tmp_path, {"text": "Hello"}, _SpeechService(tmp_path / "speech.mp3"), reply_surface=surface
+        tmp_path,
+        {"text": "Hello", **options},
+        _SpeechService(tmp_path / "speech.mp3"),
+        reply_surface=surface,
+        emit_hook=emit,
     )
+    assert events == (["speech_playback"] if plays else [])
+    assert result["artifacts"][0].get("autoplay", True) is plays
     assert result["data"]["artifact"]["path"] == model_path(tmp_path / "speech.mp3")
-    guidance = "F8" if surface.kind == "tui" else "channel_send"
-    assert guidance in result["data"]["note"]
+    if guidance is not None:
+        assert guidance in result["data"]["note"]
 
 
 def _provider_failure(cause: ProviderError) -> SpeechExecutionError:

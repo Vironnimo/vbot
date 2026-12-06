@@ -413,7 +413,7 @@ async def test_extension_commands_come_from_live_dispatcher_catalog() -> None:
         name="workflow",
         description="Run the workflow.",
         handler=lambda _context, _argument: CommandOutcome(command="workflow"),
-        unavailable_surfaces={"tui"},
+        unavailable_surfaces={"cli"},
         argument_hint="optional: what the workflow should achieve",
     )
     state = _state(global_names=["debugging", "Status", "workflow"], command_dispatcher=dispatcher)
@@ -429,13 +429,13 @@ async def test_extension_commands_come_from_live_dispatcher_catalog() -> None:
         "argument_hint": "optional: what the workflow should achieve",
         "output": "toast",
     }
-    tui_result = await _list_commands(state, {"reply_surface": "tui"})
-    assert "workflow" not in [
-        item["name"] for item in tui_result["items"] if item["type"] == "command"
-    ]
+    cli_result = await _list_commands(state, {"reply_surface": "cli"})
+    cli_commands = {item["name"] for item in cli_result["items"] if item["type"] == "command"}
+    assert cli_commands.isdisjoint({"workflow", "btw"})
+    assert "agent" in cli_commands
     # A command takes `/name` (case-insensitively), even where it is
     # unavailable, so the Skill of that name runs only as `$name`.
-    for response in (result, tui_result):
+    for response in (result, cli_result):
         assert {
             item["name"]: item["slash"] for item in response["items"] if item["type"] == "skill"
         } == {"debugging": True, "Status": False, "workflow": False}
