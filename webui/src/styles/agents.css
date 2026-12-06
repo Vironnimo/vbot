@@ -92,8 +92,116 @@
 }
 
 .agents-view .agent-detail-scroll > .management-header,
-.agents-view .agent-detail-scroll > .banner {
+.agents-view .agent-detail-scroll > .banner,
+.agents-view .agent-detail-scroll > .agent-identity {
   margin-bottom: 28px;
+}
+
+/* Identity header (`AgentIdentityHeader.svelte`): the name as an editable
+   title, the description as an editable line, then one quiet meta line with
+   Placement, the Default project and the id. The fields look like text
+   until hovered or focused. */
+.agents-view .agent-identity {
+  margin-bottom: 32px;
+}
+
+.agents-view .agent-identity__heading {
+  margin: 0;
+  font: inherit;
+}
+
+.agents-view .agent-identity__title,
+.agents-view .agent-identity__line {
+  margin-left: -9px;
+  padding: 2px 8px;
+  border-color: transparent;
+  background: transparent;
+}
+
+.agents-view .agent-identity__title {
+  color: var(--text-hi);
+  font: 600 var(--fs-display) / 1.25 var(--font-ui);
+  letter-spacing: -0.02em;
+}
+
+.agents-view .agent-identity__title:hover,
+.agents-view .agent-identity__line:hover {
+  border-color: var(--border);
+}
+
+.agents-view .agent-identity__title:focus-visible,
+.agents-view .agent-identity__line:focus-visible {
+  border-color: var(--accent);
+  background: var(--surface-2);
+}
+
+.agents-view .agent-identity__title[aria-invalid='true'],
+.agents-view .agent-identity__line[aria-invalid='true'] {
+  border-color: var(--red);
+}
+
+.agents-view .agent-identity__description {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.agents-view .agent-identity__line {
+  flex: 1;
+  color: var(--text-med);
+  font-size: var(--fs-body-md);
+}
+
+.agents-view .agent-identity__suggest {
+  flex-shrink: 0;
+}
+
+.agents-view .agent-identity__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 12px;
+  color: var(--text-lo);
+  font-size: var(--fs-label-sm);
+}
+
+.agents-view .agent-identity__sep {
+  width: 1px;
+  height: 16px;
+  background: var(--border-2);
+}
+
+.agents-view .agent-identity__field,
+.agents-view .agent-placement,
+.agents-view .agent-placement__owner {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.agents-view .agent-identity__pill {
+  width: auto;
+  min-height: 28px;
+  padding: 3px 10px;
+  font-size: var(--fs-label-sm);
+}
+
+.agents-view .agent-identity__warn {
+  color: var(--amber);
+}
+
+.agents-view .agent-identity__id {
+  font-family: var(--font-mono);
+  font-size: var(--fs-mono-xs);
+  overflow-wrap: anywhere;
+}
+
+.agents-view .agent-placement__error {
+  margin: 0;
+  flex-basis: 100%;
 }
 
 /* Each editor panel renders one or more sections; consecutive panels keep
@@ -223,26 +331,6 @@
   max-width: 260px;
 }
 
-/* Allow-lists are shared Checkbox groups (styles/settings/sections.css); a
-   collapsible group's title and count form its disclosure button. */
-.agents-view .agents-selection__toggle {
-  display: flex;
-  min-width: 0;
-  min-height: 28px;
-  flex: 1;
-  align-items: center;
-  padding: 0;
-  border-radius: var(--r-sm);
-  color: inherit;
-  background: transparent;
-  text-align: left;
-}
-
-.agents-view .agents-selection__toggle:focus-visible {
-  outline: none;
-  box-shadow: var(--focus-ring);
-}
-
 .agents-view .agents-view__invalid-skill-name {
   overflow-wrap: anywhere;
   color: var(--text-hi);
@@ -270,6 +358,40 @@
   color: var(--amber);
   font-size: var(--fs-body-sm);
   line-height: 1.5;
+}
+
+/* Access lists: a toolbar (title, count, filter) above each open list;
+   the first one follows the Permission profile card closely. */
+.agents-view .agents-access-list > .cfg-toolbar {
+  margin-top: 28px;
+}
+
+.agents-view .agents-selection__label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.agents-view .agents-selection__chip {
+  display: inline-flex;
+  max-width: 100%;
+}
+
+.agents-view .agents-selection__note {
+  color: var(--text-lo);
+  font-size: var(--fs-label-sm);
+}
+
+.agents-view .agents-view__used-by {
+  margin-top: 28px;
+}
+
+/* Personal Memory: the mode segment heads the card; entries and commands
+   follow as rows. */
+.agents-view .agents-view__memory-label {
+  margin: 0;
+  color: var(--text-hi);
+  font-size: var(--fs-label-md);
 }
 
 /* ── Workspace & advanced ───────────────────────────────────────────────── */
@@ -319,6 +441,10 @@
 }
 
 @media (max-width: 640px) {
+  .agents-view .agent-identity__sep {
+    display: none;
+  }
+
   .agents-view .agent-defaults-fallbacks .settings-view__fallback-add {
     align-self: flex-start;
   }
@@ -328,20 +454,32 @@
   }
 }
 
-/* Soul: SOUL.md as a row of the Agent's main group with its size, Edit and
-   a closed preview that opens the docked editor (`AgentSoul.svelte`). */
-.agent-soul__control {
+/* Soul: SOUL.md as a card with its size, Edit and a short excerpt that
+   fades out and opens the docked editor (`AgentSoul.svelte`). */
+.agent-soul__head {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 12px;
 }
 
-.agent-soul__body[hidden] {
-  display: none;
+.agent-soul__text {
+  flex: 1;
+  min-width: 0;
+}
+
+.agent-soul__label {
+  margin-bottom: 0;
+  color: var(--text-hi);
+  font-size: var(--fs-label-md);
+}
+
+.agent-soul__stats {
+  margin-top: 2px;
 }
 
 .agent-soul__card {
   position: relative;
+  margin-top: 12px;
   border: 1px solid var(--border);
   border-radius: var(--r-lg);
   background: var(--bg);
@@ -353,7 +491,10 @@
 }
 
 .agent-soul__preview {
+  max-height: 9.5em;
+  overflow: hidden;
   padding: 12px 16px;
+  mask-image: linear-gradient(to bottom, #000 60%, transparent);
 }
 
 .agent-soul__markdown > :last-child {

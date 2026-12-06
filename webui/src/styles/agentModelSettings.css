@@ -16,16 +16,43 @@
   align-items: start;
 }
 
-/* A collapsible Model row ends in its details button after the picker. */
-.agent-model-settings__control {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+/* The Agent page's Model card (`card`): picker and effort segments on one
+   line; a full effort ladder takes its own line below the picker. The
+   opened fallback chain and sampling rows sit flush in the card. */
+.agent-model-card .agent-model-card__model,
+.agent-model-card .agent-model-card__effort {
+  min-width: 0;
 }
 
-.agent-model-settings__control > .searchable-dropdown {
-  min-width: 0;
-  flex: 1;
+.agent-model-card .agent-model-card--stacked {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.agent-model-card .agent-model-card__no-effort {
+  display: flex;
+  align-items: center;
+  min-height: 34px;
+  margin: 0;
+  color: var(--text-lo);
+  font-size: var(--fs-body-sm);
+}
+
+.agent-model-card .agent-model-card__details[hidden] {
+  display: none;
+}
+
+.agent-model-card .agent-model-card__details > .s-row,
+.agent-model-card .agent-model-card__details > .s-group__rows > .s-row {
+  padding-inline: 0;
+}
+
+.agent-model-card .agent-model-card__details > * + *,
+.agent-model-card .agent-model-card__details > .s-group__rows > * + * {
+  border-top: 1px solid var(--border);
+}
+
+.agent-model-card .agent-model-card__details .sampling-settings__note {
+  padding-inline: 0;
 }
 
 /* The fallback chain stacks its entries in the control column. */

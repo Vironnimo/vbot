@@ -21,7 +21,16 @@
   import Button from '../ui/Button.svelte';
   import TextField from '../ui/TextField.svelte';
 
-  let { idPrefix, fields, onChange, onClear = null, hidden = false } = $props();
+  // `expanded` shows the fields without their disclosure (an owner that
+  // already opened them, the Agent page's Model card).
+  let {
+    idPrefix,
+    fields,
+    onChange,
+    onClear = null,
+    hidden = false,
+    expanded = false,
+  } = $props();
 
   const CLEAR_GLYPH = '—';
 
@@ -95,36 +104,39 @@
   }
 </script>
 
-<button
-  type="button"
-  class="s-row s-row--compact s-disclosure-row"
-  id={`${idPrefix}-sampling-toggle`}
-  aria-expanded={open}
-  aria-controls={`${idPrefix}-sampling`}
-  {hidden}
-  onclick={() => (open = !open)}
->
-  <span class="s-row-label" id={`${idPrefix}-sampling-label`}>
-    <span
-      class="disclosure-chevron"
-      class:disclosure-chevron--open={open}
-      aria-hidden="true"
-    ></span>
-    {t('sampling.title')}
-  </span>
-  {#if !open && summary}
-    <span class="s-disclosure__meta">
-      {summary}
+{#if !expanded}
+  <button
+    type="button"
+    class="s-row s-row--compact s-disclosure-row"
+    id={`${idPrefix}-sampling-toggle`}
+    aria-expanded={open}
+    aria-controls={`${idPrefix}-sampling`}
+    {hidden}
+    onclick={() => (open = !open)}
+  >
+    <span class="s-row-label" id={`${idPrefix}-sampling-label`}>
+      <span
+        class="disclosure-chevron"
+        class:disclosure-chevron--open={open}
+        aria-hidden="true"
+      ></span>
+      {t('sampling.title')}
     </span>
-  {/if}
-</button>
+    {#if !open && summary}
+      <span class="s-disclosure__meta">
+        {summary}
+      </span>
+    {/if}
+  </button>
+{/if}
 <div
   class="s-group__rows"
   id={`${idPrefix}-sampling`}
   role="group"
-  aria-labelledby={`${idPrefix}-sampling-label`}
+  aria-labelledby={expanded ? undefined : `${idPrefix}-sampling-label`}
+  aria-label={expanded ? t('sampling.title') : undefined}
   aria-describedby={`${idPrefix}-sampling-note`}
-  hidden={hidden || !open}
+  hidden={hidden || (!expanded && !open)}
 >
   <p class="sampling-settings__note" id={`${idPrefix}-sampling-note`}>
     {t('sampling.note')}

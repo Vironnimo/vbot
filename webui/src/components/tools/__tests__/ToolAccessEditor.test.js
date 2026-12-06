@@ -426,22 +426,21 @@ describe('ToolAccessEditor', () => {
         .filter((pin) => pin.getAttribute('aria-pressed') === String(pressed))
         .map((pin) => pin.dataset.toolAlwaysLoaded);
     const loadingSwitch = () =>
-      document.querySelector(
-        `button[aria-label="${t('toolAccess.onDemand.label')}"]`,
-      );
+      document.querySelector('.tool-loading-line [role="radiogroup"]');
+    const loadingOptions = () => [
+      ...loadingSwitch().querySelectorAll('[role="radio"]'),
+    ];
     const chooseOnDemand = (label) => {
-      loadingSwitch().click();
-      flushSync();
-      const option = [
-        ...document.querySelectorAll('.dropdown-primitive__option'),
-      ].find((item) => item.textContent.trim() === label);
+      const option = loadingOptions().find(
+        (item) => item.textContent.trim() === label,
+      );
       expect(option).toBeTruthy();
       option.click();
       flushSync();
     };
     const choiceLabel = () =>
-      loadingSwitch()
-        .querySelector('.dropdown-primitive__trigger-label')
+      loadingOptions()
+        .find((item) => item.getAttribute('aria-checked') === 'true')
         .textContent.trim();
     // The shared default is its own option, marked "(default)".
     const defaultLabel = (on) =>

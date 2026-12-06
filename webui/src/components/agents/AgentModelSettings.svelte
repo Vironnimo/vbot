@@ -8,9 +8,11 @@
   // continues the group with more rows of the same Agent (Live voice adds
   // its Tools there). `nested` renders the rows inside a disclosure of a
   // larger group (Live voice's Agent for requests) instead of a group of
-  // their own. `collapsible` renders the rows straight into the caller's
-  // group: the Model row leads, and Thinking effort, the fallback chain and
-  // Advanced sampling stay hidden until its disclosure button opens them.
+  // their own. `card` renders the Agent page's Model card (webui/design.md ->
+  // Configuration page design requirement): the Model picker and the
+  // Thinking effort segments on one line, a note when a Model change moves
+  // the effort, and a summary strip of the fallback chain and sampling whose
+  // Edit opens them.
   import '../../styles/agentModelSettings.css';
   import { t } from '$lib/i18n.js';
   import {
@@ -24,6 +26,8 @@
   import Dropdown from '../Dropdown.svelte';
   import SamplingSettings from '../sampling/SamplingSettings.svelte';
   import Button from '../ui/Button.svelte';
+  import InfoHint from '../ui/InfoHint.svelte';
+  import SegmentedControl from '../ui/SegmentedControl.svelte';
   import {
     selectModelValue,
     filterModelSelectOptions,
@@ -52,54 +56,54 @@
     onModelDropdownOpenChange = noop,
     idPrefix = 'agent',
     nested = false,
-    collapsible = false,
+    card = false,
     children,
   } = $props();
 
-  // Whether a collapsible Model row shows its details. They stay mounted, so
-  // settings search and validation still reach them; a sampling error opens
-  // them.
+  // Whether the card's fallback chain and sampling fields are open. They
+  // stay mounted, so settings search and validation still reach them; a
+  // sampling error opens them.
   let detailsOpen = $state(false);
-  let detailsHidden = $derived(collapsible && !detailsOpen);
-  let rowClass = $derived(collapsible ? 'agent-model-settings' : '');
+  let detailsHidden = $derived(card && !detailsOpen);
+  // What the last Model change did to the chosen effort, until the effort
+  // is chosen again.
+  let effortNote = $state('');
 
   $effect(() => {
-    if (collapsible && (formErrors.temperature || formErrors.top_p)) {
+    if (card && (formErrors.temperature || formErrors.top_p)) {
       detailsOpen = true;
     }
   });
 
-  // The closed Model row names the details that differ from what it
-  // inherits: its own thinking effort and the fallback count.
-  let detailsSummary = $derived(
-    [
-      formValues.thinking_effort
-        ? t('agents.form.thinkingSummary', {
-            effort: effortLabel(formValues.thinking_effort),
-          })
-        : '',
-      formValues.fallback_models.length === 1
-        ? t('agents.form.fallbackSummaryOne')
-        : formValues.fallback_models.length > 1
-          ? t('agents.form.fallbackSummary', {
-              count: formValues.fallback_models.length,
-            })
-          : '',
-    ]
-      .filter(Boolean)
-      .join(' · '),
+  // The strip names the fallback chain and the sampling values in force.
+  let fallbackSummary = $derived(
+    formValues.fallback_models.filter(Boolean).length
+      ? formValues.fallback_models
+          .filter(Boolean)
+          .map(
+            (value) =>
+              modelSelectionParts(value, availableConnections).model || value,
+          )
+          .join(', ')
+      : t('agents.form.fallbackNone'),
   );
 
-  // The row's text toggles its details too; its controls keep their own
-  // clicks.
-  function handleModelRowClick(event) {
-    if (
-      event.target.closest('button, a, input, select, textarea') ||
-      window.getSelection()?.toString()
-    )
-      return;
-    detailsOpen = !detailsOpen;
-  }
+  let samplingSummary = $derived(
+    [
+      String(formValues.temperature ?? '').trim()
+        ? t('sampling.summaryTemperature', { value: formValues.temperature })
+        : '',
+      String(formValues.top_p ?? '').trim()
+        ? t('sampling.summaryTopP', { value: formValues.top_p })
+        : '',
+    ]
+      .filter(Boolean)
+      .join(' · ') ||
+      (inheritSource('temperature') === 'global_default' ||
+      inheritSource('top_p') === 'global_default'
+        ? t('agents.form.samplingShared')
+        : t('agents.form.samplingProvider')),
+  );
 
   let showAllModels = $state(false);
 
@@ -237,6 +241,40 @@
     ),
   );
 
+  // The segments: the Model's levels, the inherited one marked "(default)"
+  // (a separate Provider default leads while the default is unknown).
+  let effortSegments = $derived(
+    markDefaultOption(
+      effortOptionsForReasoning(selectedModelReasoning)
+        .filter(Boolean)
+        .map((option) => ({
+          value: option,
+          label: t(`agents.form.effortLevel.${option}`),
+        })),
+      {
+        defaultValue: inheritedThinkingEffort,
+        fallbackLabel: inheritedThinkingEffort
+          ? defaultOptionLabel(
+              t(`agents.form.effortLevel.${inheritedThinkingEffort}`),
+            )
+          : t('inherit.optionProviderDefault'),
+      },
+    ).map((option) =>
+      option.value === ''
+        ? {
+            ...option,
+            tooltip: inheritedThinkingEffort
+              ? t('agents.form.effortDefaultShared')
+              : t('agents.form.effortDefaultProvider'),
+          }
+        : option,
+    ),
+  );
+
+  // A full ladder (an unknown Model) is too wide beside the picker; it takes
+  // its own line.
+  let effortStacked = $derived(effortSegments.length > 6);
+
   let thinkingEffortValue = $derived(
     defaultChoiceValue(formValues.thinking_effort, {
       defaultValue: inheritedThinkingEffort,
@@ -258,13 +296,32 @@
       selection.model,
       selection.connectionLocalId,
     );
+    const previous = formValues.thinking_effort;
     formValues.thinking_effort = effortForReasoning(
-      formValues.thinking_effort,
+      previous,
       reasoningForModelValue(
         formValues.model || inheritedModelValue(),
         availableModels,
       ),
     );
+    effortNote = effortChangeNote(previous, formValues.thinking_effort);
+  }
+
+  function effortChangeNote(previous, next) {
+    if (!previous || previous === next) return '';
+    const model =
+      modelSelectionParts(
+        formValues.model || inheritedModelValue(),
+        availableConnections,
+      ).model || t('agents.form.model');
+    const from = t(`agents.form.effortLevel.${previous}`);
+    return next
+      ? t('agents.form.effortSnapped', {
+          from,
+          model,
+          to: t(`agents.form.effortLevel.${next}`),
+        })
+      : t('agents.form.effortCleared', { from, model });
   }
 
   function updateFallbackModelEntry(index, selectedValue) {
@@ -304,63 +361,112 @@
   }
 </script>
 
-{#snippet rows()}
-  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (pointer shortcut for the row; the details button is the keyboard control) -->
+{#snippet modelPicker()}
+  <SearchableDropdown
+    id={`${idPrefix}-model`}
+    value={modelSelectValue}
+    options={modelOptions}
+    placeholder={inheritModelLabel('model')}
+    searchPlaceholder={t('agents.form.modelSearchPlaceholder')}
+    emptyLabel={t('agents.form.modelSearchEmpty')}
+    ariaLabel={t('agents.form.model')}
+    triggerClass="agent-model-settings__dropdown"
+    triggerTooltip={modelTriggerTooltip}
+    footerActionLabel={modelFilterFooter}
+    onFooterAction={() => (showAllModels = !showAllModels)}
+    onOpenChange={onModelDropdownOpenChange}
+    onValueChange={updateModelSelection}
+  />
+{/snippet}
+
+{#snippet cardContent()}
+  <div class={['cfg-pair', effortStacked && 'agent-model-card--stacked']}>
+    <div class="agent-model-card__model">
+      <label class="cfg-label" for={`${idPrefix}-model`}>
+        {t('agents.form.model')}
+      </label>
+      {@render modelPicker()}
+    </div>
+    <div class="agent-model-card__effort">
+      <div class="cfg-label" id={`${idPrefix}-thinking-effort-label`}>
+        {t('agents.form.thinkingEffort')}
+        <InfoHint text={t('agents.form.thinkingEffortCardHelp')} />
+      </div>
+      {#if effortDropdownDisabled}
+        <p
+          class="agent-model-card__no-effort"
+          id={`${idPrefix}-thinking-effort`}
+        >
+          {t('agents.form.thinkingEffortNone')}
+        </p>
+      {:else}
+        <SegmentedControl
+          id={`${idPrefix}-thinking-effort`}
+          fill
+          value={thinkingEffortValue}
+          options={effortSegments}
+          ariaLabelledby={`${idPrefix}-thinking-effort-label`}
+          onChange={(selectedValue) => {
+            formValues.thinking_effort = selectedValue;
+            effortNote = '';
+          }}
+        />
+      {/if}
+    </div>
+  </div>
+  {#if effortNote}
+    <p class="cfg-note" role="status">{effortNote}</p>
+  {/if}
+  <div class="cfg-strip">
+    <span
+      >{t('agents.form.fallbackModels')}
+      <span class="cfg-strip__value">{fallbackSummary}</span></span
+    >
+    <span aria-hidden="true">·</span>
+    <span
+      >{t('agents.form.sampling')}
+      <span class="cfg-strip__value">{samplingSummary}</span></span
+    >
+    <Button
+      variant="tertiary"
+      class="cfg-strip__end"
+      aria-expanded={detailsOpen}
+      aria-controls={`${idPrefix}-model-details`}
+      onClick={() => (detailsOpen = !detailsOpen)}
+      >{detailsOpen
+        ? t('agents.form.modelDetailsDone')
+        : t('common.edit')}</Button
+    >
+  </div>
   <div
-    class={['s-row', rowClass, collapsible && 's-entity__head--toggle']}
-    onclick={collapsible ? handleModelRowClick : undefined}
+    class="cfg-strip-body s-group__rows agent-model-card__details"
+    id={`${idPrefix}-model-details`}
+    hidden={detailsHidden}
   >
+    {@render fallbackRow()}
+    <SamplingSettings
+      {idPrefix}
+      expanded
+      fields={samplingFields}
+      onChange={(fieldName, value) => (formValues[fieldName] = value)}
+      onClear={(fieldName) => (formValues[fieldName] = '')}
+    />
+  </div>
+{/snippet}
+
+{#snippet rows()}
+  <div class="s-row">
     <div class="s-row-info">
       <label class="s-row-label" for={`${idPrefix}-model`}>
         {t('agents.form.model')}
       </label>
-      {#if collapsible && !detailsOpen && detailsSummary}
-        <div class="s-row-desc">{detailsSummary}</div>
-      {/if}
     </div>
-    <div
-      class={['s-row-control', collapsible && 'agent-model-settings__control']}
-    >
-      <SearchableDropdown
-        id={`${idPrefix}-model`}
-        value={modelSelectValue}
-        options={modelOptions}
-        placeholder={inheritModelLabel('model')}
-        searchPlaceholder={t('agents.form.modelSearchPlaceholder')}
-        emptyLabel={t('agents.form.modelSearchEmpty')}
-        ariaLabel={t('agents.form.model')}
-        triggerClass="agent-model-settings__dropdown"
-        triggerTooltip={modelTriggerTooltip}
-        footerActionLabel={modelFilterFooter}
-        onFooterAction={() => (showAllModels = !showAllModels)}
-        onOpenChange={onModelDropdownOpenChange}
-        onValueChange={updateModelSelection}
-      />
-      {#if collapsible}
-        <Button
-          variant="tertiary"
-          icon
-          class="s-disclosure-btn"
-          aria-controls={`${idPrefix}-model-details`}
-          aria-expanded={detailsOpen}
-          ariaLabel={t('agents.form.modelDetailsAria')}
-          onClick={() => (detailsOpen = !detailsOpen)}
-        >
-          <span
-            class="disclosure-chevron"
-            class:disclosure-chevron--open={detailsOpen}
-            aria-hidden="true"
-          ></span>
-        </Button>
-      {/if}
+    <div class="s-row-control">
+      {@render modelPicker()}
     </div>
   </div>
 
-  <div
-    class={['s-row', rowClass]}
-    id={collapsible ? `${idPrefix}-model-details` : undefined}
-    hidden={detailsHidden}
-  >
+  <div class="s-row">
     <div class="s-row-info">
       <label class="s-row-label" for={`${idPrefix}-thinking-effort`}>
         {t('agents.form.thinkingEffort')}
@@ -388,10 +494,18 @@
     </div>
   </div>
 
-  <div
-    class={['s-row', 'agent-model-settings__fallbacks', rowClass]}
-    hidden={detailsHidden}
-  >
+  {@render fallbackRow()}
+
+  <SamplingSettings
+    {idPrefix}
+    fields={samplingFields}
+    onChange={(fieldName, value) => (formValues[fieldName] = value)}
+    onClear={(fieldName) => (formValues[fieldName] = '')}
+  />
+{/snippet}
+
+{#snippet fallbackRow()}
+  <div class="s-row agent-model-settings__fallbacks">
     <div class="s-row-info">
       <div class="s-row-label" id={`${idPrefix}-fallback-models-label`}>
         {t('agents.form.fallbackModels')}
@@ -437,19 +551,13 @@
       {/if}
     </div>
   </div>
-
-  <SamplingSettings
-    {idPrefix}
-    fields={samplingFields}
-    onChange={(fieldName, value) => (formValues[fieldName] = value)}
-    onClear={(fieldName) => (formValues[fieldName] = '')}
-    hidden={detailsHidden}
-  />
 {/snippet}
 
-{#if collapsible}
-  {@render rows()}
-  {@render children?.()}
+{#if card}
+  <div class="cfg-card agent-model-settings agent-model-card">
+    {@render cardContent()}
+    {@render children?.()}
+  </div>
 {:else}
   <div
     class={nested

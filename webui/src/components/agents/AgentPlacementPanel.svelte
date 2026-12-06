@@ -1,6 +1,7 @@
 <script>
-  // The Placement rows of an existing Agent inside the caller's group:
-  // Placement (In chat, Helper, Private) and, for a Private Agent, its owner.
+  // The Placement of an existing Agent in the identity header's meta line:
+  // a small segmented control (In chat, Helper, Private) and, for a Private
+  // Agent, its owner. Why an option is unavailable is part of the "?".
   // Placement saves on its own, outside the autosaved form, after pending
   // edits settle. A Helper's callers are edited in `AgentUsedBy.svelte`.
   import { t } from '$lib/i18n.js';
@@ -19,6 +20,7 @@
   import Dropdown from '../Dropdown.svelte';
   import ConfirmDialog from '../ui/ConfirmDialog.svelte';
   import InfoHint from '../ui/InfoHint.svelte';
+  import SegmentedControl from '../ui/SegmentedControl.svelte';
 
   let { agent, agents = [], onChanged = async () => {} } = $props();
   const profileBinding = useAgentProfileBinding();
@@ -43,20 +45,38 @@
         : '',
   );
   let options = $derived([
-    { value: 'chat', label: t('agents.placement.chat') },
+    {
+      value: 'chat',
+      label: t('agents.placement.chat'),
+      tooltip: t('agents.placement.chatHelp'),
+    },
     {
       value: 'helper',
       label: t('agents.placement.helper'),
+      tooltip: t('agents.placement.helperHelp'),
       disabled: Boolean(restriction),
-      secondaryLabel: restriction,
     },
     {
       value: 'private',
-      label: t('agents.placement.private'),
+      label: t('agents.placement.privateShort'),
+      tooltip: t('agents.placement.privateHelp'),
       disabled: Boolean(restriction) || owners.length === 0,
-      secondaryLabel: restriction,
     },
   ]);
+  let help = $derived(
+    [
+      placement.orphaned
+        ? t('agents.placement.orphanedHelp')
+        : placement.kind === 'chat'
+          ? t('agents.placement.chatHelp')
+          : placement.kind === 'helper'
+            ? t('agents.placement.helperHelp')
+            : t('agents.placement.privateHelp'),
+      restriction,
+    ]
+      .filter(Boolean)
+      .join('\n\n'),
+  );
   let holders = $derived(
     agents.filter(
       (candidate) =>
@@ -113,59 +133,36 @@
   }
 </script>
 
-<div class="s-row">
-  <div class="s-row-info">
-    <div class="s-row-label">
-      <label for="agent-placement">{t('agents.placement.title')}</label>
-      {#if !placement.orphaned}
-        <InfoHint
-          text={placement.kind === 'chat'
-            ? t('agents.placement.chatHelp')
-            : placement.kind === 'helper'
-              ? t('agents.placement.helperHelp')
-              : t('agents.placement.privateHelp')}
-        />
-      {/if}
-    </div>
-    {#if placement.orphaned}
-      <p class="s-row-desc">{t('agents.placement.orphanedHelp')}</p>
-    {:else if restriction}
-      <p class="s-row-desc">{restriction}</p>
-    {/if}
-    {#if error}
-      <p class="agents-view__row-error" role="alert">{error}</p>
-    {/if}
-  </div>
-  <div class="s-row-control">
-    <Dropdown
-      id="agent-placement"
-      ariaLabel={t('agents.placement.title')}
-      value={placement.kind}
-      {options}
-      disabled={saving}
-      onValueChange={chooseKind}
-    />
-  </div>
-</div>
-{#if placement.kind === 'private'}
-  <div class="s-row">
-    <div class="s-row-info">
-      <label class="s-row-label" for="agent-placement-owner"
-        >{t('agents.placement.owner')}</label
-      >
-    </div>
-    <div class="s-row-control">
+<span class="agent-placement">
+  <SegmentedControl
+    id="agent-placement"
+    size="sm"
+    ariaLabel={t('agents.placement.title')}
+    value={placement.kind}
+    {options}
+    disabled={saving}
+    onChange={chooseKind}
+  />
+  {#if placement.kind === 'private'}
+    <span class="agent-placement__owner">
+      <span>{t('agents.placement.ownerShort')}</span>
       <Dropdown
         id="agent-placement-owner"
         ariaLabel={t('agents.placement.owner')}
         value={placement.owner_id}
         options={ownerOptions}
+        placeholder={placement.orphaned ? t('agents.placement.orphaned') : ''}
         disabled={saving}
+        triggerClass="agent-identity__pill"
         onValueChange={(owner_id) => choose({ kind: 'private', owner_id })}
       />
-    </div>
-  </div>
-{/if}
+    </span>
+  {/if}
+  <InfoHint text={help} />
+  {#if error}
+    <span class="cfg-error agent-placement__error" role="alert">{error}</span>
+  {/if}
+</span>
 {#if pending}
   <ConfirmDialog
     title={t('agents.placement.privateConfirmTitle', {

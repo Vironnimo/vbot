@@ -1,5 +1,11 @@
 <script>
+  // The Permission profile choice. `card` is the configuration-page form
+  // (webui/design.md -> Configuration page design requirement): a card with
+  // the label above a segmented control while the options fit one line (a
+  // Dropdown past five) and the consequence under it; `compact` is the bare
+  // control for forms; the default is a settings row.
   import Dropdown from '../Dropdown.svelte';
+  import SegmentedControl from '../ui/SegmentedControl.svelte';
   import Button from '../ui/Button.svelte';
   import InfoHint from '../ui/InfoHint.svelte';
   import PermissionRulesEditor from './PermissionRulesEditor.svelte';
@@ -18,6 +24,7 @@
     level = 'agent',
     agentId = '',
     compact = false,
+    card = false,
     disabled = false,
     idPrefix,
     onChange,
@@ -76,6 +83,21 @@
   />
 {/snippet}
 
+{#snippet segments()}
+  <SegmentedControl
+    id={`${idPrefix}-profile`}
+    ariaLabelledby={`${idPrefix}-profile-label`}
+    value={selected}
+    options={options.filter(
+      (option) => !option.disabled || option.value === selected,
+    )}
+    fill
+    disabled={disabled ||
+      ($permissionProfiles.loading && !$permissionProfiles.profiles.length)}
+    onChange={select}
+  />
+{/snippet}
+
 {#snippet summary()}
   {#if profile === 'full_access' && inherited}
     <p class="s-row-desc" role="status">
@@ -89,7 +111,27 @@
 {/snippet}
 
 <div class="permission-profile" data-permission-profile>
-  {#if compact}
+  {#if card}
+    <div class="cfg-card permission-profile__card">
+      <div class="cfg-label" id={`${idPrefix}-profile-label`}>
+        {t('permissions.profile.label')}
+      </div>
+      {#if options.length <= 5}
+        {@render segments()}
+      {:else}
+        {@render picker()}
+      {/if}
+      <div class="permission-profile__notes">
+        {@render summary()}
+        {#if (profile && profile !== 'full_access') || (!profile && inherited && !rules)}
+          <p class="cfg-note cfg-note--quiet">
+            {t('permissions.limits')}
+            <InfoHint text={t('permissions.limitsHelp')} />
+          </p>
+        {/if}
+      </div>
+    </div>
+  {:else if compact}
     {@render picker()}
     {@render summary()}
   {:else}
@@ -145,5 +187,13 @@
   }
   .permission-profile > p {
     margin: 0;
+  }
+  .permission-profile__notes :global(.s-row-desc) {
+    margin: 8px 0 0;
+    color: var(--text-med);
+    font-size: var(--fs-label-sm);
+  }
+  .permission-profile__notes:empty {
+    display: none;
   }
 </style>

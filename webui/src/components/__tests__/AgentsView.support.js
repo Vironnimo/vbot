@@ -20,8 +20,34 @@ export function fallbackTriggerLabel() {
   return triggerTextContent(getSearchableTrigger('agent-fallback-model-0'));
 }
 
+// The chosen option's label of a SegmentedControl (`role="radiogroup"`).
 export function thinkingTriggerLabel() {
-  return triggerTextContent(getSimpleTrigger('agent-thinking-effort'));
+  return segmentValueLabel('agent-thinking-effort');
+}
+
+export function segmentOptions(id) {
+  return [...document.querySelectorAll(`#${id} [role="radio"]`)];
+}
+
+export function segmentLabels(id) {
+  return segmentOptions(id).map((option) => option.textContent.trim());
+}
+
+export function segmentValueLabel(id) {
+  return (
+    segmentOptions(id)
+      .find((option) => option.getAttribute('aria-checked') === 'true')
+      ?.textContent.trim() ?? null
+  );
+}
+
+export function chooseSegment(id, label) {
+  const option = segmentOptions(id).find(
+    (candidate) => candidate.textContent.trim() === label,
+  );
+  if (!option) throw new Error(`No segment "${label}" in #${id}`);
+  option.click();
+  flushSync();
 }
 
 export function triggerTextContent(trigger) {

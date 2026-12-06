@@ -202,7 +202,10 @@
   {#if groups.length === 0}
     <EmptyState density="compact" title={t('toolAccess.empty')} />
   {/if}
-  <div class="s-check-groups">
+  <div
+    class="s-check-groups"
+    style="--s-check-columns: 3; --s-check-column-min: 200px"
+  >
     {#each groups as group (group.id ?? 'individual')}
       {@const state = familyState(group)}
       <section class="s-group s-check-group">

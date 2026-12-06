@@ -48,7 +48,7 @@ describe('Checkbox', () => {
     expect(mixed.getAttribute('aria-checked')).toBe('mixed');
   });
 
-  it('calls onChange with the next value, selecting from the mixed state, but not while disabled', () => {
+  it('calls onChange with the next value, selecting from the mixed state, but not while disabled or locked', () => {
     const onChange = vi.fn();
     render({ checked: false, onChange }).click();
     expect(onChange).toHaveBeenLastCalledWith(true);
@@ -62,6 +62,11 @@ describe('Checkbox', () => {
     const disabled = render({ disabled: true, onChange });
     expect(disabled.disabled).toBe(true);
     disabled.click();
+    // A locked grant is fixed: disabled, with a lock in place of the check.
+    const locked = render({ checked: true, locked: true, onChange });
+    expect(locked.disabled).toBe(true);
+    expect(locked.querySelector('.checkbox__lock')).not.toBeNull();
+    locked.click();
     expect(onChange).toHaveBeenCalledTimes(3);
   });
 

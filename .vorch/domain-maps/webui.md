@@ -31,6 +31,7 @@ The WebUI is vBot's Svelte accessor: it presents server-owned state and sends us
 
 - JavaScript, no TypeScript; Svelte 5 callback props, no event dispatchers.
 - Sidebar changes follow the Session list and Schedules (user requirement 2026-11-04); read `webui/design.md` -> Sidebar design requirement before implementation.
+- Configuration pages follow the content-driven grammar (user requirement 2026-12-06, app-wide; Agents is the reference); read `webui/design.md` -> Configuration page design requirement before redesigning or substantially changing one.
 - Back/Forward is consistent app-wide (user requirement): a change of the main content (view, selected record, sub-page, page-level tab) is one navigator step with a readable URL, corrections replace the current entry, filters/search/sort/scroll/disclosures/representation tabs are no steps, and Back first closes the topmost open layer. Views never touch `window.history`; they read and move their place through their navigation handle (`webui/app-shell.md` -> Navigation).
 - Optimistic continuity is allowed; server responses and events stay authoritative - Queue contents, continuation availability, usage, connection state, and settings reconcile to server truth.
 - Run SSE carries one Run's full stream; the app-wide WebSocket carries lifecycle and stable output, never audio bytes; a selected Terminal uses its dedicated socket, rebuilding from the ANSI snapshot after navigation, reconnect, gaps, TUI boundaries, or end.
