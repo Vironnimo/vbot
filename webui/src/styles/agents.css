@@ -287,14 +287,6 @@
   margin-top: 28px;
 }
 
-/* Personal Memory: the mode segment heads the card; entries and commands
-   follow as rows. */
-.agents-view .agents-view__memory-label {
-  margin: 0;
-  color: var(--text-hi);
-  font-size: var(--fs-label-md);
-}
-
 /* ── Shared defaults ────────────────────────────────────────────────────── */
 
 .agents-view .agent-shared-scope {
@@ -325,67 +317,7 @@
   }
 }
 
-/* Soul: SOUL.md as a card with its size, Edit and a short excerpt that
-   fades out and opens the docked editor (`AgentSoul.svelte`). */
-.agent-soul__head {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.agent-soul__text {
-  flex: 1;
-  min-width: 0;
-}
-
-.agent-soul__label {
-  margin-bottom: 0;
-  color: var(--text-hi);
-  font-size: var(--fs-label-md);
-}
-
-.agent-soul__stats {
-  margin-top: 2px;
-}
-
-.agent-soul__card {
-  position: relative;
-  margin-top: 12px;
-  border: 1px solid var(--border);
-  border-radius: var(--r-lg);
-  background: var(--bg);
-  transition: border-color 120ms ease;
-}
-
-.agent-soul__card:hover {
-  border-color: var(--border-2);
-}
-
-.agent-soul__preview {
-  max-height: 9.5em;
-  overflow: hidden;
-  padding: 12px 16px;
-  mask-image: linear-gradient(to bottom, #000 60%, transparent);
-}
-
-.agent-soul__markdown > :last-child {
-  margin-bottom: 0;
-}
-
-.agent-soul__markdown > :first-child {
-  margin-top: 0;
-}
-
-.agent-soul__open {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  border: 0;
-  border-radius: inherit;
-  background: transparent;
-  cursor: pointer;
-}
-
+/* Soul: the docked SOUL.md editor (`AgentSoul.svelte`). */
 .agent-soul__placeholder {
   margin: 0;
   color: var(--text-lo);
@@ -436,12 +368,6 @@
 
 .agent-soul-editor__dirty {
   color: var(--amber);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .agent-soul__card {
-    transition: none;
-  }
 }
 
 /* Access: the permission profile, then Tools, Skills and Sub-Agent targets

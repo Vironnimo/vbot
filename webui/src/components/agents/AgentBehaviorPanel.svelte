@@ -1,16 +1,16 @@
 <script>
   // The Agent page's Personality & Memory section (webui/design.md ->
-  // Configuration page design requirement): the Soul card, the Personal
-  // Memory card with its mode segment, entries and Session-start commands,
-  // then tiles for the on/off settings. An Agent compaction policy opens its
-  // fields under the tiles.
+  // Configuration page design requirement): two groups of setting rows. The
+  // first says who the Agent is (Soul, custom System Prompt); the second
+  // what it remembers (Personal Memory with its entries, Project Memory,
+  // Session-start commands, compaction with its policy rows, Librarian).
   import { contextCommandsSummary } from '$lib/contextCommands.js';
   import { t } from '$lib/i18n.js';
   import Button from '../ui/Button.svelte';
   import DisclosureRow from '../ui/DisclosureRow.svelte';
   import InfoHint from '../ui/InfoHint.svelte';
   import SegmentedControl from '../ui/SegmentedControl.svelte';
-  import SettingTile from '../ui/SettingTile.svelte';
+  import Toggle from '../ui/Toggle.svelte';
   import CompactionPolicyEditor from '../compaction/CompactionPolicyEditor.svelte';
   import {
     AGENT_FORM_MODE_EDIT,
@@ -63,23 +63,57 @@
       </h3>
     </header>
     <div class="s-section__body cfg-stack">
-      {#if formMode === AGENT_FORM_MODE_EDIT && agent}
-        <AgentSoul
-          agentId={agent.id}
-          agentName={agent.name}
-          refreshKey={agent}
-        />
-      {/if}
+      <!-- Who the Agent is: its Soul and its own System Prompt. -->
+      <div class="s-group agents-view__personality">
+        {#if formMode === AGENT_FORM_MODE_EDIT && agent}
+          <AgentSoul
+            agentId={agent.id}
+            agentName={agent.name}
+            refreshKey={agent}
+          />
+        {/if}
+        <div class="s-row s-row--compact">
+          <div class="s-row-info">
+            <div class="s-row-label">
+              {t('agents.form.customSystemPrompt')}
+              <InfoHint text={t('agents.form.customPromptDescription')} />
+            </div>
+            <div class="s-row-desc">
+              {#if formMode === AGENT_FORM_MODE_EDIT && formValues.custom_system_prompt_enabled}
+                <Button variant="tertiary" onClick={navigateToAgentPrompt}>
+                  {t('agents.form.editAgentPrompt')}
+                </Button>
+              {:else}
+                {t('agents.form.customPromptOff')}
+              {/if}
+            </div>
+          </div>
+          <div class="s-row-control">
+            <Toggle
+              class="agents-view__prompt-toggle"
+              checked={formValues.custom_system_prompt_enabled}
+              disabled={formMode === AGENT_FORM_MODE_CREATE}
+              ariaLabel={t('agents.form.customSystemPrompt')}
+              onChange={(next) => {
+                void handleCustomPromptToggle(next);
+              }}
+            />
+          </div>
+        </div>
+      </div>
 
+      <!-- What the Agent remembers and carries between Sessions. -->
       <div class="s-group agents-view__memory-group">
-        <div class="s-group__block agents-view__memory-mode">
-          <div class="cfg-pair cfg-pair--center">
-            <div class="cfg-label agents-view__memory-label">
+        <div class="s-row s-row--compact">
+          <div class="s-row-info">
+            <div class="s-row-label">
               <span id="agent-memory-prompt-mode-label"
                 >{t('agents.form.memoryPromptMode')}</span
               >
               <InfoHint text={t('agents.form.memoryModeHelp')} />
             </div>
+          </div>
+          <div class="s-row-control">
             <SegmentedControl
               id="agent-memory-prompt-mode"
               ariaLabelledby="agent-memory-prompt-mode-label"
@@ -102,7 +136,30 @@
             onToast={showAgentToast}
             {viewErrorMessage}
           />
+        {/if}
 
+        <div class="s-row s-row--compact">
+          <div class="s-row-info">
+            <div class="s-row-label">
+              {t('memory.projectUsage')}
+              <InfoHint text={t('memory.projectUsageHelp')} />
+            </div>
+            <div class="s-row-desc">
+              {formValues.project_memory_enabled
+                ? t('agents.form.projectMemoryOn')
+                : t('agents.form.projectMemoryOff')}
+            </div>
+          </div>
+          <div class="s-row-control">
+            <Toggle
+              checked={formValues.project_memory_enabled}
+              ariaLabel={t('memory.projectUsage')}
+              onChange={(next) => (formValues.project_memory_enabled = next)}
+            />
+          </div>
+        </div>
+
+        {#if formMode === AGENT_FORM_MODE_EDIT}
           <DisclosureRow
             label={t('agents.form.contextCommands')}
             labelFor="agent-context-commands"
@@ -126,76 +183,69 @@
             />
           </DisclosureRow>
         {/if}
-      </div>
 
-      <div class="cfg-tiles">
-        <SettingTile
-          label={t('memory.projectUsage')}
-          help={t('memory.projectUsageHelp')}
-          summary={formValues.project_memory_enabled
-            ? t('agents.form.projectMemoryOn')
-            : t('agents.form.projectMemoryOff')}
-          checked={formValues.project_memory_enabled}
-          onChange={(next) => (formValues.project_memory_enabled = next)}
-        />
-        <SettingTile
-          label={t('agents.form.librarian')}
-          help={`${t('agents.form.librarianDescription')}\n\n${t('agents.form.librarianHelp')}`}
-          summary={formValues.librarian_enabled !== false
-            ? t('agents.form.librarianOn')
-            : t('agents.form.librarianOff')}
-          toggleClass="agents-view__librarian-toggle"
-          checked={formValues.librarian_enabled !== false}
-          onChange={(next) => (formValues.librarian_enabled = next)}
-        />
-        <SettingTile
-          label={t('agents.customCompaction')}
-          help={t('agents.customCompactionHelp')}
-          ariaLabel={t('compaction.scope.agentOwn')}
-          checked={formValues.compaction_policy !== null}
-          onChange={setOwnCompactionPolicy}
-        >
-          {#if formValues.compaction_policy}
-            {t('agents.form.compactionOwn')}
-          {:else}
-            {t('agents.form.compactionShared')}
-            <Button
-              variant="tertiary"
-              onClick={() => onNavigateToSettingsPanel('compaction')}
-              >{t('agents.shared.title')}</Button
-            >
-          {/if}
-        </SettingTile>
-        <SettingTile
-          label={t('agents.form.customSystemPrompt')}
-          help={t('agents.form.customPromptDescription')}
-          toggleClass="agents-view__prompt-toggle"
-          checked={formValues.custom_system_prompt_enabled}
-          disabled={formMode === AGENT_FORM_MODE_CREATE}
-          onChange={(next) => {
-            void handleCustomPromptToggle(next);
-          }}
-        >
-          {#if formMode === AGENT_FORM_MODE_EDIT && formValues.custom_system_prompt_enabled}
-            <Button variant="tertiary" onClick={navigateToAgentPrompt}>
-              {t('agents.form.editAgentPrompt')}
-            </Button>
-          {:else}
-            {t('agents.form.customPromptOff')}
-          {/if}
-        </SettingTile>
-      </div>
-
-      {#if formValues.compaction_policy}
-        <div class="s-group">
-          <CompactionPolicyEditor
-            layout="rows"
-            value={formValues.compaction_policy}
-            onChange={(next) => (formValues.compaction_policy = next)}
-            idPrefix="agent-compaction"
-          />
+        <div class="s-row s-row--compact">
+          <div class="s-row-info">
+            <div class="s-row-label">
+              {t('agents.customCompaction')}
+              <InfoHint text={t('agents.customCompactionHelp')} />
+            </div>
+            <div class="s-row-desc">
+              {#if formValues.compaction_policy}
+                {t('agents.form.compactionOwn')}
+              {:else}
+                {t('agents.form.compactionShared')}
+                <Button
+                  variant="tertiary"
+                  onClick={() => onNavigateToSettingsPanel('compaction')}
+                  >{t('agents.shared.title')}</Button
+                >
+              {/if}
+            </div>
+          </div>
+          <div class="s-row-control">
+            <Toggle
+              checked={formValues.compaction_policy !== null}
+              ariaLabel={t('compaction.scope.agentOwn')}
+              onChange={setOwnCompactionPolicy}
+            />
+          </div>
         </div>
-      {/if}
+        {#if formValues.compaction_policy}
+          <div class="s-group__rows">
+            <CompactionPolicyEditor
+              layout="rows"
+              value={formValues.compaction_policy}
+              onChange={(next) => (formValues.compaction_policy = next)}
+              idPrefix="agent-compaction"
+            />
+          </div>
+        {/if}
+
+        <div class="s-row s-row--compact">
+          <div class="s-row-info">
+            <div class="s-row-label">
+              {t('agents.form.librarian')}
+              <InfoHint
+                text={`${t('agents.form.librarianDescription')}\n\n${t('agents.form.librarianHelp')}`}
+              />
+            </div>
+            <div class="s-row-desc">
+              {formValues.librarian_enabled !== false
+                ? t('agents.form.librarianOn')
+                : t('agents.form.librarianOff')}
+            </div>
+          </div>
+          <div class="s-row-control">
+            <Toggle
+              class="agents-view__librarian-toggle"
+              checked={formValues.librarian_enabled !== false}
+              ariaLabel={t('agents.form.librarian')}
+              onChange={(next) => (formValues.librarian_enabled = next)}
+            />
+          </div>
+        </div>
+      </div>
     </div>
   </section>
 </div>

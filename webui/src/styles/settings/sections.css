@@ -194,6 +194,15 @@
   line-height: 1.5;
 }
 
+/* A tertiary action inside a row's description (a link to the Shared
+   defaults, Edit prompt) keeps the description's line and text edge. */
+.s-group .s-row-desc .btn-tertiary {
+  min-height: 0;
+  margin-left: -8px;
+  padding: 0 8px;
+  font-size: inherit;
+}
+
 /* Full-width content that belongs to the row above it (option fields, a
    disclosure body, a note) sits in the same group with the row padding. */
 .s-group > .s-group__block {

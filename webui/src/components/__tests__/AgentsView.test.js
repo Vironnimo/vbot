@@ -913,11 +913,8 @@ describe('AgentsView', () => {
     flushSync();
 
     const soulRow = () => document.body.querySelector('.agent-soul');
-    const preview = () => document.getElementById('agent-soul-preview');
-    await waitForCondition(() => preview()?.querySelector('h1'), 100);
-    expect(soulRow().querySelector('.agent-soul__stats').textContent).toContain(
-      '3 lines',
-    );
+    const stats = () => soulRow()?.querySelector('.agent-soul__stats');
+    await waitForCondition(() => stats()?.textContent.includes('3 lines'), 100);
 
     const editSoul = async () => {
       soulRow().querySelector('button:not(.info-hint)').click();
@@ -932,7 +929,7 @@ describe('AgentsView', () => {
         .click();
 
     await editSoul();
-    setTextInputValue('agent-soul-content', '# Alpha\n\nCurious.\n');
+    setTextInputValue('agent-soul-content', '# Alpha\n\nCurious.\nBrief.\n');
     save();
     await waitForCondition(
       () => !document.getElementById('agent-soul-content'),
@@ -940,10 +937,10 @@ describe('AgentsView', () => {
     );
     expect(rpcMock).toHaveBeenCalledWith('agent.soul.set', {
       id: 'alpha',
-      content: '# Alpha\n\nCurious.\n',
+      content: '# Alpha\n\nCurious.\nBrief.\n',
       revision: 'r1',
     });
-    expect(preview().querySelector('p').textContent).toBe('Curious.');
+    expect(stats().textContent).toContain('4 lines');
 
     // The Agent rewrites its SOUL.md while the user edits it.
     await editSoul();

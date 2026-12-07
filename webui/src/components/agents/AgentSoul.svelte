@@ -1,7 +1,6 @@
 <script>
-  // The Agent's SOUL.md as a card: its size, Edit, and a short rendered
-  // excerpt that fades out. Edit and the excerpt open a docked editor with
-  // Write and Preview tabs. The Agent may rewrite
+  // The Agent's SOUL.md as a setting row: its size and Edit, which opens a
+  // docked editor with Write and Preview tabs. The Agent may rewrite
   // its own SOUL.md at any time, so the editor saves explicitly with the
   // revision it read; a conflict offers the current file instead of silently
   // overwriting it.
@@ -169,29 +168,32 @@
   }
 </script>
 
-<section class="cfg-card agent-soul" aria-labelledby="agent-soul-label">
-  <div class="agent-soul__head">
-    <div class="agent-soul__text">
-      <div class="cfg-label agent-soul__label" id="agent-soul-label">
-        {t('agents.soul.title')}
-        <InfoHint text={t('agents.soul.help')} />
-      </div>
-      {#if loadError}
-        <p class="cfg-error" role="alert">
-          {t('agents.soul.loadError', { error: loadError })}
-        </p>
-      {:else}
-        <div class="cfg-note cfg-note--quiet agent-soul__stats">
-          {#if !soul}
-            {t('agents.soul.loading')}
-          {:else if !hasContent}
-            {t('agents.soul.empty')}
-          {:else}
-            {statsText(savedStats)}
-          {/if}
-        </div>
-      {/if}
+<!-- One row of the Personality group: the size says whether there is a
+     Soul and how much of it every Session carries; Edit opens the editor.
+     The dialogs stay inside the row so they never become items of the group. -->
+<div class="s-row s-row--compact agent-soul">
+  <div class="s-row-info">
+    <div class="s-row-label" id="agent-soul-label">
+      {t('agents.soul.title')}
+      <InfoHint text={t('agents.soul.help')} />
     </div>
+    {#if loadError}
+      <div class="s-row-desc cfg-error" role="alert">
+        {t('agents.soul.loadError', { error: loadError })}
+      </div>
+    {:else}
+      <div class="s-row-desc agent-soul__stats">
+        {#if !soul}
+          {t('agents.soul.loading')}
+        {:else if !hasContent}
+          {t('agents.soul.empty')}
+        {:else}
+          {statsText(savedStats)}
+        {/if}
+      </div>
+    {/if}
+  </div>
+  <div class="s-row-control">
     {#if loadError}
       <Button variant="secondary" onClick={load}>{t('common.retry')}</Button>
     {:else if soul}
@@ -204,136 +206,117 @@
       </Button>
     {/if}
   </div>
-  {#if hasContent}
-    <div class="agent-soul__card" id="agent-soul-preview">
-      <div class="agent-soul__preview" inert>
-        <MarkdownContent
-          class="msg-markdown md-document agent-soul__markdown"
-          source={soul.content}
-        />
-      </div>
-      <!-- The whole excerpt opens the editor for the pointer; keyboard users
-           reach it through the Edit button above. -->
-      <button
-        type="button"
-        class="agent-soul__open"
-        tabindex="-1"
-        aria-hidden="true"
-        onclick={openEditor}
-      ></button>
-    </div>
-  {/if}
-</section>
 
-{#if editorOpen}
-  <Modal
-    title={t('agents.soul.editorTitle', { name: agentName || agentId })}
-    description={t('agents.soul.editorDescription')}
-    size="xl"
-    variant="sheet"
-    class="agent-soul-editor"
-    closeDisabled={saving}
-    onClose={requestClose}
-  >
-    {#snippet body()}
-      <div class="modal-body agent-soul-editor__body">
-        {#if conflict}
-          <Banner variant="warn" role="alert">
-            {t('agents.soul.conflict')}
-            <div class="agent-soul-editor__banner-actions">
-              <Button variant="secondary" onClick={takeCurrentVersion}>
-                {t('agents.soul.conflictLoad')}
-              </Button>
-              <Button
-                variant="tertiary"
+  {#if editorOpen}
+    <Modal
+      title={t('agents.soul.editorTitle', { name: agentName || agentId })}
+      description={t('agents.soul.editorDescription')}
+      size="xl"
+      variant="sheet"
+      class="agent-soul-editor"
+      closeDisabled={saving}
+      onClose={requestClose}
+    >
+      {#snippet body()}
+        <div class="modal-body agent-soul-editor__body">
+          {#if conflict}
+            <Banner variant="warn" role="alert">
+              {t('agents.soul.conflict')}
+              <div class="agent-soul-editor__banner-actions">
+                <Button variant="secondary" onClick={takeCurrentVersion}>
+                  {t('agents.soul.conflictLoad')}
+                </Button>
+                <Button
+                  variant="tertiary"
+                  disabled={saving}
+                  onClick={() => save({ overwrite: true })}
+                >
+                  {t('agents.soul.conflictOverwrite')}
+                </Button>
+              </div>
+            </Banner>
+          {/if}
+          {#if saveError}
+            <Banner variant="error" role="alert">
+              {t('agents.soul.saveError', { error: saveError })}
+            </Banner>
+          {/if}
+          {#if tooLarge}
+            <Banner variant="warn">
+              {t('agents.soul.tooLarge', { limit: formatFileSize(limitBytes) })}
+            </Banner>
+          {/if}
+          <TabList
+            items={editorTabs}
+            value={tab}
+            appearance="segmented"
+            density="compact"
+            idPrefix="agent-soul"
+            ariaLabel={t('agents.soul.viewLabel')}
+            onChange={(next) => (tab = next)}
+          />
+          <div
+            class="agent-soul-editor__panel"
+            role="tabpanel"
+            id={`agent-soul-panel-${tab}`}
+            aria-labelledby={`agent-soul-tab-${tab}`}
+          >
+            {#if tab === 'write'}
+              <TextArea
+                id="agent-soul-content"
+                class="agent-soul-editor__text"
+                code
+                rows="22"
+                value={draft}
+                ariaLabel={t('agents.soul.contentLabel')}
+                placeholder={t('agents.soul.placeholder')}
                 disabled={saving}
-                onClick={() => save({ overwrite: true })}
-              >
-                {t('agents.soul.conflictOverwrite')}
-              </Button>
-            </div>
-          </Banner>
-        {/if}
-        {#if saveError}
-          <Banner variant="error" role="alert">
-            {t('agents.soul.saveError', { error: saveError })}
-          </Banner>
-        {/if}
-        {#if tooLarge}
-          <Banner variant="warn">
-            {t('agents.soul.tooLarge', { limit: formatFileSize(limitBytes) })}
-          </Banner>
-        {/if}
-        <TabList
-          items={editorTabs}
-          value={tab}
-          appearance="segmented"
-          density="compact"
-          idPrefix="agent-soul"
-          ariaLabel={t('agents.soul.viewLabel')}
-          onChange={(next) => (tab = next)}
-        />
-        <div
-          class="agent-soul-editor__panel"
-          role="tabpanel"
-          id={`agent-soul-panel-${tab}`}
-          aria-labelledby={`agent-soul-tab-${tab}`}
-        >
-          {#if tab === 'write'}
-            <TextArea
-              id="agent-soul-content"
-              class="agent-soul-editor__text"
-              code
-              rows="22"
-              value={draft}
-              ariaLabel={t('agents.soul.contentLabel')}
-              placeholder={t('agents.soul.placeholder')}
-              disabled={saving}
-              onInput={(next) => (draft = next)}
-              onkeydown={onEditorKeydown}
-            />
-          {:else if draft.trim()}
-            <MarkdownContent
-              class="msg-markdown md-document agent-soul-editor__preview"
-              source={draft}
-            />
-          {:else}
-            <p class="agent-soul__placeholder">
-              {t('agents.soul.previewEmpty')}
-            </p>
+                onInput={(next) => (draft = next)}
+                onkeydown={onEditorKeydown}
+              />
+            {:else if draft.trim()}
+              <MarkdownContent
+                class="msg-markdown md-document agent-soul-editor__preview"
+                source={draft}
+              />
+            {:else}
+              <p class="agent-soul__placeholder">
+                {t('agents.soul.previewEmpty')}
+              </p>
+            {/if}
+          </div>
+        </div>
+      {/snippet}
+      {#snippet footer()}
+        <div class="modal-footer__start agent-soul-editor__status">
+          <span>{statsText(draftStats)}</span>
+          {#if dirty}
+            <span class="agent-soul-editor__dirty"
+              >{t('agents.soul.unsaved')}</span
+            >
           {/if}
         </div>
-      </div>
-    {/snippet}
-    {#snippet footer()}
-      <div class="modal-footer__start agent-soul-editor__status">
-        <span>{statsText(draftStats)}</span>
-        {#if dirty}
-          <span class="agent-soul-editor__dirty"
-            >{t('agents.soul.unsaved')}</span
-          >
-        {/if}
-      </div>
-      <Button variant="secondary" disabled={saving} onClick={requestClose}>
-        {t('common.cancel')}
-      </Button>
-      <Button
-        variant="primary"
-        disabled={!dirty || saving || Boolean(conflict)}
-        onClick={() => save()}
-      >
-        {saving ? t('agents.soul.saving') : t('common.save')}
-      </Button>
-    {/snippet}
-  </Modal>
-{/if}
+        <Button variant="secondary" disabled={saving} onClick={requestClose}>
+          {t('common.cancel')}
+        </Button>
+        <Button
+          variant="primary"
+          disabled={!dirty || saving || Boolean(conflict)}
+          onClick={() => save()}
+        >
+          {saving ? t('agents.soul.saving') : t('common.save')}
+        </Button>
+      {/snippet}
+    </Modal>
+  {/if}
 
-{#if confirmDiscard}
-  <ConfirmDialog
-    title={t('agents.soul.discardTitle')}
-    body={t('agents.soul.discardMessage')}
-    confirmLabel={t('agents.soul.discard')}
-    onConfirm={closeEditor}
-    onCancel={() => (confirmDiscard = false)}
-  />
-{/if}
+  {#if confirmDiscard}
+    <ConfirmDialog
+      title={t('agents.soul.discardTitle')}
+      body={t('agents.soul.discardMessage')}
+      confirmLabel={t('agents.soul.discard')}
+      onConfirm={closeEditor}
+      onCancel={() => (confirmDiscard = false)}
+    />
+  {/if}
+</div>
