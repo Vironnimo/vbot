@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import os
 import subprocess
+import time
 from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
 
-from cli.application.state import Installation, Operation, write_json
+from cli.application.state import Installation, Operation, exclusive, write_json
 from scripts import deploy_local
 
 
@@ -31,23 +33,26 @@ def test_deploy_exports_the_selected_commit_when_head_advances(
 
 
 @pytest.mark.parametrize(
-    ("installed_protocol", "target_protocol", "keep_build", "exit_code", "split"),
+    ("installed_protocol", "target_protocol", "keep_build", "exit_code", "split", "cleanup_fails"),
     [
-        pytest.param(None, 1, False, 0, False, id="older-installed-updater"),
-        pytest.param(1, None, False, 0, False, id="older-target"),
-        pytest.param(1, 1, False, 0, True, id="compact-update"),
-        pytest.param(1, 1, True, 0, True, id="keep-both-parts"),
-        pytest.param(1, 1, False, 1, True, id="retain-parts-after-failure"),
+        pytest.param(None, 1, False, 0, False, False, id="older-installed-updater"),
+        pytest.param(1, None, False, 0, False, False, id="older-target"),
+        pytest.param(1, 1, False, 0, True, False, id="compact-update"),
+        pytest.param(1, 1, True, 0, True, False, id="keep-both-parts"),
+        pytest.param(1, 1, False, 1, True, False, id="retain-parts-after-failure"),
+        pytest.param(1, 1, False, 0, True, True, id="successful-update-with-locked-cache"),
     ],
 )
 def test_deploy_builds_and_passes_the_package_the_installed_updater_supports(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
     installed_protocol: int | None,
     target_protocol: int | None,
     keep_build: bool,
     exit_code: int,
     split: bool,
+    cleanup_fails: bool,
 ) -> None:
     install = Installation(
         tmp_path / "install", "server", "127.0.0.1", 22332, str(tmp_path / "data")
@@ -79,6 +84,7 @@ def test_deploy_builds_and_passes_the_package_the_installed_updater_supports(
         assert ("--update-parts-only" in command) is split
         output = Path(command[command.index("--output") + 1])
         assert cwd == output.parent / "source"
+        (output / deploy_local.PLATFORM / "server").mkdir(parents=True)
         artifacts = output / "artifacts"
         artifacts.mkdir(parents=True)
         for name in produced:
@@ -97,6 +103,8 @@ def test_deploy_builds_and_passes_the_package_the_installed_updater_supports(
         assert "VBOT_UPDATE_HANDOFF" not in env
         assert env["VBOT_TEST_OTHER_ENVIRONMENT_VARIABLE"] == "preserved"
         assert {path.name for path in archive.parent.iterdir()} == produced
+        assert (archive.parents[2] / "source").is_dir() is keep_build
+        assert (archive.parents[1] / deploy_local.PLATFORM).is_dir() is keep_build
         result = 0 if archives else exit_code
         archives.append(archive)
         if result == 0:
@@ -125,6 +133,16 @@ def test_deploy_builds_and_passes_the_package_the_installed_updater_supports(
     monkeypatch.setenv("VBOT_UPDATE_HANDOFF", "inherited-handoff")
     monkeypatch.setenv("VBOT_TEST_OTHER_ENVIRONMENT_VARIABLE", "preserved")
 
+    if cleanup_fails:
+        remove_tree = deploy_local.remove_tree
+
+        def remove(path: Path, *, within: Path) -> None:
+            if within == work / "builds":
+                raise PermissionError("test lock held")
+            remove_tree(path, within=within)
+
+        monkeypatch.setattr(deploy_local, "remove_tree", remove)
+
     assert deploy_local.deploy(install.root, keep_build=keep_build) == exit_code
     (first,) = archives
     if exit_code:
@@ -132,11 +150,62 @@ def test_deploy_builds_and_passes_the_package_the_installed_updater_supports(
         assert deploy_local.deploy(install.root, keep_build=False) == 0
         assert archives[1] != first
         assert not archives[1].exists()
-    if keep_build or exit_code:
-        assert (first.parents[2] / "source").is_dir()
+    if keep_build or exit_code or cleanup_fails:
         assert {path.name for path in first.parent.iterdir()} == produced
     else:
         assert not first.parents[2].exists()
+    captured = capsys.readouterr()
+    if keep_build:
+        assert str(first.parents[2]) in captured.out.splitlines()[-2]
+    if cleanup_fails:
+        assert "test lock held" in captured.err
+        assert target in captured.out.splitlines()[-1]
+
+
+def test_deploy_prunes_only_expired_builds_that_can_be_discarded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install = Installation(tmp_path / "install", "desktop-client", None, None, None)
+    revision = "f" * 40
+    target = deploy_local.version_id("1.0.0", revision)
+    install.version(target).mkdir(parents=True)
+    write_json(install.version(target) / "release.json", {})
+    install.save()
+    install.activate(target)
+    work = tmp_path / "cache"
+    builds = work / "builds"
+    now = time.time()
+    expired = now - deploy_local.BUILD_RETENTION_SECONDS - 1
+
+    def cached_build(path: Path, *, submitted: bool = False, modified: float = expired) -> Path:
+        path.mkdir(parents=True)
+        if submitted:
+            write_json(path / "update.json", {"install": str(install.root), "returned": False})
+        os.utime(path, (modified, modified))
+        return path
+
+    stale = cached_build(builds / f"{revision[:12]}-stale")
+    settled = cached_build(builds / f"{revision[:12]}-settled", submitted=True)
+    pending = cached_build(builds / f"{revision[:12]}-pending", submitted=True)
+    unknown = cached_build(builds / f"{revision[:12]}-unknown", submitted=True)
+    active = cached_build(builds / f"{revision[:12]}-active")
+    recent = cached_build(builds / f"{revision[:12]}-recent", modified=now)
+    kept = cached_build(work / "kept" / f"{revision[:12]}-kept")
+    legacy = cached_build(work / f"{revision[:12]}-legacy")
+    cache = cached_build(work / "runtime-cache")
+    for path, phase in [(settled, "failed"), (pending, "queued")]:
+        package = path / "build" / "artifacts" / "vbot.zip"
+        Operation(f"upd_{phase}", phase=phase, package=str(package.resolve())).save(install)
+
+    monkeypatch.setattr(deploy_local, "WORK_ROOT", work)
+    monkeypatch.setattr(deploy_local, "_committed_revision", lambda: revision)
+    monkeypatch.setattr(deploy_local, "_git", lambda *_: '[project]\nversion="1.0.0"')
+    with exclusive(active, "build"):
+        os.utime(active, (expired, expired))
+        assert deploy_local.deploy(install.root, keep_build=False) == 0
+    assert not stale.exists()
+    assert not settled.exists()
+    assert all(path.is_dir() for path in (pending, unknown, active, recent, kept, legacy, cache))
 
 
 @pytest.mark.parametrize("phase", [None, "completed", "verifying", "needs_attention"])
