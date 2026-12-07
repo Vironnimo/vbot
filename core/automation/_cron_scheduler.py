@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from functools import partial
 from typing import TYPE_CHECKING, Any
@@ -36,6 +36,33 @@ class CronScheduler:
         self._startup: asyncio.Task[None] | None = None
         self._catalog_retry: asyncio.Task[None] | None = None
         self._stopping: set[asyncio.Task[None]] = set()
+        self._resume_holds: dict[str, set[asyncio.Event]] = {}
+
+    def hold_for_resume(self, job_id: str) -> Callable[[], None]:
+        """Reserve this job before scheduler startup. Release after its Run checkpoint or skip."""
+        finished = asyncio.Event()
+        holds = self._resume_holds.setdefault(job_id, set())
+        holds.add(finished)
+        self._owner._executing_jobs.add(job_id)
+
+        def release() -> None:
+            holds.remove(finished)
+            finished.set()
+            if holds:
+                return
+            del self._resume_holds[job_id]
+            self._owner._executing_jobs.discard(job_id)
+            if job_id in self._owner._pending_restarts:
+                self._owner._pending_restarts.discard(job_id)
+                job = self._owner._jobs.get(job_id)
+                if self._owner._started and job is not None:
+                    self._start_job_task(job)
+
+        return release
+
+    async def wait_for_resumes(self, job_id: str) -> None:
+        for finished in tuple(self._resume_holds.get(job_id, ())):
+            await finished.wait()
 
     def start(self) -> asyncio.Task[None]:
         """Begin loading the catalog; the returned Task settles after the initial attempt."""
@@ -212,6 +239,9 @@ class CronScheduler:
         if job.status != "active" or job.remaining_runs == 0:
             return
 
+        if job.id in self._resume_holds:
+            self._owner._pending_restarts.add(job.id)
+            return
         self._cancel_job_task(job.id)
 
         task: asyncio.Task[None]

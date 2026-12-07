@@ -172,6 +172,7 @@ export {
   applyAgentAccessDefaults,
   listNewTools,
   applyNewTools,
+  acknowledgeNewTools,
   validatePermissionRules,
   listPermissionProfiles,
   savePermissionProfile,

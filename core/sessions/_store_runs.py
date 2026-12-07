@@ -177,11 +177,27 @@ def admit_run(
     )
     run_key = int(cursor.lastrowid or 0)
     if _is_bootstrap_work(admission.run_kind, admission.work_id):
-        connection.execute(
-            "INSERT INTO bootstrap_run_receipts "
-            "(work_id, run_id, generation_id, session_id, status) VALUES (?, ?, ?, ?, 'running')",
-            (admission.work_id, admission.run_id, state["generation_id"], address.session_id),
-        )
+        if admission.auto_resume_of is not None:
+            transferred = connection.execute(
+                "UPDATE bootstrap_run_receipts SET run_id = ?, status = 'running', "
+                "completed_at = NULL WHERE work_id = ? AND run_id = ? AND generation_id = ? "
+                "AND status IN ('cancelled', 'interrupted')",
+                (
+                    admission.run_id,
+                    admission.work_id,
+                    admission.auto_resume_of,
+                    state["generation_id"],
+                ),
+            )
+            if not transferred.rowcount:
+                raise ChatSessionError("The interrupted startup Run no longer owns this claim")
+        else:
+            connection.execute(
+                "INSERT INTO bootstrap_run_receipts "
+                "(work_id, run_id, generation_id, session_id, status) "
+                "VALUES (?, ?, ?, ?, 'running')",
+                (admission.work_id, admission.run_id, state["generation_id"], address.session_id),
+            )
     if admission.schedule_id is not None:
         connection.execute(
             "INSERT INTO run_notifications (run_key, session_key, schedule_id, policy, eligible) "

@@ -10,7 +10,11 @@
   import { onMount, untrack } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
 
-  import { applyNewTools, listNewTools } from '$lib/api.js';
+  import {
+    acknowledgeNewTools,
+    applyNewTools,
+    listNewTools,
+  } from '$lib/api.js';
   import { t } from '$lib/i18n.js';
   import Banner from '../ui/Banner.svelte';
   import Button from '../ui/Button.svelte';
@@ -24,6 +28,7 @@
     refreshToken = 0,
     // While true, nothing is read or shown (first-run setup).
     paused = false,
+    onToast = () => {},
   } = $props();
 
   const titleId = 'new-tools-title';
@@ -39,6 +44,7 @@
   let stopped = false;
   let reading = false;
   let readQueued = false;
+  let dismissed = [];
 
   let visible = $derived(!paused && offer !== null && shown);
   let single = $derived(offer?.tools.length === 1);
@@ -93,9 +99,12 @@
   function show(result) {
     if (stopped || busy) return;
     if (!result?.tools?.length) {
-      offer = null;
-      shown = false;
-      error = '';
+      dismissed = [];
+      hide();
+      return;
+    }
+    if (result.tools.every((tool) => dismissed.includes(tool.name))) {
+      hide();
       return;
     }
     for (const agent of result.agents) {
@@ -126,39 +135,40 @@
     return end >= 0 ? text.slice(0, end + 1) : text;
   }
 
-  async function decide(agentIds) {
+  function hide() {
+    shown = false;
+    offer = null;
+    error = '';
+    seen.clear();
+    chosen.clear();
+  }
+
+  async function decide(closeOnly) {
+    if (busy || !offer) return;
+    const tools = offer.tools.map((tool) => tool.name);
     busy = true;
     error = '';
     try {
-      await applyNewTools(
-        offer.tools.map((tool) => tool.name),
-        agentIds,
-      );
-      if (stopped) return;
-      offer = null;
-      shown = false;
-      seen.clear();
-      chosen.clear();
+      if (closeOnly) await acknowledgeNewTools(tools);
+      else
+        await applyNewTools(
+          tools,
+          offer.agents
+            .filter((agent) => chosen.has(agent.id))
+            .map((agent) => agent.id),
+        );
+      if (!stopped) hide();
     } catch (failure) {
-      if (!stopped) error = failure.message;
+      if (stopped) return;
+      if (closeOnly) {
+        dismissed = tools;
+        hide();
+        onToast({ title: failure.message, variant: 'error' });
+      } else error = failure.message;
     } finally {
       busy = false;
     }
     if (!stopped) void read();
-  }
-
-  function save() {
-    void decide(
-      offer.agents
-        .filter((agent) => chosen.has(agent.id))
-        .map((agent) => agent.id),
-    );
-  }
-
-  function keepStartingChoice() {
-    void decide(
-      offer.agents.filter((agent) => agent.enabled).map((agent) => agent.id),
-    );
   }
 </script>
 
@@ -173,7 +183,7 @@
     labelledById={titleId}
     size="md"
     closeDisabled={busy}
-    onClose={keepStartingChoice}
+    onClose={() => decide(true)}
     class="new-tools"
   >
     {#snippet body()}
@@ -223,11 +233,11 @@
     {#snippet footer()}
       <div class="modal-footer">
         {#if offer.agents.length}
-          <Button variant="primary" loading={busy} onClick={save}
+          <Button variant="primary" loading={busy} onClick={() => decide(false)}
             >{t('common.save')}</Button
           >
         {:else}
-          <Button variant="primary" loading={busy} onClick={keepStartingChoice}
+          <Button variant="primary" loading={busy} onClick={() => decide(true)}
             >{t('common.close')}</Button
           >
         {/if}

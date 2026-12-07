@@ -6,13 +6,17 @@ import asyncio
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
-from core.automation import AutoResumeCoordinator, GoalService, TriggerService
-from core.automation._cron_jobs import CronDelivery, CronJob
+from core.automation import AutoResumeCoordinator, GoalService, TriggerService, _cron_timing
+from core.chat import ReplySurface
+from core.chat.commands import CommandExecutionContext
 from core.chat.messages import ChatMessage, ToolCall
+from core.database import DatabaseUnavailableError
 from core.runs import ChatRunManager, Run, RunAdmission, RunExecutionOwner, RunKind
 from core.sessions import (
     SESSION_GOAL_META_KEY,
@@ -25,6 +29,7 @@ from core.sessions import (
 )
 from core.sessions._types import SessionRunCompletion
 from core.utils.timestamps import format_canonical_timestamp
+from tests.core.automation.cron_test_support import make_service
 
 
 def _ts(offset_seconds: float = 0.0) -> str:
@@ -264,6 +269,8 @@ class _FakeChatLoop:
         address = SessionAddress(project_id, agent_id, session_id)
 
         async def executor(_run: Run) -> Any:
+            if isinstance(self._result, asyncio.Future):
+                return await self._result
             return self._result or ChatMessage.assistant(model="fake/model", content="Resumed done")
 
         return await self._run_manager.start(
@@ -377,8 +384,11 @@ async def test_coordinator_resumes_subagent_and_parent_with_context_and_closed_t
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("deferred", [False, True])
 async def test_active_goals_stay_active_for_resumed_and_idle_sessions_but_pause_when_skipped(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    deferred: bool,
 ) -> None:
     sessions = _make_sessions(tmp_path)
     run_manager = ChatRunManager(persistence=sessions)
@@ -432,8 +442,29 @@ async def test_active_goals_stay_active_for_resumed_and_idle_sessions_but_pause_
         )
 
         plan = coordinator.prepare(enabled=True)
-        paused = goal_service.pause_after_restart(skip_addresses=plan.keep_active_goal_addresses)
-        assert paused == 1
+        with monkeypatch.context() as startup:
+            if deferred:
+
+                def unavailable(*args: Any) -> None:
+                    raise DatabaseUnavailableError("test scan unavailable")
+
+                startup.setattr(sessions, "live_addresses_with_metadata_field", unavailable)
+            paused = goal_service.pause_after_restart(
+                skip_addresses=plan.keep_active_goal_addresses
+            )
+        assert paused == (0 if deferred else 1)
+        if deferred:
+            # Reading /goal is the first goal operation after the database recovers.
+            for address in (resuming_goal, skipped_goal):
+                await goal_service.execute_command(
+                    CommandExecutionContext(
+                        address.agent_id,
+                        address.session_id,
+                        address.project_id,
+                        ReplySurface.webui(),
+                    ),
+                    None,
+                )
         assert (await goal_service.goal(resuming_goal))["status"] == "active"  # type: ignore[index]
         assert (await goal_service.goal(idle_goal))["status"] == "active"  # type: ignore[index]
         assert (await goal_service.goal(skipped_goal))["status"] == "paused"  # type: ignore[index]
@@ -450,6 +481,63 @@ async def test_active_goals_stay_active_for_resumed_and_idle_sessions_but_pause_
         await goal_service.aclose()
         await trigger_service.aclose()
         await run_manager.aclose()
+        sessions.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("read_failed", [False, True])
+async def test_resumed_channel_restores_relay_or_logs_a_read_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    read_failed: bool,
+) -> None:
+    sessions = _make_sessions(tmp_path)
+    manager = ChatRunManager(persistence=sessions)
+    chat = _FakeChatLoop(manager)
+    triggers = TriggerService(chat, manager, None, sessions=sessions)  # type: ignore[arg-type]
+    coordinator = AutoResumeCoordinator(
+        sessions=sessions,
+        chat_loop=chat,  # type: ignore[arg-type]
+        trigger_service=triggers,
+        startup_id="restart",
+    )
+    addr = SessionAddress(None, "main", "ses_channel")
+    relay = AsyncMock()
+    coordinator.set_run_relay(relay)
+    try:
+        _create_session(sessions, addr)
+        session = sessions.get(addr)
+        surface = ReplySurface.channel(
+            platform="telegram",
+            platform_display_name="Telegram",
+            channel_id="operator",
+            platform_target="chat",
+        )
+        session.add_note(surface.to_note_content())
+        _admit_and_finish(sessions, addr, run_id="old_channel", run_kind="channel")
+        if read_failed:
+            monkeypatch.setattr(
+                type(session),
+                "latest_note_async",
+                AsyncMock(side_effect=DatabaseUnavailableError("read failed")),
+            )
+        coordinator.prepare(enabled=True)
+        coordinator.activate()
+        await coordinator.wait_until_idle()
+        await asyncio.gather(*tuple(coordinator._watchers))
+        assert len(chat.calls) == 1
+        if read_failed:
+            assert chat.calls[0]["reply_surface"] is None
+            relay.assert_not_awaited()
+            assert "resuming without a Channel relay" in caplog.text
+        else:
+            assert chat.calls[0]["reply_surface"] == surface
+            relay.assert_awaited_once()
+    finally:
+        await coordinator.aclose()
+        await triggers.aclose()
+        await manager.aclose()
         sessions.close()
 
 
@@ -504,12 +592,13 @@ async def test_hold_completion_wakes_lets_recovered_command_join_resumed_run(
 
 
 @pytest.mark.asyncio
-async def test_cron_resume_preserves_job_settings_and_records_completion(tmp_path: Path) -> None:
+async def test_cron_resume_preserves_job_settings_and_records_completion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     sessions = _make_sessions(tmp_path)
     run_manager = ChatRunManager(persistence=sessions)
-    chat_loop = _FakeChatLoop(
-        run_manager, result=ChatMessage.assistant(model="fake/model", content="Report ready")
-    )
+    result = asyncio.get_running_loop().create_future()
+    chat_loop = _FakeChatLoop(run_manager, result=result)
     trigger_service = TriggerService(chat_loop, run_manager, None, sessions=sessions)  # type: ignore[arg-type]
     coordinator = AutoResumeCoordinator(
         sessions=sessions,
@@ -518,66 +607,62 @@ async def test_cron_resume_preserves_job_settings_and_records_completion(tmp_pat
         startup_id="start_cron",
     )
 
-    recorded: list[tuple[str, str, str | None]] = []
+    now = datetime.now(UTC)
+    monkeypatch.setattr(_cron_timing, "_utc_now", lambda: now)
+    cron, scheduler_trigger = make_service(tmp_path)
+    waiting = asyncio.Event()
 
-    class _FakeExecution:
-        async def record_success(
-            self, latest: CronJob, result: Any, run_id: str | None, session_id: str | None
-        ) -> None:
-            recorded.append((latest.id, result.content or "", session_id))
+    async def wait_until_next(target: datetime, **kwargs: Any) -> bool:
+        assert target > now
+        waiting.set()
+        await asyncio.Future()
+        return True
 
-        async def record_failure(self, job: CronJob, status: Any, error: BaseException) -> None:
-            recorded.append((job.id, f"failed:{error}", None))
-
-    class _FakeStartup:
-        def system_continuation_addresses(self) -> frozenset[SessionAddress]:
-            return frozenset()
-
-    class _FakeCron:
-        def __init__(self, job: CronJob) -> None:
-            self._jobs = {job.id: job}
-            self._execution = _FakeExecution()
-            self.startup = _FakeStartup()
-
-        async def load_projection(self) -> None:
-            return None
-
+    monkeypatch.setattr(_cron_timing, "_sleep_until_utc", wait_until_next)
     try:
         addr = SessionAddress(None, "main", "ses_cron")
-        job = CronJob(
-            id="cron_daily",
+        job = await cron.create_job(
             agent_id="main",
-            name="Daily report",
             prompt="Write report",
-            schedule_type="cron",
-            cron_expression="0 9 * * *",
-            run_at=None,
-            session_id=None,
-            status="active",
-            last_fired_at=None,
-            created_at=_ts(-120),
-            delivery=CronDelivery(kind="app"),
+            schedule_type="interval",
+            interval_seconds=60,
+            working_project_id="repo",
         )
-        coordinator.set_cron_service(_FakeCron(job))  # type: ignore[arg-type]
+        now += timedelta(minutes=2)
         _admit_and_finish(
             sessions,
             addr,
             run_id="run_cron_1",
             run_kind="cron",
-            schedule_id="cron_daily",
+            schedule_id=job.id,
         )
         coordinator.prepare(enabled=True)
-        coordinator.activate()
+        coordinator.set_cron_service(cron)
+        await cron.start()
+        cron._run_slots = asyncio.Semaphore(1)
+        async with cron._run_slots:
+            coordinator.activate()
+            await asyncio.sleep(0)
+            assert chat_loop.calls == []
         await coordinator.wait_until_idle()
+        assert cron._run_slots.locked()
+        scheduler_trigger.trigger_run.assert_not_awaited()
+        result.set_result(ChatMessage.assistant(model="fake/model", content="Report ready"))
         # Drain watcher tasks so record_success settles cleanly.
         if coordinator._watchers:
             await asyncio.gather(*tuple(coordinator._watchers))
 
         assert len(chat_loop.calls) == 1
         assert chat_loop.calls[0]["run_kind"] is RunKind.CRON
-        assert chat_loop.calls[0]["schedule_id"] == "cron_daily"
-        assert recorded == [("cron_daily", "Report ready", "ses_cron")]
+        assert chat_loop.calls[0]["schedule_id"] == job.id
+        assert "working_project_id" not in chat_loop.calls[0]
+        await asyncio.wait_for(waiting.wait(), 2)
+        scheduler_trigger.trigger_run.assert_not_awaited()
+        completed = cron.get_job(job.id)
+        assert completed.last_outcome == "success"
+        assert completed.last_result is not None and completed.last_result.text == "Report ready"
     finally:
+        await cron.aclose()
         await coordinator.aclose()
         await trigger_service.aclose()
         await run_manager.aclose()
@@ -585,7 +670,112 @@ async def test_cron_resume_preserves_job_settings_and_records_completion(tmp_pat
 
 
 @pytest.mark.asyncio
-async def test_coordinator_skips_sessions_with_system_update_continuation(tmp_path: Path) -> None:
+@pytest.mark.parametrize("schedule", ["final_interval", "startup_once", "startup_always"])
+async def test_cron_resume_owns_the_interrupted_fire(tmp_path: Path, schedule: str) -> None:
+    sessions = _make_sessions(tmp_path)
+    run_manager = ChatRunManager(persistence=sessions)
+    result = asyncio.get_running_loop().create_future()
+    chat_loop = _FakeChatLoop(run_manager, result=result)
+    triggers = TriggerService(chat_loop, run_manager, None, sessions=sessions)  # type: ignore[arg-type]
+    coordinator = AutoResumeCoordinator(
+        sessions=sessions,
+        chat_loop=chat_loop,  # type: ignore[arg-type]
+        trigger_service=triggers,
+        startup_id="recovery",
+    )
+    addr = SessionAddress(None, "main", "ses_report")
+    work_id = "boot_work_report" if schedule == "startup_once" else None
+    creator, _ = make_service(tmp_path)
+    if schedule == "startup_always":
+        await creator.create_job(
+            agent_id="main",
+            prompt="Earlier startup",
+            schedule_type="startup",
+            startup_mode="always",
+            session_id=addr.session_id,
+        )
+    if schedule == "final_interval":
+        saved = await creator.create_job(
+            agent_id="main",
+            prompt="Report",
+            schedule_type="interval",
+            interval_seconds=60,
+            remaining_runs=1,
+        )
+    else:
+        saved = await creator.create_job(
+            agent_id="main",
+            prompt="Report",
+            schedule_type="startup",
+            startup_mode="once" if work_id else "always",
+            session_id=addr.session_id,
+        )
+    job = creator._jobs[saved.id]
+    job.last_run_id, job.last_session_id, job.last_work_id = "old_run", addr.session_id, work_id
+    if schedule != "startup_always":
+        job.remaining_runs = 0
+    if schedule != "final_interval":
+        job.last_started_startup_id = creator.startup.startup_id
+    await creator._save_jobs_async()
+    _admit_and_finish(
+        sessions, addr, run_id="old_run", run_kind="cron", work_id=work_id, schedule_id=job.id
+    )
+
+    cron, scheduled = make_service(tmp_path, sessions=sessions)
+    scheduled.trigger_run.return_value = SimpleNamespace(
+        id="next_run",
+        session_id=addr.session_id,
+        wait=AsyncMock(
+            return_value=ChatMessage.assistant(content="Next startup", model="fake/model")
+        ),
+    )
+    try:
+        coordinator.prepare(enabled=True)
+        coordinator.set_cron_service(cron)
+        await cron.start()
+        cron.startup.activate()
+        coordinator.activate()
+        await coordinator.wait_until_idle()
+        assert len(chat_loop.calls) == 1
+        scheduled.trigger_run.assert_not_awaited()
+        if schedule == "final_interval":
+            result.set_exception(RuntimeError("failed final Run"))
+        else:
+            result.set_result(ChatMessage.assistant(content="Resumed", model="fake/model"))
+        await asyncio.gather(*tuple(coordinator._watchers))
+        await cron.startup.wait_until_idle()
+        final = cron.get_job(job.id)
+        if schedule == "final_interval":
+            assert (final.status, final.last_outcome) == ("failed", "failed")
+        elif work_id:
+            scheduled.trigger_run.assert_not_awaited()
+            assert (final.status, final.last_outcome) == ("completed", "success")
+            receipt = sessions.bootstrap_run_receipt(work_id)
+            assert (
+                receipt is not None
+                and receipt.run_id != "old_run"
+                and receipt.status == "completed"
+            )
+        else:
+            assert [call.args[1] for call in scheduled.trigger_run.await_args_list] == [
+                "Earlier startup",
+                "Report",
+            ]
+            assert final.last_run_id == "next_run"
+    finally:
+        await coordinator.aclose()
+        await cron.aclose()
+        await creator.aclose()
+        await triggers.aclose()
+        await run_manager.aclose()
+        sessions.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("degraded_catalog", [False, True])
+async def test_coordinator_skips_sessions_with_system_update_continuation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, degraded_catalog: bool
+) -> None:
     sessions = _make_sessions(tmp_path)
     run_manager = ChatRunManager(persistence=sessions)
     chat_loop = _FakeChatLoop(run_manager)
@@ -599,26 +789,54 @@ async def test_coordinator_skips_sessions_with_system_update_continuation(tmp_pa
 
     update_addr = SessionAddress(None, "main", "ses_update")
 
-    class _FakeStartup:
-        def system_continuation_addresses(self) -> frozenset[SessionAddress]:
-            return frozenset({update_addr})
-
-    class _FakeCron:
-        def __init__(self) -> None:
-            self._jobs: dict[str, Any] = {}
-            self.startup = _FakeStartup()
-
-        async def load_projection(self) -> None:
-            return None
+    creator, _ = make_service(tmp_path)
+    await creator.create_job(
+        agent_id="main",
+        prompt="Finish update",
+        schedule_type="startup",
+        startup_mode="once",
+        session_id=update_addr.session_id,
+        system_owned=True,
+    )
+    cron, startup_trigger = make_service(tmp_path)
+    startup_trigger.trigger_run.return_value = SimpleNamespace(
+        id="update_run",
+        session_id=update_addr.session_id,
+        wait=AsyncMock(return_value=ChatMessage.assistant(content="done", model="fake/model")),
+    )
 
     try:
-        coordinator.set_cron_service(_FakeCron())  # type: ignore[arg-type]
+        coordinator.set_cron_service(cron)
         _admit_and_finish(sessions, update_addr, run_id="run_upd")
         coordinator.prepare(enabled=True)
-        coordinator.activate()
+        if degraded_catalog:
+            catalog = tmp_path / "cron" / "jobs.json"
+            saved = catalog.read_bytes()
+            catalog.write_bytes(b"incomplete")
+            retry = asyncio.Event()
+
+            async def wait_for_repair(_seconds: float) -> None:
+                await retry.wait()
+
+            monkeypatch.setattr(_cron_timing, "_sleep", wait_for_repair)
+            await cron.start()
+            coordinator.activate()
+            cron.startup.activate()
+            await asyncio.sleep(0)
+            assert chat_loop.calls == []
+            catalog.write_bytes(saved)
+            retry.set()
+        else:
+            cron.startup.activate()
+            await cron.startup.wait_until_idle()
+            coordinator.activate()
         await coordinator.wait_until_idle()
+        await cron.startup.wait_until_idle()
+        startup_trigger.trigger_run.assert_awaited_once()
         assert chat_loop.calls == []
     finally:
+        await cron.aclose()
+        await creator.aclose()
         await coordinator.aclose()
         await trigger_service.aclose()
         await run_manager.aclose()

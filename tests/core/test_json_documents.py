@@ -374,6 +374,7 @@ def test_snapshot_documents_leave_out_blob_sidecars_access_and_setup(
 def test_snapshot_document_paths_lists_exactly_the_documents_in_scope(tmp_path: Path) -> None:
     documents = [
         "settings.json",
+        "known_tools.json",
         "agents/main/agent.json",
         "agents/order.json",
         "agents/rename-pending.json",

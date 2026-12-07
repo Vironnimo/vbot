@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -50,6 +51,7 @@ def test_first_run_knows_every_tool_and_later_tools_wait_until_acknowledged(
     assert first.pending(["read", "computer"]) == ()
     assert recorder.changes == 0
 
+    first.flush()
     later = recorder.known(tmp_path)
     later.observe(
         [
@@ -72,9 +74,17 @@ def test_first_run_knows_every_tool_and_later_tools_wait_until_acknowledged(
     assert recorder.known(tmp_path).pending(["weather"]) == ()
 
 
-def test_unreadable_known_tools_offer_and_migrate_nothing(tmp_path: Path) -> None:
+@pytest.mark.parametrize("deny_stat", [False, True], ids=["invalid-document", "unavailable-file"])
+def test_unreadable_known_tools_offer_and_migrate_nothing(
+    tmp_path: Path,
+    deny_access: Callable[[Path], None],
+    monkeypatch: pytest.MonkeyPatch,
+    deny_stat: bool,
+) -> None:
     damaged = json.dumps({"format_version": 1, "known": "read"})
     (tmp_path / "known_tools.json").write_text(damaged, encoding="utf-8")
+    if deny_stat:
+        deny_access(tmp_path / "known_tools.json")
     recorder = _Recorder()
     known = recorder.known(tmp_path)
     known.observe([_tool("read"), _tool("computer", legacy_opt_in=True)])
@@ -82,6 +92,8 @@ def test_unreadable_known_tools_offer_and_migrate_nothing(tmp_path: Path) -> Non
     assert known.pending(["read", "computer"]) == ()
     assert recorder.migrated == []
     assert recorder.changes == 0
+    known.flush()
+    monkeypatch.undo()
     # The damaged file stays for the user to repair.
     assert (tmp_path / "known_tools.json").read_text(encoding="utf-8") == damaged
 

@@ -981,6 +981,16 @@ class CronService:
         if not allow_degraded:
             self._ensure_jobs_loaded()
 
+    async def wait_for_startup_catalog(self) -> None:
+        """Wait for scheduler recovery before using the catalog for admission."""
+        startup = self._scheduler._startup
+        if startup is not None:
+            await asyncio.shield(startup)
+        recovery = self._scheduler._catalog_retry
+        if recovery is not None:
+            await asyncio.shield(recovery)
+        await self.load_projection(allow_degraded=False)
+
     def projection(self) -> CronProjection:
         """Detach scheduled jobs and their bound event records from the live owner."""
         self._ensure_jobs_loaded(allow_degraded=True)

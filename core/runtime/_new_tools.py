@@ -123,11 +123,11 @@ def new_tools_offer(runtime: Runtime) -> tuple[list[Any], list[dict[str, Any]]]:
 def apply_new_tools(
     runtime: Runtime,
     names: Sequence[str],
-    agent_ids: Sequence[str],
+    agent_ids: Sequence[str] | None,
 ) -> tuple[list[str], bool]:
     """Give the new Tools ``names`` exactly to the Agents ``agent_ids``, then mark them seen.
 
-    Only offered Agents change; the others keep their policy. Returns the
+    With no selection (None), just acknowledge the Tools and preserve all policies. Returns the
     changed Agent ids and whether the new Tools changed.
     """
     known = runtime._known_tools
@@ -137,6 +137,8 @@ def apply_new_tools(
     chosen = [name for name in dict.fromkeys(names) if name in pending]
     if not chosen:
         return [], False
+    if agent_ids is None:
+        return [], known.acknowledge(chosen)
     offered = [agent.id for agent in offered_agents(runtime.agents)]
     enabled = set(agent_ids)
     updated: list[str] = []

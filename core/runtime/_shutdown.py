@@ -150,6 +150,8 @@ def _steps(runtime: Runtime) -> Iterator[_Step]:
         yield _Step("archive_retention", archive.stop, archive.aclose)
     if (sessions := runtime._chat_sessions) is not None:
         yield _Step("session_space_reclaim", None, sessions.stop_space_reclaim)
+    if (known_tools := runtime._known_tools) is not None:
+        yield _Step("known_tools", known_tools.flush, known_tools.aflush)
     if (config_backups := runtime._config_backups) is not None:
         # The last check backs up a configuration changed since the previous one.
         yield _Step("config_backups", config_backups.stop, config_backups.aclose)

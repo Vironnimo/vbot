@@ -70,33 +70,36 @@ class StartupTriggers:
             await asyncio.shield(task)
 
     async def _activate_jobs(self) -> None:
-        await self._owner.load_projection()
-        recovery = self._owner._scheduler._catalog_retry
-        if recovery is not None:
-            # Application-ready can arrive while the scheduler is retrying its initial read.
-            await asyncio.shield(recovery)
-        held_jobs = await self._reconcile_once_jobs()
-        eligible = [
+        await self._owner.wait_for_startup_catalog()
+        jobs = [
             job
             for job in self._owner._jobs.values()
-            if job.id not in held_jobs and self._eligible(job)
+            if job.schedule_type == "startup" and job.status == "active"
         ]
         groups: dict[tuple[str, ...], list[str]] = {}
-        for job in sorted(eligible, key=lambda item: item.created_at):
+        for job in sorted(jobs, key=lambda item: item.created_at):
             session = job.session_id or job.same_session_id
             key = (job.project_id or "", job.agent_id, session) if session else (job.id,)
             groups.setdefault(key, []).append(job.id)
         slots = self._owner._run_slots
 
         async def run_group(job_ids: list[str]) -> None:
-            async with slots:
-                for job_id in job_ids:
-                    try:
+            # A different job in this group can claim the same fixed Session.
+            for job_id in job_ids:
+                await self._owner._scheduler.wait_for_resumes(job_id)
+            for job_id in job_ids:
+                try:
+                    job = self._owner._jobs.get(job_id)
+                    if (
+                        job is None
+                        or not await self._reconcile_once_job(job)
+                        or not self._eligible(job)
+                    ):
+                        continue
+                    async with slots:
                         await self._run_job(job_id)
-                    except Exception:
-                        _LOGGER.exception(
-                            "Bootstrap execution failed unexpectedly (job=%s)", job_id
-                        )
+                except Exception:
+                    _LOGGER.exception("Bootstrap execution failed unexpectedly (job=%s)", job_id)
 
         await asyncio.gather(
             *(
@@ -118,7 +121,11 @@ class StartupTriggers:
         """Sessions owned by an eligible system startup continuation (e.g. ``vbot update``)."""
         addresses: set[SessionAddress] = set()
         for job in self._owner._jobs.values():
-            if not (job.system_owned and self._eligible(job)):
+            if not (
+                job.system_owned
+                and job.schedule_type == "startup"
+                and (self._eligible(job) or job.last_started_startup_id == self.startup_id)
+            ):
                 continue
             session_id = job.session_id or job.same_session_id
             if session_id:
@@ -203,8 +210,6 @@ class StartupTriggers:
             await execution.record_failure(job, run.status, error)
         else:
             job = self._owner._jobs[job.id]
-            if job.startup_mode == "once":
-                job.status = "completed"
             await execution.record_success(job, result, run.id, run.session_id)
         _LOGGER.info("Startup automation finished (job=%s outcome=%s)", job.id, job.last_outcome)
 
@@ -220,67 +225,61 @@ class StartupTriggers:
                 exc_info=(type(error), error, error.__traceback__),
             )
 
-    async def _reconcile_once_jobs(self) -> set[str]:
-        held_jobs: set[str] = set()
+    async def _reconcile_once_job(self, job: CronJob) -> bool:
+        """Return whether admission may proceed after checking the previous claim."""
         sessions = self._owner._sessions
         if sessions is None:
-            return held_jobs
-        changed = False
-        for job in tuple(self._owner._jobs.values()):
-            if (
-                job.schedule_type != "startup"
-                or job.startup_mode != "once"
-                or job.status != "active"
-                or not (job.last_started_startup_id or job.last_work_id or job.last_run_id)
-            ):
-                continue
-            try:
-                receipt = await sessions.run_async(self._previous_once_run, sessions, job)
-            except DatabaseError as error:
-                # A failed read cannot tell us whether the earlier Run already
-                # finished. Leave the job armed for a readable reconciliation.
-                _LOGGER.warning(
-                    "Deferred Bootstrap job with unavailable Run history (job=%s error=%s)",
-                    job.id,
-                    type(error).__name__,
-                )
-                held_jobs.add(job.id)
-                continue
-            if self._owner._jobs.get(job.id) is not job:
-                # A user edit during the lookup has replaced the claim.
-                held_jobs.add(job.id)
-                continue
-            if receipt is None and job.last_work_id is not None and job.remaining_runs != 0:
-                # Admission and its receipt commit together. An absent receipt
-                # proves that the claim never reached Run admission.
-                continue
-            baseline = self._owner._execution._failure_baseline(job.id)
-            if receipt is None or receipt.status == "running":
-                job.status = "failed"
-                job.last_outcome = None
-                job.last_error = (
-                    "Previous Bootstrap attempt has no verified outcome. "
-                    "Enable the job to run it again."
-                )
-                await self._owner._execution._alert_failure(job.id, baseline)
-                changed = True
-                continue
-            job.last_run_id = receipt.run_id
-            job.last_session_id = receipt.session_id
-            job.status = "completed" if receipt.status == "completed" else "failed"
-            job.last_outcome = (
-                "success"
-                if receipt.status == "completed"
-                else ("cancelled" if receipt.status == "cancelled" else "failed")
+            return True
+        if (
+            job.schedule_type != "startup"
+            or job.startup_mode != "once"
+            or job.status != "active"
+            or not (job.last_started_startup_id or job.last_work_id or job.last_run_id)
+        ):
+            return True
+        try:
+            receipt = await sessions.run_async(self._previous_once_run, sessions, job)
+        except DatabaseError as error:
+            # A failed read cannot tell us whether the earlier Run already
+            # finished. Leave the job armed for a readable reconciliation.
+            _LOGGER.warning(
+                "Deferred Bootstrap job with unavailable Run history (job=%s error=%s)",
+                job.id,
+                type(error).__name__,
             )
-            job.last_completed_at = receipt.completed_at
-            if receipt.status != "completed":
-                job.last_error = f"Previous Bootstrap Run ended with status {receipt.status}"
-                await self._owner._execution._alert_failure(job.id, baseline, run_reports=True)
-            changed = True
-        if changed:
+            return False
+        if self._owner._jobs.get(job.id) is not job:
+            # A user edit during the lookup has replaced the claim.
+            return False
+        if receipt is None and job.last_work_id is not None and job.remaining_runs != 0:
+            # Admission and its receipt commit together. An absent receipt
+            # proves that the claim never reached Run admission.
+            return True
+        baseline = self._owner._execution._failure_baseline(job.id)
+        if receipt is None or receipt.status == "running":
+            job.status = "failed"
+            job.last_outcome = None
+            job.last_error = (
+                "Previous Bootstrap attempt has no verified outcome. "
+                "Enable the job to run it again."
+            )
+            await self._owner._execution._alert_failure(job.id, baseline)
             await self._save()
-        return held_jobs
+            return False
+        job.last_run_id = receipt.run_id
+        job.last_session_id = receipt.session_id
+        job.status = "completed" if receipt.status == "completed" else "failed"
+        job.last_outcome = (
+            "success"
+            if receipt.status == "completed"
+            else ("cancelled" if receipt.status == "cancelled" else "failed")
+        )
+        job.last_completed_at = receipt.completed_at
+        if receipt.status != "completed":
+            job.last_error = f"Previous Bootstrap Run ended with status {receipt.status}"
+            await self._owner._execution._alert_failure(job.id, baseline, run_reports=True)
+        await self._save()
+        return False
 
     @staticmethod
     def _previous_once_run(

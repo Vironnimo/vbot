@@ -450,6 +450,8 @@ class CronExecution:
         answer = self._owner._secret_masker().mask(answer)
         latest.last_completed_at = completed_at
         latest.last_outcome = "success"
+        if latest.startup_mode == "once" and latest.status == "active":
+            latest.status = "completed"
         latest.last_error = None
         latest.consecutive_failures = 0
         end_failure_alert(latest)
@@ -479,6 +481,8 @@ class CronExecution:
     ) -> None:
         """Record a failure. No Run status means admission itself failed."""
         baseline = self._failure_baseline(job.id)
+        # Startup provisionally completed this interrupted final fire. Its Run now has an outcome.
+        unknown_final = job.status == "completed" and job.last_outcome == "unknown"
         if status is None:
             self._note_trigger_failure(job, error)
         elif self._note_run_failure(job.id, error):
@@ -486,7 +490,7 @@ class CronExecution:
                 job.last_outcome = "cancelled"
         else:
             return
-        if job.startup_mode == "once":
+        if job.startup_mode == "once" or (status is not None and unknown_final):
             # The first durable terminal checkpoint includes the failure notification.
             job.status = "failed"
             await self._save_and_alert(job.id, baseline, run_reports=status is not None)
