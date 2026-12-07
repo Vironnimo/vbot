@@ -650,7 +650,6 @@ export default Object.freeze({
     'Only Tools marked Always loaded are sent with every request. The Agent loads the others when it needs them, which saves context.',
   'toolAccess.onDemand.help':
     'The Agent sees the other allowed Tools by name with a one-line summary and loads their full definitions with the load_tools Tool before it first calls one. Requests stay smaller, so more context is left for the conversation. What the Agent may use does not change.\n\nSome Models handle loading less reliably. If the Agent misses Tools it should use, mark them Always loaded or turn this off.\n\nThe option marked (default) follows the setting and the Always loaded list in the Shared defaults for Agents until you choose otherwise here.',
-  'toolAccess.alwaysLoaded.title': 'Always loaded',
   'toolAccess.alwaysLoaded.summary':
     '{alwaysLoaded} always loaded, {onDemand} on demand. Use the pin on a Tool to change it.',
   'toolAccess.alwaysLoaded.followsDefault':
