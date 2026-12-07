@@ -46,6 +46,11 @@
     advancedRows,
   } = $props();
   let values = $derived(editor.formValues);
+  let showRepeatLimit = $derived(
+    !editor.isOnceSchedule &&
+      !editor.isEventSchedule &&
+      !(editor.isStartupSchedule && values.startup_mode === 'once'),
+  );
   let address = $derived(parseAgentAddress(values.agent_id));
   let existing = $derived(values.session_mode === 'existing');
   let busy = $derived(editor.isCreating && editor.submittingForm);
@@ -435,8 +440,12 @@
       label={t('cron.execution.advanced')}
       help={t('cron.execution.overridesHelp')}
       summary={editor.isCreating
-        ? t('cron.execution.advancedSummary')
-        : t('cron.execution.advancedSummarySaved')}
+        ? showRepeatLimit
+          ? t('cron.execution.advancedSummaryRepeat')
+          : t('cron.execution.advancedSummary')
+        : showRepeatLimit
+          ? t('cron.execution.advancedSummaryRepeatSaved')
+          : t('cron.execution.advancedSummarySaved')}
       bind:open={advanced}
       attached={false}
       blockId="cron-advanced-block"
@@ -495,7 +504,7 @@
           </div>
         </div>
       </div>
-      {#if !editor.isOnceSchedule && !editor.isEventSchedule && !(editor.isStartupSchedule && values.startup_mode === 'once')}
+      {#if showRepeatLimit}
         <div class="s-row">
           <div class="s-row-info">
             <label class="s-row-label" for="cron-job-repeat"

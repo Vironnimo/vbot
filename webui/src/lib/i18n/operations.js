@@ -443,6 +443,10 @@ export default Object.freeze({
   'cron.execution.loadSessionsError': 'Could not load Sessions.',
   'cron.execution.advanced': 'Model, permissions & advanced',
   'cron.execution.advancedSummary': 'Model, Thinking effort and permissions',
+  'cron.execution.advancedSummaryRepeat':
+    'Model, Thinking effort, repeat limit and permissions',
+  'cron.execution.advancedSummaryRepeatSaved':
+    'Model, Thinking effort, repeat limit, permissions, ID and deletion',
   'cron.execution.advancedSummarySaved':
     'Model, Thinking effort, permissions, ID and deletion',
   'cron.execution.overridesHelp':
