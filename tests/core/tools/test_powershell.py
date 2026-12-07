@@ -77,6 +77,11 @@ async def test_ssh_stock_windows_powershell_runs_pipelines_with_guarded_cmdlets(
         "PSModulePath": str(Path(native).parent / "Modules"),
     }
     output = bytearray()
+
+    async def collect_output() -> None:
+        while chunk := await process.read():
+            output.extend(chunk)
+
     # Bound the nested shell and compiler with a Windows Job. Leave time to
     # close the Job and report a timeout before pytest's worker watchdog.
     async with asyncio.timeout(20):
@@ -89,9 +94,12 @@ async def test_ssh_stock_windows_powershell_runs_pipelines_with_guarded_cmdlets(
         )
         try:
             process.send(start.request.data)  # Keep the raw SSH frames in the output.
-            while chunk := await process.read():
-                output.extend(chunk)
-            exit_code = await process.wait()
+            async with asyncio.TaskGroup() as tasks:
+                tasks.create_task(collect_output())
+                exit_code = await process.wait()
+                # The launcher has waited for the nested shell. An incidental
+                # descendant can still hold stdout open until its Job closes.
+                process.tree.close()
         finally:
             process.kill()
     assert start.request.ssh_prefix and output.startswith(start.request.ssh_prefix + b"R\r\n")
