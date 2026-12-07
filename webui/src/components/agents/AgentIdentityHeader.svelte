@@ -113,7 +113,7 @@
         ? 'agent-description-error'
         : undefined}
       value={formValues.description}
-      placeholder={t('agents.form.descriptionPlaceholder')}
+      placeholder={t('agents.form.descriptionEmpty')}
       maxlength={AGENT_DESCRIPTION_MAX_LENGTH}
       onInput={(next) => {
         formValues.description = next;

@@ -525,6 +525,7 @@ export default Object.freeze({
     'What this Agent is for, in 5 to 10 words. Other Agents read it when they choose a Sub-Agent; without it they use this Agent only when it is named.',
   'agents.form.descriptionPlaceholder':
     'Reviews code changes for bugs and risks',
+  'agents.form.descriptionEmpty': 'No description. Click to add one.',
   'agents.form.descriptionTooLong': 'At most {max} characters.',
   'agents.form.descriptionSuggest': 'Suggest',
   'agents.form.descriptionSuggesting': 'Suggesting…',
