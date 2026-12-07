@@ -307,7 +307,9 @@ export default Object.freeze({
   'skills.panel.sharedBy': 'From {name}',
   'skills.panel.lockedByProject':
     'Granted by project {name}. Change it in that project’s skills.',
-  'skills.diagnostics': 'Requirement notes ({count})',
+  'skills.diagnosticsLabel': 'Requirement notes',
+  'skills.diagnosticsOne': '1 note',
+  'skills.diagnosticsMany': '{count} notes',
   'skills.instructions': 'Instructions',
   'skills.original': 'Original text',
   'skills.contentView': 'Skill content view',
@@ -581,8 +583,6 @@ export default Object.freeze({
   'agents.form.removeFallbackModel': 'Remove fallback model',
   'agents.form.thinkingEffortHelp':
     'How much internal reasoning the model may spend before answering. Leave at — for the default.',
-  'agents.form.thinkingEffortDescription':
-    'How much internal reasoning the Model may spend before answering.',
   'agents.form.customPromptDescription':
     'Gives this Agent its own editable copy of the System Prompt. Turning it off keeps the customized blocks but stops using them.',
   'agents.form.skills': 'Skills',

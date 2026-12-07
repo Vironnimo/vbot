@@ -441,7 +441,10 @@ export default Object.freeze({
     'Choose a Project or explicitly choose Workspace.',
   'cron.execution.chooseSession': 'Choose the fixed Session to continue.',
   'cron.execution.loadSessionsError': 'Could not load Sessions.',
-  'cron.execution.advanced': 'Advanced settings',
+  'cron.execution.advanced': 'Model, permissions & advanced',
+  'cron.execution.advancedSummary': 'Model, Thinking effort and permissions',
+  'cron.execution.advancedSummarySaved':
+    'Model, Thinking effort, permissions, ID and deletion',
   'cron.execution.overridesHelp':
     'Optional Model and Reasoning settings apply only to this Automation’s Runs. The Agent and Session keep their own settings.',
   'cron.execution.inheritSession': 'Inherit from Session',
@@ -539,7 +542,9 @@ export default Object.freeze({
   'cron.card.watch': 'Checks',
   'cron.card.checkFailed': 'Check failed: {error}',
   'cron.detail.executionDetails': 'Execution details',
-  'cron.detail.technicalDetails': 'Technical details',
+  'cron.detail.executionDetailsSummary':
+    'Last attempts, failures, remaining Runs',
+  'cron.detail.deleteTitle': 'Delete this Automation',
   'cron.detail.failures': 'Failures',
   'cron.detail.scheduleId': 'Automation ID',
   'cron.detail.lastRun': 'Last Run',
@@ -606,13 +611,13 @@ export default Object.freeze({
   'cron.email.noMail': 'No mail yet',
   'cron.email.waitingOne': '1 mail waits for the next Run',
   'cron.email.waitingMany': '{count} mails wait for the next Run',
-  'cron.sections.watch': 'Change check',
   'cron.sections.watchSubtitle':
     'Check a command or a web page before each Run. The Run gets the output and the changes since the last check; it starts only when the output changed, or at every due time. A failed check counts as a failed Run.',
   'cron.watchKind.none': 'Nothing, run every time',
   'cron.watchKind.command': 'A command',
   'cron.watchKind.url': 'A web page',
   'cron.form.watch': 'Check before each Run',
+  'cron.form.notify': 'Notify me',
   'cron.form.watchRuns': 'Start a Run',
   'cron.watchRuns.onChange': 'Only when the output changed',
   'cron.watchRuns.always': 'At every due time',

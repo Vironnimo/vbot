@@ -192,7 +192,7 @@ Settings -> search `trace limit` -> open "Trace limit". Turn on "Enable debug mo
 
 1. Schedules shows "No scheduled runs yet". "Create schedule": name `E2E Morning Schedule`, prompt `E2E scheduled prompt`, repeats Daily (default), time 06:00 -> the cron expression reads `0 6 * * *`. Save: an active row with that expression.
 2. Edit to `E2E Updated Schedule`, `E2E updated prompt`, 07:30 (`30 7 * * *`), save. Reload: the row and its values are kept.
-3. Disable it: the row reads Paused and the switch offers Enable. "Technical details" -> Delete -> "Delete E2E Updated Schedule permanently?" -> Delete: "No scheduled runs yet".
+3. Disable it: the row reads Paused and the switch offers Enable. "Model, permissions & advanced" -> Delete -> "Delete E2E Updated Schedule permanently?" -> Delete: "No scheduled runs yet".
 4. Chat: open the Sessions drawer, turn on the filter "Schedule runs" and keep the drawer open. Create a one-time schedule for Main with prompt `E2E_SCHEDULED_RUN report back` about a minute ahead (in the form, or RPC `cron.create {"agent_id": "main", "name": "E2E One-time Delivery", "prompt": "E2E_SCHEDULED_RUN report back", "schedule_type": "once", "run_at": "<ISO time a few seconds ahead>"}`).
 5. When it fires, its Session row appears in the open drawer without a reload; it shows "Scheduled Run delivered 4471.". Schedules shows the job Completed with "Succeeded". Delete it.
 

@@ -11,6 +11,7 @@ import {
 } from '../../lib/navigation.svelte.js';
 import { rpcBackedApiMock } from './apiMock.support.js';
 import { reactiveProps } from './reactiveProps.support.svelte.js';
+import { chooseSegment, segmentLabels } from './AgentsView.support.js';
 
 const rpcMock = vi.fn();
 const listCronJobsMock = vi.fn();
@@ -238,9 +239,7 @@ describe('CronView', () => {
         .textContent.includes('Release project'),
     );
     expect(document.getElementById('cron-working-project')).toBeNull();
-    const advanced = document.querySelector('.cron-advanced');
-    advanced.open = true;
-    advanced.dispatchEvent(new Event('toggle'));
+    document.querySelector('.cron-advanced .s-disclosure-btn').click();
     flushSync();
     await waitForCondition(() =>
       rpcMock.mock.calls.some(([method]) => method === 'model.list'),
@@ -248,7 +247,7 @@ describe('CronView', () => {
     expect(document.getElementById('cron-run-model').textContent).toContain(
       'fake/efficient',
     );
-    chooseOption('cron-run-effort', t('agents.form.thinkingEffortOption.high'));
+    chooseSegment('cron-run-effort', t('agents.form.effortLevel.high'));
     buttonByText(t('common.save')).click();
     await waitForCondition(() => createCronJobMock.mock.calls.length === 1);
     const payload = createCronJobMock.mock.calls[0][0];
@@ -315,9 +314,7 @@ describe('CronView', () => {
       rpcMock.mock.calls.some(([method]) => method === 'project.list'),
     );
     chooseOption('cron-form-agent', 'builder@work');
-    const advanced = document.querySelector('.cron-advanced');
-    advanced.open = true;
-    advanced.dispatchEvent(new Event('toggle'));
+    document.querySelector('.cron-advanced .s-disclosure-btn').click();
     flushSync();
     await waitForCondition(() =>
       rpcMock.mock.calls.some(([method]) => method === 'model.list'),
@@ -327,19 +324,13 @@ describe('CronView', () => {
         .getElementById('cron-run-model')
         .textContent.includes('fake/reasoner'),
     );
-    document.getElementById('cron-run-effort').click();
-    flushSync();
-    const choices = [...document.querySelectorAll('[role="option"]')].map(
-      (option) => option.textContent.trim(),
-    );
+    // The Model's levels arrive with the catalog.
+    await waitForCondition(() => segmentLabels('cron-run-effort').length === 1);
+    const choices = segmentLabels('cron-run-effort');
     // The mandatory Model uses the lowest level for the Agent's "none" effort.
-    expect(choices).toContain(
-      t('common.defaultOption', {
-        label: t('agents.form.thinkingEffortOption.low'),
-      }),
-    );
-    expect(choices).not.toContain(t('agents.form.thinkingEffortOption.high'));
-    expect(choices).not.toContain(t('agents.form.thinkingEffortOption.none'));
+    expect(choices).toEqual([
+      t('common.defaultOption', { label: t('agents.form.effortLevel.low') }),
+    ]);
     expect(document.getElementById('cron-working-project')).toBeNull();
   });
 
@@ -863,7 +854,8 @@ describe('CronView', () => {
     );
     expect(document.querySelectorAll('.cron-summary-item')).toHaveLength(4);
     expect(document.getElementById('cron-execution-title')).toBeTruthy();
-    expect(document.querySelector('.cron-technical-details')).toBeTruthy();
+    // The saved job's ID and deletion close the advanced disclosure.
+    expect(document.querySelector('.cron-technical-id')).toBeTruthy();
     // The Enabled switch states active or paused; no duplicate chip.
     expect(document.querySelector('.detail-btns .chip')).toBeNull();
     // An expression the planner cannot express stays editable as Custom.

@@ -1,6 +1,7 @@
 <script>
   // The Delivery section of a job's form: where each Run's final answer goes
-  // and, for a chat, the Channel, chat and optional thread.
+  // and, for a chat, the Channel, chat and optional thread; `children` adds
+  // the caller's rows about the same results (notifications) to the group.
   import { t } from '$lib/i18n.js';
   import { CRON_DELIVERY_CHAT } from '$lib/cronView.js';
   import { parseAgentAddress } from '$lib/agentAddress.js';
@@ -12,7 +13,7 @@
 
   // `channels` are the Channels `channel.list` returned; only those of the
   // job's Agent are offered, since a job delivers only to its own Agent's chats.
-  let { editor, channels = [] } = $props();
+  let { editor, channels = [], children } = $props();
 
   let values = $derived(editor.formValues);
   // Channels belong to Identity Agents, so a Project Agent's job cannot
@@ -95,13 +96,13 @@
   <header class="s-section__head">
     <h3 class="s-section__title" id="cron-section-delivery">
       {t('cron.sections.delivery')}
+      <InfoHint
+        text={editor.isTaskSchedule
+          ? t('automation.programResult')
+          : t('cron.sections.deliverySubtitle')}
+      />
     </h3>
   </header>
-  <p class="s-section__desc">
-    {editor.isTaskSchedule
-      ? t('automation.programResult')
-      : t('cron.sections.deliverySubtitle')}
-  </p>
   <div class="s-section__body">
     <div class="s-group">
       <div class="s-row">
@@ -209,6 +210,7 @@
           </div>
         </div>
       {/if}
+      {@render children?.()}
     </div>
   </div>
 </section>

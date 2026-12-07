@@ -32,6 +32,9 @@
   import SearchableDropdown from '../SearchableDropdown.svelte';
   import TextField from '../ui/TextField.svelte';
   import Banner from '../ui/Banner.svelte';
+  import DisclosureRow from '../ui/DisclosureRow.svelte';
+  import InfoHint from '../ui/InfoHint.svelte';
+  import SegmentedControl from '../ui/SegmentedControl.svelte';
 
   let {
     editor,
@@ -40,7 +43,7 @@
     projects = [],
     taskSection,
     resultSection,
-    advancedSettings,
+    advancedRows,
   } = $props();
   let values = $derived(editor.formValues);
   let address = $derived(parseAgentAddress(values.agent_id));
@@ -252,7 +255,7 @@
     markDefaultOption(
       effortOptionsForReasoning(reasoning).map((level) => ({
         value: level,
-        label: t(`agents.form.thinkingEffortOption.${level}`),
+        label: t(`agents.form.effortLevel.${level}`),
       })),
       {
         defaultValue: inheritedEffort,
@@ -282,9 +285,9 @@
   <header class="s-section__head">
     <h3 class="s-section__title" id="cron-execution-title">
       {t('cron.execution.title')}
+      <InfoHint text={t('cron.execution.description')} />
     </h3>
   </header>
-  <p class="s-section__desc">{t('cron.execution.description')}</p>
   <div class="s-section__body">
     <div class="s-group">
       <div class="s-row">
@@ -352,14 +355,6 @@
       {#if !existing && !address.projectId && !values.working_project_choice && !editor.isCreating}
         <Banner variant="warning">{t('cron.execution.legacyProject')}</Banner>
       {/if}
-    </div>
-  </div>
-</section>
-
-{@render taskSection()}
-<section class="s-section">
-  <div class="s-section__body">
-    <div class="s-group">
       <div class="s-row">
         <div class="s-row-info">
           <label class="s-row-label" for="cron-session-mode"
@@ -424,117 +419,125 @@
     </div>
   </div>
 </section>
+
+{@render taskSection()}
 {@render resultSection()}
 
-<details
+<!-- Rarely changed overrides, then the saved Automation's identifier and
+     deletion: one closed disclosure row in a group of its own ends the page
+     (webui/design.md -> Configuration page design requirement). -->
+<section
   class="s-section cron-advanced"
-  ontoggle={(event) => (advanced = event.currentTarget.open)}
+  aria-label={t('cron.execution.advanced')}
 >
-  <summary>{t('cron.execution.advanced')}</summary>
-  <p class="s-section__desc">{t('cron.execution.overridesHelp')}</p>
-  <div class="s-section__body">
-    <div class="s-group">
+  <div class="s-group">
+    <DisclosureRow
+      label={t('cron.execution.advanced')}
+      help={t('cron.execution.overridesHelp')}
+      summary={editor.isCreating
+        ? t('cron.execution.advancedSummary')
+        : t('cron.execution.advancedSummarySaved')}
+      bind:open={advanced}
+      attached={false}
+      blockId="cron-advanced-block"
+      blockClass="s-group__block--list s-group__rows s-group__rows--flush"
+    >
       {#if modelError}<Banner variant="error"
           >{t('cron.execution.loadModelsError')} {modelError}</Banner
         >{/if}
-      <div class="s-row">
-        <div class="s-row-info">
-          <label class="s-row-label" for="cron-run-model"
-            >{t('agents.form.model')}</label
-          >
+      <!-- Model and Thinking effort share one line, as on an Agent's
+           Model card (webui/design.md -> Configuration page design
+           requirement, rule 4). -->
+      <div class="s-row s-row--stacked cron-model-pair">
+        <div class="cfg-pair">
+          <div class="cron-model-pair__field">
+            <label class="cfg-label" for="cron-run-model"
+              >{t('agents.form.model')}</label
+            >
+            <SearchableDropdown
+              id="cron-run-model"
+              disabled={busy}
+              value={selectModelValue(values.model_override, modelOptions)}
+              options={modelOptions}
+              ariaLabel={t('agents.form.model')}
+              searchPlaceholder={t('agents.form.modelSearchPlaceholder')}
+              emptyLabel={t('agents.form.modelSearchEmpty')}
+              onValueChange={chooseModel}
+              footerActionLabel={modelFilterFooterLabel({
+                showAll: showAllModels,
+                hiddenCount: allModelOptions.length - modelOptions.length,
+              })}
+              onFooterAction={() => (showAllModels = !showAllModels)}
+              onOpenChange={modelCatalog.trackPickerOpen}
+            />
+          </div>
+          <div class="cron-model-pair__field">
+            <div class="cfg-label" id="cron-run-effort-label">
+              {t('agents.form.thinkingEffort')}
+              <InfoHint text={t('agents.form.thinkingEffortCardHelp')} />
+            </div>
+            {#if reasoning?.supported === false}
+              <p class="cron-model-pair__no-effort" id="cron-run-effort">
+                {t('agents.form.thinkingEffortNone')}
+              </p>
+            {:else}
+              <SegmentedControl
+                id="cron-run-effort"
+                fill
+                value={effortValue}
+                options={effortOptions}
+                disabled={busy}
+                ariaLabelledby="cron-run-effort-label"
+                onChange={(value) =>
+                  editor.updateFormField('thinking_effort_override', value)}
+              />
+            {/if}
+          </div>
         </div>
-        <div class="s-row-control">
-          <SearchableDropdown
-            id="cron-run-model"
+      </div>
+      {#if !editor.isOnceSchedule && !editor.isEventSchedule && !(editor.isStartupSchedule && values.startup_mode === 'once')}
+        <div class="s-row">
+          <div class="s-row-info">
+            <label class="s-row-label" for="cron-job-repeat"
+              >{t('cron.form.repeat')}</label
+            >
+          </div>
+          <div class="s-row-control s-row-control--number">
+            <TextField
+              id="cron-job-repeat"
+              type="number"
+              min="1"
+              step="1"
+              value={values.repeat}
+              disabled={busy}
+              placeholder={t('cron.form.repeatPlaceholder')}
+              onInput={(next) => editor.updateFormField('repeat', next)}
+            />
+          </div>
+        </div>
+      {/if}
+      {#if values.agent_id}
+        <div class="s-row s-row--stacked cron-permissions">
+          <div class="s-row-info">
+            <span class="s-row-label" id="cron-permissions-title">
+              {t('cron.permissions.title')}
+              <InfoHint text={t('cron.permissions.help')} />
+            </span>
+          </div>
+          <PermissionRulesEditor
+            value={values.permission_rules}
+            level="override"
+            agentId={values.agent_id}
+            cronJob
+            inset
             disabled={busy}
-            value={selectModelValue(values.model_override, modelOptions)}
-            options={modelOptions}
-            ariaLabel={t('agents.form.model')}
-            searchPlaceholder={t('agents.form.modelSearchPlaceholder')}
-            emptyLabel={t('agents.form.modelSearchEmpty')}
-            onValueChange={chooseModel}
-            footerActionLabel={modelFilterFooterLabel({
-              showAll: showAllModels,
-              hiddenCount: allModelOptions.length - modelOptions.length,
-            })}
-            onFooterAction={() => (showAllModels = !showAllModels)}
-            onOpenChange={modelCatalog.trackPickerOpen}
+            idPrefix="cron-permission-rules"
+            onChange={(next) =>
+              editor.updateFormField('permission_rules', next)}
           />
         </div>
-      </div>
-      <div class="s-row">
-        <div class="s-row-info">
-          <label class="s-row-label" for="cron-run-effort"
-            >{t('agents.form.thinkingEffort')}</label
-          >{#if reasoning?.supported === false}<div class="s-row-desc">
-              {t('agents.form.thinkingEffortUnsupported')}
-            </div>{/if}
-        </div>
-        <div class="s-row-control">
-          <Dropdown
-            id="cron-run-effort"
-            value={effortValue}
-            options={effortOptions}
-            disabled={busy || reasoning?.supported === false}
-            ariaLabel={t('agents.form.thinkingEffort')}
-            onValueChange={(value) =>
-              editor.updateFormField('thinking_effort_override', value)}
-          />
-        </div>
-      </div>
-    </div>
+      {/if}
+      {@render advancedRows?.()}
+    </DisclosureRow>
   </div>
-  {#if values.agent_id}
-    <section class="s-section" aria-labelledby="cron-permissions-title">
-      <header class="s-section__head">
-        <h3 class="s-section__title" id="cron-permissions-title">
-          {t('cron.permissions.title')}
-        </h3>
-      </header>
-      <p class="s-section__desc">{t('cron.permissions.help')}</p>
-      <div class="s-section__body">
-        <PermissionRulesEditor
-          value={values.permission_rules}
-          level="override"
-          agentId={values.agent_id}
-          cronJob
-          inset
-          disabled={busy}
-          idPrefix="cron-permission-rules"
-          onChange={(next) => editor.updateFormField('permission_rules', next)}
-        />
-      </div>
-    </section>
-  {/if}
-  {@render advancedSettings()}
-  {#if !editor.isOnceSchedule && !editor.isEventSchedule && !(editor.isStartupSchedule && values.startup_mode === 'once')}
-    <div class="s-row">
-      <label class="s-row-label" for="cron-job-repeat"
-        >{t('cron.form.repeat')}</label
-      >
-      <TextField
-        id="cron-job-repeat"
-        type="number"
-        min="1"
-        step="1"
-        value={values.repeat}
-        disabled={busy}
-        placeholder={t('cron.form.repeatPlaceholder')}
-        onInput={(next) => editor.updateFormField('repeat', next)}
-      />
-    </div>
-  {/if}
-</details>
-
-<style>
-  .cron-advanced > summary {
-    color: var(--text-hi);
-    cursor: pointer;
-    font-weight: 600;
-    padding-block: 8px;
-  }
-  .cron-advanced > summary:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 3px;
-  }
-</style>
+</section>

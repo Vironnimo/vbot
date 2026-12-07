@@ -43,13 +43,13 @@
   <header class="s-section__head">
     <h3 class="s-section__title" id="cron-section-webhook">
       {t('automation.connection')}
+      <InfoHint
+        text={editor.isTaskSchedule
+          ? t('inputs.requestHelp')
+          : t('cron.sections.webhookSubtitle')}
+      />
     </h3>
   </header>
-  <p class="s-section__desc">
-    {editor.isTaskSchedule
-      ? t('inputs.requestHelp')
-      : t('cron.sections.webhookSubtitle')}
-  </p>
   <div class="s-section__body">
     <div class="s-group">
       {#if !webhook}
@@ -120,23 +120,21 @@
         </div>
 
         {#if editor.isTaskSchedule}
-          <section class="s-section">
-            <h3>{t('inputs.request')}</h3>
-            <pre>{requestExample}</pre>
-            <CopyButton text={requestExample} label={t('common.copy')} />
-          </section>
-          <section class="s-section">
-            <h3>{t('inputs.result')}</h3>
-            <p>{t('inputs.resultHelp')}</p>
-            <pre>{resultExample}</pre>
-            <CopyButton text={resultExample} label={t('common.copy')} />
-          </section>
-          <section class="s-section">
-            <h3>{t('inputs.followup')}</h3>
-            <p>{t('inputs.followupHelp')}</p>
-            <pre>{followupExample}</pre>
-            <CopyButton text={followupExample} label={t('common.copy')} />
-          </section>
+          <!-- The program's three calls, each a closed example. -->
+          {#each [{ label: t('inputs.request'), help: '', text: requestExample }, { label: t('inputs.result'), help: t('inputs.resultHelp'), text: resultExample }, { label: t('inputs.followup'), help: t('inputs.followupHelp'), text: followupExample }] as example (example.label)}
+            <details class="s-disclosure cron-example">
+              <summary>
+                <span class="s-row-label">{example.label}</span>
+                {#if example.help}
+                  <span class="s-disclosure__meta">{example.help}</span>
+                {/if}
+              </summary>
+              <div class="s-disclosure__body cron-example__body">
+                <pre>{example.text}</pre>
+                <CopyButton text={example.text} label={t('common.copy')} />
+              </div>
+            </details>
+          {/each}
         {:else}
           <div class="s-row">
             <div class="s-row-info">

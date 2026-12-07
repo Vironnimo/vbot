@@ -10,6 +10,7 @@
   import { onDestroy, untrack } from 'svelte';
 
   import Button from '../ui/Button.svelte';
+  import InfoHint from '../ui/InfoHint.svelte';
   import SaveStatus from '../ui/SaveStatus.svelte';
   import PathField from '../ui/PathField.svelte';
   import {
@@ -136,6 +137,7 @@
   <div class="s-section__head">
     <h3 class="s-section__title" id="skills-section-directories">
       {t('settings.skills.extraDirectories')}
+      <InfoHint text={t('settings.skills.extraDirectoriesDescription')} />
     </h3>
     <div class="s-section__aside">
       <SaveStatus
@@ -145,9 +147,6 @@
       />
     </div>
   </div>
-  <p class="s-section__desc">
-    {t('settings.skills.extraDirectoriesDescription')}
-  </p>
   <div class="s-section__body">
     <div class="s-group">
       {#if skillDirectories.length === 0}
@@ -199,11 +198,9 @@
   <div class="s-section__head">
     <h3 class="s-section__title" id="skills-section-default-directory">
       {t('settings.skills.defaultDirectory')}
+      <InfoHint text={t('settings.skills.defaultDirectoryDescription')} />
     </h3>
   </div>
-  <p class="s-section__desc">
-    {t('settings.skills.defaultDirectoryDescription')}
-  </p>
   <div class="s-section__body">
     <div class="s-group">
       <div class="skills-directory-item">

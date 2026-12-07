@@ -1,16 +1,15 @@
 <script>
   import { t } from '$lib/i18n.js';
-  import { canWatch } from '$lib/cronView.js';
   import Button from '../ui/Button.svelte';
   import SaveStatus from '../ui/SaveStatus.svelte';
   import Banner from '../ui/Banner.svelte';
   import TextField from '../ui/TextField.svelte';
   import TextArea from '../ui/TextArea.svelte';
+  import InfoHint from '../ui/InfoHint.svelte';
   import NotificationPolicySelect from '../sessions/NotificationPolicySelect.svelte';
   import CronTimingSettings from './CronTimingSettings.svelte';
   import CronExecutionSettings from './CronExecutionSettings.svelte';
   import CronDeliverySettings from './CronDeliverySettings.svelte';
-  import CronWatchSettings from './CronWatchSettings.svelte';
   import CronWebhookSettings from './CronWebhookSettings.svelte';
   import {
     displayValue,
@@ -96,7 +95,10 @@
 
       <details class="s-disclosure cron-execution-details">
         <summary>
-          {t('cron.detail.executionDetails')}
+          <span class="s-row-label">{t('cron.detail.executionDetails')}</span>
+          <span class="s-disclosure__meta"
+            >{t('cron.detail.executionDetailsSummary')}</span
+          >
         </summary>
         <dl class="s-disclosure__body cron-execution-grid">
           <div>
@@ -163,9 +165,9 @@
       {#if editor.selectedJob.last_result}
         <details class="s-disclosure cron-last-answer">
           <summary>
-            {t('cron.detail.lastAnswer')}
+            <span class="s-row-label">{t('cron.detail.lastAnswer')}</span>
             {#if editor.selectedJob.last_result.at_display}
-              <span class="s-disclosure__meta cron-last-answer__time">
+              <span class="s-disclosure__meta">
                 {editor.selectedJob.last_result.at_display}
               </span>
             {/if}
@@ -273,11 +275,9 @@
         <header class="s-section__head">
           <h3 class="s-section__title" id="cron-section-task">
             {t('cron.sections.task')}
+            <InfoHint text={t('cron.sections.taskSubtitle')} />
           </h3>
         </header>
-        <p class="s-section__desc">
-          {t('cron.sections.taskSubtitle')}
-        </p>
         <div class="s-section__body">
           <div class="s-group">
             <div class="s-row">
@@ -326,75 +326,63 @@
       </section>
     {/snippet}
     {#snippet resultSection()}
-      <CronDeliverySettings {editor} {channels} />
-
-      <section class="s-section" aria-labelledby="cron-notifications-title">
-        <header class="s-section__head">
-          <h3 class="s-section__title" id="cron-notifications-title">
-            {t('notifications.label')}
-          </h3>
-        </header>
-        <div class="s-section__body">
-          <div class="s-group">
-            <div class="s-row">
-              <div class="s-row-info">
-                <p class="s-row-desc">
-                  {t('notifications.scheduleHelp')}
-                </p>
-              </div>
-              <div class="s-row-control">
-                <NotificationPolicySelect
-                  value={editor.formValues.notification_policy}
-                  onChange={(value) =>
-                    editor.updateFormField('notification_policy', value)}
-                />
-              </div>
+      <CronDeliverySettings {editor} {channels}>
+        <div class="s-row">
+          <div class="s-row-info">
+            <label
+              class="s-row-label cron-label-with-hint"
+              for="cron-notification-policy"
+            >
+              {t('cron.form.notify')}
+              <InfoHint text={t('notifications.scheduleHelp')} />
+            </label>
+          </div>
+          <div class="s-row-control">
+            <NotificationPolicySelect
+              id="cron-notification-policy"
+              value={editor.formValues.notification_policy}
+              onChange={(value) =>
+                editor.updateFormField('notification_policy', value)}
+            />
+          </div>
+        </div>
+      </CronDeliverySettings>
+      {#if editor.isWebhookSchedule || editor.isTaskSchedule}
+        <CronWebhookSettings {editor} {systemTimezone} />
+      {/if}
+    {/snippet}
+    {#snippet advancedRows()}
+      {#if !editor.isCreating && editor.selectedJob}
+        <div class="s-row s-row--compact">
+          <div class="s-row-info">
+            <div class="s-row-label">{t('cron.detail.scheduleId')}</div>
+            <div class="s-row-desc cron-technical-id">
+              <code>{editor.selectedJob.id}</code>
             </div>
           </div>
         </div>
-      </section>
-    {/snippet}
-    {#snippet advancedSettings()}
-      {#if canWatch(editor.formValues.schedule_type)}
-        <CronWatchSettings {editor} />
+        <div class="s-row s-row--compact">
+          <div class="s-row-info">
+            <div class="s-row-label">{t('cron.detail.deleteTitle')}</div>
+          </div>
+          <div class="s-row-control">
+            <Button
+              variant="danger"
+              ariaLabel={t('cron.actions.deleteJob', {
+                id: editor.selectedJob.id,
+              })}
+              data-testid={`cron-delete-${editor.selectedJob.id}`}
+              disabled={editor.submittingForm ||
+                editor.mutatingJobId === editor.selectedJob.id}
+              onClick={() => editor.deleteJob(editor.selectedJob)}
+            >
+              {t('common.delete')}
+            </Button>
+          </div>
+        </div>
       {/if}
     {/snippet}
   </CronExecutionSettings>
-  {#if editor.isWebhookSchedule || editor.isTaskSchedule}
-    <CronWebhookSettings {editor} {systemTimezone} />
-  {/if}
-
-  <!-- Identifier and deletion close the page, after everything the
-     user edits. -->
-  {#if !editor.isCreating && editor.selectedJob}
-    <div class="s-group cron-technical-group">
-      <details class="s-disclosure cron-technical-details">
-        <summary>
-          {t('cron.detail.technicalDetails')}
-        </summary>
-        <div class="s-disclosure__body cron-technical-content">
-          <div class="cron-technical-id">
-            <span class="cron-technical-label">
-              {t('cron.detail.scheduleId')}
-            </span>
-            <code>{editor.selectedJob.id}</code>
-          </div>
-          <Button
-            variant="danger"
-            ariaLabel={t('cron.actions.deleteJob', {
-              id: editor.selectedJob.id,
-            })}
-            data-testid={`cron-delete-${editor.selectedJob.id}`}
-            disabled={editor.submittingForm ||
-              editor.mutatingJobId === editor.selectedJob.id}
-            onClick={() => editor.deleteJob(editor.selectedJob)}
-          >
-            {t('common.delete')}
-          </Button>
-        </div>
-      </details>
-    </div>
-  {/if}
 
   {#if editor.formErrorMessage}
     <div class="cron-form-error">

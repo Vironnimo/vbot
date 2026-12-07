@@ -14,7 +14,7 @@
 
 <script>
   import Dropdown from '../Dropdown.svelte';
-  let { value = 'all', onChange = () => {} } = $props();
+  let { id = undefined, value = 'all', onChange = () => {} } = $props();
   const options = $derived(
     Object.keys(LABELS).map((policy) => ({
       value: policy,
@@ -24,6 +24,7 @@
 </script>
 
 <Dropdown
+  {id}
   {value}
   {options}
   ariaLabel={t('notifications.label')}

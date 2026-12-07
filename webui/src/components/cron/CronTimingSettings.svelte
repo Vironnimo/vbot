@@ -8,7 +8,9 @@
     CRON_FREQUENCY_WEEKLY,
     CRON_FREQUENCY_MONTHLY,
     CRON_FREQUENCY_DAILY,
+    canWatch,
   } from '$lib/cronView.js';
+  import CronWatchSettings from './CronWatchSettings.svelte';
   import {
     emailMailsText,
     frequencyOptions,
@@ -586,6 +588,9 @@
             </div>
           {/if}
         {/if}
+      {/if}
+      {#if canWatch(editor.formValues.schedule_type)}
+        <CronWatchSettings {editor} />
       {/if}
     </div>
   </div>

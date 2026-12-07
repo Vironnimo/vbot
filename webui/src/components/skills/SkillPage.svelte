@@ -252,21 +252,28 @@
       />
     {/if}
     {#if diagnostics.length}
-      <details
-        class="skills-diagnostics"
-        open={['invalid', 'unavailable'].includes(entry.status)}
-      >
-        <summary
-          >{t('skills.diagnostics', {
-            count: diagnostics.length,
-          })}</summary
+      <div class="s-group skills-diagnostics">
+        <details
+          class="s-disclosure"
+          open={['invalid', 'unavailable'].includes(entry.status)}
         >
-        <ul>
-          {#each diagnostics as line, index (index)}<li>
-              {line}
-            </li>{/each}
-        </ul>
-      </details>
+          <summary>
+            <span class="s-row-label">{t('skills.diagnosticsLabel')}</span>
+            <span class="s-disclosure__meta"
+              >{diagnostics.length === 1
+                ? t('skills.diagnosticsOne')
+                : t('skills.diagnosticsMany', {
+                    count: diagnostics.length,
+                  })}</span
+            >
+          </summary>
+          <ul class="s-disclosure__body">
+            {#each diagnostics as line, index (index)}<li>
+                {line}
+              </li>{/each}
+          </ul>
+        </details>
+      </div>
     {/if}
     <div class="skills-content-head">
       <TabList

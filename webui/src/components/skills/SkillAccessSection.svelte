@@ -1,9 +1,13 @@
 <script>
-  // Who gets one Skill package, as editable rows: each Identity Agent (its
-  // Skill selection, or sharing for another Agent's private Skill) and each
-  // Project that can activate it. Fixed grants are locked with their reason.
+  // Who gets one Skill package, as one quiet list (webui/design.md ->
+  // Configuration page design requirement) under the section title and its
+  // "?": each Identity Agent (its Skill selection, or sharing for another
+  // Agent's private Skill) and each Project that can activate it. Fixed
+  // grants are locked with their reason. A Skill is granted one Agent at a
+  // time, so the list has no All / None (user decision 2026-12-07).
   import { t } from '$lib/i18n.js';
   import AgentSelectionGroup from '../agents/AgentSelectionGroup.svelte';
+  import InfoHint from '../ui/InfoHint.svelte';
   import {
     skillAccessOf,
     skillAccessView,
@@ -69,32 +73,36 @@
 </script>
 
 <section class="skills-access" aria-labelledby={`${uid}-title`}>
-  <h4 id={`${uid}-title`}>{t('skills.access.title')}</h4>
-  <p class="skills-secondary">
-    {entry.owner_id
-      ? t('skills.access.privateHelp')
-      : t('skills.access.poolHelp')}
-  </p>
-  <div class="skills-access__groups">
-    <AgentSelectionGroup
-      title={t('skills.access.agents')}
-      titleId={`${uid}-agents`}
-      items={agentItems}
-      groupToggle={false}
-      toggleLabel={agentToggleLabel}
-      emptyLabel={t('skills.access.noAgents')}
-      onToggle={toggleAgent}
-      onAction={(item) => grant(item.agentId, true)}
+  <h3 id={`${uid}-title`} class="skills-access__title">
+    {t('skills.access.title')}
+    <InfoHint
+      text={entry.owner_id
+        ? t('skills.access.privateHelp')
+        : t('skills.access.poolHelp')}
     />
-    {#if projectItems.length}
+  </h3>
+  <div class="s-check-panel">
+    <div class="s-check-groups">
       <AgentSelectionGroup
-        title={t('skills.access.projects')}
-        titleId={`${uid}-projects`}
-        items={projectItems}
+        title={t('skills.access.agents')}
+        titleId={`${uid}-agents`}
+        items={agentItems}
         groupToggle={false}
-        toggleLabel={(name) => t('skills.access.toggleProject', { name })}
-        onToggle={toggleProject}
+        toggleLabel={agentToggleLabel}
+        emptyLabel={t('skills.access.noAgents')}
+        onToggle={toggleAgent}
+        onAction={(item) => grant(item.agentId, true)}
       />
-    {/if}
+      {#if projectItems.length}
+        <AgentSelectionGroup
+          title={t('skills.access.projects')}
+          titleId={`${uid}-projects`}
+          items={projectItems}
+          groupToggle={false}
+          toggleLabel={(name) => t('skills.access.toggleProject', { name })}
+          onToggle={toggleProject}
+        />
+      {/if}
+    </div>
   </div>
 </section>
