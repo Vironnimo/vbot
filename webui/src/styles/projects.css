@@ -103,27 +103,25 @@
   overflow: hidden;
 }
 
-/* One continuous configuration page (`.page-scroll`): the header, the titled
-   sections and the final Save. Spacing between sections comes from the
+/* One continuous configuration page (`.page-scroll`): the identity header
+   (`.cfg-identity`, styles/settings/cards.css), the two parts, the closed
+   Repository & advanced section and the final Save. Spacing between sections comes from the
    section grammar (styles/settings/sections.css); topics continue that
    rhythm. */
 .projects-view {
   --page-measure: var(--content-max-narrow);
 }
 
-.projects-view .project-detail-scroll > .management-header {
-  margin-bottom: 28px;
-}
-
 .projects-view .project-detail-scroll > .banner {
   margin-bottom: 24px;
 }
 
-/* Below the Repository section the page has two parts: the working context
-   every Agent in the Project shares, then the repository's Team. A part's
-   title stands above its sections; parts sit farther apart than sections. */
-.projects-view .management-topic + .projects-part,
-.projects-view .projects-part + .projects-part {
+/* Below the header the page has two parts: the working context every Agent
+   in the Project shares, then the repository's Team. A part's title stands
+   above its sections; parts, and the closed Repository & advanced section
+   after them, sit farther apart than sections. */
+.projects-view .projects-part + .projects-part,
+.projects-view .projects-part + .projects-advanced {
   margin-top: 64px;
 }
 
@@ -154,50 +152,49 @@
   margin-top: 28px;
 }
 
-.projects-view .detail-top {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--space-lg);
-}
-
-.projects-view .detail-heading-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-/* The Project's working directory path. */
-.projects-view .detail-sub {
-  margin-top: 6px;
-  color: var(--text-lo);
-  font-family: var(--font-mono);
-  font-size: var(--fs-mono-sm);
-  overflow-wrap: anywhere;
-}
-
-.projects-view .detail-btns {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
 .projects-view .projects-dropdown {
   width: 100%;
 }
 
-/* ── Repository and Agent defaults ────────────────────────────────────────── */
+/* ── Header, Agent defaults, Repository & advanced ───────────────────────── */
 
-/* The default Model's dropdown with the button for its closed details. */
-.projects-view .projects-model-control {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+/* The repository path may be long; it wraps rather than pushing the id. */
+.projects-view .projects-identity__path {
+  min-width: 0;
 }
 
-.projects-view .projects-model-control > .searchable-dropdown {
-  flex: 1;
+/* The Defaults card: the Default agent field keeps a picker's width, the
+   Model and Thinking effort pair follows (`.cfg-card--split`), and the
+   opened sampling rows sit flush in the card. */
+.projects-view .projects-defaults-card__agent > .dropdown,
+.projects-view .projects-defaults-card__agent .projects-dropdown {
+  max-width: 360px;
+}
+
+.projects-view .projects-defaults-card__field {
   min-width: 0;
+}
+
+.projects-view .projects-defaults-card__details[hidden] {
+  display: none;
+}
+
+.projects-view .projects-defaults-card__details > .s-group__rows > .s-row {
+  padding-inline: 0;
+}
+
+.projects-view .projects-defaults-card__details > .s-group__rows > * + * {
+  border-top: 1px solid var(--border);
+}
+
+.projects-view .projects-defaults-card__details .sampling-settings__note {
+  padding-inline: 0;
+}
+
+.projects-view .projects-advanced__path {
+  font-family: var(--font-mono);
+  font-size: var(--fs-mono-xs);
+  overflow-wrap: anywhere;
 }
 
 /* ── Auto-load files ──────────────────────────────────────────────────────── */
@@ -428,28 +425,36 @@
   gap: 10px;
 }
 
-.projects-view .projects-member-block > .s-subhead {
-  margin-top: 0;
+/* Each block of a member's settings starts with a list toolbar (title, "?",
+   a state chip at its end); inside the indented detail it keeps the detail's
+   text edge instead of the page inset. */
+.projects-view .projects-member-toolbar {
+  margin: 0;
+  padding-inline: 0;
 }
 
-.projects-view .projects-member-subhead {
+/* The member's overrides: Model and Thinking effort side by side with their
+   labels (and Clear override) above, then sampling and the compaction
+   policy. */
+.projects-view .projects-override-card {
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 14px;
+  flex-direction: column;
+  gap: 12px;
 }
 
-.projects-view .projects-member-subhead__copy {
+.projects-view .projects-override-card__pair {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 220px);
+}
+
+.projects-view .projects-override-field {
   min-width: 0;
 }
 
-/* Override fields use the page's row alignment: label left, control in the
-   shared control column. */
-.projects-view .projects-member-fields {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+.projects-view .projects-override-field .projects-clear-override {
+  margin-left: auto;
 }
+
+/* The compaction policy row keeps label left, control at the end. */
 
 .projects-view .projects-member-field {
   display: grid;
@@ -527,6 +532,16 @@
   font-size: var(--fs-label-sm);
 }
 
+/* Translation details: one entry per setting, bullets inside the detail's
+   text edge. */
+.projects-view .projects-member-block > ul {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--text-med);
+  font-size: var(--fs-body-sm);
+  line-height: 1.5;
+}
+
 .projects-view .projects-member-facts {
   gap: 2px;
 }
@@ -586,12 +601,6 @@
 
 /* ── Responsive ───────────────────────────────────────────────────────────── */
 
-@media (max-width: 960px) {
-  .projects-view .detail-top {
-    flex-direction: column;
-  }
-}
-
 @media (max-width: 640px) {
   .projects-view .projects-team-header,
   .projects-view .projects-finding,
@@ -604,12 +613,9 @@
   }
 
   .projects-view .projects-effective-list,
-  .projects-view .projects-member-field {
+  .projects-view .projects-member-field,
+  .projects-view .projects-override-card__pair {
     grid-template-columns: minmax(0, 1fr);
-  }
-
-  .projects-view .projects-member-fields {
-    gap: 16px;
   }
 
   .projects-view .projects-member-field {

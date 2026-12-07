@@ -30,7 +30,8 @@
     createAutosaveParticipant,
     useAutosaveContext,
   } from '$lib/autosave.js';
-  import ProjectOverviewPanel from './projects/ProjectOverviewPanel.svelte';
+  import ProjectIdentityHeader from './projects/ProjectIdentityHeader.svelte';
+  import ProjectDetailsPanel from './projects/ProjectDetailsPanel.svelte';
   import ProjectDefaultsPanel from './projects/ProjectDefaultsPanel.svelte';
   import ProjectTeamPanel from './projects/ProjectTeamPanel.svelte';
   import ProjectContextPanel from './projects/ProjectContextPanel.svelte';
@@ -458,26 +459,12 @@
           data-testid={`project-panel-${selectedProject.project_id}`}
         >
           <div class="project-detail-scroll page-scroll">
-            <div class="management-header">
-              <div class="detail-top">
-                <div>
-                  <div class="detail-heading-row">
-                    <h2 class="detail-heading view-header__title">
-                      {selectedProject.display_name ||
-                        selectedProject.project_id}
-                    </h2>
-                    {#if needsRePoint(selectedProject)}
-                      <StatusChip variant="error">
-                        {t('projects.rePoint.title')}
-                      </StatusChip>
-                    {/if}
-                  </div>
-                  <div class="detail-sub">
-                    {projectLocation(selectedProject)}
-                  </div>
-                </div>
-              </div>
-            </div>
+            <ProjectIdentityHeader
+              project={selectedProject}
+              {projectsState}
+              {projectsController}
+              {handleManualSave}
+            />
 
             {#if projectsState.editError}
               <Banner variant="error" role="alert">
@@ -485,31 +472,13 @@
               </Banner>
             {/if}
 
-            {#snippet overviewSection()}
-              <ProjectOverviewPanel
-                bind:projectsState
-                {projectsController}
-                {handleManualSave}
-              >
-                {#snippet repositoryActions()}
-                  <div class="detail-btns">
-                    <Button
-                      variant="secondary"
-                      data-testid={`project-repoint-${selectedProject.project_id}`}
-                      onClick={() => openRePoint(selectedProject)}
-                    >
-                      {t('projects.rePoint.submit')}
-                    </Button>
-                    <Button
-                      variant="danger"
-                      data-testid={`project-remove-${selectedProject.project_id}`}
-                      disabled={removeDisabled(selectedProject)}
-                      onClick={() => removeOne(selectedProject)}
-                    >
-                      {t('projects.remove')}
-                    </Button>
-                  </div>{/snippet}
-              </ProjectOverviewPanel>
+            {#snippet detailsSection()}
+              <ProjectDetailsPanel
+                project={selectedProject}
+                removeDisabled={removeDisabled(selectedProject)}
+                onRePoint={() => openRePoint(selectedProject)}
+                onRemove={() => removeOne(selectedProject)}
+              />
             {/snippet}
             {#snippet contextSection()}
               <div
@@ -527,8 +496,6 @@
                   <ProjectMemoryPanel
                     projectId={selectedProject.project_id}
                     enabled={projectsState.editForm.memory_enabled}
-                    onEnabledChange={(value) =>
-                      (projectsState.editForm.memory_enabled = value)}
                     refreshToken={memoriesRefreshToken}
                     {onToast}
                   />
@@ -611,12 +578,6 @@
               commands={{ 'editor.focus': focusEditorField }}
               builtins={[
                 {
-                  id: 'core:project.editor.overview',
-                  title: t('projects.repositorySection'),
-                  order: 10,
-                  render: overviewSection,
-                },
-                {
                   id: 'core:project.editor.context',
                   title: t('projects.part.context'),
                   order: 20,
@@ -627,6 +588,12 @@
                   title: t('projects.part.team'),
                   order: 30,
                   render: teamSection,
+                },
+                {
+                  id: 'core:project.editor.details',
+                  title: t('projects.advancedSection'),
+                  order: 40,
+                  render: detailsSection,
                 },
               ]}
             />

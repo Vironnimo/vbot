@@ -186,7 +186,7 @@ Settings -> search `trace limit` -> open "Trace limit". Turn on "Enable debug mo
 2. Chat: in the Agent picker, expand the Project and pick `open-e2e-worker`. New Session: `E2E_PROJECT_AGENT_CONTEXT Verify the selected repository Agent prompt` -> "OpenCode Project Agent context reached the Provider.".
 3. Project -> "Sources": switch off "OpenCode · Agents". Expect only `claude-e2e-reviewer` in the Team while both Skills stay on (the Skills Source is independent).
 4. Chat with `claude-e2e-reviewer`: `E2E_PROJECT_AGENT_CONTEXT Verify the switched repository Agent prompt` -> "Claude Project Agent context reached the Provider.".
-5. Remove the Project ("Repository management" -> Remove): "Project moved to the Archive", "No projects yet".
+5. Remove the Project ("Repository & advanced" -> Remove): "Project moved to the Archive", "No projects yet".
 
 ### G8 Schedules
 

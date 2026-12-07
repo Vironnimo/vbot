@@ -112,9 +112,9 @@ const BUILTIN_ENTRIES = {
     ['core:agent.editor.details', () => t('agents.storageDetails'), 40],
   ],
   'project.editor.sections': [
-    ['core:project.editor.overview', () => t('projects.repositorySection'), 10],
     ['core:project.editor.context', () => t('projects.part.context'), 20],
     ['core:project.editor.team', () => t('projects.part.team'), 30],
+    ['core:project.editor.details', () => t('projects.advancedSection'), 40],
   ],
 };
 

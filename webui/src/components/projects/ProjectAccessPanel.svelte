@@ -19,6 +19,7 @@
   import { contextMenuAnchor } from '../ui/contextMenu.js';
   import { buildProjectSkillRows, sourceKind } from '$lib/projectsView.js';
   import DisclosurePart from '../ui/DisclosurePart.svelte';
+  import InfoHint from '../ui/InfoHint.svelte';
   import { sourceCountLabel } from './projectLabels.js';
 
   const noop = () => {};
@@ -192,8 +193,26 @@
       <h3 class="s-section__title" id="project-section-skills">
         {t('projects.detail.sectionSkills')}
       </h3>
+      <InfoHint text={t('projects.manage.allowedSkillsHelp')} />
     </header>
-    <div class="s-section__body">
+    <!-- The Skill selection is open, the rarely changed Skill folders stay
+         closed below it. -->
+    <div class="s-section__body cfg-stack">
+      <SkillSelectionPanel
+        groups={skillView.groups}
+        active={skillView.active}
+        total={skillView.total}
+        query={skillQuery}
+        showFilter
+        onQuery={(next) => (skillQuery = next)}
+        onToggle={(_groupId, name, active) => setProjectSkills([name], active)}
+        onSetAll={setSkillGroup}
+        onContextMenu={openSkillMenu}
+        columns
+        emptyTitle={t('skills.empty.project')}
+        emptyHelp={t('skills.empty.projectHelp')}
+      />
+
       <DisclosurePart
         titleId="project-skill-folders"
         title={t('projects.sources.skillsTitle')}
@@ -253,32 +272,6 @@
             </div>
           {/if}
         </div>
-      </DisclosurePart>
-
-      <DisclosurePart
-        titleId="project-skill-selection"
-        title={t('projects.sources.selectionTitle')}
-        help={t('projects.manage.allowedSkillsHelp')}
-        meta={t('skills.panel.count', {
-          active: skillView.active,
-          total: skillView.total,
-        })}
-      >
-        <SkillSelectionPanel
-          groups={skillView.groups}
-          active={skillView.active}
-          total={skillView.total}
-          query={skillQuery}
-          showFilter
-          onQuery={(next) => (skillQuery = next)}
-          onToggle={(_groupId, name, active) =>
-            setProjectSkills([name], active)}
-          onSetAll={setSkillGroup}
-          onContextMenu={openSkillMenu}
-          columns
-          emptyTitle={t('skills.empty.project')}
-          emptyHelp={t('skills.empty.projectHelp')}
-        />
       </DisclosurePart>
     </div>
   </section>

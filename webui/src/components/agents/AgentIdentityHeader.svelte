@@ -85,11 +85,11 @@
   }
 </script>
 
-<header class="agent-identity">
-  <h2 class="agent-identity__heading">
+<header class="cfg-identity agent-identity">
+  <h2 class="cfg-identity__heading">
     <TextField
       id="agent-name"
-      class="agent-identity__title"
+      class="cfg-identity__title"
       ariaLabel={t('agents.form.name')}
       placeholder={t('agents.form.namePlaceholder')}
       invalid={Boolean(formErrors.name)}
@@ -103,10 +103,10 @@
       {fieldError('name')}
     </p>
   {/if}
-  <div class="agent-identity__description">
+  <div class="cfg-identity__description">
     <TextField
       id="agent-description"
-      class="agent-identity__line"
+      class="cfg-identity__line"
       ariaLabel={t('agents.form.description')}
       invalid={Boolean(formErrors.description)}
       aria-describedby={formErrors.description || suggestError
@@ -140,10 +140,10 @@
     </p>
   {/if}
 
-  <div class="agent-identity__meta">
+  <div class="cfg-identity__meta">
     {#if placementEditable}
       <AgentPlacementPanel {agent} {agents} onChanged={onPlacementChanged} />
-      <span class="agent-identity__sep" aria-hidden="true"></span>
+      <span class="cfg-identity__sep" aria-hidden="true"></span>
     {/if}
     {#if formMode === AGENT_FORM_MODE_EDIT}
       <span class="agent-identity__field">
@@ -169,12 +169,14 @@
           >
         {/if}
       </span>
-      <span class="agent-identity__sep" aria-hidden="true"></span>
-      <span class="agent-identity__id">
+      <span class="cfg-identity__sep" aria-hidden="true"></span>
+      <span class="cfg-identity__code agent-identity__id">
         {t('agents.detail.idValue', { id: agent?.id ?? formValues.id })}
       </span>
     {:else if formMode === AGENT_FORM_MODE_CREATE}
-      <span class="agent-identity__id">{t('agents.detail.newSubtitle')}</span>
+      <span class="cfg-identity__code agent-identity__id"
+        >{t('agents.detail.newSubtitle')}</span
+      >
     {/if}
   </div>
 </header>
