@@ -340,7 +340,7 @@ def _wait_for_finalizers(install: Installation, deadline: float) -> None:
     with exclusive(
         install.root,
         FINALIZATION_LOCK,
-        timeout=max(0.0, min(5.0, deadline - time.monotonic())),
+        timeout=max(0.0, deadline - time.monotonic()),
         create_root=False,
         busy_message="An update checkpoint is being finalized. Retry when it finishes.",
     ):

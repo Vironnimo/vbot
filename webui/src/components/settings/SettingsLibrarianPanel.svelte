@@ -117,6 +117,7 @@
   // available; an Agent of the user that holds its id is never edited here.
   let overview = $state(null);
   let overviewError = $state('');
+  let passesOpen = $state(false);
   const agentEditor = createBuiltinAgentEditor({
     agentId: LIBRARIAN_AGENT_ID,
     builtin: 'librarian',
@@ -228,8 +229,10 @@
       overviewError = '';
       return overview;
     } catch (error) {
-      if (!disposed && current === overviewVersion)
+      if (!disposed && current === overviewVersion) {
+        if (!overviewError && error.message) passesOpen = true;
         overviewError = error.message;
+      }
       return null;
     }
   }
@@ -464,11 +467,7 @@
      disclosure row whose head says what is running or how many passes it
      lists. A load problem opens it to show the problem. -->
 {#snippet passesDisclosure()}
-  <details
-    class="s-disclosure"
-    data-librarian-passes
-    open={Boolean(overviewError)}
-  >
+  <details class="s-disclosure" data-librarian-passes bind:open={passesOpen}>
     <summary>
       <span class="s-row-label">
         {t('settings.librarian.passes')}

@@ -30,6 +30,7 @@ from core.database import (
     read_marker,
     write_bootstrap_marker,
 )
+from core.database._update_finalization import finalization_lock
 from core.database.marker import begin_maintenance, read_maintenance
 from core.database.recovery import incident_path
 from core.projects import PROJECT_FORMAT_VERSION
@@ -1085,6 +1086,63 @@ def test_secrets_convert_runs_while_the_server_is_stopped_and_reset_spares_an_op
     assert not reset.ok and "the Secret Store is available" in reset.message
     assert calls == ["stop", "start"]
     assert SecretStore(tmp_path).entry(CREDENTIALS, "OPENAI_API_KEY") == "sk-openai"
+
+
+def test_secrets_convert_reports_deferred_snapshot_copy_cleanup(
+    instance: ServerInstance, run_cli: RunCli, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_dir = instance.data_dir
+    write_bootstrap_marker(data_dir)
+    env = data_dir / ".env"
+    value = "fixture-secret"
+    env.write_text(f"OPENAI_API_KEY={value}\n", encoding="utf-8")
+    with monkeypatch.context() as older:
+        older.setattr(
+            config_backups,
+            "CONFIGURATION_FILE_PATTERNS",
+            (*config_backups.CONFIGURATION_FILE_PATTERNS, ".env"),
+        )
+        assert capture_config_backup(data_dir, reason="older") is not None
+    private_copy = (
+        data_dir / "snapshots/.20250101T000000Z-0a1b2c3d.finalizing/documents/oauth/account.json"
+    )
+    private_copy.parent.mkdir(parents=True)
+    private_copy.write_text("{}", encoding="utf-8")
+    _classified(monkeypatch, "absent")
+    monkeypatch.setattr(
+        data_store_management,
+        "stop_server",
+        lambda resolved: CommandResult(ok=True, message="stopped", instance=resolved),
+    )
+    command = ("data-store", "secrets", "convert", "--yes")
+
+    with finalization_lock(data_dir):
+        code, stdout, stderr = run_cli(*command)
+        assert code == 0
+        assert "data snapshots" in stdout
+        assert "normal server startup" in stdout
+        assert "configuration-backup copies remain" not in stdout
+        assert value not in stdout + stderr
+        assert private_copy.is_file()
+        assert not env.exists()
+        assert all(not backup.files for backup in config_backups.list_config_backups(data_dir))
+
+        code, stdout, _ = run_cli(*command, "--json")
+        assert code == 0
+        retired = json.loads(stdout)["result"]["retired"]
+        assert retired["backups_complete"] is False
+        assert retired["incomplete_purge_sources"] == ["data_snapshots"]
+        assert (SecretStore(data_dir).import_record() or {}).get("backups_pending") is True
+        assert value not in stdout
+
+    code, stdout, _ = run_cli(*command, "--json")
+    assert code == 0
+    retired = json.loads(stdout)["result"]["retired"]
+    assert retired["backups_complete"] is True
+    assert retired["incomplete_purge_sources"] == []
+    assert retired["snapshot_copies"] == 1
+    assert not private_copy.exists()
+    assert SecretStore(data_dir).import_record() is None
 
 
 def test_convert_changes_older_documents_while_the_server_is_stopped(

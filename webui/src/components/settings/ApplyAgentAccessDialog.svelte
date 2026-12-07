@@ -83,34 +83,63 @@
 
   function formatToolDiff(diff) {
     if (!diff) return '';
-    if (diff.kind === 'delta') {
-      const parts = [];
-      if (diff.added.length > 0) {
-        parts.push(
-          diff.added.length <= MAX_NAMED_DIFF_TOOLS
-            ? diff.added.map((name) => `+${name}`).join(', ')
-            : t('agents.shared.applyToolsAddedCount', {
-                count: diff.added.length,
-              }),
-        );
-      }
-      if (diff.removed.length > 0) {
-        parts.push(
-          diff.removed.length <= MAX_NAMED_DIFF_TOOLS
-            ? diff.removed.map((name) => `−${name}`).join(', ')
-            : t('agents.shared.applyToolsRemovedCount', {
-                count: diff.removed.length,
-              }),
-        );
-      }
-      return t('agents.shared.applyToolsDelta', {
-        changes: parts.join(', '),
-      });
+    const parts = [];
+    if (diff.mode) {
+      parts.push(
+        t('agents.shared.applyToolsReplace', {
+          from: formatToolMode(diff.mode.from),
+          to: formatToolMode(diff.mode.to),
+        }),
+      );
     }
-    return t('agents.shared.applyToolsReplace', {
-      from: formatToolMode(diff.from),
-      to: formatToolMode(diff.to),
-    });
+    const { allowed, denied, granted } = diff;
+    if (allowed?.added.length) {
+      parts.push(
+        allowed.added.length <= MAX_NAMED_DIFF_TOOLS
+          ? allowed.added.map((name) => `+${name}`).join(', ')
+          : t('agents.shared.applyToolsAddedCount', {
+              count: allowed.added.length,
+            }),
+      );
+    }
+    if (allowed?.removed.length) {
+      parts.push(
+        allowed.removed.length <= MAX_NAMED_DIFF_TOOLS
+          ? allowed.removed.map((name) => `−${name}`).join(', ')
+          : t('agents.shared.applyToolsRemovedCount', {
+              count: allowed.removed.length,
+            }),
+      );
+    }
+    if (denied.added.length) {
+      parts.push(
+        t('agents.shared.applyToolDenialsAdded', {
+          tools: denied.added.join(', '),
+        }),
+      );
+    }
+    if (denied.removed.length) {
+      parts.push(
+        t('agents.shared.applyToolDenialsRemoved', {
+          tools: denied.removed.join(', '),
+        }),
+      );
+    }
+    if (granted.added.length) {
+      parts.push(
+        t('agents.shared.applyToolGrantsAdded', {
+          tools: granted.added.join(', '),
+        }),
+      );
+    }
+    if (granted.removed.length) {
+      parts.push(
+        t('agents.shared.applyToolGrantsRemoved', {
+          tools: granted.removed.join(', '),
+        }),
+      );
+    }
+    return t('agents.shared.applyToolsDelta', { changes: parts.join(' · ') });
   }
 
   function formatSkillScope(spec) {

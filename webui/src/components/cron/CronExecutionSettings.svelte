@@ -18,6 +18,7 @@
     reasoningForModelValue,
     effortOptionsForReasoning,
     effortForReasoning,
+    inheritedEffortForReasoning,
   } from '$lib/agentForm.js';
   import {
     buildModelSelectOptions,
@@ -243,7 +244,8 @@
   );
   // The level a Run without an override uses, snapped to the Run's Model.
   let inheritedEffort = $derived(
-    effortForReasoning(inherited('thinking_effort'), reasoning) || null,
+    inheritedEffortForReasoning(inherited('thinking_effort'), reasoning) ||
+      null,
   );
   // The inherited effort is the option marked "(default)".
   let effortOptions = $derived(

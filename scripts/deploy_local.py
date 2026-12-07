@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -32,13 +34,19 @@ if __package__ in {None, ""}:
 from cli.application.package_parts import SPLIT_PACKAGE_PROTOCOL, part_name
 from cli.application.state import (
     ApplicationError,
+    ApplicationLockBusyError,
     Installation,
+    contained,
+    exclusive,
     load_installation,
     operations,
     package_name,
     read_json,
+    write_json,
 )
+from core.utils.file_status import exists_strict, is_link_status
 from core.utils.processes import foreign_job
+from core.utils.tree_move import remove_tree
 from scripts.package_build import version_id
 
 CHECKOUT = Path(__file__).resolve().parent.parent
@@ -47,6 +55,8 @@ PLATFORM = "windows-x86_64"
 WORK_ROOT = Path.home() / ".cache" / "vbot-deploy"
 #: Kept across runs: preparing the runtime's locked dependencies is the slowest build step.
 RUNTIME_CACHE = WORK_ROOT / "runtime-cache"
+BUILD_RETENTION_SECONDS = 24 * 60 * 60
+BUILD_NAME = re.compile(r"[0-9a-f]{12}-[a-z0-9_]+")
 
 
 class DeployError(RuntimeError):
@@ -157,6 +167,117 @@ def _check_activation(install: Installation, target: str) -> None:
             break
 
 
+def _warn(message: str) -> None:
+    print(f"deploy_local: warning: {message}", file=sys.stderr, flush=True)
+
+
+def _discard(path: Path, *, within: Path) -> None:
+    try:
+        remove_tree(path, within=within)
+    except (OSError, ValueError) as error:
+        _warn(f"could not clean up {path}: {error}")
+
+
+def _package_may_be_needed(install: Installation, work: Path, *, returned: bool) -> bool:
+    # The updater records the resolved path of the ZIP it was asked to install.
+    work_root = work.resolve()
+    matches = [
+        operation
+        for operation in operations(install)
+        if operation.package and Path(operation.package).is_relative_to(work_root)
+    ]
+    # An attempted launch without a recorded exit may still be admitting its update.
+    return any(not operation.terminal for operation in matches) or (not matches and not returned)
+
+
+def _cached_handoff_may_be_pending(work: Path) -> bool:
+    handoff = contained(work, "update.json")
+    if not exists_strict(handoff):
+        return False
+    record = read_json(handoff)
+    install_path = record.get("install")
+    if not isinstance(install_path, str) or not Path(install_path).is_absolute():
+        raise DeployError("invalid installation path in the cached update record")
+    root = Path(install_path)
+    settled = record.get("settled") is True
+    if settled and not exists_strict(contained(root, "application.json"), follow_symlinks=False):
+        return False
+    # A retry may have used this ZIP after the original launch settled.
+    install = load_installation(root)
+    return _package_may_be_needed(install, work, returned=settled or record.get("returned") is True)
+
+
+def _prune_builds() -> None:
+    cutoff = time.time() - BUILD_RETENTION_SECONDS
+    try:
+        builds = contained(WORK_ROOT, "builds")
+        entries = list(builds.iterdir())
+    except FileNotFoundError:
+        return
+    except (ApplicationError, OSError) as error:
+        _warn(f"could not inspect cached builds in {WORK_ROOT}: {error}")
+        return
+    for work in entries:
+        if not BUILD_NAME.fullmatch(work.name):
+            continue
+        try:
+            status = work.lstat()
+            if (
+                status.st_mtime >= cutoff
+                or is_link_status(status)
+                or not stat.S_ISDIR(status.st_mode)
+            ):
+                continue
+            with exclusive(work, "build", create_root=False):
+                if _cached_handoff_may_be_pending(work):
+                    continue
+            # This directory name is private to the original build and is never reused.
+            _discard(work, within=builds)
+        except ApplicationLockBusyError, FileNotFoundError:
+            continue
+        except (ApplicationError, DeployError, OSError) as error:
+            _warn(f"could not check cached build {work}: {error}")
+
+
+def _run_update(install: Installation, archive: Path, *, handoff: Path | None) -> tuple[int, bool]:
+    launcher = install.root / "vBot.exe"
+    command = [str(launcher), "update", "--package", str(archive.resolve())]
+    env = os.environ.copy()
+    # Wait for the updater even when deploy runs inside an Agent's command.
+    env.pop("VBOT_UPDATE_HANDOFF", None)
+    # Outside the checkout, so its development defaults never reach the installation.
+    cwd = Path.home()
+    record = {"install": str(install.root), "returned": False}
+    try:
+        # Publish before spawning because the updater can outlive this process.
+        if handoff is not None:
+            write_json(handoff, record)
+        process = subprocess.Popen(command, cwd=cwd, env=env)
+    except OSError as error:
+        if handoff is not None:
+            try:
+                write_json(handoff, {**record, "settled": True})
+            except OSError as cleanup_error:
+                _warn(f"could not settle the unstarted update record at {handoff}: {cleanup_error}")
+        raise DeployError(f"could not start the updater at {launcher}: {error}") from error
+
+    with process as updater:
+        exit_code = updater.wait()
+    if handoff is None:
+        return exit_code, False
+
+    try:
+        packages_needed = _package_may_be_needed(install, handoff.parent, returned=True)
+    except (ApplicationError, OSError) as error:
+        _warn(f"could not check the installed updater's package use: {error}")
+        packages_needed = True
+    try:
+        write_json(handoff, {**record, "returned": True, "settled": not packages_needed})
+    except OSError as error:
+        _warn(f"could not settle the cached update record at {handoff}: {error}")
+    return exit_code, packages_needed
+
+
 def deploy(install_root: Path, *, keep_build: bool) -> int:
     started = time.monotonic()
 
@@ -173,6 +294,7 @@ def deploy(install_root: Path, *, keep_build: bool) -> int:
     version = str(project["project"]["version"])
     target = version_id(version, revision)
     active = install.version()
+    _prune_builds()
     if target == active.name:
         _check_activation(install, target)
         step(f"{target} is already the active version of {install.root}")
@@ -189,70 +311,71 @@ def deploy(install_root: Path, *, keep_build: bool) -> int:
         active_protocol = manifest.get("split_package_protocol")
         split = type(active_protocol) is int and active_protocol == SPLIT_PACKAGE_PROTOCOL
 
-    WORK_ROOT.mkdir(parents=True, exist_ok=True)
-    work = Path(tempfile.mkdtemp(prefix=f"{revision[:12]}-", dir=WORK_ROOT))
-    source = work / "source"
-    output = work / "build"
-    step(f"Exporting {revision[:12]} into {work}")
-    _export_revision(revision, source)
-    if install.install_shape != "desktop-client":
-        step("Building the WebUI")
-        _build_webui(source)
-    name = package_name(install.install_shape, PLATFORM)
-    command: list[str | Path] = [
-        sys.executable,
-        source / "scripts" / "build_windows.py",
-        "--source",
-        source,
-        "--runtime",
-        sys.base_prefix,
-        "--output",
-        output,
-        "--shape",
-        install.install_shape,
-        "--version",
-        version,
-        "--revision",
-        revision,
-        # The exported source has no Git history to read it from.
-        "--committed-at",
-        _git("show", "-s", "--format=%cI", revision).strip(),
-        "--channel",
-        "main",
-        "--runtime-cache",
-        RUNTIME_CACHE,
-    ]
-    if split:
-        command.append("--update-parts-only")
-        name = part_name(name, "app")
-    archive = output / "artifacts" / name
-    step(f"Building the {install.install_shape} {'split ' if split else ''}package {target}")
-    _run(command, cwd=source)
+    destination = contained(WORK_ROOT, "kept" if keep_build else "builds")
+    destination.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix=f"{revision[:12]}-", dir=destination))
+    with exclusive(work, "build"):
+        source = work / "source"
+        output = work / "build"
+        step(f"Exporting {revision[:12]} into {work}")
+        _export_revision(revision, source)
+        if install.install_shape != "desktop-client":
+            step("Building the WebUI")
+            _build_webui(source)
+        name = package_name(install.install_shape, PLATFORM)
+        command: list[str | Path] = [
+            sys.executable,
+            source / "scripts" / "build_windows.py",
+            "--source",
+            source,
+            "--runtime",
+            sys.base_prefix,
+            "--output",
+            output,
+            "--shape",
+            install.install_shape,
+            "--version",
+            version,
+            "--revision",
+            revision,
+            # The exported source has no Git history to read it from.
+            "--committed-at",
+            _git("show", "-s", "--format=%cI", revision).strip(),
+            "--channel",
+            "main",
+            "--runtime-cache",
+            RUNTIME_CACHE,
+        ]
+        if split:
+            command.append("--update-parts-only")
+            name = part_name(name, "app")
+        archive = output / "artifacts" / name
+        step(f"Building the {install.install_shape} {'split ' if split else ''}package {target}")
+        _run(command, cwd=source)
+        handoff = None if keep_build else work / "update.json"
+        if handoff is not None:
+            # The archive can be retried even if this invocation fails before launching.
+            write_json(handoff, {"install": str(install.root), "settled": True})
+            _discard(source, within=work)
+            _discard(output / PLATFORM, within=work)
 
-    step(f"Installing into {install.root}")
-    warning = confinement_warning()
-    if warning:
-        print(f"deploy_local: warning: {warning}", file=sys.stderr, flush=True)
-    # Keep both archives available until the updater has finished using them.
-    env = os.environ.copy()
-    env.pop("VBOT_UPDATE_HANDOFF", None)
-    # Outside the checkout, so nothing of the development checkout applies to the installation.
-    result = subprocess.run(
-        [str(install.root / "vBot.exe"), "update", "--package", str(archive)],
-        cwd=Path.home(),
-        check=False,
-        env=env,
-    )
-    if result.returncode != 0:
-        step(f"Update failed with exit code {result.returncode}; build kept in {work}")
-        return result.returncode
-    if install.version().name != target:
-        raise DeployError(
-            f"The update returned success but {target} is not active; build kept in {work}"
-        )
-    _check_activation(install, target)
-    if not keep_build:
-        shutil.rmtree(work)
+        step(f"Installing into {install.root}")
+        warning = confinement_warning()
+        if warning:
+            _warn(warning)
+        exit_code, packages_needed = _run_update(install, archive, handoff=handoff)
+        if exit_code != 0:
+            step(f"Update failed with exit code {exit_code}; build kept in {work}")
+            return exit_code
+        if install.version().name != target:
+            raise DeployError(
+                f"The update returned success but {target} is not active; build kept in {work}"
+            )
+        _check_activation(install, target)
+    if keep_build or packages_needed:
+        step(f"Build kept in {work}")
+    else:
+        _discard(work, within=destination)
     step(f"Installed {target}")
     return 0
 
@@ -268,7 +391,7 @@ def parser() -> argparse.ArgumentParser:
     value.add_argument(
         "--keep-build",
         action="store_true",
-        help=f"Keep the export and package files in {WORK_ROOT}",
+        help=f"Keep this build in {WORK_ROOT / 'kept'} and report its path",
     )
     return value
 

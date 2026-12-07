@@ -20,6 +20,7 @@
   import {
     effortOptionsForReasoning,
     effortForReasoning,
+    inheritedEffortForReasoning,
     reasoningForModelValue,
   } from '@vbot/extension-sdk/lib/agentForm.js';
   import { participantCount } from './pagePresentation.js';
@@ -62,7 +63,7 @@
   // row's Model like a request would be. That level is the option marked
   // "(default)"; its value '' keeps the row following the shared default.
   function defaultEffort(model) {
-    return effortForReasoning(
+    return inheritedEffortForReasoning(
       catalog.agent_defaults?.thinking_effort ?? '',
       reasoningForModelValue(model, models),
     );

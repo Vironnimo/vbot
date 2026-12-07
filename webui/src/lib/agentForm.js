@@ -32,9 +32,8 @@ export const AGENT_MEMORY_PROMPT_MODES = Object.freeze([
   DEFAULT_AGENT_MEMORY_PROMPT_MODE,
 ]);
 
-// The full thinking-effort ladder, empty first for the inherit option. Shared by
-// the editor and the create modal so both offer the same ordered set (each then
-// narrows it to the selected model's published reasoning ladder).
+// The accepted thinking-effort levels, ordered from off to highest. Pickers
+// narrow this ladder to the Model's capabilities and represent inheritance separately.
 export const THINKING_EFFORT_OPTIONS = Object.freeze([
   'none',
   'minimal',
@@ -259,9 +258,8 @@ export function samplingRecommendationsForModelValue(modelValue, models) {
 // No catalog info (unknown/custom model) or no published ladder keeps the full
 // ladder — the adapter applies a provider-specific floor the UI cannot see, so
 // it must not hide options that may be valid. A model with a published ladder
-// shows only its possible efforts: "none" (reasoning off) always applies; the rest are exactly the model's levels, kept in
-// canonical order so the dropdown reads consistently. A model whose reasoning
-// is mandatory cannot turn it off, so it never offers "none".
+// shows its published levels in canonical order, including "none" (off)
+// when reasoning is optional.
 export function effortOptionsForReasoning(reasoning) {
   const levels = Array.isArray(reasoning?.levels) ? reasoning.levels : [];
   const offered =
@@ -299,6 +297,19 @@ export function effortForReasoning(effort, reasoning) {
     }
   }
   return nearest;
+}
+
+// Resolve an inherited level for display. A mandatory Model's "none" default
+// is shown as its lowest offered level, following the usual wire fallback.
+export function inheritedEffortForReasoning(effort, reasoning) {
+  if (
+    effort === 'none' &&
+    reasoning?.mandatory === true &&
+    reasoning.supported !== false
+  ) {
+    return effortOptionsForReasoning(reasoning)[0] ?? '';
+  }
+  return effortForReasoning(effort, reasoning);
 }
 
 function normalizeValues(values = {}) {

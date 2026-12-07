@@ -335,6 +335,15 @@ describe('SettingsLibrarianPanel', () => {
     await waitForCondition(() =>
       Boolean(document.getElementById('settings-librarian-model')),
     );
+    const passes = () => document.querySelector('[data-librarian-passes]');
+    expect(passes().open).toBe(false);
+    const toggled = new Promise((resolve) => {
+      passes().addEventListener('toggle', resolve, { once: true });
+    });
+    passes().querySelector('summary').click();
+    await toggled;
+    expect(passes().open).toBe(true);
+
     await openSearchableDropdown('settings-librarian-model');
     selectSearchableOption('settings-librarian-model', 'openai/gpt-5.2-mini');
     expect(coordinator.hasPending()).toBe(true);
@@ -346,6 +355,7 @@ describe('SettingsLibrarianPanel', () => {
     await waitForCondition(
       () => document.getElementById('settings-librarian-model') === null,
     );
+    expect(passes().open).toBe(true);
     expect(coordinator.hasPending()).toBe(false);
     finishLoad(LIBRARIAN);
     expect(await coordinator.flushPending()).toBe(true);
@@ -362,6 +372,7 @@ describe('SettingsLibrarianPanel', () => {
     await waitForCondition(() =>
       Boolean(document.getElementById('settings-librarian-model')),
     );
+    expect(passes().open).toBe(true);
     expect(coordinator.hasPending()).toBe(false);
   });
 

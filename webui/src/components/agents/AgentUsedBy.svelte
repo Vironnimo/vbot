@@ -23,12 +23,14 @@
         name: candidate.id,
         detailTitle: agentDisplayName(candidate, agents),
         allowed: subagentAllowedAgents(candidate.tools).includes(agent.id),
+        locked: saving,
       })),
   );
 
   function toggleHolder(id, allowed) {
     if (saving) return;
     return autosave.requestTransition(async () => {
+      if (saving) return;
       const holder = agents.find((candidate) => candidate.id === id);
       if (!holder) return;
       const next = subagentAllowedAgents(holder.tools).filter(
