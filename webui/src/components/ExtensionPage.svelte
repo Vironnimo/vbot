@@ -20,6 +20,7 @@
   import Banner from './ui/Banner.svelte';
   import Button from './ui/Button.svelte';
   import LazyContent from './ui/LazyContent.svelte';
+  import { holdOpenDialog } from './ui/modalFocus.js';
   import { createExtensionSessionEmbeds } from '$lib/extensionSessionEmbeds.svelte.js';
   import {
     sessionPresentations,
@@ -355,7 +356,8 @@
       context.releaseLayer = null;
       return;
     }
-    context.releaseLayer =
+    const releaseDialog = holdOpenDialog();
+    const releaseShellLayer =
       shell?.registerLayer({
         close: () => {
           // An unresponsive frame can cover the shell with its embedded dialog.
@@ -372,6 +374,10 @@
           });
         },
       }) ?? (() => {});
+    context.releaseLayer = () => {
+      releaseShellLayer();
+      releaseDialog();
+    };
   }
 
   function invalidateContext(reason) {

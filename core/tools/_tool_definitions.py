@@ -163,7 +163,10 @@ class Tool:
     # Tool names its source, or a tuple of sources it follows while any is active.
     activation: str = TOOL_ACTIVATION_CONFIGURABLE
     activation_source: str | tuple[str, ...] | None = None
-    requires_opt_in: bool = False
+    # Whether the Tool needed an explicit grant before an All-mode policy
+    # covered every Tool. Only the one-time migration of All-mode policies reads
+    # it (core/tools/known_tools.py); it grants and withholds nothing.
+    legacy_opt_in: bool = False
     # Stable machine-readable preconditions. Runtime readiness and Chat route
     # availability remain separate live projections.
     constraints: tuple[str, ...] = ()
@@ -279,12 +282,8 @@ class Tool:
         )
         if self.activation not in TOOL_ACTIVATION_KINDS:
             raise ValueError(f"Unsupported Tool activation: {self.activation}")
-        if not isinstance(self.requires_opt_in, bool):
-            raise ValueError("requires_opt_in must be a boolean")
-        if self.requires_opt_in and (
-            self.internal or self.session_scoped or self.activation != TOOL_ACTIVATION_CONFIGURABLE
-        ):
-            raise ValueError("Only configurable, non-internal Tools can require opt-in")
+        if not isinstance(self.legacy_opt_in, bool):
+            raise ValueError("legacy_opt_in must be a boolean")
         if self.activation == TOOL_ACTIVATION_FOLLOWS:
             if not self.activation_source:
                 raise ValueError("A followed Tool requires activation_source")

@@ -25,6 +25,7 @@ from core.permissions import (
 from core.projects import ProjectNotFoundError
 from core.prompts import INLINE_FILE_MAX_BYTES, load_bundled_default_layout
 from core.runs import RunAdmissionBlockedError
+from core.runtime._new_tools import apply_new_tools, new_tools_offer
 from core.settings import (
     ALLOWED_THINKING_EFFORTS,
     MAX_TEMPERATURE,
@@ -49,6 +50,7 @@ from server.events import (
     RESOURCE_KIND_AGENTS,
     RESOURCE_KIND_CHANNELS,
     RESOURCE_KIND_CRON,
+    RESOURCE_KIND_NEW_TOOLS,
     RESOURCE_KIND_SESSIONS,
 )
 from server.rpc._permission_profiles import (
@@ -449,6 +451,54 @@ async def _apply_access_defaults_guarded(state: Any, params: JsonObject) -> Json
             ",".join(updated_ids),
         )
     return {"updated": updated_ids, "unchanged": unchanged_ids}
+
+
+async def _new_tools(state: Any, params: JsonObject) -> JsonObject:
+    """Return the Tools not offered yet and the Agents the user can give them to."""
+    _reject_unsupported(params, frozenset(), "agent.new_tools")
+
+    def read() -> JsonObject:
+        tools, agents = new_tools_offer(state.runtime)
+        return {
+            "tools": [
+                {
+                    "name": tool.name,
+                    "description": tool.description,
+                    "family_label": getattr(tool, "family_label", None),
+                    "extension": getattr(tool, "extension", None),
+                }
+                for tool in tools
+            ],
+            "agents": agents,
+        }
+
+    return await _run_agent_operation(state, read)
+
+
+async def _apply_new_tools(state: Any, params: JsonObject) -> JsonObject:
+    """Give the new Tools to exactly the chosen Agents and mark them offered."""
+    if current_principal() is None:
+        raise RpcError(
+            ACCESS_DENIED, "Deciding about new Tools requires a request from a signed-in client"
+        )
+    return await _apply_new_tools_guarded(state, params)
+
+
+@_guard_agent_lifecycle
+async def _apply_new_tools_guarded(state: Any, params: JsonObject) -> JsonObject:
+    _reject_unsupported(params, frozenset({"tools", "agent_ids"}), "agent.apply_new_tools")
+    tools = _validate_string_list("tools", params.get("tools"))
+    if not tools:
+        raise RpcError(RPC_ERROR_INVALID_REQUEST, "params.tools must not be empty")
+    agent_ids = _validate_string_list("agent_ids", params.get("agent_ids", []))
+    updated_ids, changed = await _run_agent_operation(
+        state, apply_new_tools, state.runtime, tools, agent_ids
+    )
+    if updated_ids:
+        publish_resource_changed(state, RESOURCE_KIND_AGENTS)
+    if changed:
+        publish_resource_changed(state, RESOURCE_KIND_NEW_TOOLS)
+    return {"updated": updated_ids}
 
 
 @_guard_agent_lifecycle
@@ -875,6 +925,8 @@ def method_handlers() -> dict[str, RpcMethodHandler]:
         "agent.create": guard_profile_assignment(_create_agent),
         "agent.update": guard_profile_assignment(_update_agent),
         "agent.apply_access_defaults": _apply_access_defaults,
+        "agent.new_tools": _new_tools,
+        "agent.apply_new_tools": _apply_new_tools,
         "agent.rename": _rename_agent,
         "agent.delete": _delete_agent,
     }

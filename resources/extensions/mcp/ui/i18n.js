@@ -198,17 +198,6 @@ export default Object.freeze({
   'mcp.catalogSignInTimedOut': 'The sign-in was not completed in time.',
   'mcp.catalogSignInFailed': 'The sign-in failed.',
   'mcp.catalogRetrySignIn': 'Try again',
-  'mcp.catalogSignedIn': 'Signed in to {name}.',
-  'mcp.catalogAdded': 'Added {name}.',
-  'mcp.catalogGrantTitle': 'Choose Agents for {name}',
-  'mcp.catalogGrantHelp':
-    "Choose the Agents that may use {name}. No Agent can use it until you allow it here or in the Agent's Tool settings.",
-  'mcp.catalogNoAgents':
-    'There are no Agents yet. Once you create one, enable this connection in its Tool settings.',
-  'mcp.catalogHasAccess': 'Has access',
-  'mcp.catalogUsesOther': 'Already uses {ids}',
-  'mcp.catalogSkip': 'Skip',
-  'mcp.catalogGrant': 'Allow access',
   'mcp.signIn': 'Sign in',
   'mcp.signInFor': 'Sign in to {name}',
   'mcp.quickFill': 'Command line or URL (optional)',

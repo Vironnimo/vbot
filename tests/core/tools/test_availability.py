@@ -286,27 +286,25 @@ def test_memory_activation_is_independent_of_selected_direct_tools(
 
 
 @pytest.mark.parametrize(
-    ("mode", "granted", "denied", "active"),
+    ("mode", "denied", "active"),
     [
-        pytest.param("all", True, False, True, id="granted-in-all"),
-        pytest.param("selected", True, False, True, id="granted-and-selected"),
-        pytest.param("all", False, False, False, id="all-mode-is-no-grant"),
-        pytest.param("selected", False, False, False, id="selection-is-no-grant"),
-        pytest.param("all", True, True, False, id="denial-wins"),
-        pytest.param("none", True, False, False, id="none-wins"),
+        pytest.param("all", False, True, id="all-means-every-tool"),
+        pytest.param("selected", False, True, id="selected"),
+        pytest.param("all", True, False, id="denial-wins"),
+        pytest.param("none", False, False, id="none-wins"),
     ],
 )
-def test_opt_in_tool_needs_an_explicit_grant(
-    mode: str, granted: bool, denied: bool, active: bool
+def test_all_mode_covers_extension_tools_and_their_followers(
+    mode: str, denied: bool, active: bool
 ) -> None:
+    # A Tool that earlier needed an explicit grant is an ordinary Tool now.
     tools = _catalog(
-        ("computer", {"requires_opt_in": True}),
+        ("computer", {"legacy_opt_in": True}),
         ("computer_read", {"activation": "follows", "activation_source": "computer"}),
     )
     policy = ToolAccess(
         mode=mode,
         allowed=("computer",) if mode == "selected" else (),
-        granted=("computer",) if granted else (),
         denied=("computer",) if denied else (),
     )
 

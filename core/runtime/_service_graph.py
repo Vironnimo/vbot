@@ -87,6 +87,7 @@ from core.tools import (
     UpdateHandoffs,
 )
 from core.tools.command_manager import CommandManager
+from core.tools.known_tools import KnownTools
 from core.tools.live import LiveToolHosts
 from core.tools.portal_registry import PortalRegistry
 from core.tools.scratch_areas import ScratchAreas
@@ -147,6 +148,7 @@ class RuntimeServiceGraph:
         self._web_http_transports: ProviderHTTPTransports | None = None
         self._agents: AgentStore | None = None
         self._tools: ToolRegistry | None = None
+        self._known_tools: KnownTools | None = None
         self._memory_service: MemoryService | None = None
         self._file_state: FileReadState | None = None
         self._update_handoffs: UpdateHandoffs | None = None

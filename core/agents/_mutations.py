@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import shutil
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -514,6 +514,40 @@ class AgentMutations:
                 updated_ids.append(agent.id)
                 results.append(_apply_defaults(updated, defaults))
             return updated_ids, unchanged_ids, results
+
+    def adjust_tool_access(
+        self,
+        adjust: Callable[[ToolAccess], ToolAccess],
+        *,
+        agent_ids: Sequence[str] | None = None,
+        include_extension_owned: bool = False,
+    ) -> list[str]:
+        """Rewrite the Tool policy of the user's Agents; return the ids that changed.
+
+        ``adjust`` maps each Agent's stored policy to its new one. Built-in
+        Agents are never touched, Extension-owned ones only when included;
+        ``agent_ids`` limits the change to these Agents.
+        """
+        with self._owner._change():
+            wanted = set(agent_ids) if agent_ids is not None else None
+            updated: list[str] = []
+            now = utc_now_timestamp()
+            for listed in self._owner.list():
+                if wanted is not None and listed.id not in wanted:
+                    continue
+                agent = self._owner._load_verified_agent(self._owner._require_agent_path(listed.id))
+                if agent.builtin is not None:
+                    continue
+                if agent.extension_owner is not None and not include_extension_owned:
+                    continue
+                next_tool_access = adjust(agent.tool_access)
+                if next_tool_access == agent.tool_access:
+                    continue
+                self._owner._write_agent(
+                    replace(agent, tool_access=next_tool_access, updated_at=now)
+                )
+                updated.append(agent.id)
+            return updated
 
     def restore_update(self, previous_agent: Agent, result: AgentUpdateResult) -> None:
         """Compensate a completed update during a larger coordinated operation."""

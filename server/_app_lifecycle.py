@@ -32,6 +32,7 @@ from server.events import (
     RESOURCE_KIND_CRON,
     RESOURCE_KIND_EXTENSIONS,
     RESOURCE_KIND_MODELS,
+    RESOURCE_KIND_NEW_TOOLS,
     RESOURCE_KIND_PORTALS,
     RESOURCE_KIND_SKILLS,
     RESOURCE_KIND_TERMINALS,
@@ -93,6 +94,9 @@ def _initialize_app_state(
                 "revision": revision,
             },
         )
+    )
+    runtime.set_new_tools_publisher(
+        lambda: publish_resource_changed(app.state, RESOURCE_KIND_NEW_TOOLS)
     )
     app.state.usage_unsubscribe = runtime.provider_usage.subscribe_observations(
         lambda observation: app.state.event_bus.publish(PROVIDER_USAGE_OBSERVED_EVENT, observation)

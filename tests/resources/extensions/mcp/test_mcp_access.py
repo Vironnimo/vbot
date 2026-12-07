@@ -1,4 +1,4 @@
-"""MCP connections use the shared Tool opt-in, including temporary Agents."""
+"""MCP connections follow the shared Tool access policy, including temporary Agents."""
 
 import asyncio
 from dataclasses import replace
@@ -20,21 +20,20 @@ from tests.resources.extensions.mcp.mcp_test_support import (
     targets,
 )
 
-_GRANTED = ("mcp_example",)
+_CONNECTION = ("mcp_example",)
 
 
-# The mode, grant and denial combinations themselves are core Tool access rules
+# The mode and denial combinations themselves are core Tool access rules
 # (tests/core/tools/test_availability.py); these rows check that the connection Tool
-# is an opt-in Tool whose remote Tools follow it, for ordinary and temporary Agents.
+# is an ordinary Tool whose remote Tools follow it, for ordinary and temporary Agents.
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("agent_id", "project_id", "policy", "enabled"),
     [
-        ("alice", None, ToolAccess(), False),
-        ("alice", None, ToolAccess(mode="selected", allowed=_GRANTED), False),
-        ("alice", "studio", ToolAccess(granted=_GRANTED), True),
-        ("tmp_peer", None, ToolAccess(mode="selected", allowed=_GRANTED, granted=_GRANTED), True),
-        ("alice", None, ToolAccess(granted=_GRANTED, denied=_GRANTED), False),
+        ("alice", "studio", ToolAccess(), True),
+        ("alice", None, ToolAccess(mode="selected", allowed=("read",)), False),
+        ("tmp_peer", None, ToolAccess(mode="selected", allowed=_CONNECTION), True),
+        ("alice", None, ToolAccess(denied=_CONNECTION), False),
     ],
 )
 async def test_connection_policy_controls_definitions_and_real_dispatch(
@@ -64,10 +63,12 @@ async def test_connection_policy_controls_definitions_and_real_dispatch(
 
 
 @pytest.mark.asyncio
-async def test_tools_published_later_follow_the_grant_and_explicit_denials_win(context_service):
+async def test_tools_published_later_follow_the_connection_and_explicit_denials_win(
+    context_service,
+):
     service, registry, runner, calls = context_service
     denied = remote_tool_name("example", "denied")
-    policy = ToolAccess(mode="selected", allowed=_GRANTED, granted=_GRANTED, denied=(denied,))
+    policy = ToolAccess(mode="selected", allowed=_CONNECTION, denied=(denied,))
 
     service._publish(
         runner,
@@ -88,7 +89,7 @@ async def test_tools_published_later_follow_the_grant_and_explicit_denials_win(c
 async def test_direct_remote_dispatch_rechecks_revoked_parent(context_service, host):
     service, registry, runner, calls = context_service
     stale_allowed = allowed_tools(registry, host)
-    host.resolve_agent(None, "alice").tool_access = ToolAccess()
+    host.resolve_agent(None, "alice").tool_access = ToolAccess(mode="none")
     result = await registry.dispatch(
         replace(context(host), tool_name=remote_tool_name("example", "inspect")),
         {"value": "sentinel"},
@@ -217,12 +218,14 @@ async def test_connection_gone_before_any_effect_names_what_the_user_can_do(
 
 
 @pytest.mark.asyncio
-async def test_same_name_in_other_project_does_not_inherit_opt_in(context_service, host):
+async def test_same_name_in_other_project_does_not_inherit_access(context_service, host):
     service, registry, runner, calls = context_service
-    granted = host.resolve_agent(None, "alice")
-    blocked = SimpleNamespace(tool_access=ToolAccess(), memory_prompt_mode="off", workspace="")
+    allowed = host.resolve_agent(None, "alice")
+    blocked = SimpleNamespace(
+        tool_access=ToolAccess(mode="none"), memory_prompt_mode="off", workspace=""
+    )
     service.host = replace(
-        host, resolve_tool_agent=lambda ctx: granted if ctx.project_id is None else blocked
+        host, resolve_tool_agent=lambda ctx: allowed if ctx.project_id is None else blocked
     )
 
     own = await dispatch(registry, host, {"action": "search"})
@@ -275,7 +278,7 @@ async def test_queued_call_rechecks_access_before_remote_effect(
             second = call("second")
             while runner._queue.empty():
                 await asyncio.sleep(0)
-            host.resolve_agent(None, "alice").tool_access = ToolAccess()
+            host.resolve_agent(None, "alice").tool_access = ToolAccess(mode="none")
             release.set()
             assert (await first)["content"][0]["text"] == "first"
             with pytest.raises(InvocationNotSentError) as denied:

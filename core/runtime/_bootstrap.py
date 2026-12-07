@@ -106,6 +106,7 @@ from core.runtime._configuration import (
     _provider_connection_enabled_overrides,
     _resolve_resources_path,
 )
+from core.runtime._new_tools import attach_known_tools
 from core.runtime._prompt_blocks import (
     _collect_prompt_block_definitions,
     _loaded_extension_names,
@@ -693,7 +694,8 @@ def bootstrap(runtime: Runtime, *, defer_background: bool = False) -> None:
         # completes.
         agents = runtime._agents
         agents.migrate_inherited_access()
-        agents.ensure_bootstrap()
+        # Only an instance that existed before keeps its earlier Tool access.
+        fresh_instance = agents.ensure_bootstrap() is not None
         agents.ensure_builtin_agents()
         runtime._recall = RecallIntegration(
             storage=runtime._storage,
@@ -1154,6 +1156,9 @@ def bootstrap(runtime: Runtime, *, defer_background: bool = False) -> None:
         # before SystemPromptManager consumes the registry.
         if runtime._extensions is not None:
             runtime._extensions.apply_tools(runtime._tools)
+        # Safe startup loads no Extension, so it would offer their Tools as new.
+        if runtime.safe_startup_mode is None:
+            runtime._known_tools = attach_known_tools(runtime, fresh_instance=fresh_instance)
         runtime._system_prompts = SystemPromptManager(
             runtime._storage,
             runtime._tools,

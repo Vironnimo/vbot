@@ -699,7 +699,7 @@ def test_a_restricted_member_cannot_write_a_definition_that_would_replace_its_ow
         pytest.param("none", ToolAccess(mode="none", granted=("analyze_image",)), (), id="none"),
     ],
 )
-def test_opt_in_grant_survives_project_resolution_and_reset(
+def test_tool_grant_survives_project_resolution_and_reset(
     agents: AgentStore,
     projects: ProjectStore,
     repo: Path,
@@ -707,9 +707,9 @@ def test_opt_in_grant_survives_project_resolution_and_reset(
     granted_access: ToolAccess,
     usable: tuple[str, ...],
 ) -> None:
-    # An opt-in Tool such as the image-analysis vision exception needs an explicit
-    # grant, which vBot's shipped default Tools never carry.
-    tools = [SimpleNamespace(name="analyze_image", requires_opt_in=True)]
+    # A grant such as the image-analysis vision exception is part of the policy,
+    # which vBot's shipped default Tools never carry.
+    tools = [SimpleNamespace(name="analyze_image")]
     _write_agent(repo, "builder.md", model="openai/gpt-5.2")
     _project(projects, repo)
     resolver = _resolver(agents, projects, _openai_configured())

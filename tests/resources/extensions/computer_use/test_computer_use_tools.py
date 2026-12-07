@@ -41,10 +41,10 @@ def screenshot_id(context: ToolContext) -> str:
 pytestmark = pytest.mark.asyncio
 
 
-async def test_tools_register_as_one_opt_in_family_with_stop_control(computer: Harness) -> None:
+async def test_tools_register_as_one_family_with_stop_control(computer: Harness) -> None:
     for name in TOOLS:
         tool = computer.registry.get(name)
-        assert tool.requires_opt_in and not tool.parallel_safe
+        assert not tool.parallel_safe
         assert tool.open_input_schema and "additionalProperties" not in tool.parameters
         assert tool.family == "computer_use" and tool.extension == "computer_use"
     status = await computer.api.operations.invoke("control", {"action": "status"})
@@ -83,7 +83,7 @@ async def test_tools_register_as_one_opt_in_family_with_stop_control(computer: H
 async def test_agent_without_the_permission_never_reaches_the_desktop(
     computer: Harness, tool: str, arguments: dict
 ) -> None:
-    computer.agent.tool_access = ToolAccess(granted=tuple(name for name in TOOLS if name != tool))
+    computer.agent.tool_access = ToolAccess(denied=(tool,))
     context = computer.context_for(tool)
     result = await computer.call(tool, arguments, context)
     assert result["error"]["code"] == "tool_not_allowed"

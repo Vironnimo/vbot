@@ -35,7 +35,6 @@ const TOOLS = [
     name,
     family: 'live',
     activation: 'configurable',
-    requires_opt_in: true,
     constraints: ['live_call'],
   })),
 ];

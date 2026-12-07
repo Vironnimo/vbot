@@ -170,6 +170,8 @@ export {
   createAgent,
   updateAgent,
   applyAgentAccessDefaults,
+  listNewTools,
+  applyNewTools,
   validatePermissionRules,
   listPermissionProfiles,
   savePermissionProfile,

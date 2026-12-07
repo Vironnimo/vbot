@@ -84,14 +84,14 @@ Read these only when your task matches - not by default.
 - Changing discovery, manifests, `config_documents` validators, records, settings schemas, secret handling, visibility, enable/disable, startup/shutdown, the managed dependency site, or full reload, or bumping `API_VERSION` -> `extensions/management.md`
 - Changing owner-bound Services, Resources, subscriptions, execution groups, Decisions, notifications, prompt inspection, Session lifetime, receipts, Tool payloads, OAuth or Computer routing -> `extensions/host.md`
 - Changing how an Extension opens, migrates, snapshots, restores or unregisters its databases -> `extensions/databases.md`
-- Changing Computer Use, its opt-in Tools, the access mode and app approvals, screenshots and coordinates, the desktop target, or desktop input -> `extensions/computer-use.md`
+- Changing Computer Use, its Tools, the access mode and app approvals, screenshots and coordinates, the desktop target, or desktop input -> `extensions/computer-use.md`
 - Routing an Extension's native capability to the Session's Computer -> `computers.md`
 - Restoring the archived Browser Use Extension or locating its replacement -> `extensions/browser-use.md`
 - Changing Home Assistant's Tools, connection, wakeword commands, Decision matching, retries or security constraints -> `extensions/homeassistant.md`
 - Changing the bundled Shell Review Extension, its Decision policy, preview or execution-review integration -> `extensions/shell-review.md`
 - Changing the bundled KeePassXC Secret Source, its settings, unlock, keepassxc-cli calls, entry paths, field mapping, or entry creation -> `extensions/keepassxc.md`
 - Changing the bundled 1Password Secret Source, its service account token handling, op calls, vault and item mapping, error classification, or rate-limit caching -> `extensions/onepassword.md`
-- Changing the bundled MCP client, transports, Tool opt-ins, callbacks, media preservation, or protocol compatibility -> `extensions/mcp.md`
+- Changing the bundled MCP client, transports, callbacks, media preservation, or protocol compatibility -> `extensions/mcp.md`
 - Adding or changing an Extension-owned page or configuration editor -> `webui.md` and `webui/extension-pages.md`; editable settings, existing-record forms, and save/navigation behavior also require `webui/autosave.md`
 - Changing Swarm profiles, peer coordination, participant delivery/completion, or the Swarms page -> `extensions/swarm.md`
 - Changing Project Factories, Leader/Specialists, Jobs, triggers, Job Runs or the Software Factory Dashboard -> `extensions/factory.md`

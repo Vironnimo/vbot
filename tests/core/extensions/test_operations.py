@@ -68,6 +68,7 @@ def test_dynamic_followers_stay_with_their_owners_capability():
     registry.register(**declaration("other"), extension="other")
     operations = ExtensionOperations("example")
     operations.bind(registry)
+    # The opt-in marker of earlier API versions withholds nothing.
     parent = {**declaration("parent"), "requires_opt_in": True}
     follower = {
         **declaration("child"),
@@ -76,11 +77,12 @@ def test_dynamic_followers_stay_with_their_owners_capability():
     }
     # One live catalog can contain its parent and follower in either order.
     operations.replace_tools("connection", [follower, parent])
-    policy = ToolAccess(mode="selected", allowed=("parent",), granted=("parent",))
+    policy = ToolAccess(mode="selected", allowed=("parent",))
     assert set(resolve_tool_access(policy, registry.list_tools(), "always").allowed_tools) == {
         "parent",
         "child",
     }
+    assert registry.get("parent").legacy_opt_in
     previous = registry.list_tools()
     # Built-ins, foreign owners and absent parents cannot activate this Extension.
     for source in ("read", "other", "missing", ("parent", "read")):

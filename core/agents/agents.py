@@ -544,6 +544,18 @@ class AgentStore:
             allowed_skills=allowed_skills,
         )
 
+    def adjust_tool_access(
+        self,
+        adjust: Callable[[ToolAccess], ToolAccess],
+        *,
+        agent_ids: Sequence[str] | None = None,
+        include_extension_owned: bool = False,
+    ) -> builtins.list[str]:
+        """Rewrite the Tool policy of the user's Agents; return the ids that changed."""
+        return self._mutations.adjust_tool_access(
+            adjust, agent_ids=agent_ids, include_extension_owned=include_extension_owned
+        )
+
     def ensure_builtin_agents(self) -> None:
         """Create each built-in Agent that is missing.
 

@@ -241,9 +241,8 @@ def test_skipped_extension_tools_are_diagnosed_without_failing_the_extension(
 
 
 @pytest.mark.asyncio
-async def test_extension_opt_in_is_enforced_in_definitions_and_dispatch(tmp_path):
+async def test_extension_opt_in_marker_withholds_nothing(tmp_path):
     from core.tools.availability import ToolAccess, resolve_tool_access
-    from core.tools.tools import ToolNotAllowedError
 
     root = tmp_path / "extensions"
     source = tool_source("computer_test", "called")
@@ -251,24 +250,16 @@ async def test_extension_opt_in_is_enforced_in_definitions_and_dispatch(tmp_path
     write_extension(root, "opt_in", source)
     _registry, tools = _loaded_tools(root)
     tool = tools.get("computer_test")
-    assert tool.requires_opt_in
+    # Only the one-time migration of earlier access reads the marker.
+    assert tool.legacy_opt_in
     context = tool_context(tool.name, tmp_path)
     for policy in (ToolAccess(), ToolAccess(mode="selected", allowed=(tool.name,))):
         allowed = resolve_tool_access(policy, tools.list_tools(), "off").allowed_tools
-        assert tools.provider_definitions(allowed_tools=allowed) == []
-        assert tools.prompt_definitions(allowed_tools=allowed) == []
-        with pytest.raises(ToolNotAllowedError):
-            await tools.dispatch(context, {}, allowed_tools=allowed)
-    assert tools.provider_definitions() == []
-    with pytest.raises(ToolNotAllowedError):
-        await tools.dispatch(context, {})
-    allowed = resolve_tool_access(
-        ToolAccess(granted=(tool.name,)), tools.list_tools(), "off"
-    ).allowed_tools
-    assert [
-        definition["name"] for definition in tools.provider_definitions(allowed_tools=allowed)
-    ] == [tool.name]
-    assert (await tools.dispatch(context, {}, allowed_tools=allowed))["data"]["marker"] == "called"
+        assert [item["name"] for item in tools.provider_definitions(allowed_tools=allowed)] == [
+            tool.name
+        ]
+        result = await tools.dispatch(context, {}, allowed_tools=allowed)
+        assert result["data"]["marker"] == "called"
 
 
 # --- Commands ----------------------------------------------------------------

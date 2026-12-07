@@ -209,7 +209,6 @@
   {#if mode === 'selected'}
     <ToolCatalogEditor
       items={catalog}
-      showAccessFact={false}
       onToggle={(tool, enabled) => toggleTools([tool], enabled)}
       onToggleGroup={toggleTools}
     />

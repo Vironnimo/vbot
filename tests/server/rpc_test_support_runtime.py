@@ -784,6 +784,9 @@ class StubRuntime:
     ) -> None:
         self._extension_notification_publisher = publisher
 
+    def set_new_tools_publisher(self, publisher: Callable[[], None] | None) -> None:
+        self._new_tools_publisher = publisher
+
     async def maybe_refresh_local_catalogs(self, *, force: bool = False) -> None:
         return None
 

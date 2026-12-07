@@ -11,6 +11,7 @@ import pytest
 from core.permissions import PermissionBoundary
 from core.tools import ToolCall, ToolExecutor, ToolRegistry, tool_success
 from core.tools._tool_context import ToolContext
+from core.tools.availability import ToolAccess, resolve_tool_access
 from core.tools.live import LIVE_TOOL_NAMES, MAX_LIVE_TEXT_CHARS, LiveToolHosts, register_live_tools
 from tests.core.tools.tools_test_support import (
     dispatch_as_executor,
@@ -55,13 +56,17 @@ async def _run(registry: ToolRegistry, name: str, session_id: str, arguments: An
     return await result if inspect.isawaitable(result) else result
 
 
-def test_live_tools_need_an_opt_in_and_a_live_call_policy() -> None:
+def test_live_tools_need_a_live_call_policy() -> None:
     registry, _hosts = _registry()
 
     for name in (*LIVE_TOOL_NAMES, "vbot_request"):
         tool = registry.get(name)
-        assert tool.requires_opt_in
         assert tool.constraints == ("live_call",)
+        # An All-mode policy without the Live call flag never gets them.
+        assert (
+            name
+            not in resolve_tool_access(ToolAccess(), registry.list_tools(), "off").allowed_tools
+        )
     # Only the Live voice Agent's call adds vbot_request; Settings never lists it.
     assert not registry.get("vbot_request").catalog_visible
 

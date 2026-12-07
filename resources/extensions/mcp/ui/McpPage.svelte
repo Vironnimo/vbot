@@ -11,7 +11,6 @@
   let { bridgeClient = null } = $props();
   const client = untrack(() => bridgeClient ?? createExtensionPageClient());
   let ready = $state(false);
-  let agentsRefreshToken = $state(0);
   provideNavigation({ registerLayer: client.registerLayer });
 
   function applyContext(context) {
@@ -29,14 +28,9 @@
 
   onMount(() => {
     const stopContext = client.onContext(applyContext);
-    const stopChanges = client.onInvalidation((event) => {
-      if (!event.change || event.change.resource === 'agents')
-        agentsRefreshToken += 1;
-    });
     applyContext(client.context);
     return () => {
       stopContext();
-      stopChanges();
       client.dispose();
     };
   });
@@ -45,6 +39,6 @@
 <svelte:head><title>{t('mcp.title')}</title></svelte:head>
 <EmbeddedSettingsPage {client}>
   {#if ready}
-    <SettingsMcpPanel {client} {subscribeInvalidations} {agentsRefreshToken} />
+    <SettingsMcpPanel {client} {subscribeInvalidations} />
   {/if}
 </EmbeddedSettingsPage>

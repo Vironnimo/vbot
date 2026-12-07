@@ -139,7 +139,7 @@ _LIVE_TOOL_DISPLAY = ToolDisplay(
 
 
 def register_live_tools(registry: ToolRegistry, hosts: LiveToolHosts) -> None:
-    """Register the Live Tools and ``vbot_request``; Agents must opt in to them."""
+    """Register the Live Tools and ``vbot_request``; only the Live Agents can have them."""
     for definition in live_tool_definitions():
         registry.register(
             definition["name"],
@@ -150,7 +150,6 @@ def register_live_tools(registry: ToolRegistry, hosts: LiveToolHosts) -> None:
             family=LIVE_TOOL_FAMILY,
             display=_LIVE_TOOL_DISPLAY,
             result_schema={"type": "object"},
-            requires_opt_in=True,
             constraints=(TOOL_CONSTRAINT_LIVE_CALL,),
             open_input_schema=True,
             handler_validates_arguments=True,
@@ -166,7 +165,6 @@ def register_live_tools(registry: ToolRegistry, hosts: LiveToolHosts) -> None:
         family=LIVE_TOOL_FAMILY,
         display=ToolDisplay(primary_candidates=(ToolDisplayField("request", quote=True),)),
         result_schema={"type": "object", "required": ["content"]},
-        requires_opt_in=True,
         catalog_visible=False,
         constraints=(TOOL_CONSTRAINT_LIVE_CALL,),
         open_input_schema=True,

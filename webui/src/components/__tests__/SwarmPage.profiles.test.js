@@ -370,7 +370,6 @@ describe('Swarm profile settings', () => {
     expect(saved.tool_access).toEqual({
       mode: 'selected',
       allowed: ['browser', 'read', 'write'],
-      granted: ['browser'],
     });
     expect(saved.instructions).toBe('test-owned instruction body');
     expect(saved.slug).toBe('research');

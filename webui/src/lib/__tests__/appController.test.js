@@ -857,6 +857,7 @@ describe('App controller', () => {
     ['skills', ['skills', 'commands']],
     ['archive', ['archive']],
     ['agents', []],
+    ['new_tools', ['newTools']],
     ['queue', []],
     ['data_store', ['credentials']],
     ['agent_secrets', ['agentSecrets']],

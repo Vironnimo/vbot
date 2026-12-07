@@ -201,12 +201,6 @@ def resolve_tool_access(
             and _constraints_allow(catalog[name], tool_access, workspace=workspace)
         }
 
-    # A Tool selection, also one an owner or the converter materialized, is never an opt-in.
-    active = {
-        name
-        for name in active
-        if not getattr(catalog[name], "requires_opt_in", False) or name in tool_access.granted
-    }
     requested_grants = set(session_tool_grants)
     for name, tool in catalog.items():
         activation = _activation_kind(tool)

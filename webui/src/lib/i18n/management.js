@@ -48,11 +48,8 @@ export default Object.freeze({
   'toolAccess.automatic': 'Automatic',
   'toolAccess.unavailable': 'Currently unavailable',
   'toolAccess.facts.source': 'Source',
-  'toolAccess.facts.access': 'Access',
   'toolAccess.source.builtIn': 'Built-in',
   'toolAccess.source.extension': 'Extension',
-  'toolAccess.access.explicit': 'Explicit permission; selecting grants it',
-  'toolAccess.access.selected': 'Allowed while selected',
   'agents.storageDetails': 'Workspace & advanced',
   'projects.advancedSection': 'Repository & advanced',
   'projects.defaultsSection': 'Defaults',
@@ -554,8 +551,6 @@ export default Object.freeze({
   'agents.form.contextCommandsPlaceholder': 'git status --short',
   'agents.form.fallbackModelsHelp':
     'Tried in order when the primary model fails or is unavailable. The first entry has the highest priority.',
-  'agents.form.modelDetailsAria': 'Model details',
-  'agents.form.thinkingSummary': 'Thinking: {effort}',
   'agents.form.fallbackNone': 'None',
   'agents.form.sampling': 'Sampling',
   'agents.form.samplingShared': 'Shared defaults',
@@ -951,7 +946,6 @@ export default Object.freeze({
     'Folders whose Skills this Project offers, inside or outside the repository. Drag them into priority order; the first active Skill of each name wins.',
   'projects.sources.skillsEmpty':
     'No Skill folder detected in this repository. Add one below.',
-  'projects.sources.selectionTitle': 'Skill selection',
   'projects.sources.addFolder': 'Add folder',
   'projects.sources.folderPlaceholder': 'Skill folder, e.g. .vbot/skills',
   'projects.sources.folderMissing': 'Folder not found',

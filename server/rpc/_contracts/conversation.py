@@ -1165,4 +1165,8 @@ SERVICE_EXCLUSIONS = {
     "agent.apply_access_defaults": (
         "Applying shared Tool and Skill defaults across Agents is an operator-only action."
     ),
+    "agent.new_tools": "The WebUI's New Tools dialog asks the user; accessor-only.",
+    "agent.apply_new_tools": (
+        "Records the user's decision which Agents get new Tools; an operator-only action."
+    ),
 }

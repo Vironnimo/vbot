@@ -6,7 +6,7 @@ This covers creating and changing a server Extension. Settings and enable/disabl
 
 Paths beginning with `core/`, `resources/` or `webui/` are relative to the `vbot_root` that `vbot home` prints on the server's computer.
 
-Contents: [Build and verify](#build-and-verify), [Install](#install-and-reload), [register(api)](#the-entry-point-registerapi), [Hooks](#hooks), [Tools](#tools), [Commands](#slash-commands), [Recall backends](#recall-backends), [Channel buttons](#channel-interaction-handlers), [Settings](#settings-schema), [Prompt blocks](#prompt-blocks), [Lifecycle](#lifecycle-startup-and-shutdown), [Config, logging, secrets](#config-and-logging), [Manifest and API versions](#manifest-extensionjson), [Managed operations](#managed-operations), [Triggers](#triggers), [Databases](#extension-databases), [Tool result payloads](#tool-result-payloads), [Tool summary](#tool-summary), [Tool changes in a Session](#tool-changes-in-a-session), [Explicit Tool permission](#explicit-tool-permission). Read only the sections the task needs.
+Contents: [Build and verify](#build-and-verify), [Install](#install-and-reload), [register(api)](#the-entry-point-registerapi), [Hooks](#hooks), [Tools](#tools), [Commands](#slash-commands), [Recall backends](#recall-backends), [Channel buttons](#channel-interaction-handlers), [Settings](#settings-schema), [Prompt blocks](#prompt-blocks), [Lifecycle](#lifecycle-startup-and-shutdown), [Config, logging, secrets](#config-and-logging), [Manifest and API versions](#manifest-extensionjson), [Managed operations](#managed-operations), [Triggers](#triggers), [Databases](#extension-databases), [Tool result payloads](#tool-result-payloads), [Tool summary](#tool-summary), [Tool changes in a Session](#tool-changes-in-a-session), [Tool permission](#tool-permission). Read only the sections the task needs.
 
 ## Build and verify
 
@@ -15,7 +15,7 @@ Contents: [Build and verify](#build-and-verify), [Install](#install-and-reload),
 3. Declare only the capabilities you need in `register(api)`. Acquire resources in startup and release them in shutdown. Put a workflow into a bundled Skill, standing instructions for the Model into a prompt block, and callable behavior into a Tool.
 4. Run `vbot extensions reload`, then set declared fields with `vbot extensions set <name> <field> ...`, secrets through `--stdin`. Done when `vbot extensions list` shows the Extension loaded with the intended capabilities and no diagnostics. A failure in any other Extension also makes `reload` fail.
 5. Test the real behavior and its failures in a disposable context: a Tool with valid and invalid input through the real Tool registry, checking its result envelope; a hook with affected and unaffected calls; a Command with its outcome and follow-up Run. Loading alone proves no behavior.
-6. Before a live call, check the intended Agent's access: its Tool policy, a Project's Tool ceiling, explicit opt-in grants and whether a bundled Skill is allowed. When the Extension owns resources or background work, check that reload and disable clean them up.
+6. Before a live call, check the intended Agent's access: its Tool policy, a Project's Tool ceiling and whether a bundled Skill is allowed. When the Extension owns resources or background work, check that reload and disable clean them up.
 
 | Template | Use when | Read/copy |
 |---|---|---|
@@ -465,6 +465,6 @@ An Agent that loads Tools on demand sees most Tools only as `name: summary` unti
 
 A Session keeps the Tool definitions it started with until its next Compaction. When your Tool changes, for example in a newly published live catalog, Sessions that already know it learn of the change only for the parts you list in `announce_changes`: `"description"`, `"parameters"` or `"parameters.<name>"`; vBot then sends them the new definition (API 14). Leave out changes your handler can explain when it is called, such as an option the current configuration does not support.
 
-## Explicit Tool permission
+## Tool permission
 
-`requires_opt_in=True` on `api.register_tool(...)`, or in a live Tool catalog, makes a configurable Tool need an explicit grant per Agent (API 5); not for internal or Session-scoped Tools. Grants live in the Agent's `tool_access.granted`: All mode does not grant them, selected mode needs the Tool in `allowed` and granted, and None and `denied` still win. A Project's Tool ceiling never implies a grant; grant it to a Project Agent through its Tool override. This is Tool authorization in vBot; it does not sandbox an Agent's shell or the Extension's own code. MCP connections use the same opt-in.
+An Agent whose Tool access covers all Tools has a configurable Tool as soon as it registers; selected mode needs it in `allowed`, and None and `denied` still win. The first time a Tool appears, the WebUI asks the user once which Agents keep it. A Project's Tool ceiling never enables a Tool; enable it for a Project Agent through its Tool override. This is Tool authorization in vBot; it does not sandbox an Agent's shell or the Extension's own code. `requires_opt_in` (API 5) has no effect on access; leave it out of a new Tool.

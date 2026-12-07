@@ -172,11 +172,7 @@ function createBridge(initialProfile = profile, detail = swarm) {
               capabilities: { tools: true, reasoning: { supported: false } },
             },
           ],
-          tools: [
-            { name: 'read' },
-            { name: 'write' },
-            { name: 'browser', requires_opt_in: true },
-          ],
+          tools: [{ name: 'read' }, { name: 'write' }, { name: 'browser' }],
           agent_defaults: {
             tool_access: { mode: 'selected', allowed: ['read'] },
             allowed_skills: ['*'],

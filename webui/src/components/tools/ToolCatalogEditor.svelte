@@ -19,7 +19,6 @@
     toggleLabel = (tool) => tool.name,
     summaryLabel = (enabled, total) =>
       t('toolAccess.selectionCount', { enabled, total }),
-    showAccessFact = true,
     toolbar,
     details,
     rowAction,
@@ -97,14 +96,9 @@
     return null;
   }
   // Facts every Tool card states: who provides the Tool (built in, or the
-  // id of its Extension) and how access to it works.
+  // id of its Extension).
   function toolExtension(tool) {
     return typeof tool.extension === 'string' ? tool.extension : '';
-  }
-  function toolAccessFact(tool) {
-    if (tool.automatic) return t('toolAccess.automatic');
-    if (tool.requires_opt_in) return t('toolAccess.access.explicit');
-    return t('toolAccess.access.selected');
   }
   function familyUnavailable(group) {
     return group.members.every((tool) => tool.ready === false);
@@ -159,12 +153,6 @@
             {/if}
           </dd>
         </div>
-        {#if showAccessFact}
-          <div>
-            <dt>{t('toolAccess.facts.access')}</dt>
-            <dd>{toolAccessFact(tool)}</dd>
-          </div>
-        {/if}
       </dl>
       {#each tool.notes ?? [] as note, index (`${tool.name}-${index}`)}<p>
           {note}

@@ -30,7 +30,7 @@ def host(tmp_path: Path) -> ExtensionHost:
 
     credentials: dict[str, str] = {}
     agent = SimpleNamespace(
-        tool_access=ToolAccess(granted=("mcp_example",)),
+        tool_access=ToolAccess(),
         memory_prompt_mode="off",
         workspace=str(tmp_path),
     )

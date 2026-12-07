@@ -101,7 +101,6 @@ export function setToolAccessState(
   const allowed = new Set(current.allowed ?? []);
   const granted = new Set(current.granted ?? []);
   if (state === 'denied' || state === 'default') granted.delete(name);
-  if (state === 'enabled' && tool.requires_opt_in) granted.add(name);
   current.granted = [...granted];
   if (state === 'denied') {
     denied.add(name);
@@ -150,7 +149,6 @@ export function toolAccessPreferenceEnabled(value, tool) {
   const policy = normalizeToolAccess(value);
   if (
     policy.mode === TOOL_ACCESS_MODE_NONE ||
-    (tool?.requires_opt_in && !(policy.granted ?? []).includes(tool?.name)) ||
     (policy.denied ?? []).includes(tool?.name)
   ) {
     return false;
@@ -232,12 +230,10 @@ export function setAnalyzeImageAlwaysAvailable(value, enabled) {
   return compactPolicy({ ...policy, granted: [...granted] });
 }
 
-export function toolAccessIncludes(value, name, catalog = []) {
+export function toolAccessIncludes(value, name) {
   const policy = normalizeToolAccess(value);
   if (
     (policy.denied ?? []).includes(name) ||
-    (toolByName(catalog, name).requires_opt_in &&
-      !(policy.granted ?? []).includes(name)) ||
     policy.mode === TOOL_ACCESS_MODE_NONE
   ) {
     return false;

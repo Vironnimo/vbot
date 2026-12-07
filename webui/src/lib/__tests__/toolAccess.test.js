@@ -305,73 +305,36 @@ describe('Tool Access Policy UI helpers', () => {
   });
 });
 
-describe('explicit Tool opt-in', () => {
+describe('Extension Tools', () => {
+  // All means every Tool: an Extension Tool needs no grant of its own.
   const computer = {
     name: 'computer',
     activation: 'configurable',
-    requires_opt_in: true,
+    extension: 'computer_use',
   };
   const allTools = [...catalog, computer];
-  it('never grants by choosing All or materializing Choose', () => {
+  it('belongs to All mode and is turned off by a denial', () => {
     const all = changeToolAccessMode(
       { mode: 'selected', allowed: [] },
       'all',
       allTools,
     );
-    expect(toolAccessPreferenceEnabled(all, computer)).toBe(false);
-    expect(
-      changeToolAccessMode(all, 'selected', allTools).allowed,
-    ).not.toContain('computer');
+    expect(toolAccessPreferenceEnabled(all, computer)).toBe(true);
+    const off = setToolAccessPreference(all, computer, false, allTools);
+    expect(off).toEqual({ mode: 'all', denied: ['computer'] });
+    expect(setToolAccessPreference(off, computer, true, allTools)).toEqual({
+      mode: 'all',
+    });
   });
-  it('grants and revokes explicitly without leaving All mode', () => {
-    const granted = setToolAccessPreference(
-      { mode: 'all' },
-      computer,
-      true,
-      allTools,
-    );
-    expect(granted).toEqual({ mode: 'all', granted: ['computer'] });
-    expect(toolAccessPreferenceEnabled(granted, computer)).toBe(true);
-    const revoked = setToolAccessPreference(granted, computer, false, allTools);
-    expect(revoked).toEqual({ mode: 'all', denied: ['computer'] });
-    expect(toolAccessPreferenceEnabled(revoked, computer)).toBe(false);
-  });
-  it('preserves explicit grants across modes but None still disables them', () => {
-    const granted = { mode: 'all', granted: ['computer'] };
-    const none = changeToolAccessMode(granted, 'none', allTools);
-    expect(none.granted).toEqual(['computer']);
-    expect(toolAccessPreferenceEnabled(none, computer)).toBe(false);
-    expect(
-      toolAccessPreferenceEnabled(
-        changeToolAccessMode(none, 'all', allTools),
-        computer,
-      ),
-    ).toBe(true);
-  });
-  it('requires selection and grant within the Project ceiling', () => {
-    expect(
-      toolAccessPreferenceEnabled(
-        { mode: 'selected', allowed: ['computer'] },
-        computer,
-      ),
-    ).toBe(false);
+  it('is selected like any other Tool', () => {
     const policy = setToolAccessPreference(
       { mode: 'selected', allowed: [] },
       computer,
       true,
       allTools,
-      ['computer'],
     );
-    expect(policy).toEqual({
-      mode: 'selected',
-      allowed: ['computer'],
-      granted: ['computer'],
-    });
-    expect(
-      setToolAccessPreference({ mode: 'all' }, computer, true, allTools, [
-        'read',
-      ]),
-    ).toEqual({ mode: 'all' });
+    expect(policy).toEqual({ mode: 'selected', allowed: ['computer'] });
+    expect(toolAccessPreferenceEnabled(policy, computer)).toBe(true);
   });
 });
 

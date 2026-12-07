@@ -1,0 +1,161 @@
+"""New Tools: offering a Tool the user has not seen yet to the user's Agents.
+
+``KnownTools`` (core/tools/known_tools.py) decides which Tools are new; this
+module connects it to the registry, preserves earlier access once, and applies
+the user's choice to the Agents (tools/access-policy.md -> New Tools).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from functools import partial
+from typing import TYPE_CHECKING, Any
+
+from core.tools.availability import normalize_tool_access
+from core.tools.known_tools import (
+    KnownTools,
+    preserve_earlier_access,
+    tool_access_has,
+    with_tool_choice,
+)
+from core.utils.logging import get_logger
+
+if TYPE_CHECKING:
+    from core.agents._types import Agent
+    from core.agents.agents import AgentStore
+    from core.projects.store import ProjectStore
+    from core.runtime.runtime import Runtime
+    from core.tools.availability import ToolAccess
+
+_LOGGER = get_logger("tools.new")
+
+
+def attach_known_tools(runtime: Runtime, *, fresh_instance: bool) -> KnownTools:
+    """Track the registry's Tools from now on; a fresh instance migrates nothing."""
+    registry = runtime._tools
+    storage = runtime._storage
+    assert registry is not None and storage is not None
+
+    def migrate(names: Sequence[str]) -> None:
+        if not fresh_instance:
+            _preserve_earlier_access(runtime._agents, runtime._projects, names)
+
+    def changed() -> None:
+        publisher = runtime._new_tools_publisher
+        if publisher is not None:
+            publisher()
+
+    known = KnownTools(storage.data_dir, migrate=migrate, changed=changed)
+
+    def observe() -> None:
+        known.observe(registry.list_tools(include_internal=True))
+
+    observe()
+    registry.add_change_listener(observe)
+    return known
+
+
+def _preserve_earlier_access(
+    agents: AgentStore | None, projects: ProjectStore | None, names: Sequence[str]
+) -> None:
+    """Keep All-mode policies without the Tools they needed a grant for before."""
+    adjust = partial(_preserved, names=tuple(names))
+    changed: list[str] = []
+    if agents is not None:
+        changed.extend(agents.adjust_tool_access(adjust, include_extension_owned=True))
+    if projects is not None:
+        for project in projects.list(allow_partial=True):
+            for agent_id, override in project.overrides.items():
+                raw = override.get("tool_access")
+                if raw is None:
+                    continue
+                try:
+                    current = normalize_tool_access(raw)
+                except ValueError:
+                    continue
+                updated = adjust(current)
+                if updated != current:
+                    projects.set_override(
+                        project.project_id, agent_id, "tool_access", updated.to_dict()
+                    )
+                    changed.append(f"{agent_id}@{project.project_id}")
+    if changed:
+        _LOGGER.info(
+            "Kept earlier Tool access (tools=%s agents=%s)", ",".join(names), ",".join(changed)
+        )
+
+
+def _preserved(access: ToolAccess, *, names: tuple[str, ...]) -> ToolAccess:
+    return preserve_earlier_access(access, names)
+
+
+def offered_agents(agents: AgentStore) -> list[Agent]:
+    """The Agents a new Tool is offered to: the user's own, not built-in or Extension-owned."""
+    return [
+        agent for agent in agents.list() if agent.builtin is None and agent.extension_owner is None
+    ]
+
+
+def new_tools_offer(runtime: Runtime) -> tuple[list[Any], list[dict[str, Any]]]:
+    """Return the new Tools and, for each offered Agent, whether it already has all of them.
+
+    Safe startup mode tracks no Tools and offers none.
+    """
+    known = runtime._known_tools
+    if known is None:
+        return [], []
+    tools = {tool.name: tool for tool in runtime.tools.list_tools(include_internal=True)}
+    pending = known.pending(tools)
+    if not pending:
+        return [], []
+    agents = [
+        {
+            "id": agent.id,
+            "name": agent.name,
+            "mode": agent.tool_access.mode,
+            "enabled": all(tool_access_has(agent.tool_access, name) for name in pending),
+        }
+        for agent in offered_agents(runtime.agents)
+    ]
+    return [tools[name] for name in pending], agents
+
+
+def apply_new_tools(
+    runtime: Runtime,
+    names: Sequence[str],
+    agent_ids: Sequence[str],
+) -> tuple[list[str], bool]:
+    """Give the new Tools ``names`` exactly to the Agents ``agent_ids``, then mark them seen.
+
+    Only offered Agents change; the others keep their policy. Returns the
+    changed Agent ids and whether the new Tools changed.
+    """
+    known = runtime._known_tools
+    if known is None:
+        return [], False
+    pending = set(known.pending(tool.name for tool in runtime.tools.list_tools()))
+    chosen = [name for name in dict.fromkeys(names) if name in pending]
+    if not chosen:
+        return [], False
+    offered = [agent.id for agent in offered_agents(runtime.agents)]
+    enabled = set(agent_ids)
+    updated: list[str] = []
+    for on, ids in (
+        (True, [agent_id for agent_id in offered if agent_id in enabled]),
+        (False, [agent_id for agent_id in offered if agent_id not in enabled]),
+    ):
+        if ids:
+            choose: Callable[[ToolAccess], ToolAccess] = partial(
+                _with_choices, names=tuple(chosen), enabled=on
+            )
+            updated.extend(runtime.agents.adjust_tool_access(choose, agent_ids=ids))
+    changed = known.acknowledge(chosen)
+    if updated:
+        _LOGGER.info("New Tools applied (tools=%s agents=%s)", ",".join(chosen), ",".join(updated))
+    return sorted(updated), changed
+
+
+def _with_choices(access: ToolAccess, *, names: tuple[str, ...], enabled: bool) -> ToolAccess:
+    for name in names:
+        access = with_tool_choice(access, name, enabled)
+    return access
