@@ -518,47 +518,60 @@ describe('AgentsView models', () => {
     });
   });
 
-  it('labels the model and thinking inherit options from the effective global default', async () => {
-    rpcMock.mockImplementation(
-      createAgentsRpcMock({
-        agents: [
-          {
-            ...baseAgent(),
-            config: {
-              model: '',
-              fallback_models: [],
-              temperature: null,
-              thinking_effort: null,
+  it.each(['', 'openai/gpt-5.2::api-key'])(
+    'marks the lowest mandatory effort when %j is the own Model and the default is none',
+    async (ownModel) => {
+      rpcMock.mockImplementation(
+        createAgentsRpcMock({
+          models: [
+            reasoningModel({
+              supported: true,
+              mandatory: true,
+              levels: ['xhigh', 'high'],
+            }),
+          ],
+          agents: [
+            {
+              ...baseAgent(),
+              config: {
+                model: ownModel,
+                fallback_models: [],
+                temperature: null,
+                thinking_effort: null,
+              },
+              effective: {
+                model: {
+                  value: 'openai/gpt-5.2',
+                  source: ownModel ? 'agent' : 'global_default',
+                  inherited: 'openai/gpt-5.2',
+                },
+                fallback_models: { value: null, source: null },
+                temperature: { value: 0.7, source: 'global_default' },
+                thinking_effort: {
+                  value: 'none',
+                  source: 'global_default',
+                  inherited: 'none',
+                },
+              },
             },
-            effective: {
-              model: { value: 'openai/gpt-5.2', source: 'global_default' },
-              fallback_models: { value: null, source: null },
-              temperature: { value: 0.7, source: 'global_default' },
-              thinking_effort: { value: 'high', source: 'global_default' },
-            },
-          },
-        ],
-      }),
-    );
-    const marked = (label) => t('common.defaultOption', { label });
+          ],
+        }),
+      );
+      mountedComponent = mount(AgentsView, { target: document.body });
+      flushSync();
 
-    mountedComponent = mount(AgentsView, { target: document.body });
-    flushSync();
-
-    // The raw model is empty, so the field is in the inherit state; its trigger
-    // shows the global default marked "(default)".
-    await waitForCondition(
-      () => modelTriggerLabel() === marked('openai/gpt-5.2'),
-      100,
-    );
-    expect(
-      document.querySelectorAll('.agent-model-settings__fallback-row').length,
-    ).toBe(0);
-    // The inherited effort is its own level, marked "(default)".
-    expect(thinkingTriggerLabel()).toBe(
-      marked(t('agents.form.effortLevel.high')),
-    );
-  });
+      const modelLabel = ownModel
+        ? 'openai/gpt-5.2'
+        : t('common.defaultOption', { label: 'openai/gpt-5.2' });
+      await waitForCondition(() => modelTriggerLabel() === modelLabel, 100);
+      expect(segmentLabels('agent-thinking-effort')).toEqual([
+        DEFAULT_LEVEL('high'),
+        t('agents.form.effortLevel.xhigh'),
+      ]);
+      expect(thinkingTriggerLabel()).toBe(DEFAULT_LEVEL('high'));
+      expect(getAgentUpdateCalls()).toHaveLength(0);
+    },
+  );
 
   it('shows the sampling inherit hint, the Model recommendation and a reset affordance', async () => {
     rpcMock.mockImplementation(

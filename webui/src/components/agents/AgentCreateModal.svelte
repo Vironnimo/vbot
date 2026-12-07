@@ -17,6 +17,7 @@
     createAgentFormValues,
     effortOptionsForReasoning,
     effortForReasoning,
+    inheritedEffortForReasoning,
     normalizeAgentForm,
     reasoningForModelValue,
     THINKING_EFFORT_OPTIONS,
@@ -89,7 +90,10 @@
     selectModelValue(formValues.model, modelOptions),
   );
   let selectedModelReasoning = $derived(
-    reasoningForModelValue(formValues.model, availableModels),
+    reasoningForModelValue(
+      formValues.model || defaultValueText('model'),
+      availableModels,
+    ),
   );
   let effortDropdownDisabled = $derived(
     selectedModelReasoning?.supported === false,
@@ -97,7 +101,7 @@
   // The shared default effort, snapped to the selected Model's levels, is the
   // level marked "(default)".
   let defaultThinkingEffort = $derived(
-    effortForReasoning(
+    inheritedEffortForReasoning(
       defaultValueText('thinking_effort'),
       selectedModelReasoning,
     ),

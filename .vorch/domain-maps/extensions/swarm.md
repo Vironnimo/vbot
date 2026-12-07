@@ -110,8 +110,11 @@ The in-memory wait after a participant's completed Run in which it used no Tool 
   The visible value is saved as-is, including an intentionally empty value;
   existing profiles are not backfilled and runtime adds no fallback.
   Omitted effort uses the live shared default `defaults.agent.thinking_effort`
-  (`TemporaryAgentRegistry(default_thinking_effort=...)`); the editor marks that
-  level "(default)" and saves it as no own value.
+  (`TemporaryAgentRegistry(default_thinking_effort=...)`). The editor marks
+  that level "(default)" after resolving it to the Model's offered ladder
+  (`webui/settings.md` -> Providers and models). A saved explicit level equal to
+  the default is displayed the same way. Selecting the marked option clears
+  the saved override.
   All/None Tool actions materialize a selected policy through `toolAccess.js`.
   New Swarms start with `tool_access` and `allowed_skills` pre-filled from
   `catalog.agent_defaults` (`mode: none` as an empty selection, `mode: all`

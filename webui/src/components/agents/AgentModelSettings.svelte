@@ -19,6 +19,7 @@
     reasoningForModelValue,
     effortOptionsForReasoning,
     effortForReasoning,
+    inheritedEffortForReasoning,
     samplingRecommendationsForModelValue,
     THINKING_EFFORT_OPTIONS,
   } from '$lib/agentForm.js';
@@ -111,7 +112,7 @@
   let showAllModels = $state(false);
 
   let allModelOptions = $derived(
-    selectModelOptions(formValues.model, inheritModelLabel('model')),
+    selectModelOptions(formValues.model, inheritModelLabel()),
   );
 
   let modelOptions = $derived(
@@ -142,7 +143,7 @@
   // fields.
   let samplingRecommendations = $derived(
     samplingRecommendationsForModelValue(
-      formValues.model || inheritedModelValue(),
+      formValues.model || inheritedValue('model'),
       availableModels,
     ),
   );
@@ -151,12 +152,6 @@
     temperature: samplingField('temperature'),
     top_p: samplingField('top_p'),
   });
-
-  function inheritedModelValue() {
-    return inheritSource('model') === 'global_default'
-      ? inheritDisplayValue('model')
-      : '';
-  }
 
   function samplingField(fieldName) {
     return {
@@ -171,7 +166,7 @@
   }
 
   function modelTriggerDetails(value) {
-    const inherited = value ? '' : inheritedModelValue();
+    const inherited = value ? '' : inheritedValue('model');
     if (!value && !inherited) {
       return { text: t('agents.details.modelNotConfigured'), placement: 'top' };
     }
@@ -212,7 +207,10 @@
   );
 
   let selectedModelReasoning = $derived(
-    reasoningForModelValue(formValues.model, availableModels),
+    reasoningForModelValue(
+      formValues.model || inheritedValue('model'),
+      availableModels,
+    ),
   );
 
   // A non-reasoning model has no effort to steer — the control is disabled.
@@ -226,7 +224,7 @@
   // snapped to the selected Model's levels like a request would be. The
   // server always resolves one (the shared default is never unset).
   let inheritedThinkingEffort = $derived(
-    effortForReasoning(
+    inheritedEffortForReasoning(
       inheritedValue('thinking_effort'),
       selectedModelReasoning,
     ),
@@ -283,7 +281,7 @@
     formValues.thinking_effort = effortForReasoning(
       previous,
       reasoningForModelValue(
-        formValues.model || inheritedModelValue(),
+        formValues.model || inheritedValue('model'),
         availableModels,
       ),
     );
@@ -294,7 +292,7 @@
     if (!previous || previous === next) return '';
     const model =
       modelSelectionParts(
-        formValues.model || inheritedModelValue(),
+        formValues.model || inheritedValue('model'),
         availableConnections,
       ).model || t('agents.form.model');
     const from = t(`agents.form.effortLevel.${previous}`);
@@ -333,14 +331,9 @@
       : option;
   }
 
-  // The empty-option label for the model / fallback-model select. Uses that
-  // field's effective source: a global default fills the value; a fully
-  // unconfigured model shows "Inherit (not configured)".
-  function inheritModelLabel(fieldName) {
-    if (inheritSource(fieldName) === 'global_default') {
-      return defaultOptionLabel(inheritDisplayValue(fieldName));
-    }
-    return t('inherit.optionNotConfigured');
+  function inheritModelLabel() {
+    const model = inheritedValue('model');
+    return model ? defaultOptionLabel(model) : t('inherit.optionNotConfigured');
   }
 </script>
 
@@ -349,7 +342,7 @@
     id={`${idPrefix}-model`}
     value={modelSelectValue}
     options={modelOptions}
-    placeholder={inheritModelLabel('model')}
+    placeholder={inheritModelLabel()}
     searchPlaceholder={t('agents.form.modelSearchPlaceholder')}
     emptyLabel={t('agents.form.modelSearchEmpty')}
     ariaLabel={t('agents.form.model')}

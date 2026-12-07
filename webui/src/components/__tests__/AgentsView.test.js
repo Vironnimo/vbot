@@ -1163,7 +1163,7 @@ describe('AgentsView', () => {
     expect(textInputValue('agent-name')).toBe('Bravo');
   });
 
-  it('gates create-modal thinking effort by the selected model and defaults to inherit', async () => {
+  it('uses the inherited Model ladder in the create modal and saves explicit levels', async () => {
     rpcMock.mockImplementation(
       createAgentsRpcMock({
         models: [
@@ -1174,13 +1174,17 @@ describe('AgentsView', () => {
             name: 'GPT-5.2',
             capabilities: {
               tools: true,
-              reasoning: { supported: true, levels: ['high', 'xhigh'] },
+              reasoning: {
+                supported: true,
+                mandatory: true,
+                levels: ['high', 'xhigh'],
+              },
             },
             context_window: 256000,
             effective_context_window: 256000,
           },
         ],
-        settingsDefaults: { model: 'openai/gpt-5.2' },
+        settingsDefaults: { model: 'openai/gpt-5.2', thinking_effort: 'none' },
       }),
     );
 
@@ -1202,21 +1206,22 @@ describe('AgentsView', () => {
       100,
     );
 
-    openSimpleDropdown('agent-create-thinking-effort');
-    selectSimpleOption('agent-create-thinking-effort', 'medium');
-    // Selecting the reasoning model narrows the ladder and snaps medium to high.
-    await openSearchableDropdown('agent-create-model');
-    selectSearchableOption('agent-create-model', 'openai/gpt-5.2');
-    await flushAsyncUpdates();
+    const defaultEffort = t('common.defaultOption', { label: 'high' });
     expect(
       document
         .getElementById('agent-create-thinking-effort')
         .textContent.trim(),
-    ).toBe('high');
+    ).toBe(defaultEffort);
 
+    await openSearchableDropdown('agent-create-model');
+    selectSearchableOption('agent-create-model', 'openai/gpt-5.2');
+    await flushAsyncUpdates();
     openSimpleDropdown('agent-create-thinking-effort');
-    const labels = simpleOptionLabels('agent-create-thinking-effort');
-    expect(labels).toEqual(['none', 'high', 'xhigh']);
+    expect(simpleOptionLabels('agent-create-thinking-effort')).toEqual([
+      defaultEffort,
+      'xhigh',
+    ]);
+    selectSimpleOption('agent-create-thinking-effort', 'xhigh');
     const modal = getDialog(t('agents.create'));
     setTextInputValueWithin(modal, 0, 'bravo');
     modal
@@ -1230,7 +1235,7 @@ describe('AgentsView', () => {
       rpcMock.mock.calls.find(([method]) => method === 'agent.create')[1],
     ).toMatchObject({
       model: 'openai/gpt-5.2::api-key',
-      thinking_effort: 'high',
+      thinking_effort: 'xhigh',
     });
   });
 

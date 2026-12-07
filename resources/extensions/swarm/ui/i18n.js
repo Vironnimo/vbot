@@ -237,7 +237,7 @@ export default Object.freeze({
   'swarm.profile.modelRequired': 'Choose a Model.',
   'swarm.profile.noModel': 'No Model chosen',
   'swarm.profile.effortHelp':
-    'Reasoning effort for these participants. The level marked (default) follows the Shared defaults.',
+    'Reasoning effort for these participants. Choose the level marked (default) to follow Shared defaults.',
   'swarm.profile.participants': 'Number of participants',
   'swarm.profile.countRequired': 'Enter a whole number of at least 1.',
   'swarm.profile.teamAgent': 'Team agent',

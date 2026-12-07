@@ -282,7 +282,7 @@ describe('CronView', () => {
                     display_name: 'Builder',
                     effective: {
                       model: { value: 'fake/reasoner' },
-                      thinking_effort: { value: 'low' },
+                      thinking_effort: { value: 'none' },
                     },
                   },
                 ],
@@ -332,7 +332,7 @@ describe('CronView', () => {
     const choices = [...document.querySelectorAll('[role="option"]')].map(
       (option) => option.textContent.trim(),
     );
-    // The Project Agent's effective effort is the option marked "(default)".
+    // The mandatory Model uses the lowest level for the Agent's "none" effort.
     expect(choices).toContain(
       t('common.defaultOption', {
         label: t('agents.form.thinkingEffortOption.low'),

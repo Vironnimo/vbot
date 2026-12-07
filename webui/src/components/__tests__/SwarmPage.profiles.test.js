@@ -324,10 +324,37 @@ describe('Swarm profile settings', () => {
       { model: 'demo/medium', count: 2, thinking_effort: 'medium' },
     ]);
     await reopenEditor(bridge);
+    await choose('swarm-effort-0', 'medium (default)');
+    await saveAndConfirm();
+    expect(lastSaved(operation).participants).toEqual([
+      { model: 'demo/medium', count: 2, thinking_effort: '' },
+    ]);
     await choose('swarm-model-0', 'demo/plain');
     expect(document.getElementById('swarm-effort-0').textContent.trim()).toBe(
       t('agents.form.thinkingEffortOption.none'),
     );
+  });
+
+  it('shows the lowest mandatory effort while keeping the row on the shared default', async () => {
+    const { bridge, operation } = createBridge();
+    extendCatalog(operation, (catalog) => {
+      catalog.agent_defaults.thinking_effort = 'none';
+      catalog.models.find(
+        (model) => model.id === 'demo/model',
+      ).capabilities.reasoning.mandatory = true;
+    });
+    await openEditor(bridge);
+    expect(document.getElementById('swarm-effort-0').textContent.trim()).toBe(
+      t('common.defaultOption', {
+        label: t('agents.form.thinkingEffortOption.low'),
+      }),
+    );
+    fill('swarm-count-0', '3');
+    await tick();
+    await saveAndConfirm();
+    expect(lastSaved(operation).participants).toEqual([
+      { model: 'demo/model', count: 3 },
+    ]);
   });
 
   it('saves bulk Tool selections together with other unsaved edits', async () => {
