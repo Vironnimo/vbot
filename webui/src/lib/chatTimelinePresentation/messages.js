@@ -735,7 +735,7 @@ export function toolResultStatus(event) {
   if (result?.error?.code === 'cancelled_by_user') return 'cancelled';
   if (isPermissionDeniedResult(result)) return 'refused';
   if (
-    (name === 'bash' || name === 'execute_code') &&
+    (name === 'bash' || name === 'code_mode' || name === 'execute_code') &&
     result?.ok === true &&
     result.data?.status === 'stopped'
   ) {
@@ -747,7 +747,7 @@ export function toolResultStatus(event) {
     result?.ok === false ||
     result?.success === false ||
     ['error', 'failed'].includes(result?.status) ||
-    (name === 'execute_code' &&
+    ((name === 'code_mode' || name === 'execute_code') &&
       ['failed', 'timed_out'].includes(result?.data?.status))
   ) {
     return 'failed';

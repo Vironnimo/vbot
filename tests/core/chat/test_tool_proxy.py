@@ -242,15 +242,15 @@ async def test_proxy_can_execute_python_and_python_still_cannot_recurse(
     )
 
     async def worker(_code: str, **kwargs: Any) -> CodeExecutionResult:
-        result = await kwargs["invoke"]("execute_code", {"code": "print('recursive')"})
+        result = await kwargs["invoke"]("code_mode", {"code": "print('recursive')"})
         assert result["error"]["code"] == "code_recursion"
         return CodeExecutionResult("completed", 0, "selected\n", "", 1, 1, [])
 
     monkeypatch.setattr(execute_code, "run_python", worker)
     harness = ToolDispatchHarness(tmp_path, tools)
     result = await harness.dispatch(
-        [_proxy("execute_code", {"code": "test-owned program"})],
-        base_allowed_tools=["call_tool", "execute_code", "bash"],
+        [_proxy("code_mode", {"code": "test-owned program"})],
+        base_allowed_tools=["call_tool", "code_mode"],
     )
     assert result.results[0]["data"]["status"] == "completed"
     assert result.results[0]["data"]["output"] == "selected\n"
@@ -406,7 +406,7 @@ async def test_stopping_proxied_python_keeps_the_conversation_run_alive(
     runtime = StubRuntime(
         data_dir=tmp_path,
         tools=tools,
-        agent=StubAgent(id="coder", model="openai/gpt-5.2", allowed_tools=["execute_code", "bash"]),
+        agent=StubAgent(id="coder", model="openai/gpt-5.2", allowed_tools=["code_mode"]),
         adapter=StubAdapter(
             [
                 {
@@ -415,7 +415,7 @@ async def test_stopping_proxied_python_keeps_the_conversation_run_alive(
                             "id": "proxy",
                             "name": "call_tool",
                             "arguments": {
-                                "name": "execute_code",
+                                "name": "code_mode",
                                 "arguments": {"code": "test-owned program"},
                             },
                         }

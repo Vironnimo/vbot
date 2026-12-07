@@ -23,6 +23,7 @@ OFFERED = (
     "computer",
     "computer_batch",
     "computer_apps",
+    "code_mode",
     "update_plan",
 )
 
@@ -64,6 +65,9 @@ def test_shell_tool_is_offered_under_the_host_shell_name() -> None:
         ("TodoWrite", "update_plan"),
         ("todo_write", "update_plan"),
         ("write_todos", "update_plan"),
+        ("execute_code", "code_mode"),
+        ("code_execution", "code_mode"),
+        ("run_code", "code_mode"),
         # One inserted, removed, replaced or swapped character.
         pytest.param(
             "powerhell",
@@ -88,6 +92,7 @@ def test_called_names_resolve_to_the_offered_tool_they_mean(called: str, expecte
     ("called", "offered", "registered"),
     [
         pytest.param("TodoWrite", ("read", "write"), (), id="no-offered-meaning"),
+        pytest.param("execute_code", ("read", "bash"), (), id="code-mode-not-offered"),
         pytest.param("todo_write", OFFERED, ("todo_write",), id="registered-todo-tool"),
         pytest.param("Grepper", OFFERED, (), id="near-miss"),
         pytest.param("reed", OFFERED, (), id="typo-of-short-name"),

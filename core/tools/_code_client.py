@@ -71,7 +71,7 @@ class _Tools:
         self._timeout = timeout
 
     def _request(self, request: dict[str, Any]) -> dict[str, Any]:
-        name = str(request.get("name", "execute_code"))
+        name = str(request.get("name", "code_mode"))
         try:
             payload = json.dumps(
                 {**request, "token": self._token}, allow_nan=False, default=_json_form

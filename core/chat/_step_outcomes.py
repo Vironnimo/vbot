@@ -234,7 +234,7 @@ def _offered_tool_calls(
         if (
             call.arguments_had_lone_surrogates
             and rejection is None
-            and name in {BASH_TOOL_NAME, "execute_code", CALL_TOOL_NAME}
+            and name in {BASH_TOOL_NAME, "code_mode", "execute_code", CALL_TOOL_NAME}
         ):
             rejection = ToolCallRejection.from_dict(
                 build_tool_call_rejection(

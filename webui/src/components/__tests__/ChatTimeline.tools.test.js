@@ -356,8 +356,10 @@ describe('ChatTimeline Tools', () => {
 
     it.each([
       ['bash', 'stopped', 'cancelled'],
+      ['code_mode', 'stopped', 'cancelled'],
+      ['code_mode', 'failed', 'failed'],
+      ['code_mode', 'timed_out', 'failed'],
       ['execute_code', 'stopped', 'cancelled'],
-      ['execute_code', 'failed', 'failed'],
       ['execute_code', 'timed_out', 'failed'],
       ['terminal', 'stopped', null],
     ])(

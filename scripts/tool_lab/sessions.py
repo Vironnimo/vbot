@@ -326,8 +326,14 @@ def _outcome_lines(calls: list[CallRecord]) -> list[str]:
             target = args.get("name") if isinstance(args, dict) else None
             if isinstance(target, str):
                 name = target
-        stopped = name in {"bash", "powershell", "execute_code"} and call.data_status == "stopped"
-        program_failed = name == "execute_code" and call.data_status in {"failed", "timed_out"}
+        stopped = (
+            name in {"bash", "powershell", "code_mode", "execute_code"}
+            and call.data_status == "stopped"
+        )
+        program_failed = name in {"code_mode", "execute_code"} and call.data_status in {
+            "failed",
+            "timed_out",
+        }
         powershell_error = (
             name in {"bash", "powershell", "background_tasks"}
             and call.exit_code == 0
@@ -335,7 +341,7 @@ def _outcome_lines(calls: list[CallRecord]) -> list[str]:
             and call.powershell_error
         )
         partial += (call.partial or powershell_error) and not (stopped or program_failed)
-        if name not in {"bash", "powershell", "execute_code", "vbot"}:
+        if name not in {"bash", "powershell", "code_mode", "execute_code", "vbot"}:
             continue
         if call.data_status in {"failed", "timed_out", "stopped", "running"}:
             outcome = str(call.data_status)

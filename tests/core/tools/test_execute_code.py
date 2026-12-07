@@ -20,8 +20,9 @@ import core.tools.execute_code as execute_code
 import core.tools.shell_environment as shell_environment
 from core.permissions import CommandChecker
 from core.permissions.commands.commands import CommandAnalyzer
-from core.tools import ToolContext, ToolRegistry, tool_success
+from core.tools import ToolContext, ToolPromptBlockRegistry, ToolRegistry, tool_success
 from core.tools._code_process import CodeExecutionResult
+from core.tools.model_names import SHELL_MODEL_NAME
 from core.tools.scratch_areas import ScratchAreas, ScratchFolder
 from core.utils import python_process
 from tests.core.permissions.command_check_support import restricted
@@ -32,6 +33,7 @@ def registry(
     scratch_areas: ScratchAreas | None = None,
     *,
     credential_names: Callable[[], Container[str]] = lambda: {"TEST_SERVICE_TOKEN"},
+    prompt_blocks: ToolPromptBlockRegistry | None = None,
 ) -> ToolRegistry:
     result = ToolRegistry()
     execute_code.register_execute_code_tool(
@@ -39,8 +41,26 @@ def registry(
         command_checker=CommandChecker(lambda: CommandAnalyzer(powershell_executable=None)),
         credential_names=credential_names,
         scratch_areas=scratch_areas,
+        prompt_blocks=prompt_blocks,
     )
     return result
+
+
+def test_code_mode_is_independent_of_bash_and_gates_shell_prompt_guidance() -> None:
+    blocks = ToolPromptBlockRegistry()
+    tools = registry(prompt_blocks=blocks)
+    tool = tools.get("code_mode")
+    assert tool.activation == "configurable"
+    assert tool.activation_source is None
+    definition = next(item for item in blocks.block_definitions() if item.id == "tool:code_mode")
+    assert definition.owner == "tool:code_mode"
+    assert definition.render is not None
+
+    with_shell = definition.render(SimpleNamespace(tool_available=lambda name: name == "bash"))
+    without_shell = definition.render(SimpleNamespace(tool_available=lambda _name: False))
+    assert isinstance(with_shell, str) and isinstance(without_shell, str)
+    assert f"`{SHELL_MODEL_NAME}`" in with_shell
+    assert "`bash`" not in without_shell and "`powershell`" not in without_shell
 
 
 async def invoke(
@@ -68,9 +88,9 @@ async def test_tool_failure_count_only_reports_unlisted_failures(
     monkeypatch.setattr(execute_code, "run_python", worker)
     result = await dispatch_as_executor(
         registry(),
-        make_context("execute_code", workspace=tmp_path, tool_call_hook=invoke),
+        make_context("code_mode", workspace=tmp_path, tool_call_hook=invoke),
         {"code": "pass"},
-        ["execute_code", "bash"],
+        ["code_mode"],
     )
     assert result["data"]["tool_failures"] == failures
     if unlisted:
@@ -90,12 +110,12 @@ async def test_empty_success_has_an_informational_display(
     tools = registry()
     result = await dispatch_as_executor(
         tools,
-        make_context("execute_code", workspace=tmp_path, tool_call_hook=invoke),
+        make_context("code_mode", workspace=tmp_path, tool_call_hook=invoke),
         {"code": "1 + 1"},
-        ["execute_code", "bash"],
+        ["code_mode"],
     )
     assert result["data"]["status"] == "completed" and result["data"]["note"]
-    display = tools.get("execute_code").display
+    display = tools.get("code_mode").display
     assert display is not None
     details = display.to_payload({"code": "1 + 1"}, result=result)["details"]
     assert any(block.get("type") == "notice" and block["level"] == "info" for block in details)
@@ -142,9 +162,9 @@ async def test_python_source_reaches_worker_unchanged(
     monkeypatch.setattr(execute_code, "_output_path", lambda _scratch: log)
     result = await dispatch_as_executor(
         registry(),
-        make_context("execute_code", workspace=tmp_path, tool_call_hook=invoke),
+        make_context("code_mode", workspace=tmp_path, tool_call_hook=invoke),
         arguments,
-        ["execute_code", "bash"],
+        ["code_mode"],
     )
     assert result == tool_success({"status": "completed", "output": "selected\n"})
     assert calls == ['print("Grüße")\n']
@@ -154,11 +174,11 @@ async def test_python_source_reaches_worker_unchanged(
 @pytest.mark.parametrize(
     ("arguments", "fields", "allowed", "error"),
     [
-        ({"code": "print(1)", "python": "print(2)"}, {}, ["bash"], "invalid_arguments"),
-        ({"code": "print('\ud800')"}, {}, ["bash"], "invalid_arguments"),
-        ({"code": "print(1)"}, {"programmatic": True}, ["bash"], "code_recursion"),
-        ({"code": "print(1)"}, {}, [], "tool_not_allowed"),
-        ({"code": "print(1)"}, {"tool_call_hook": None}, ["bash"], "code_unavailable"),
+        ({"code": "print(1)", "python": "print(2)"}, {}, ["code_mode"], "invalid_arguments"),
+        ({"code": "print('\ud800')"}, {}, ["code_mode"], "invalid_arguments"),
+        ({"code": "print(1)"}, {"programmatic": True}, ["code_mode"], "code_recursion"),
+        ({"code": "print(1)"}, {}, ["bash"], "tool_not_allowed"),
+        ({"code": "print(1)"}, {"tool_call_hook": None}, ["code_mode"], "code_unavailable"),
     ],
 )
 @pytest.mark.asyncio
@@ -175,12 +195,12 @@ async def test_refused_code_never_starts(
 
     monkeypatch.setattr(execute_code, "run_python", worker)
     context = make_context(
-        "execute_code", **{"workspace": tmp_path, "tool_call_hook": invoke, **fields}
+        "code_mode", **{"workspace": tmp_path, "tool_call_hook": invoke, **fields}
     )
     tools = registry()
-    result = await dispatch_as_executor(tools, context, arguments, ["execute_code", *allowed])
+    result = await dispatch_as_executor(tools, context, arguments, allowed)
     assert result["error"]["code"] == error, result
-    display = tools.get("execute_code").display
+    display = tools.get("code_mode").display
     assert display is not None
     details = display.to_payload({"code": "print(1)"}, result=result)["details"]
     assert {"type": "notice", "level": "error", "text": result["error"]["message"]} in details
@@ -197,7 +217,7 @@ async def test_refused_code_never_starts(
         "packaged",
         "revoke_after_log",
         "revoke_before_spawn",
-        "revoke_shell_before_spawn",
+        "revoke_tool_before_spawn",
         "reclassify_before_spawn",
     ],
 )
@@ -257,7 +277,7 @@ print(__file__)
         source += 'assert "LATE_SETTING" not in os.environ'
     boundary = restricted(workdir, **rules)
     live_boundary = boundary
-    shell_allowed = True
+    code_mode_allowed = True
     worked: list[Any] = []
     capture_path: Path | None = None
     if case == "revoke_after_log":
@@ -271,16 +291,16 @@ print(__file__)
 
         monkeypatch.setattr(execute_code, "_output_path", revoke)
 
-    if case in {"revoke_before_spawn", "revoke_shell_before_spawn", "reclassify_before_spawn"}:
+    if case in {"revoke_before_spawn", "revoke_tool_before_spawn", "reclassify_before_spawn"}:
         copy_program_client = code_process.shutil.copyfile
 
         def after_preparation(src: Path, dst: Path) -> None:
-            nonlocal live_boundary, shell_allowed
+            nonlocal live_boundary, code_mode_allowed
             copy_program_client(src, dst)
             if case == "revoke_before_spawn":
                 live_boundary = restricted(workdir, deny=[command])
-            elif case == "revoke_shell_before_spawn":
-                shell_allowed = False
+            elif case == "revoke_tool_before_spawn":
+                code_mode_allowed = False
             else:
                 classified.add("LATE_SETTING")
 
@@ -291,12 +311,12 @@ print(__file__)
 
     try:
         context = make_context(
-            "execute_code",
+            "code_mode",
             workspace=workdir,
             permissions=boundary,
             approval_refresh_hook=refresh,
             tool_denial_resolver=lambda name: (
-                "revoked" if name == "bash" and not shell_allowed else None
+                "revoked" if name == "code_mode" and not code_mode_allowed else None
             ),
             worked_paths_hook=lambda _call, paths: worked.extend(paths),
             tool_call_hook=invoke,
@@ -305,7 +325,7 @@ print(__file__)
             registry(scratch, credential_names=lambda: frozenset(classified)),
             context,
             {"code": source},
-            ["execute_code", "bash"],
+            ["code_mode"],
         )
     finally:
         await scratch.aclose()
@@ -322,7 +342,7 @@ print(__file__)
         script = Path(path)
         assert script.is_relative_to(scratch.root)
         assert not script.parent.exists()
-    elif case == "revoke_shell_before_spawn":
+    elif case == "revoke_tool_before_spawn":
         assert result["error"]["code"] == "tool_not_allowed", result
     else:
         assert result["error"]["code"] == "permission_denied", result
@@ -349,9 +369,9 @@ async def test_cancelled_capture_allocation_removes_the_scratch_file(
     task = asyncio.create_task(
         dispatch_as_executor(
             registry(),
-            make_context("execute_code", workspace=tmp_path, tool_call_hook=invoke),
+            make_context("code_mode", workspace=tmp_path, tool_call_hook=invoke),
             {"code": "pass"},
-            ["execute_code", "bash"],
+            ["code_mode"],
         )
     )
     try:
@@ -367,7 +387,7 @@ async def test_cancelled_capture_allocation_removes_the_scratch_file(
 
 @pytest.mark.parametrize(
     "outcome",
-    ["timed_out", "compile", "cleanup", "startup"],
+    ["timed_out", "compile", "cleanup", "startup", "startup_without_shell"],
 )
 @pytest.mark.asyncio
 async def test_partial_execution_and_shortened_output_are_actionable(
@@ -378,7 +398,7 @@ async def test_partial_execution_and_shortened_output_are_actionable(
 
     async def worker(*args: Any, **kwargs: Any) -> CodeExecutionResult:
         kwargs["allocate_output"]()
-        if outcome == "startup":
+        if outcome in {"startup", "startup_without_shell"}:
             return CodeExecutionResult(
                 "failed", 2, "", "startup diagnostic", 0, 0, [], ran=False, started=False
             )
@@ -416,11 +436,12 @@ async def test_partial_execution_and_shortened_output_are_actionable(
     monkeypatch.setattr(execute_code._ExecuteCode, "_scratch", AsyncMock(return_value=folder))
     monkeypatch.setattr(execute_code, "_output_path", lambda _scratch: log)
     tools = registry()
+    allowed_tools = ["code_mode"] if outcome == "startup_without_shell" else ["code_mode", "bash"]
     result = await dispatch_as_executor(
         tools,
-        make_context("execute_code", workspace=tmp_path, tool_call_hook=invoke),
+        make_context("code_mode", workspace=tmp_path, tool_call_hook=invoke),
         {"code": "print(1)"},
-        ["execute_code", "bash"],
+        allowed_tools,
     )
     assert result["ok"] is True, result
     data = result["data"]
@@ -441,16 +462,17 @@ async def test_partial_execution_and_shortened_output_are_actionable(
         assert data["execution_error"] == "Test-owned cleanup failure"
         assert data["output_file"] == log.as_posix()
         assert log.exists()
-    elif outcome == "startup":
+    elif outcome in {"startup", "startup_without_shell"}:
         assert data["status"] == "failed" and data["exit_code"] == 2
         assert data["tool_calls"] == 0
         assert data["stderr"] == "startup diagnostic"
+        assert (SHELL_MODEL_NAME in data["note"]) is (outcome == "startup")
         assert not log.exists()
     else:
         # Nothing ran, so nothing needs inspecting.
         assert "remain applied" not in data["note"]
         assert not log.exists()
-    display = tools.get("execute_code").display
+    display = tools.get("code_mode").display
     assert display is not None
     details = display.to_payload({"code": "print(1)"}, result=result)["details"]
     assert {"type": "notice", "level": "error", "text": data["note"]} in details
@@ -476,7 +498,7 @@ async def test_stopping_one_execution_returns_a_result_but_run_cancellation_prop
         dispatch_as_executor(
             registry(),
             make_context(
-                "execute_code",
+                "code_mode",
                 workspace=tmp_path,
                 tool_call_hook=invoke,
                 cancellation_hook=lambda: whole_run and cancelled,
@@ -484,7 +506,7 @@ async def test_stopping_one_execution_returns_a_result_but_run_cancellation_prop
                 cancel_registration_hook=callbacks.append,
             ),
             {"code": "pass"},
-            ["execute_code", "bash"],
+            ["code_mode"],
         )
     )
     await entered.wait()

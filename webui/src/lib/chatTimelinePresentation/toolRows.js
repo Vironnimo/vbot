@@ -524,9 +524,14 @@ function searchToolLabel(args, includePath) {
 const TOOL_CATEGORIES = new Map([
   ['read', 'read'],
   ...['edit', 'write', 'apply_patch'].map((name) => [name, 'change']),
-  ...['bash', 'powershell', 'execute_code', 'terminal', 'background_tasks'].map(
-    (name) => [name, 'run'],
-  ),
+  ...[
+    'bash',
+    'powershell',
+    'code_mode',
+    'execute_code',
+    'terminal',
+    'background_tasks',
+  ].map((name) => [name, 'run']),
   ['session_search', 'search'],
   ...['web_search', 'web_fetch'].map((name) => [name, 'web']),
   ...[
