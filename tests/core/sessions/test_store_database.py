@@ -453,7 +453,7 @@ def test_search_index_health_is_reported_as_owner_details(
     member = status["databases"]["sessions"]
     assert member["state"] == "degraded"
     assert member["reason"].startswith("Session search: ")
-    assert member["details"]["fts"]["state"] == "unavailable"
+    assert member["details"]["fts"]["state"] == "degraded"
 
 
 def test_explicit_search_coverage_checks_retain_evidence_and_prevent_false_misses(
