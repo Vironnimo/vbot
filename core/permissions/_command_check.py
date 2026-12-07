@@ -477,8 +477,16 @@ class CommandChecker:
                 )
             elif (
                 refused is not None
-                and refused.location in (ALTERNATE_DATA_STREAM, NETWORK_PATH)
                 and kind == "read"
+                and (
+                    refused.location in (ALTERNATE_DATA_STREAM, NETWORK_PATH)
+                    or (
+                        windows
+                        and path.parent == path
+                        and access.glob is not None
+                        and access.source.startswith("\\")
+                    )
+                )
                 and '\\"' in access.source
                 and not access.source.startswith(("'", '"'))
                 and any(

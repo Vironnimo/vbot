@@ -743,6 +743,32 @@ async def test_real_analysis_reaches_the_same_decisions(
         assert ("backtick" in (refusal.hint or "")) == ('\\"' in line)
 
 
+@pytest.mark.skipif(sys.platform != "win32" or _PWSH is None, reason="PowerShell's own parser")
+@pytest.mark.asyncio
+async def test_ripgrep_drive_root_glob_refusal_distinguishes_misquoted_patterns(
+    real_analyzer: CommandAnalyzer, tmp_path: Path
+) -> None:
+    work = tmp_path / "work"
+    work.mkdir()
+    checker = CommandChecker(lambda: real_analyzer)
+    policy = boundary(work, {"read": "work_area", "write": "work_area"})
+
+    async def assess(line: str):
+        return await checker.check_line(
+            policy, line, shell="powershell", cwd=work, env={}, home=work
+        )
+
+    misquoted = await assess(r'rg -n "alpha|beta|\"\\*\"" first.txt second.txt')
+    assert misquoted is not None and misquoted.reason == "protected_location"
+    assert misquoted.hint
+
+    assert await assess(r"""rg -n 'alpha|beta|"\\*"' first.txt second.txt""") is None
+
+    literal_path = await assess(r"""rg -n 'alpha|beta|\"\\*\"' '\*\'""")
+    assert literal_path is not None and literal_path.reason == "protected_location"
+    assert literal_path.hint is None
+
+
 @pytest.mark.asyncio
 async def test_node_test_files_request_only_their_exact_read(
     real_analyzer: CommandAnalyzer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

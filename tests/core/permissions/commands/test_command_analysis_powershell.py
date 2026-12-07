@@ -857,6 +857,12 @@ async def analyzer() -> AsyncIterator[CommandAnalyzer]:
             ),
         ),
         case(
+            "rg -n needle src --type-add 'demo:note.txt' -t demo; "
+            "rg --type-clear demo --type-add 'demo:*.txt' --type-not py needle server",
+            id="ripgrep type options preserve the pattern and path operands",
+            paths=("read w/p/src/**", "read w/p/server/**"),
+        ),
+        case(
             "rg -n '/api/rpc' server; rg '/api/rpc'; rg -e '/api/rpc' server; "
             "rg -f patterns.txt server; rg -n 'http://|word' server; "
             "rg --regexp=https://example.test -ehttp://word server",
