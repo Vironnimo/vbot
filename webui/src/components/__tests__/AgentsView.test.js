@@ -594,8 +594,8 @@ describe('AgentsView', () => {
         ...baseAgent(),
         id: 'alpha',
         name: 'Alpha',
-        tool_access: { mode: 'selected', allowed: ['bash', 'read'] },
-        allowed_skills: ['*'],
+        tool_access: { mode: 'selected', allowed: ['bash'], denied: ['read'] },
+        allowed_skills: [],
       },
       {
         ...baseAgent(),
@@ -677,6 +677,13 @@ describe('AgentsView', () => {
     const dialog = document.body.querySelector('[role="dialog"]');
     const items = [...dialog.querySelectorAll('.apply-agent-access__item')];
     expect(items).toHaveLength(2);
+    expect(
+      items[0].querySelector('.apply-agent-access__diff').textContent.trim(),
+    ).toBe(
+      t('agents.shared.applyToolsDelta', {
+        changes: t('agents.shared.applyToolDenialsRemoved', { tools: 'read' }),
+      }),
+    );
     expect(dialog.textContent).toContain('Alpha');
     expect(dialog.textContent).toContain('Beta');
     expect(dialog.textContent).not.toContain('Same');

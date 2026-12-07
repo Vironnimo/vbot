@@ -969,7 +969,12 @@ it('plans Apply to Agents preview excluding built-ins, extension-owned, and unch
       name: 'Diff Tools',
       toolsChanged: true,
       skillsChanged: false,
-      toolDiff: { kind: 'delta', added: ['bash'], removed: ['write'] },
+      toolDiff: {
+        mode: null,
+        allowed: { added: ['bash'], removed: ['write'] },
+        denied: { added: [], removed: [] },
+        granted: { added: [], removed: [] },
+      },
       skillDiff: null,
     },
     {
@@ -978,9 +983,13 @@ it('plans Apply to Agents preview excluding built-ins, extension-owned, and unch
       toolsChanged: true,
       skillsChanged: true,
       toolDiff: {
-        kind: 'replace',
-        from: { mode: 'all', count: 0 },
-        to: { mode: 'selected', count: 2 },
+        mode: {
+          from: { mode: 'all', count: 0 },
+          to: { mode: 'selected', count: 2 },
+        },
+        allowed: null,
+        denied: { added: [], removed: [] },
+        granted: { added: [], removed: [] },
       },
       skillDiff: {
         from: { kind: 'selected', count: 1 },
@@ -988,4 +997,30 @@ it('plans Apply to Agents preview excluding built-ins, extension-owned, and unch
       },
     },
   ]);
+});
+
+it('plans named Tool denial and grant changes even when both policies allow all Tools', () => {
+  const agent = {
+    id: 'alpha',
+    tool_access: {
+      mode: 'all',
+      denied: ['bash'],
+      granted: ['web'],
+    },
+  };
+  const target = {
+    tool_access: {
+      mode: 'all',
+      denied: ['write'],
+      granted: ['analyze_image'],
+    },
+  };
+
+  const { changes } = planAgentAccessDefaultsApply([agent], target);
+  expect(changes[0].toolDiff).toEqual({
+    mode: null,
+    allowed: null,
+    denied: { added: ['write'], removed: ['bash'] },
+    granted: { added: ['analyze_image'], removed: ['web'] },
+  });
 });

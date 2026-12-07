@@ -161,25 +161,30 @@ function canonicalSkills(skills) {
   return items.includes('*') ? ['*'] : [...new Set(items)].sort();
 }
 
-function describeToolDiff(current, target) {
-  if (
-    current.mode === 'selected' &&
-    target.mode === 'selected' &&
-    JSON.stringify(current.denied) === JSON.stringify(target.denied) &&
-    JSON.stringify(current.granted) === JSON.stringify(target.granted)
-  ) {
-    const currentSet = new Set(current.allowed);
-    const targetSet = new Set(target.allowed);
-    return {
-      kind: 'delta',
-      added: target.allowed.filter((name) => !currentSet.has(name)),
-      removed: current.allowed.filter((name) => !targetSet.has(name)),
-    };
-  }
+function diffNames(current, target) {
+  const currentSet = new Set(current);
+  const targetSet = new Set(target);
   return {
-    kind: 'replace',
-    from: { mode: current.mode, count: current.allowed.length },
-    to: { mode: target.mode, count: target.allowed.length },
+    added: target.filter((name) => !currentSet.has(name)),
+    removed: current.filter((name) => !targetSet.has(name)),
+  };
+}
+
+function describeToolDiff(current, target) {
+  return {
+    mode:
+      current.mode === target.mode
+        ? null
+        : {
+            from: { mode: current.mode, count: current.allowed.length },
+            to: { mode: target.mode, count: target.allowed.length },
+          },
+    allowed:
+      current.mode === 'selected' && target.mode === 'selected'
+        ? diffNames(current.allowed, target.allowed)
+        : null,
+    denied: diffNames(current.denied, target.denied),
+    granted: diffNames(current.granted, target.granted),
   };
 }
 
