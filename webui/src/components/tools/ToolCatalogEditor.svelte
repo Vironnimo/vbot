@@ -4,7 +4,7 @@
   import ToolReadinessNotice from '../ui/ToolReadinessNotice.svelte';
   import { EXTENSIONS_TOOL_GROUP, groupToolCatalog } from '$lib/toolAccess.js';
   import { t } from '$lib/i18n.js';
-  import { floatingHoverCard } from '$lib/tooltip.js';
+  import { floatingHoverCard, tooltip } from '$lib/tooltip.js';
 
   // Presentation only: each owner supplies its policy projection and mutations.
   // `rowAction(tool)` renders one compact control at the end of each Tool row,
@@ -84,8 +84,8 @@
           group.id);
   }
   // One short state per row, most important first; the full story lives in
-  // the hover card. A family whose Tools are all unavailable says so once in
-  // its header instead.
+  // the hover card. Unavailable is an amber mark whose reason the hover card
+  // gives. A family whose Tools are all unavailable marks its header instead.
   function toolStatus(tool, group) {
     if (tool.ready === false && !familyUnavailable(group))
       return {
@@ -103,6 +103,21 @@
   function familyUnavailable(group) {
     return group.members.every((tool) => tool.ready === false);
   }
+  // The header mark's tooltip: the state, and the reason when every Tool of
+  // the family gives the same one.
+  function familyUnavailableHint(group) {
+    const hints = new Set(
+      group.members.map((tool) =>
+        typeof tool.readiness_hint === 'string'
+          ? tool.readiness_hint.trim()
+          : '',
+      ),
+    );
+    const [hint] = hints;
+    return hints.size === 1 && hint
+      ? { title: t('toolAccess.unavailable'), text: hint }
+      : t('toolAccess.unavailable');
+  }
   function familyState(group) {
     const ordinary = group.members.filter((tool) => !tool.automatic);
     const members = ordinary.length ? ordinary : group.members;
@@ -110,6 +125,27 @@
     return count === members.length ? 'on' : count ? 'mixed' : 'off';
   }
 </script>
+
+<!-- The amber mark of an unavailable Tool or family. -->
+{#snippet unavailableMark()}
+  <svg
+    class="tool-catalog-unavailable__mark"
+    width="14"
+    height="14"
+    viewBox="0 0 16 16"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="1.4"
+    stroke-linecap="round"
+    aria-hidden="true"
+    ><circle cx="8" cy="8" r="6.3" /><path d="M8 4.8v3.6" /><circle
+      cx="8"
+      cy="11"
+      r="0.4"
+      fill="currentColor"
+    /></svg
+  >
+{/snippet}
 
 <!-- The Tool's Checkbox row; the wrapper anchors its hover card. -->
 {#snippet toolRow(tool, status, source)}
@@ -129,11 +165,15 @@
     >
       <span class="s-check-row__name">{tool.name}</span>
       {#if source}<span class="tool-catalog-source">{source}</span>{/if}
-      {#if status}
+      {#if status?.unavailable}
         <span
           id="{catalogId}-{tool.name}-status"
-          class="s-check-row__state"
-          class:tool-catalog-unavailable={status.unavailable}
+          class="s-check-row__state tool-catalog-unavailable"
+          role="img"
+          aria-label={status.text}>{@render unavailableMark()}</span
+        >
+      {:else if status}
+        <span id="{catalogId}-{tool.name}-status" class="s-check-row__state"
           >{status.text}</span
         >
       {/if}
@@ -195,15 +235,19 @@
       <section class="s-group s-check-group">
         <header class="s-check-group__head">
           <h4 class="s-check-group__title">{familyLabel(group)}</h4>
-          {#if familyUnavailable(group)}
-            <span class="tool-catalog-unavailable tool-catalog-family-status"
-              >{t('toolAccess.unavailable')}</span
-            >
-          {/if}
           <span class="s-check-group__count"
             >{group.members.filter((tool) => tool.allowed).length}/{group
               .members.length}</span
           >
+          {#if familyUnavailable(group)}
+            <span
+              class="tool-catalog-unavailable"
+              role="img"
+              aria-label={t('toolAccess.unavailable')}
+              use:tooltip={familyUnavailableHint(group)}
+              >{@render unavailableMark()}</span
+            >
+          {/if}
           {#if group.family && onToggleGroup}
             <Checkbox
               class="tool-access-family-toggle"
@@ -309,7 +353,13 @@
     color: var(--text-med);
   }
   .tool-catalog-unavailable {
+    display: inline-flex;
+    align-items: center;
     color: var(--amber);
+  }
+  .tool-catalog-unavailable__mark {
+    display: block;
+    flex-shrink: 0;
   }
   /* The providing Extension in the Extensions group, quieter than the name. */
   .tool-catalog-source {
@@ -320,17 +370,6 @@
     font-size: var(--fs-label-sm);
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-  /* A family's unavailable state takes its own line under the title, so a
-     narrow column keeps the title on one line. */
-  :global(.s-check-group__head:has(> .tool-catalog-family-status)) {
-    flex-wrap: wrap;
-    row-gap: 0;
-  }
-  .tool-catalog-family-status {
-    flex-basis: 100%;
-    order: 1;
-    font-size: var(--fs-label-sm);
   }
   /* Full Tool details use the shared floating card (styles/app/hints.css);
      long descriptions get a wider measure. */

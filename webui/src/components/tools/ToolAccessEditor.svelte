@@ -397,8 +397,8 @@
   }
   /* The pin shares the row's "⋯" button geometry. An on-demand Tool's pin
      shows while the row is hovered or focused (always on touch screens), so
-     the pinned Tools stand out; a pinned one is filled with the accent like
-     a pinned Skill. */
+     the pinned Tools stand out; a pinned one is filled, in a neutral tone
+     so the accent stays on the checked Tools. */
   .tool-access-editor :global(.btn-tertiary.btn-icon.tool-loading-pin),
   .tool-loading-pin-space {
     flex-shrink: 0;
@@ -415,7 +415,7 @@
     opacity: 1;
   }
   .tool-access-editor :global(.tool-loading-pin[aria-pressed='true']) {
-    color: var(--accent);
+    color: var(--text-med);
   }
   .tool-access-editor
     :global(.tool-loading-pin[aria-pressed='true'] .tool-loading-pin__head) {

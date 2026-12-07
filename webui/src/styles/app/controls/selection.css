@@ -100,10 +100,10 @@
 
 /* Checkbox primitive (`components/ui/Checkbox.svelte`): a 16px box used
    where the user selects members of a list; a labelled checkbox makes its
-   whole row the target. Selection is neutral (webui/design.md ->
-   Configuration page design requirement): a checked or mixed box fills
-   with `--text-med` behind a dark mark, an unchecked one stays a hollow
-   box. The chip variant draws a member of a short target set as a pill. */
+   whole row the target. A checked or mixed box fills with the accent
+   behind a dark mark, an unchecked one stays a hollow box (webui/design.md
+   -> Configuration page design requirement). The chip variant draws a
+   member of a short target set as a pill. */
 .checkbox {
   display: inline-flex;
   flex-shrink: 0;
@@ -143,7 +143,7 @@
   width: 12px;
   height: 12px;
   fill: none;
-  stroke: var(--surface);
+  stroke: var(--on-accent);
   stroke-linecap: round;
   stroke-linejoin: round;
   stroke-width: 2.2;
@@ -151,8 +151,8 @@
 
 .checkbox[aria-checked='true'] .checkbox__box,
 .checkbox[aria-checked='mixed'] .checkbox__box {
-  border-color: var(--text-med);
-  background: var(--text-med);
+  border-color: var(--accent);
+  background: var(--accent);
 }
 
 .checkbox:hover:not(:disabled)[aria-checked='false'] .checkbox__box {
@@ -161,8 +161,8 @@
 
 .checkbox:hover:not(:disabled)[aria-checked='true'] .checkbox__box,
 .checkbox:hover:not(:disabled)[aria-checked='mixed'] .checkbox__box {
-  border-color: var(--text-hi);
-  background: var(--text-hi);
+  border-color: color-mix(in srgb, var(--accent) 88%, white);
+  background: color-mix(in srgb, var(--accent) 88%, white);
 }
 
 /* A selected fixed grant shows a lock in place of the box. */
@@ -266,7 +266,7 @@
 }
 
 /* Radio buttons: drawn in the Checkbox language (a 16px ring that fills
-   with `--text-med` and shows a dark center when chosen) instead of the browser's own
+   with the accent and shows a dark center when chosen) instead of the browser's own
    control, so a choice between a few options reads like the app's other
    selection controls. */
 input[type='radio'] {
@@ -290,7 +290,7 @@ input[type='radio']::before {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--surface);
+  background: var(--on-accent);
   content: '';
   transform: scale(0);
   transition: transform 120ms ease;
@@ -301,8 +301,8 @@ input[type='radio']:hover:not(:disabled) {
 }
 
 input[type='radio']:checked {
-  border-color: var(--text-med);
-  background: var(--text-med);
+  border-color: var(--accent);
+  background: var(--accent);
 }
 
 input[type='radio']:checked::before {
