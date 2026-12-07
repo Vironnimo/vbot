@@ -1,6 +1,8 @@
 import { t } from '$lib/i18n.js';
 
-// Navigation follows user tasks; editor components do not define pages.
+// Navigation follows user tasks; editor components do not define pages. A
+// section's optional `help` is the "?" beside its title, the place for what
+// would otherwise be a section description.
 const sections = [
   {
     id: 'appearance',
@@ -17,6 +19,7 @@ const sections = [
   {
     id: 'notifications',
     label: () => t('settings.notifications.title'),
+    help: () => t('settings.notifications.help'),
   },
   {
     id: 'providers',
@@ -100,7 +103,11 @@ const sections = [
   { id: 'archive_entries', label: () => t('archive.listLabel') },
   { id: 'debug_capture', label: () => t('debug.captureAndStorage') },
   { id: 'debug_traces', label: () => t('debug.traceList') },
-  { id: 'debug_speech', label: () => t('debug.speech.title') },
+  {
+    id: 'debug_speech',
+    label: () => t('debug.speech.title'),
+    help: () => t('debug.speech.description'),
+  },
 ];
 export const panelById = new Map(
   sections.map((section) => [section.id, section]),

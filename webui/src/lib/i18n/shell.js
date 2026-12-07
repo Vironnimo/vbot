@@ -186,8 +186,10 @@ export default Object.freeze({
   'secrets.sink.typing': 'Typed text (Computer Use)',
   'settings.appearance.chatWidth.comfortable': 'Comfortable',
   'settings.appearance.chatWidth.description':
-    'How wide the conversation runs on large screens. Comfortable keeps short lines for easy reading; Wide and Full width let text, code and Tool activity use more of the screen.',
+    'How wide the conversation runs on large screens.',
   'settings.appearance.chatWidth.full': 'Full width',
+  'settings.appearance.chatWidth.help':
+    'Comfortable keeps short lines for easy reading; Wide and Full width let text, code and Tool activity use more of the screen.',
   'settings.appearance.chatWidth.label': 'Chat width',
   'settings.appearance.chatWidth.wide': 'Wide',
   'settings.appearance.chatWorkingMode.compact': 'Compact',

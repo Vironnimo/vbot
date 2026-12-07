@@ -7,7 +7,8 @@
  *
  * - one entry per page (label and description) and one per titled section;
  * - one entry per label element inside a section: `.s-row-label`,
- *   `.s-subhead__title`, FormField labels and declared `[data-search-label]`
+ *   `.s-subhead__title`, the title of a section heading a panel renders
+ *   itself (`.s-section__head--inner`), FormField labels and declared `[data-search-label]`
  *   elements. A label in an entity head (`.s-entity__head`) stands for the
  *   whole entity, so the text of its collapsed details counts; any other
  *   label stands for its row (the parent of its `.s-row-info`), its FormField
@@ -25,7 +26,7 @@
  */
 
 const LABEL_SELECTOR =
-  '.s-row-label, .s-subhead__title, .form-field__label, [data-search-label]';
+  '.s-row-label, .s-subhead__title, .s-section__head--inner > .s-section__title, .form-field__label, [data-search-label]';
 const DESCRIPTION_SELECTOR = '.s-row-desc, .s-subhead__desc, .form-field__help';
 const HELP_SELECTOR = '[data-help-text]';
 // Decorations that are not part of a label's visible name.

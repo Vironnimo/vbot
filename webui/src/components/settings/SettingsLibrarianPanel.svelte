@@ -427,10 +427,15 @@
   />
 </div>
 
-<div class="s-subhead">
-  <h4 class="s-subhead__title">{t('settings.librarian.agent')}</h4>
-  <p class="s-subhead__desc">{t('settings.librarian.agentDescription')}</p>
-</div>
+<!-- The Librarian is a topic of its own: its heading is a section heading
+     with the explanation behind the "?" (webui/design.md -> Configuration
+     page design requirement). -->
+<header class="s-section__head s-section__head--inner">
+  <h3 class="s-section__title">
+    {t('settings.librarian.agent')}
+    <InfoHint text={t('settings.librarian.agentDescription')} />
+  </h3>
+</header>
 
 {#if problem}
   <Banner variant="warn">

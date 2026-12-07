@@ -14,6 +14,7 @@
   import { onDestroy, untrack } from 'svelte';
 
   import Banner from '../ui/Banner.svelte';
+  import InfoHint from '../ui/InfoHint.svelte';
   import SaveStatus from '../ui/SaveStatus.svelte';
   import TextField from '../ui/TextField.svelte';
   import Toggle from '../ui/Toggle.svelte';
@@ -148,7 +149,10 @@
 <div class="s-group">
   <div class="s-row s-row--compact">
     <div class="s-row-info">
-      <div class="s-row-label">{t('settings.archive.automatic')}</div>
+      <div class="s-row-label">
+        {t('settings.archive.automatic')}
+        <InfoHint text={t('settings.archive.automaticHelp')} />
+      </div>
       <div class="s-row-desc">{t('settings.archive.automaticDescription')}</div>
     </div>
     <div class="s-row-control">
@@ -162,7 +166,10 @@
 
   <div class="s-row s-row--compact" hidden={!automatic}>
     <div class="s-row-info">
-      <div class="s-row-label">{t('settings.archive.days')}</div>
+      <div class="s-row-label">
+        {t('settings.archive.days')}
+        <InfoHint text={t('settings.archive.daysHelp')} />
+      </div>
       <div class="s-row-desc">{t('settings.archive.daysDescription')}</div>
     </div>
     <div class="s-row-control s-row-control--number">

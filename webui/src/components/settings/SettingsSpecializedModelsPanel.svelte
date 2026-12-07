@@ -301,15 +301,17 @@
 
 {#if showSpeechMemory}
   <div class="s-task-memory" data-local-speech-memory>
-    <div class="s-subhead s-task-memory__head">
-      <h4 class="s-subhead__title">{t('settings.localSpeech.memoryTitle')}</h4>
-      <InfoHint
-        text={t('settings.localSpeech.memoryHelp')}
-        ariaLabel={t('settings.specializedModels.aboutAria', {
-          name: t('settings.localSpeech.memoryTitle'),
-        })}
-      />
-    </div>
+    <header class="s-section__head s-section__head--inner">
+      <h3 class="s-section__title">
+        {t('settings.localSpeech.memoryTitle')}
+        <InfoHint
+          text={t('settings.localSpeech.memoryHelp')}
+          ariaLabel={t('settings.specializedModels.aboutAria', {
+            name: t('settings.localSpeech.memoryTitle'),
+          })}
+        />
+      </h3>
+    </header>
     {#if speechMemoryError}<div role="alert">{speechMemoryError}</div>{/if}
     {#if !speechMemory && !speechMemoryError}
       <div class="s-group__note" role="status">
@@ -374,11 +376,3 @@
     />
   </div>
 {/if}
-
-<style>
-  .s-task-memory__head {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
-</style>

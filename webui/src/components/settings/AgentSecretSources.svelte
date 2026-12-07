@@ -10,6 +10,7 @@
   import Button from '../ui/Button.svelte';
   import EmptyState from '../ui/EmptyState.svelte';
   import FormField from '../ui/FormField.svelte';
+  import InfoHint from '../ui/InfoHint.svelte';
   import Modal from '../ui/Modal.svelte';
   import StatusChip from '../ui/StatusChip.svelte';
   import TextField from '../ui/TextField.svelte';
@@ -195,10 +196,14 @@
   }
 </script>
 
-<div class="s-subhead">
-  <h4 class="s-subhead__title">{t('settings.agentSecrets.sourcesTitle')}</h4>
-  <p class="s-subhead__desc">{t('settings.agentSecrets.sourcesHelp')}</p>
-</div>
+<!-- Password managers are a topic of their own after the Agent Secrets:
+     a section heading with the explanation behind the "?". -->
+<header class="s-section__head s-section__head--inner">
+  <h3 class="s-section__title">
+    {t('settings.agentSecrets.sourcesTitle')}
+    <InfoHint text={t('settings.agentSecrets.sourcesHelp')} />
+  </h3>
+</header>
 
 {#if rowError}
   <Banner variant="error" role="alert">{rowError}</Banner>

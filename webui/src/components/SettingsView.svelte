@@ -20,6 +20,7 @@
   import Button from './ui/Button.svelte';
   import Dropdown from './Dropdown.svelte';
   import EmptyState from './ui/EmptyState.svelte';
+  import InfoHint from './ui/InfoHint.svelte';
   import { getSettings } from '$lib/api.js';
   import {
     settingsInvalidationOrder,
@@ -919,6 +920,9 @@
                         tabindex="-1"
                       >
                         {panel.label()}
+                        {#if panel.help}
+                          <InfoHint text={panel.help()} />
+                        {/if}
                       </h3>
                     </header>
                   {/if}

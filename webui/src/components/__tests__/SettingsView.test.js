@@ -658,6 +658,17 @@ describe('SettingsView', () => {
           t('settings.appearance.title'),
         ),
       });
+      // A topic a panel heads itself is found like a row of its section.
+      await search('connected clients');
+      expect(searchResultRows()[0]).toEqual({
+        title: t('settings.general.clients.title'),
+        location: searchLocation(
+          t('settings.pages.system'),
+          t('settings.sections.server'),
+        ),
+      });
+
+      await search('timezone');
       await openFirstSearchResult();
       expect(isSectionHidden('appearance')).toBe(false);
       expect(isSectionHidden('server')).toBe(true);

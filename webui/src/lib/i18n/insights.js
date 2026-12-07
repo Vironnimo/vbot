@@ -115,6 +115,7 @@ export default Object.freeze({
     'Stored traces and the trace limit. Beyond {limit} traces, the oldest are removed.',
   'debug.previousMatchShortcut': 'Previous match (Shift+Enter)',
   'debug.nextMatchShortcut': 'Next match (Enter)',
+  'debug.modelProbe.summary': 'Raw Model list of one Provider Connection',
   'debug.modelProbe.hint':
     'Sends the Model list request of a catalog refresh to the chosen Provider Connection and shows its raw response next to the Models vBot reads from it. The Model catalog does not change; the request is saved as a trace.',
   'debug.modelProbe.needsProvider': 'Select a Provider first.',
@@ -155,6 +156,9 @@ export default Object.freeze({
   'debug.speech.disabled':
     'Enable Debug mode to capture and inspect speech recordings.',
   'debug.speech.empty': 'No speech recordings captured yet.',
+  'debug.speech.recordings': 'Recordings',
+  'debug.speech.countOne': '1 recording kept',
+  'debug.speech.countMany': '{count} recordings kept',
   'debug.speech.clear': 'Clear speech recordings',
   'debug.speech.clearConfirm':
     'Delete all retained speech recordings and their transcriptions?',

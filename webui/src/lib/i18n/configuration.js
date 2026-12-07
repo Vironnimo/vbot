@@ -44,11 +44,14 @@ export default Object.freeze({
   'settings.archive.retentionTitle': 'Automatic deletion',
   'settings.archive.automatic': 'Delete archived items automatically',
   'settings.archive.automaticDescription':
-    'Deleted Agents, Projects and Sessions wait in the Archive, where you can restore them. When this is off, they stay until you delete them there. Files from older vBot versions, items that may hold folders of your own and items vBot found without a record of when they were archived are never deleted automatically.',
+    'When this is off, archived items stay until you delete them.',
+  'settings.archive.automaticHelp':
+    'Deleted Agents, Projects and Sessions wait in the Archive, where you can restore them. Files from older vBot versions, items that may hold folders of your own and items vBot found without a record of when they were archived are never deleted automatically.',
   'settings.archive.days': 'Days in the Archive',
   'settings.archive.invalidDays': 'Enter a whole number from 1 to 3650 days.',
-  'settings.archive.daysDescription':
-    '1 to 3650 days, counted from when an item was archived. A lower value deletes older items at the next hourly check.',
+  'settings.archive.daysDescription': 'Counted from when an item was archived.',
+  'settings.archive.daysHelp':
+    '1 to 3650 days. A lower value deletes older items at the next hourly check.',
   'settings.sections.wakeword': 'Wakeword',
   'settings.sections.speechModels': 'Speech models',
   'settings.sections.liveVoice': 'Live voice',
@@ -319,7 +322,6 @@ export default Object.freeze({
   'settings.librarian.openSessionLabel':
     'Open the Session of the pass of {name} on {time}',
   'settings.notifications.title': 'Desktop notifications',
-  'settings.notifications.intro': 'Shown by the vBot tray app on Windows.',
   'settings.notifications.help':
     'The vBot tray app of an installed vBot on Windows shows these notifications.\n\nRun completed and Run failed cover Agent Runs in your Sessions, not Sub-Agent, Channel, or other background work. They are skipped while a vBot window already shows that Session.\n\nAutomation failed covers Automations, including the Agent jobs of Calendar events, that fail. Update finished reports how a vBot update ended, successfully or not. Server stopped appears when the server the tray started stops unexpectedly.',
   'settings.notifications.runCompleted': 'Run completed',

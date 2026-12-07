@@ -226,6 +226,7 @@
     <div class="s-row-info">
       <div class="s-row-label">
         {t('settings.appearance.chatWidth.label')}
+        <InfoHint text={t('settings.appearance.chatWidth.help')} />
       </div>
       <div class="s-row-desc">
         {t('settings.appearance.chatWidth.description')}

@@ -376,10 +376,23 @@
     </div>
   {/if}
 
-  <details class="debug-probe-disclosure" hidden={!enabled}>
-    <summary>{t('debug.modelProbe')}</summary>
-    <div class="debug-probe-content"><DebugModelProbe bind:viewState /></div>
-  </details>
+  <!-- The Model Probe closes the Traces section as a disclosure row in a
+       group of its own (webui/design.md -> Configuration page design
+       requirement). -->
+  <div class="s-group debug-probe-disclosure" hidden={!enabled}>
+    <details class="s-disclosure">
+      <summary>
+        <span class="s-row-label">
+          {t('debug.modelProbe')}
+          <InfoHint text={t('debug.modelProbe.hint')} />
+        </span>
+        <span class="s-disclosure__meta">{t('debug.modelProbe.summary')}</span>
+      </summary>
+      <div class="s-disclosure__body debug-probe-content">
+        <DebugModelProbe bind:viewState />
+      </div>
+    </details>
+  </div>
 </section>
 
 <style>
@@ -419,14 +432,6 @@
     gap: 12px;
     flex-shrink: 0;
   }
-  summary {
-    cursor: pointer;
-    color: var(--text-med);
-  }
-  summary:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 4px;
-  }
   .storage-actions {
     display: flex;
     gap: 8px;
@@ -440,14 +445,11 @@
     border-radius: var(--r-md);
   }
   .debug-probe-disclosure {
-    padding-left: var(--s-group-inset);
     flex-shrink: 0;
-    font-size: var(--fs-body-sm);
   }
   .debug-probe-content {
     max-height: 32vh;
     overflow: auto;
-    padding-top: 12px;
   }
   @container (max-width: 640px) {
     .debug-view--inspecting .debug-utilities {

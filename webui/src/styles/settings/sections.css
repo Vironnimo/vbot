@@ -790,6 +790,15 @@
   padding-right: 8px;
 }
 
+/* A second topic that a section's panel renders after its own groups (the
+   Librarian after Skill maintenance) takes the section heading, spaced like
+   the next section; configuration pages have no smaller headings. The
+   margins subtract the body's 12px gap. */
+.s-section__head--inner {
+  margin-top: 32px;
+  margin-bottom: -4px;
+}
+
 /* A named sub-topic inside a section (for example Connected clients under
    Server): a smaller heading with optional description above its own
    group. */

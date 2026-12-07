@@ -2,7 +2,6 @@
   import Dropdown from '../Dropdown.svelte';
   import Banner from '../ui/Banner.svelte';
   import Button from '../ui/Button.svelte';
-  import InfoHint from '../ui/InfoHint.svelte';
   import { debugModelProbe } from '$lib/api.js';
   import {
     applyModelProbeResult,
@@ -83,11 +82,8 @@
   }
 </script>
 
-<section class="debug-view__probe" aria-labelledby="probe-title">
-  <h3 id="probe-title" class="debug-view__probe-title">
-    {t('debug.modelProbe')}<InfoHint text={t('debug.modelProbe.hint')} />
-  </h3>
-
+<!-- The disclosure row around it carries the title and its "?". -->
+<section class="debug-view__probe" aria-label={t('debug.modelProbe')}>
   <div class="debug-view__probe-controls">
     <label class="debug-view__probe-field">
       <span class="debug-view__probe-label">
@@ -183,18 +179,6 @@
     display: flex;
     flex-direction: column;
     gap: 12px;
-    padding: 16px;
-    border: 1px solid var(--border);
-    border-radius: var(--r-md);
-    background: var(--surface);
-  }
-
-  .debug-view__probe-title {
-    margin: 0;
-    color: var(--text-hi);
-    font-size: var(--fs-heading-sm);
-    font-weight: 600;
-    letter-spacing: -0.01em;
   }
 
   .debug-view__probe-controls {

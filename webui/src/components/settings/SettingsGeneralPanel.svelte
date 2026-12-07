@@ -295,11 +295,11 @@
 
   {@render saveFooter()}
 
-  <div class="s-subhead">
-    <h4 class="s-subhead__title">
+  <header class="s-section__head s-section__head--inner">
+    <h3 class="s-section__title">
       {t('settings.general.clients.title')}
-    </h4>
-  </div>
+    </h3>
+  </header>
 
   {#if clientsError}
     <Banner variant="error">{clientsError}</Banner>

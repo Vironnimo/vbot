@@ -101,48 +101,64 @@
       timeStyle: 'medium',
     });
   }
+  function recordingsSummary() {
+    if (!enabled) return t('debug.speech.disabled');
+    if (loading && recordings.length === 0) return t('common.loading');
+    if (recordings.length === 0) return t('debug.speech.empty');
+    return recordings.length === 1
+      ? t('debug.speech.countOne')
+      : t('debug.speech.countMany', { count: recordings.length });
+  }
 </script>
 
-<div class="speech-debug">
-  <div class="speech-debug__head">
-    <p>{t('debug.speech.description')}</p>
-    <Button
-      variant="secondary"
-      disabled={clearing}
-      onClick={() => {
-        clearError = '';
-        showConfirm = true;
-      }}
+<!-- One group: a row for the kept recordings with the Clear action, then one
+     disclosure row per recording, newest first (webui/design.md ->
+     Configuration page design requirement). What the recordings hold is the
+     section's "?". -->
+{#if enabled && error}
+  <Banner variant="warn" role="alert">
+    {error}
+    <Button variant="secondary" onClick={() => retry++}
+      >{t('common.retry')}</Button
     >
-      {t('debug.speech.clear')}
-    </Button>
-  </div>
-  {#if !enabled}
-    <Banner>{t('debug.speech.disabled')}</Banner>
-  {:else if error}
-    <Banner variant="warn" role="alert">
-      {error}
-      <Button variant="secondary" onClick={() => retry++}
-        >{t('common.retry')}</Button
+  </Banner>
+{/if}
+<div class="s-group">
+  <div class="s-row s-row--compact">
+    <div class="s-row-info">
+      <div class="s-row-label">{t('debug.speech.recordings')}</div>
+      <div class="s-row-desc" role={loading ? 'status' : undefined}>
+        {recordingsSummary()}
+      </div>
+    </div>
+    <div class="s-row-control">
+      <Button
+        variant="secondary"
+        disabled={clearing}
+        onClick={() => {
+          clearError = '';
+          showConfirm = true;
+        }}
       >
-    </Banner>
-  {:else if loading && recordings.length === 0}
-    <span role="status">{t('common.loading')}</span>
-  {:else if recordings.length === 0}
-    <p>{t('debug.speech.empty')}</p>
-  {/if}
+        {t('debug.speech.clear')}
+      </Button>
+    </div>
+  </div>
   {#each recordings as recording (recording.recording_id)}
-    <details ontoggle={(event) => toggle(recording.recording_id, event)}>
+    <details
+      class="s-disclosure"
+      ontoggle={(event) => toggle(recording.recording_id, event)}
+    >
       <summary>
-        <span class="speech-debug__time">{timestamp(recording.timestamp)}</span>
-        <span class="speech-debug__preview"
+        <span class="s-row-label">{timestamp(recording.timestamp)}</span>
+        <span class="s-disclosure__meta speech-debug__preview"
           >{recording.text ||
             recording.error?.message ||
             recording.error?.type ||
             t('debug.speech.noText')}</span
         >
       </summary>
-      <div class="speech-debug__body">
+      <div class="s-disclosure__body speech-debug__body">
         {#if recording.error}
           <Banner variant="warn"
             >{recording.error.message || recording.error.type}</Banner
@@ -176,65 +192,20 @@
 {/if}
 
 <style>
-  .speech-debug {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-md);
-  }
-  .speech-debug__head {
-    display: flex;
-    align-items: flex-start;
-    flex-wrap: wrap;
-    gap: var(--space-md);
-  }
-  .speech-debug__head p {
-    flex: 1;
-    min-width: 200px;
-  }
-  /* Text lines start on the page's text edge (sections.css). */
-  .speech-debug__head p,
-  .speech-debug > p {
-    padding-left: var(--s-group-inset);
-  }
-  p {
-    margin: 0;
-    color: var(--text-med);
-    font-size: var(--fs-body-sm);
-  }
-  details {
-    border: 1px solid var(--border);
-    border-radius: var(--r-md);
-    background: var(--surface);
-  }
-  summary {
-    padding: var(--space-md);
-    cursor: pointer;
-  }
-  summary:focus-visible {
-    outline: 1px solid var(--accent);
-    outline-offset: 2px;
-  }
-  .speech-debug__time {
-    color: var(--text-med);
-    font-size: var(--fs-label-sm);
-  }
   .speech-debug__preview {
-    display: block;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    margin-top: var(--space-xs);
   }
-  details[open] .speech-debug__preview {
-    display: none;
-  }
+
   .speech-debug__body {
     display: flex;
     flex-direction: column;
     gap: var(--space-md);
-    padding: 0 var(--space-md) var(--space-md);
   }
+
   .speech-debug__transcript {
+    margin: 0;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     color: var(--text-hi);

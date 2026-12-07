@@ -6,7 +6,6 @@
 
   import { onDestroy, untrack } from 'svelte';
 
-  import InfoHint from '../ui/InfoHint.svelte';
   import SaveStatus from '../ui/SaveStatus.svelte';
   import Toggle from '../ui/Toggle.svelte';
   import {
@@ -144,13 +143,6 @@
   }
 </script>
 
-<!-- Which app shows these is the one fact a reader needs up front; what each
-     kind covers is in the "?". -->
-<div class="s-subhead__desc notifications-intro">
-  {t('settings.notifications.intro')}
-  <InfoHint text={t('settings.notifications.help')} />
-</div>
-
 <div class="s-group">
   {#each NOTIFICATION_KINDS as kind (kind.key)}
     <div class="s-row s-row--compact">
@@ -181,14 +173,3 @@
     onClick={() => notificationAutosave.participant.runSave('manual')}
   />
 </div>
-
-<style>
-  /* The intro line sits directly under the section heading. */
-  .notifications-intro {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    margin: -4px 0 0;
-    padding-inline: var(--s-group-inset);
-  }
-</style>

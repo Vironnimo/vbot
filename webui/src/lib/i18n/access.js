@@ -65,7 +65,9 @@ export default Object.freeze({
     'Every device signs in once by pairing before it can use vBot.',
   'settings.access.change': 'Change the access mode',
   'settings.access.changeDescription':
-    'Only on the server’s computer: vbot application access set with the mode and its options records a new mode, and vbot server restart applies it. This command shows the current setting:',
+    'Only on the server’s computer, from the command line.',
+  'settings.access.changeHelp':
+    'vbot application access set with the mode and its options records a new mode, and vbot server restart applies it. The command shown here prints the current setting.',
   'settings.access.copyCommand': 'Copy command',
   'settings.access.devices.title': 'Devices',
   'settings.access.devices.description':

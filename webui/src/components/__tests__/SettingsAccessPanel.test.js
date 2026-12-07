@@ -346,9 +346,11 @@ describe('Settings access panel', () => {
     await render();
 
     expect(document.body.textContent).toContain('Home network without login');
-    expect(document.body.textContent).toContain(
-      t('settings.access.devices.descriptionOpen'),
-    );
+    expect(
+      [...document.querySelectorAll('[data-help-text]')].map(
+        (hint) => hint.dataset.helpText,
+      ),
+    ).toContain(t('settings.access.devices.descriptionOpen'));
     expect(document.body.textContent).toContain(
       t('settings.access.devices.emptyOpen'),
     );

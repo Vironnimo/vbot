@@ -244,7 +244,10 @@
   </div>
   <div class="s-row">
     <div class="s-row-info">
-      <div class="s-row-label">{t('settings.access.change')}</div>
+      <div class="s-row-label">
+        {t('settings.access.change')}
+        <InfoHint text={t('settings.access.changeHelp')} />
+      </div>
       <div class="s-row-desc">{t('settings.access.changeDescription')}</div>
     </div>
     <div class="s-row-control access-fact">
@@ -257,16 +260,20 @@
   </div>
 </div>
 
-<div class="s-subhead">
-  <h4 class="s-subhead__title">{t('settings.access.devices.title')}</h4>
-  {#if mode}
-    <p class="s-subhead__desc">
-      {authenticatedMode
-        ? t('settings.access.devices.description')
-        : t('settings.access.devices.descriptionOpen')}
-    </p>
-  {/if}
-</div>
+<!-- Devices are a topic of their own: a section heading whose "?" says
+     what the list holds in the current access mode. -->
+<header class="s-section__head s-section__head--inner">
+  <h3 class="s-section__title">
+    {t('settings.access.devices.title')}
+    {#if mode}
+      <InfoHint
+        text={authenticatedMode
+          ? t('settings.access.devices.description')
+          : t('settings.access.devices.descriptionOpen')}
+      />
+    {/if}
+  </h3>
+</header>
 
 {#if authenticatedMode}
   <div class="access-actions">
