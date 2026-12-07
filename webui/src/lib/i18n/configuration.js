@@ -207,6 +207,10 @@ export default Object.freeze({
   'settings.general.keepAwake': 'Keep computer awake',
   'settings.general.keepAwakeHelp':
     'Keeps the computer running the vBot server from going to sleep on its own, so Channels such as Telegram and scheduled work stay reachable. You can still put it to sleep yourself.\n\nOnly Windows supports this; other systems ignore it.',
+  'settings.general.resumeInterruptedRuns':
+    'Resume running Sessions after restart',
+  'settings.general.resumeInterruptedRunsHelp':
+    'Automatically continues working Sessions that were interrupted by a server restart, update, or crash within the last 30 minutes. Runs waiting for approval or failing again without progress stay stopped.',
   'settings.general.setupGuide': 'Setup guide',
   'settings.general.setupGuideDescription':
     'Connect a Provider and choose a Model step by step.',

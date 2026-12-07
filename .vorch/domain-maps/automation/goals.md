@@ -94,8 +94,7 @@ goals such as writing or counting need none (live eval 2026-10-16: a counting
 goal paused after its first automatic turn under the former `no_progress` rule;
 user decision to drop it). Waiting for running work prevents idle turns, and the
 limit bounds the rest. A Runtime start pauses every `active`
-goal with `restart` before any Run starts (`pause_after_restart`), so no goal
-continues unattended after a crash or update. A temporary database outage defers the scan or individual pauses. Before a goal command, Tool update or Run completion processes a Session, it retries that Session's pending pause.
+goal with `restart` before any Run starts (`pause_after_restart`), except active goals kept alive by Auto-Resume (`automation/auto-resume.md`), which resume their interrupted Run or continue via `continue_after_restart` once ready. A temporary database outage defers the scan or individual pauses. Before a goal command, Tool update or Run completion processes a Session, it retries that Session's pending pause.
 
 ## Commands
 

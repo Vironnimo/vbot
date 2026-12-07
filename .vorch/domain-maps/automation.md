@@ -71,3 +71,4 @@ Read these only when your task matches - not by default.
 - Running, extending or interpreting the learning evaluation of reviews, `/learn` and Librarian passes (fixture fidelity and deviations, case schema, scoring, text packs, reports, compare) -> `automation/learning-evaluation.md`
 - Session Goals: `/goal`, automatic goal Runs and their pauses, the goal metadata, the goal note across Compaction, or the WebUI goal bar -> `automation/goals.md`
 - Changing or debugging Librarian passes (schedule and first pass, aging rule, consolidation Run setup and candidates, pass Sessions, `librarian.json` state and pass history, `librarian.*`, CLI, the Librarian brief) -> `automation/librarian.md`
+- Automatic continuation of working Sessions interrupted by a server restart, update or crash (`AutoResumeCoordinator`, guards, open-terminal notices, Sub-Agent/Goal/Cron coordination) -> `automation/auto-resume.md`

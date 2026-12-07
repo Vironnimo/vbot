@@ -115,6 +115,12 @@ _DEFINITIONS: tuple[SettingDefinition, ...] = (
         default=False,
     ),
     _static(
+        "server.resume_interrupted_runs",
+        "boolean",
+        "Automatically resume interrupted working Sessions after a server restart or crash.",
+        default=True,
+    ),
+    _static(
         "server.timezone",
         "string",
         "IANA timezone used by Agents, schedules, calendars, and Accessors.",

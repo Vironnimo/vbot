@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from core.automation._cron_projection import CronPreview, CronProjection
+    from core.automation.auto_resume import AutoResumeCoordinator, AutoResumePlan
     from core.automation.automation import TriggerService
     from core.automation.cron import (
         CronOccurrence,
@@ -43,6 +44,8 @@ if TYPE_CHECKING:
 
 
 _EXPORT_MODULES = {
+    "AutoResumeCoordinator": "core.automation.auto_resume",
+    "AutoResumePlan": "core.automation.auto_resume",
     "AutomationReference": "core.automation.references",
     "AutomationReferences": "core.automation.references",
     "CronOccurrence": "core.automation.cron",
@@ -88,6 +91,8 @@ def __getattr__(name: str) -> Any:
 __all__ = [
     "REFLECTION_COUNTERS_META_KEY",
     "REFLECTION_TOOL_RESTRICTION",
+    "AutoResumeCoordinator",
+    "AutoResumePlan",
     "AutomationReference",
     "AutomationReferences",
     "CronOccurrence",

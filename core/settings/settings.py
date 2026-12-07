@@ -679,7 +679,7 @@ def _parse_server_update(server: Any) -> JsonObject:
     if not isinstance(server, dict):
         raise SettingsValidationError("params.server must be an object")
 
-    unsupported_fields = sorted(set(server) - {"keep_awake", "timezone"})
+    unsupported_fields = sorted(set(server) - {"keep_awake", "resume_interrupted_runs", "timezone"})
     if unsupported_fields:
         raise SettingsValidationError(
             f"unsupported server settings: {', '.join(unsupported_fields)}"
@@ -692,6 +692,12 @@ def _parse_server_update(server: Any) -> JsonObject:
         if not isinstance(keep_awake, bool):
             raise SettingsValidationError("params.server.keep_awake must be a boolean")
         parsed["keep_awake"] = keep_awake
+
+    if "resume_interrupted_runs" in server:
+        resume_interrupted_runs = server["resume_interrupted_runs"]
+        if not isinstance(resume_interrupted_runs, bool):
+            raise SettingsValidationError("params.server.resume_interrupted_runs must be a boolean")
+        parsed["resume_interrupted_runs"] = resume_interrupted_runs
 
     if "timezone" in server:
         parsed["timezone"] = validate_timezone_name(

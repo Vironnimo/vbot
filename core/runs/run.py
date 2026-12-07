@@ -265,6 +265,8 @@ class RunAdmission:
     prepare_executor: Callable[[RunExecutor], RunExecutor] | None = None
     # Sessions uses this to serialize ordinary forks against the whole edit Run.
     history_edit: bool = False
+    # Interrupted Run id this Run automatically continues after a restart.
+    auto_resume_of: str | None = None
 
 
 # Module-level singleton so ``admission`` can default without a call at the
@@ -388,6 +390,7 @@ class Run:
         event_retention_limit: int = DEFAULT_RUN_EVENT_RETENTION_LIMIT,
         subscriber_queue_limit: int = DEFAULT_RUN_SUBSCRIBER_QUEUE_LIMIT,
         history_edit: bool = False,
+        auto_resume_of: str | None = None,
     ) -> None:
         self.id = run_id
         self.agent_id = agent_id
@@ -419,6 +422,7 @@ class Run:
         self.parent_source = parent_source
         self.expected_session_generation_id = expected_session_generation_id
         self.history_edit = history_edit
+        self.auto_resume_of = auto_resume_of
         self.status = RunStatus.RUNNING
         self.created_at = datetime.now(UTC).isoformat()
         # The current semantic output must survive bounded raw-event replay.

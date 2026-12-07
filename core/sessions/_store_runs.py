@@ -161,7 +161,8 @@ def admit_run(
             raise ChatSessionError(_OWNER_MISMATCH_ERROR)
     cursor = connection.execute(
         "INSERT INTO runs (session_key, run_id, work_id, run_kind, contributes_to_activity, "
-        "status, started_at, start_seq, history_edit) VALUES (?, ?, ?, ?, ?, 'running', ?, ?, ?)",
+        "status, started_at, start_seq, history_edit, auto_resume_of) "
+        "VALUES (?, ?, ?, ?, ?, 'running', ?, ?, ?, ?)",
         (
             session_key,
             admission.run_id,
@@ -171,6 +172,7 @@ def admit_run(
             started_at,
             int(state["next_seq"]),
             int(admission.history_edit),
+            admission.auto_resume_of,
         ),
     )
     run_key = int(cursor.lastrowid or 0)
@@ -285,6 +287,9 @@ def finish_run(
         "UPDATE runs SET work_id = COALESCE(?, work_id), status = ?, completed_at = ?, "
         "duration_ms = ?, timing_started_at = ?, timing_extra_json = ?, iteration_count = ?, "
         "completion_reason = ?, end_entry_key = ?, "
+        # A Run waiting for approval when shutdown arrived must not auto-resume.
+        "auto_resume_checked = CASE WHEN ? IN ('shutdown', 'update') "
+        "AND approval_wait_json IS NOT NULL THEN 1 ELSE auto_resume_checked END, "
         # Only a restart leaves the request it waited for: nobody answered it.
         "approval_wait_json = CASE WHEN ? = 'process_restart' THEN approval_wait_json END "
         "WHERE run_key = ?",
@@ -298,6 +303,7 @@ def finish_run(
             completion.iteration_count,
             completion.completion_reason,
             entry_key,
+            completion.completion_reason,
             completion.completion_reason,
             run_key,
         ),
@@ -679,7 +685,7 @@ def recover_interrupted_runs(connection: sqlite3.Connection) -> tuple[RecoveredR
         "COALESCE((SELECT n.eligible FROM run_notifications AS n WHERE n.run_key = r.run_key), "
         "r.contributes_to_activity) AS contributes_to_activity, "
         "r.iteration_count, r.started_at, r.approval_wait_json, "
-        "s.project_id, s.agent_id, s.session_id FROM runs AS r "
+        "s.last_activity_at, s.project_id, s.agent_id, s.session_id FROM runs AS r "
         "JOIN sessions AS s ON s.session_key = r.session_key "
         "WHERE r.status = 'running' AND r.inherited = 0 AND s.state = 'live' "
         "ORDER BY r.run_key"
@@ -713,7 +719,10 @@ def recover_interrupted_runs(connection: sqlite3.Connection) -> tuple[RecoveredR
 
 
 def _recover_run(connection: sqlite3.Connection, row: sqlite3.Row, now: str) -> RecoveredRun:
-    started = datetime.fromisoformat(str(row["started_at"]))
+    started_at = str(row["started_at"])
+    last_activity_at = str(row["last_activity_at"])
+    pre_recovery_activity_at = max(started_at, last_activity_at)
+    started = datetime.fromisoformat(started_at)
     completed = datetime.fromisoformat(now)
     address = _store_values._address(row)
     run_id = str(row["run_id"])
@@ -731,7 +740,7 @@ def _recover_run(connection: sqlite3.Connection, row: sqlite3.Row, now: str) -> 
             iteration_count=iterations,
             completion_reason="process_restart",
             timing={
-                "started_at": str(row["started_at"]),
+                "started_at": started_at,
                 "completed_at": now,
                 "duration_ms": max(0, round((completed - started).total_seconds() * 1000)),
             },
@@ -741,9 +750,10 @@ def _recover_run(connection: sqlite3.Connection, row: sqlite3.Row, now: str) -> 
         address=address,
         run_id=run_id,
         run_kind=str(row["run_kind"]),
-        started_at=str(row["started_at"]),
+        started_at=started_at,
         iteration_count=iterations,
         unanswered_approval=_store_values.approval_wait(row["approval_wait_json"]),
+        pre_recovery_activity_at=pre_recovery_activity_at,
     )
 
 

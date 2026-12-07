@@ -54,37 +54,79 @@
     untrack(() => settings?.general?.keep_awake === true),
   );
   let baselineKeepAwake = untrack(() => keepAwakeValue);
+  let resumeInterruptedRunsValue = $state(
+    untrack(() => settings?.general?.resume_interrupted_runs !== false),
+  );
+  let baselineResumeInterruptedRuns = untrack(() => resumeInterruptedRunsValue);
   let writing = false;
   $effect(() => {
     const nextKeepAwake = settings?.general?.keep_awake === true;
+    const nextResumeInterruptedRuns =
+      settings?.general?.resume_interrupted_runs !== false;
     untrack(() => {
       // A revert to the old baseline is still a newer choice while its write
       // runs. Refreshes may update the baseline, but cannot consume that edit.
       if (!writing && keepAwakeValue === baselineKeepAwake)
         keepAwakeValue = nextKeepAwake;
       baselineKeepAwake = nextKeepAwake;
+      if (
+        !writing &&
+        resumeInterruptedRunsValue === baselineResumeInterruptedRuns
+      )
+        resumeInterruptedRunsValue = nextResumeInterruptedRuns;
+      baselineResumeInterruptedRuns = nextResumeInterruptedRuns;
     });
   });
   let saving = $state(false);
   const autosaveContext = useAutosaveContext();
   const autosave = createDebouncedAutosave({
-    getSnapshot: () => keepAwakeValue,
+    getSnapshot: () => ({
+      keep_awake: keepAwakeValue,
+      resume_interrupted_runs: resumeInterruptedRunsValue,
+    }),
     hasChanges: () =>
-      keepAwakeValue !== (settings?.general?.keep_awake === true),
+      keepAwakeValue !== (settings?.general?.keep_awake === true) ||
+      resumeInterruptedRunsValue !==
+        (settings?.general?.resume_interrupted_runs !== false),
     save: async () => {
       onError('');
       saving = true;
-      const submitted = keepAwakeValue;
+      const submittedKeepAwake = keepAwakeValue;
+      const submittedResume = resumeInterruptedRunsValue;
+      const patch = {};
+      if (submittedKeepAwake !== (settings?.general?.keep_awake === true)) {
+        patch.keep_awake = submittedKeepAwake;
+      }
+      if (
+        submittedResume !==
+        (settings?.general?.resume_interrupted_runs !== false)
+      ) {
+        patch.resume_interrupted_runs = submittedResume;
+      }
+      if (Object.keys(patch).length === 0) {
+        saving = false;
+        return true;
+      }
       writing = true;
       try {
         const next = await updateSettings({
-          server: { keep_awake: submitted },
+          server: patch,
         });
         // Reconcile against the value sent, before the committed snapshot
         // reaches the refresh effect or the participant checks its next pass.
         baselineKeepAwake = next?.general?.keep_awake === true;
-        if (keepAwakeValue === submitted) keepAwakeValue = baselineKeepAwake;
-        onCommit(next, 'keep_awake');
+        if (keepAwakeValue === submittedKeepAwake)
+          keepAwakeValue = baselineKeepAwake;
+        baselineResumeInterruptedRuns =
+          next?.general?.resume_interrupted_runs !== false;
+        if (resumeInterruptedRunsValue === submittedResume)
+          resumeInterruptedRunsValue = baselineResumeInterruptedRuns;
+        onCommit(
+          next,
+          Object.keys(patch).length === 1 && 'keep_awake' in patch
+            ? 'keep_awake'
+            : 'server',
+        );
         return true;
       } catch (error) {
         onError(`${t('settings.saveError')} ${error.message}`);
@@ -103,6 +145,10 @@
   });
   function handleKeepAwakeChange(next) {
     keepAwakeValue = next;
+    void autosave.participant.runSave();
+  }
+  function handleResumeInterruptedRunsChange(next) {
+    resumeInterruptedRunsValue = next;
     void autosave.participant.runSave();
   }
 
@@ -237,6 +283,25 @@
           checked={keepAwakeValue}
           ariaLabel={t('settings.general.keepAwake')}
           onChange={handleKeepAwakeChange}
+        />
+      </div>
+    </div>
+    <div
+      class="s-row s-row--compact"
+      data-setting-path="server.resume_interrupted_runs"
+      data-setting-options="true false"
+    >
+      <div class="s-row-info">
+        <div class="s-row-label">
+          {t('settings.general.resumeInterruptedRuns')}
+          <InfoHint text={t('settings.general.resumeInterruptedRunsHelp')} />
+        </div>
+      </div>
+      <div class="s-row-control">
+        <Toggle
+          checked={resumeInterruptedRunsValue}
+          ariaLabel={t('settings.general.resumeInterruptedRuns')}
+          onChange={handleResumeInterruptedRunsChange}
         />
       </div>
     </div>

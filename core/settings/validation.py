@@ -547,6 +547,8 @@ def _raw_diagnostics(data: JsonObject) -> list[JsonDiagnostic]:
     _validate_speech(diagnostics, data.get("speech"))
     if "keep_awake" in data and not isinstance(data["keep_awake"], bool):
         _error(diagnostics, "$.keep_awake", "must be a boolean")
+    if "resume_interrupted_runs" in data and not isinstance(data["resume_interrupted_runs"], bool):
+        _error(diagnostics, "$.resume_interrupted_runs", "must be a boolean")
     for field in SUBAGENT_SETTING_FIELDS:
         _validate_positive_integer(diagnostics, f"$.{field}", data.get(field), required=False)
     _validate_compaction(diagnostics, data.get("compaction"))

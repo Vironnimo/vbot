@@ -1,0 +1,665 @@
+"""Contract tests for automatic Session continuation after restart."""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from core.automation import AutoResumeCoordinator, GoalService, TriggerService
+from core.automation._cron_jobs import CronDelivery, CronJob
+from core.chat.messages import ChatMessage, ToolCall
+from core.runs import ChatRunManager, Run, RunAdmission, RunExecutionOwner, RunKind
+from core.sessions import (
+    SESSION_GOAL_META_KEY,
+    SUBAGENT_PARENT_META_KEY,
+    SUBAGENT_REPLY_TARGET_META_KEY,
+    SUBAGENT_SESSION_META_KEY,
+    ChatSessionManager,
+    SessionAddress,
+    SessionRunAdmission,
+)
+from core.sessions._types import SessionRunCompletion
+from core.utils.timestamps import format_canonical_timestamp
+
+
+def _ts(offset_seconds: float = 0.0) -> str:
+    return format_canonical_timestamp(datetime.now(UTC) + timedelta(seconds=offset_seconds))
+
+
+def _make_sessions(tmp_path: Path) -> ChatSessionManager:
+    from core.database import write_bootstrap_marker
+
+    write_bootstrap_marker(tmp_path)
+    return ChatSessionManager(tmp_path, maintain_search=False)
+
+
+def _create_session(sessions: ChatSessionManager, address: SessionAddress) -> str:
+    if not sessions.exists(address):
+        sessions.create(address.agent_id, address.session_id, project_id=address.project_id)
+    gen_id = sessions.get(address).generation_id
+    assert gen_id is not None
+    return gen_id
+
+
+def _admit_and_finish(
+    sessions: ChatSessionManager,
+    address: SessionAddress,
+    *,
+    run_id: str,
+    run_kind: str = "user",
+    status: str = "cancelled",
+    completion_reason: str | None = "shutdown",
+    started_at: str | None = None,
+    completed_at: str | None = None,
+    iteration_count: int = 0,
+    work_id: str | None = None,
+    schedule_id: str | None = None,
+    auto_resume_of: str | None = None,
+    approval_wait: dict[str, Any] | None = None,
+    assistant_content: str | None = None,
+    assistant_tool_calls: list[ToolCall] | None = None,
+    assistant_interrupted: bool = False,
+    execution_owner: RunExecutionOwner | None = None,
+) -> str:
+    start = started_at or _ts(-30)
+    end = completed_at or _ts(-5)
+    gen_id = _create_session(sessions, address)
+    sessions._store.execution.admit_run(
+        address,
+        SessionRunAdmission(
+            run_id=run_id,
+            run_kind=run_kind,
+            started_at=start,
+            work_id=work_id,
+            schedule_id=schedule_id,
+            auto_resume_of=auto_resume_of,
+            owner=execution_owner,
+        ),
+    )
+    sessions._store.append_messages(
+        address, [replace(ChatMessage.user("continue task"), run_id=run_id)], run_id=run_id
+    )
+    if assistant_content is not None or assistant_tool_calls is not None:
+        sessions._store.append_messages(
+            address,
+            [
+                replace(
+                    ChatMessage.assistant(
+                        model="fake/model",
+                        content=assistant_content,
+                        tool_calls=assistant_tool_calls,
+                        interrupted=assistant_interrupted,
+                    ),
+                    run_id=run_id,
+                )
+            ],
+            run_id=run_id,
+        )
+    if approval_wait is not None:
+        sessions._store.execution.record_approval_wait(
+            address, run_id, str(approval_wait.get("request_id", "req_1")), approval_wait
+        )
+    if status != "running":
+        sessions._store.execution.finish_run(
+            address,
+            SessionRunCompletion(
+                run_id=run_id,
+                work_id=work_id,
+                status=status,
+                iteration_count=iteration_count,
+                completion_reason=completion_reason,
+                timing={"started_at": start, "completed_at": end, "duration_ms": 1000},
+            ),
+        )
+    return gen_id
+
+
+def test_claim_selects_shutdown_and_crash_once_and_respects_disabled(tmp_path: Path) -> None:
+    sessions = _make_sessions(tmp_path)
+    try:
+        clean_addr = SessionAddress(None, "main", "ses_clean")
+        crash_addr = SessionAddress(None, "main", "ses_crash")
+        _admit_and_finish(
+            sessions,
+            clean_addr,
+            run_id="run_clean",
+            status="cancelled",
+            completion_reason="shutdown",
+        )
+        _admit_and_finish(sessions, crash_addr, run_id="run_crash", status="running")
+        sessions.recover_interrupted_runs()
+
+        snapshot = sessions.claim_auto_resume_candidates(enabled=True, max_age_seconds=1800)
+        assert {c.run_id for c in snapshot.candidates} == {"run_clean", "run_crash"}
+
+        # A later startup does not claim the same interrupted Runs a second time.
+        second = sessions.claim_auto_resume_candidates(enabled=True, max_age_seconds=1800)
+        assert second.candidates == ()
+    finally:
+        sessions.close()
+
+
+def test_claim_disabled_marks_runs_checked_without_returning_candidates(tmp_path: Path) -> None:
+    sessions = _make_sessions(tmp_path)
+    try:
+        addr = SessionAddress(None, "main", "ses_off")
+        _admit_and_finish(
+            sessions, addr, run_id="run_off", status="cancelled", completion_reason="shutdown"
+        )
+        first = sessions.claim_auto_resume_candidates(enabled=False, max_age_seconds=1800)
+        assert first.candidates == ()
+        # Turning Auto-Resume on during a later restart does not revive an older Run.
+        second = sessions.claim_auto_resume_candidates(enabled=True, max_age_seconds=1800)
+        assert second.candidates == ()
+    finally:
+        sessions.close()
+
+
+def test_claim_enforces_age_crash_loop_approval_kind_and_answered_guards(tmp_path: Path) -> None:
+    sessions = _make_sessions(tmp_path)
+    try:
+        # 1. Stale shutdown (> 30 min)
+        _admit_and_finish(
+            sessions,
+            SessionAddress(None, "main", "ses_old_shutdown"),
+            run_id="run_old_shutdown",
+            started_at=_ts(-3600),
+            completed_at=_ts(-2400),
+        )
+        # 2. Stale crash (> 30 min before recovery)
+        old_crash = SessionAddress(None, "main", "ses_old_crash")
+        _admit_and_finish(
+            sessions, old_crash, run_id="run_old_crash", status="running", started_at=_ts(-3600)
+        )
+        sessions._store._execute_write(
+            lambda conn: conn.execute(
+                "UPDATE sessions SET last_activity_at = ? WHERE session_id = ?",
+                (_ts(-2400), "ses_old_crash"),
+            )
+        )
+        # 3. Crash loop: resumed Run with 0 completed steps
+        _admit_and_finish(
+            sessions,
+            SessionAddress(None, "main", "ses_loop"),
+            run_id="run_loop",
+            auto_resume_of="run_prev",
+            iteration_count=0,
+        )
+        # 4. Resumed Run WITH progress IS eligible again
+        _admit_and_finish(
+            sessions,
+            SessionAddress(None, "main", "ses_progressed"),
+            run_id="run_progressed",
+            auto_resume_of="run_prev2",
+            iteration_count=2,
+            assistant_content="step 1",
+            assistant_tool_calls=[ToolCall(id="call_1", name="read", arguments={"path": "a.txt"})],
+        )
+        # 5. Approval wait on shutdown and crash
+        _admit_and_finish(
+            sessions,
+            SessionAddress(None, "main", "ses_approval_shutdown"),
+            run_id="run_approval_shutdown",
+            approval_wait={"request_id": "req_1", "tool_name": "bash"},
+        )
+        _admit_and_finish(
+            sessions,
+            SessionAddress(None, "main", "ses_approval_crash"),
+            run_id="run_approval_crash",
+            status="running",
+            approval_wait={"request_id": "req_2", "tool_name": "bash"},
+        )
+        # 6. Non-resumable Run kinds
+        for kind in ("live", "reflection", "librarian"):
+            _admit_and_finish(
+                sessions,
+                SessionAddress(None, "main", f"ses_{kind}"),
+                run_id=f"run_{kind}",
+                run_kind=kind,
+            )
+        # 7. Already finished answering (e.g. cancelled during post-answer compaction)
+        _admit_and_finish(
+            sessions,
+            SessionAddress(None, "main", "ses_answered"),
+            run_id="run_answered",
+            assistant_content="All done.",
+        )
+
+        sessions.recover_interrupted_runs()
+        snapshot = sessions.claim_auto_resume_candidates(enabled=True, max_age_seconds=1800)
+        assert [c.run_id for c in snapshot.candidates] == ["run_progressed"]
+    finally:
+        sessions.close()
+
+
+class _FakeChatLoop:
+    def __init__(self, run_manager: ChatRunManager, *, result: Any = None) -> None:
+        self._run_manager = run_manager
+        self._result = result
+        self.calls: list[dict[str, Any]] = []
+
+    async def start_run(
+        self,
+        agent_id: str,
+        content: str,
+        *,
+        session_id: str,
+        project_id: str | None = None,
+        **kw: Any,
+    ) -> Run:
+        self.calls.append(
+            {
+                "agent_id": agent_id,
+                "session_id": session_id,
+                "project_id": project_id,
+                "content": content,
+                **kw,
+            }
+        )
+        address = SessionAddress(project_id, agent_id, session_id)
+
+        async def executor(_run: Run) -> Any:
+            return self._result or ChatMessage.assistant(model="fake/model", content="Resumed done")
+
+        return await self._run_manager.start(
+            address,
+            executor,
+            admission=RunAdmission(
+                run_kind=kw.get("run_kind", RunKind.SYSTEM),
+                work_id=kw.get("work_id"),
+                schedule_id=kw.get("schedule_id"),
+                contributes_to_agent_activity=kw.get("contributes_to_agent_activity", True),
+                expected_session_generation_id=kw.get("expected_session_generation_id"),
+                auto_resume_of=kw.get("auto_resume_of"),
+            ),
+        )
+
+
+@pytest.mark.asyncio
+async def test_coordinator_resumes_subagent_and_parent_with_context_and_closed_terminals(
+    tmp_path: Path,
+) -> None:
+    sessions = _make_sessions(tmp_path)
+    run_manager = ChatRunManager(persistence=sessions)
+    chat_loop = _FakeChatLoop(run_manager)
+    trigger_service = TriggerService(chat_loop, run_manager, None, sessions=sessions)  # type: ignore[arg-type]
+    coordinator = AutoResumeCoordinator(
+        sessions=sessions,
+        chat_loop=chat_loop,  # type: ignore[arg-type]
+        trigger_service=trigger_service,
+        startup_id="start_1",
+    )
+    try:
+        parent = SessionAddress(None, "main", "ses_parent")
+        child = SessionAddress(None, "helper", "ses_child")
+        idle_with_term = SessionAddress(None, "main", "ses_idle_term")
+
+        parent_gen = _admit_and_finish(sessions, parent, run_id="run_parent")
+        sessions.create(
+            child.agent_id,
+            child.session_id,
+            project_id=child.project_id,
+            metadata={
+                SUBAGENT_SESSION_META_KEY: True,
+                SUBAGENT_REPLY_TARGET_META_KEY: "parent",
+                SUBAGENT_PARENT_META_KEY: {
+                    "id": "sub_worker",
+                    "agent_id": "main",
+                    "session_id": "ses_parent",
+                    "project_id": None,
+                    "run_id": "run_parent",
+                    "tool_call_id": "call_sub",
+                    "tool_call_index": 0,
+                },
+                "title": "Build worker",
+            },
+        )
+        assert parent_gen is not None
+        _admit_and_finish(
+            sessions, child, run_id="run_child", run_kind="subagent", work_id="sub_worker"
+        )
+        # Host-stopped Sub-Agent recorded a pending handoff before restart.
+        assert len(sessions.pending_subagent_answers()) == 1
+
+        # Record open attached terminals on both a resuming Session and an idle Session.
+        _create_session(sessions, idle_with_term)
+        sessions.open_terminal_put(
+            parent,
+            terminal_id="term_parent",
+            call_name="Anna",
+            program="pwsh",
+            computer_id="server",
+            started_at=_ts(-20),
+        )
+        sessions.open_terminal_put(
+            idle_with_term,
+            terminal_id="term_idle",
+            call_name="Ben",
+            program="codex",
+            computer_id="desktop_1",
+            started_at=_ts(-15),
+        )
+
+        coordinator.prepare(enabled=True)
+        # Resuming the Sub-Agent retired its stale host-stopped handoff.
+        assert sessions.pending_subagent_answers() == []
+
+        coordinator.activate()
+        await coordinator.wait_until_idle()
+
+        # Sub-Agent resumed before Parent, preserving RunKind.SUBAGENT and work_id.
+        assert [c["session_id"] for c in chat_loop.calls] == ["ses_child", "ses_parent"]
+        child_call, parent_call = chat_loop.calls
+        assert child_call["run_kind"] is RunKind.SUBAGENT
+        assert child_call["work_id"] == "sub_worker"
+        assert child_call["auto_resume_of"] == "run_child"
+        assert "sub_worker" in parent_call["content"]
+        assert "Build worker" in parent_call["content"]
+        assert "term_parent" in parent_call["content"]
+        assert "Anna" in parent_call["content"]
+
+        # Idle Session got a non-waking Note for its closed Terminal.
+        idle_notes = [m for m in sessions.get(idle_with_term).load_active() if m.role == "note"]
+        assert any(
+            "term_idle" in (m.content or "") and "desktop_1" in (m.content or "")
+            for m in idle_notes
+        )
+    finally:
+        await coordinator.aclose()
+        await trigger_service.aclose()
+        await run_manager.aclose()
+        sessions.close()
+
+
+@pytest.mark.asyncio
+async def test_active_goals_stay_active_for_resumed_and_idle_sessions_but_pause_when_skipped(
+    tmp_path: Path,
+) -> None:
+    sessions = _make_sessions(tmp_path)
+    run_manager = ChatRunManager(persistence=sessions)
+    chat_loop = _FakeChatLoop(run_manager)
+    trigger_service = TriggerService(chat_loop, run_manager, None, sessions=sessions)  # type: ignore[arg-type]
+    goal_service = GoalService(sessions=sessions, run_manager=run_manager, chat_loop=chat_loop)  # type: ignore[arg-type]
+    coordinator = AutoResumeCoordinator(
+        sessions=sessions,
+        chat_loop=chat_loop,  # type: ignore[arg-type]
+        trigger_service=trigger_service,
+        startup_id="start_goals",
+    )
+    coordinator.set_goal_service(goal_service)
+    try:
+        resuming_goal = SessionAddress(None, "main", "ses_goal_resume")
+        idle_goal = SessionAddress(None, "main", "ses_goal_idle")
+        skipped_goal = SessionAddress(None, "main", "ses_goal_skipped")
+
+        for addr in (resuming_goal, idle_goal, skipped_goal):
+            _create_session(sessions, addr)
+            sessions.mutate_metadata(
+                addr,
+                lambda meta: meta.__setitem__(
+                    SESSION_GOAL_META_KEY,
+                    {
+                        "objective": "Ship feature",
+                        "status": "active",
+                        "turns": 1,
+                        "max_turns": 10,
+                        "created_at": _ts(-60),
+                        "updated_at": _ts(-10),
+                    },
+                ),
+            )
+
+        _admit_and_finish(sessions, resuming_goal, run_id="run_g_resume")
+        _admit_and_finish(
+            sessions,
+            idle_goal,
+            run_id="run_g_idle",
+            status="completed",
+            completion_reason=None,
+            assistant_content="Turn 1 done",
+        )
+        _admit_and_finish(
+            sessions,
+            skipped_goal,
+            run_id="run_g_skip",
+            started_at=_ts(-4000),
+            completed_at=_ts(-3600),
+        )
+
+        plan = coordinator.prepare(enabled=True)
+        paused = goal_service.pause_after_restart(skip_addresses=plan.keep_active_goal_addresses)
+        assert paused == 1
+        assert (await goal_service.goal(resuming_goal))["status"] == "active"  # type: ignore[index]
+        assert (await goal_service.goal(idle_goal))["status"] == "active"  # type: ignore[index]
+        assert (await goal_service.goal(skipped_goal))["status"] == "paused"  # type: ignore[index]
+
+        coordinator.activate()
+        await coordinator.wait_until_idle()
+
+        started_sessions = {c["session_id"] for c in chat_loop.calls}
+        assert "ses_goal_resume" in started_sessions
+        assert "ses_goal_idle" in started_sessions
+        assert "ses_goal_skipped" not in started_sessions
+    finally:
+        await coordinator.aclose()
+        await goal_service.aclose()
+        await trigger_service.aclose()
+        await run_manager.aclose()
+        sessions.close()
+
+
+@pytest.mark.asyncio
+async def test_hold_completion_wakes_lets_recovered_command_join_resumed_run(
+    tmp_path: Path,
+) -> None:
+    sessions = _make_sessions(tmp_path)
+    run_manager = ChatRunManager(persistence=sessions)
+    chat_loop = _FakeChatLoop(run_manager)
+    trigger_service = TriggerService(chat_loop, run_manager, None, sessions=sessions)  # type: ignore[arg-type]
+    try:
+        addr = SessionAddress(None, "main", "ses_cmd")
+        _create_session(sessions, addr)
+        trigger_service.hold_completion_wakes((addr,))
+        future = trigger_service.submit_completion(
+            addr,
+            notice_id="command:cmd_1",
+            origin_run_id="run_old",
+            body="The background command was stopped because vBot restarted.",
+            wake=True,
+        )
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        # While held, no premature follow-up Run starts.
+        assert chat_loop.calls == []
+        assert not future.done()
+
+        # Start the resumed Run, then release the hold; the notice joins the active Run.
+        gate = asyncio.Event()
+
+        async def executor(run: Run) -> ChatMessage:
+            session = await sessions.get_async(addr)
+            await trigger_service.deliver_background_completions(run, session)
+            gate.set()
+            return ChatMessage.assistant(model="fake/model", content="Done")
+
+        resumed = await run_manager.start(
+            addr, executor, admission=RunAdmission(run_kind=RunKind.SYSTEM)
+        )
+        trigger_service.release_completion_wakes((addr,))
+        await asyncio.wait_for(gate.wait(), timeout=2.0)
+        await resumed.wait()
+
+        assert chat_loop.calls == []
+        notes = [m for m in sessions.get(addr).load_active() if m.role == "note"]
+        assert any("command was stopped" in (m.content or "") for m in notes)
+    finally:
+        await trigger_service.aclose()
+        await run_manager.aclose()
+        sessions.close()
+
+
+@pytest.mark.asyncio
+async def test_cron_resume_preserves_job_settings_and_records_completion(tmp_path: Path) -> None:
+    sessions = _make_sessions(tmp_path)
+    run_manager = ChatRunManager(persistence=sessions)
+    chat_loop = _FakeChatLoop(
+        run_manager, result=ChatMessage.assistant(model="fake/model", content="Report ready")
+    )
+    trigger_service = TriggerService(chat_loop, run_manager, None, sessions=sessions)  # type: ignore[arg-type]
+    coordinator = AutoResumeCoordinator(
+        sessions=sessions,
+        chat_loop=chat_loop,  # type: ignore[arg-type]
+        trigger_service=trigger_service,
+        startup_id="start_cron",
+    )
+
+    recorded: list[tuple[str, str, str | None]] = []
+
+    class _FakeExecution:
+        async def record_success(
+            self, latest: CronJob, result: Any, run_id: str | None, session_id: str | None
+        ) -> None:
+            recorded.append((latest.id, result.content or "", session_id))
+
+        async def record_failure(self, job: CronJob, status: Any, error: BaseException) -> None:
+            recorded.append((job.id, f"failed:{error}", None))
+
+    class _FakeStartup:
+        def system_continuation_addresses(self) -> frozenset[SessionAddress]:
+            return frozenset()
+
+    class _FakeCron:
+        def __init__(self, job: CronJob) -> None:
+            self._jobs = {job.id: job}
+            self._execution = _FakeExecution()
+            self.startup = _FakeStartup()
+
+        async def load_projection(self) -> None:
+            return None
+
+    try:
+        addr = SessionAddress(None, "main", "ses_cron")
+        job = CronJob(
+            id="cron_daily",
+            agent_id="main",
+            name="Daily report",
+            prompt="Write report",
+            schedule_type="cron",
+            cron_expression="0 9 * * *",
+            run_at=None,
+            session_id=None,
+            status="active",
+            last_fired_at=None,
+            created_at=_ts(-120),
+            delivery=CronDelivery(kind="app"),
+        )
+        coordinator.set_cron_service(_FakeCron(job))  # type: ignore[arg-type]
+        _admit_and_finish(
+            sessions,
+            addr,
+            run_id="run_cron_1",
+            run_kind="cron",
+            schedule_id="cron_daily",
+        )
+        coordinator.prepare(enabled=True)
+        coordinator.activate()
+        await coordinator.wait_until_idle()
+        # Drain watcher tasks so record_success settles cleanly.
+        if coordinator._watchers:
+            await asyncio.gather(*tuple(coordinator._watchers))
+
+        assert len(chat_loop.calls) == 1
+        assert chat_loop.calls[0]["run_kind"] is RunKind.CRON
+        assert chat_loop.calls[0]["schedule_id"] == "cron_daily"
+        assert recorded == [("cron_daily", "Report ready", "ses_cron")]
+    finally:
+        await coordinator.aclose()
+        await trigger_service.aclose()
+        await run_manager.aclose()
+        sessions.close()
+
+
+@pytest.mark.asyncio
+async def test_coordinator_skips_sessions_with_system_update_continuation(tmp_path: Path) -> None:
+    sessions = _make_sessions(tmp_path)
+    run_manager = ChatRunManager(persistence=sessions)
+    chat_loop = _FakeChatLoop(run_manager)
+    trigger_service = TriggerService(chat_loop, run_manager, None, sessions=sessions)  # type: ignore[arg-type]
+    coordinator = AutoResumeCoordinator(
+        sessions=sessions,
+        chat_loop=chat_loop,  # type: ignore[arg-type]
+        trigger_service=trigger_service,
+        startup_id="start_upd",
+    )
+
+    update_addr = SessionAddress(None, "main", "ses_update")
+
+    class _FakeStartup:
+        def system_continuation_addresses(self) -> frozenset[SessionAddress]:
+            return frozenset({update_addr})
+
+    class _FakeCron:
+        def __init__(self) -> None:
+            self._jobs: dict[str, Any] = {}
+            self.startup = _FakeStartup()
+
+        async def load_projection(self) -> None:
+            return None
+
+    try:
+        coordinator.set_cron_service(_FakeCron())  # type: ignore[arg-type]
+        _admit_and_finish(sessions, update_addr, run_id="run_upd")
+        coordinator.prepare(enabled=True)
+        coordinator.activate()
+        await coordinator.wait_until_idle()
+        assert chat_loop.calls == []
+    finally:
+        await coordinator.aclose()
+        await trigger_service.aclose()
+        await run_manager.aclose()
+        sessions.close()
+
+
+@pytest.mark.asyncio
+async def test_terminal_manager_keeps_open_terminals_on_shutdown_and_clears_detached(
+    tmp_path: Path,
+) -> None:
+    from core.tools._terminal_render_host import TerminalRenderHost
+    from core.tools.terminal_manager import TerminalManager, TerminalOwner
+    from tests.core.tools.terminal_manager_helpers import AdapterFactory
+
+    sessions = _make_sessions(tmp_path)
+    addr = SessionAddress(None, "main", "ses_term_mgr")
+    _create_session(sessions, addr)
+    owner = TerminalOwner(project_id=None, agent_id="main", session_id="ses_term_mgr")
+    factory = AdapterFactory()
+
+    manager = TerminalManager(
+        adapter_factory=factory,
+        render_host=TerminalRenderHost.in_process(),
+        checkpoint_store=sessions,
+    )
+    try:
+        kept = await manager.spawn(
+            owner, ["pwsh"], cwd=tmp_path, env={}, origin_run_id="run_t1", columns=80, rows=24
+        )
+        detached = await manager.spawn(
+            owner, ["python"], cwd=tmp_path, env={}, origin_run_id="run_t1", columns=80, rows=24
+        )
+        manager.detach(detached.terminal_id, owner)
+        if manager._checkpoint_tasks:
+            await asyncio.gather(*tuple(manager._checkpoint_tasks.values()))
+        # Server shutdown closes live terminals without removing their restart checkpoint.
+        await manager.aclose()
+
+        snapshot = sessions.claim_auto_resume_candidates(enabled=True, max_age_seconds=1800)
+        assert [t.terminal_id for t in snapshot.closed_terminals] == [kept.terminal_id]
+        assert snapshot.closed_terminals[0].call_name == kept.call_name
+    finally:
+        await manager.aclose()
+        sessions.close()

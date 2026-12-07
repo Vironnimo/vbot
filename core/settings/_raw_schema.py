@@ -85,6 +85,7 @@ KNOWN_RAW_SETTINGS_KEYS = frozenset(
         "providers",
         "recall",
         "reflection",
+        "resume_interrupted_runs",
         "server_port",
         "session_titles",
         "skill_directories",

@@ -114,6 +114,17 @@ class StartupTriggers:
             and job.last_started_startup_id != self.startup_id
         )
 
+    def system_continuation_addresses(self) -> frozenset[SessionAddress]:
+        """Sessions owned by an eligible system startup continuation (e.g. ``vbot update``)."""
+        addresses: set[SessionAddress] = set()
+        for job in self._owner._jobs.values():
+            if not (job.system_owned and self._eligible(job)):
+                continue
+            session_id = job.session_id or job.same_session_id
+            if session_id:
+                addresses.add(SessionAddress(job.project_id, job.agent_id, session_id))
+        return frozenset(addresses)
+
     async def _save(self) -> None:
         await self._owner._save_jobs_async()
         self._owner._notify_changed()

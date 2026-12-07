@@ -15,6 +15,7 @@ from core.archive import ArchiveService
 from core.attachments import AttachmentStore
 from core.automation import (
     AutomationReferences,
+    AutoResumeCoordinator,
     CronService,
     GoalService,
     LearningChanges,
@@ -182,6 +183,7 @@ class RuntimeServiceGraph:
         self._archive: ArchiveService | None = None
         self._config_backups: ConfigBackupSchedule | None = None
         self._trigger_service: TriggerService | None = None
+        self._auto_resume: AutoResumeCoordinator | None = None
         self._goal_service: GoalService | None = None
         self._session_plans: SessionPlans | None = None
         self._reflection_service: ReflectionService | None = None

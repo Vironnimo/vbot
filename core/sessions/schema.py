@@ -306,6 +306,10 @@ CREATE TABLE runs (
   -- What the Run refused without asking anyone, for its summary
   -- (``_store_runs.record_refused_approval``).
   refused_approvals_json TEXT,
+  -- When this Run was started by Auto-Resume, names the interrupted Run it continues.
+  auto_resume_of TEXT,
+  -- Set once restart recovery has evaluated this Run for Auto-Resume.
+  auto_resume_checked INTEGER NOT NULL DEFAULT 0 CHECK (auto_resume_checked IN (0, 1)),
   UNIQUE (session_key, run_id),
   CHECK ((status = 'running') = (completed_at IS NULL))
 ) STRICT;
@@ -872,6 +876,18 @@ CREATE TABLE session_background_commands (
 -- Session deletion and checkpoint ownership lookup.
 CREATE INDEX session_background_commands_by_session
   ON session_background_commands (session_key);
+
+-- Live Agent-attached interactive Terminals, drained on restart to report closed sessions.
+CREATE TABLE session_open_terminals (
+  terminal_id TEXT PRIMARY KEY,
+  session_key INTEGER NOT NULL REFERENCES sessions (session_key) ON DELETE CASCADE,
+  call_name TEXT NOT NULL,
+  program TEXT NOT NULL,
+  computer_id TEXT NOT NULL DEFAULT 'server',
+  started_at TEXT NOT NULL
+) STRICT;
+CREATE INDEX session_open_terminals_by_session
+  ON session_open_terminals (session_key);
 
 -- Accepted, non-replayable Provider video jobs. The Run pins the Session generation.
 CREATE TABLE session_video_jobs (

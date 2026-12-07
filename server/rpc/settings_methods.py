@@ -741,6 +741,7 @@ def _settings_response_payload(state: Any, *, include_timezones: bool) -> JsonOb
             "data_directory": str(runtime.storage.data_dir),
             "build": runtime.build.to_payload(),
             "keep_awake": effective["server"]["keep_awake"],
+            "resume_interrupted_runs": effective["server"]["resume_interrupted_runs"],
             "timezone": effective["server"]["timezone"],
             **(
                 {"available_timezones": list(available_timezone_names())}

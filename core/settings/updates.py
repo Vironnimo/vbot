@@ -411,7 +411,7 @@ def apply_server_settings(
     if not isinstance(server, Mapping):
         raise StorageError("Server settings must be a mapping")
 
-    unsupported_fields = sorted(set(server) - {"keep_awake", "timezone"})
+    unsupported_fields = sorted(set(server) - {"keep_awake", "resume_interrupted_runs", "timezone"})
     if unsupported_fields:
         raise StorageError(f"Unsupported server settings: {', '.join(unsupported_fields)}")
 
@@ -420,6 +420,12 @@ def apply_server_settings(
         if not isinstance(keep_awake, bool):
             raise StorageError("Server keep_awake setting must be a boolean")
         settings["keep_awake"] = keep_awake
+
+    if "resume_interrupted_runs" in server:
+        resume_interrupted_runs = server["resume_interrupted_runs"]
+        if not isinstance(resume_interrupted_runs, bool):
+            raise StorageError("Server resume_interrupted_runs setting must be a boolean")
+        settings["resume_interrupted_runs"] = resume_interrupted_runs
 
     if "timezone" in server:
         try:
@@ -431,6 +437,11 @@ def apply_server_settings(
 
     return {
         "keep_awake": settings.get("keep_awake") is True,
+        "resume_interrupted_runs": (
+            settings["resume_interrupted_runs"]
+            if isinstance(settings.get("resume_interrupted_runs"), bool)
+            else True
+        ),
         "timezone": effective_timezone_name(settings),
     }
 

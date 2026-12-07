@@ -36,6 +36,7 @@ from core.settings.paths import (
     parse_settings_path,
     refuse_approvals_default,
     resolve_setting,
+    resume_interrupted_runs_enabled,
     setting_definitions,
     setting_details,
 )
@@ -78,6 +79,7 @@ from core.settings.validation import (
 
 __all__ = [
     "refuse_approvals_default",
+    "resume_interrupted_runs_enabled",
     "AGENT_DEFAULT_FIELDS",
     "AgentDefaults",
     "AGENT_ID_PATTERN",

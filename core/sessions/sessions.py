@@ -27,6 +27,7 @@ from core.sessions._takeovers import PendingSessionTakeover, SessionTakeover
 from core.sessions._types import (
     AGENT_DEFAULT_PROJECT,
     AccessorInputRecord,
+    AutoResumeRecoverySnapshot,
     DeliveryReceipt,
     JsonObject,
     OwnedRunRecord,
@@ -811,6 +812,45 @@ class ChatSessionManager:
 
     def background_command_delivered(self, command_id: str, body: str) -> bool:
         return self._store.execution.background_command_delivered(command_id, body)
+
+    def open_terminal_put(
+        self,
+        address: SessionAddress,
+        *,
+        terminal_id: str,
+        call_name: str,
+        program: str,
+        computer_id: str,
+        started_at: str,
+    ) -> None:
+        """Record a live Agent-attached Terminal for restart recovery notices."""
+        self._store.execution.open_terminal_put(
+            address,
+            terminal_id=terminal_id,
+            call_name=call_name,
+            program=program,
+            computer_id=computer_id,
+            started_at=started_at,
+        )
+
+    def open_terminal_delete(self, terminal_id: str) -> None:
+        """Remove a closed or detached Terminal from restart recovery tracking."""
+        self._store.execution.open_terminal_delete(terminal_id)
+
+    def claim_auto_resume_candidates(
+        self,
+        *,
+        enabled: bool,
+        max_age_seconds: float,
+        now_iso: str | None = None,
+    ) -> AutoResumeRecoverySnapshot:
+        """Claim unchecked host-stopped Runs and closed-terminal records once per startup."""
+        return self._store.execution.claim_auto_resume_candidates(
+            enabled=enabled,
+            max_age_seconds=max_age_seconds,
+            recovered_activity_at=self._runs.recovered_activity_at,
+            now_iso=now_iso,
+        )
 
     async def capture_tool_receipt_async(
         self,
