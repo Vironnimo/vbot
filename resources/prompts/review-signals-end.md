@@ -1,1 +1,1 @@
-Without such a signal, reply "Nothing to save." and stop; a long task or many Tool calls alone is not a signal. With a signal, make the change: a lesson left unsaved repeats in every later Session.
+Without such a signal, reply "Nothing to save." and stop; a long task or many Tool calls alone is not a signal. With a signal, save only what clearly clears the bar below; leaving a weak or one-off lesson unsaved is better than cluttering Memory or creating a thin Skill.

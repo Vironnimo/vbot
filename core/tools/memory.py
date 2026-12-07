@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import threading
 from collections import OrderedDict
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -45,10 +46,11 @@ from core.tools.tools import (
 MEMORY_ACTIONS = ("list", "add", "replace", "remove")
 MEMORY_SCOPES: tuple[MemoryScope, ...] = ("user", "agent", "project")
 _SCOPE_DESCRIPTIONS = {
-    "user": (
-        "Scope user holds facts about the user and preferences that apply to all of their work."
+    "user": "Scope user holds facts about the user and standing preferences not owned by a Skill.",
+    "agent": (
+        "Scope agent holds stable facts about your environment, hosts, tools and ongoing "
+        "working context."
     ),
-    "agent": "Scope agent holds stable environment facts.",
     "project": (
         "Scope project holds lasting project decisions, user preferences and corrections "
         "shared with other Agents working in that Project."
@@ -61,7 +63,8 @@ def _memory_description(scopes: tuple[MemoryScope, ...]) -> str:
         (
             "Manage Memory shown to you in future Sessions.",
             *(_SCOPE_DESCRIPTIONS[scope] for scope in scopes),
-            "A lesson for one kind of task belongs in that task's Skill, not in Memory.",
+            "Multi-step task procedures and corrections for an existing Skill belong in that "
+            "Skill, not in Memory.",
             "Change or remove an entry by old_text, any unique part of its current text; "
             "a failed match returns the current entries.",
         )
@@ -161,6 +164,20 @@ _SCOPE_SYNONYMS: dict[str, tuple[str, ...]] = {
     "agent": ("agent", "memory", "agentmemory", "memorymd"),
     "project": ("project", "projectmemory"),
 }
+
+
+def is_memory_read_action(arguments: Any) -> bool:
+    """Return whether raw JSON or parsed memory arguments request a read-only list."""
+    if isinstance(arguments, str):
+        try:
+            arguments = json.loads(arguments)
+        except ValueError:
+            return False
+    if not isinstance(arguments, Mapping):
+        return False
+    action = arguments.get("action")
+    return isinstance(action, str) and spelling(action) in _ACTION_SYNONYMS["list"]
+
 
 # Consecutive failed mutations tolerated per run before the tool cuts the loop off.
 # Recovery from a full scope is normally a single failure (add rejected → remove

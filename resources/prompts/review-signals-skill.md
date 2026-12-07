@@ -1,3 +1,3 @@
-- The user corrected how you did a kind of task: the approach, the steps, or the format or style of the result.
 - A Skill used in this conversation was wrong, incomplete or outdated.
-- A non-trivial method, fix or workaround was found and verified, and a future Session would otherwise have to work it out again.
+- The user corrected how you did a task that one of your own Skills covers, or gave recurring workflow rules for a multi-step task.
+- A reusable multi-step procedure or non-obvious workflow was worked out and verified for a kind of task likely to recur in future Sessions.

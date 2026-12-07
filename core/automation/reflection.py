@@ -210,8 +210,9 @@ class ReflectionService:
         memory_available, skill_available = self._callable_dimensions(agent)
         if not memory_available and not skill_available:
             return
-        # A write through the dimension's own Tool resets that dimension.
-        memory_tool_called = memory_available and MEMORY_TOOL_NAME in run.tool_call_names
+        # A write through the dimension's own Tool resets that dimension; a
+        # read-only memory list does not.
+        memory_tool_called = memory_available and run.memory_write_called
         skill_manage_called = skill_available and SKILL_MANAGE_TOOL_NAME in run.tool_call_names
         user_cancelled_after_model_step = (
             outcome == "cancelled" and run.cancel_reason == "user" and run.iteration_count > 0

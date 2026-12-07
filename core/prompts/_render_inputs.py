@@ -26,6 +26,7 @@ from core.prompts._formatting import (
 from core.prompts._tool_policy import OnDemandEntries, PromptToolPolicy
 from core.prompts._types import (
     BLOCK_OWNER_IDENTITY,
+    BLOCK_OWNER_SKILL_MANAGE,
     BLOCK_OWNER_SUBAGENT_SESSION,
     CHANNEL_LIST_PRODUCER,
     ChannelPromptMetadata,
@@ -267,6 +268,8 @@ class PromptRenderInputs:
             return subagent_session
         tool_prefix = "tool:"
         if owner.startswith(tool_prefix):
+            if owner == BLOCK_OWNER_SKILL_MANAGE and getattr(agent, "builtin", None) == "librarian":
+                return False
             tool_name = owner[len(tool_prefix) :]
             return self._tool_policy.agent_tool_allowed(
                 agent,

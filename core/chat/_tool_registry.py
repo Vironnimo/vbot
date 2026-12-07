@@ -33,6 +33,8 @@ from core.tools import (
     tool_failure_for_exception,
 )
 from core.tools._tool_display import small_projection_inputs
+from core.tools.availability import MEMORY_TOOL_NAME
+from core.tools.memory import is_memory_read_action
 from core.tools.on_demand import CALL_TOOL_NAME
 from core.tools.tools import project_secret_use_labels, run_tool_worker
 from core.utils.logging import get_logger
@@ -625,6 +627,10 @@ class _EmittingToolRegistry(ToolRegistry):
             masker = self.secret_masker_for(context)
             self._run.tool_call_count += 1
             self._run.tool_call_names.add(context.tool_name)
+            if context.tool_name == MEMORY_TOOL_NAME and not is_memory_read_action(
+                events.arguments
+            ):
+                self._run.memory_write_called = True
             self._run.emit(
                 TOOL_CALL_STARTED_EVENT,
                 {

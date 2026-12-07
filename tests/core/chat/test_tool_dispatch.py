@@ -199,6 +199,29 @@ async def test_run_tool_restriction_narrows_dispatch_to_the_intersection(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("arguments", "expected_write"),
+    [
+        ({"action": "list"}, False),
+        ({"action": "show"}, False),
+        ({"action": "add", "scope": "user", "content": "fact"}, True),
+        ({"action": "replace", "old_text": "a", "content": "b"}, True),
+    ],
+    ids=["list", "list-synonym", "add", "replace"],
+)
+async def test_memory_dispatch_marks_only_mutating_calls_as_memory_writes(
+    tmp_path: Path, arguments: dict[str, Any], expected_write: bool
+) -> None:
+    tools, _observed = _recording_tools("memory")
+    harness = ToolDispatchHarness(tmp_path, tools, allowed_tools=["memory"])
+
+    await harness.dispatch([call("memory", **arguments)])
+
+    assert harness.run.tool_call_names == {"memory"}
+    assert harness.run.memory_write_called is expected_write
+
+
+@pytest.mark.asyncio
 async def test_a_removed_tool_fails_before_denials_and_lookup_without_running(
     tmp_path: Path,
 ) -> None:

@@ -63,6 +63,7 @@ class _FakeRun:
         iteration_count: int = 0,
         cancel_reason: str | None = None,
         tool_call_names: set[str] | None = None,
+        memory_write_called: bool | None = None,
         final_content: str = "Saved a memory about the user.",
         expected_session_generation_id: str | None = None,
     ) -> None:
@@ -73,6 +74,9 @@ class _FakeRun:
         self.iteration_count = iteration_count
         self.cancel_reason = cancel_reason
         self.tool_call_names = set(tool_call_names or ())
+        self.memory_write_called = (
+            "memory" in self.tool_call_names if memory_write_called is None else memory_write_called
+        )
         self.expected_session_generation_id = expected_session_generation_id
         self._final_content = final_content
         self.wait_gate: asyncio.Event | None = None
@@ -493,6 +497,19 @@ _REVIEWS: dict[str, tuple[tuple[str, ...], RunKind]] = {
             (0, 7),
             None,
             id="memory-call-resets-memory",
+        ),
+        pytest.param(
+            (5, 100),
+            (2, 4),
+            {
+                "iteration_count": 3,
+                "tool_call_names": {"memory"},
+                "memory_write_called": False,
+            },
+            "success",
+            (3, 7),
+            None,
+            id="read-only-memory-call-does-not-reset-memory",
         ),
         pytest.param(
             (3, 10),

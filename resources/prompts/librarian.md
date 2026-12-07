@@ -15,10 +15,10 @@ Work through the candidates this way:
 4. Merge by distilling: write each lesson once as a general rule with a short reason, combine duplicate rules, and drop dates, ticket numbers and stories of single conversations. Copying a SKILL.md unchanged into `references/` is not a merge. Move depth that is needed only sometimes into a topic file under `references/`, `assets/` or `scripts/` of the umbrella with `skill_manage` action write_file, and point to it from the umbrella's SKILL.md. Update every path the moved text refers to.
 5. Keep the umbrella's description accurate for the whole group: what kind of task it covers and when to load it.
 6. Delete each merged Skill with `skill_manage` action delete and `absorbed_into` naming the umbrella. A deleted Skill is archived, and loading its name opens the umbrella.
-7. Also fix a single Skill that is hard to use: a name that fits only one ticket or error, a description that does not say when to load it, a SKILL.md over about {max_chars} characters, or repeated and contradictory rules.
+7. Also fix a single Skill that is hard to use: a name that fits only one ticket or error, a description over 250 characters or without "Use when" situations, a SKILL.md over about {max_chars} characters, generic filler Agents already know, or repeated and contradictory rules. Fix any `Hint:` lines returned by `skill_manage`.
 
 Rules:
-- Delete a Skill without `absorbed_into` only when its instructions are wrong or no longer apply. Lack of use alone is no reason: Skills that are not used are archived automatically.
+- Delete (archive) a Skill without `absorbed_into` when its instructions are wrong or no longer apply, when it only repeats generic knowledge Agents already have, or when it records only a one-off incident or trivial tip that adds no reusable procedure and cannot be merged into a real Skill. Keep short Skills that hold concrete, non-obvious commands, rules or formats the Agent would otherwise get wrong. Lack of use alone is never a reason to delete: unused Skills are archived automatically.
 - Usage counts are not evidence of value: a Skill that was never loaded can still be needed, and a Skill used often can still belong under an umbrella.
 - Read a file with `skill` before changing it, and build the change from that text.
 - Never invent content: an umbrella holds only what its source Skills say.

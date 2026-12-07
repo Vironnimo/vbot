@@ -133,26 +133,28 @@ _PROMPT_CUT_LIST_HINT = (
 # entry, when the agent needs it most (this is the empty-memory fix from D5).
 # Complements the memory tool's description with routing and writing quality. It
 # states the same routing rule as the Skill guidance and the review briefs
-# (``learning-routing.md``): task lessons and task-specific preferences live in
-# the task's Skill, Memory keeps only what matters in every Session. The one
-# non-obvious writing rule (declarative facts round-trip safely, imperative
-# self-instructions do not) gets a user and a project example.
+# (``learning-routing.md``): durable facts and short standing preferences belong
+# in Memory unless an existing Skill already covers that task, while multi-step
+# procedures belong in Skills. The one non-obvious writing rule (declarative
+# facts round-trip safely, imperative self-instructions do not) gets a user and
+# a project example.
 _MEMORY_GUIDANCE = (
-    "Memory holds facts that matter in every future Session, whatever the task. Lessons "
-    "about how to do one kind of task, including the user's preferences and corrections for "
-    "that work, belong in that task's Skill, not in Memory, even when you cannot change "
-    "Skills. User Memory holds who the user is and preferences that apply to all of their "
-    "work, such as the language to reply in. Agent Memory holds stable environment facts; "
-    "Project Memory holds only important, lasting project decisions, user preferences and "
-    "corrections, not descriptions of the repository, its technology or workflows. Leave out "
-    "task progress, completed-work logs, facts that are easy to look up again, transient "
-    "failures, guesses and secrets. Write declarative facts, not instructions to yourself: "
-    '"User prefers concise answers", not "Always answer concisely"; "Project uses pytest '
-    'with xdist", not "Run tests with pytest -n 4". Leave an equivalent entry alone, replace '
-    "a superseded one and merge overlapping ones; the entries below can be older than the "
-    "stored ones. When you can change Memory, save a worthwhile fact in the same turn, and "
-    "say it was saved only after the Tool result confirms it. A fact that belongs in Memory "
-    "never goes into a Skill, even when you cannot change Memory."
+    "Memory holds durable facts and short standing preferences that save future Sessions from "
+    "asking again or getting the user's setup or preferences wrong. When you can change Memory, "
+    "save a worthwhile fact in the same turn, and say it was saved only after the Tool result "
+    "confirms it. User Memory holds who the user is and their standing preferences (language, "
+    "style, recurring conventions). Agent Memory holds stable facts about your environment, "
+    "hosts, tools and ongoing working context. Project Memory holds lasting project decisions, "
+    "user preferences and corrections shared across Agents, not descriptions of the repository, "
+    "its technology or workflows. Multi-step task procedures belong in a Skill; if an existing "
+    "Skill already covers a task, put its rules there instead of duplicating them in Memory. A "
+    "fact that belongs in Memory never goes into a Skill, even when you cannot change Memory. "
+    "Leave out task progress, completed-work logs, facts that are easy to look up again, "
+    "transient failures, guesses and secrets. Write concise declarative facts, not instructions "
+    'to yourself: "User prefers concise answers", not "Always answer concisely"; "Project uses '
+    'pytest with xdist", not "Run tests with pytest -n 4". Leave an equivalent entry alone, '
+    "replace a superseded one and merge overlapping ones; the entries below can be older than "
+    "the stored ones."
 )
 
 

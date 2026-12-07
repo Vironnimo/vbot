@@ -477,6 +477,7 @@ class Run:
         self.iteration_count = 0
         self.tool_call_count = 0
         self.tool_call_names: set[str] = set()
+        self.memory_write_called = False
         self.input_token_total = 0
         self.output_token_total = 0
         # Executor-supplied facts for the terminal log line: the Model route

@@ -3,7 +3,7 @@
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import pytest
 
@@ -229,29 +229,41 @@ def test_provider_subagent_definition_narrows_agent_id_to_self_and_allowed_targe
 
 
 @pytest.mark.parametrize(
-    ("identity", "allowed_tools", "offered"),
+    ("identity", "builtin", "allowed_tools", "offered", "maintenance_included"),
     [
         # The loader never waits for the Agent to have a Skill: one can be authored or
         # activated mid-Session.
-        (True, ["*"], {"skill", "skill_manage"}),
-        (True, ["read", "memory"], set()),
+        (True, None, ["*"], {"skill", "skill_manage"}, True),
+        (True, None, ["read", "memory"], set(), False),
         # A config Agent has no private Skill home, even under a wildcard allow-list.
-        (False, ["*"], {"skill"}),
+        (False, None, ["*"], {"skill"}, False),
+        # The built-in Librarian carries skill_manage, but its own brief replaces
+        # core:skill_maintenance (which teaches global edits and publish).
+        (True, "librarian", ["skill", "skill_manage"], {"skill", "skill_manage"}, False),
     ],
-    ids=["identity-wildcard", "identity-disallowed", "config-wildcard"],
+    ids=[
+        "identity-wildcard",
+        "identity-disallowed",
+        "config-wildcard",
+        "librarian-omits-maintenance",
+    ],
 )
 @pytest.mark.parametrize("has_skills", [False, True], ids=["empty-catalog", "filled-catalog"])
 def test_skill_tools_follow_the_allowlist_and_authoring_needs_an_identity_agent(
     workspace: Path,
     tmp_path: Path,
     identity: bool,
+    builtin: Literal["librarian"] | None,
     allowed_tools: list[str],
     offered: set[str],
+    maintenance_included: bool,
     has_skills: bool,
 ) -> None:
     skills = StubSkills([StubSkill("example", "Example task")] if has_skills else [])
     manager = _manager(tmp_path, skills=skills)
     agent = _agent(workspace if identity else "", allowed_tools=allowed_tools, allowed_skills=["*"])
+    if builtin is not None:
+        agent = replace(agent, builtin=builtin)
     details: list[dict[str, Any]] = []
 
     names = {definition["name"] for definition in manager.provider_tool_definitions(agent)}
@@ -262,11 +274,11 @@ def test_skill_tools_follow_the_allowlist_and_authoring_needs_an_identity_agent(
     loader = next(block for block in details if block["id"] == "core:skills")
     assert loader["included"] is ("skill" in offered)
     assert ("<available_skills>" in prompt) is ("skill" in offered)
-    # The skill maintenance block is owned by tool:skill_manage (gate 2).
+    # The skill maintenance block is owned by tool:skill_manage, except for the Librarian.
     maintenance = next(
         (block for block in details if block["id"] == "core:skill_maintenance"), None
     )
-    assert bool(maintenance and maintenance["included"]) is ("skill_manage" in offered)
+    assert bool(maintenance and maintenance["included"]) is maintenance_included
 
 
 @pytest.mark.parametrize("failure", [RuntimeError, SystemExit])

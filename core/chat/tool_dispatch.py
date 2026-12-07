@@ -56,8 +56,10 @@ from core.tools import (
     tool_failure,
 )
 from core.tools.availability import (
+    MEMORY_TOOL_NAME,
     agent_tool_settings,
 )
+from core.tools.memory import is_memory_read_action
 from core.utils.logging import get_logger
 from core.utils.timestamps import format_canonical_timestamp
 from core.utils.workers import settle_before_cancelling
@@ -453,6 +455,8 @@ async def _fail_tool_calls_without_dispatch(
             await context.record_tool_started(call.id, call.name, format_canonical_timestamp(began))
             context.run.tool_call_count += 1
             context.run.tool_call_names.add(call.name)
+            if call.name == MEMORY_TOOL_NAME and not is_memory_read_action(call.arguments):
+                context.run.memory_write_called = True
 
         await settle_before_cancelling(admitted())
         context.run.emit(

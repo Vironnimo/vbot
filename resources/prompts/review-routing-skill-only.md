@@ -1,1 +1,1 @@
-This review changes only Skills, so leave facts that belong in Memory unsaved.
+This review changes only Skills, so leave facts and short preferences that belong in Memory unsaved.
