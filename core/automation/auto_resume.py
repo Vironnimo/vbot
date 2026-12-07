@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 from core.automation import _cron_delivery as cron_delivery
 from core.automation._cron_execution import _ceiling_kwargs
+from core.automation._cron_jobs import CronStorageError
 from core.chat import ChatLoop, ReplySurface, reply_surface_from_note
 from core.chat.messages import REPLY_SURFACE_NOTE_PREFIX
 from core.database import DatabaseError
@@ -345,7 +346,14 @@ class AutoResumeCoordinator:
         cron = self._cron_service
         if cron is None:
             return frozenset()
-        await cron.wait_for_startup_catalog()
+        try:
+            await cron.load_projection(allow_degraded=False)
+        except (CronStorageError, DatabaseError, OSError) as error:
+            _LOGGER.warning(
+                "Auto-Resume continued without checking startup continuations (error=%s)",
+                type(error).__name__,
+            )
+            return frozenset()
         return cron.startup.system_continuation_addresses()
 
     async def _persist_closed_terminals_note(

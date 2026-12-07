@@ -670,8 +670,18 @@ async def test_cron_resume_preserves_job_settings_and_records_completion(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("schedule", ["final_interval", "startup_once", "startup_always"])
-async def test_cron_resume_owns_the_interrupted_fire(tmp_path: Path, schedule: str) -> None:
+@pytest.mark.parametrize(
+    ("schedule", "crashed"),
+    [
+        ("final_interval", False),
+        ("startup_once", False),
+        ("startup_once", True),
+        ("startup_always", False),
+    ],
+)
+async def test_cron_resume_owns_the_interrupted_fire(
+    tmp_path: Path, schedule: str, crashed: bool
+) -> None:
     sessions = _make_sessions(tmp_path)
     run_manager = ChatRunManager(persistence=sessions)
     result = asyncio.get_running_loop().create_future()
@@ -718,8 +728,21 @@ async def test_cron_resume_owns_the_interrupted_fire(tmp_path: Path, schedule: s
         job.last_started_startup_id = creator.startup.startup_id
     await creator._save_jobs_async()
     _admit_and_finish(
-        sessions, addr, run_id="old_run", run_kind="cron", work_id=work_id, schedule_id=job.id
+        sessions,
+        addr,
+        run_id="old_run",
+        run_kind="cron",
+        work_id=work_id,
+        schedule_id=job.id,
+        status="running" if crashed else "cancelled",
     )
+    if crashed:
+        assert work_id is not None
+        receipt = sessions.bootstrap_run_receipt(work_id)
+        assert receipt is not None and receipt.status == "running"
+        sessions.recover_interrupted_runs()
+        receipt = sessions.bootstrap_run_receipt(work_id)
+        assert receipt is not None and receipt.status == "interrupted"
 
     cron, scheduled = make_service(tmp_path, sessions=sessions)
     scheduled.trigger_run.return_value = SimpleNamespace(
@@ -773,8 +796,11 @@ async def test_cron_resume_owns_the_interrupted_fire(tmp_path: Path, schedule: s
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("degraded_catalog", [False, True])
-async def test_coordinator_skips_sessions_with_system_update_continuation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, degraded_catalog: bool
+async def test_system_update_continuation_takes_precedence_when_catalog_is_readable(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    degraded_catalog: bool,
 ) -> None:
     sessions = _make_sessions(tmp_path)
     run_manager = ChatRunManager(persistence=sessions)
@@ -788,6 +814,7 @@ async def test_coordinator_skips_sessions_with_system_update_continuation(
     )
 
     update_addr = SessionAddress(None, "main", "ses_update")
+    other_addr = SessionAddress(None, "main", "ses_other")
 
     creator, _ = make_service(tmp_path)
     await creator.create_job(
@@ -808,6 +835,7 @@ async def test_coordinator_skips_sessions_with_system_update_continuation(
     try:
         coordinator.set_cron_service(cron)
         _admit_and_finish(sessions, update_addr, run_id="run_upd")
+        _admit_and_finish(sessions, other_addr, run_id="run_other")
         coordinator.prepare(enabled=True)
         if degraded_catalog:
             catalog = tmp_path / "cron" / "jobs.json"
@@ -822,18 +850,26 @@ async def test_coordinator_skips_sessions_with_system_update_continuation(
             await cron.start()
             coordinator.activate()
             cron.startup.activate()
-            await asyncio.sleep(0)
-            assert chat_loop.calls == []
+            await asyncio.wait_for(coordinator.wait_until_idle(), timeout=2)
+            assert any(
+                record.name == "vbot.automation.auto_resume" and record.levelname == "WARNING"
+                for record in caplog.records
+            )
+            assert sorted(call["session_id"] for call in chat_loop.calls) == [
+                other_addr.session_id,
+                update_addr.session_id,
+            ]
+            startup_trigger.trigger_run.assert_not_awaited()
             catalog.write_bytes(saved)
             retry.set()
         else:
             cron.startup.activate()
             await cron.startup.wait_until_idle()
             coordinator.activate()
-        await coordinator.wait_until_idle()
+            await coordinator.wait_until_idle()
+            assert [call["session_id"] for call in chat_loop.calls] == [other_addr.session_id]
         await cron.startup.wait_until_idle()
         startup_trigger.trigger_run.assert_awaited_once()
-        assert chat_loop.calls == []
     finally:
         await cron.aclose()
         await creator.aclose()
