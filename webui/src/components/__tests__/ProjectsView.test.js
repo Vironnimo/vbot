@@ -62,7 +62,7 @@ describe('ProjectsView list and selection', () => {
     expectSectionOrder([
       'Instructions & Memory',
       'Skills',
-      'Defaults',
+      'Team defaults',
       'Agents',
     ]);
     // The display name is the page title; the Repository & advanced row
@@ -87,14 +87,14 @@ describe('ProjectsView list and selection', () => {
     // Below the Repository, what every Agent in the Project shares comes
     // before what only the repository's Team uses.
     expect(
-      Array.from(document.querySelectorAll('.projects-part')).map((part) =>
-        part.getAttribute('aria-labelledby'),
+      Array.from(document.querySelectorAll('.projects-part')).map(
+        (part) => part.dataset.part,
       ),
-    ).toEqual(['project-part-context', 'project-part-team']);
+    ).toEqual(['context', 'team']);
     expect(
       document
         .querySelector('#project-section-defaults')
-        .closest('[aria-labelledby="project-part-team"]'),
+        .closest('[data-part="team"]'),
     ).not.toBeNull();
 
     // Editing keeps the one continuous page; no topic switch replaces the form.

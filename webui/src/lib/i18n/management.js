@@ -53,15 +53,11 @@ export default Object.freeze({
   'agents.storageDetailsSummaryNoDelete': 'ID, Workspace and Session',
   'projects.advancedSection': 'Repository & advanced',
   'projects.advancedSummary': 'Repository folder and removal',
-  'projects.defaultsSection': 'Defaults',
+  'projects.defaultsSection': 'Team defaults',
   'projects.defaultsSummary':
-    'Shared starting values for the Team. Individual Agents can override them.',
+    'Starting values for the Agents from the repository. Each Agent can override them.',
   'projects.part.context': 'Working context',
-  'projects.part.contextSummary':
-    'Applies to every Agent that works in this project.',
   'projects.part.team': 'Team',
-  'projects.part.teamSummary':
-    'Applies only to the Agents from the repository.',
   'skills.descriptionLabel': 'When to use this skill',
   'skills.descriptionHelp':
     'Agents use this description to decide when this playbook is relevant.',
@@ -835,7 +831,7 @@ export default Object.freeze({
   'projects.manage.autoLoadBrowse': 'Add file…',
   'projects.manage.autoLoadRemove': 'Remove {file}',
   'projects.manage.allowedSkillsHelp':
-    'Project skills are active by default when working in this project. Turn off any you do not want loaded.',
+    'Project skills are active for every Agent that works in this project. Turn off any you do not want loaded.',
   'projects.manage.saveError': 'Project changes could not be saved.',
   'projects.remove': 'Remove',
   'projects.removeTitle': 'Remove project',
@@ -873,7 +869,7 @@ export default Object.freeze({
     'A schedule or Bootstrap job uses one of this project’s agents, so it cannot be removed. Remove or retarget it first.',
   'projects.detail.sectionInstructions': 'Instructions & Memory',
   'projects.detail.autoLoadInfo':
-    'The main instruction file and the additional files are embedded into the system prompt of every session in this project — the agent always sees their full content, and they are never dropped or summarized by context compaction. The main instruction file is AGENTS.md, or else the first of CLAUDE.md, .claude/CLAUDE.md, GEMINI.md and .github/copilot-instructions.md; vBot chooses it again whenever a session starts or is compacted.\n\nFolder instructions are the AGENTS.md, CLAUDE.md or GEMINI.md files in subfolders. An agent receives one the first time it reads, edits or runs a command in that folder or below; after a compaction it receives it again the next time it works there.\n\nAdditional files are relative to the project folder (absolute paths also work) and load in list order after the main file; missing files are skipped. When an outside Identity Agent explicitly loads the project with the project Tool, the same files are returned as Project Context.',
+    'Applies to every Agent that works in this project.\n\nThe main instruction file and the additional files are embedded into the system prompt of every session in this project — the agent always sees their full content, and they are never dropped or summarized by context compaction. The main instruction file is AGENTS.md, or else the first of CLAUDE.md, .claude/CLAUDE.md, GEMINI.md and .github/copilot-instructions.md; vBot chooses it again whenever a session starts or is compacted.\n\nFolder instructions are the AGENTS.md, CLAUDE.md or GEMINI.md files in subfolders. An agent receives one the first time it reads, edits or runs a command in that folder or below; after a compaction it receives it again the next time it works there.\n\nAdditional files are relative to the project folder (absolute paths also work) and load in list order after the main file; missing files are skipped. When an outside Identity Agent explicitly loads the project with the project Tool, the same files are returned as Project Context.',
   'projects.instructions.main': 'Load the main instruction file',
   'projects.instructions.mainLoaded': 'Loads {file} from the repository.',
   'projects.instructions.mainFound': '{file} is not loaded while this is off.',

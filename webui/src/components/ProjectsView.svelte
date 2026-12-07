@@ -12,7 +12,6 @@
   import ContextMenu from './ui/ContextMenu.svelte';
   import { contextMenuAnchor, isContextMenuKey } from './ui/contextMenu.js';
   import EmptyState from './ui/EmptyState.svelte';
-  import InfoHint from './ui/InfoHint.svelte';
   import SortableList from './ui/SortableList.svelte';
   import { moveItem } from './ui/sortable.js';
   import {
@@ -481,17 +480,7 @@
               />
             {/snippet}
             {#snippet contextSection()}
-              <div
-                class="projects-part"
-                role="group"
-                aria-labelledby="project-part-context"
-              >
-                <header class="projects-part__head">
-                  <p class="projects-part__title" id="project-part-context">
-                    {t('projects.part.context')}
-                  </p>
-                  <InfoHint text={t('projects.part.contextSummary')} />
-                </header>
+              <div class="projects-part" data-part="context">
                 <ProjectContextPanel bind:projectsState {projectsController}>
                   <ProjectMemoryPanel
                     projectId={selectedProject.project_id}
@@ -512,17 +501,7 @@
               </div>
             {/snippet}
             {#snippet teamSection()}
-              <div
-                class="projects-part"
-                role="group"
-                aria-labelledby="project-part-team"
-              >
-                <header class="projects-part__head">
-                  <p class="projects-part__title" id="project-part-team">
-                    {t('projects.part.team')}
-                  </p>
-                  <InfoHint text={t('projects.part.teamSummary')} />
-                </header>
+              <div class="projects-part" data-part="team">
                 <ProjectDefaultsPanel
                   bind:projectsState
                   {projectsController}

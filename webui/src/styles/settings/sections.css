@@ -83,6 +83,12 @@
   outline: none;
 }
 
+/* A "?" placed beside the title rather than inside it sits as close as one
+   inside the title (one word space). */
+.s-section__head > .s-section__title + .info-hint {
+  margin-left: -7px;
+}
+
 .s-section__aside {
   display: flex;
   align-items: center;

@@ -116,36 +116,14 @@
   margin-bottom: 24px;
 }
 
-/* Below the header the page has two parts: the working context every Agent
-   in the Project shares, then the repository's Team. A part's title stands
-   above its sections; parts, and the closed Repository & advanced section
-   after them, sit farther apart than sections. */
+/* Below the header the page has two parts without titles: the working
+   context every Agent in the Project shares, then the repository's Team;
+   each section's "?" names its scope. Parts and the closed Repository &
+   advanced section after them keep the section rhythm. */
 .projects-view .projects-part + .projects-part,
-.projects-view .projects-part + .projects-advanced {
-  margin-top: 64px;
-}
-
+.projects-view .projects-part + .projects-advanced,
 .projects-view .projects-part > * + * {
   margin-top: 44px;
-}
-
-.projects-view .projects-part > .projects-part__head + * {
-  margin-top: 20px;
-}
-
-/* The part's title with its "?" (what the part applies to). */
-.projects-view .projects-part__head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding-inline: var(--s-group-inset);
-}
-
-.projects-view .projects-part__title {
-  margin: 0;
-  color: var(--text-hi);
-  font: 600 var(--fs-heading-md) / 1.4 var(--font-ui);
-  letter-spacing: -0.01em;
 }
 
 .projects-view .project-detail-scroll > .management-footer {
