@@ -6,6 +6,7 @@
   // In chat, and the id. Name and description edit the autosaved form; the
   // Placement itself is chosen in Workspace & advanced
   // (`AgentPlacementPanel.svelte`).
+  import { fromAction } from 'svelte/attachments';
   import { t } from '$lib/i18n.js';
   import {
     agentProfileParams,
@@ -22,6 +23,7 @@
   import Button from '../ui/Button.svelte';
   import Dropdown from '../Dropdown.svelte';
   import InfoHint from '../ui/InfoHint.svelte';
+  import StatusChip from '../ui/StatusChip.svelte';
   import TextField from '../ui/TextField.svelte';
 
   let {
@@ -200,13 +202,13 @@
       </span>
       {#if placementChip}
         <span class="cfg-identity__sep" aria-hidden="true"></span>
-        <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users reach the chip's explanation.) -->
-        <span
-          class="chip {placementChip.variant ??
-            'neutral'} agent-identity__placement"
+        <StatusChip
+          variant={placementChip.variant}
+          class="agent-identity__placement"
           tabindex="0"
           data-testid="agent-placement-chip"
-          use:tooltip={placementChip.help}>{placementChip.label}</span
+          {@attach fromAction(tooltip, () => placementChip.help)}
+          >{placementChip.label}</StatusChip
         >
       {/if}
       <span class="cfg-identity__sep" aria-hidden="true"></span>
