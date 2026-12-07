@@ -151,7 +151,6 @@ export default Object.freeze({
   'navigation.expandSidebar': 'Expand sidebar',
   'navigation.recentSessions': 'Recent sessions',
   'navigation.newSession': 'New session',
-  'navigation.allSessions': 'All sessions',
   'navigation.recentSessionsError': 'Recent sessions could not be loaded.',
   'nav.section.agents': 'Agents',
   'nav.section.planning': 'Planning',

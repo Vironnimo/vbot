@@ -589,11 +589,10 @@
   // closes the lists again.
   let menuSessions = $state.raw(null);
   let chatSessionListShown = $state(false);
-  let sessionListCommand = $state.raw(null);
-  const commandSessionLists = (kind) => {
-    sessionListCommand = {
-      kind,
-      requestId: (sessionListCommand?.requestId ?? 0) + 1,
+  let sessionListRelease = $state.raw(null);
+  const releaseSessionLists = () => {
+    sessionListRelease = {
+      requestId: (sessionListRelease?.requestId ?? 0) + 1,
     };
   };
   const saveProjectOrder = (projectIds) =>
@@ -842,11 +841,6 @@
       openView('chat');
       dismiss();
     }}
-    onShowAll={() => {
-      commandSessionLists('showAll');
-      openView('chat');
-      dismiss();
-    }}
   />
 {/snippet}
 
@@ -869,7 +863,7 @@
   onStopVoiceRecording={desktop.handleStopVoiceRecording}
   onToast={desktop.showToast}
   compactForContent={activeViewId === 'chat' && chatSessionListShown}
-  onReleaseCompact={() => commandSessionLists('release')}
+  onReleaseCompact={releaseSessionLists}
   sidebarSessions={menuSessions ? recentSessionsMenu : null}
 >
   {#snippet sidebarFooter()}
@@ -930,7 +924,7 @@
         onNavigationIndicator={(indicator) =>
           (navigationIndicators.chat = indicator)}
         onUnattendedResults={(count) => (chatUnattendedResults = count)}
-        {sessionListCommand}
+        {sessionListRelease}
         onSessionListShownChange={(shown) => (chatSessionListShown = shown)}
         onMenuSessionsSource={(source) => (menuSessions = source)}
       />

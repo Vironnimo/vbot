@@ -31,10 +31,9 @@
     // A request from another view to show an Agent beside the area shown now
     // (`{ target: { agentAddress }, requestId }`), applied once Chat shows.
     splitRequest = null,
-    // The Main menu's request to the Session lists (`{ kind, requestId }`):
-    // `release` closes the lists of the shown areas, `showAll` opens the first
-    // area's list in its All agents view.
-    sessionListCommand = null,
+    // The Main menu's request (`{ requestId }`) to close the shown areas'
+    // Session lists, after it was expanded by hand.
+    sessionListRelease = null,
     // Whether a shown Chat area has its Session list open, while Chat shows.
     onSessionListShownChange = () => {},
     // What the Main menu's Recent Sessions need from the first area.
@@ -57,7 +56,7 @@
   const secondSessionFilters = loadSessionListFilters(1);
   const sessionListsOpen = paneIds.map(loadSessionListOpen);
   let listsOpen = $state([...sessionListsOpen]);
-  let sessionListRequests = $state([null, null]);
+  let sessionListCloseRequests = $state([null, null]);
   let sessionListSequence = 0;
   let sameSession = $derived(
     Boolean(sessions[0]?.sessionId) &&
@@ -548,31 +547,17 @@
     saveSessionListOpen(index, open);
   }
 
-  function requestSessionList(index, request) {
-    sessionListSequence += 1;
-    sessionListRequests[index] = {
-      ...request,
-      requestId: sessionListSequence,
-    };
-  }
-
-  let handledSessionListCommand = untrack(() => sessionListCommand);
+  let handledSessionListRelease = untrack(() => sessionListRelease);
   $effect(() => {
-    const command = sessionListCommand;
-    if (!command || command === handledSessionListCommand) return;
-    handledSessionListCommand = command;
+    const release = sessionListRelease;
+    if (!release || release === handledSessionListRelease) return;
+    handledSessionListRelease = release;
     untrack(() => {
-      if (command.kind === 'release') {
-        for (const index of paneIds) {
-          if (chatAreaShown(index) && listsOpen[index]) {
-            requestSessionList(index, { open: false });
-          }
+      for (const index of paneIds) {
+        if (chatAreaShown(index) && listsOpen[index]) {
+          sessionListSequence += 1;
+          sessionListCloseRequests[index] = { requestId: sessionListSequence };
         }
-      } else if (command.kind === 'showAll') {
-        if (!split) singlePane = 0;
-        kinds[0] = 'chat';
-        focusedPane = 0;
-        requestSessionList(0, { open: true, view: 'all' });
       }
     });
   });
@@ -801,7 +786,7 @@
               initialSessionListOpen={sessionListsOpen[index]}
               onSessionListOpenChange={(open) =>
                 changeSessionListOpen(index, open)}
-              sessionListRequest={sessionListRequests[index]}
+              sessionListCloseRequest={sessionListCloseRequests[index]}
               {onMenuSessionsSource}
               onDisplayedSession={(session) => (sessions[index] = session)}
             />
@@ -828,7 +813,7 @@
               initialSessionListOpen={sessionListsOpen[index]}
               onSessionListOpenChange={(open) =>
                 changeSessionListOpen(index, open)}
-              sessionListRequest={sessionListRequests[index]}
+              sessionListCloseRequest={sessionListCloseRequests[index]}
               sharedSelectedAgentId={secondAgent}
               selectedProjectId={secondProject}
               sharedSelectedProjectAgentId={secondProjectAgent}

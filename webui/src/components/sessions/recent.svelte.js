@@ -10,22 +10,24 @@ import {
   takeSessionInvalidations,
 } from '$lib/sessionInvalidation.js';
 
-// One read covers the rows the menu shows plus those the default filters drop
-// (background-only Sessions); the menu never pages.
-const RECENT_SESSION_READ_LIMIT = 30;
-const RECENT_SESSION_LIMIT = 20;
+// Each read asks for this many rows beyond those shown, so rows the default
+// filters drop (background-only Sessions) still leave enough to show and to
+// tell whether more exist.
+const RECENT_SESSION_READ_MARGIN = 10;
 
 // The Main menu's Recent Sessions: the conversations of the Session list's
 // All agents roster, newest activity first. It lives while the menu shows
 // them, reading on start, when the roster changes, and on the same reloads
-// and invalidations as the Session list. `context` supplies `roster`
-// ({address, name}), `reloadToken`, `invalidations`, `liveActivity` and
-// `sessionActivity`, as the Session list receives them.
+// and invalidations as the Session list. `context` supplies `limit` (how
+// many rows to show), `roster` ({address, name}), `reloadToken`,
+// `invalidations`, `liveActivity` and `sessionActivity`, as the Session list
+// receives them.
 export function createRecentSessions(context) {
   let rows = $state([]);
   let error = $state(null);
-  let loaded = $state(false);
   let loadVersion = 0;
+  // The `limit` the current rows were read for; a larger one reads again.
+  let readLimit = untrack(() => context.limit);
 
   const addresses = $derived(
     (context.roster ?? []).map((entry) => entry.address),
@@ -37,7 +39,7 @@ export function createRecentSessions(context) {
       (context.roster ?? []).map((entry) => [entry.address, entry.name]),
     );
     return overlayLiveSessionActivity(
-      rows,
+      rows.slice(0, context.limit),
       context.liveActivity,
       null,
       context.sessionActivity,
@@ -49,15 +51,16 @@ export function createRecentSessions(context) {
 
   const load = async () => {
     const listed = untrack(() => addresses);
+    const limit = untrack(() => context.limit);
     const version = ++loadVersion;
+    readLimit = limit;
     if (listed.length === 0) {
       rows = [];
-      loaded = true;
       return;
     }
     try {
       const result = await listSessions(listed, {
-        limit: RECENT_SESSION_READ_LIMIT,
+        limit: limit + RECENT_SESSION_READ_MARGIN,
         splitPinned: false,
         includeSubagents: false,
         includeMemoryReflections: false,
@@ -68,14 +71,12 @@ export function createRecentSessions(context) {
       if (version !== loadVersion) return;
       rows = recentSessions(
         [...(result?.pinned ?? []), ...(result?.sessions ?? [])],
-        RECENT_SESSION_LIMIT,
+        limit + 1,
       );
       error = null;
     } catch (cause) {
       if (version !== loadVersion) return;
       error = cause?.message || String(cause);
-    } finally {
-      if (version === loadVersion) loaded = true;
     }
   };
 
@@ -88,6 +89,10 @@ export function createRecentSessions(context) {
   $effect(() => {
     void addressKey;
     untrack(() => void reloads.run());
+  });
+
+  $effect(() => {
+    if (context.limit > readLimit) untrack(() => void reloads.run());
   });
 
   let lastReloadToken = untrack(() => context.reloadToken);
@@ -126,11 +131,11 @@ export function createRecentSessions(context) {
     get sessions() {
       return sessions;
     },
+    get hasMore() {
+      return rows.length > context.limit;
+    },
     get error() {
       return error;
-    },
-    get loaded() {
-      return loaded;
     },
   };
 }

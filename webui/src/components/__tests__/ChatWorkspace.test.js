@@ -295,13 +295,13 @@ describe('ChatWorkspace', () => {
     ).toEqual(Array(5).fill('false'));
   });
 
-  it('reports shown Session lists to the Main menu and follows its release and All sessions requests', async () => {
+  it('reports shown Session lists to the Main menu and closes them on its release', async () => {
     const onSessionListShownChange = vi.fn();
     const onMenuSessionsSource = vi.fn();
     const props = reactiveProps({
       sharedAgents: [createAgent()],
       sharedSelectedAgentId: 'alpha',
-      sessionListCommand: null,
+      sessionListRelease: null,
       onSessionListShownChange,
       onMenuSessionsSource,
     });
@@ -324,22 +324,12 @@ describe('ChatWorkspace', () => {
     expect(shown()).toBe(true);
     action(0, 'Session list');
 
-    props.sessionListCommand = { kind: 'release', requestId: 1 };
+    props.sessionListRelease = { requestId: 1 };
     flushSync();
 
     expect(drawer(0)).toBeNull();
     expect(drawer(1)).toBeNull();
     expect(shown()).toBe(false);
-
-    props.sessionListCommand = { kind: 'showAll', requestId: 2 };
-    flushSync();
-    await waitForCondition(() => drawer(0));
-
-    expect(drawer(1)).toBeNull();
-    expect(shown()).toBe(true);
-    expect(button(pane(0), 'All agents').getAttribute('aria-selected')).toBe(
-      'true',
-    );
   });
 
   it('keeps two real Chat owners independent, retains drafts, and restores closed areas', async () => {

@@ -57,7 +57,6 @@ async function mountRecents(overrides = {}) {
     chatShown: true,
     onOpenSession: vi.fn(),
     onNewSession: vi.fn(),
-    onShowAll: vi.fn(),
     ...overrides,
   });
   component = mount(RecentSessions, { target: document.body, props });
@@ -68,7 +67,7 @@ async function mountRecents(overrides = {}) {
 const rows = () => [...document.querySelectorAll('.sidebar-sessions__row')];
 
 describe('RecentSessions', () => {
-  it("lists the roster's conversations newest first, names their Agent and marks the shown one", async () => {
+  it("lists the roster's conversations newest first and marks status and the shown one", async () => {
     api.listSessions.mockResolvedValue({
       sessions: [
         {
@@ -98,10 +97,11 @@ describe('RecentSessions', () => {
       }),
     );
     expect(rows().map((row) => row.textContent.trim())).toEqual([
-      expect.stringMatching(/Newer topic\s*Beta/),
-      expect.stringMatching(/Older topic\s*Alpha/),
+      'Newer topic',
+      'Older topic',
     ]);
     expect(rows()[0].querySelector('.tab-indicator--unread')).not.toBeNull();
+    expect(rows()[1].querySelector('.tab-indicator')).toBeNull();
     expect(rows()[1].getAttribute('aria-current')).toBe('page');
 
     rows()[0].click();
@@ -114,22 +114,46 @@ describe('RecentSessions', () => {
     expect(rows()[1].hasAttribute('aria-current')).toBe(false);
   });
 
-  it('starts a Session, opens all Sessions and reloads with the Session list', async () => {
-    api.listSessions.mockResolvedValue({ sessions: [] });
+  it('shows ten Sessions, pages through more and back, and reloads with the Session list', async () => {
+    const listed = Array.from({ length: 15 }, (_, index) => ({
+      id: `s-${index}`,
+      agent_address: 'alpha',
+      title: `Topic ${index}`,
+      last_active_at: new Date(
+        Date.UTC(2026, 11, 1, 0, 30 - index),
+      ).toISOString(),
+    }));
+    api.listSessions.mockImplementation(async (_addresses, { limit }) => ({
+      sessions: listed.slice(0, limit),
+    }));
     const props = await mountRecents();
     const named = (label) =>
-      [...document.querySelectorAll('button')].find((button) =>
-        button.textContent.includes(label),
+      [...document.querySelectorAll('button')].find(
+        (button) => button.textContent.trim() === label,
       );
 
-    named(t('navigation.newSession')).click();
-    named(t('navigation.allSessions')).click();
-    expect(props.onNewSession).toHaveBeenCalledOnce();
-    expect(props.onShowAll).toHaveBeenCalledOnce();
+    expect(rows()).toHaveLength(10);
+    expect(named(t('chat.showLess'))).toBeUndefined();
 
+    named(t('chat.showMore')).click();
+    await settle();
+    expect(rows()).toHaveLength(15);
+    expect(named(t('chat.showMore'))).toBeUndefined();
+
+    named(t('chat.showLess')).click();
+    flushSync();
+    expect(rows()).toHaveLength(10);
+    expect(named(t('chat.showMore'))).not.toBeUndefined();
+
+    document
+      .querySelector(`[aria-label="${t('navigation.newSession')}"]`)
+      .click();
+    expect(props.onNewSession).toHaveBeenCalledOnce();
+
+    const reads = api.listSessions.mock.calls.length;
     props.source = { ...props.source, reloadToken: 1 };
     await settle();
-    expect(api.listSessions).toHaveBeenCalledTimes(2);
+    expect(api.listSessions).toHaveBeenCalledTimes(reads + 1);
   });
 
   it('says so when the Sessions cannot be read', async () => {
