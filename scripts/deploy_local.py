@@ -178,15 +178,8 @@ def _discard(path: Path, *, within: Path) -> None:
         _warn(f"could not clean up {path}: {error}")
 
 
-def _package_may_be_needed(work: Path) -> bool:
-    handoff = contained(work, "update.json")
-    if not exists_strict(handoff):
-        return False
-    record = read_json(handoff)
-    install_path = record.get("install")
-    if not isinstance(install_path, str) or not Path(install_path).is_absolute():
-        raise DeployError("invalid installation path in the cached update record")
-    install = load_installation(Path(install_path))
+def _package_may_be_needed(install: Installation, work: Path, *, returned: bool) -> bool:
+    # The updater records the resolved path of the ZIP it was asked to install.
     work_root = work.resolve()
     matches = [
         operation
@@ -194,9 +187,24 @@ def _package_may_be_needed(work: Path) -> bool:
         if operation.package and Path(operation.package).is_relative_to(work_root)
     ]
     # An attempted launch without a recorded exit may still be admitting its update.
-    return any(not operation.terminal for operation in matches) or (
-        not matches and record.get("returned") is not True
-    )
+    return any(not operation.terminal for operation in matches) or (not matches and not returned)
+
+
+def _cached_handoff_may_be_pending(work: Path) -> bool:
+    handoff = contained(work, "update.json")
+    if not exists_strict(handoff):
+        return False
+    record = read_json(handoff)
+    install_path = record.get("install")
+    if not isinstance(install_path, str) or not Path(install_path).is_absolute():
+        raise DeployError("invalid installation path in the cached update record")
+    root = Path(install_path)
+    settled = record.get("settled") is True
+    if settled and not exists_strict(contained(root, "application.json"), follow_symlinks=False):
+        return False
+    # A retry may have used this ZIP after the original launch settled.
+    install = load_installation(root)
+    return _package_may_be_needed(install, work, returned=settled or record.get("returned") is True)
 
 
 def _prune_builds() -> None:
@@ -221,7 +229,7 @@ def _prune_builds() -> None:
             ):
                 continue
             with exclusive(work, "build", create_root=False):
-                if _package_may_be_needed(work):
+                if _cached_handoff_may_be_pending(work):
                     continue
             # This directory name is private to the original build and is never reused.
             _discard(work, within=builds)
@@ -231,9 +239,9 @@ def _prune_builds() -> None:
             _warn(f"could not check cached build {work}: {error}")
 
 
-def _run_update(install: Installation, archive: Path, *, handoff: Path | None) -> int:
+def _run_update(install: Installation, archive: Path, *, handoff: Path | None) -> tuple[int, bool]:
     launcher = install.root / "vBot.exe"
-    command = [str(launcher), "update", "--package", str(archive)]
+    command = [str(launcher), "update", "--package", str(archive.resolve())]
     env = os.environ.copy()
     # Wait for the updater even when deploy runs inside an Agent's command.
     env.pop("VBOT_UPDATE_HANDOFF", None)
@@ -248,20 +256,26 @@ def _run_update(install: Installation, archive: Path, *, handoff: Path | None) -
     except OSError as error:
         if handoff is not None:
             try:
-                handoff.unlink(missing_ok=True)
+                write_json(handoff, {**record, "settled": True})
             except OSError as cleanup_error:
-                _warn(f"could not clear the unstarted update record at {handoff}: {cleanup_error}")
+                _warn(f"could not settle the unstarted update record at {handoff}: {cleanup_error}")
         raise DeployError(f"could not start the updater at {launcher}: {error}") from error
 
     with process as updater:
         exit_code = updater.wait()
-    if handoff is not None:
-        record["returned"] = True
-        try:
-            write_json(handoff, record)
-        except OSError as error:
-            _warn(f"could not record the updater exit at {handoff}: {error}")
-    return exit_code
+    if handoff is None:
+        return exit_code, False
+
+    try:
+        packages_needed = _package_may_be_needed(install, handoff.parent, returned=True)
+    except (ApplicationError, OSError) as error:
+        _warn(f"could not check the installed updater's package use: {error}")
+        packages_needed = True
+    try:
+        write_json(handoff, {**record, "returned": True, "settled": not packages_needed})
+    except OSError as error:
+        _warn(f"could not settle the cached update record at {handoff}: {error}")
+    return exit_code, packages_needed
 
 
 def deploy(install_root: Path, *, keep_build: bool) -> int:
@@ -340,6 +354,8 @@ def deploy(install_root: Path, *, keep_build: bool) -> int:
         _run(command, cwd=source)
         handoff = None if keep_build else work / "update.json"
         if handoff is not None:
+            # The archive can be retried even if this invocation fails before launching.
+            write_json(handoff, {"install": str(install.root), "settled": True})
             _discard(source, within=work)
             _discard(output / PLATFORM, within=work)
 
@@ -347,7 +363,7 @@ def deploy(install_root: Path, *, keep_build: bool) -> int:
         warning = confinement_warning()
         if warning:
             _warn(warning)
-        exit_code = _run_update(install, archive, handoff=handoff)
+        exit_code, packages_needed = _run_update(install, archive, handoff=handoff)
         if exit_code != 0:
             step(f"Update failed with exit code {exit_code}; build kept in {work}")
             return exit_code
@@ -356,7 +372,7 @@ def deploy(install_root: Path, *, keep_build: bool) -> int:
                 f"The update returned success but {target} is not active; build kept in {work}"
             )
         _check_activation(install, target)
-    if keep_build:
+    if keep_build or packages_needed:
         step(f"Build kept in {work}")
     else:
         _discard(work, within=destination)

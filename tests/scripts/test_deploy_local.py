@@ -4,6 +4,7 @@ import os
 import time
 from collections.abc import Sequence
 from contextlib import nullcontext
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -52,6 +53,12 @@ def test_deploy_exports_the_selected_commit_when_head_advances(
         pytest.param(1, 1, False, "preflight", True, False, id="preflight-failed"),
         pytest.param(1, 1, False, "spawn", True, False, id="updater-could-not-start"),
         pytest.param(1, 1, False, "wait", True, False, id="updater-outcome-unknown"),
+        pytest.param(1, 1, False, "rejected", True, False, id="uninstall-after-rejected-update"),
+        pytest.param(1, 1, False, "terminal", True, False, id="uninstall-after-terminal-update"),
+        pytest.param(1, 1, False, "terminal-retry", True, False, id="retry-after-terminal-update"),
+        pytest.param(1, 1, False, "spawn-retry", True, False, id="retry-after-failed-start"),
+        pytest.param(1, 1, False, "pending", True, False, id="launcher-exited-worker-pending"),
+        pytest.param(1, 1, False, "catalog", True, False, id="unreadable-update-catalog"),
     ],
 )
 def test_deploy_builds_and_passes_the_package_the_installed_updater_supports(
@@ -102,11 +109,13 @@ def test_deploy_builds_and_passes_the_package_the_installed_updater_supports(
             (artifacts / name).touch()
 
     archives: list[Path] = []
+    bad_record = install.root / "operations" / "unavailable.json"
 
-    def activate_target() -> None:
-        install.version(target).mkdir(parents=True)
-        write_json(install.version(target) / "release.json", {})
-        install.activate(target)
+    def activate_target(target_install: Installation = install) -> None:
+        version = target_install.version(target)
+        version.mkdir(parents=True)
+        write_json(version / "release.json", {})
+        target_install.activate(target)
 
     def update(
         command: list[str], *, cwd: Path, env: dict[str, str]
@@ -122,12 +131,35 @@ def test_deploy_builds_and_passes_the_package_the_installed_updater_supports(
         assert (archive.parents[2] / "source").is_dir() is keep_build
         assert (archive.parents[1] / deploy_local.PLATFORM).is_dir() is keep_build
         archives.append(archive)
-        if update_result == "spawn":
+        if update_result in {"spawn", "spawn-retry"}:
             raise FileNotFoundError("test launcher is missing")
 
         def wait() -> int:
             if update_result == "wait":
                 raise OSError("test wait failed")
+            if update_result in {"terminal", "terminal-retry", "pending"}:
+                Operation(
+                    "upd_own",
+                    phase="queued" if update_result == "pending" else "failed",
+                    package=str(archive.resolve()),
+                    local_package=True,
+                ).save(install)
+                if update_result == "terminal":
+                    # This unrelated build shares the original prefix and archive name.
+                    build = archive.parents[2]
+                    other_archive = build.with_name(f"{build.name}-other") / archive.relative_to(
+                        build
+                    )
+                    Operation(
+                        "upd_other", phase="queued", package=str(other_archive), local_package=True
+                    ).save(install)
+                return 1
+            if update_result == "catalog":
+                bad_record.parent.mkdir(parents=True)
+                bad_record.write_text("{", encoding="utf-8")
+                return 1
+            if update_result == "rejected":
+                return 1
             assert isinstance(update_result, int)
             result = update_result if len(archives) == 1 else 0
             if result == 0:
@@ -171,17 +203,47 @@ def test_deploy_builds_and_passes_the_package_the_installed_updater_supports(
         monkeypatch.setattr(deploy_local, "remove_tree", remove)
 
     if isinstance(update_result, str):
-        error_type = deploy_local.DeployError if update_result == "spawn" else OSError
-        with pytest.raises(error_type):
-            deploy_local.deploy(install.root, keep_build=False)
+        if update_result in {"preflight", "spawn", "spawn-retry", "wait"}:
+            error_type = (
+                deploy_local.DeployError if update_result in {"spawn", "spawn-retry"} else OSError
+            )
+            with pytest.raises(error_type):
+                deploy_local.deploy(install.root, keep_build=False)
+        else:
+            assert deploy_local.deploy(install.root, keep_build=False) == 1
         (failed_build,) = (work / "builds").iterdir()
         assert bool(archives) is (update_result != "preflight")
         assert {file.name for file in (failed_build / "build" / "artifacts").iterdir()} == produced
+        retried = update_result in {"terminal-retry", "spawn-retry"}
+        if retried:
+            Operation(
+                "upd_retry", phase="queued", package=str(archives[0]), local_package=True
+            ).save(install)
         expired = time.time() - deploy_local.BUILD_RETENTION_SECONDS - 1
         os.utime(failed_build, (expired, expired))
-        activate_target()
-        assert deploy_local.deploy(install.root, keep_build=False) == 0
-        assert failed_build.exists() is (update_result == "wait")
+        if update_result in {"rejected", "terminal"}:
+            # Partial Windows uninstall can leave the directory after removing these records.
+            for record in (install.root / "operations").glob("*.json"):
+                record.unlink()
+            (install.root / "application.json").unlink()
+        next_install = replace(install, root=tmp_path / "next-install")
+        next_install.save()
+        activate_target(next_install)
+        assert deploy_local.deploy(next_install.root, keep_build=False) == 0
+        assert failed_build.exists() is (retried or update_result in {"wait", "pending", "catalog"})
+        if update_result == "pending":
+            Operation("upd_own", phase="failed", package=str(archives[0]), local_package=True).save(
+                install
+            )
+        if update_result == "catalog":
+            bad_record.unlink()
+        if retried:
+            Operation(
+                "upd_retry", phase="failed", package=str(archives[0]), local_package=True
+            ).save(install)
+        if retried or update_result in {"pending", "catalog"}:
+            assert deploy_local.deploy(next_install.root, keep_build=False) == 0
+            assert not failed_build.exists()
         return
 
     exit_code = update_result
