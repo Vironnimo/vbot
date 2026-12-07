@@ -150,7 +150,7 @@
             class="sidebar-sessions__more"
             onclick={() => (limit += PAGE)}
           >
-            {t('chat.showMore')}
+            {t('navigation.recentSessionsMore')}
           </button>
         {/if}
         {#if limit > PAGE}
@@ -159,7 +159,7 @@
             class="sidebar-sessions__less"
             onclick={() => (limit = PAGE)}
           >
-            {t('chat.showLess')}
+            {t('navigation.recentSessionsLess')}
           </button>
         {/if}
       </div>

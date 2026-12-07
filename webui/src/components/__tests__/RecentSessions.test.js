@@ -133,17 +133,17 @@ describe('RecentSessions', () => {
       );
 
     expect(rows()).toHaveLength(10);
-    expect(named(t('chat.showLess'))).toBeUndefined();
+    expect(named(t('navigation.recentSessionsLess'))).toBeUndefined();
 
-    named(t('chat.showMore')).click();
+    named(t('navigation.recentSessionsMore')).click();
     await settle();
     expect(rows()).toHaveLength(15);
-    expect(named(t('chat.showMore'))).toBeUndefined();
+    expect(named(t('navigation.recentSessionsMore'))).toBeUndefined();
 
-    named(t('chat.showLess')).click();
+    named(t('navigation.recentSessionsLess')).click();
     flushSync();
     expect(rows()).toHaveLength(10);
-    expect(named(t('chat.showMore'))).not.toBeUndefined();
+    expect(named(t('navigation.recentSessionsMore'))).not.toBeUndefined();
 
     document
       .querySelector(`[aria-label="${t('navigation.newSession')}"]`)
