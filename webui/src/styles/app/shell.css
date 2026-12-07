@@ -26,6 +26,25 @@
   min-width: var(--sidebar-collapsed-width);
 }
 
+/* On desktop the expanded menu takes the width the user dragged it to
+   (`AppShell.svelte`), never more than 30% of the window, so a Secondary pane
+   and the content keep their room. The rail, the tablet overlay and phones
+   keep their fixed widths. */
+@media (min-width: 961px) {
+  .app-shell__sidebar {
+    width: min(var(--main-menu-width, var(--sidebar-width)), 30vw);
+    min-width: min(var(--main-menu-width, var(--sidebar-width)), 30vw);
+  }
+}
+
+.app-shell[data-menu-resizing='true'] {
+  user-select: none;
+}
+
+.app-shell[data-menu-resizing='true'] .app-shell__sidebar {
+  transition: none;
+}
+
 /* Brand row with the collapse control inline at its end; the compact rail
    stacks the two so neither overlaps the other or a divider. */
 .app-shell__sidebar-header {

@@ -149,6 +149,7 @@ export default Object.freeze({
   'navigation.statistics': 'Insights',
   'navigation.collapseSidebar': 'Collapse sidebar',
   'navigation.expandSidebar': 'Expand sidebar',
+  'navigation.resizeMenu': 'Resize Main menu',
   'navigation.recentSessions': 'Recent sessions',
   'navigation.newSession': 'New session',
   'navigation.recentSessionsMore': 'Show more',

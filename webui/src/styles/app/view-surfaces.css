@@ -39,12 +39,14 @@
 }
 
 /* On desktop the pane takes the width the user dragged it to
-   (`SecondaryPane.svelte`), never more than half its view. Narrower layouts
-   stack, hide or keep the pane at its default width without a separator. */
+   (`SecondaryPane.svelte`), never more than half its view and always leaving
+   the content beside it 400px, also when the Main menu is widened. Narrower
+   layouts stack, hide or keep the pane at its default width without a
+   separator. */
 @media (min-width: 961px) {
   .secondary-pane {
     width: var(--secondary-pane-width, var(--secondary-sidebar-width));
-    max-width: 50%;
+    max-width: min(50%, calc(100% - 400px));
   }
 }
 

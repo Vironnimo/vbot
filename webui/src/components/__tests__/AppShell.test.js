@@ -230,6 +230,40 @@ describe('AppShell sidebar', () => {
     expect(onReleaseCompact).toHaveBeenCalledOnce();
   });
 
+  it('resizes the expanded desktop menu, restores the saved width and offers no separator on the rail', () => {
+    localStorage.setItem('vbot.mainMenu.width', '300');
+    mountShell({ activeViewId: 'chat', items: [CHAT] });
+    const separator = () =>
+      document.querySelector('.app-shell__sidebar-resize');
+    const press = (key, shiftKey = false) => {
+      separator().dispatchEvent(
+        new KeyboardEvent('keydown', { key, shiftKey, bubbles: true }),
+      );
+      flushSync();
+    };
+
+    expect(separator().getAttribute('role')).toBe('separator');
+    expect(separator().getAttribute('aria-label')).toBe(
+      t('navigation.resizeMenu'),
+    );
+    expect(shell().style.getPropertyValue('--main-menu-width')).toBe('300px');
+
+    press('ArrowRight', true);
+    expect(shell().style.getPropertyValue('--main-menu-width')).toBe('340px');
+    expect(localStorage.getItem('vbot.mainMenu.width')).toBe('340');
+
+    // Never narrower than the default, which Enter restores.
+    press('Home');
+    expect(separator().getAttribute('aria-valuenow')).toBe('210');
+    press('End');
+    press('Enter');
+    expect(localStorage.getItem('vbot.mainMenu.width')).toBe('210');
+
+    sidebarToggle().click();
+    flushSync();
+    expect(separator()).toBeNull();
+  });
+
   it('shows a view indicator as a count that the entry names in words', () => {
     mountShell({
       activeViewId: 'settings',
@@ -812,6 +846,8 @@ describe('AppShell tablet navigation', () => {
     expect(content().inert).toBe(true);
     expect(document.querySelector('.app-shell__nav-backdrop')).not.toBeNull();
     expect(document.activeElement).toBe(navItem(SETTINGS));
+    // The overlay keeps its fixed width.
+    expect(document.querySelector('.app-shell__sidebar-resize')).toBeNull();
 
     toggle.click();
     flushSync();

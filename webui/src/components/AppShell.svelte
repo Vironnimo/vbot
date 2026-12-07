@@ -16,6 +16,8 @@
   import { voiceIndicator } from './voice/voiceLabels.js';
   import { formatMoment } from '$lib/timeText.js';
   import { useNavigation } from '$lib/navigation.svelte.js';
+  import { createPaneWidth } from '$lib/paneWidth.svelte.js';
+  import PaneResizeHandle from './ui/PaneResizeHandle.svelte';
 
   let {
     items = [],
@@ -63,6 +65,16 @@
   });
 
   const SIDEBAR_COLLAPSED_STORAGE_KEY = 'vbot.sidebar.collapsed.v1';
+
+  // The expanded menu's width on desktop, which the user drags at its edge.
+  // It never gets narrower than the default (`--sidebar-width`); the CSS also
+  // keeps it within 30% of the window.
+  const menuWidth = createPaneWidth({
+    key: 'vbot.mainMenu.width',
+    bounds: { min: 210, default: 210, max: 400 },
+  });
+  let menuResizing = $state(false);
+  let sidebarElement = $state(null);
 
   // Phone layouts show these destinations directly in the bottom bar; every
   // other destination stays one tap away in the More sheet.
@@ -592,6 +604,8 @@
   data-sidebar-collapsed={railCompact ? 'true' : undefined}
   data-mobile-nav-open={mobileNavOpen ? 'true' : undefined}
   data-tablet-menu-open={tabletMenuOpen ? 'true' : undefined}
+  data-menu-resizing={menuResizing ? 'true' : undefined}
+  style:--main-menu-width={`${menuWidth.value}px`}
 >
   {#if mobileNavOpen || tabletMenuOpen}
     <div
@@ -604,7 +618,11 @@
     ></div>
   {/if}
 
-  <aside class="app-shell__sidebar" aria-label={t('navigation.primary')}>
+  <aside
+    bind:this={sidebarElement}
+    class="app-shell__sidebar"
+    aria-label={t('navigation.primary')}
+  >
     <div class="app-shell__sidebar-header">
       <div class="app-shell__brand" aria-label={t('app.title')}>
         <img
@@ -697,6 +715,15 @@
       />
     </div>
   </aside>
+  {#if !railCompact && !tabletLayout && !mobileLayout}
+    <PaneResizeHandle
+      width={menuWidth}
+      pane={sidebarElement}
+      label={t('navigation.resizeMenu')}
+      bind:resizing={menuResizing}
+      class="app-shell__sidebar-resize"
+    />
+  {/if}
 
   <main
     class="app-shell__content"
