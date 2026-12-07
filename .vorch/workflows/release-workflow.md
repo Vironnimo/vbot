@@ -102,11 +102,12 @@ Wait for the dispatched workflow and confirm the release and its assets landed. 
 gh run list --workflow=release.yml --limit 3            # find the run for vX.Y.Z
 gh run watch <run-id> --exit-status                      # wait until it succeeds
 gh release view vX.Y.Z --json assets --jq '.assets[].name' > assets.txt
-python scripts/release_assets.py --names assets.txt --version X.Y.Z --channel release
+gh release download vX.Y.Z --pattern vbot-release.json --output release-identity.json --clobber
+python scripts/release_assets.py --names assets.txt --identity release-identity.json --version X.Y.Z --channel release --require-split
 gh release view --json tagName --jq .tagName             # the latest release
 ```
 
-Expect: the `main-build CI` gate and all Windows package, Linux package, publish and Public Distribution canary jobs succeed; `release_assets.py` prints nothing and exits 0, so the release carries, for each `server`, `server-desktop` and `desktop-client` shape, `vBot-X.Y.Z-windows-x86_64-<shape>.exe`, `vbot-windows-x86_64-<shape>.zip`, its `.zip.sig` and `vbot-windows-x86_64-<shape>-runtime-inventory.json`; for `linux-aarch64` and `linux-x86_64`, `vbot-<platform>-server.zip`, its `.zip.sig` and `vbot-<platform>-server-runtime-inventory.json`; the release-only `vbot-changelog.json`; and `vbot-release.json`, which records the SHA-256 digest of each of the others. The latest release resolves to `vX.Y.Z`.
+The `main-build CI` gate, all package builds, publication and the Public Distribution canary must pass. The asset check exits 0 when all five packages have their full archive, signature and runtime inventory, their separate signed app and runtime archives, and each Windows shape has its installer. The release also carries `vbot-changelog.json` and `vbot-release.json`. The latter declares the split package protocol and records SHA-256 digests for the installers, full archives, their signatures, inventories and changelog. The latest release resolves to `vX.Y.Z`.
 
 ## Hotfix release
 
