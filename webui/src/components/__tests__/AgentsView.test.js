@@ -296,9 +296,10 @@ describe('AgentsView', () => {
     expect(dialog.textContent).toContain('Sibling');
   });
 
-  it('writes a Helper grant from Used by without replacing the caller wildcard', async () => {
+  it('locks all Used by chips while writing a Helper grant and keeps the caller wildcard', async () => {
     const agents = [
       baseAgent(),
+      { ...baseAgent(), id: 'bravo', name: 'Bravo' },
       {
         ...baseAgent(),
         id: 'helper',
@@ -306,10 +307,12 @@ describe('AgentsView', () => {
         placement: { kind: 'helper' },
       },
     ];
+    const write = Promise.withResolvers();
     rpcMock.mockImplementation(
       createAgentsRpcMock({
         agents,
-        agentUpdate: (params) => {
+        agentUpdate: async (params) => {
+          await write.promise;
           const index = agents.findIndex((agent) => agent.id === params.id);
           agents[index] = {
             ...agents[index],
@@ -329,15 +332,24 @@ describe('AgentsView', () => {
     const group = document.querySelector(
       '[aria-labelledby="agent-used-by-group"]',
     );
-    group.querySelector('[role="checkbox"]').click();
-    await waitForCondition(() => getAgentUpdateCalls().length === 1);
-    expect(getAgentUpdateCalls()[0][1]).toEqual({
-      id: 'alpha',
-      subagent_allow: ['*', 'helper'],
-    });
-    expect(
-      group.querySelector('[role="checkbox"]').getAttribute('aria-checked'),
-    ).toBe('true');
+    const [alpha, bravo] = group.querySelectorAll('[role="checkbox"]');
+    alpha.click();
+    try {
+      await waitForCondition(() => getAgentUpdateCalls().length === 1);
+      expect(alpha.disabled).toBe(true);
+      expect(bravo.disabled).toBe(true);
+      bravo.click();
+      expect(getAgentUpdateCalls()).toHaveLength(1);
+      expect(getAgentUpdateCalls()[0][1]).toEqual({
+        id: 'alpha',
+        subagent_allow: ['*', 'helper'],
+      });
+    } finally {
+      write.resolve();
+    }
+    await waitForCondition(() => !alpha.disabled);
+    expect(bravo.disabled).toBe(false);
+    expect(alpha.getAttribute('aria-checked')).toBe('true');
   });
 
   it('confirms lost literal grants before moving an Agent to Private', async () => {
