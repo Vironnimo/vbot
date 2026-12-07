@@ -93,10 +93,6 @@
         text: t('toolAccess.unavailable'),
         unavailable: true,
       };
-    if (tool.requires_opt_in && !tool.allowed)
-      return {
-        text: t('toolAccess.explicitPermission'),
-      };
     if (tool.automatic) return { text: t('toolAccess.automatic') };
     return null;
   }

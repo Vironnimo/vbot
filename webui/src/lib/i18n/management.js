@@ -47,7 +47,6 @@ export default Object.freeze({
   'toolAccess.selectionCount': '{enabled} of {total} allowed',
   'toolAccess.automatic': 'Automatic',
   'toolAccess.unavailable': 'Currently unavailable',
-  'toolAccess.explicitPermission': 'Explicit permission required',
   'toolAccess.facts.source': 'Source',
   'toolAccess.facts.access': 'Access',
   'toolAccess.source.builtIn': 'Built-in',
