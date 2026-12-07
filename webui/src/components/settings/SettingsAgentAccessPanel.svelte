@@ -9,7 +9,6 @@
   import Dropdown from '../Dropdown.svelte';
   import ToolAccessEditor from '../tools/ToolAccessEditor.svelte';
   import Button from '../ui/Button.svelte';
-  import FormField from '../ui/FormField.svelte';
   import SaveStatus from '../ui/SaveStatus.svelte';
   import ApplyAgentAccessDialog from './ApplyAgentAccessDialog.svelte';
   import { t } from '$lib/i18n.js';
@@ -137,34 +136,48 @@
   }
 </script>
 
-<div class="s-group agent-access-defaults">
-  <ToolAccessEditor
-    value={form.tool_access}
-    {tools}
-    onChange={(next) => update({ tool_access: next })}
-  />
-  <FormField
-    label={t('agents.shared.skills')}
-    controlId="agent-access-defaults-skills"
-  >
-    <Dropdown
-      id="agent-access-defaults-skills"
-      ariaLabel={t('agents.shared.skills')}
-      value={skillsChoice}
-      options={skillOptions}
-      onValueChange={selectSkills}
-    />
-  </FormField>
-  <div class="s-footer agent-access-defaults__footer">
-    <Button variant="secondary" disabled={saving} onClick={openApplyDialog}>
-      {t('agents.shared.applyToAgents')}
-    </Button>
-    <SaveStatus
-      {saving}
-      pending={autosave.participant.hasChanges()}
-      onClick={() => autosave.participant.runSave('manual')}
-    />
+<!-- The Tool list is its own panel; the Skills choice and applying the
+     defaults to existing Agents follow as setting rows of one group. -->
+<ToolAccessEditor
+  value={form.tool_access}
+  {tools}
+  onChange={(next) => update({ tool_access: next })}
+/>
+<div class="s-group">
+  <div class="s-row">
+    <div class="s-row-info">
+      <label class="s-row-label" for="agent-access-defaults-skills"
+        >{t('agents.shared.skills')}</label
+      >
+    </div>
+    <div class="s-row-control">
+      <Dropdown
+        id="agent-access-defaults-skills"
+        ariaLabel={t('agents.shared.skills')}
+        value={skillsChoice}
+        options={skillOptions}
+        onValueChange={selectSkills}
+      />
+    </div>
   </div>
+  <div class="s-row">
+    <div class="s-row-info">
+      <div class="s-row-label">{t('agents.shared.applyLabel')}</div>
+      <div class="s-row-desc">{t('agents.shared.applyDescription')}</div>
+    </div>
+    <div class="s-row-control">
+      <Button variant="secondary" disabled={saving} onClick={openApplyDialog}>
+        {t('agents.shared.applyToAgents')}
+      </Button>
+    </div>
+  </div>
+</div>
+<div class="s-footer">
+  <SaveStatus
+    {saving}
+    pending={autosave.participant.hasChanges()}
+    onClick={() => autosave.participant.runSave('manual')}
+  />
 </div>
 
 {#if applyDialogOpen}
@@ -174,14 +187,3 @@
     onClose={() => (applyDialogOpen = false)}
   />
 {/if}
-
-<style>
-  .agent-access-defaults {
-    display: grid;
-    gap: var(--space-md);
-  }
-
-  .agent-access-defaults__footer {
-    justify-content: space-between;
-  }
-</style>

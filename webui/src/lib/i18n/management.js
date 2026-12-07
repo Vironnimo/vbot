@@ -1186,12 +1186,15 @@ export default Object.freeze({
     'The inherited policy for keeping long conversations within the Model context.',
   'agents.shared.toolAccessTitle': 'Tools and Skills',
   'agents.shared.toolAccessDescription':
-    'Starting Tools and Skills for newly created Agents and Swarms. Existing Agents keep their own selection unless you apply these settings to them.',
+    'Starting Tools and Skills for newly created Agents and Swarms.',
   'agents.shared.skills': 'Skills',
   'agents.shared.skillsAll': 'All Skills',
   'agents.shared.skillsNone': 'No Skills',
   'agents.shared.skillsSelected': 'Selected Skills ({count})',
   'agents.shared.applyToAgents': 'Apply to Agents…',
+  'agents.shared.applyLabel': 'Existing Agents',
+  'agents.shared.applyDescription':
+    'They keep their own Tools and Skills until you apply these defaults to them.',
   'agents.shared.applyDialogTitle': 'Apply Tool and Skill defaults to Agents',
   'agents.shared.applyDialogDescription':
     'Choose which Agents should receive these Tools and Skills as their own setting. Built-in Agents are not affected.',

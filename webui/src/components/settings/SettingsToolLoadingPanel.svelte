@@ -152,46 +152,39 @@
   }
 </script>
 
-<div class="s-group">
-  <div class="s-row">
-    <div class="s-row-info">
-      <div class="s-row-label">
-        {t('toolAccess.onDemand.label')}
-        <InfoHint text={t('settings.toolLoading.help')} />
-      </div>
-      <div class="s-row-desc">{t('settings.toolLoading.description')}</div>
-    </div>
-    <div class="s-row-control">
-      <Toggle
-        checked={onDemand}
-        ariaLabel={t('toolAccess.onDemand.label')}
-        onChange={setOnDemand}
-      />
-    </div>
+{#snippet loadingIntro()}
+  <!-- The shared choice heads the list panel, then whose list applies. -->
+  <div class="tool-loading-defaults">
+    <span class="tool-loading-defaults__label"
+      >{t('toolAccess.onDemand.label')}</span
+    >
+    <InfoHint
+      text={`${t('settings.toolLoading.description')}\n\n${t('settings.toolLoading.help')}`}
+    />
+    <Toggle
+      checked={onDemand}
+      ariaLabel={t('toolAccess.onDemand.label')}
+      onChange={setOnDemand}
+    />
+    <span class="tool-loading-defaults__summary">
+      {inheritsList
+        ? t('settings.toolLoading.builtInList')
+        : t('settings.toolLoading.ownList')}
+    </span>
+    {#if !inheritsList}
+      <Button
+        variant="tertiary"
+        tooltip={t('settings.toolLoading.resetHint')}
+        onClick={() => change(resetAlwaysLoadedTools(form.tool_loading))}
+        >{t('toolAccess.alwaysLoaded.reset')}</Button
+      >
+    {/if}
   </div>
-  <div class="s-row s-row--compact">
-    <div class="s-row-info">
-      <div class="s-row-label">{t('toolAccess.alwaysLoaded.title')}</div>
-      <div class="s-row-desc">
-        {inheritsList
-          ? t('settings.toolLoading.builtInList')
-          : t('settings.toolLoading.ownList')}
-      </div>
-    </div>
-    <div class="s-row-control">
-      {#if !inheritsList}
-        <Button
-          variant="tertiary"
-          tooltip={t('settings.toolLoading.resetHint')}
-          onClick={() => change(resetAlwaysLoadedTools(form.tool_loading))}
-          >{t('toolAccess.alwaysLoaded.reset')}</Button
-        >
-      {/if}
-    </div>
-  </div>
-</div>
+{/snippet}
+
 <ToolCatalogEditor
   {items}
+  intro={loadingIntro}
   onToggle={toggleTool}
   onToggleGroup={toggleGroup}
   toggleLabel={(tool) =>
@@ -206,3 +199,21 @@
     onClick={() => autosave.participant.runSave('manual')}
   />
 </div>
+
+<style>
+  .tool-loading-defaults {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
+    min-width: 0;
+  }
+  .tool-loading-defaults__label {
+    color: var(--text-hi);
+    font: 500 var(--fs-body-sm) / 1.4 var(--font-ui);
+  }
+  .tool-loading-defaults__summary {
+    color: var(--text-lo);
+    font-size: var(--fs-body-sm);
+  }
+</style>

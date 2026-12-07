@@ -39,6 +39,7 @@
   import SettingsDefaultsPanel from './settings/SettingsDefaultsPanel.svelte';
   import SettingsCompactionPanel from './settings/SettingsCompactionPanel.svelte';
   import SettingsToolLoadingPanel from './settings/SettingsToolLoadingPanel.svelte';
+  import InfoHint from './ui/InfoHint.svelte';
   import SettingsPermissionRulesPanel from './settings/SettingsPermissionRulesPanel.svelte';
   import SettingsRefuseApprovalsToggle from './settings/SettingsRefuseApprovalsToggle.svelte';
   import SettingsAgentAccessPanel from './settings/SettingsAgentAccessPanel.svelte';
@@ -973,10 +974,8 @@
                 >
                   {t('agents.shared.toolAccessTitle')}
                 </h3>
+                <InfoHint text={t('agents.shared.toolAccessDescription')} />
               </header>
-              <p class="s-section__desc">
-                {t('agents.shared.toolAccessDescription')}
-              </p>
               <div class="s-section__body">
                 <SettingsAgentAccessPanel
                   settings={sharedSettings}
@@ -1018,10 +1017,8 @@
                 >
                   {t('agents.shared.toolLoadingTitle')}
                 </h3>
+                <InfoHint text={t('agents.shared.toolLoadingDescription')} />
               </header>
-              <p class="s-section__desc">
-                {t('agents.shared.toolLoadingDescription')}
-              </p>
               <div class="s-section__body">
                 <SettingsToolLoadingPanel
                   settings={sharedSettings}
