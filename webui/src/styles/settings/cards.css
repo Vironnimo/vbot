@@ -140,28 +140,6 @@
   overflow-wrap: anywhere;
 }
 
-/* The closed "… & advanced" section that ends a page: its heading is the
-   summary of a native details element. */
-.cfg-advanced__summary {
-  gap: 0;
-  border-radius: var(--r-sm);
-  list-style: none;
-  cursor: pointer;
-}
-
-.cfg-advanced__summary::-webkit-details-marker {
-  display: none;
-}
-
-.cfg-advanced__summary:hover .disclosure-chevron {
-  color: var(--text-hi);
-}
-
-.cfg-advanced__summary:focus-visible {
-  outline: none;
-  box-shadow: var(--focus-ring);
-}
-
 /* A card whose first line pairs a picker with segments (Model and Thinking
    effort): the picker takes the room the segments leave; only a card too
    narrow for both stacks them. */
@@ -210,56 +188,6 @@
 
 .cfg-strip-body {
   margin-top: 12px;
-}
-
-/* Two-column grid of setting tiles. */
-.cfg-tiles {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-}
-
-.setting-tile {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-width: 0;
-  min-height: 60px;
-  padding: 11px 14px;
-  border: 1px solid var(--border);
-  border-radius: var(--r-lg);
-  background: var(--surface);
-}
-
-.setting-tile__text {
-  flex: 1;
-  min-width: 0;
-}
-
-.setting-tile__label {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--text-hi);
-  font: 500 var(--fs-label-md) / 1.4 var(--font-ui);
-}
-
-.setting-tile__summary {
-  overflow: hidden;
-  color: var(--text-lo);
-  font-size: var(--fs-label-sm);
-  line-height: 1.45;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* A tile's inline link (Edit prompt) keeps the tertiary button's look but
-   sits on the summary line. */
-.setting-tile__summary .btn-tertiary {
-  min-height: 0;
-  margin-left: -8px;
-  padding: 0 8px;
-  font-size: var(--fs-label-sm);
 }
 
 /* A list's toolbar above its panel: title, quiet count, filters, search. */
@@ -344,8 +272,7 @@
     display: none;
   }
 
-  .cfg-pair,
-  .cfg-tiles {
+  .cfg-pair {
     grid-template-columns: minmax(0, 1fr);
   }
 

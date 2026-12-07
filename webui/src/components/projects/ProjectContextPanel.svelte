@@ -1,9 +1,9 @@
 <script>
   // The Project's Instructions & Memory section (webui/design.md ->
-  // Configuration page design requirement): tiles for the main instruction
-  // file, folder instructions and Project Memory, then one group with the
-  // Additional files and Session-start commands rows; `children` add the
-  // Memory entries below.
+  // Configuration page design requirement): two groups of setting rows. The
+  // first says what every Agent loads (main instruction file, folder
+  // instructions, Additional files, Session-start commands); the second
+  // turns Project Memory on, and `children` add its Memory entries row.
   import { createServerFile } from '$lib/api.js';
   import { t } from '$lib/i18n.js';
   import { isImeComposing } from '$lib/keyboard.js';
@@ -13,9 +13,9 @@
   import SortableList from '../ui/SortableList.svelte';
   import PathField from '../ui/PathField.svelte';
   import { tooltip } from '$lib/tooltip.js';
-  import SettingTile from '../ui/SettingTile.svelte';
   import TextField from '../ui/TextField.svelte';
   import TextArea from '../ui/TextArea.svelte';
+  import Toggle from '../ui/Toggle.svelte';
   let { projectsState = $bindable(), projectsController, children } = $props();
 
   // Additional files are picked inside the Project folder, relative to it.
@@ -95,37 +95,45 @@
       <InfoHint text={t('projects.detail.autoLoadInfo')} />
     </header>
     <div class="s-section__body cfg-stack">
-      <div class="cfg-tiles">
-        <SettingTile
-          label={t('projects.instructions.main')}
-          summary={mainFileSummary}
-          data-testid="project-main-instruction-file"
-          checked={projectsState.editForm.auto_instructions}
-          onChange={(next) =>
-            projectsController.updateEditField('auto_instructions', next)}
-        />
-        <SettingTile
-          label={t('projects.instructions.folders')}
-          help={t('projects.instructions.foldersHelp')}
-          summary={projectsState.editForm.folder_instructions
-            ? t('projects.instructions.foldersOn')
-            : t('projects.instructions.foldersOff')}
-          checked={projectsState.editForm.folder_instructions}
-          onChange={(next) =>
-            projectsController.updateEditField('folder_instructions', next)}
-        />
-        <SettingTile
-          label={t('memory.projectEnabled')}
-          help={t('memory.projectEnabledHelp')}
-          summary={projectsState.editForm.memory_enabled
-            ? t('projects.memoryOn')
-            : t('projects.memoryOff')}
-          checked={projectsState.editForm.memory_enabled}
-          onChange={(next) =>
-            projectsController.updateEditField('memory_enabled', next)}
-        />
-      </div>
       <div class="s-group projects-context-group">
+        <div
+          class="s-row s-row--compact"
+          data-testid="project-main-instruction-file"
+        >
+          <div class="s-row-info">
+            <div class="s-row-label">{t('projects.instructions.main')}</div>
+            <div class="s-row-desc">{mainFileSummary}</div>
+          </div>
+          <div class="s-row-control">
+            <Toggle
+              checked={projectsState.editForm.auto_instructions}
+              ariaLabel={t('projects.instructions.main')}
+              onChange={(next) =>
+                projectsController.updateEditField('auto_instructions', next)}
+            />
+          </div>
+        </div>
+        <div class="s-row s-row--compact">
+          <div class="s-row-info">
+            <div class="s-row-label">
+              {t('projects.instructions.folders')}
+              <InfoHint text={t('projects.instructions.foldersHelp')} />
+            </div>
+            <div class="s-row-desc">
+              {projectsState.editForm.folder_instructions
+                ? t('projects.instructions.foldersOn')
+                : t('projects.instructions.foldersOff')}
+            </div>
+          </div>
+          <div class="s-row-control">
+            <Toggle
+              checked={projectsState.editForm.folder_instructions}
+              ariaLabel={t('projects.instructions.folders')}
+              onChange={(next) =>
+                projectsController.updateEditField('folder_instructions', next)}
+            />
+          </div>
+        </div>
         <DisclosureRow
           label={t('projects.instructions.additional')}
           summary={additionalFilesSummary}
@@ -233,7 +241,30 @@
           />
         </DisclosureRow>
       </div>
-      {@render children?.()}
+      <div class="s-group projects-memory-group">
+        <div class="s-row s-row--compact">
+          <div class="s-row-info">
+            <div class="s-row-label">
+              {t('memory.projectEnabled')}
+              <InfoHint text={t('memory.projectEnabledHelp')} />
+            </div>
+            <div class="s-row-desc">
+              {projectsState.editForm.memory_enabled
+                ? t('projects.memoryOn')
+                : t('projects.memoryOff')}
+            </div>
+          </div>
+          <div class="s-row-control">
+            <Toggle
+              checked={projectsState.editForm.memory_enabled}
+              ariaLabel={t('memory.projectEnabled')}
+              onChange={(next) =>
+                projectsController.updateEditField('memory_enabled', next)}
+            />
+          </div>
+        </div>
+        {@render children?.()}
+      </div>
     </div>
   </section>
 </div>

@@ -941,10 +941,8 @@
                 <h3 class="s-section__title" id="agent-shared-model-title">
                   {t('agents.shared.modelTitle')}
                 </h3>
+                <InfoHint text={t('agents.shared.modelDescription')} />
               </header>
-              <p class="s-section__desc">
-                {t('agents.shared.modelDescription')}
-              </p>
               <div class="s-section__body">
                 <SettingsDefaultsPanel
                   settings={sharedSettings}
@@ -1042,10 +1040,8 @@
                 >
                   {t('permissions.defaultsTitle')}
                 </h3>
+                <InfoHint text={t('permissions.defaultsDescription')} />
               </header>
-              <p class="s-section__desc">
-                {t('permissions.defaultsDescription')}
-              </p>
               <div class="s-section__body">
                 <SettingsRefuseApprovalsToggle
                   settings={sharedSettings}
@@ -1074,10 +1070,8 @@
                 <h3 class="s-section__title" id="agent-shared-compaction-title">
                   {t('settings.compaction.title')}
                 </h3>
+                <InfoHint text={t('agents.shared.compactionDescription')} />
               </header>
-              <p class="s-section__desc">
-                {t('agents.shared.compactionDescription')}
-              </p>
               <div id="agent-shared-compaction" class="s-section__body">
                 <SettingsCompactionPanel
                   settings={sharedSettings}

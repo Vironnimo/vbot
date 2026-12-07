@@ -114,19 +114,18 @@
     {hidden}
     onclick={() => (open = !open)}
   >
-    <span class="s-row-label" id={`${idPrefix}-sampling-label`}>
-      <span
-        class="disclosure-chevron"
-        class:disclosure-chevron--open={open}
-        aria-hidden="true"
-      ></span>
-      {t('sampling.title')}
-    </span>
-    {#if !open && summary}
-      <span class="s-disclosure__meta">
-        {summary}
+    <span class="s-row-info">
+      <span class="s-row-label" id={`${idPrefix}-sampling-label`}>
+        {t('sampling.title')}
       </span>
-    {/if}
+      {#if !open && summary}
+        <span class="s-row-desc">{summary}</span>
+      {/if}
+    </span>
+    <span class="s-disclosure-row__end" aria-hidden="true">
+      <span class="disclosure-chevron" class:disclosure-chevron--open={open}
+      ></span>
+    </span>
   </button>
 {/if}
 <div

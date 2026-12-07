@@ -369,9 +369,3 @@
 .agent-soul-editor__dirty {
   color: var(--amber);
 }
-
-/* Access: the permission profile, then Tools, Skills and Sub-Agent targets
-   as closed parts (`DisclosurePart`, sections.css). */
-.permission-profile + .s-part {
-  margin-top: 8px;
-}

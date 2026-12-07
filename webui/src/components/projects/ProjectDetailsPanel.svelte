@@ -1,10 +1,10 @@
 <script>
-  // "Repository & advanced": the closed section that ends the Project page
-  // (webui/design.md -> Configuration page design requirement, rule 5) with
-  // the repository folder and its Re-point action, then removing the
-  // Project.
+  // "Repository & advanced": the closed disclosure row that ends the Project
+  // page (webui/design.md -> Configuration page design requirement) with the
+  // repository folder and its Re-point action, then removing the Project.
   import { t } from '$lib/i18n.js';
   import Button from '../ui/Button.svelte';
+  import DisclosureRow from '../ui/DisclosureRow.svelte';
   import { projectLocation } from './projectLabels.js';
 
   let { project, removeDisabled = false, onRePoint, onRemove } = $props();
@@ -12,21 +12,20 @@
   let expanded = $state(false);
 </script>
 
-<details
+<section
   class="s-section management-topic projects-advanced"
   id="project-detail-panel-details"
-  bind:open={expanded}
+  aria-label={t('projects.advancedSection')}
 >
-  <summary class="s-section__head cfg-advanced__summary">
-    <span
-      class="disclosure-chevron"
-      class:disclosure-chevron--open={expanded}
-      aria-hidden="true"
-    ></span>
-    <h3 class="s-section__title">{t('projects.advancedSection')}</h3>
-  </summary>
-  <div class="s-section__body">
-    <div class="s-group">
+  <div class="s-group">
+    <DisclosureRow
+      label={t('projects.advancedSection')}
+      summary={t('projects.advancedSummary')}
+      bind:open={expanded}
+      attached={false}
+      blockId="project-detail-advanced-block"
+      blockClass="s-group__block--list s-group__rows s-group__rows--flush"
+    >
       <div class="s-row s-row--compact">
         <div class="s-row-info">
           <div class="s-row-label">{t('projects.details.repository')}</div>
@@ -60,6 +59,6 @@
           </Button>
         </div>
       </div>
-    </div>
+    </DisclosureRow>
   </div>
-</details>
+</section>

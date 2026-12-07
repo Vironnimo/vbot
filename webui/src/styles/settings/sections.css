@@ -209,6 +209,21 @@
   padding: 14px 18px;
 }
 
+/* A block holding list rows (a disclosure's sources or files): it has no
+   padding of its own; its rows and blocks carry the group's padding and
+   are divided by hairlines. */
+.s-group > .s-group__block.s-group__block--list {
+  padding: 0;
+}
+
+.s-group__block--list > * + * {
+  border-top: 1px solid var(--border);
+}
+
+.s-group__block--list > .s-group__block {
+  padding: 14px 18px;
+}
+
 /* A block that only explains the row above (an API key hint for the chosen
    service) continues that row instead of starting a new item. */
 .s-group > .s-row + .s-group__block--attached {
@@ -237,19 +252,52 @@
   font-size: var(--fs-mono-xs);
 }
 
-/* Disclosure rows open more of the same topic inside the group. Either a
-   native `<details class="s-disclosure">` whose plain `<summary>` is the row
-   (it gets the shared chevron) and whose `.s-disclosure__body` continues
-   below it, or a button `.s-row.s-disclosure-row` carrying a
-   `.disclosure-chevron` whose body is the group's next item. */
+/* Disclosure rows open more of the same topic inside the group. They all
+   share the shape of `ui/DisclosureRow.svelte`: the label with its "?", a
+   quiet summary under it while closed (a count, a state) and the chevron in
+   a 28px box at the row's end. Two native forms take the same shape:
+   - a `<details class="s-disclosure">` whose plain `<summary>` is the row
+     (the shared `::before` chevron moves to the end, a
+     `.s-disclosure__meta` goes under the label) and whose
+     `.s-disclosure__body` continues below it;
+   - a button `.s-row.s-disclosure-row` with an `.s-row-info` (label and
+     `.s-row-desc` summary) and an `.s-disclosure-row__end` holding a
+     `.disclosure-chevron`, whose body is the group's next item. */
 .s-group .s-disclosure > summary {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 28px;
+  grid-template-rows: auto auto;
+  column-gap: 16px;
   align-items: center;
   padding: 14px 18px;
   color: var(--text-hi);
   font-size: var(--fs-body-md);
   font-weight: 500;
   cursor: pointer;
+}
+
+.s-group .s-disclosure > summary::before {
+  z-index: 1;
+  grid-column: 2;
+  grid-row: 1 / -1;
+  justify-self: center;
+  margin: 0 0 0 -2px;
+}
+
+.s-group .s-disclosure[open] > summary::before {
+  margin: 0 0 3px;
+}
+
+/* The chevron's hover box; its negative margin keeps a one-line row as
+   tall as the label. */
+.s-group .s-disclosure > summary::after {
+  grid-column: 2;
+  grid-row: 1 / -1;
+  width: 28px;
+  height: 28px;
+  margin: -4px 0;
+  border-radius: var(--r-md);
+  content: '';
 }
 
 .s-group > .s-disclosure-row {
@@ -261,18 +309,49 @@
   cursor: pointer;
 }
 
+.s-disclosure-row > .s-row-info {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
 .s-disclosure-row .s-row-label {
   display: inline-flex;
   align-items: center;
 }
 
-.s-group .s-disclosure > summary:hover,
-.s-group > .s-disclosure-row:hover {
-  background: var(--surface-2);
+.s-disclosure-row__end {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  margin: -4px 0;
+  border-radius: var(--r-md);
+  color: var(--text-lo);
+}
+
+.s-disclosure-row__end .disclosure-chevron {
+  margin: 0 0 0 -2px;
+  color: inherit;
+}
+
+.s-disclosure-row__end .disclosure-chevron--open {
+  margin: 0 0 3px;
+}
+
+.s-group .s-disclosure > summary:hover::before,
+.s-disclosure-row:hover .s-disclosure-row__end {
+  color: var(--text-hi);
+}
+
+.s-group .s-disclosure > summary:hover::after,
+.s-disclosure-row:hover .s-disclosure-row__end {
+  background: var(--surface-3);
 }
 
 .s-group .s-disclosure > summary:focus-visible,
-.s-group > .s-disclosure-row:focus-visible {
+.s-disclosure-row:focus-visible {
   outline: none;
   box-shadow: inset 0 0 0 2px var(--accent);
 }
@@ -290,7 +369,7 @@
   border-top: 1px solid var(--border);
 }
 
-/* Quiet count or state at the end of a disclosure row. */
+/* Quiet count or state of a closed disclosure, under its label. */
 .s-disclosure__meta {
   color: var(--text-lo);
   font-size: var(--fs-label-sm);
@@ -298,8 +377,12 @@
 }
 
 .s-group .s-disclosure > summary > .s-disclosure__meta {
-  margin-left: auto;
-  padding-left: 12px;
+  grid-column: 1;
+  grid-row: 2;
+  margin-top: 3px;
+  font-size: var(--fs-body-sm);
+  font-weight: 400;
+  line-height: 1.5;
 }
 
 /* The open body shows what the closed row summarized. */
@@ -308,7 +391,7 @@
 }
 
 /* Setting rows opened by a disclosure: they keep the group's control column
-   and indent their labels to the disclosure label. */
+   and indent their labels one step under the disclosure label. */
 .s-group__rows > .s-row {
   padding-left: 33px;
 }
@@ -803,64 +886,4 @@
     flex-wrap: wrap;
     padding: 14px;
   }
-}
-
-/* Closed part of a section (`ui/DisclosurePart.svelte`): long lists such as
-   Tools, Skills or sources stay closed under a head with a chevron, the
-   title, its "?" and a count; the body holds the part's own groups. */
-.s-part__head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 32px;
-  padding-inline: var(--s-group-inset);
-}
-
-.s-part + .s-part {
-  margin-top: 4px;
-}
-
-.s-part__title {
-  margin: 0;
-  font: 600 var(--fs-body-md) / 1.4 var(--font-ui);
-}
-
-.s-part__toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 0;
-  margin: 0 0 0 -4px;
-  padding: 4px;
-  border: 0;
-  border-radius: var(--r-sm);
-  color: var(--text-hi);
-  background: transparent;
-  font: inherit;
-  cursor: pointer;
-}
-
-.s-part__toggle:hover .disclosure-chevron {
-  color: var(--text-hi);
-}
-
-.s-part__toggle:focus-visible {
-  outline: none;
-  box-shadow: var(--focus-ring);
-}
-
-.s-part__meta {
-  margin-left: auto;
-  color: var(--text-lo);
-  font-size: var(--fs-label-sm);
-  font-variant-numeric: tabular-nums;
-}
-
-.s-part__body {
-  display: grid;
-  gap: 12px;
-  margin: 8px 0 20px;
-}
-
-.s-part__body[hidden] {
-  display: none;
 }

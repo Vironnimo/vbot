@@ -38,9 +38,15 @@
   <details class="s-disclosure projects-model-mappings">
     <summary>
       {t('projects.sources.modelMappings')}
-      {#if mappings.length > 0}
-        <span class="s-disclosure__meta">{mappings.length}</span>
-      {/if}
+      <span class="s-disclosure__meta">
+        {mappings.length === 0
+          ? t('projects.sources.modelMappingsNone')
+          : mappings.length === 1
+            ? t('projects.sources.modelMappingsOne')
+            : t('projects.sources.modelMappingsMany', {
+                count: mappings.length,
+              })}
+      </span>
     </summary>
     <div class="s-group__rows">
       <p class="s-group__note projects-model-mappings__note">

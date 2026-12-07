@@ -387,13 +387,14 @@
       hidden={!searchesByMeaning}
       onclick={() => (optionsOpen = !optionsOpen)}
     >
-      <span class="s-row-label">
+      <span class="s-row-info">
+        <span class="s-row-label">{t('settings.recall.modelOptions')}</span>
+      </span>
+      <span class="s-disclosure-row__end" aria-hidden="true">
         <span
           class="disclosure-chevron"
           class:disclosure-chevron--open={optionsOpen}
-          aria-hidden="true"
         ></span>
-        {t('settings.recall.modelOptions')}
       </span>
     </button>
     {#if searchesByMeaning && optionsOpen}

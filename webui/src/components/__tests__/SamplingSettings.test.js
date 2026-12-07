@@ -41,7 +41,7 @@ describe('SamplingSettings', () => {
   const toggle = () => document.querySelector('#test-sampling-toggle');
   const body = () => document.querySelector('#test-sampling');
   const summary = () =>
-    toggle().querySelector('.s-disclosure__meta')?.textContent.trim() ?? '';
+    toggle().querySelector('.s-row-desc')?.textContent.trim() ?? '';
   const buttonByText = (text) =>
     [...document.querySelectorAll('button')].find(
       (button) => button.textContent.trim() === text,

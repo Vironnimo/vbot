@@ -18,7 +18,7 @@
   import ContextMenu from '../ui/ContextMenu.svelte';
   import { contextMenuAnchor } from '../ui/contextMenu.js';
   import { buildProjectSkillRows, sourceKind } from '$lib/projectsView.js';
-  import DisclosurePart from '../ui/DisclosurePart.svelte';
+  import DisclosureRow from '../ui/DisclosureRow.svelte';
   import InfoHint from '../ui/InfoHint.svelte';
   import { sourceCountLabel } from './projectLabels.js';
 
@@ -218,14 +218,20 @@
         emptyHelp={t('skills.empty.projectHelp')}
       />
 
-      <DisclosurePart
-        titleId="project-skill-folders"
-        title={t('projects.sources.skillsTitle')}
-        help={t('projects.sources.skillsHelp')}
-        meta={sourceCountLabel(skillSources)}
-      >
-        <ProjectSourceList {projectsState} {projectsController} kind="skills" />
-        <div class="s-group">
+      <div class="s-group">
+        <DisclosureRow
+          label={t('projects.sources.skillsTitle')}
+          help={t('projects.sources.skillsHelp')}
+          summary={sourceCountLabel(skillSources)}
+          attached={false}
+          blockId="project-skill-folders-block"
+          blockClass="s-group__block--list"
+        >
+          <ProjectSourceList
+            {projectsState}
+            {projectsController}
+            kind="skills"
+          />
           <div class="s-group__block projects-file-add">
             {#if projectsController.selectedProject()?.ssh_directory}
               <TextField
@@ -276,8 +282,8 @@
               {folderError}
             </div>
           {/if}
-        </div>
-      </DisclosurePart>
+        </DisclosureRow>
+      </div>
     </div>
   </section>
 </div>

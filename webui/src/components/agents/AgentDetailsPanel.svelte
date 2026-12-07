@@ -7,6 +7,7 @@
     AGENT_FORM_MODE_CREATE,
   } from '$lib/agentForm.js';
   import Button from '../ui/Button.svelte';
+  import DisclosureRow from '../ui/DisclosureRow.svelte';
   import { formatDateTimeInApplicationZone } from '$lib/dateTimePrefs.svelte.js';
   let {
     agent,
@@ -53,23 +54,25 @@
   }
 </script>
 
-<details
+<!-- "Workspace & advanced" ends the page as one closed disclosure row whose
+     rows open below it in the same group (webui/design.md -> Configuration
+     page design requirement). -->
+<section
   class="s-section agents-view__part agents-view__advanced"
   id="agent-detail-panel-details"
-  bind:open={expanded}
+  aria-label={t('agents.storageDetails')}
 >
-  <summary class="s-section__head cfg-advanced__summary">
-    <span
-      class="disclosure-chevron"
-      class:disclosure-chevron--open={expanded}
-      aria-hidden="true"
-    ></span>
-    <h3 class="s-section__title">
-      {t('agents.storageDetails')}
-    </h3>
-  </summary>
-  <div class="s-section__body">
-    <div class="s-group">
+  <div class="s-group">
+    <DisclosureRow
+      label={t('agents.storageDetails')}
+      summary={showLifecycleActions && formMode === AGENT_FORM_MODE_EDIT
+        ? t('agents.storageDetailsSummary')
+        : t('agents.storageDetailsSummaryNoDelete')}
+      bind:open={expanded}
+      attached={false}
+      blockId="agent-detail-advanced-block"
+      blockClass="s-group__block--list s-group__rows s-group__rows--flush"
+    >
       <div class="s-row">
         <div class="s-row-info">
           <label class="s-row-label" for="agent-id">
@@ -153,9 +156,7 @@
           {/if}
         </div>
       </div>
-    </div>
 
-    <div class="s-group">
       <div class="s-row s-row--compact">
         <div class="s-row-info">
           <div class="s-row-label">
@@ -184,10 +185,8 @@
           {displayTimestamp(agent?.updated_at)}
         </div>
       </div>
-    </div>
 
-    {#if showLifecycleActions && formMode === AGENT_FORM_MODE_EDIT}
-      <div class="s-group">
+      {#if showLifecycleActions && formMode === AGENT_FORM_MODE_EDIT}
         <div class="s-row s-row--compact">
           <div class="s-row-info">
             <div class="s-row-label">
@@ -209,7 +208,7 @@
             </Button>
           </div>
         </div>
-      </div>
-    {/if}
+      {/if}
+    </DisclosureRow>
   </div>
-</details>
+</section>

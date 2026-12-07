@@ -827,11 +827,13 @@ describe('AgentsView', () => {
         document.querySelector('#agent-detail-panel-' + topic).hidden,
       ).toBe(false);
     }
-    const advanced = document.querySelector('#agent-detail-panel-details');
-    expect(advanced.open).toBe(false);
-    advanced.querySelector('summary').click();
+    const advanced = document.querySelector('#agent-detail-advanced-block');
+    expect(advanced.hidden).toBe(true);
+    document
+      .querySelector('[aria-controls="agent-detail-advanced-block"]')
+      .click();
     flushSync();
-    expect(advanced.open).toBe(true);
+    expect(advanced.hidden).toBe(false);
     expect(document.querySelector('#agent-name')).toBe(name);
     expect(name.value).toBe('Draft name');
     expect(

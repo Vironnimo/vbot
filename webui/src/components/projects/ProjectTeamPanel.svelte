@@ -4,7 +4,7 @@
   import InfoHint from '../ui/InfoHint.svelte';
   import Banner from '../ui/Banner.svelte';
   import Button from '../ui/Button.svelte';
-  import SettingTile from '../ui/SettingTile.svelte';
+  import Toggle from '../ui/Toggle.svelte';
   import EmptyState from '../ui/EmptyState.svelte';
   import { tooltip } from '$lib/tooltip.js';
   import SearchableDropdown from '../SearchableDropdown.svelte';
@@ -30,7 +30,7 @@
   import { permissionProfileLabel } from '$lib/permissionRules.js';
   import PermissionProfilePicker from '../permissions/PermissionProfilePicker.svelte';
   import ProjectSourceList from './ProjectSourceList.svelte';
-  import DisclosurePart from '../ui/DisclosurePart.svelte';
+  import DisclosureRow from '../ui/DisclosureRow.svelte';
   import { sourceCountLabel } from './projectLabels.js';
   import ProjectModelMappings from './ProjectModelMappings.svelte';
   import {
@@ -656,33 +656,43 @@
                     </div>
                   </div>
 
-                  <div class="cfg-tiles">
-                    <SettingTile
-                      label={t('memory.projectUsage')}
-                      help={t('memory.projectUsageHelp')}
-                      checked={overrideDraft(member.agent_id)
-                        .project_memory_enabled}
-                      onChange={(value) =>
-                        updateOverrideDraft(
-                          member.agent_id,
-                          'project_memory_enabled',
-                          value,
-                        )}
-                    >
-                      {overrideDraft(member.agent_id).project_memory_enabled
-                        ? t('agents.form.projectMemoryOn')
-                        : t('projects.team.projectMemoryOff')}
-                      {#if memberFieldIsOverridden(member, 'project_memory_enabled')}
-                        <Button
-                          variant="tertiary"
-                          onClick={() =>
-                            applyClearOverride(
+                  <div class="s-group">
+                    <div class="s-row s-row--compact">
+                      <div class="s-row-info">
+                        <div class="s-row-label">
+                          {t('memory.projectUsage')}
+                          <InfoHint text={t('memory.projectUsageHelp')} />
+                        </div>
+                        <div class="s-row-desc">
+                          {overrideDraft(member.agent_id).project_memory_enabled
+                            ? t('agents.form.projectMemoryOn')
+                            : t('projects.team.projectMemoryOff')}
+                          {#if memberFieldIsOverridden(member, 'project_memory_enabled')}
+                            <Button
+                              variant="tertiary"
+                              onClick={() =>
+                                applyClearOverride(
+                                  member.agent_id,
+                                  'project_memory_enabled',
+                                )}>{t('projects.team.clearOverride')}</Button
+                            >
+                          {/if}
+                        </div>
+                      </div>
+                      <div class="s-row-control">
+                        <Toggle
+                          checked={overrideDraft(member.agent_id)
+                            .project_memory_enabled}
+                          ariaLabel={t('memory.projectUsage')}
+                          onChange={(value) =>
+                            updateOverrideDraft(
                               member.agent_id,
                               'project_memory_enabled',
-                            )}>{t('projects.team.clearOverride')}</Button
-                        >
-                      {/if}
-                    </SettingTile>
+                              value,
+                            )}
+                        />
+                      </div>
+                    </div>
                   </div>
 
                   <div class="projects-member-block">
@@ -845,14 +855,22 @@
         {/if}
       {/if}
 
-      <DisclosurePart
-        titleId="project-agent-sources"
-        title={t('projects.sources.agentsTitle')}
-        help={t('projects.sources.agentsHelp')}
-        meta={sourceCountLabel(agentSources)}
-      >
-        <ProjectSourceList {projectsState} {projectsController} kind="agents" />
-      </DisclosurePart>
+      <div class="s-group">
+        <DisclosureRow
+          label={t('projects.sources.agentsTitle')}
+          help={t('projects.sources.agentsHelp')}
+          summary={sourceCountLabel(agentSources)}
+          attached={false}
+          blockId="project-agent-sources-block"
+          blockClass="s-group__block--list"
+        >
+          <ProjectSourceList
+            {projectsState}
+            {projectsController}
+            kind="agents"
+          />
+        </DisclosureRow>
+      </div>
       <ProjectModelMappings {projectsState} {projectsController} />
     </div>
   </section>

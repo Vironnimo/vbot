@@ -716,21 +716,24 @@
             >
               <span class="s-row-info">
                 <span class="s-row-label" id="custom-provider-wire-title">
-                  <span
-                    class="disclosure-chevron"
-                    class:disclosure-chevron--open={wireOpen}
-                    aria-hidden="true"
-                  ></span>
                   {t('settings.providers.custom.wireTitle')}
                 </span>
                 <span class="s-row-desc">
                   {t('settings.providers.custom.wireIntro')}
                 </span>
+                {#if !wireOpen}
+                  <span class="s-row-desc">
+                    {wireText.trim()
+                      ? t('settings.providers.custom.wireStateCustom')
+                      : t('settings.providers.custom.wireStateDefault')}
+                  </span>
+                {/if}
               </span>
-              <span class="s-disclosure__meta">
-                {wireText.trim()
-                  ? t('settings.providers.custom.wireStateCustom')
-                  : t('settings.providers.custom.wireStateDefault')}
+              <span class="s-disclosure-row__end" aria-hidden="true">
+                <span
+                  class="disclosure-chevron"
+                  class:disclosure-chevron--open={wireOpen}
+                ></span>
               </span>
             </button>
             <div

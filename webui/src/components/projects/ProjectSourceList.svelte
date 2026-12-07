@@ -94,7 +94,7 @@
 
 {#if sources.length > 0}
   <SortableList
-    class="s-group projects-source-list"
+    class="s-group__rows s-group__rows--flush projects-source-list"
     itemClass="s-row s-row--compact projects-source-row"
     items={sources}
     getKey={(source) => source.id}
@@ -153,11 +153,9 @@
     {/snippet}
   </SortableList>
 {:else}
-  <div class="s-group">
-    <div class="s-group__block s-group__note">
-      {kind === 'agents'
-        ? t('projects.sources.agentsEmpty')
-        : t('projects.sources.skillsEmpty')}
-    </div>
+  <div class="s-group__block s-group__note">
+    {kind === 'agents'
+      ? t('projects.sources.agentsEmpty')
+      : t('projects.sources.skillsEmpty')}
   </div>
 {/if}

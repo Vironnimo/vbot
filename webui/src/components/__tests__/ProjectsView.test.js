@@ -64,16 +64,15 @@ describe('ProjectsView list and selection', () => {
       'Skills',
       'Defaults',
       'Agents',
-      'Repository & advanced',
     ]);
-    // The display name is the page title; Repository & advanced ends the
-    // page closed.
+    // The display name is the page title; the Repository & advanced row
+    // ends the page closed.
     expect(
       inputById('project-edit-name').closest('.cfg-identity'),
     ).not.toBeNull();
-    expect(document.getElementById('project-detail-panel-details').open).toBe(
-      false,
-    );
+    expect(
+      document.getElementById('project-detail-advanced-block').hidden,
+    ).toBe(true);
     // Rarely changed lists stay closed: Additional files, Commands at
     // Session start, sampling, Skill folders and Agent sources open on
     // request; the Skill selection is open.
@@ -81,15 +80,10 @@ describe('ProjectsView list and selection', () => {
       'project-auto-load-block',
       'project-context-commands-block',
       'project-model-details',
+      'project-skill-folders-block',
+      'project-agent-sources-block',
     ])
       expect(document.getElementById(id).hidden).toBe(true);
-    expect(
-      Array.from(document.querySelectorAll('.s-part__title'), (title) =>
-        title.textContent.trim(),
-      ),
-    ).toEqual(['Skill folders', 'Agent sources']);
-    for (const body of document.querySelectorAll('.s-part__body'))
-      expect(body.hidden).toBe(true);
     // Below the Repository, what every Agent in the Project shares comes
     // before what only the repository's Team uses.
     expect(

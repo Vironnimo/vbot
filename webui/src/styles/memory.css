@@ -153,10 +153,6 @@
 }
 
 @media (max-width: 640px) {
-  .memory-editor > .s-disclosure-row {
-    padding: 14px;
-  }
-
   .memory-editor .agents-view__memory-scope {
     padding: 14px 14px 16px 29px;
   }

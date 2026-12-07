@@ -281,7 +281,9 @@
   opacity: 0.5;
 }
 
-.projects-view :is(.s-group, .projects-auto-load) > .projects-file-add {
+.projects-view
+  :is(.s-group, .s-group__block--list, .projects-auto-load)
+  > .projects-file-add {
   display: flex;
   gap: 8px;
   padding: 12px 18px;
@@ -494,7 +496,7 @@
 
 /* Advanced sampling among the override fields: the shared disclosure keeps
    the fields' alignment instead of group padding and hairlines; its rows
-   indent to the disclosure label. */
+   indent one step. */
 .projects-view .projects-sampling > .s-disclosure-row {
   width: 100%;
   min-height: 40px;
@@ -504,13 +506,6 @@
   color: inherit;
   background: transparent;
   text-align: left;
-}
-
-.projects-view
-  .projects-sampling
-  > .s-disclosure-row:hover
-  .disclosure-chevron {
-  color: var(--text-hi);
 }
 
 .projects-view .projects-sampling > .s-disclosure-row:focus-visible {
@@ -604,7 +599,9 @@
 @media (max-width: 640px) {
   .projects-view .projects-team-header,
   .projects-view .projects-finding,
-  .projects-view :is(.s-group, .projects-auto-load) > .projects-file-add {
+  .projects-view
+    :is(.s-group, .s-group__block--list, .projects-auto-load)
+    > .projects-file-add {
     padding-inline: 14px;
   }
 
@@ -688,8 +685,4 @@
 .projects-view .projects-model-mappings__control > .searchable-dropdown {
   flex: 1;
   min-width: 0;
-}
-
-.projects-view .projects-model-mappings summary .s-disclosure__meta {
-  margin-left: 8px;
 }

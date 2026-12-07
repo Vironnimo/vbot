@@ -131,9 +131,8 @@
 }
 
 /* Nested inside a disclosure of a larger group (Live voice's Agent for
-   requests): the rows indent to the disclosure's label like any disclosure
-   body, and what opens inside them (Advanced sampling, Tools) indents one
-   step further. */
+   requests): the rows indent one step like any disclosure body, and what
+   opens inside them (Advanced sampling, Tools) indents one step further. */
 .s-disclosure > .s-group__rows.agent-model-settings,
 .s-group__rows.agent-model-settings > * + * {
   border-top: 1px solid var(--border);
@@ -152,10 +151,6 @@
 .s-group__rows.agent-model-settings > .s-disclosure > summary,
 .s-group__rows.agent-model-settings > .s-disclosure > .s-disclosure__body {
   padding-left: 33px;
-}
-
-.s-group__rows.agent-model-settings > .s-disclosure-row:hover {
-  background: var(--surface-2);
 }
 
 .s-group__rows.agent-model-settings > .s-disclosure-row:focus-visible {
