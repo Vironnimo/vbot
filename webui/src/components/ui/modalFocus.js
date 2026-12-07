@@ -13,7 +13,41 @@ const FOCUSABLE_SELECTOR = [
   '[tabindex]:not([tabindex="-1"])',
 ].join(',');
 
+const modalListeners = new Set();
+// Dialogs this document shows without a modal of its own, such as an
+// Extension page's dialog inside its frame.
+let heldDialogs = 0;
+
 export const hasOpenModal = () => openModals.length > 0;
+
+// Whether the user has any dialog open, also one inside an Extension page.
+export const hasOpenDialog = () => openModals.length > 0 || heldDialogs > 0;
+
+// Calls `listener` whenever a dialog opens or closes; returns the
+// unsubscribe. A surface that must not interrupt the user's open dialog
+// waits with it.
+export function subscribeOpenDialogs(listener) {
+  modalListeners.add(listener);
+  return () => modalListeners.delete(listener);
+}
+
+// Counts a dialog shown elsewhere (an embedded page's) as open until the
+// returned release runs.
+export function holdOpenDialog() {
+  heldDialogs += 1;
+  notifyModalListeners();
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    heldDialogs -= 1;
+    notifyModalListeners();
+  };
+}
+
+function notifyModalListeners() {
+  for (const listener of [...modalListeners]) listener();
+}
 
 function syncModalIsolation() {
   const next = new Set();
@@ -46,6 +80,7 @@ export function activateModalFocus({
   const entry = { overlay, initialFocus, previous: document.activeElement };
   openModals.push(entry);
   syncModalIsolation();
+  notifyModalListeners();
   const releaseLayer = navigation?.registerLayer({ close: onClose });
   function handleKeydown(event) {
     if (openModals.at(-1) !== entry) return;
@@ -112,6 +147,7 @@ export function activateModalFocus({
     openModals.splice(index, 1);
     releaseLayer?.();
     syncModalIsolation();
+    notifyModalListeners();
     if (above) return;
     const previous = entry.previous?.isConnected
       ? entry.previous

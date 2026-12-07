@@ -73,7 +73,6 @@
       ...tool,
       allowed: alwaysLoaded(tool),
       automatic: false,
-      requires_opt_in: false,
       notes: isFileEditTool(tool.name)
         ? [t('toolAccess.alwaysLoaded.fileEditUnit')]
         : [],
@@ -199,7 +198,6 @@
     t('toolAccess.alwaysLoaded.toggle', { name: tool.name })}
   summaryLabel={(enabled, total) =>
     t('settings.toolLoading.count', { enabled, total })}
-  showAccessFact={false}
 />
 <div class="s-footer">
   <SaveStatus

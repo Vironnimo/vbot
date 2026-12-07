@@ -8,7 +8,6 @@ import { init, t, registerCatalog } from '../../lib/i18n.js';
 import mcpText from '../../../../resources/extensions/mcp/ui/i18n.js';
 registerCatalog(mcpText);
 import { rpcBackedApiMock } from './apiMock.support.js';
-import { reactiveProps } from './reactiveProps.support.svelte.js';
 
 it('limits MCP typography to its panel and portaled dialogs', () => {
   const style = document.createElement('style');
@@ -885,7 +884,7 @@ describe('MCP management surface', () => {
     expect(records).toHaveLength(0);
     expect(document.querySelector('article')).toBeNull();
   });
-  it('connects a catalog service, completes its sign-in and grants it to chosen Agents', async () => {
+  it('connects a catalog service and completes its sign-in', async () => {
     const listeners = new Set();
     const subscribeInvalidations = (next) => {
       listeners.add(next);
@@ -925,37 +924,8 @@ describe('MCP management surface', () => {
     };
     const redirect = 'http://127.0.0.1:8420/api/oauth/callback?code=c&state=s';
     let status = null;
-    let aliceName = 'Alice';
     const handler = rpc.getMockImplementation();
     rpc.mockImplementation(async (method, params) => {
-      if (method === 'agent.list')
-        return {
-          agents: [
-            { id: 'alice', name: aliceName, tool_access: { mode: 'all' } },
-            {
-              id: 'bob',
-              name: 'Bob',
-              tool_access: { mode: 'all', granted: ['mcp_tracker'] },
-            },
-            {
-              id: 'librarian',
-              name: 'Librarian',
-              builtin: 'librarian',
-              tool_access: { mode: 'all' },
-            },
-          ],
-        };
-      if (method === 'tool.list')
-        return {
-          tools: [
-            {
-              name: 'mcp_tracker',
-              activation: 'configurable',
-              requires_opt_in: true,
-            },
-          ],
-        };
-      if (method === 'agent.update') return params;
       const operation = params?.operation;
       if (operation === 'catalog') return { entries: [tracker, search] };
       if (operation === 'add_from_catalog') {
@@ -980,11 +950,10 @@ describe('MCP management surface', () => {
       return handler(method, params);
     });
     const dialog = () => document.querySelector('[role="dialog"]');
-    const props = reactiveProps({
-      subscribeInvalidations,
-      agentsRefreshToken: 0,
+    component = mountPanel({
+      target: document.body,
+      props: { subscribeInvalidations },
     });
-    component = mountPanel({ target: document.body, props });
     await settle();
     button('Browse the catalog').click();
     await settle();
@@ -1043,43 +1012,12 @@ describe('MCP management surface', () => {
       },
     });
 
-    // Signed in: the user's Agents can be granted the connection Tool.
+    // Signed in, the dialog closes; vBot asks which Agents get the
+    // connection's Tool like for every new Tool.
     status.pending_requests = [];
     status.state = 'connected';
     publish('connections');
     await settle();
-    expect(dialog().textContent).toContain('Signed in to Tracker.');
-    expect(document.activeElement.textContent).toBe(
-      'Choose Agents for Tracker',
-    );
-    const agents = [...dialog().querySelectorAll('[role="checkbox"]')];
-    expect(agents.map((agent) => agent.textContent.trim())).toEqual([
-      'Alice',
-      'Bob',
-    ]);
-    expect(agents[1].disabled).toBe(true);
-    agents[0].click();
-    flushSync();
-    // An Agent renamed meanwhile shows its new name and stays chosen.
-    aliceName = 'Alice Cooper';
-    props.agentsRefreshToken += 1;
-    await settle();
-    const renamed = [...dialog().querySelectorAll('[role="checkbox"]')];
-    expect(renamed.map((agent) => agent.textContent.trim())).toEqual([
-      'Alice Cooper',
-      'Bob',
-    ]);
-    expect(renamed[0].getAttribute('aria-checked')).toBe('true');
-    button('Allow access').click();
-    await settle();
-    expect(
-      rpc.mock.calls.filter(([method]) => method === 'agent.update'),
-    ).toEqual([
-      [
-        'agent.update',
-        { id: 'alice', tool_access: { mode: 'all', granted: ['mcp_tracker'] } },
-      ],
-    ]);
     expect(dialog()).toBeNull();
     expect(
       document.querySelector(
@@ -1090,7 +1028,7 @@ describe('MCP management surface', () => {
       'Details for tracker',
     );
   });
-  it('names a further connection to a catalog service and the Agents using the first one', async () => {
+  it('names a further connection to a catalog service by its connection', async () => {
     const tracker = {
       id: 'tracker',
       name: 'Tracker',
@@ -1126,17 +1064,6 @@ describe('MCP management surface', () => {
     const listeners = new Set();
     const handler = rpc.getMockImplementation();
     rpc.mockImplementation(async (method, params) => {
-      if (method === 'agent.list')
-        return {
-          agents: [
-            {
-              id: 'alice',
-              name: 'Alice',
-              tool_access: { mode: 'all', granted: ['mcp_tracker'] },
-            },
-          ],
-        };
-      if (method === 'tool.list') return { tools: [] };
       if (params?.operation === 'catalog') return { entries: [tracker] };
       if (params?.operation === 'status') return structuredClone(status);
       return handler(method, params);
@@ -1164,19 +1091,7 @@ describe('MCP management surface', () => {
     for (const next of [...listeners])
       next({ owner: 'mcp', change: { resource: 'connections' } });
     await settle();
-    expect(document.activeElement.textContent).toBe(
-      'Choose Agents for Tracker (tracker_2)',
-    );
-    const [alice] = dialog().querySelectorAll('[role="checkbox"]');
-    expect(alice.disabled).toBe(false);
-    expect(
-      document.getElementById(alice.getAttribute('aria-describedby'))
-        .textContent,
-    ).toBe('Already uses tracker');
-
-    // Skipping closes the dialog; the connection's row takes focus.
-    button('Skip').click();
-    await settle();
+    // Signed in, the dialog closes; the connection's row takes focus.
     expect(dialog()).toBeNull();
     expect(document.activeElement.getAttribute('aria-label')).toBe(
       'Details for tracker_2',

@@ -232,7 +232,7 @@ class ExtensionCapabilityInstaller:
                 summary=declaration.summary,
                 internal=declaration.internal,
                 catalog_visible=declaration.catalog_visible,
-                requires_opt_in=declaration.requires_opt_in,
+                legacy_opt_in=declaration.requires_opt_in,
                 constraints=declaration.constraints,
                 display=declaration.display,
                 ready=declaration.ready,

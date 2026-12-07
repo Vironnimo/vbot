@@ -33,7 +33,7 @@ class Tool:
     family_label: str | None = None
     activation: str = "configurable"
     activation_source: str | tuple[str, ...] | None = None
-    requires_opt_in: bool = False
+    legacy_opt_in: bool = False
     constraints: tuple[str, ...] = ()
     display: Any = ...
     ready: Any | None = None

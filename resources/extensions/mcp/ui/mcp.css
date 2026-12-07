@@ -222,8 +222,7 @@
   grid-template-columns: minmax(0, 1fr) minmax(0, 220px);
   gap: 8px;
 }
-.mcp-catalog__tiles,
-.mcp-catalog__agents {
+.mcp-catalog__tiles {
   display: grid;
   gap: 12px;
   margin: 0;
@@ -302,12 +301,6 @@
 .mcp-catalog__docs:hover,
 .mcp-catalog__docs:focus-visible {
   text-decoration: underline;
-}
-.mcp-catalog__agents > li {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
 }
 @media (max-width: 640px) {
   .mcp-catalog__filters {

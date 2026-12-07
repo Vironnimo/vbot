@@ -115,6 +115,8 @@ RESOURCE_KIND_DEVICES = "devices"
 RESOURCE_KIND_AGENT_SECRETS = "agent_secrets"
 #: The installation's update offer or readiness changed (``server/update_availability.py``).
 RESOURCE_KIND_APPLICATION = "application"
+#: New Tools appeared or the user decided about them (tools/access-policy.md -> New Tools).
+RESOURCE_KIND_NEW_TOOLS = "new_tools"
 
 ALLOWED_RESOURCE_KINDS = frozenset(
     {
@@ -147,6 +149,7 @@ ALLOWED_RESOURCE_KINDS = frozenset(
         RESOURCE_KIND_DEVICES,
         RESOURCE_KIND_AGENT_SECRETS,
         RESOURCE_KIND_APPLICATION,
+        RESOURCE_KIND_NEW_TOOLS,
     }
 )
 

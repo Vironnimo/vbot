@@ -134,6 +134,7 @@ class Runtime(RuntimeServiceGraph):
             None
         )
         self._extension_notification_publisher: Callable[[dict[str, Any]], None] | None = None
+        self._new_tools_publisher: Callable[[], None] | None = None
         # The serving port, which restricted Runs may not reach on loopback.
         self._server_port: int | None = None
         self._server_listen_host = DEFAULT_HOST
@@ -299,6 +300,10 @@ class Runtime(RuntimeServiceGraph):
     ) -> None:
         """Install the server-owned generic resource invalidation publisher."""
         self._extension_change_publisher = publisher
+
+    def set_new_tools_publisher(self, publisher: Callable[[], None] | None) -> None:
+        """Install the server's notice that the new Tools changed."""
+        self._new_tools_publisher = publisher
 
     def set_extension_notification_publisher(
         self, publisher: Callable[[dict[str, Any]], None] | None

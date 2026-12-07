@@ -1,6 +1,6 @@
 # Tool Access Policy and Visibility
 
-How `core/tools/availability.py` resolves a Tool Access Policy, how opt-in, followers, `fixed` and `live_call` behave, which flags hide a registered Tool from which surfaces, and how listing filters by readiness. The root rule (one resolver, `denied` absolute, opt-in needs a grant) lives in `tools.md` -> Contracts -> Policy resolution; per-Agent policy storage in `agent.md`, Project Agent policy in `projects/resolution.md`.
+How `core/tools/availability.py` resolves a Tool Access Policy, how followers, `fixed` and `live_call` behave, how New Tools are offered, which flags hide a registered Tool from which surfaces, and how listing filters by readiness. The root rule (one resolver, `denied` absolute, All mode covers every configurable Tool) lives in `tools.md` -> Contracts -> Policy resolution; per-Agent policy storage in `agent.md`, Project Agent policy in `projects/resolution.md`.
 
 ## Policy resolution
 
@@ -8,16 +8,23 @@ How `core/tools/availability.py` resolves a Tool Access Policy, how opt-in, foll
 
 `ToolAccess.fixed` (absent from public policy JSON; the Agent store sets it for the built-in Agents, `agent.md`, and an owner may set it for a temporary Agent) makes a `selected` list the whole Tool set: memory-mode and Session-grant Tools activate only when it names them, and nothing configurable outside it is added. Followers still follow the Tools it names, because each belongs to its sources' capability (the edit dialect of `apply_patch`, `background_tasks` beside the shell Tool and `subagent`, an MCP connection's remote Tools), and a denial still vetoes one (`test_availability.py`). Fixed sets therefore never list followers.
 
-Constraint `live_call` (`TOOL_CONSTRAINT_LIVE_CALL`) resolves a Tool only for a policy with `ToolAccess.live_call` set, which is runtime-only like `fixed` and set by the Agent store only for the two built-in Agents of a Live call; the Live Tools (family `live`, `core/tools/live.py`, opt-in) carry it, so no other Agent can get them, whatever its policy names (`model_tasks/live-operator.md` -> Live Tools).
+Constraint `live_call` (`TOOL_CONSTRAINT_LIVE_CALL`) resolves a Tool only for a policy with `ToolAccess.live_call` set, which is runtime-only like `fixed` and set by the Agent store only for the two built-in Agents of a Live call; the Live Tools (family `live`, `core/tools/live.py`) carry it, so no other Agent can get them, whatever its policy names (`model_tasks/live-operator.md` -> Live Tools). The unfiltered definition and dispatch paths (no allowlist) skip them too; only an allowlist naming them reaches them (`core/tools/tools.py` `_needs_its_name`).
 
 An app chat additionally uses runtime-only `ToolAccess.exact`. Its listed
 Tools form the entire catalog for policy resolution. A follower requires both
 its own selection and an active source. Every eligible Tool is listed directly
 on every Model route.
 
-## Opt-in Tools
+## New Tools
 
-Configurable Tools may declare `requires_opt_in=True`. They require an explicit name in `tool_access.granted` in addition to ordinary policy permission; All mode and selections an owner or the Project converter materialized never grant opt-in. None and denials still win, and companions cannot follow an ungranted parent. Missing Tools retain stored grants. `tool.list` exposes the flag for the shared editor; raw wildcard/unfiltered definition and dispatch paths do not authorize opt-in Tools. Coverage: `tests/core/tools/test_availability.py`, `tests/core/tools/test_tools_registry.py` (registration rules), `tests/core/extensions/test_capabilities.py`.
+All mode covers every configurable Tool, Extension and MCP Tools included; `granted` activates only the image-analysis vision exception (`agent/configuration.md`). The user decides per Agent when a Tool appears that this instance never offered (user decision 2026-12):
+
+- `core/tools/known_tools.py` `KnownTools` persists `known_tools.json` (`known`, `pending`) in the data directory. `core/runtime/_new_tools.py` `attach_known_tools` observes the registry at startup and on every registry change (`ToolRegistry.add_change_listener`, synchronous inside the registering call). Offered are configurable, catalog-visible Tools that are not internal, deferred, Session-scoped or `live_call` (`offered_tool`); followers count like any Tool. Live Tools stay gated by `live_call` and are never offered.
+- Baseline: the first process that runs without the file records every Tool it sees as known, also Tools registered later in that process, and offers nothing. Its Tools with `legacy_opt_in` (the retired `requires_opt_in` marker, still accepted from Extensions and live catalogs) go into `denied` of every All-mode policy that did not grant them, Agents and Project overrides alike (`preserve_earlier_access`), so the update changes no Agent's access. A fresh instance (`fresh_instance`) migrates nothing; safe startup mode tracks nothing. A file that fails to load is left for repair: nothing is offered, migrated or saved over it.
+- Later Tools wait in `pending` until decided. Until then an All-mode Agent has them; the WebUI asks (`webui/settings.md` -> New Tools). `agent.new_tools` returns the pending registered Tools and the user's own Agents (not built-in, not Extension-owned) with `enabled` = the policy already gives every pending Tool. `agent.apply_new_tools {tools, agent_ids}` (signed-in principal, Agent lifecycle guard) gives the Tools exactly to the listed offered Agents (`with_tool_choice`: All mode off = `denied`, a selection adds or removes the name, `none` on becomes a selection) and acknowledges them. Changes publish resource kind `new_tools` (`runtime.set_new_tools_publisher`).
+- Not covered: per-Project decisions, and new remote Tools inside an existing MCP connection (they follow the connection Tool).
+
+Coverage: `tests/core/tools/test_known_tools.py`, `tests/core/runtime/test_new_tools.py`, `tests/server/rpc/test_agent_methods.py`, `tests/core/tools/test_availability.py`.
 
 ## Followers and retired names
 

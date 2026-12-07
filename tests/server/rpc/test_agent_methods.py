@@ -26,9 +26,12 @@ from core.secrets.agent_secrets import SecretMasker
 from core.sessions import ChatSessionManager
 from core.settings.agent_defaults import SHIPPED_AGENT_TOOLS
 from core.storage import StorageManager
+from core.tools import ToolRegistry
+from core.tools.known_tools import KnownTools
 from core.tools.tool_loading import DEFAULT_ALWAYS_LOADED_TOOLS
 from server.access import bound_principal
 from server.access._principal import HOST
+from tests.core.tools.tools_test_support import register_read_file
 from tests.server.rpc_test_support import (
     JsonObject,
     StubAdapter,
@@ -956,3 +959,53 @@ async def test_placement_rpc_contract_and_transition_reasons(tmp_path: Path):
     ):
         error = await rpc_error(state, "agent.update", id="other", placement=invalid)
         assert error["code"] == "invalid_request"
+
+
+@pytest.mark.asyncio
+async def test_new_tools_are_offered_to_the_users_agents_and_applied_as_chosen(
+    tmp_path: Path,
+) -> None:
+    state = _real_agent_state(tmp_path, {})
+    state.agent_delete_lock = asyncio.Lock()
+    events: list[dict[str, Any]] = []
+    state.event_bus = SimpleNamespace(
+        events=events,
+        publish=lambda event, payload: events.append({"type": event, "payload": payload}),
+    )
+    runtime = state.runtime
+    runtime.tools = ToolRegistry()
+    agents = runtime.agents
+    agents.ensure_builtin_agents()
+    agents.create("alpha", "Alpha", tool_access={"mode": "all"})
+    agents.create("beta", "Beta", tool_access={"mode": "selected", "allowed": ["read"]})
+    data_dir = tmp_path / "known"
+    data_dir.mkdir()
+    # An earlier run knew the Tools before; read_file arrives later.
+    KnownTools(data_dir, migrate=lambda names: None).observe([SimpleNamespace(name="read")])
+    known = KnownTools(data_dir, migrate=lambda names: None)
+    runtime._known_tools = known
+    register_read_file(runtime.tools)
+    known.observe(runtime.tools.list_tools())
+
+    offer = await rpc_result(state, "agent.new_tools")
+    assert [tool["name"] for tool in offer["tools"]] == ["read_file"]
+    assert offer["agents"] == [
+        {"id": "alpha", "name": "Alpha", "mode": "all", "enabled": True},
+        {"id": "beta", "name": "Beta", "mode": "selected", "enabled": False},
+    ]
+
+    denied = await rpc_error(state, "agent.apply_new_tools", tools=["read_file"])
+    assert denied["code"] == "access_denied"
+    with bound_principal(HOST):
+        applied = await rpc_result(
+            state, "agent.apply_new_tools", tools=["read_file"], agent_ids=["beta"]
+        )
+
+    assert applied == {"updated": ["alpha", "beta"]}
+    assert agents.get("alpha").tool_access.to_dict() == {"mode": "all", "denied": ["read_file"]}
+    assert agents.get("beta").tool_access.to_dict() == {
+        "mode": "selected",
+        "allowed": ["read", "read_file"],
+    }
+    assert await rpc_result(state, "agent.new_tools") == {"tools": [], "agents": []}
+    assert resource_changes(state) == [{"kind": "agents"}, {"kind": "new_tools"}]

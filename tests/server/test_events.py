@@ -163,6 +163,7 @@ def test_allowed_resource_kinds_lock_the_documented_wire_contract() -> None:
         "agent_secrets",
         "application",
         "setup",
+        "new_tools",
     } == ALLOWED_RESOURCE_KINDS
 
 

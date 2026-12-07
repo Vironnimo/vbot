@@ -551,7 +551,6 @@ def _tool_response(tool: Any, *, ready: bool) -> JsonObject:
         "activation": getattr(tool, "activation", "configurable"),
         # One source as its name, several as a list.
         "activation_source": _activation_source(tool),
-        "requires_opt_in": bool(getattr(tool, "requires_opt_in", False)),
         "constraints": list(getattr(tool, "constraints", ())),
         "session_scoped": bool(getattr(tool, "session_scoped", False)),
         # The owning extension name, or null for a built-in tool.

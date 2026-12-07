@@ -419,7 +419,7 @@ async def computer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIter
             declaration.description,
             declaration.parameters,
             declaration.handler,
-            requires_opt_in=declaration.requires_opt_in,
+            legacy_opt_in=declaration.requires_opt_in,
             display=declaration.display,
             ready=declaration.ready,
             readiness_hint=declaration.readiness_hint,

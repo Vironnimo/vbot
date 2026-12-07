@@ -124,7 +124,6 @@
         activation: 'configurable',
         ready: false,
         registered: false,
-        requires_opt_in: (policy.granted ?? []).includes(name),
       });
     }
     return catalog;

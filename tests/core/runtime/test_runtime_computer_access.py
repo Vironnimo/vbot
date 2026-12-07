@@ -32,7 +32,7 @@ async def test_temporary_computer_dispatch_checks_binding_and_permission(
         computer.service.host = root
         arguments = {"action": "screenshot"}
 
-        async def participant_call(participant_id: str, *, granted: bool) -> tuple[Any, Any]:
+        async def participant_call(participant_id: str, *, allowed: bool) -> tuple[Any, Any]:
             binding = await groups.create(
                 "group",
                 participant_id,
@@ -40,9 +40,7 @@ async def test_temporary_computer_dispatch_checks_binding_and_permission(
                     model="fixture/model",
                     cwd=tmp_path,
                     tool_access=ToolAccess(
-                        mode="selected",
-                        allowed=("computer",),
-                        granted=("computer",) if granted else (),
+                        mode="selected", allowed=("computer",) if allowed else ("read",)
                     ),
                     allowed_skills=[],
                     tools={},
@@ -62,13 +60,13 @@ async def test_temporary_computer_dispatch_checks_binding_and_permission(
             assert not runtime.agents.exists(call.agent_id)
             return call, owner
 
-        # Without the permission grant the desktop is never touched.
-        denied_call, _ = await participant_call("denied", granted=False)
+        # Without the Tool in its policy the desktop is never touched.
+        denied_call, _ = await participant_call("denied", allowed=False)
         result = await computer.call("computer", arguments, denied_call)
         assert result["error"]["code"] == "tool_not_allowed"
         assert denied_call.result_media == []
 
-        granted_call, owner = await participant_call("granted", granted=True)
+        granted_call, owner = await participant_call("granted", allowed=True)
         result = await computer.call("computer", arguments, granted_call)
         assert result["ok"] is True
         assert len(granted_call.result_media) == 1

@@ -705,7 +705,6 @@ async def test_tool_list_returns_public_tools_sorted_with_their_full_projection(
                 "family": None,
                 "family_label": None,
                 "activation": "configurable",
-                "requires_opt_in": False,
                 "activation_source": None,
                 "constraints": [],
                 "session_scoped": False,

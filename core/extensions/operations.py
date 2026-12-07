@@ -346,6 +346,10 @@ class ExtensionOperations:
         staged = ToolRegistry()
         declarations = [dict(tool) for tool in tools]
         for declaration in declarations:
+            # The opt-in marker of earlier API versions grants and withholds
+            # nothing; it only informs the one-time migration (known_tools.py).
+            if "requires_opt_in" in declaration:
+                declaration["legacy_opt_in"] = declaration.pop("requires_opt_in")
             name = declaration.get("name")
             if name in existing and existing[name] is not previous_by_name.get(name):
                 raise ValueError(f"Tool name is already owned: {name}")

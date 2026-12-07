@@ -92,6 +92,7 @@
   import Button from './components/ui/Button.svelte';
   import LazyContent from './components/ui/LazyContent.svelte';
   import ExtensionRequests from './components/ExtensionRequests.svelte';
+  import NewToolsDialog from './components/tools/NewToolsDialog.svelte';
   import LiveVoice from './components/voice/LiveVoiceHost.svelte';
   import ChatWorkspace from './components/ChatWorkspace.svelte';
   import { createAppChats, provideAppChats } from '$lib/appChats.svelte.js';
@@ -1151,6 +1152,11 @@
 <ExtensionRequests
   subscribeInvalidations={extensions.subscribeInvalidations}
   onNoticeChange={(notice) => (extensionNotice = notice)}
+/>
+
+<NewToolsDialog
+  refreshToken={`${appControllerState.newToolsRefreshToken}:${selection.agentsRefreshToken}:${serverRecoveryGeneration}`}
+  paused={setup.onboardingActive}
 />
 
 {#if dataStoreIncident}

@@ -103,8 +103,8 @@ describe('ToolAccessEditor', () => {
 
   it.each([
     ['read', 'true', { mode: 'all', denied: ['read'] }],
-    // An opt-in Tool is granted explicitly without leaving All mode.
-    ['computer', 'false', { mode: 'all', granted: ['computer'] }],
+    // An Extension Tool is part of All mode like every other Tool.
+    ['computer', 'true', { mode: 'all', denied: ['computer'] }],
   ])(
     'toggles %s with one binary checkbox while keeping All mode',
     (name, checked, expected) => {
@@ -118,7 +118,7 @@ describe('ToolAccessEditor', () => {
             {
               name: 'computer',
               activation: 'configurable',
-              requires_opt_in: true,
+              extension: 'computer_use',
               ready: true,
             },
           ],
@@ -132,13 +132,13 @@ describe('ToolAccessEditor', () => {
     },
   );
 
-  it('selects all Tools inside the ceiling, including explicit permissions', () => {
+  it('selects all Tools inside the ceiling', () => {
     const onChange = vi.fn();
     mountedComponent = mount(ToolAccessEditor, {
       target: document.body,
       props: {
         value: { mode: 'none' },
-        tools: [...tools, { name: 'computer', requires_opt_in: true }],
+        tools: [...tools, { name: 'computer', extension: 'computer_use' }],
         ceiling: ['read', 'computer'],
         onChange,
       },
@@ -151,7 +151,6 @@ describe('ToolAccessEditor', () => {
       expect.arrayContaining(['read', 'computer']),
     );
     expect(selected.allowed).toHaveLength(2);
-    expect(selected.granted).toEqual(['computer']);
     expect(toolChip('read').disabled).toBe(false);
     // The image override only exists inside the Project ceiling.
     expect(
@@ -216,9 +215,8 @@ describe('ToolAccessEditor', () => {
     expect(toolChip('read').textContent.trim()).toBe('read');
     const readTip = toolTipWithText('Read a file from disk.');
     expect(readTip.textContent).toContain('Read a file from disk.');
-    // Every card names the Tool's source and how access works.
+    // Every card names the Tool's source.
     expect(readTip.textContent).toContain(t('toolAccess.source.builtIn'));
-    expect(readTip.textContent).toContain(t('toolAccess.access.selected'));
     // An Extension Tool names its Extension by id.
     expect(
       toolTipWithText('ha_get_state').querySelector('.tool-access-facts code')
@@ -322,7 +320,6 @@ describe('ToolAccessEditor', () => {
     name,
     family: 'live',
     activation: 'configurable',
-    requires_opt_in: true,
     constraints: ['live_call'],
     ready: true,
   }));

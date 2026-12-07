@@ -344,14 +344,12 @@ def test_ensure_builtin_agents_creates_them_outside_the_roster(store: AgentStore
     assert voice.tool_access == ToolAccess(
         mode="selected",
         allowed=LIVE_TOOL_NAMES,
-        granted=LIVE_TOOL_NAMES,
         fixed=True,
         live_call=True,
     )
     assert backend.tool_access == ToolAccess(
         mode="selected",
         allowed=(*LIVE_TOOL_NAMES, "web_search", "web_fetch"),
-        granted=LIVE_TOOL_NAMES,
         fixed=True,
         live_call=True,
     )
@@ -375,9 +373,7 @@ def test_ensure_builtin_agents_creates_them_outside_the_roster(store: AgentStore
         mode="selected", allowed=("skill", "skill_manage"), fixed=True
     )
     voice_again = store.get(LIVE_VOICE_AGENT_ID)
-    assert voice_again.tool_access == ToolAccess(
-        mode="all", granted=LIVE_TOOL_NAMES, fixed=True, live_call=True
-    )
+    assert voice_again.tool_access == ToolAccess(mode="all", fixed=True, live_call=True)
     app_agent = store.builtin_agent(profile.builtin)
     assert app_agent is not None and app_agent.id == "app-assistant"
     assert app_agent.tool_access == ToolAccess(
@@ -472,7 +468,6 @@ def test_the_librarian_keeps_its_id_and_existence_and_changes_only_model_setting
     assert backend.tool_access == ToolAccess(
         mode="selected",
         allowed=("overview",),
-        granted=LIVE_TOOL_NAMES,
         fixed=True,
         live_call=True,
     )

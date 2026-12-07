@@ -33,7 +33,7 @@ After result hooks, Chat masks values prepared for the call and calls `capture_o
 
 A live per-name denial resolver runs before hooks and handler for every sibling; the dispatcher also carries that resolver and the Run Tool restriction through ToolContext for delegated calls. Denial returns `tool_not_allowed` without side effects.
 
-`ToolRegistry.authorize` owns the registration, Session-grant, opt-in, allowlist and live per-name denial checks. Chat calls it before Extension Tool hooks, so a hook cannot replace a forbidden call or its failure. Canonical dispatch repeats it after the asynchronous hooks, against the current registration. The allowlist already includes the Run-local restriction (`test_runtime_denial_precedes_handlers_and_extension_hooks`).
+`ToolRegistry.authorize` owns the registration, Session-grant, allowlist and live per-name denial checks. Chat calls it before Extension Tool hooks, so a hook cannot replace a forbidden call or its failure. Canonical dispatch repeats it after the asynchronous hooks, against the current registration. The allowlist already includes the Run-local restriction (`test_runtime_denial_precedes_handlers_and_extension_hooks`).
 
 ## Failure codes
 

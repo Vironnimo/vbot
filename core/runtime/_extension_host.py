@@ -1244,7 +1244,6 @@ class ExtensionHostFactory:
                     "description": tool.description,
                     "parameters": tool.parameters,
                     "constraints": list(tool.constraints),
-                    "requires_opt_in": tool.requires_opt_in,
                     "family": tool.family,
                     "family_label": tool.family_label,
                     "activation": tool.activation,

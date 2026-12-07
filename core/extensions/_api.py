@@ -247,7 +247,10 @@ class ExtensionAPI:
         ``secret_sinks`` maps top-level argument names to a sink class
         (``external_tools``, ``typing``, ``files``, ``terminal``): there, Secret
         references the Agent may use become their values before the handler runs
-        (since API version 17).
+        (since API version 17). ``requires_opt_in`` grants and withholds
+        nothing: an Agent whose policy covers all Tools has every Tool. It only
+        tells the one-time migration of such policies that the Tool needed an
+        explicit grant before.
         """
         self._declarations.tools.append(
             ToolDeclaration(

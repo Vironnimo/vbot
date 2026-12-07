@@ -173,7 +173,6 @@ async def test_tool_selection_shows_connection_and_inspector_keeps_remote_names(
 
     selection = registry.list_tools(include_catalog_hidden=False)
     assert [tool.name for tool in selection] == ["mcp_example"]
-    assert selection[0].requires_opt_in is True
     assert registry.get(remote_tool_name("example", remote_name)) is not None
 
     inspection = await service.management.manage("inspect", {"id": "example"})

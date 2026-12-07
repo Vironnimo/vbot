@@ -1,12 +1,9 @@
 <script>
-  import {
-    agentDisplayOrder,
-    agentDisplayName,
-  } from '@vbot/extension-sdk/lib/agentPlacement.js';
   // Connects a hosted MCP service from the MCP Extension's catalog in one
   // dialog: choose a service and Connect, sign in to it in the browser when
-  // it needs an account, then choose the Agents that may use it. Opened for
-  // an existing connection, it starts at that connection's waiting sign-in.
+  // it needs an account. vBot then asks which Agents get the connection's
+  // Tool, like for every new Tool. Opened for an existing connection, it
+  // starts at that connection's waiting sign-in.
   import { onMount, tick, untrack } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import Dropdown from '@vbot/extension-sdk/ui/Dropdown.svelte';
@@ -23,10 +20,8 @@
   import { t } from '@vbot/extension-sdk/lib/i18n.js';
   import {
     MCP_CATALOG_CATEGORIES,
-    mcpAgentAccess,
     mcpCatalogMark,
     mcpCatalogMatches,
-    mcpGrantedToolAccess,
     mcpSignInPhase,
   } from './mcpCatalog.js';
   import { mcpProblemText } from './mcpSettings.js';
@@ -49,15 +44,9 @@
     onClose = noop,
     // Receives the id of a connection the dialog finished setting up.
     onConnected = noop,
-    // Bumped when the Agents change; the grant step lists them.
-    agentsRefreshToken = 0,
   } = $props();
   const extensionOperation = (_owner, name, args) =>
     client.operation(name, args);
-  const listAgents = () => client.services.query('agent.list', {});
-  const listTools = () => client.services.query('tool.list', {});
-  const updateAgent = (params) =>
-    client.services.execute('agent.update', params);
 
   const componentId = $props.id();
   const titleId = `${componentId}-title`;
@@ -70,9 +59,8 @@
   let busy = $state(false);
   let error = $state('');
   // The connection being set up: its id, the service's name (`label`; null
-  // while it is looked up, empty when the catalog has no entry for it),
-  // whether it signs in with OAuth, and the ids of the saved connections
-  // that already reached the same service.
+  // while it is looked up, empty when the catalog has no entry for it), and
+  // whether it signs in with OAuth.
   let target = $state(null);
   let status = $state(null);
   // The last sign-in request seen, which tells a timed-out sign-in from
@@ -80,17 +68,11 @@
   let lastRequest = $state(null);
   let now = $state(Date.now());
   let pasted = $state('');
-  let access = $state(null);
-  let tools = $state([]);
-  const chosen = new SvelteSet();
   let stopped = false;
   // One status read runs at a time; changes arriving meanwhile read once
   // more after it.
   let reading = false;
   let readQueued = false;
-  // The newest Agent list read; an older one never replaces its result.
-  let agentsRead = 0;
-  let lastAgentsRefreshToken = null;
 
   let categoryOptions = $derived([
     { value: '', label: t('mcp.catalogAllCategories') },
@@ -122,25 +104,18 @@
   let title = $derived(
     view === 'signin'
       ? t('mcp.signInFor', { name: targetName })
-      : view === 'grant'
-        ? t('mcp.catalogGrantTitle', { name: targetName })
-        : t('mcp.catalogTitle'),
+      : t('mcp.catalogTitle'),
   );
   let description = $derived(
     view === 'signin'
       ? t('mcp.catalogSignInHelp', { name: targetName })
-      : view === 'grant'
-        ? t('mcp.catalogGrantHelp', { name: targetName })
-        : t('mcp.catalogHelp'),
-  );
-  let grantable = $derived(
-    (access ?? []).filter((item) => chosen.has(item.agent.id)),
+      : t('mcp.catalogHelp'),
   );
 
   onMount(() => {
     const id = untrack(() => signInConnection);
     if (id) {
-      target = { id, label: null, oauth: true, siblings: [] };
+      target = { id, label: null, oauth: true };
       view = 'signin';
       void readStatus();
       void nameConnection(id);
@@ -150,18 +125,6 @@
     };
   });
   $effect(() => subscribeInvalidations?.(onInvalidation));
-  // The listed Agents follow their changes, such as a new name; the Agents
-  // chosen for access stay chosen.
-  $effect(() => {
-    const token = agentsRefreshToken;
-    if (lastAgentsRefreshToken === null) {
-      lastAgentsRefreshToken = token;
-      return;
-    }
-    if (token === lastAgentsRefreshToken) return;
-    lastAgentsRefreshToken = token;
-    if (untrack(() => access) !== null) void rereadAgents();
-  });
   // A waiting sign-in turns into a timed-out one at its expiry, even when no
   // change arrives then.
   $effect(() => {
@@ -206,13 +169,7 @@
       // Without the catalog, the connection's own description names it.
     }
     if (stopped || target?.id !== id) return;
-    target = entry
-      ? {
-          ...target,
-          label: serviceLabel(entry, id),
-          siblings: entry.connections.filter((other) => other !== id),
-        }
-      : { ...target, label: '' };
+    target = { ...target, label: entry ? serviceLabel(entry, id) : '' };
   }
 
   // The service's name, with the connection id when it differs from the
@@ -247,10 +204,9 @@
         id: result.id,
         label: serviceLabel(entry, result.id),
         oauth: entry.auth === 'oauth',
-        siblings: entry.connections,
       };
       if (!target.oauth) {
-        await openGrant();
+        onConnected(target.id);
         return;
       }
       void showStep('signin');
@@ -288,7 +244,7 @@
     now = Date.now();
     const phase = mcpSignInPhase(next, lastRequest, now);
     if (phase.request) lastRequest = phase.request;
-    if (phase.phase === 'connected') void openGrant();
+    if (phase.phase === 'connected') onConnected(target.id);
   }
 
   // The browser that signed in could not reach vBot: the address it shows
@@ -326,71 +282,6 @@
     } finally {
       busy = false;
     }
-  }
-
-  async function openGrant() {
-    void showStep('grant');
-    error = '';
-    access = null;
-    const current = ++agentsRead;
-    try {
-      const [agentsResult, toolsResult] = await Promise.all([
-        listAgents(),
-        listTools(),
-      ]);
-      if (stopped || current !== agentsRead) return;
-      tools = toolsResult.tools;
-      access = mcpAgentAccess(
-        agentDisplayOrder(agentsResult.agents),
-        tools,
-        target.id,
-        target.siblings,
-      );
-    } catch (failure) {
-      if (!stopped && current === agentsRead) error = failure.message;
-    }
-  }
-
-  async function rereadAgents() {
-    const current = ++agentsRead;
-    try {
-      const result = await listAgents();
-      if (stopped || current !== agentsRead) return;
-      access = mcpAgentAccess(
-        agentDisplayOrder(result.agents),
-        tools,
-        target.id,
-        target.siblings,
-      );
-    } catch {
-      // The listed Agents stay until their next change.
-    }
-  }
-
-  async function grant() {
-    busy = true;
-    error = '';
-    try {
-      for (const { agent } of grantable) {
-        await updateAgent({
-          id: agent.id,
-          tool_access: mcpGrantedToolAccess(agent, tools, target.id),
-        });
-        chosen.delete(agent.id);
-        access = access.map((item) =>
-          item.agent.id === agent.id ? { ...item, granted: true } : item,
-        );
-      }
-      if (!stopped) onConnected(target.id);
-    } catch (failure) {
-      if (!stopped) error = failure.message;
-    } finally {
-      busy = false;
-    }
-  }
-
-  function finish() {
-    onConnected(target.id);
   }
 
   function failureText() {
@@ -596,70 +487,12 @@
             >{t('mcp.catalogPreparing')}</Banner
           >
         {/if}
-      {:else}
-        <Banner variant="success" role="status"
-          >{target.oauth
-            ? t('mcp.catalogSignedIn', { name: targetName })
-            : t('mcp.catalogAdded', { name: targetName })}</Banner
-        >
-        {#if access === null}
-          {#if !error}
-            <Banner variant="neutral" role="status"
-              >{t('common.loading')}</Banner
-            >
-          {/if}
-        {:else if !access.length}
-          <p>{t('mcp.catalogNoAgents')}</p>
-        {:else}
-          <ul class="mcp-catalog__agents">
-            {#each access as item, index (item.agent.id)}
-              {@const usesId = `${componentId}-uses-${index}`}
-              {@const usesOther = !item.granted && item.alsoUses.length > 0}
-              <li>
-                <Checkbox
-                  checked={item.granted || chosen.has(item.agent.id)}
-                  disabled={busy || item.granted}
-                  aria-describedby={usesOther ? usesId : undefined}
-                  onChange={(checked) => {
-                    if (checked) chosen.add(item.agent.id);
-                    else chosen.delete(item.agent.id);
-                  }}
-                  >{agentDisplayName(
-                    item.agent,
-                    access.map((item) => item.agent),
-                  )}</Checkbox
-                >
-                {#if item.granted}
-                  <Badge variant="neutral">{t('mcp.catalogHasAccess')}</Badge>
-                {:else if usesOther}
-                  <span id={usesId} class="mcp-catalog__note"
-                    >{t('mcp.catalogUsesOther', {
-                      ids: item.alsoUses.join(', '),
-                    })}</span
-                  >
-                {/if}
-              </li>
-            {/each}
-          </ul>
-        {/if}
       {/if}
     </div>
   {/snippet}
   {#snippet footer()}
-    {#if view === 'grant'}
-      <Button variant="secondary" disabled={busy} onClick={finish}
-        >{t('mcp.catalogSkip')}</Button
-      >
-      <Button
-        variant="primary"
-        disabled={busy || !grantable.length}
-        loading={busy}
-        onClick={grant}>{t('mcp.catalogGrant')}</Button
-      >
-    {:else}
-      <Button variant="secondary" disabled={busy} onClick={onClose}
-        >{t('common.close')}</Button
-      >
-    {/if}
+    <Button variant="secondary" disabled={busy} onClick={onClose}
+      >{t('common.close')}</Button
+    >
   {/snippet}
 </Modal>

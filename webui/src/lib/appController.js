@@ -43,6 +43,7 @@ import {
   RESOURCE_TOKEN_TERMINALS,
   RESOURCE_KIND_APPLICATION,
   RESOURCE_KIND_MODEL_FAVORITES,
+  RESOURCE_KIND_NEW_TOOLS,
   RESOURCE_KIND_DATA_STORE,
   tokenKeysForKind,
 } from './resourceInvalidation.js';
@@ -171,6 +172,8 @@ export function createAppControllerState() {
     applicationUpdate: null,
     skillsRefreshToken: 0,
     terminalsRefreshToken: 0,
+    // Tools the user was not offered yet appeared or were decided.
+    newToolsRefreshToken: 0,
   };
 }
 
@@ -439,6 +442,7 @@ export function createAppController({
         state.terminalsRefreshToken += 1;
         state.skillsRefreshToken += 1;
         state.archiveRefreshToken += 1;
+        state.newToolsRefreshToken += 1;
         onPortalsChanged(null);
         refreshOwners.push(onLoadProjects);
         refreshRosterOnHello = true;
@@ -568,6 +572,9 @@ export function createAppController({
     }
     if (kind === RESOURCE_KIND_MODEL_FAVORITES) {
       await loadModelFavorites();
+    }
+    if (kind === RESOURCE_KIND_NEW_TOOLS) {
+      state.newToolsRefreshToken += 1;
     }
     if (kind === 'agents') {
       const scope = event.payload?.scope ?? {};

@@ -1,5 +1,19 @@
 // Shared with Chat or the app shell before a management view opens.
 export default Object.freeze({
+  'newTools.titleOne': 'New Tool: {name}',
+  'newTools.titleMany': '{count} new Tools',
+  'newTools.helpOne':
+    'Choose which Agents get it. Agents with access to all Tools are selected.',
+  'newTools.helpMany':
+    'Choose which Agents get them. Agents with access to all Tools are selected.',
+  'newTools.noAgents':
+    "You have no Agents of your own yet. Choose this in an Agent's Tool access later.",
+  'newTools.agents': 'Agents',
+  'newTools.builtIn': 'Built-in',
+  'newTools.fromExtension': 'Extension {name}',
+  'newTools.modeAll': 'All Tools',
+  'newTools.modeSelected': 'Own selection',
+  'newTools.modeNone': 'No Tools',
   'agents.details.connection': 'Connection',
   'agents.form.id': 'Agent ID',
   'agents.form.modelSearchEmpty': 'No models match',

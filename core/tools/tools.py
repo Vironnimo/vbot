@@ -130,6 +130,7 @@ from core.tools._tool_workers import offload_tool_handler as offload_tool_handle
 from core.tools._tool_workers import run_tool_worker as run_tool_worker
 from core.tools.availability import (
     TOOL_ACTIVATION_CONFIGURABLE,
+    TOOL_CONSTRAINT_LIVE_CALL,
 )
 from core.tools.contracts import (
     ToolContract,
@@ -341,6 +342,15 @@ def project_secret_use_labels(labels: Sequence[str], masker: SecretMasker) -> li
     return shown
 
 
+def _needs_its_name(tool: Tool, allowed_tools: Sequence[str] | None) -> bool:
+    """Return whether an allowlist misses a Live Tool, which only its exact name allows.
+
+    The unfiltered definition and dispatch paths never reach a Live Tool; the
+    resolver lists it only for the Agents of a Live call (``live_call``).
+    """
+    return TOOL_CONSTRAINT_LIVE_CALL in tool.constraints and tool.name not in (allowed_tools or ())
+
+
 class ToolRegistry:
     """Register, filter, describe, and dispatch agent tools."""
 
@@ -351,6 +361,7 @@ class ToolRegistry:
         # snapshot never sees it change size.
         self._tools: dict[str, Tool] = {}
         self.revision = 0
+        self._change_listeners: tuple[Callable[[], None], ...] = ()
         self._families: dict[str, ToolFamily] = {
             family_id: ToolFamily(id=family_id, label=label)
             for family_id, label in BUILTIN_TOOL_FAMILY_LABELS.items()
@@ -425,7 +436,7 @@ class ToolRegistry:
         family: str | None = None,
         activation: str = TOOL_ACTIVATION_CONFIGURABLE,
         activation_source: str | Sequence[str] | None = None,
-        requires_opt_in: bool = False,
+        legacy_opt_in: bool = False,
         constraints: Sequence[str] = (),
         display: ToolDisplay | None = None,
         ready: ToolReadinessPredicate | None = None,
@@ -499,7 +510,7 @@ class ToolRegistry:
                 if activation_source is None or isinstance(activation_source, str)
                 else tuple(activation_source)
             ),
-            requires_opt_in=requires_opt_in,
+            legacy_opt_in=legacy_opt_in,
             constraints=tuple(dict.fromkeys(constraints)),
             display=display or ToolDisplay(),
             ready=ready,
@@ -520,8 +531,32 @@ class ToolRegistry:
             secret_sinks=dict(secret_sinks or {}),
         )
         self._tools = {**self._tools, name: tool}
-        self.revision += 1
+        self._changed()
         return tool
+
+    def add_change_listener(self, listener: Callable[[], None]) -> Callable[[], None]:
+        """Call ``listener`` after every change of the registered Tools; return the remover.
+
+        It runs synchronously inside the registering call, so a Tool it reacts to
+        cannot reach an Agent first. A failing listener is logged and never fails
+        the registration.
+        """
+        self._change_listeners = (*self._change_listeners, listener)
+
+        def remove() -> None:
+            self._change_listeners = tuple(
+                item for item in self._change_listeners if item is not listener
+            )
+
+        return remove
+
+    def _changed(self) -> None:
+        self.revision += 1
+        for listener in self._change_listeners:
+            try:
+                listener()
+            except Exception:
+                _LOGGER.exception("A Tool registry change listener failed")
 
     def register_family(
         self,
@@ -738,14 +773,14 @@ class ToolRegistry:
                 del tools[name]
         tools.update(replacements)
         self._tools = tools
-        self.revision += 1
+        self._changed()
 
     def unregister(self, name: str) -> None:
         """Remove a registered tool when it exists."""
         if name in self._tools:
             retire_tool_readiness(self._tools[name])
             self._tools = {key: tool for key, tool in self._tools.items() if key != name}
-            self.revision += 1
+            self._changed()
 
     def is_parallel_safe(self, name: str, arguments: Any = None) -> bool:
         """Return whether a requested Tool Call may overlap a sibling call.
@@ -1029,9 +1064,9 @@ class ToolRegistry:
         context._retain_dispatch_allowlist(allowed_tools)
         if tool.session_scoped and context.tool_name not in context.session_tool_grants:
             raise SessionToolUnavailableError(f"Session tool unavailable: {context.tool_name}.")
-        if (
-            tool.requires_opt_in and context.tool_name not in (allowed_tools or ())
-        ) or not self._is_allowed(context.tool_name, allowed_tools, internal=tool.internal):
+        if _needs_its_name(tool, allowed_tools) or not self._is_allowed(
+            context.tool_name, allowed_tools, internal=tool.internal
+        ):
             raise ToolNotAllowedError(f"Tool not allowed: {context.model_tool_name()}.")
         denial = context.tool_denial(context.tool_name)
         if denial is not None:
@@ -1372,7 +1407,7 @@ class ToolRegistry:
             if not tool.deferred
             and (context.ssh_directory is None or tool.supports_ssh_working_directory)
             and (not tool.session_scoped or tool.name in context.session_tool_grants)
-            and (not tool.requires_opt_in or tool.name in (allowed_tools or ()))
+            and not _needs_its_name(tool, allowed_tools)
             and (
                 context.offers(tool.name)
                 or (tool.name in context.loadable_tools and context.can_call(tool.name))
@@ -1417,7 +1452,7 @@ class ToolRegistry:
         for tool in self._tools.values():
             if tool.internal and not include_internal:
                 continue
-            if tool.requires_opt_in and tool.name not in (allowed_tools or ()):
+            if _needs_its_name(tool, allowed_tools):
                 continue
             if tool.session_scoped:
                 if tool.name not in grants:

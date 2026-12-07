@@ -78,7 +78,6 @@ def _tools(
         "Relay a request.",
         {"type": "object", "properties": {"request": {"type": "integer"}}},
         lambda _context, arguments: tool_success({"relayed": arguments.get("request")}),
-        requires_opt_in=True,
         open_input_schema=True,
         definition_profile_resolver=lambda context: ToolDefinitionProfile(
             key=context.agent_id,

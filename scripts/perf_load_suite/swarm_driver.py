@@ -109,7 +109,7 @@ def prepare_swarm(
     allowed = tuple(
         str(item["name"])
         for item in catalog.get("tools") or []
-        if not item.get("requires_opt_in") and item.get("activation") != "session_grant"
+        if item.get("activation") != "session_grant"
     )
     regular = {split_tool_spec(spec)[0] for spec in tools if not is_swarm_tool(spec)}
     missing = sorted(regular - set(allowed))

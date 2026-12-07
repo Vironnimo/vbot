@@ -149,6 +149,18 @@ export function applyAgentAccessDefaults(
   return rpc('agent.apply_access_defaults', params, options);
 }
 
+// The Tools not offered yet and the user's Agents with whether each already
+// has them (webui/settings.md -> New Tools).
+export function listNewTools() {
+  return rpc('agent.new_tools', {});
+}
+
+// Give the new Tools `tools` to exactly the Agents `agentIds`; the others
+// lose them. The Tools count as offered afterwards.
+export function applyNewTools(tools, agentIds) {
+  return rpc('agent.apply_new_tools', { tools, agent_ids: agentIds });
+}
+
 export function listPermissionProfiles() {
   return rpc('permissions.profiles', {});
 }

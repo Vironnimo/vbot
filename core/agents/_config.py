@@ -97,7 +97,6 @@ from core.tools.availability import (
     normalize_env_keys,
     normalize_tool_access,
 )
-from core.tools.live import LIVE_TOOL_NAMES
 from core.tools.tool_loading import TOOL_LOADING_FIELDS, normalize_tool_loading
 from core.utils.context_commands import context_commands_problem, normalize_context_commands
 from core.utils.ids import is_reserved_name, reserved_name_message
@@ -892,12 +891,11 @@ def _with_builtin_capabilities(agent: Agent) -> Agent:
 def live_agent_tool_access(tool_access: ToolAccess) -> ToolAccess:
     """Return a Live Agent's Tool policy: the user's choice, with the Live Tools usable.
 
-    The Live Tools need an opt-in on every Agent, which a Live Agent always has.
-    The policy is fixed: only the Tools it names activate, together with their
+    Only a policy with ``live_call`` resolves the Live Tools, and only a Live
+    Agent's has it. The policy is fixed: only the Tools it names activate, together with their
     followers (such as ``background_tasks`` beside the shell Tool).
     """
-    granted = tuple(dict.fromkeys((*tool_access.granted, *LIVE_TOOL_NAMES)))
-    return replace(tool_access, granted=granted, fixed=True, live_call=True)
+    return replace(tool_access, fixed=True, live_call=True)
 
 
 def _agent_document(agent: Agent, *, workspace: str) -> JsonObject:

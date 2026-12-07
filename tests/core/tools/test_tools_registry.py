@@ -108,15 +108,7 @@ def _file_tools() -> ToolRegistry:
             "activation_source must name distinct Tools",
         ),
         ({"activation_source": "read"}, "activation_source is only valid for a followed Tool"),
-        ({"requires_opt_in": "true"}, "requires_opt_in must be a boolean"),
-        (
-            {"requires_opt_in": True, "internal": True},
-            "Only configurable, non-internal Tools can require opt-in",
-        ),
-        (
-            {"requires_opt_in": True, "activation": "follows", "activation_source": "read"},
-            "Only configurable, non-internal Tools can require opt-in",
-        ),
+        ({"legacy_opt_in": "true"}, "legacy_opt_in must be a boolean"),
         (
             {"family": "extension:weather:missing"},
             "Tool family is not registered: extension:weather:missing",
@@ -148,6 +140,32 @@ def test_duplicate_name_raises() -> None:
 
     with pytest.raises(DuplicateToolError, match="read_file"):
         register_read_file(registry)
+
+
+def test_change_listeners_hear_every_change_and_never_fail_it(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    registry = ToolRegistry()
+    seen: list[list[str]] = []
+
+    def failing() -> None:
+        raise RuntimeError("listener broke")
+
+    registry.add_change_listener(failing)
+    remove = registry.add_change_listener(
+        lambda: seen.append([tool.name for tool in registry.list_tools(include_internal=True)])
+    )
+    with caplog.at_level(logging.ERROR):
+        register_read_file(registry)
+    # It runs inside the registering call, with the Tool already present.
+    assert seen == [["read_file"]]
+    assert "change listener failed" in caplog.text
+
+    registry.unregister("read_file")
+    assert seen == [["read_file"], []]
+    remove()
+    register_read_file(registry)
+    assert len(seen) == 2
 
 
 def test_name_the_model_sees_for_another_tool_is_reserved(monkeypatch: pytest.MonkeyPatch) -> None:

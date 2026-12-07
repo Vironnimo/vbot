@@ -34,6 +34,7 @@ export const RESOURCE_TOKEN_AGENT_SECRETS = 'agent_secrets';
 export const RESOURCE_KIND_DATA_STORE = 'data_store';
 export const RESOURCE_KIND_APPLICATION = 'application';
 export const RESOURCE_KIND_MODEL_FAVORITES = 'model_favorites';
+export const RESOURCE_KIND_NEW_TOOLS = 'new_tools';
 
 // Which token group(s) each resource kind invalidates. Both a model-catalog
 // refresh ("models") and a provider/credential change ("providers") alter which

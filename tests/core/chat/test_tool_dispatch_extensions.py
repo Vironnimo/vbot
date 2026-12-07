@@ -26,7 +26,6 @@ def _recording_tool(
     *,
     parameters: JsonObject | None = None,
     session_scoped: bool = False,
-    requires_opt_in: bool = False,
 ) -> ToolRegistry:
     def handler(context: ToolContext, arguments: JsonObject) -> JsonObject:
         executed.append(context.tool_call_id)
@@ -39,7 +38,6 @@ def _recording_tool(
         parameters or {"type": "object"},
         handler,
         session_scoped=session_scoped,
-        requires_opt_in=requires_opt_in,
     )
     return tools
 
@@ -184,7 +182,7 @@ async def test_sibling_handlers_run_in_parallel_while_hooks_serialize(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("gate", ["live", "policy", "restriction", "session", "opt_in"])
+@pytest.mark.parametrize("gate", ["live", "policy", "restriction", "session"])
 async def test_runtime_denial_precedes_handlers_and_extension_hooks(
     tmp_path: Path, gate: str
 ) -> None:
@@ -208,9 +206,7 @@ async def test_runtime_denial_precedes_handlers_and_extension_hooks(
     registry.install_handler("observer", "tool_result", replace_result)
     harness = ToolDispatchHarness(
         tmp_path,
-        _recording_tool(
-            executed, session_scoped=gate == "session", requires_opt_in=gate == "opt_in"
-        ),
+        _recording_tool(executed, session_scoped=gate == "session"),
         extensions=registry,
         allowed_tools=[] if gate == "policy" else None,
     )

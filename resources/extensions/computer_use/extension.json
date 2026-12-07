@@ -8,7 +8,7 @@
     {
       "path": "docs/usage.md",
       "title": "Computer Use setup",
-      "description": "Configure desktop access, Tool opt-ins and per-app approval for the selected Computer."
+      "description": "Configure desktop access and per-app approval for the selected Computer."
     }
   ]
 }
