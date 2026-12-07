@@ -222,7 +222,7 @@ describe('CronView', () => {
     ).toContain(t('cron.execution.selectProject'));
 
     chooseOption('cron-working-project', t('cron.execution.workspace'));
-    chooseOption('cron-session-mode', t('cron.execution.existingSession'));
+    chooseOption('cron-session-mode', t('sessionPicker.choice'));
     await waitForCondition(() =>
       rpcMock.mock.calls.some(([method]) => method === 'session.list'),
     );

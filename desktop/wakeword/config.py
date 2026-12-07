@@ -29,7 +29,8 @@ Stored shape (every field optional)::
           "session_behavior": "active",
           "phrase_actions": {
             "builtin/hey_jarvis": {"type": "command", "agent_id": "coder",
-                                   "session_behavior": "new"},
+                                   "session_behavior": "fixed",
+                                   "session_id": "ses_abc"},
             "builtin/okay_nabu": {"type": "live_voice", "mode": "toggle"}
           }
         }
@@ -40,7 +41,9 @@ Acoustic settings (active phrases, sensitivities) are global; the microphone
 and echo cancellation are the Desktop's shared microphone settings
 (:mod:`desktop.speech.microphone`), not part of this section. Agent ids are
 server-specific, so the default command target and the per-phrase actions live
-in the profile of one server. Writers
+in the profile of one server. A ``fixed`` Session behavior carries the
+``session_id`` it sends to; that Session belongs to the Agent the same level
+resolves (a check of the server, not of this module). Writers
 keep unknown keys inside and outside the section.
 
 The retired global ``model_actions`` (``{model_id: "command" | "live_voice"}``)
@@ -68,7 +71,8 @@ DEFAULT_MODEL_IDS = ("builtin/hey_nabu",)
 
 SESSION_BEHAVIOR_ACTIVE = "active"
 SESSION_BEHAVIOR_NEW = "new"
-SESSION_BEHAVIORS = (SESSION_BEHAVIOR_ACTIVE, SESSION_BEHAVIOR_NEW)
+SESSION_BEHAVIOR_FIXED = "fixed"
+SESSION_BEHAVIORS = (SESSION_BEHAVIOR_ACTIVE, SESSION_BEHAVIOR_NEW, SESSION_BEHAVIOR_FIXED)
 DEFAULT_SESSION_BEHAVIOR = SESSION_BEHAVIOR_ACTIVE
 
 # What a detection of one phrase does: record and send a spoken command, or ask
@@ -92,6 +96,7 @@ _KEY_SERVER_PROFILES = "server_profiles"
 _KEY_RETIRED_MODEL_ACTIONS = "model_actions"
 _PROFILE_KEY_AGENT = "target_agent_id"
 _PROFILE_KEY_SESSION_BEHAVIOR = "session_behavior"
+_PROFILE_KEY_SESSION_ID = "session_id"
 _PROFILE_KEY_PHRASE_ACTIONS = "phrase_actions"
 
 # Change keys accepted by apply_voice_changes. ``enabled`` has its own
@@ -100,6 +105,7 @@ _CHANGE_ACTIVE_MODEL_IDS = "active_model_ids"
 _CHANGE_MODEL_SENSITIVITIES = "model_sensitivities"
 _CHANGE_DEFAULT_AGENT = "default_agent_id"
 _CHANGE_DEFAULT_SESSION_BEHAVIOR = "default_session_behavior"
+_CHANGE_DEFAULT_SESSION_ID = "default_session_id"
 _CHANGE_PHRASE_ACTIONS = "phrase_actions"
 _GLOBAL_CHANGE_KEYS = (
     _CHANGE_ACTIVE_MODEL_IDS,
@@ -109,6 +115,7 @@ _GLOBAL_CHANGE_KEYS = (
 _PROFILE_CHANGE_KEYS = (
     _CHANGE_DEFAULT_AGENT,
     _CHANGE_DEFAULT_SESSION_BEHAVIOR,
+    _CHANGE_DEFAULT_SESSION_ID,
     _CHANGE_PHRASE_ACTIONS,
 )
 _CHANGE_KEYS = frozenset((*_GLOBAL_CHANGE_KEYS, *_PROFILE_CHANGE_KEYS))
@@ -134,18 +141,21 @@ class CommandAction:
     """Record a spoken command and send it to an Agent.
 
     ``None`` fields fall back to the server profile defaults; see
-    :meth:`VoiceConfig.effective_action`.
+    :meth:`VoiceConfig.effective_action`. ``session_id`` is set exactly when
+    ``session_behavior`` is ``fixed``.
     """
 
     agent_id: str | None = None
     session_behavior: str | None = None
+    session_id: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        """Return the public ``{type, agent_id, session_behavior}`` form."""
+        """Return the public ``{type, agent_id, session_behavior, session_id}`` form."""
         return {
             "type": ACTION_COMMAND,
             "agent_id": self.agent_id,
             "session_behavior": self.session_behavior,
+            "session_id": self.session_id,
         }
 
 
@@ -181,6 +191,8 @@ class ServerVoiceProfile:
 
     default_agent_id: str | None = None
     default_session_behavior: str = DEFAULT_SESSION_BEHAVIOR
+    # The Session of a ``fixed`` default behavior, else None.
+    default_session_id: str | None = None
     phrase_actions: Mapping[str, PhraseAction] = field(default_factory=_frozen_mapping)
 
     def __post_init__(self) -> None:
@@ -243,16 +255,24 @@ class VoiceConfig:
         A phrase without a stored action is a command. Command fields fall back
         to the profile's default Agent and Session behavior (``active`` when
         the profile stores none); the Agent stays ``None`` when neither is set.
+        A fixed Session comes with its behavior: an inherited ``fixed`` brings
+        the default's Session, even to a phrase with an Agent of its own (the
+        readiness check then reports that this Agent has no such Session).
         """
         profile = self.profile_for(server_url)
         action = profile.phrase_actions.get(model_id)
         if isinstance(action, LiveVoiceAction):
             return action
         agent_id = action.agent_id if action is not None else None
-        session_behavior = action.session_behavior if action is not None else None
+        if action is not None and action.session_behavior is not None:
+            session_behavior, session_id = action.session_behavior, action.session_id
+        else:
+            session_behavior = profile.default_session_behavior
+            session_id = profile.default_session_id
         return CommandAction(
             agent_id=agent_id or profile.default_agent_id,
-            session_behavior=session_behavior or profile.default_session_behavior,
+            session_behavior=session_behavior,
+            session_id=session_id,
         )
 
     def listener_settings_changed(self, other: VoiceConfig) -> bool:
@@ -393,16 +413,29 @@ def _stored_profile_keys(profiles: Mapping[Any, Any]) -> dict[str, Any]:
 
 
 def _parse_profile(profile: Mapping[str, Any]) -> ServerVoiceProfile:
-    session_behavior = profile.get(_PROFILE_KEY_SESSION_BEHAVIOR)
+    session = _parse_session_choice(
+        profile.get(_PROFILE_KEY_SESSION_BEHAVIOR), profile.get(_PROFILE_KEY_SESSION_ID)
+    )
+    session_behavior, session_id = session or (DEFAULT_SESSION_BEHAVIOR, None)
     return ServerVoiceProfile(
         default_agent_id=_non_empty_string(profile.get(_PROFILE_KEY_AGENT)),
-        default_session_behavior=(
-            session_behavior
-            if isinstance(session_behavior, str) and session_behavior in SESSION_BEHAVIORS
-            else DEFAULT_SESSION_BEHAVIOR
-        ),
+        default_session_behavior=session_behavior,
+        default_session_id=session_id,
         phrase_actions=_parse_phrase_actions(profile.get(_PROFILE_KEY_PHRASE_ACTIONS)),
     )
+
+
+def _parse_session_choice(behavior: object, session_id: object) -> tuple[str, str | None] | None:
+    """Return a stored ``(behavior, session_id)`` pair, or ``None`` when it is malformed.
+
+    A ``fixed`` behavior needs its Session id; another behavior ignores one.
+    """
+    if not isinstance(behavior, str) or behavior not in SESSION_BEHAVIORS:
+        return None
+    if behavior != SESSION_BEHAVIOR_FIXED:
+        return behavior, None
+    fixed_id = _non_empty_string(session_id)
+    return (behavior, fixed_id) if fixed_id is not None else None
 
 
 def _parse_phrase_actions(value: object) -> dict[str, PhraseAction]:
@@ -427,11 +460,15 @@ def _parse_action(value: object) -> PhraseAction | None:
         session_behavior = value.get("session_behavior")
         if agent_id is not None and _non_empty_string(agent_id) is None:
             return None
-        if session_behavior is not None and session_behavior not in SESSION_BEHAVIORS:
-            return None
+        session = None
+        if session_behavior is not None:
+            session = _parse_session_choice(session_behavior, value.get("session_id"))
+            if session is None:
+                return None
         return CommandAction(
             agent_id=_non_empty_string(agent_id),
-            session_behavior=session_behavior if isinstance(session_behavior, str) else None,
+            session_behavior=session[0] if session else None,
+            session_id=session[1] if session else None,
         )
     if action_type == ACTION_LIVE_VOICE:
         mode = value.get("mode")
@@ -460,8 +497,10 @@ def apply_voice_changes(
     phrases stay editable), ``model_sensitivities``
     (merged; each known id maps to a number within the sensitivity range),
     ``default_agent_id`` (non-empty id or ``null``), ``default_session_behavior``
-    (``active`` | ``new``) and ``phrase_actions`` (merged per known id; a
-    ``null`` value removes the entry). The last three belong to the profile of
+    (``active`` | ``new`` | ``fixed``), ``default_session_id`` (the Session of
+    a ``fixed`` default, else absent or ``null``) and ``phrase_actions`` (merged
+    per known id; a ``null`` value removes the entry; a ``fixed`` command
+    carries its ``session_id``). The last four belong to the profile of
     ``server_url`` and require one (``error_code`` ``no_server``).
 
     ``known_model_ids`` answers whether a model id names an installed catalog
@@ -533,12 +572,8 @@ def apply_voice_changes(
             profile[_PROFILE_KEY_AGENT] = _validated_agent_id(
                 changes[_CHANGE_DEFAULT_AGENT], _CHANGE_DEFAULT_AGENT, nullable=True
             )
-        if _CHANGE_DEFAULT_SESSION_BEHAVIOR in changes:
-            profile[_PROFILE_KEY_SESSION_BEHAVIOR] = _validated_session_behavior(
-                changes[_CHANGE_DEFAULT_SESSION_BEHAVIOR],
-                _CHANGE_DEFAULT_SESSION_BEHAVIOR,
-                nullable=False,
-            )
+        if _CHANGE_DEFAULT_SESSION_BEHAVIOR in changes or _CHANGE_DEFAULT_SESSION_ID in changes:
+            _apply_default_session(profile, changes)
         if _CHANGE_PHRASE_ACTIONS in changes:
             updates = _validated_phrase_actions(changes[_CHANGE_PHRASE_ACTIONS], known_model_ids)
             stored_actions = profile.get(_PROFILE_KEY_PHRASE_ACTIONS)
@@ -550,6 +585,33 @@ def apply_voice_changes(
                     actions[model_id] = action
             profile[_PROFILE_KEY_PHRASE_ACTIONS] = actions
     return section
+
+
+def _apply_default_session(profile: dict[str, Any], changes: Mapping[str, Any]) -> None:
+    """Write the profile's default Session behavior and fixed Session as one pair."""
+    stored = _parse_session_choice(
+        profile.get(_PROFILE_KEY_SESSION_BEHAVIOR), profile.get(_PROFILE_KEY_SESSION_ID)
+    ) or (DEFAULT_SESSION_BEHAVIOR, None)
+    behavior = (
+        _validated_session_behavior(
+            changes[_CHANGE_DEFAULT_SESSION_BEHAVIOR],
+            _CHANGE_DEFAULT_SESSION_BEHAVIOR,
+            nullable=False,
+        )
+        if _CHANGE_DEFAULT_SESSION_BEHAVIOR in changes
+        else stored[0]
+    )
+    session_id = (
+        changes[_CHANGE_DEFAULT_SESSION_ID]
+        if _CHANGE_DEFAULT_SESSION_ID in changes
+        else (stored[1] if behavior == SESSION_BEHAVIOR_FIXED else None)
+    )
+    profile[_PROFILE_KEY_SESSION_BEHAVIOR] = behavior
+    fixed_id = _validated_session_id(behavior, session_id, _CHANGE_DEFAULT_SESSION_ID)
+    if fixed_id is None:
+        profile.pop(_PROFILE_KEY_SESSION_ID, None)
+    else:
+        profile[_PROFILE_KEY_SESSION_ID] = fixed_id
 
 
 def set_enabled(raw: object, enabled: object) -> dict[str, Any]:
@@ -723,16 +785,21 @@ def _validated_action(value: object) -> dict[str, Any]:
         )
     action_type = value.get("type")
     if action_type == ACTION_COMMAND:
-        _reject_unknown_action_keys(value, {"type", "agent_id", "session_behavior"})
+        _reject_unknown_action_keys(value, {"type", "agent_id", "session_behavior", "session_id"})
         action: dict[str, Any] = {"type": ACTION_COMMAND}
         agent_id = _validated_agent_id(value.get("agent_id"), _CHANGE_PHRASE_ACTIONS, nullable=True)
         session_behavior = _validated_session_behavior(
             value.get("session_behavior"), _CHANGE_PHRASE_ACTIONS, nullable=True
         )
+        session_id = _validated_session_id(
+            session_behavior, value.get("session_id"), _CHANGE_PHRASE_ACTIONS
+        )
         if agent_id is not None:
             action["agent_id"] = agent_id
         if session_behavior is not None:
             action["session_behavior"] = session_behavior
+        if session_id is not None:
+            action["session_id"] = session_id
         return action
     if action_type == ACTION_LIVE_VOICE:
         _reject_unknown_action_keys(value, {"type", "mode"})
@@ -790,6 +857,20 @@ def _validated_session_behavior(value: object, field_name: str, *, nullable: boo
     return value
 
 
+def _validated_session_id(behavior: str | None, value: object, field_name: str) -> str | None:
+    """Return the fixed Session id of ``behavior``: required for ``fixed``, else absent."""
+    if behavior != SESSION_BEHAVIOR_FIXED:
+        if value is not None:
+            raise VoiceConfigError(
+                "A Session id belongs only to the fixed Session behavior", field=field_name
+            )
+        return None
+    session_id = _non_empty_string(value)
+    if session_id is None:
+        raise VoiceConfigError("A fixed Session needs a Session id", field=field_name)
+    return session_id
+
+
 def _non_empty_string(value: object) -> str | None:
     if not isinstance(value, str):
         return None
@@ -830,6 +911,8 @@ def config_status(
         "enabled": config.enabled,
         "default_agent_id": profile.default_agent_id,
         "default_session_behavior": profile.default_session_behavior,
+        "default_session_id": profile.default_session_id,
+        "session_behaviors": list(SESSION_BEHAVIORS),
         "phrases": [
             {
                 "model_id": phrase.model_id,

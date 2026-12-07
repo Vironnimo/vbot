@@ -112,6 +112,8 @@ class FakeVoiceServer:
     agents: dict[str, dict[str, Any]] = field(
         default_factory=lambda: {"main": {"id": "main", "current_session_id": "s-main"}}
     )
+    sessions: set[tuple[str, str]] = field(default_factory=set)
+    """Live ``(agent_id, session_id)`` pairs that ``session.get`` finds."""
     upload_limit: int | None = None
     reachable: bool = True
     transcribe_gate: threading.Event | None = None
@@ -150,6 +152,9 @@ class FakeVoiceServer:
             return _ok(agent)
         if method == "session.list":
             return _ok({"sessions": []})
+        if method == "session.get":
+            found = (params["agent_id"], params["session_id"]) in self.sessions
+            return _ok({"session": {"id": params["session_id"]} if found else None})
         if method == "voice.wakeword_command":
             return _ok(self.wakeword_result)
         if method == "settings.get_path":

@@ -21,6 +21,7 @@ const DEFAULT_COMMAND = {
   type: 'command',
   agent_id: null,
   session_behavior: null,
+  session_id: null,
 };
 
 function phrase(modelId, overrides = {}) {
@@ -56,13 +57,15 @@ describe('voiceConfigFromStatus', () => {
   it('projects the editable configuration out of a snapshot', () => {
     const config = voiceConfigFromStatus(
       status({
-        default_session_behavior: 'new',
+        default_session_behavior: 'fixed',
+        default_session_id: 'ses-default',
         phrases: [
           phrase(NABU, {
             action: {
               type: 'command',
               agent_id: 'writer',
-              session_behavior: null,
+              session_behavior: 'fixed',
+              session_id: 'ses-writer',
             },
           }),
           phrase(JARVIS, {
@@ -78,9 +81,15 @@ describe('voiceConfigFromStatus', () => {
       selected_model_ids: [NABU, JARVIS],
       model_sensitivities: { [NABU]: 0.5 },
       default_agent_id: 'main',
-      default_session_behavior: 'new',
+      default_session_behavior: 'fixed',
+      default_session_id: 'ses-default',
       phrase_actions: {
-        [NABU]: { type: 'command', agent_id: 'writer', session_behavior: null },
+        [NABU]: {
+          type: 'command',
+          agent_id: 'writer',
+          session_behavior: 'fixed',
+          session_id: 'ses-writer',
+        },
         [JARVIS]: { type: 'live_voice', mode: 'start' },
       },
     });
@@ -93,6 +102,7 @@ describe('voiceConfigFromStatus', () => {
       model_sensitivities: {},
       default_agent_id: null,
       default_session_behavior: 'active',
+      default_session_id: null,
       phrase_actions: {},
     });
   });
@@ -160,6 +170,54 @@ describe('buildVoiceConfigChanges', () => {
     });
   });
 
+  it('sends a Session behavior together with its fixed Session', () => {
+    const baseline = voiceConfigFromStatus(status());
+    const fixed = cloneVoiceConfig(baseline);
+    fixed.default_session_behavior = 'fixed';
+    fixed.default_session_id = 'ses-default';
+    fixed.phrase_actions[NABU] = {
+      type: 'command',
+      agent_id: null,
+      session_behavior: 'fixed',
+      session_id: 'ses-nabu',
+    };
+    // A fixed behavior without its Session is no choice.
+    fixed.phrase_actions[HEY_NABU] = {
+      type: 'command',
+      agent_id: null,
+      session_behavior: 'fixed',
+      session_id: null,
+    };
+
+    expect(buildVoiceConfigChanges(fixed, baseline)).toEqual({
+      default_session_behavior: 'fixed',
+      default_session_id: 'ses-default',
+      phrase_actions: {
+        [NABU]: {
+          type: 'command',
+          session_behavior: 'fixed',
+          session_id: 'ses-nabu',
+        },
+      },
+    });
+
+    const otherSession = cloneVoiceConfig(fixed);
+    otherSession.default_session_id = 'ses-other';
+    expect(buildVoiceConfigChanges(otherSession, fixed)).toEqual({
+      default_session_behavior: 'fixed',
+      default_session_id: 'ses-other',
+    });
+
+    // Leaving the fixed Session sends only the behavior; the Desktop drops
+    // the id, and a Desktop without fixed Sessions never sees the key.
+    const left = cloneVoiceConfig(fixed);
+    left.default_session_behavior = 'new';
+    left.default_session_id = null;
+    expect(buildVoiceConfigChanges(left, fixed)).toEqual({
+      default_session_behavior: 'new',
+    });
+  });
+
   it('treats a missing action and the default command as the same', () => {
     const baseline = voiceConfigFromStatus(status());
     const draft = cloneVoiceConfig(baseline);
@@ -197,10 +255,13 @@ describe('rebaseVoiceConfig', () => {
     const draft = cloneVoiceConfig(previous);
     draft.model_sensitivities[NABU] = 0.9;
     draft.phrase_actions[HEY_NABU] = { type: 'live_voice', mode: 'start' };
+    draft.default_session_behavior = 'fixed';
+    draft.default_session_id = 'ses-draft';
 
     const next = voiceConfigFromStatus(
       status({
         default_agent_id: 'writer',
+        default_session_behavior: 'new',
         phrases: [
           phrase(NABU, { sensitivity: 0.3 }),
           phrase(HEY_NABU, { sensitivity: 0.4 }),
@@ -210,6 +271,9 @@ describe('rebaseVoiceConfig', () => {
 
     expect(rebaseVoiceConfig(draft, previous, next)).toEqual({
       ...next,
+      // Behavior and Session id stay together as the unsaved choice.
+      default_session_behavior: 'fixed',
+      default_session_id: 'ses-draft',
       model_sensitivities: { [NABU]: 0.9, [HEY_NABU]: 0.4 },
       phrase_actions: {
         [NABU]: DEFAULT_COMMAND,
@@ -240,6 +304,7 @@ describe('phrase actions', () => {
       type: 'command',
       agent_id: 'writer',
       session_behavior: 'new',
+      session_id: null,
     };
     expect(voiceActionChoice(undefined)).toBe(ACTION_CHOICE_COMMAND);
     expect(voiceActionChoice(override)).toBe(ACTION_CHOICE_COMMAND);

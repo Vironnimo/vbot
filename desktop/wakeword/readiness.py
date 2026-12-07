@@ -20,7 +20,7 @@ from desktop.speech.server_client import (
     SpeechRequestCancelled,
     SpeechServerError,
 )
-from desktop.wakeword.config import CommandAction
+from desktop.wakeword.config import SESSION_BEHAVIOR_FIXED, CommandAction
 from desktop.wakeword.server_client import VoiceServerClient
 
 logger = logging.getLogger("vbot.desktop.wakeword.controller")
@@ -29,19 +29,39 @@ RECHECK_SECONDS = 30.0
 _TRANSIENT_PROBLEMS = frozenset({ERROR_SERVER_UNREACHABLE, ERROR_SPEECH_TO_TEXT_READINESS_FAILED})
 
 
+type FixedSession = tuple[str, str]
+"""A fixed Session as ``(agent_id, session_id)``."""
+
+
 @dataclass(frozen=True)
 class ReadinessResult:
     speech_problem: str | None = None
     agent_problems: dict[str, str | None] = field(default_factory=dict)
     budget_bytes: int | None = None
+    session_problems: dict[FixedSession, str | None] = field(default_factory=dict)
 
     @property
     def transient(self) -> bool:
         """Whether a problem may clear by itself (an unreachable server, a failed check)."""
         return any(
             problem in _TRANSIENT_PROBLEMS
-            for problem in (self.speech_problem, *self.agent_problems.values())
+            for problem in (
+                self.speech_problem,
+                *self.agent_problems.values(),
+                *self.session_problems.values(),
+            )
         )
+
+
+def fixed_session(action: CommandAction) -> FixedSession | None:
+    """The fixed Session a command action sends to, or ``None`` for another behavior."""
+    if (
+        action.session_behavior != SESSION_BEHAVIOR_FIXED
+        or action.agent_id is None
+        or action.session_id is None
+    ):
+        return None
+    return action.agent_id, action.session_id
 
 
 class ReadinessWorker:
@@ -103,6 +123,12 @@ class ReadinessWorker:
                 agent_problems = {
                     agent_id: _agent_problem(self._client, agent_id) for agent_id in agent_ids
                 }
+                fixed = sorted({key for action in actions if (key := fixed_session(action))})
+                session_problems = {
+                    key: _session_problem(self._client, key)
+                    for key in fixed
+                    if agent_problems.get(key[0]) is None
+                }
                 try:
                     budget = self._client.upload_budget_bytes() if actions else None
                 except SpeechServerError as exc:
@@ -116,7 +142,7 @@ class ReadinessWorker:
                 with self._condition:
                     self._running = False
                 return
-            result = ReadinessResult(speech_problem, agent_problems, budget)
+            result = ReadinessResult(speech_problem, agent_problems, budget, session_problems)
             self._publish(result)
             with self._condition:
                 if version == self._version and result.transient and not self._stop.is_set():
@@ -130,6 +156,14 @@ class ReadinessWorker:
 def _agent_problem(client: VoiceServerClient, agent_id: str) -> str | None:
     try:
         client.get_agent(agent_id)
+    except SpeechServerError as exc:
+        return exc.error_code
+    return None
+
+
+def _session_problem(client: VoiceServerClient, key: FixedSession) -> str | None:
+    try:
+        client.check_fixed_session(*key)
     except SpeechServerError as exc:
         return exc.error_code
     return None

@@ -8,7 +8,9 @@ these codes:
 
 - ``target_agent_unavailable``: an unknown Agent or any other ``agent.get``
   refusal; any RPC refusal with ``agent_not_found`` maps to it as well.
-- ``session_resolution_failed``: ``session.list`` failed.
+- ``session_resolution_failed``: ``session.list`` or ``session.get`` failed.
+- ``fixed_session_unavailable``: the fixed Session of a command does not exist
+  for its Agent (deleted, archived, or moved to another Agent).
 - ``send_failed``: ``chat.stream`` refused the command.
 - ``wakeword_result_unknown``: a wakeword command received no usable outcome.
 
@@ -16,7 +18,7 @@ A command for a new Session is sent with ``new_session``: the server creates
 the Session together with the command's Run, so a refused command leaves no
 empty Session behind.
 
-Retries: ``agent.get`` and ``session.list`` are idempotent reads and make up to
+Retries: ``agent.get``, ``session.list`` and ``session.get`` are idempotent reads and make up to
 :data:`MAX_ATTEMPTS` attempts. Both mutation calls make one attempt: after a lost
 response a wakeword action or Chat submission may already have happened.
 """
@@ -40,10 +42,15 @@ from desktop.speech.server_client import (
     SpeechServerUnreachable,
     inference_timeout,
 )
-from desktop.wakeword.config import SESSION_BEHAVIOR_NEW, SESSION_BEHAVIORS
+from desktop.wakeword.config import (
+    SESSION_BEHAVIOR_FIXED,
+    SESSION_BEHAVIOR_NEW,
+    SESSION_BEHAVIORS,
+)
 
 ERROR_TARGET_AGENT_UNAVAILABLE = "target_agent_unavailable"
 ERROR_SESSION_RESOLUTION_FAILED = "session_resolution_failed"
+ERROR_FIXED_SESSION_UNAVAILABLE = "fixed_session_unavailable"
 ERROR_SEND_FAILED = "send_failed"
 ERROR_WAKEWORD_RESULT_UNKNOWN = "wakeword_result_unknown"
 
@@ -74,19 +81,44 @@ class VoiceServerClient(SpeechServerClient):
             attempts=MAX_ATTEMPTS,
         )
 
-    def resolve_session(self, agent_id: str, session_behavior: str) -> str | None:
+    def check_fixed_session(self, agent_id: str, session_id: str) -> None:
+        """Confirm that ``session_id`` is a live Session of ``agent_id``.
+
+        A missing Session raises :class:`SpeechServerRejected` with
+        ``fixed_session_unavailable``; a failed read ``session_resolution_failed``.
+        """
+        result = self._rpc(
+            "session.get",
+            {"agent_id": agent_id, "session_id": session_id},
+            error_code=ERROR_SESSION_RESOLUTION_FAILED,
+            attempts=MAX_ATTEMPTS,
+        )
+        if not isinstance(result.get("session"), Mapping):
+            raise SpeechServerRejected(
+                ERROR_FIXED_SESSION_UNAVAILABLE, "The fixed Session does not exist"
+            )
+
+    def resolve_session(
+        self, agent_id: str, session_behavior: str, session_id: str | None = None
+    ) -> str | None:
         """Return the Session a command for ``agent_id`` is sent to; ``None`` is a new one.
 
-        ``new`` always starts a new Session. ``active`` uses the Agent's current
-        Session; an Agent without one uses its most recently active
-        conversation Session (subagent, reflection and scheduled Sessions
-        excluded), and a new Session when it has none. A new Session is created
-        by :meth:`send_command`, not here.
+        ``new`` always starts a new Session. ``fixed`` uses ``session_id`` once
+        :meth:`check_fixed_session` confirmed it, never a replacement. ``active``
+        uses the Agent's current Session; an Agent without one uses its most
+        recently active conversation Session (subagent, reflection and
+        scheduled Sessions excluded), and a new Session when it has none. A new
+        Session is created by :meth:`send_command`, not here.
         """
         if session_behavior not in SESSION_BEHAVIORS:
             raise ValueError(f"Unknown Session behavior: {session_behavior}")
         if session_behavior == SESSION_BEHAVIOR_NEW:
             return None
+        if session_behavior == SESSION_BEHAVIOR_FIXED:
+            if session_id is None:
+                raise ValueError("A fixed Session behavior needs a Session id")
+            self.check_fixed_session(agent_id, session_id)
+            return session_id
         current_session_id = _non_empty_string(self.get_agent(agent_id).get("current_session_id"))
         if current_session_id is not None:
             return current_session_id

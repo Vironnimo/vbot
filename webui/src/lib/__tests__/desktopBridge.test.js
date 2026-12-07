@@ -113,6 +113,8 @@ function rawStatus(overrides = {}) {
     echo_cancellation: { enabled: true, state: 'active' },
     default_agent_id: 'main',
     default_session_behavior: 'active',
+    default_session_id: null,
+    session_behaviors: ['active', 'new', 'fixed'],
     phrases: [],
     selected_phrases: overrides.phrases ?? [],
     recording: null,
@@ -583,7 +585,8 @@ describe('Voice status validation', () => {
         host_api: 'WASAPI',
         sample_rate: 48000,
       },
-      default_session_behavior: 'new',
+      default_session_behavior: 'fixed',
+      default_session_id: 'ses-default',
       phrases: [
         {
           model_id: 'builtin/okay_nabu',
@@ -592,12 +595,14 @@ describe('Voice status validation', () => {
           action: {
             type: 'command',
             agent_id: 'writer',
-            session_behavior: 'new',
+            session_behavior: 'fixed',
+            session_id: 'ses-writer',
           },
           effective: {
             type: 'command',
             agent_id: 'writer',
-            session_behavior: 'new',
+            session_behavior: 'fixed',
+            session_id: 'ses-writer',
           },
           problem: null,
         },
@@ -659,7 +664,8 @@ describe('Voice status validation', () => {
       state: 'paused',
       mode: 'turbo',
       echo_cancellation: { state: 'loud' },
-      default_session_behavior: 'sometimes',
+      // A fixed Session needs its id.
+      default_session_behavior: 'fixed',
       phrases: [
         { model_id: 'a', action: { type: 'shout' }, effective: 7 },
         { model_id: 'a', label: 'Duplicate' },
@@ -688,6 +694,9 @@ describe('Voice status validation', () => {
       echo_cancellation: { enabled: true, state: 'off' },
       default_agent_id: null,
       default_session_behavior: 'active',
+      default_session_id: null,
+      // A Desktop that does not name its Session behaviors predates fixed ones.
+      session_behaviors: ['active', 'new'],
       recording: null,
       model_download: null,
       commands: [{ command_id: 'c-1', model_id: null, stage: null }],
@@ -702,7 +711,12 @@ describe('Voice status validation', () => {
         model_id: 'a',
         label: 'a',
         sensitivity: null,
-        action: { type: 'command', agent_id: null, session_behavior: null },
+        action: {
+          type: 'command',
+          agent_id: null,
+          session_behavior: null,
+          session_id: null,
+        },
         effective: null,
         problem: null,
       },

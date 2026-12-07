@@ -13,6 +13,7 @@
   import SaveStatus from './ui/SaveStatus.svelte';
   import StatusChip from './ui/StatusChip.svelte';
   import Dropdown from './Dropdown.svelte';
+  import SessionPicker from './sessions/SessionPicker.svelte';
   import ConfirmDialog from './ui/ConfirmDialog.svelte';
   import { onDestroy, untrack } from 'svelte';
   import {
@@ -154,6 +155,28 @@
       value: agent.id,
       label: agent.name || agent.id,
     })),
+  );
+  let fixedSessionSupported = $derived(
+    status?.session_behaviors?.includes('fixed') ?? false,
+  );
+  let sessionBehaviorOptions = $derived(
+    fixedSessionSupported
+      ? [
+          ...SESSION_BEHAVIOR_OPTIONS,
+          { value: 'fixed', label: t('sessionPicker.choice') },
+        ]
+      : SESSION_BEHAVIOR_OPTIONS,
+  );
+  // "Fixed Session" chosen as the default while no Session is picked yet:
+  // nothing is saved until one is.
+  let defaultFixedPending = $state(false);
+  let defaultSessionPending = $derived(
+    defaultFixedPending && draft?.default_session_behavior !== 'fixed',
+  );
+  let defaultSessionChoice = $derived(
+    defaultSessionPending
+      ? 'fixed'
+      : (draft?.default_session_behavior ?? 'active'),
   );
   let defaultAgentOptions = $derived([
     { value: '', label: t('settings.voice.noDefaultAgent') },
@@ -405,6 +428,23 @@
   function editDraft(changes) {
     draft = { ...draft, ...changes };
     void saveConfig();
+  }
+
+  function changeDefaultSession(behavior) {
+    if (behavior === 'fixed') {
+      defaultFixedPending = draft.default_session_behavior !== 'fixed';
+      return;
+    }
+    defaultFixedPending = false;
+    editDraft({ default_session_behavior: behavior, default_session_id: null });
+  }
+
+  function pickDefaultSession(sessionId) {
+    defaultFixedPending = false;
+    editDraft({
+      default_session_behavior: 'fixed',
+      default_session_id: sessionId,
+    });
   }
 
   function handlePhraseToggle(modelId, checked) {
@@ -781,6 +821,8 @@
                 defaultAgentId={draft?.default_agent_id ?? null}
                 defaultSessionBehavior={draft?.default_session_behavior ??
                   'active'}
+                defaultSessionId={draft?.default_session_id ?? null}
+                {fixedSessionSupported}
                 problem={savedActiveIds.has(model.id)
                   ? (phraseProblems.get(model.id) ?? null)
                   : null}
@@ -903,15 +945,40 @@
         </div>
         <div class="s-row-control">
           <Dropdown
-            value={draft?.default_session_behavior ?? 'active'}
-            options={SESSION_BEHAVIOR_OPTIONS}
+            value={defaultSessionChoice}
+            options={sessionBehaviorOptions}
             ariaLabel={t('settings.voice.defaultSession')}
-            onValueChange={(value) =>
-              editDraft({ default_session_behavior: value })}
+            onValueChange={changeDefaultSession}
             disabled={routingLocked}
           />
         </div>
       </div>
+
+      {#if defaultSessionChoice === 'fixed'}
+        <div class="s-row">
+          <div class="s-row-info">
+            <label class="s-row-label" for="voice-default-fixed-session"
+              >{t('sessionPicker.label')}</label
+            >
+            {#if !draft?.default_agent_id}
+              <div class="s-row-desc">
+                {t('settings.voice.fixedSessionNeedsAgent')}
+              </div>
+            {/if}
+          </div>
+          <div class="s-row-control">
+            <SessionPicker
+              id="voice-default-fixed-session"
+              agentId={draft?.default_agent_id ?? ''}
+              value={defaultSessionPending
+                ? null
+                : (draft?.default_session_id ?? null)}
+              disabled={routingLocked}
+              onValueChange={pickDefaultSession}
+            />
+          </div>
+        </div>
+      {/if}
 
       <!-- What the running capture does with the shared microphone settings,
            which are changed in the Microphone section. -->

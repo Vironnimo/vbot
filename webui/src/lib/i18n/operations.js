@@ -417,15 +417,8 @@ export default Object.freeze({
     'Choose who runs this Automation and where its work belongs.',
   'cron.execution.sessionMode': 'Session',
   'cron.execution.newSession': 'New Session for each Run',
-  'cron.execution.existingSession': 'Select an existing Session',
-  'cron.execution.session': 'Fixed Session',
   'cron.execution.sessionHelp':
     'Each Run continues this conversation. It waits in the Queue while the Session is busy.',
-  'cron.execution.selectSession': 'Select a Session…',
-  'cron.execution.searchSessions': 'Search Sessions…',
-  'cron.execution.noSessions': 'No Sessions found',
-  'cron.execution.moreSessions': 'Load more Sessions',
-  'cron.execution.unavailableSession': 'Session unavailable',
   'cron.execution.project': 'Project',
   'cron.execution.workspace': 'No Project — Workspace',
   'cron.execution.selectProject': 'Choose a Project or Workspace…',
@@ -440,7 +433,6 @@ export default Object.freeze({
   'cron.execution.chooseProject':
     'Choose a Project or explicitly choose Workspace.',
   'cron.execution.chooseSession': 'Choose the fixed Session to continue.',
-  'cron.execution.loadSessionsError': 'Could not load Sessions.',
   'cron.execution.advanced': 'Model, permissions & advanced',
   'cron.execution.advancedSummary': 'Model, Thinking effort and permissions',
   'cron.execution.advancedSummaryRepeat':

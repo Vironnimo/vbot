@@ -7,13 +7,7 @@
     markDefaultOption,
   } from '$lib/defaultChoice.js';
   import { parseAgentAddress } from '$lib/agentAddress.js';
-  import { sessionDisplayName } from '$lib/sessionListView.js';
-  import {
-    listSessions,
-    getSession,
-    listModels,
-    listConnections,
-  } from '$lib/api.js';
+  import { listModels, listConnections } from '$lib/api.js';
   import {
     reasoningForModelValue,
     effortOptionsForReasoning,
@@ -30,6 +24,7 @@
   import Dropdown from '../Dropdown.svelte';
   import PermissionRulesEditor from '../permissions/PermissionRulesEditor.svelte';
   import SearchableDropdown from '../SearchableDropdown.svelte';
+  import SessionPicker from '../sessions/SessionPicker.svelte';
   import TextField from '../ui/TextField.svelte';
   import Banner from '../ui/Banner.svelte';
   import DisclosureRow from '../ui/DisclosureRow.svelte';
@@ -54,14 +49,9 @@
   let address = $derived(parseAgentAddress(values.agent_id));
   let existing = $derived(values.session_mode === 'existing');
   let busy = $derived(editor.isCreating && editor.submittingForm);
-  let sessions = $state([]);
+  // The fixed Session's summary, from the Session picker.
   let session = $state(null);
-  let sessionLoading = $state(false);
   let selectedLoading = $state(false);
-  let sessionError = $state('');
-  let nextCursor = $state(null);
-  let request = 0;
-  let selectedRequest = 0;
   let destroyed = false;
   let models = $state([]);
   let connections = $state([]);
@@ -81,43 +71,14 @@
 
   onDestroy(() => {
     destroyed = true;
-    request += 1;
-    selectedRequest += 1;
     modelCatalog.invalidate();
   });
 
+  // Without the picker there is no fixed Session.
   $effect(() => {
-    const target = values.agent_id;
-    const pinned = existing;
-    request += 1;
-    sessions = [];
-    nextCursor = null;
-    sessionError = '';
-    if (pinned && target) void loadSessions(target);
-  });
-
-  $effect(() => {
-    const target = values.agent_id;
-    const id = values.session_id;
-    const current = ++selectedRequest;
+    if (existing) return;
     session = null;
     selectedLoading = false;
-    if (!existing || !target || !id) return;
-    selectedLoading = true;
-    getSession(target, id).then(
-      (result) => {
-        if (!destroyed && current === selectedRequest) {
-          session = result?.session ?? null;
-          selectedLoading = false;
-        }
-      },
-      (error) => {
-        if (!destroyed && current === selectedRequest) {
-          sessionError = error.message;
-          selectedLoading = false;
-        }
-      },
-    );
   });
 
   $effect(() => {
@@ -127,28 +88,6 @@
       if (!destroyed) modelError = error.message;
     });
   });
-
-  async function loadSessions(target, cursor = null) {
-    const current = ++request;
-    sessionLoading = true;
-    sessionError = '';
-    try {
-      const result = await listSessions(target, {
-        limit: 100,
-        cursor,
-        includeCron: true,
-        includeChannels: true,
-      });
-      if (destroyed || current !== request) return;
-      const rows = result?.sessions ?? [];
-      sessions = cursor ? [...sessions, ...rows] : rows;
-      nextCursor = result?.next_cursor ?? null;
-    } catch (error) {
-      if (!destroyed && current === request) sessionError = error.message;
-    } finally {
-      if (!destroyed && current === request) sessionLoading = false;
-    }
-  }
 
   function projectName(id) {
     return (
@@ -179,30 +118,6 @@
         ]
       : []),
   ]);
-  let sessionOptions = $derived.by(() => {
-    const rows = [...sessions];
-    if (session && !rows.some((row) => row.id === session.id))
-      rows.unshift(session);
-    const options = rows.map((row) => ({
-      value: row.id,
-      label: sessionDisplayName(row),
-      secondaryLabel: `${row.working_project_id ? projectName(row.working_project_id) : t('cron.execution.workspace')} · ${row.id}`,
-    }));
-    if (
-      values.session_id &&
-      !options.some((option) => option.value === values.session_id)
-    ) {
-      options.unshift({
-        value: values.session_id,
-        label: selectedLoading
-          ? t('common.loading')
-          : t('cron.execution.unavailableSession'),
-        secondaryLabel: values.session_id,
-        disabled: true,
-      });
-    }
-    return options;
-  });
   let fixedProject = $derived(
     address.projectId || session?.working_project_id || null,
   );
@@ -331,7 +246,7 @@
                 ? selectedLoading
                   ? t('common.loading')
                   : values.session_id
-                    ? t('cron.execution.unavailableSession')
+                    ? t('sessionPicker.unavailable')
                     : t('cron.execution.selectSessionFirst')
                 : fixedProject
                   ? projects.some(
@@ -379,7 +294,7 @@
               { value: 'same', label: t('automation.sameSession') },
               {
                 value: 'existing',
-                label: t('cron.execution.existingSession'),
+                label: t('sessionPicker.choice'),
               },
             ]}
             ariaLabel={t('cron.execution.sessionMode')}
@@ -392,34 +307,24 @@
         <div class="s-row">
           <div class="s-row-info">
             <label class="s-row-label" for="cron-job-session"
-              >{t('cron.execution.session')}</label
+              >{t('sessionPicker.label')}</label
             >
             <div class="s-row-desc">{t('cron.execution.sessionHelp')}</div>
           </div>
           <div class="s-row-control">
-            <SearchableDropdown
+            <SessionPicker
               id="cron-job-session"
+              agentId={values.agent_id}
+              value={values.session_id || null}
               disabled={busy}
-              value={values.session_id}
-              options={sessionOptions}
-              ariaLabel={t('cron.execution.session')}
-              placeholder={sessionLoading
-                ? t('common.loading')
-                : t('cron.execution.selectSession')}
-              searchPlaceholder={t('cron.execution.searchSessions')}
-              emptyLabel={t('cron.execution.noSessions')}
-              footerActionLabel={nextCursor
-                ? t('cron.execution.moreSessions')
-                : ''}
-              onFooterAction={() => loadSessions(values.agent_id, nextCursor)}
+              {projects}
+              bind:selected={session}
+              bind:selectedLoading
               onValueChange={(value) =>
                 editor.updateFormField('session_id', value)}
             />
           </div>
         </div>
-        {#if sessionError}<Banner variant="error"
-            >{t('cron.execution.loadSessionsError')} {sessionError}</Banner
-          >{/if}
       {/if}
     </div>
   </div>

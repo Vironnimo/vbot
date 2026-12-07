@@ -53,7 +53,9 @@ const ECHO_CANCELLATION_STATES = new Set([
   'no_reference',
   'unavailable',
 ]);
-const SESSION_BEHAVIORS = new Set(['active', 'new']);
+const SESSION_BEHAVIORS = new Set(['active', 'new', 'fixed']);
+// What a Desktop that does not report `session_behaviors` supports.
+const LEGACY_SESSION_BEHAVIORS = Object.freeze(['active', 'new']);
 const LIVE_VOICE_MODES = new Set(['start', 'toggle']);
 const CALIBRATION_PHASES = new Set(['noise', 'phrases', 'ready']);
 const DICTATION_MODES = new Set(['toggle', 'hold']);
@@ -396,6 +398,17 @@ function normalizeMicrophone(raw, { withSampleRate = false } = {}) {
   return microphone;
 }
 
+/**
+ * `[behavior, sessionId]` of a Session choice: a fixed Session needs its id,
+ * the other behaviors carry none; anything else is no choice.
+ */
+function sessionChoice(behavior, sessionId) {
+  if (!SESSION_BEHAVIORS.has(behavior)) return [null, null];
+  if (behavior !== 'fixed') return [behavior, null];
+  const id = text(sessionId);
+  return id ? [behavior, id] : [null, null];
+}
+
 function normalizeAction(raw) {
   if (!isPlainObject(raw)) return null;
   if (raw.type === 'live_voice') {
@@ -405,12 +418,15 @@ function normalizeAction(raw) {
     };
   }
   if (raw.type === 'command') {
+    const [behavior, sessionId] = sessionChoice(
+      raw.session_behavior,
+      raw.session_id,
+    );
     return {
       type: 'command',
       agent_id: text(raw.agent_id),
-      session_behavior: SESSION_BEHAVIORS.has(raw.session_behavior)
-        ? raw.session_behavior
-        : null,
+      session_behavior: behavior,
+      session_id: sessionId,
     };
   }
   return null;
@@ -433,6 +449,7 @@ function normalizePhrases(raw) {
         type: 'command',
         agent_id: null,
         session_behavior: null,
+        session_id: null,
       },
       effective: normalizeAction(entry.effective),
       problem: text(entry.problem),
@@ -527,6 +544,10 @@ function normalizeVoiceStatus(raw) {
   const echo = isPlainObject(raw.echo_cancellation)
     ? raw.echo_cancellation
     : {};
+  const [sessionBehavior, sessionId] = sessionChoice(
+    raw.default_session_behavior,
+    raw.default_session_id,
+  );
   return {
     enabled: raw.enabled === true,
     mode: VOICE_MODES.has(raw.mode) ? raw.mode : 'real',
@@ -541,11 +562,13 @@ function normalizeVoiceStatus(raw) {
       state: ECHO_CANCELLATION_STATES.has(echo.state) ? echo.state : 'off',
     },
     default_agent_id: text(raw.default_agent_id),
-    default_session_behavior: SESSION_BEHAVIORS.has(
-      raw.default_session_behavior,
-    )
-      ? raw.default_session_behavior
-      : 'active',
+    default_session_behavior: sessionBehavior ?? 'active',
+    default_session_id: sessionId,
+    session_behaviors: Array.isArray(raw.session_behaviors)
+      ? raw.session_behaviors.filter((behavior) =>
+          SESSION_BEHAVIORS.has(behavior),
+        )
+      : [...LEGACY_SESSION_BEHAVIORS],
     phrases: normalizePhrases(raw.phrases),
     selected_phrases: normalizePhrases(raw.selected_phrases ?? raw.phrases),
     model_download: normalizeModelDownload(raw.model_download),

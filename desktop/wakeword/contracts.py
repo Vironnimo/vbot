@@ -89,4 +89,5 @@ class _Recording:
     model_id: str
     agent_id: str | None
     session_behavior: str
+    session_id: str | None
     finish_requested: threading.Event = field(default_factory=threading.Event)

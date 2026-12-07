@@ -74,6 +74,8 @@ STATUS_KEYS = {
     "echo_cancellation",
     "default_agent_id",
     "default_session_behavior",
+    "default_session_id",
+    "session_behaviors",
     "phrases",
     "selected_phrases",
     "model_download",
@@ -655,6 +657,43 @@ def test_a_failing_command_keeps_listening(voice_rig: Callable[..., Rig]) -> Non
         "agent_id": "main",
         "error_code": "target_agent_unavailable",
     }
+    assert rig.state() == ("listening", None)
+
+
+def test_a_fixed_session_receives_commands_and_a_missing_one_blocks_them(
+    voice_rig: Callable[..., Rig],
+) -> None:
+    server = FakeVoiceServer(sessions={("main", "s-pinned")})
+    profile = {"target_agent_id": "main", "session_behavior": "fixed", "session_id": "s-pinned"}
+    rig = voice_rig(server=server, settings={"server_profiles": {SERVER: profile}})
+    rig.wait_ready()
+
+    status = rig.voice.status()
+    rig.say_command()
+    sent = rig.sink.wait_for_event("sent")
+
+    assert (status["default_session_behavior"], status["default_session_id"]) == (
+        "fixed",
+        "s-pinned",
+    )
+    assert "fixed" in status["session_behaviors"]
+    assert [phrase["problem"] for phrase in status["phrases"]] == [None, None]
+    assert rig.server.sent[-1]["session_id"] == "s-pinned"
+    assert sent["session_id"] == "s-pinned"
+
+    # The Session disappears: the command fails instead of starting a new Session.
+    with server.lock:
+        server.sessions.clear()
+    rig.say_command()
+    failed = rig.sink.wait_for_event("command_failed")
+    rig.wait_ready(checks=2)
+
+    assert failed["error_code"] == "fixed_session_unavailable"
+    assert len(rig.server.sent) == 1
+    assert [phrase["problem"] for phrase in rig.voice.status()["phrases"]] == [
+        "fixed_session_unavailable",
+        "fixed_session_unavailable",
+    ]
     assert rig.state() == ("listening", None)
 
 
@@ -1484,8 +1523,18 @@ def test_the_status_snapshot_has_the_bridge_shape(voice_rig: Callable[..., Rig])
         "model_id": OKAY,
         "label": status["phrases"][0]["label"],
         "sensitivity": 0.5,
-        "action": {"type": "command", "agent_id": None, "session_behavior": None},
-        "effective": {"type": "command", "agent_id": "main", "session_behavior": "active"},
+        "action": {
+            "type": "command",
+            "agent_id": None,
+            "session_behavior": None,
+            "session_id": None,
+        },
+        "effective": {
+            "type": "command",
+            "agent_id": "main",
+            "session_behavior": "active",
+            "session_id": None,
+        },
         "problem": None,
     }
     assert status["limits"] == {

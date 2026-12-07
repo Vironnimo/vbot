@@ -47,8 +47,11 @@ from desktop.wakeword.engine import (
     WakewordModelDescriptor,
     WakewordModelError,
 )
-from desktop.wakeword.readiness import ReadinessResult, ReadinessWorker
-from desktop.wakeword.server_client import ERROR_TARGET_AGENT_UNAVAILABLE
+from desktop.wakeword.readiness import ReadinessResult, ReadinessWorker, fixed_session
+from desktop.wakeword.server_client import (
+    ERROR_FIXED_SESSION_UNAVAILABLE,
+    ERROR_TARGET_AGENT_UNAVAILABLE,
+)
 
 if TYPE_CHECKING:
     from desktop.speech.capture import CaptureStatus
@@ -738,6 +741,7 @@ class VoiceController:
                     model_id=model_id,
                     agent_id=action.agent_id,
                     session_behavior=action.session_behavior or "active",
+                    session_id=action.session_id,
                 )
                 self._recording = recording
                 self._emit_recording_locked(voice.EVENT_RECORDING_STARTED, recording)
@@ -833,6 +837,7 @@ class VoiceController:
                     model_id=recording.model_id,
                     agent_id=recording.agent_id,
                     session_behavior=recording.session_behavior,
+                    session_id=recording.session_id,
                     wav=result.wav,
                 )
             # Submit before another detection can start its recording: the
@@ -873,6 +878,10 @@ class VoiceController:
             )
             if outcome.error_code == ERROR_TARGET_AGENT_UNAVAILABLE and outcome.agent_id:
                 self._readiness.agent_problems[outcome.agent_id] = outcome.error_code
+            elif outcome.error_code == ERROR_FIXED_SESSION_UNAVAILABLE and self._session:
+                # The Session went away after the last check: check again, so
+                # the phrase shows the problem before the next recording.
+                self._request_readiness_locked(self._session)
             self._commit_locked()
 
     # -- Readiness -----------------------------------------------------------
@@ -882,7 +891,11 @@ class VoiceController:
             return voice.ERROR_MISSING_TARGET_AGENT
         if self._readiness.speech_problem is not None:
             return self._readiness.speech_problem
-        return self._readiness.agent_problems.get(action.agent_id)
+        agent_problem = self._readiness.agent_problems.get(action.agent_id)
+        if agent_problem is not None:
+            return agent_problem
+        key = fixed_session(action)
+        return self._readiness.session_problems.get(key) if key is not None else None
 
     def _phrase_problem_locked(self, model_id: str) -> str | None:
         action = self._config.effective_action(model_id, self._server_url)
@@ -918,14 +931,19 @@ class VoiceController:
         with self._lock:
             if session.generation != self._generation:
                 return
-            if (result.speech_problem, result.agent_problems) != (
+            if (result.speech_problem, result.agent_problems, result.session_problems) != (
                 self._readiness.speech_problem,
                 self._readiness.agent_problems,
+                self._readiness.session_problems,
             ):
                 logger.info(
-                    "Voice readiness: speech_to_text=%s, agents=%s",
+                    "Voice readiness: speech_to_text=%s, agents=%s, fixed_sessions=%s",
                     result.speech_problem or "ready",
                     {agent: problem or "ready" for agent, problem in result.agent_problems.items()},
+                    {
+                        f"{agent}/{session_id}": problem or "ready"
+                        for (agent, session_id), problem in result.session_problems.items()
+                    },
                 )
             self._readiness = result
             self._readiness_checked_at = self._clock()
@@ -944,7 +962,7 @@ class VoiceController:
             action = self._config.effective_action(model_id, self._server_url)
             agent_id = action.agent_id if isinstance(action, CommandAction) else None
             recording = voice._Recording(
-                f"c{next(self._command_ids)}", model_id, agent_id, "active"
+                f"c{next(self._command_ids)}", model_id, agent_id, "active", None
             )
             self._emit_locked(voice.EVENT_DETECTED, model_id=model_id)
             self._recording = recording
@@ -1025,6 +1043,8 @@ class VoiceController:
             },
             "default_agent_id": base["default_agent_id"],
             "default_session_behavior": base["default_session_behavior"],
+            "default_session_id": base["default_session_id"],
+            "session_behaviors": base["session_behaviors"],
             "phrases": phrases,
             "selected_phrases": base["selected_phrases"],
             "model_download": dict(self._model_download)

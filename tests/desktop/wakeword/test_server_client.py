@@ -146,9 +146,38 @@ def test_active_session_rejects_a_malformed_session_list(make_client: Callable[.
     assert raised.value.error_code == "session_resolution_failed"
 
 
-def test_resolve_session_rejects_an_unknown_behavior(make_client: Callable[..., Any]) -> None:
+def test_fixed_session_is_used_once_the_server_finds_it(make_client: Callable[..., Any]) -> None:
+    server = ScriptedServer(connect_error(), rpc_ok({"session": {"id": "pinned"}}))
+
+    assert make_client(server).resolve_session("main", "fixed", "pinned") == "pinned"
+    assert server.rpc_calls == [("session.get", {"agent_id": "main", "session_id": "pinned"})] * 2
+
+
+@pytest.mark.parametrize(
+    ("reply", "error_code"),
+    [
+        (rpc_ok({"session": None}), "fixed_session_unavailable"),
+        (rpc_error("agent_not_found"), "target_agent_unavailable"),
+    ],
+)
+def test_a_missing_fixed_session_is_never_replaced(
+    make_client: Callable[..., Any], reply: Reply, error_code: str
+) -> None:
+    server = ScriptedServer(reply)
+
+    with pytest.raises(SpeechServerRejected) as raised:
+        make_client(server).resolve_session("main", "fixed", "gone")
+
+    assert raised.value.error_code == error_code
+    assert len(server.requests) == 1
+
+
+@pytest.mark.parametrize(("behavior", "session_id"), [("later", None), ("fixed", None)])
+def test_resolve_session_rejects_an_invalid_choice(
+    make_client: Callable[..., Any], behavior: str, session_id: str | None
+) -> None:
     with pytest.raises(ValueError):
-        make_client(ScriptedServer()).resolve_session("main", "later")
+        make_client(ScriptedServer()).resolve_session("main", behavior, session_id)
 
 
 def test_reads_retry_retryable_statuses(make_client: Callable[..., Any]) -> None:

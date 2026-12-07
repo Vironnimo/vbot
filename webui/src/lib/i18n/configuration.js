@@ -1382,6 +1382,7 @@ export default Object.freeze({
   'settings.voice.agentUnavailable': 'Not on this server',
   'settings.voice.phraseSession': 'Session',
   'settings.voice.phraseSessionAria': 'Session for {name}',
+  'settings.voice.phraseFixedSessionAria': 'Fixed Session for {name}',
   'settings.voice.calibrate': 'Tune sensitivity',
   'settings.voice.calibrateAria': 'Tune sensitivity for {name}',
   'settings.voice.defaultAgent': 'Default Agent',
@@ -1392,7 +1393,9 @@ export default Object.freeze({
   'settings.voice.noDefaultAgent': 'None',
   'settings.voice.defaultSession': 'Default Session behavior',
   'settings.voice.defaultSessionHelp':
-    'Whether spoken commands continue the Agent’s active Session or start a new one each time, unless a phrase chooses otherwise.',
+    'Whether spoken commands continue the Agent’s active Session, start a new one each time or always go to one Session you select, unless a phrase chooses otherwise.',
+  'settings.voice.fixedSessionNeedsAgent':
+    'Choose an Agent first; its Sessions are listed here.',
   'settings.voice.activeMicrophone': 'Microphone in use',
   'settings.voice.echoOff': 'Off',
   'settings.voice.echoOffDetail':

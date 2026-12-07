@@ -339,6 +339,7 @@ class Command:
     model_id: str
     agent_id: str
     session_behavior: str
+    session_id: str | None
     wav: bytes
 
 
@@ -498,7 +499,9 @@ class CommandPipeline:
                     return outcome(EVENT_CANCELLED)
                 return transcript
             self._on_stage(command.command_id, STAGE_SENDING)
-            target = self._client.resolve_session(command.agent_id, command.session_behavior)
+            target = self._client.resolve_session(
+                command.agent_id, command.session_behavior, command.session_id
+            )
             result = self._client.try_wakeword_command(command.agent_id, target, transcript)
             if result is not None:
                 logger.log(

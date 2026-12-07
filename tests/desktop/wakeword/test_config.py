@@ -163,6 +163,12 @@ def test_parse_keeps_valid_profile_fields_next_to_malformed_ones() -> None:
                         "custom/0": {"type": "command", "agent_id": 7},
                         "custom/1": {"type": "command"},
                         "custom/2": "live_voice",
+                        "custom/3": {"type": "command", "session_behavior": "fixed"},
+                        "custom/4": {
+                            "type": "command",
+                            "session_behavior": "new",
+                            "session_id": "s",
+                        },
                     },
                 },
                 "http://other:8421": ["not", "a", "profile"],
@@ -177,9 +183,18 @@ def test_parse_keeps_valid_profile_fields_next_to_malformed_ones() -> None:
             phrase_actions={
                 "builtin/hey_jarvis": LiveVoiceAction("toggle"),
                 "custom/1": CommandAction(),
+                "custom/4": CommandAction(session_behavior="new"),
             }
         )
     }
+
+
+def test_a_fixed_default_without_its_session_falls_back_to_active() -> None:
+    config = parse_voice_config(
+        {"server_profiles": {SERVER: {"target_agent_id": "main", "session_behavior": "fixed"}}}
+    )
+
+    assert config.profile_for(SERVER) == ServerVoiceProfile(default_agent_id="main")
 
 
 def test_parse_merges_loopback_aliases_and_prefers_the_canonical_spelling() -> None:
@@ -253,6 +268,43 @@ def test_effective_action_falls_back_to_profile_defaults() -> None:
     assert config.effective_action("builtin/hey_nabu", "http://localhost:8421") == (
         LiveVoiceAction("start")
     )
+
+
+def test_effective_action_takes_a_fixed_session_with_its_behavior() -> None:
+    config = parse_voice_config(
+        {
+            "server_profiles": {
+                SERVER: {
+                    "target_agent_id": "main",
+                    "session_behavior": "fixed",
+                    "session_id": "ses_main",
+                    "phrase_actions": {
+                        "builtin/hey_jarvis": {"type": "command", "agent_id": "coder"},
+                        "builtin/alexa": {
+                            "type": "command",
+                            "agent_id": "coder",
+                            "session_behavior": "fixed",
+                            "session_id": "ses_coder",
+                        },
+                        "custom/0": {"type": "command", "session_behavior": "new"},
+                    },
+                }
+            }
+        }
+    )
+
+    assert config.effective_action("builtin/okay_nabu", SERVER) == CommandAction(
+        "main", "fixed", "ses_main"
+    )
+    # An inherited fixed Session stays the default's, also for another Agent:
+    # the readiness check reports that this Agent has no such Session.
+    assert config.effective_action("builtin/hey_jarvis", SERVER) == CommandAction(
+        "coder", "fixed", "ses_main"
+    )
+    assert config.effective_action("builtin/alexa", SERVER) == CommandAction(
+        "coder", "fixed", "ses_coder"
+    )
+    assert config.effective_action("custom/0", SERVER) == CommandAction("main", "new")
 
 
 def test_effective_action_without_a_profile_is_an_untargeted_command() -> None:
@@ -368,6 +420,41 @@ def test_apply_changes_merges_sensitivities_and_phrase_actions() -> None:
     assert raw == before
 
 
+def test_apply_changes_writes_a_fixed_session_with_its_behavior() -> None:
+    fixed = _apply(
+        {},
+        {
+            "default_session_behavior": "fixed",
+            "default_session_id": "ses_main",
+            "phrase_actions": {
+                "builtin/alexa": {
+                    "type": "command",
+                    "session_behavior": "fixed",
+                    "session_id": "ses_alexa",
+                }
+            },
+        },
+    )
+
+    assert fixed["server_profiles"][SERVER] == {
+        "session_behavior": "fixed",
+        "session_id": "ses_main",
+        "phrase_actions": {
+            "builtin/alexa": {
+                "type": "command",
+                "session_behavior": "fixed",
+                "session_id": "ses_alexa",
+            }
+        },
+    }
+    # Another Session alone keeps the behavior; leaving it drops the Session.
+    moved = _apply(fixed, {"default_session_id": "ses_other"})
+    assert moved["server_profiles"][SERVER]["session_id"] == "ses_other"
+    left = _apply(moved, {"default_session_behavior": "new"})
+    assert left["server_profiles"][SERVER]["session_behavior"] == "new"
+    assert "session_id" not in left["server_profiles"][SERVER]
+
+
 def test_apply_changes_clears_the_default_agent() -> None:
     raw = {"server_profiles": {SERVER: {"target_agent_id": "main"}}}
 
@@ -416,6 +503,20 @@ def test_apply_changes_moves_an_alias_profile_to_the_canonical_key() -> None:
         ({"default_agent_id": ""}, "default_agent_id"),
         ({"default_session_behavior": None}, "default_session_behavior"),
         ({"default_session_behavior": "later"}, "default_session_behavior"),
+        ({"default_session_behavior": "fixed"}, "default_session_id"),
+        (
+            {"default_session_behavior": "fixed", "default_session_id": " "},
+            "default_session_id",
+        ),
+        ({"default_session_id": "ses_main"}, "default_session_id"),
+        (
+            {"phrase_actions": {"builtin/alexa": {"type": "command", "session_behavior": "fixed"}}},
+            "phrase_actions",
+        ),
+        (
+            {"phrase_actions": {"builtin/alexa": {"type": "command", "session_id": "ses_main"}}},
+            "phrase_actions",
+        ),
         ({"phrase_actions": []}, "phrase_actions"),
         ({"phrase_actions": {"builtin/unknown": {"type": "command"}}}, "phrase_actions"),
         ({"phrase_actions": {"builtin/alexa": {"type": "dance"}}}, "phrase_actions"),
@@ -673,7 +774,11 @@ def test_config_status_projects_phrases_actions_and_limits() -> None:
                 SERVER: {
                     "target_agent_id": "main",
                     "phrase_actions": {
-                        "custom/0": {"type": "command", "session_behavior": "new"},
+                        "custom/0": {
+                            "type": "command",
+                            "session_behavior": "fixed",
+                            "session_id": "ses_main",
+                        },
                         "builtin/okay_nabu": {"type": "live_voice"},
                     },
                 }
@@ -688,20 +793,42 @@ def test_config_status_projects_phrases_actions_and_limits() -> None:
         "enabled": True,
         "default_agent_id": "main",
         "default_session_behavior": "active",
+        "default_session_id": None,
+        "session_behaviors": ["active", "new", "fixed"],
         "phrases": [
             {
                 "model_id": "builtin/hey_nabu",
                 "label": "Hey Nabu",
                 "sensitivity": 0.55,
-                "action": {"type": "command", "agent_id": None, "session_behavior": None},
-                "effective": {"type": "command", "agent_id": "main", "session_behavior": "active"},
+                "action": {
+                    "type": "command",
+                    "agent_id": None,
+                    "session_behavior": None,
+                    "session_id": None,
+                },
+                "effective": {
+                    "type": "command",
+                    "agent_id": "main",
+                    "session_behavior": "active",
+                    "session_id": None,
+                },
             },
             {
                 "model_id": "custom/0",
                 "label": "custom/0",
                 "sensitivity": 0.5,
-                "action": {"type": "command", "agent_id": None, "session_behavior": "new"},
-                "effective": {"type": "command", "agent_id": "main", "session_behavior": "new"},
+                "action": {
+                    "type": "command",
+                    "agent_id": None,
+                    "session_behavior": "fixed",
+                    "session_id": "ses_main",
+                },
+                "effective": {
+                    "type": "command",
+                    "agent_id": "main",
+                    "session_behavior": "fixed",
+                    "session_id": "ses_main",
+                },
             },
             {
                 "model_id": "builtin/okay_nabu",

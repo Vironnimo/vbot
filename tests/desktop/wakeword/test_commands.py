@@ -406,12 +406,14 @@ class FakeClient:
             with self.lock:
                 self.transcribing -= 1
 
-    def resolve_session(self, agent_id: str, session_behavior: str) -> str:
+    def resolve_session(
+        self, agent_id: str, session_behavior: str, session_id: str | None = None
+    ) -> str:
         with self.lock:
             self.resolved.append(agent_id)
         if self.resolve_error is not None:
             raise self.resolve_error
-        return f"s-{agent_id}-{session_behavior}"
+        return session_id or f"s-{agent_id}-{session_behavior}"
 
     def try_wakeword_command(self, agent_id: str, session_id: str | None, text: str) -> None:
         with self.lock:
@@ -439,7 +441,7 @@ class PipelineHarness:
 
 
 def _command(command_id: str = "c1") -> Command:
-    return Command(command_id, "builtin/okay_nabu", "main", "continue", b"RIFF-audio")
+    return Command(command_id, "builtin/okay_nabu", "main", "continue", None, b"RIFF-audio")
 
 
 @pytest.fixture
@@ -482,15 +484,29 @@ def test_a_command_is_transcribed_and_sent_to_its_session(
 
     assert rig.pipeline.submit(_command())
     wait_until(lambda: bool(rig.outcomes))
+    # A fixed Session reaches the Session resolution with its id.
+    assert rig.pipeline.submit(
+        replace(_command("c2"), session_behavior="fixed", session_id="ses_fixed")
+    )
+    wait_until(lambda: len(rig.outcomes) == 2)
 
-    assert rig.stages == [("c1", "transcribing"), ("c1", "sending")]
-    assert rig.client.uploads == [b"RIFF-audio"]
-    assert rig.client.sent == [("main", "s-main-continue", "turn on the lights")]
+    assert rig.stages == [
+        ("c1", "transcribing"),
+        ("c1", "sending"),
+        ("c2", "transcribing"),
+        ("c2", "sending"),
+    ]
+    assert rig.client.uploads == [b"RIFF-audio", b"RIFF-audio"]
+    assert rig.client.sent == [
+        ("main", "s-main-continue", "turn on the lights"),
+        ("main", "ses_fixed", "turn on the lights"),
+    ]
     assert rig.client.checked == rig.client.sent
     assert rig.outcomes == [
         CommandOutcome(
             "c1", "builtin/okay_nabu", "sent", agent_id="main", session_id="s-main-continue"
-        )
+        ),
+        CommandOutcome("c2", "builtin/okay_nabu", "sent", agent_id="main", session_id="ses_fixed"),
     ]
 
 

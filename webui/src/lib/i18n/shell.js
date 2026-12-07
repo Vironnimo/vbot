@@ -300,6 +300,8 @@ export default Object.freeze({
     'Configure a Speech-to-text Model under Settings → Voice to send voice commands.',
   'settings.voice.error.stackUnavailable':
     'The Desktop Voice components are unavailable. Install the desktop Voice dependencies and restart vBot.',
+  'settings.voice.error.fixedSessionUnavailable':
+    'The fixed Session no longer exists for this Agent. Select another Session.',
   'settings.voice.error.targetUnavailable':
     'The chosen Agent no longer exists on this server. Choose another Agent.',
   'settings.voice.error.unknown':

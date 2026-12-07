@@ -10,6 +10,7 @@
   import Badge from '../ui/Badge.svelte';
   import Button from '../ui/Button.svelte';
   import Dropdown from '../Dropdown.svelte';
+  import SessionPicker from '../sessions/SessionPicker.svelte';
   import { errorMessage } from './voiceLabels.js';
   import {
     ACTION_CHOICE_COMMAND,
@@ -40,9 +41,12 @@
     agentOptions = [],
     // What a phrase without an Agent or Session behavior of its own uses: the
     // server's default Agent (null when none is set) and the default Session
-    // behavior. Their options show as "(default)".
+    // behavior with its fixed Session. Their options show as "(default)".
     defaultAgentId = null,
     defaultSessionBehavior = 'active',
+    defaultSessionId = null,
+    // The Desktop can send commands to a fixed Session.
+    fixedSessionSupported = false,
     // Problem code the Desktop reports for this phrase.
     problem = null,
     // Labels of active phrases that can fire on the same words but do
@@ -114,6 +118,13 @@
       label: t('settings.voice.sessionBehaviorNew'),
     },
   ];
+  const FIXED_SESSION_OPTION = {
+    value: 'fixed',
+    label: t('sessionPicker.choice'),
+  };
+  // "Fixed Session" chosen while no Session is picked yet: nothing is saved
+  // until one is.
+  let fixedPending = $state(false);
 
   let sliderId = $derived(`voice-sensitivity-${model.id}`);
   let minSensitivity = $derived(limits?.min_sensitivity ?? null);
@@ -129,15 +140,32 @@
   let actionChoice = $derived(voiceActionChoice(action));
   let command = $derived(actionChoice === ACTION_CHOICE_COMMAND);
   let sessionChoices = $derived(
-    markDefaultOption(SESSION_OPTIONS, {
-      defaultValue: defaultSessionBehavior,
-    }),
+    markDefaultOption(
+      fixedSessionSupported
+        ? [...SESSION_OPTIONS, FIXED_SESSION_OPTION]
+        : SESSION_OPTIONS,
+      { defaultValue: defaultSessionBehavior },
+    ),
   );
+  let ownSessionBehavior = $derived(action?.session_behavior ?? null);
+  let pending = $derived(fixedPending && ownSessionBehavior !== 'fixed');
   let sessionValue = $derived(
-    defaultChoiceValue(action?.session_behavior, {
-      defaultValue: defaultSessionBehavior,
-    }),
+    pending
+      ? 'fixed'
+      : defaultChoiceValue(ownSessionBehavior, {
+          defaultValue: defaultSessionBehavior,
+        }),
   );
+  // The fixed Session this phrase sends to: its own, else the default's.
+  let fixedSession = $derived.by(() => {
+    if (pending) return { show: true, id: null };
+    if (ownSessionBehavior === 'fixed')
+      return { show: true, id: action.session_id };
+    if (!ownSessionBehavior && defaultSessionBehavior === 'fixed')
+      return { show: true, id: defaultSessionId };
+    return { show: false, id: null };
+  });
+  let sessionAgentId = $derived(action?.agent_id || defaultAgentId || '');
   let agentChoices = $derived([
     ...markDefaultOption(agentOptions, {
       defaultValue: defaultAgentId,
@@ -172,10 +200,29 @@
   }
 
   function changeSession(behavior) {
+    if (behavior === 'fixed') {
+      fixedPending = ownSessionBehavior !== 'fixed';
+      return;
+    }
+    fixedPending = false;
     onActionChange({
       ...action,
       type: 'command',
       session_behavior: behavior || null,
+      session_id: null,
+    });
+  }
+
+  function pickSession(sessionId) {
+    fixedPending = false;
+    // Picking the default's own Session follows the default again.
+    const followsDefault =
+      defaultSessionBehavior === 'fixed' && sessionId === defaultSessionId;
+    onActionChange({
+      ...action,
+      type: 'command',
+      session_behavior: followsDefault ? null : 'fixed',
+      session_id: followsDefault ? null : sessionId,
     });
   }
 
@@ -316,6 +363,21 @@
               disabled={routingDisabled}
             />
           </div>
+          {#if fixedSession.show}
+            <div class="voice-model-card__action">
+              <span aria-hidden="true">{t('sessionPicker.label')}</span>
+              <SessionPicker
+                id={`${uid}-fixed-session`}
+                agentId={sessionAgentId}
+                value={fixedSession.id}
+                disabled={routingDisabled}
+                ariaLabel={t('settings.voice.phraseFixedSessionAria', {
+                  name: model.label,
+                })}
+                onValueChange={pickSession}
+              />
+            </div>
+          {/if}
         {/if}
       </div>
 

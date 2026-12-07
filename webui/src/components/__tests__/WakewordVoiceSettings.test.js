@@ -28,7 +28,13 @@ vi.mock('$lib/desktopBridge.js', async (importOriginal) => ({
   restartVoiceCalibration: vi.fn(),
   stopVoiceCalibration: vi.fn(),
 }));
+vi.mock('$lib/api.js', async (importOriginal) => ({
+  ...(await importOriginal()),
+  listSessions: vi.fn(),
+  getSession: vi.fn(),
+}));
 const desktopBridge = await import('$lib/desktopBridge.js');
+const api = await import('$lib/api.js');
 const { default: WakewordVoiceSettings } =
   await import('../WakewordVoiceSettings.svelte');
 
@@ -54,6 +60,11 @@ const DEFAULT_COMMAND = {
   agent_id: null,
   session_behavior: null,
 };
+const SESSIONS = [
+  { id: 'ses-notes', auto_title: 'Morning notes' },
+  { id: 'ses-lights', auto_title: 'Lights' },
+];
+const WITH_FIXED_SESSIONS = { session_behaviors: ['active', 'new', 'fixed'] };
 
 function phrase(modelId, overrides = {}) {
   const action = overrides.action ?? DEFAULT_COMMAND;
@@ -143,6 +154,10 @@ function applyChanges(status, changes) {
         : status.default_agent_id,
     default_session_behavior:
       changes.default_session_behavior ?? status.default_session_behavior,
+    default_session_id:
+      'default_session_behavior' in changes
+        ? (changes.default_session_id ?? null)
+        : status.default_session_id,
   };
 }
 
@@ -178,6 +193,13 @@ describe('WakewordVoiceSettings', () => {
       error_code: null,
     }));
     desktopBridge.deleteWakewordModel.mockResolvedValue({ deleted: true });
+    api.listSessions.mockResolvedValue({
+      sessions: SESSIONS,
+      next_cursor: null,
+    });
+    api.getSession.mockImplementation(async (_agentId, sessionId) => ({
+      session: SESSIONS.find((session) => session.id === sessionId) ?? null,
+    }));
     desktopBridge.retryVoice.mockResolvedValue(undefined);
     desktopBridge.stopVoiceCalibration.mockImplementation(async () => ({
       ...owner.status,
@@ -458,6 +480,50 @@ describe('WakewordVoiceSettings', () => {
       });
     });
 
+    it('sends a phrase to its own fixed Session', async () => {
+      await mountPanel({
+        status: voiceStatus({
+          ...WITH_FIXED_SESSIONS,
+          default_session_behavior: 'fixed',
+          default_session_id: 'ses-notes',
+        }),
+      });
+      const calls = desktopBridge.updateVoiceConfig.mock.calls.length;
+      const fixedDefault = t('common.defaultOption', {
+        label: t('sessionPicker.choice'),
+      });
+
+      // The phrase follows the default's fixed Session until it picks another.
+      expect(buttonByLabel('Session for Okay Nabu').textContent).toContain(
+        fixedDefault,
+      );
+      await waitForCondition(() =>
+        buttonByLabel('Fixed Session for Okay Nabu').textContent.includes(
+          'Morning notes',
+        ),
+      );
+      await pickSession(buttonByLabel('Fixed Session for Okay Nabu'), 'Lights');
+      expect(desktopBridge.updateVoiceConfig).toHaveBeenLastCalledWith({
+        phrase_actions: {
+          [NABU]: {
+            type: 'command',
+            session_behavior: 'fixed',
+            session_id: 'ses-lights',
+          },
+        },
+      });
+
+      // Picking the default's Session follows the default again.
+      await pickSession(
+        buttonByLabel('Fixed Session for Okay Nabu'),
+        'Morning notes',
+      );
+      expect(desktopBridge.updateVoiceConfig).toHaveBeenLastCalledWith({
+        phrase_actions: { [NABU]: null },
+      });
+      expect(desktopBridge.updateVoiceConfig).toHaveBeenCalledTimes(calls + 2);
+    });
+
     it('lets an active phrase whose model is gone be removed even when it is the last one', async () => {
       const GONE = 'custom/gone';
       await mountPanel({
@@ -614,6 +680,42 @@ describe('WakewordVoiceSettings', () => {
       expect(desktopBridge.updateVoiceConfig).toHaveBeenLastCalledWith({
         default_agent_id: null,
       });
+    });
+
+    it('saves a fixed default Session only once one is picked', async () => {
+      await mountPanel();
+
+      // A Desktop that names no fixed Session behavior does not offer it.
+      buttonByLabel('Default Session behavior').click();
+      flushSync();
+      expect(option(t('sessionPicker.choice'))).toBeUndefined();
+      document.body.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+      owner.status = voiceStatus({ sequence: 2, ...WITH_FIXED_SESSIONS });
+      await settle();
+
+      await choose('Default Session behavior', t('sessionPicker.choice'));
+      expect(desktopBridge.updateVoiceConfig).not.toHaveBeenCalled();
+      await pickSession('voice-default-fixed-session', 'Lights');
+
+      expect(api.listSessions).toHaveBeenCalledWith(
+        'main',
+        expect.objectContaining({ limit: 100 }),
+      );
+      expect(desktopBridge.updateVoiceConfig).toHaveBeenLastCalledWith({
+        default_session_behavior: 'fixed',
+        default_session_id: 'ses-lights',
+      });
+
+      await choose(
+        'Default Session behavior',
+        t('settings.voice.sessionBehaviorNew'),
+      );
+      expect(desktopBridge.updateVoiceConfig).toHaveBeenLastCalledWith({
+        default_session_behavior: 'new',
+      });
+      expect(document.getElementById('voice-default-fixed-session')).toBeNull();
     });
 
     it('shows the microphone the running capture uses', async () => {
@@ -1174,6 +1276,24 @@ function setSlider(modelId, value) {
   input.value = value;
   input.dispatchEvent(new Event('input', { bubbles: true }));
   input.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
+// Opens the Session picker (its id or trigger) and picks the Session titled so.
+async function pickSession(trigger, title) {
+  const button =
+    typeof trigger === 'string' ? document.getElementById(trigger) : trigger;
+  await waitForCondition(() => !button.disabled);
+  button.click();
+  flushSync();
+  await waitForCondition(() =>
+    [...document.querySelectorAll('[role="option"]')].some((item) =>
+      item.textContent.trim().startsWith(title),
+    ),
+  );
+  [...document.querySelectorAll('[role="option"]')]
+    .find((item) => item.textContent.trim().startsWith(title))
+    .click();
+  await settle();
 }
 
 async function settle() {
