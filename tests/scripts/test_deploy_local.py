@@ -7,6 +7,7 @@ from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -52,6 +53,7 @@ def test_deploy_exports_the_selected_commit_when_head_advances(
         pytest.param(1, 1, False, 0, True, True, id="successful-update-with-locked-cache"),
         pytest.param(1, 1, False, "preflight", True, False, id="preflight-failed"),
         pytest.param(1, 1, False, "spawn", True, False, id="updater-could-not-start"),
+        pytest.param(1, 1, False, "handoff", True, False, id="handoff-write-failed"),
         pytest.param(1, 1, False, "wait", True, False, id="updater-outcome-unknown"),
         pytest.param(1, 1, False, "rejected", True, False, id="uninstall-after-rejected-update"),
         pytest.param(1, 1, False, "terminal", True, False, id="uninstall-after-terminal-update"),
@@ -202,17 +204,30 @@ def test_deploy_builds_and_passes_the_package_the_installed_updater_supports(
 
         monkeypatch.setattr(deploy_local, "remove_tree", remove)
 
+    if update_result == "handoff":
+
+        def fail_handoff(path: Path, value: dict[str, Any]) -> None:
+            if value.get("returned") is False:
+                raise PermissionError("handoff write failed")
+            write_json(path, value)
+
+        monkeypatch.setattr(deploy_local, "write_json", fail_handoff)
+
     if isinstance(update_result, str):
-        if update_result in {"preflight", "spawn", "spawn-retry", "wait"}:
+        if update_result in {"preflight", "spawn", "spawn-retry", "wait", "handoff"}:
             error_type = (
-                deploy_local.DeployError if update_result in {"spawn", "spawn-retry"} else OSError
+                deploy_local.DeployError
+                if update_result in {"spawn", "spawn-retry", "handoff"}
+                else OSError
             )
-            with pytest.raises(error_type):
+            with pytest.raises(error_type) as raised:
                 deploy_local.deploy(install.root, keep_build=False)
         else:
             assert deploy_local.deploy(install.root, keep_build=False) == 1
         (failed_build,) = (work / "builds").iterdir()
-        assert bool(archives) is (update_result != "preflight")
+        if update_result == "handoff":
+            assert str(failed_build / "update.json") in str(raised.value)
+        assert bool(archives) is (update_result not in {"handoff", "preflight"})
         assert {file.name for file in (failed_build / "build" / "artifacts").iterdir()} == produced
         retried = update_result in {"terminal-retry", "spawn-retry"}
         if retried:
@@ -292,6 +307,9 @@ def test_deploy_prunes_only_expired_builds_that_can_be_discarded(
     settled = cached_build(builds / f"{revision[:12]}-settled", submitted=True)
     pending = cached_build(builds / f"{revision[:12]}-pending", submitted=True)
     unknown = cached_build(builds / f"{revision[:12]}-unknown", submitted=True)
+    orphan = cached_build(builds / f"{revision[:12]}-orphan")
+    write_json(orphan / "update.json", {"install": str(tmp_path / "removed"), "settled": False})
+    os.utime(orphan, (expired, expired))
     active = cached_build(builds / f"{revision[:12]}-active")
     recent = cached_build(builds / f"{revision[:12]}-recent", modified=now)
     kept = cached_build(work / "kept" / f"{revision[:12]}-kept")
@@ -307,6 +325,7 @@ def test_deploy_prunes_only_expired_builds_that_can_be_discarded(
     with exclusive(active, "build"):
         os.utime(active, (expired, expired))
         assert deploy_local.deploy(install.root, keep_build=False) == 0
+    assert not orphan.exists()
     assert not stale.exists()
     assert not settled.exists()
     assert all(path.is_dir() for path in (pending, unknown, active, recent, kept, legacy, cache))

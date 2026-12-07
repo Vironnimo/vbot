@@ -200,8 +200,14 @@ def _cached_handoff_may_be_pending(work: Path) -> bool:
         raise DeployError("invalid installation path in the cached update record")
     root = Path(install_path)
     settled = record.get("settled") is True
-    if settled and not exists_strict(contained(root, "application.json"), follow_symlinks=False):
-        return False
+    if not exists_strict(contained(root, "application.json"), follow_symlinks=False):
+        # Uninstall can leave the root and an empty operations directory. A
+        # surviving operation record still needs the installation to interpret it.
+        directory = contained(root, "operations")
+        try:
+            return any(path.match("*.json") for path in directory.iterdir())
+        except FileNotFoundError:
+            return False
     # A retry may have used this ZIP after the original launch settled.
     install = load_installation(root)
     return _package_may_be_needed(install, work, returned=settled or record.get("returned") is True)
@@ -248,10 +254,15 @@ def _run_update(install: Installation, archive: Path, *, handoff: Path | None) -
     # Outside the checkout, so its development defaults never reach the installation.
     cwd = Path.home()
     record = {"install": str(install.root), "returned": False}
-    try:
-        # Publish before spawning because the updater can outlive this process.
-        if handoff is not None:
+    # Publish before spawning because the updater can outlive this process.
+    if handoff is not None:
+        try:
             write_json(handoff, record)
+        except OSError as error:
+            raise DeployError(
+                f"could not record the update handoff at {handoff}: {error}"
+            ) from error
+    try:
         process = subprocess.Popen(command, cwd=cwd, env=env)
     except OSError as error:
         if handoff is not None:
