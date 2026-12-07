@@ -75,7 +75,12 @@ API 43 accepts `constraints=("local_working_directory",)` on `api.register_tool`
 
 A single string in `constraints` names one constraint. Use a tuple or list for compatibility with early API 43-45 builds that incorrectly split a string into characters.
 
-API 42 adds `host.catalog()["agent_defaults"]`: the Tool access (`tool_access`) and Skills (`allowed_skills`) an Agent inherits from the shared defaults while it sets none itself, read when you call it. Use it where an Agent-like record that sets no Tools or Skills of its own is resolved, such as when a participant's Session is created; do not copy it into the record, so later changes to the shared defaults reach it. An Identity Agent created without `tool_access` and `allowed_skills` already inherits them.
+API 42 adds `agent_defaults` to the result of `await host.catalog()`.
+Use `tool_access` and `allowed_skills` as starting selections for records
+your Extension owns and persist the selections with each record. When an
+Extension creates an Identity Agent without these fields, the Agent store
+fills them from the creation template. `thinking_effort` reports the live
+shared default.
 
 API 41 adds `host.protected_data` to seal and open opaque bytes by Extension and record identity. Call these blocking methods on a worker and seal before opening a write transaction. A cached Computer capability checks the current Extension registration on use. `write_profile_assignment` coordinates Extension-owned Permission Profile assignments with profile deletion.
 
