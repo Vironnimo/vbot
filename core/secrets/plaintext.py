@@ -105,6 +105,8 @@ from core.utils.timestamps import utc_now_timestamp
 
 _LOGGER = get_logger("secrets")
 
+type _PurgeSource = Literal["configuration_backups", "data_snapshots", "document_quarantine"]
+
 
 @dataclass(frozen=True)
 class PlaintextImport:
@@ -134,7 +136,10 @@ class PlaintextRetirement:
     snapshot_copies: int = 0
     #: Plaintext copies deleted from the JSON document quarantine.
     quarantine_copies: int = 0
+    #: Legacy result field covering all copy sources.
     backups_complete: bool = True
+    #: Sources whose cleanup could not be completed in this pass.
+    incomplete_purge_sources: tuple[_PurgeSource, ...] = ()
 
 
 @dataclass
@@ -152,7 +157,7 @@ class _Purge:
     backup_entries: int = 0
     snapshot_copies: int = 0
     quarantine_copies: int = 0
-    complete: bool = True
+    incomplete_sources: tuple[_PurgeSource, ...] = ()
 
 
 def import_plaintext_credentials(
@@ -345,9 +350,10 @@ def retire_plaintext_credentials(store: SecretStore) -> PlaintextRetirement | No
         deleted.append(path)
     _remove_empty_oauth_directory(data_dir)
     purge = _purge_copies(store)
+    backups_complete = not purge.incomplete_sources
     store.update(
         lambda transaction: transaction.set_import_record(
-            _narrowed_record(record, stay, retry_retiring, backups_pending=not purge.complete)
+            _narrowed_record(record, stay, retry_retiring, backups_pending=not backups_complete)
         )
     )
     result = PlaintextRetirement(
@@ -356,7 +362,8 @@ def retire_plaintext_credentials(store: SecretStore) -> PlaintextRetirement | No
         backup_entries=purge.backup_entries,
         snapshot_copies=purge.snapshot_copies,
         quarantine_copies=purge.quarantine_copies,
-        backups_complete=purge.complete,
+        backups_complete=backups_complete,
+        incomplete_purge_sources=purge.incomplete_sources,
     )
     if deleted or purge.backup_entries or purge.snapshot_copies or purge.quarantine_copies:
         _LOGGER.info(
@@ -552,38 +559,37 @@ def _purge_copies(store: SecretStore) -> _Purge:
         remove_retired_document_copies,
     )
 
-    complete = True
+    incomplete_sources: list[_PurgeSource] = []
 
     @contextmanager
-    def attempt(source: str) -> Iterator[None]:
-        nonlocal complete
+    def attempt(source: _PurgeSource) -> Iterator[None]:
         try:
             yield
         except (DatabaseError, OSError) as exc:
-            complete = False
+            incomplete_sources.append(source)
             _LOGGER.warning(
                 "Could not finish purging plaintext credential copies from %s; "
                 "the next start tries again: %s",
-                source,
+                source.replace("_", " "),
                 exc,
             )
 
     data_dir = store.data_dir
     backup_entries = copies = quarantined = 0
-    with attempt("configuration backups"):
+    with attempt("configuration_backups"):
         purge = purge_config_backup_files(data_dir, PLAINTEXT_CREDENTIAL_PATTERNS)
         backup_entries = purge.removed_entries
         if not purge.complete:
-            complete = False
+            incomplete_sources.append("configuration_backups")
             _LOGGER.warning(
-                "Plaintext credential copies stay in configuration backups while a backup "
-                "manifest cannot be read; the next start tries again"
+                "Could not finish purging plaintext credential copies from configuration backups "
+                "because a backup manifest could not be read; the next start tries again"
             )
-    with attempt("data snapshots"):
+    with attempt("data_snapshots"):
         copies = remove_retired_document_copies(data_dir, (OAUTH_TOKEN_PATTERN,))
-    with attempt("the document quarantine"):
+    with attempt("document_quarantine"):
         quarantined = _purge_quarantined_copies(store)
-    return _Purge(backup_entries, copies, quarantined, complete)
+    return _Purge(backup_entries, copies, quarantined, tuple(incomplete_sources))
 
 
 def _purge_quarantined_copies(store: SecretStore) -> int:

@@ -294,6 +294,7 @@ def test_retiring_deletes_only_unchanged_imported_files_and_their_backup_copies(
     assert retired.deleted == (".env", TOKEN)
     assert dict(retired.kept) == {"oauth/openai-codex.json": "changed after the import"}
     assert (retired.backup_entries, retired.backups_complete) == (3, private is None)
+    assert retired.incomplete_purge_sources == (("data_snapshots",) if private else ())
     assert retired.quarantine_copies == 1
     assert not published.exists()
     assert not env.exists() and not token.exists() and changed.exists()

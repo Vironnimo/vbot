@@ -738,15 +738,29 @@ def data_store_secrets_convert(instance: ServerInstance, confirm: bool) -> Comma
             if retired.deleted:
                 parts.append("deleted " + ", ".join(retired.deleted))
             parts.extend(f"{path} kept: {reason}" for path, reason in sorted(retired.kept.items()))
-            if retired.backup_entries or retired.snapshot_copies or retired.quarantine_copies:
-                parts.append(
-                    f"purged {retired.backup_entries} configuration-backup entries, "
-                    f"{retired.snapshot_copies} data-snapshot copies and "
-                    f"{retired.quarantine_copies} quarantined copies"
+            counts = (
+                (
+                    retired.backup_entries,
+                    "configuration-backup entry",
+                    "configuration-backup entries",
+                ),
+                (retired.snapshot_copies, "data-snapshot copy", "data-snapshot copies"),
+                (retired.quarantine_copies, "quarantined copy", "quarantined copies"),
+            )
+            purged = [
+                f"{count} {singular if count == 1 else plural}"
+                for count, singular, plural in counts
+                if count
+            ]
+            if purged:
+                parts.append("purged " + ", ".join(purged))
+            if retired.incomplete_purge_sources:
+                sources = ", ".join(
+                    source.replace("_", " ") for source in retired.incomplete_purge_sources
                 )
-            if not retired.backups_complete:
                 parts.append(
-                    "some configuration-backup copies remain until a later start purges them"
+                    f"plaintext credential copy cleanup was incomplete for {sources}. "
+                    "vBot retries on normal server startup"
                 )
         return "; ".join(parts) or "nothing changed", {
             "imported": asdict(imported) if imported is not None else None,
