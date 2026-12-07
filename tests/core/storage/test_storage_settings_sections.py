@@ -52,7 +52,11 @@ Read = Callable[[StorageManager], Any]
 def _read_server(storage: StorageManager) -> dict[str, Any]:
     """The public ``server`` section persists as flat top-level keys."""
     settings = storage.load_settings()
-    return {"keep_awake": settings["keep_awake"], "timezone": settings["timezone"]}
+    return {
+        "keep_awake": settings["keep_awake"],
+        "resume_interrupted_runs": settings.get("resume_interrupted_runs", True),
+        "timezone": settings["timezone"],
+    }
 
 
 # (accessor, an invalid persisted section, the accessor's defaults)
@@ -393,16 +397,16 @@ SECTION_UPDATES: dict[str, tuple[dict[str, Any], dict[str, Any], Read, Any]] = {
         {"retention_days": None},
     ),
     "server-keeps-unmentioned-flat-key": (
-        {"keep_awake": True},
+        {"keep_awake": True, "resume_interrupted_runs": False},
         {"server": {"timezone": "America/New_York"}},
         _read_server,
-        {"keep_awake": True, "timezone": "America/New_York"},
+        {"keep_awake": True, "resume_interrupted_runs": False, "timezone": "America/New_York"},
     ),
     "server-disable-overrides-stored-value": (
         {"keep_awake": True, "timezone": "Europe/Berlin"},
         {"server": {"keep_awake": False}},
         _read_server,
-        {"keep_awake": False, "timezone": "Europe/Berlin"},
+        {"keep_awake": False, "resume_interrupted_runs": True, "timezone": "Europe/Berlin"},
     ),
     "extensions-deduplicate-disabled": (
         {},
