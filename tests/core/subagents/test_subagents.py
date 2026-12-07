@@ -1008,6 +1008,7 @@ async def test_failure_preserves_complete_answers_before_the_latest_partial(
     assert body.index("Main report") < body.index("Unfinished follow-up")
     assert "Working" not in body
     assert f"Partial answer {partial.id}" in body
+    assert "subagent action send" in body
 
 
 async def test_answer_names_the_work_the_subagent_still_runs(
@@ -1205,6 +1206,7 @@ async def test_background_tasks_lists_and_checks_the_whole_tree(
         (tests, "command", "running"),
     ]
     assert "parent_id" not in rows[0]
+    assert "last_turn" not in rows[0]
     assert (rows[1]["parent_id"], rows[1]["title"]) == (outer["id"], "Do inner")
     assert rows[2]["subagent"] == outer["id"]
     # Only a deeper Sub-Agent works, and its answer goes to its own Parent: no
@@ -1218,6 +1220,17 @@ async def test_background_tasks_lists_and_checks_the_whole_tree(
     assert deeper["data"]["next"].startswith(
         f"The Sub-Agent is working for your Sub-Agent {outer['id']}"
     )
+
+    # A Sub-Agent whose Run stopped on shutdown shows that outcome from durable history.
+    harness.loop.hold("cut-off")
+    cut_off = await harness.spawn("cut-off")
+    cut_off_run = next(run for run in harness.manager.active_runs() if run.work_id == cut_off["id"])
+    await harness.manager.cancel(cut_off_run.id, reason="shutdown")
+    after_shutdown = await harness.background_tasks({"action": "list"})
+    cut_off_row = next(row for row in after_shutdown["data"]["tasks"] if row["id"] == cut_off["id"])
+    assert cut_off_row["status"] == "idle"
+    assert cut_off_row["last_turn"] == "stopped (vBot shut down)"
+    assert any("subagent action send" in note for note in after_shutdown["data"]["notes"])
 
 
 async def test_inspect_reports_the_work_a_subagent_still_runs(
@@ -1340,9 +1353,12 @@ async def test_cancel_stops_the_whole_tree_before_waiting_for_cleanup(
         [notice] = harness.triggers.to(harness.parent)
         if stop_source == "user":
             assert "Its turn was cancelled by the user." in notice.body
+            assert "Its Session keeps its history." in notice.body
+            assert "subagent action send" not in notice.body
             assert outer_run.cancel_initiator == inner_run.cancel_initiator == "user_stop_all"
         else:
             assert "Its turn was cancelled." in notice.body
+            assert "subagent action send" in notice.body
             assert "by the user" not in notice.body
             assert outer_run.cancel_reason == inner_run.cancel_reason == "extension_cancelled"
             assert outer_run.cancel_initiator == inner_run.cancel_initiator == "extension_stop_all"

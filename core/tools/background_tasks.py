@@ -119,6 +119,11 @@ _SUBAGENT_ROWS_SHOWN = 1_000
 _STOPPED_BY_YOU = "you stopped it."
 # Sub-Agent statuses whose answers are still to come.
 _WORKING = frozenset({"working", "queued"})
+_UNFINISHED_RUN_STATUSES = frozenset({"cancelled", "interrupted", "failed"})
+_LIST_RESUME_NOTE = (
+    "An idle Sub-Agent whose last turn stopped unfinished keeps its Session history; "
+    "send it a message with subagent action send to continue."
+)
 
 
 @dataclass(frozen=True)
@@ -193,7 +198,7 @@ class BackgroundTasksTool:
             return await self._output_page(context, task_id, arguments, tree)
         no_effect = arguments.get(NO_EFFECT_FIELDS) or {}
         if action == "list":
-            data = self._list(caller, tree)
+            data = self._list(caller, tree, can_send=context.can_call(SUBAGENT_TOOL_NAME))
             ignored = _no_effect_notes(no_effect, shown="list")
             if ignored:
                 data["notes"] = [*ignored, *data.get("notes", [])]
@@ -384,32 +389,36 @@ class BackgroundTasksTool:
 
     # list
 
-    def _list(self, caller: SessionAddress, tree: _Tree) -> JsonObject:
+    def _list(self, caller: SessionAddress, tree: _Tree, *, can_send: bool) -> JsonObject:
         reports = [r for r in self._commands.commands(tree.sessions) if tree.permits(r)]
-        rows = [
-            _subagent_fields(item, local_files=tree.ssh_host is None)
-            for item in tree.subagents[:_SUBAGENT_ROWS_SHOWN]
-        ]
+        shown = tree.subagents[:_SUBAGENT_ROWS_SHOWN]
+        rows = [_subagent_fields(item, local_files=tree.ssh_host is None) for item in shown]
         rows.extend(_command_row(report, tree.sessions[report.owner]) for report in reports)
         data: JsonObject = {"tasks": rows}
+        notes: list[str] = []
         if not rows:
-            data["notes"] = [
+            notes.append(
                 "You have no Sub-Agents, and no background commands ran in this Session or its "
                 "Sub-Agents in the last 30 minutes."
-            ]
-        elif any(item.answer_pending for item in tree.subagents) or any(
-            report.owner == caller and not report.ended for report in reports
-        ):
-            data["notes"] = [
-                "vBot sends you the answers addressed to you and the result of each of "
-                "your running commands as a new message; calling list again does not make them "
-                "finish faster."
-            ]
+            )
+        else:
+            if any(item.answer_pending for item in tree.subagents) or any(
+                report.owner == caller and not report.ended for report in reports
+            ):
+                notes.append(
+                    "vBot sends you the answers addressed to you and the result of each of "
+                    "your running commands as a new message; calling list again does not make them "
+                    "finish faster."
+                )
+            if can_send and any(_is_resumable_unfinished(item) for item in shown):
+                notes.append(_LIST_RESUME_NOTE)
         if len(tree.subagents) > _SUBAGENT_ROWS_SHOWN:
-            data.setdefault("notes", []).append(
+            notes.append(
                 f"Showing the first {_SUBAGENT_ROWS_SHOWN} of {len(tree.subagents)} Sub-Agents. "
                 "Use status with a Sub-Agent id from its run result to check it directly."
             )
+        if notes:
+            data["notes"] = notes
         return data
 
     # status
@@ -614,6 +623,8 @@ def _subagent_fields(
     if subagent.parent_id is not None:
         data["parent_id"] = subagent.parent_id
     data["status"] = subagent.status
+    if (last_turn := _unfinished_last_turn(subagent)) is not None:
+        data["last_turn"] = last_turn
     if subagent.reply_target == "user":
         data["reply_to"] = "user"
     if subagent.status == "working" and subagent.last_tool is not None:
@@ -621,6 +632,78 @@ def _subagent_fields(
     if local_files and subagent.activity_file is not None:
         data["activity_file"] = subagent.activity_file
     return data
+
+
+def _is_user_cancelled(subagent: SubAgentState) -> bool:
+    return subagent.last_run_status == "cancelled" and subagent.last_run_reason == "user"
+
+
+def _is_resumable_unfinished(subagent: SubAgentState) -> bool:
+    """A direct, Parent-addressed idle Sub-Agent whose last turn stopped without user cancel."""
+    return (
+        subagent.parent_id is None
+        and subagent.status == "idle"
+        and subagent.reply_target != "user"
+        and subagent.last_run_status in _UNFINISHED_RUN_STATUSES
+        and not _is_user_cancelled(subagent)
+    )
+
+
+def _unfinished_last_turn(subagent: SubAgentState) -> str | None:
+    """Short label for an idle Sub-Agent whose last turn ended unfinished; None otherwise."""
+    if subagent.status != "idle" or subagent.last_run_status not in _UNFINISHED_RUN_STATUSES:
+        return None
+    status, reason = subagent.last_run_status, subagent.last_run_reason
+    if status == "cancelled":
+        if reason == "shutdown":
+            return "stopped (vBot shut down)"
+        if reason == "user":
+            return "cancelled by user"
+        if reason == "parent_agent":
+            return "stopped by you" if subagent.parent_id is None else "stopped by parent"
+        return "cancelled"
+    if status == "interrupted":
+        if reason == "process_restart":
+            return "stopped (vBot restarted)"
+        return "interrupted"
+    return "failed"
+
+
+def _unfinished_turn_clause(subagent: SubAgentState) -> str | None:
+    """Sentence clause explaining why an idle Sub-Agent's last turn ended unfinished."""
+    if subagent.status != "idle" or subagent.last_run_status not in _UNFINISHED_RUN_STATUSES:
+        return None
+    status, reason = subagent.last_run_status, subagent.last_run_reason
+    if status == "cancelled":
+        if reason == "shutdown":
+            return "its last turn stopped before it was complete because vBot shut down."
+        if reason == "user":
+            return "the user stopped its last turn before it was complete."
+        if reason == "parent_agent":
+            if subagent.parent_id is None:
+                return "you stopped its last turn before it was complete."
+            return "its Parent stopped its last turn before it was complete."
+        return "its last turn was cancelled before it was complete."
+    if status == "interrupted":
+        if reason == "process_restart":
+            return "its last turn stopped before it was complete because vBot restarted."
+        if reason == "network":
+            return (
+                "its last turn stopped before it was complete because the connection to the "
+                "Model provider failed."
+            )
+        if reason == "timeout":
+            return (
+                "its last turn stopped before it was complete because the Model provider "
+                "stopped responding."
+            )
+        if reason == "provider":
+            return (
+                "its last turn stopped before it was complete because the Model provider "
+                "returned an error."
+            )
+        return "its last turn was interrupted before it was complete."
+    return "its last turn failed."
 
 
 def _subagent_next(subagent: SubAgentState, *, can_send: bool) -> str:
@@ -646,6 +729,18 @@ def _subagent_next(subagent: SubAgentState, *, can_send: bool) -> str:
         return (
             f"The Sub-Agent is working for your Sub-Agent {parent_id}, which receives its "
             f"answer. {stop}"
+        )
+    if (unfinished := _unfinished_turn_clause(subagent)) is not None:
+        if parent_id is not None:
+            return (
+                f"The Sub-Agent is idle: {unfinished} Its Session keeps its history; "
+                f"only your Sub-Agent {parent_id} can send it messages."
+            )
+        if not can_send or _is_user_cancelled(subagent):
+            return f"The Sub-Agent is idle: {unfinished} Its Session keeps its history."
+        return (
+            f"The Sub-Agent is idle: {unfinished} Its Session keeps its history; "
+            "send it a message with subagent action send to continue."
         )
     if parent_id is None:
         if not can_send:
@@ -853,7 +948,7 @@ def _shown_task(row: JsonObject) -> JsonObject:
         "title": str(row.get("command") or row.get("title") or row.get("id")),
         "meta": " · ".join(
             str(row[key])
-            for key in ("id", "status", "runtime", "last_tool")
+            for key in ("id", "status", "last_turn", "runtime", "last_tool")
             if row.get(key) is not None
         ),
     }

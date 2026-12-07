@@ -504,6 +504,8 @@ class Run:
         run_id: str,
         run_kind: RunKind,
         generation_id: str,
+        status: RunStatus = RunStatus.COMPLETED,
+        completion_reason: str | None = None,
     ) -> Self:
         """Reconstruct the identity of a Run whose settled result lives in history."""
         run = cls(
@@ -514,7 +516,11 @@ class Run:
             run_kind=run_kind,
             expected_session_generation_id=generation_id,
         )
-        run.status = RunStatus.COMPLETED
+        run.status = status
+        if status == RunStatus.CANCELLED:
+            run.cancel_reason = completion_reason
+        elif status == RunStatus.INTERRUPTED:
+            run.error = RunInterruptedError(completion_reason or "internal")
         run._mark_admitted()
         run._settle()
         return run

@@ -7,6 +7,8 @@ SUBAGENT_SESSION_STARTED_EVENT = "subagent_session_started"
 SUBAGENT_STATUS_CHANGED_EVENT = "subagent_status_changed"
 USER_CANCEL_REASON = "user"
 PARENT_AGENT_CANCEL_REASON = "parent_agent"
+SHUTDOWN_CANCEL_REASON = "shutdown"
+PROCESS_RESTART_REASON = "process_restart"
 SUBAGENT_SESSION_TITLE_MAX_CHARACTERS = 48
 
 # Results of the ``subagent`` Tool.
@@ -182,6 +184,10 @@ FACTS_NOTHING_RUNNING_TEXT = "Nothing is still running for this Sub-Agent."
 # Only when the Parent has other Sub-Agents, so it knows whether more answers follow.
 FACTS_SIBLINGS_PENDING_TEMPLATE = "Answers still to come from your other Sub-Agents: {entries}."
 FACTS_NO_SIBLINGS_PENDING_TEXT = "No answers from your other Sub-Agents are still to come."
+FORWARDED_HISTORY_KEPT_TEXT = "Its Session keeps its history."
+FORWARDED_CONTINUE_TEXT = (
+    "Its Session keeps its history; send it a message with subagent action send to continue."
+)
 REPLY_TO_USER_NOTICE_TEMPLATE = (
     "### Sub-Agent {id} — {title}\n"
     "The user wrote in this Sub-Agent's Session; its final answers now go to the user. "

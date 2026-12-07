@@ -541,15 +541,19 @@ class SubagentAnswerHandoff:
     run_id: str
     run_kind: str
     parent_generation_id: str
+    status: str = "completed"
+    completion_reason: str | None = None
 
 
 @dataclass(frozen=True)
 class SubagentLinkSnapshot:
-    """Parent-link metadata and both Session generations from one read snapshot."""
+    """Parent-link metadata, Session generations and latest turn outcome from one snapshot."""
 
     metadata: JsonObject
     parent_generation_id: str | None
     generation_id: str | None = None
+    last_run_status: str | None = None
+    last_run_reason: str | None = None
 
 
 @dataclass(frozen=True)

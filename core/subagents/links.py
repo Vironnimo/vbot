@@ -40,6 +40,8 @@ class SubAgentLink:
     reply_target: str
     parent_generation_id: str | None = None
     generation_id: str | None = None
+    last_run_status: str | None = None
+    last_run_reason: str | None = None
 
 
 def read_link(
@@ -227,6 +229,8 @@ def _link_from_snapshot(
         reply_target="user" if metadata.get(SUBAGENT_REPLY_TARGET_META_KEY) == "user" else "parent",
         parent_generation_id=snapshot.parent_generation_id,
         generation_id=snapshot.generation_id,
+        last_run_status=snapshot.last_run_status,
+        last_run_reason=snapshot.last_run_reason,
     )
 
 

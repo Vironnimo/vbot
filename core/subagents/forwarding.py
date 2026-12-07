@@ -38,10 +38,14 @@ from core.subagents._constants import (
     FACTS_RUNNING_TEMPLATE,
     FACTS_SIBLINGS_PENDING_TEMPLATE,
     FORWARDED_ANSWER_TEMPLATE,
+    FORWARDED_CONTINUE_TEXT,
     FORWARDED_FAILURE_TEXT_TEMPLATE,
+    FORWARDED_HISTORY_KEPT_TEXT,
     FORWARDED_NO_ANSWER_TEXT,
     FORWARDED_SECTION_TEMPLATE,
+    PROCESS_RESTART_REASON,
     REPLY_TO_USER_NOTICE_TEMPLATE,
+    SHUTDOWN_CANCEL_REASON,
     USER_CANCEL_REASON,
 )
 from core.subagents.activity import SubAgentActivity
@@ -346,11 +350,17 @@ class SubAgentForwarding:
                 )
                 continue
             # Reuse the same recipient and history projection as a live completion.
+            try:
+                status = RunStatus(handoff.status)
+            except ValueError:
+                status = RunStatus.COMPLETED
             run = Run.from_completed_history(
                 handoff.child,
                 run_id=handoff.run_id,
                 run_kind=RunKind(handoff.run_kind),
                 generation_id=handoff.generation_id,
+                status=status,
+                completion_reason=handoff.completion_reason,
             )
             self._watch(run, recovered_parent=handoff.parent_generation_id)
 
@@ -413,7 +423,7 @@ class SubAgentForwarding:
             return
         if result is None:
             # A silent answer or a switch of recipient can settle without a Parent note.
-            if generation_id and run.execution_owner is None and run.status == RunStatus.COMPLETED:
+            if generation_id and run.execution_owner is None and run.status != RunStatus.RUNNING:
                 await _read_for_forwarding(
                     address,
                     "retire silent answer",
@@ -448,7 +458,14 @@ class SubAgentForwarding:
         siblings = await self._optional_fact(
             address, "siblings", lambda: self._siblings_text(link, run.id)
         )
-        facts = (facts_text(entries) if entries is not None else None, siblings)
+        continuation: str | None = None
+        if outcome != "completed":
+            continuation = (
+                FORWARDED_HISTORY_KEPT_TEXT
+                if outcome == "was cancelled by the user"
+                else FORWARDED_CONTINUE_TEXT
+            )
+        facts = (facts_text(entries) if entries is not None else None, siblings, continuation)
         body = FORWARDED_SECTION_TEMPLATE.format(
             id=link.id,
             title=link.title or link.id,
@@ -710,13 +727,18 @@ async def _turn_outcome(
     try:
         result = await run.wait()
     except RunCancelledError:
-        outcome = (
-            "was cancelled by the user"
-            if run.cancel_reason == USER_CANCEL_REASON
-            else "was cancelled"
-        )
+        if run.cancel_reason == USER_CANCEL_REASON:
+            outcome = "was cancelled by the user"
+        elif run.cancel_reason == SHUTDOWN_CANCEL_REASON:
+            outcome = "stopped before it was complete because vBot shut down"
+        else:
+            outcome = "was cancelled"
     except RunInterruptedError as error:
-        outcome, result = "was interrupted", error.result
+        result = error.result
+        if error.cause == PROCESS_RESTART_REASON:
+            outcome = "stopped before it was complete because vBot restarted"
+        else:
+            outcome = "was interrupted"
     except Exception as error:
         outcome, fallback = "failed", FORWARDED_FAILURE_TEXT_TEMPLATE.format(error=error)
 
@@ -727,7 +749,7 @@ async def _turn_outcome(
     messages = await session.load_run_messages_async(run.id)
     progression = [m for m in messages if m.role in {"user", "assistant", "tool", "error"}]
     ended_silent = bool(progression) and _is_silent_answer(progression[-1])
-    if outcome.startswith("was cancelled") and (
+    if run.status == RunStatus.CANCELLED and (
         ended_silent or (progression and _is_complete_answer(progression[-1]))
     ):
         # Stop during Compaction after the final answer does not make it partial.

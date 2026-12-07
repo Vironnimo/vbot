@@ -595,6 +595,137 @@ async def test_restart_delivers_a_committed_answer_once_without_restarting_its_r
         sessions.close()
 
 
+@pytest.mark.parametrize(
+    ("cause", "expected_status"),
+    [("shutdown", "cancelled"), ("process_restart", "interrupted")],
+)
+@pytest.mark.asyncio
+async def test_restart_delivers_host_stopped_subagent_turn_once_without_waking_parent(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cause: str,
+    expected_status: str,
+) -> None:
+    started = asyncio.Event()
+    gate = asyncio.Event()
+
+    async def blocked_executor(run: Any) -> Any:
+        started.set()
+        await gate.wait()
+        return None
+
+    adapter = StubAdapter([{"content": "Unused"}])
+    runtime: Any = StubRuntime(
+        data_dir=tmp_path, agent=StubAgent(id="coder", model="openai/gpt-5.2"), adapter=adapter
+    )
+    runtime.terminal_manager = runtime.command_manager = None
+    sessions, manager = runtime.chat_sessions, runtime.chat_run_manager
+    parent = sessions.create("coder", session_id="parent")
+    child = sessions.create("coder", session_id="child")
+    user_child = sessions.create("coder", session_id="user-child")
+    for subagent_id, target in (("sub-backend", child), ("sub-user", user_child)):
+        link_session(
+            sessions,
+            target.address,
+            subagent_id=subagent_id,
+            parent=parent.address,
+            run_id="origin",
+            tool_call_id=None,
+            tool_call_index=None,
+        )
+    sessions.mutate_metadata(
+        user_child.address, lambda meta: meta.update({"subagent_reply_target": "user"})
+    )
+    loop = runtime.chat_loop = build_chat_loop(runtime)
+    service = TriggerService(loop, manager, runtime, sessions=sessions)
+    try:
+        if cause == "shutdown":
+            run = await manager.start(
+                child.address,
+                blocked_executor,
+                admission=RunAdmission(run_kind=RunKind.SUBAGENT),
+            )
+            await started.wait()
+            started.clear()
+            user_run = await manager.start(
+                user_child.address,
+                blocked_executor,
+                admission=RunAdmission(run_kind=RunKind.SUBAGENT),
+            )
+            await started.wait()
+            await manager.cancel(run.id, reason="shutdown")
+            await manager.cancel(user_run.id, reason="shutdown")
+            stopped_run_id = run.id
+        else:
+            from core.runs import Run
+
+            stopped_run_id = "run_crashed_child"
+            await sessions.start_run(
+                Run(
+                    run_id=stopped_run_id,
+                    agent_id=child.address.agent_id,
+                    session_id=child.address.session_id,
+                    project_id=child.address.project_id,
+                    run_kind=RunKind.SUBAGENT,
+                    work_id="sub-backend",
+                )
+            )
+            await sessions.start_run(
+                Run(
+                    run_id="run_crashed_user",
+                    agent_id=user_child.address.agent_id,
+                    session_id=user_child.address.session_id,
+                    project_id=user_child.address.project_id,
+                    run_kind=RunKind.SUBAGENT,
+                    work_id="sub-user",
+                )
+            )
+            sessions.recover_interrupted_runs()
+
+        # Only the Parent-directed Sub-Agent leaves a restart handoff.
+        pending = sessions.pending_subagent_answers()
+        assert [(h.run_id, h.status, h.completion_reason) for h in pending] == [
+            (stopped_run_id, expected_status, cause)
+        ]
+
+        submitted = asyncio.Queue[asyncio.Future[None]]()
+        submit = service.submit_completion
+
+        def observe(*args: Any, **kwargs: Any) -> asyncio.Future[None]:
+            receipt = submit(*args, **kwargs)
+            submitted.put_nowait(receipt)
+            return receipt
+
+        monkeypatch.setattr(service, "submit_completion", observe)
+        for restart in range(2):
+            coordinator = SubAgentCoordinator(runtime, service)
+            coordinator.start_answer_recovery()
+            recovery = coordinator._forwarding._recovery
+            assert recovery is not None
+            await recovery
+            if restart == 0:
+                receipt = await asyncio.wait_for(submitted.get(), 3)
+                await asyncio.wait_for(receipt, 3)
+            else:
+                assert not coordinator._forwarding.followed_runs() and submitted.empty()
+            await coordinator.close_forwarding()
+
+        notes = [entry for entry in parent.load() if entry.role == "note"]
+        assert len(notes) == 1
+        note_text = str(notes[0].content)
+        assert "sub-backend" in note_text and stopped_run_id in note_text
+        assert ("shut down" if cause == "shutdown" else "restarted") in note_text
+        assert "subagent action send" in note_text
+        assert sessions.pending_subagent_answers() == []
+        # Non-waking delivery never starts a Parent Model request.
+        assert adapter.requests == []
+    finally:
+        gate.set()
+        await manager.aclose()
+        await service.aclose()
+        sessions.close()
+
+
 @pytest.mark.asyncio
 async def test_message_parent_resumes_final_answer_delivery_in_a_user_run(tmp_path: Path) -> None:
     from core.subagents import SubAgentCoordinator

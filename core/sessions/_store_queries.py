@@ -10,6 +10,7 @@ from itertools import batched
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from core.chat.errors import ChatSessionError
+from core.runs.run import FORWARDED_RUN_KINDS
 from core.sessions import _store_values
 from core.sessions._metadata import _completion_activity_from_state
 from core.sessions._types import (
@@ -113,9 +114,22 @@ def existing_addresses(
     return found
 
 
+_SUBAGENT_TURN_KINDS_SQL = ", ".join(f"'{kind}'" for kind in sorted(FORWARDED_RUN_KINDS))
+_SUBAGENT_LATEST_RUN_JOIN = f"""
+    LEFT JOIN runs AS latest_turn ON latest_turn.run_key = (
+        SELECT r.run_key FROM runs AS r
+        WHERE r.session_key = s.session_key
+          AND r.inherited = 0
+          AND r.status != 'running'
+          AND r.run_kind IN ({_SUBAGENT_TURN_KINDS_SQL})
+        ORDER BY r.start_seq DESC, r.run_key DESC
+        LIMIT 1)
+"""
 _SUBAGENT_LINK_COLUMNS = (
-    f"{_store_values._SESSION_STATE_COLUMNS}, {_store_values._DERIVED_METADATA_COLUMNS}"
+    f"{_store_values._SESSION_STATE_COLUMNS}, {_store_values._DERIVED_METADATA_COLUMNS}, "
+    "latest_turn.status AS latest_turn_status, latest_turn.completion_reason AS latest_turn_reason"
 )
+_SUBAGENT_LINK_JOINS = f"{_store_values._DERIVED_METADATA_JOIN} {_SUBAGENT_LATEST_RUN_JOIN}"
 _SUBAGENT_LIVE_PARENT = """
     (COALESCE(s.subagent_parent_generation_id, '') = ''
      OR s.subagent_parent_generation_id = (
@@ -161,7 +175,7 @@ def subagent_link_metadata(
     """Read a Parent link and its live generation in the same canonical snapshot."""
     row = connection.execute(
         f"SELECT {_SUBAGENT_LINK_COLUMNS}, {_SUBAGENT_LIVE_PARENT} AS parent_is_live "
-        f"FROM sessions AS s {_store_values._DERIVED_METADATA_JOIN} WHERE {_store_values._LIVE_ADDRESS}",
+        f"FROM sessions AS s {_SUBAGENT_LINK_JOINS} WHERE {_store_values._LIVE_ADDRESS}",
         _store_values._scope(address),
     ).fetchone()
     if row is None:
@@ -177,6 +191,8 @@ def _subagent_link_snapshot(row: sqlite3.Row) -> SubagentLinkSnapshot:
         metadata=_store_values._session_metadata_from_state(row),
         parent_generation_id=str(generation) if generation else None,
         generation_id=str(row["generation_id"]),
+        last_run_status=str(row["latest_turn_status"]) if row["latest_turn_status"] else None,
+        last_run_reason=str(row["latest_turn_reason"]) if row["latest_turn_reason"] else None,
     )
 
 
@@ -195,7 +211,7 @@ def subagent_child_links(
             "ON parent.state = 'live' AND parent.project_id = COALESCE(wanted.project_id, '') "
             "AND parent.agent_id = wanted.agent_id AND parent.session_id = wanted.session_id) "
             f"SELECT {_SUBAGENT_LINK_COLUMNS} FROM parents CROSS JOIN sessions AS s "
-            f"{_store_values._DERIVED_METADATA_JOIN} "
+            f"{_SUBAGENT_LINK_JOINS} "
             "WHERE s.state = 'live' AND s.subagent_parent_agent_id = parents.agent_id "
             "AND s.subagent_parent_session_id = parents.session_id "
             "AND s.subagent_parent_project_id IS parents.project_id "
@@ -232,7 +248,7 @@ def subagent_links_metadata(
     for batch in batched(dict.fromkeys(addresses), _EXISTING_ADDRESS_BATCH_SIZE, strict=False):
         rows = connection.execute(
             f"SELECT {_SUBAGENT_LINK_COLUMNS} FROM sessions AS s "
-            f"{_store_values._DERIVED_METADATA_JOIN} "
+            f"{_SUBAGENT_LINK_JOINS} "
             "WHERE s.state = 'live' AND s.subagent_parent_session_id IS NOT NULL "
             "AND (s.project_id, s.agent_id, s.session_id) IN (VALUES "
             + ", ".join("(?, ?, ?)" for _ in batch)

@@ -326,6 +326,8 @@ class SubAgentTreeControl:
                     last_tool=last_tool,
                     activity_file=activity_paths.get(address),
                     reply_target=link.reply_target,
+                    last_run_status=link.last_run_status,
+                    last_run_reason=link.last_run_reason,
                 )
             )
         return states

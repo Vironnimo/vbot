@@ -40,6 +40,8 @@ class SubAgentState:
     last_tool: str | None
     activity_file: str | None
     reply_target: str = "parent"
+    last_run_status: str | None = None
+    last_run_reason: str | None = None
 
     @property
     def answer_pending(self) -> bool:

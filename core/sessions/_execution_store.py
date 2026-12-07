@@ -539,7 +539,8 @@ class SessionExecutionStore:
         def read(connection: sqlite3.Connection) -> list[SubagentAnswerHandoff]:
             rows = connection.execute(
                 "SELECT c.project_id, c.agent_id, c.session_id, c.generation_id, "
-                "r.run_id, r.run_kind, p.generation_id AS parent_generation FROM "
+                "r.run_id, r.run_kind, r.status, r.completion_reason, "
+                "p.generation_id AS parent_generation FROM "
                 "subagent_answer_handoffs h JOIN runs r ON r.run_key = h.run_key "
                 "JOIN sessions c ON c.session_key = r.session_key "
                 "JOIN sessions p ON p.session_key = h.parent_key "
@@ -553,6 +554,8 @@ class SessionExecutionStore:
                     row["run_id"],
                     row["run_kind"],
                     row["parent_generation"],
+                    status=row["status"],
+                    completion_reason=row["completion_reason"],
                 )
                 for row in rows
             ]

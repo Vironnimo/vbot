@@ -441,19 +441,37 @@ def other_subagents(text: str, subagent_id: str) -> list[str]:
 
 
 @pytest.mark.parametrize(
-    ("status", "deeper", "subagent_tool", "stops", "sends"),
+    (
+        "status",
+        "deeper",
+        "subagent_tool",
+        "stops",
+        "sends",
+        "last_run_status",
+        "last_run_reason",
+        "expect_last_turn",
+    ),
     [
         # Its answer arrives by itself; stopping it is the one call to offer.
-        ("working", False, True, True, False),
+        ("working", False, True, True, False, None, None, False),
         # A deeper Sub-Agent works for its own Parent, which the text names.
-        ("queued", True, True, True, False),
-        ("idle", False, True, False, True),
+        ("queued", True, True, True, False, None, None, False),
+        ("idle", False, True, False, True, "completed", None, False),
         # Without subagent, the Agent cannot give it more work.
-        ("idle", False, False, False, False),
+        ("idle", False, False, False, False, "completed", None, False),
         # Only its own Parent, which the text names, can message a deeper Sub-Agent.
-        ("idle", True, True, False, False),
+        ("idle", True, True, False, False, "completed", None, False),
         # A user-directed answer does not change available controls.
-        ("user", False, True, True, True),
+        ("user", False, True, True, True, None, None, False),
+        # An unfinished host-stopped turn surfaces last_turn and offers subagent send.
+        ("idle", False, True, False, True, "cancelled", "shutdown", True),
+        ("idle", False, False, False, False, "cancelled", "shutdown", True),
+        # A user-cancelled turn keeps history without urging the Parent to resume it.
+        ("idle", False, True, False, False, "cancelled", "user", True),
+        # A deeper Sub-Agent interrupted by restart points to its own Parent.
+        ("idle", True, True, False, False, "interrupted", "process_restart", True),
+        # A failed turn surfaces last_turn and offers continuation.
+        ("idle", False, True, False, True, "failed", None, True),
     ],
     ids=[
         "working",
@@ -462,6 +480,11 @@ def other_subagents(text: str, subagent_id: str) -> list[str]:
         "idle-without-subagent",
         "idle-deeper",
         "answer-to-user",
+        "idle-shutdown",
+        "idle-shutdown-without-subagent",
+        "idle-user-cancelled",
+        "idle-restart-deeper",
+        "idle-failed",
     ],
 )
 @pytest.mark.asyncio
@@ -472,11 +495,18 @@ async def test_status_of_a_subagent_says_what_the_caller_can_do_about_it(
     subagent_tool: bool,
     stops: bool,
     sends: bool,
+    last_run_status: str | None,
+    last_run_reason: str | None,
+    expect_last_turn: bool,
 ) -> None:
     answers_user = status == "user"
     status = "working" if answers_user else status
     subagent = dataclasses.replace(
-        tasks.subagents.child, status=status, reply_target="user" if answers_user else "parent"
+        tasks.subagents.child,
+        status=status,
+        reply_target="user" if answers_user else "parent",
+        last_run_status=last_run_status,
+        last_run_reason=last_run_reason,
     )
     if deeper:
         subagent = dataclasses.replace(
@@ -495,6 +525,7 @@ async def test_status_of_a_subagent_says_what_the_caller_can_do_about_it(
     assert (SUBAGENT in _CALL.sub("", shown["next"])) is sends
     assert other_subagents(shown["next"], subagent.id) == (["sub_child"] if deeper else [])
     assert (shown["id"], shown["type"], shown["status"]) == (subagent.id, "subagent", status)
+    assert ("last_turn" in shown) is expect_last_turn
     assert shown["project_id"] == "project-a"
     # Only a working turn has a last Tool; only work it still runs for the caller is named.
     assert ("last_tool" in shown) is (status == "working")
@@ -505,6 +536,33 @@ async def test_status_of_a_subagent_says_what_the_caller_can_do_about_it(
         looked = data(await tasks.call({"id": subagent.id}, tools=tools))
         assert calls(" ".join(looked["notes"])) == [{"action": "stop", "id": subagent.id}]
     assert tasks.subagents.stopped == []
+
+
+@pytest.mark.asyncio
+async def test_list_marks_unfinished_idle_subagents_and_adds_resume_note_only_when_sendable(
+    tasks: Tasks,
+) -> None:
+    tasks.subagents.child = dataclasses.replace(
+        tasks.subagents.child,
+        status="idle",
+        last_tool=None,
+        last_run_status="cancelled",
+        last_run_reason="shutdown",
+    )
+    with_subagent = data(await tasks.call({"action": "list"}, tools=(SHELL_TOOL_NAME, SUBAGENT)))
+    assert with_subagent["tasks"][0]["last_turn"] == "stopped (vBot shut down)"
+    assert any(SUBAGENT in note for note in with_subagent.get("notes", []))
+
+    without_subagent = data(await tasks.call({"action": "list"}, tools=(SHELL_TOOL_NAME,)))
+    assert without_subagent["tasks"][0]["last_turn"] == "stopped (vBot shut down)"
+    assert not any(SUBAGENT in note for note in without_subagent.get("notes", []))
+
+    tasks.subagents.child = dataclasses.replace(
+        tasks.subagents.child, last_run_status="cancelled", last_run_reason="user"
+    )
+    user_stopped = data(await tasks.call({"action": "list"}, tools=(SHELL_TOOL_NAME, SUBAGENT)))
+    assert user_stopped["tasks"][0]["last_turn"] == "cancelled by user"
+    assert "notes" not in user_stopped
 
 
 @pytest.mark.parametrize(

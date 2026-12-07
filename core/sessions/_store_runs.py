@@ -302,28 +302,45 @@ def finish_run(
             run_key,
         ),
     )
+    host_stopped = (
+        completion.status == "cancelled" and completion.completion_reason == "shutdown"
+    ) or (completion.status == "interrupted" and completion.completion_reason == "process_restart")
     if (
-        completion.status == "completed"
+        (completion.status == "completed" or host_stopped)
         and state["subagent_parent_generation_id"]
         and run["run_kind"] in FORWARDED_RUN_KINDS
     ):
-        # A temporary Extension owner ends with its process. Only ordinary
-        # completed answers may cross that lifetime, never inherited history.
-        connection.execute(
-            "INSERT INTO subagent_answer_handoffs (run_key, parent_key, child_run_id) "
-            "SELECT ?, p.session_key, ? FROM sessions p WHERE p.generation_id = ? "
-            "AND p.state = 'live' AND NOT EXISTS "
-            "(SELECT 1 FROM run_execution_owners WHERE run_key = ?) AND EXISTS "
-            "(SELECT 1 FROM entries WHERE run_key = ? AND role = 'assistant' "
-            "AND subagent_reply_target = 'parent')",
-            (
-                run_key,
-                completion.run_id,
-                state["subagent_parent_generation_id"],
-                run_key,
-                run_key,
-            ),
-        )
+        # A temporary Extension owner ends with its process. Ordinary completed
+        # answers and host-stopped Parent-directed turns survive restart.
+        if host_stopped and summary.subagent_reply_target == "parent":
+            connection.execute(
+                "INSERT INTO subagent_answer_handoffs (run_key, parent_key, child_run_id) "
+                "SELECT ?, p.session_key, ? FROM sessions p WHERE p.generation_id = ? "
+                "AND p.state = 'live' AND NOT EXISTS "
+                "(SELECT 1 FROM run_execution_owners WHERE run_key = ?)",
+                (
+                    run_key,
+                    completion.run_id,
+                    state["subagent_parent_generation_id"],
+                    run_key,
+                ),
+            )
+        else:
+            connection.execute(
+                "INSERT INTO subagent_answer_handoffs (run_key, parent_key, child_run_id) "
+                "SELECT ?, p.session_key, ? FROM sessions p WHERE p.generation_id = ? "
+                "AND p.state = 'live' AND NOT EXISTS "
+                "(SELECT 1 FROM run_execution_owners WHERE run_key = ?) AND EXISTS "
+                "(SELECT 1 FROM entries WHERE run_key = ? AND role = 'assistant' "
+                "AND subagent_reply_target = 'parent')",
+                (
+                    run_key,
+                    completion.run_id,
+                    state["subagent_parent_generation_id"],
+                    run_key,
+                    run_key,
+                ),
+            )
     # Without final statistics (a Run a restart interrupted) the Run keeps the
     # statistics it recorded while running.
     if summary.change_stats is not None:
