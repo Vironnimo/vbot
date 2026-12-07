@@ -535,9 +535,17 @@ describe('AgentsView behavior and access', () => {
       t('agents.form.skills'),
       t('agents.form.subagentTargets'),
     ]);
-    expect(parts[2].querySelector('.cfg-toolbar .cfg-count').textContent).toBe(
-      t('toolAccess.selectionCount', { enabled: 1, total: 1 }),
-    );
+    // The count sits in the panel head, with All / None.
+    expect(
+      parts[2]
+        .querySelector('.s-check-panel__head .s-check-panel__meta')
+        .textContent.trim(),
+    ).toBe(t('toolAccess.selectionCount', { enabled: 1, total: 1 }));
+    expect(
+      parts.map((part) =>
+        Boolean(part.querySelector('.s-check-panel__head [data-select-all]')),
+      ),
+    ).toEqual([true, true, true]);
   });
 
   it('hides Sub-Agent settings when neither Sub-Agent tool is allowed', async () => {

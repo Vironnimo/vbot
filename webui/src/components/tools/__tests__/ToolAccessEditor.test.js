@@ -144,7 +144,7 @@ describe('ToolAccessEditor', () => {
       },
     });
     flushSync();
-    buttonWithText(t('toolAccess.selectAll')).click();
+    document.querySelector('[data-select-all]').click();
     const selected = onChange.mock.calls.at(-1)[0];
     expect(selected.mode).toBe('selected');
     expect(selected.allowed).toEqual(
@@ -170,7 +170,7 @@ describe('ToolAccessEditor', () => {
       props,
     });
     flushSync();
-    buttonWithText(t('toolAccess.deselectAll')).click();
+    document.querySelector('[data-select-none]').click();
     flushSync();
     expect(onChange).toHaveBeenLastCalledWith({ mode: 'none' });
     await unmount(mountedComponent);
@@ -376,7 +376,7 @@ describe('ToolAccessEditor', () => {
 
     expect(visibleTools('session')).toEqual(['session_read', 'session_search']);
     expect(visibleTools('from disk')).toEqual(['read']);
-    // The family checkbox only changes the visible members.
+    // The family checkbox and None only change the visible members.
     buttonByAriaLabel('All Files Tools').click();
     expect(onChange).toHaveBeenLastCalledWith({
       mode: 'all',
@@ -387,9 +387,13 @@ describe('ToolAccessEditor', () => {
       'ha_get_state',
     ]);
 
-    const bulkAction = buttonWithText(t('toolAccess.selectAll'));
-    bulkAction.focus();
-    expect(document.activeElement).toBe(bulkAction);
+    document.querySelector('[data-select-none]').click();
+    const cleared = onChange.mock.calls.at(-1)[0];
+    expect(cleared.mode).toBe('all');
+    expect([...cleared.denied].sort()).toEqual([
+      'ha_call_service',
+      'ha_get_state',
+    ]);
     expect(document.querySelector('[role="radiogroup"]')).toBeNull();
   });
 
@@ -498,7 +502,7 @@ describe('ToolAccessEditor', () => {
       };
       mountLoading(props);
       expect(loadingSwitch()).toBeTruthy();
-      buttonWithText(t('toolAccess.deselectAll')).click();
+      document.querySelector('[data-select-none]').click();
       expect(onChange).toHaveBeenLastCalledWith({ mode: 'none' });
 
       await unmount(mountedComponent);

@@ -207,6 +207,11 @@
         onQuery={(next) => (skillQuery = next)}
         onToggle={(_groupId, name, active) => setProjectSkills([name], active)}
         onSetAll={setSkillGroup}
+        onSetItems={(items, active) =>
+          setProjectSkills(
+            items.map((item) => item.name),
+            active,
+          )}
         onContextMenu={openSkillMenu}
         columns
         emptyTitle={t('skills.empty.project')}

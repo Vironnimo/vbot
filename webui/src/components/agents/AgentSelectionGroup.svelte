@@ -194,6 +194,9 @@
           ariaLabel={allLabel}
           onChange={onSetAll}
         />
+      {:else if groupToggle}
+        <!-- Keeps the title on the column of the titles beside a Checkbox. -->
+        <span class="agents-selection__box-space" aria-hidden="true"></span>
       {/if}
       <span id={titleId}>{title}</span>
       <span class="cfg-count">{selectedCount}/{items.length}</span>

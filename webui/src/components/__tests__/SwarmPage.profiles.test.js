@@ -361,7 +361,7 @@ describe('Swarm profile settings', () => {
     const { bridge, operation } = createBridge();
     await openEditor(bridge);
     fill('swarm-instructions', 'test-owned instruction body');
-    button(t('toolAccess.selectAll')).click();
+    document.querySelector('[data-select-all]').click();
     await tick();
     saveButton().click();
     await tick();
@@ -374,7 +374,7 @@ describe('Swarm profile settings', () => {
     expect(saved.instructions).toBe('test-owned instruction body');
     expect(saved.slug).toBe('research');
     await settle();
-    button(t('toolAccess.deselectAll')).click();
+    document.querySelector('[data-select-none]').click();
     await tick();
     saveButton().click();
     await tick();

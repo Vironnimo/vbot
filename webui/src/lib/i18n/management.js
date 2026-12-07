@@ -42,9 +42,7 @@ export default Object.freeze({
   'agents.customCompactionHelp':
     'Turn on to customize how this Agent condenses long conversations.',
   'agents.customCompaction': 'Custom compaction policy',
-  'toolAccess.selectAll': 'Select all',
-  'toolAccess.deselectAll': 'Deselect all',
-  'toolAccess.selectionCount': '{enabled} of {total} allowed',
+  'toolAccess.selectionCount': '{enabled} of {total} selected',
   'toolAccess.automatic': 'Automatic',
   'toolAccess.unavailable': 'Currently unavailable',
   'toolAccess.facts.source': 'Source',
@@ -286,7 +284,7 @@ export default Object.freeze({
   'skills.detail.duplicateWinsBoth':
     'Also exists as {copy}; that copy wins in {projects} and for {agents}.',
   'skills.detail.inProject': 'project {name}',
-  'skills.panel.count': '{active} of {total} active',
+  'skills.panel.count': '{active} of {total} selected',
   'skills.panel.autoAdd': 'Add new skills automatically',
   'skills.panel.autoAddHelp':
     'On: skills installed later are allowed unless you untick them. Off: only the ticked skills are allowed.',
@@ -534,7 +532,7 @@ export default Object.freeze({
   'agents.form.fallbackModels': 'Fallback models',
   'agents.form.workspace': 'Workspace',
   'agents.form.thinkingEffort': 'Thinking effort',
-  'agents.form.toolAccess': 'Tool access',
+  'agents.form.toolAccess': 'Tools',
   'agents.form.toolAccessHelp':
     'Choose which Tools this Agent may use. Automatic Tools become available when their condition is met; permission does not guarantee current availability.',
   'agents.form.customSystemPrompt': 'Custom system prompt',

@@ -7,12 +7,15 @@
   // the Project editor share this one presentation. `onContextMenu(groupId,
   // item, event)` offers a row's context menu (see AgentSelectionGroup), also
   // from a "⋯" button on every row, so a Skill's actions are found where it
-  // is seen. Its layout comes from the shared `.s-check-panel` styles
+  // is seen. With `onSetItems(items, on)` the head offers All / None for the
+  // changeable Skills the filter shows. Its layout comes
+  // from the shared `.s-check-panel` styles
   // (styles/settings/sections.css).
   import { t } from '$lib/i18n.js';
   import AgentSelectionGroup, {
     filterSelectionItems,
   } from '../agents/AgentSelectionGroup.svelte';
+  import SelectionActions from '../ui/SelectionActions.svelte';
   import EmptyState from '../ui/EmptyState.svelte';
   import InfoHint from '../ui/InfoHint.svelte';
   import TextField from '../ui/TextField.svelte';
@@ -31,6 +34,7 @@
     autoAdd = null,
     onToggle = noop,
     onSetAll = noop,
+    onSetItems = null,
     onOpen = null,
     onContextMenu = null,
     columns = false,
@@ -61,6 +65,16 @@
         )
       : menuGroups,
   );
+  // Every changeable Skill the filter shows, once (a Skill can appear in
+  // more than one group).
+  let shownItems = $derived([
+    ...new Map(
+      visibleGroups
+        .flatMap((group) => filterSelectionItems(group.items, query))
+        .filter((item) => !item.locked)
+        .map((item) => [item.name, item]),
+    ).values(),
+  ]);
 </script>
 
 <div
@@ -74,6 +88,14 @@
         <span class="s-check-panel__meta" aria-live="polite"
           >{t('skills.panel.count', { active, total })}</span
         >
+        {#if onSetItems && total > 0}
+          <SelectionActions
+            filtered={Boolean(query.trim())}
+            disabled={shownItems.length === 0}
+            onAll={() => onSetItems(shownItems, true)}
+            onNone={() => onSetItems(shownItems, false)}
+          />
+        {/if}
         {#if autoAdd}
           <label class="skills-selection__auto">
             <Toggle

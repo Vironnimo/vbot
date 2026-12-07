@@ -1,6 +1,7 @@
 <script>
   import Checkbox from '../ui/Checkbox.svelte';
   import EmptyState from '../ui/EmptyState.svelte';
+  import SelectionActions from '../ui/SelectionActions.svelte';
   import ToolReadinessNotice from '../ui/ToolReadinessNotice.svelte';
   import { EXTENSIONS_TOOL_GROUP, groupToolCatalog } from '$lib/toolAccess.js';
   import { t } from '$lib/i18n.js';
@@ -8,8 +9,10 @@
 
   // Presentation only: each owner supplies its policy projection and mutations.
   // The list is one panel (`.s-check-panel`): `intro` renders a line of the
-  // owner's settings at the top of its head, above the line with `toolbar`,
-  // the count and the search.
+  // owner's settings at the top of its head, above the selection line: the
+  // count, All / None, `toolbar` and the search. All / None act on the Tools
+  // the search shows, through `onSetAll(enabled, members)` or else
+  // `onToggleGroup`; without either they are left out.
   // `rowAction(tool)` renders one compact control at the end of each Tool row,
   // outside the row's hover card; without it the rows have no action column.
   // An owner whose checkboxes mean something other than access names the
@@ -19,6 +22,7 @@
     disabled = false,
     onToggle,
     onToggleGroup,
+    onSetAll,
     toggleLabel = (tool) => tool.name,
     summaryLabel = (enabled, total) =>
       t('toolAccess.selectionCount', { enabled, total }),
@@ -61,6 +65,11 @@
       .filter((group) => group.members.length),
   );
   let enabledCount = $derived(items.filter((tool) => tool.allowed).length);
+  let visibleMembers = $derived(groups.flatMap((group) => group.members));
+  let setAll = $derived(
+    onSetAll ??
+      (onToggleGroup && ((next, members) => onToggleGroup(members, next))),
+  );
 
   function rank(id) {
     const i = order.indexOf(id);
@@ -122,11 +131,20 @@
       ? { title: t('toolAccess.unavailable'), text: hint }
       : t('toolAccess.unavailable');
   }
-  function familyState(group) {
-    const ordinary = group.members.filter((tool) => !tool.automatic);
-    const members = ordinary.length ? ordinary : group.members;
+  // Automatic Tools follow other choices, so they decide a Checkbox's state
+  // only where nothing else does.
+  function selectionState(tools) {
+    const ordinary = tools.filter((tool) => !tool.automatic);
+    const members = ordinary.length ? ordinary : tools;
     const count = members.filter((tool) => tool.allowed).length;
-    return count === members.length ? 'on' : count ? 'mixed' : 'off';
+    return members.length && count === members.length
+      ? 'on'
+      : count
+        ? 'mixed'
+        : 'off';
+  }
+  function familyState(group) {
+    return selectionState(group.members);
   }
 </script>
 
@@ -216,12 +234,20 @@
   <div class="s-check-panel__head">
     {#if intro}<div class="s-check-panel__line">{@render intro()}</div>{/if}
     <div class="s-check-panel__line">
-      {#if toolbar}
-        <div class="tool-catalog-actions">{@render toolbar()}</div>
-      {/if}
       <span class="s-check-panel__meta">
         {summaryLabel(enabledCount, items.length)}
       </span>
+      {#if setAll}
+        <SelectionActions
+          filtered={Boolean(search.trim())}
+          disabled={disabled || visibleMembers.length === 0}
+          onAll={() => setAll(true, visibleMembers)}
+          onNone={() => setAll(false, visibleMembers)}
+        />
+      {/if}
+      {#if toolbar}
+        <div class="tool-catalog-actions">{@render toolbar()}</div>
+      {/if}
       <label class="s-check-panel__filter tool-catalog-search">
         <input
           type="search"

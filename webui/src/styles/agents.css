@@ -227,16 +227,6 @@
 
 /* ── Skills and Sub-Agent targets ───────────────────────────────────────── */
 
-/* One filter per section, above its groups. */
-.agents-view .agents-view__filter-toolbar {
-  justify-content: flex-end;
-}
-
-.agents-view .agents-view__filter {
-  flex: 1 1 180px;
-  max-width: 260px;
-}
-
 .agents-view .agents-view__invalid-skill-name {
   overflow-wrap: anywhere;
   color: var(--text-hi);
@@ -276,6 +266,11 @@
   display: flex;
   align-items: center;
   gap: 6px;
+}
+
+.agents-view .agents-selection__box-space {
+  flex: none;
+  width: 16px;
 }
 
 .agents-view .agents-selection__chip {
@@ -327,10 +322,6 @@
 @media (max-width: 640px) {
   .agents-view .agent-defaults-fallbacks .settings-view__fallback-add {
     align-self: flex-start;
-  }
-
-  .agents-view .agents-view__filter {
-    max-width: none;
   }
 }
 

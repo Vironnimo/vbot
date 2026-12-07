@@ -129,8 +129,12 @@
     return catalog;
   }
 
-  function selectAllTools() {
-    updateGroup(catalogItems, true);
+  // All / None: everything shown; None with nothing filtered away clears
+  // to no access at all.
+  function setAllTools(enabled, members) {
+    if (!enabled && members.length === catalogItems.length)
+      onChange({ mode: TOOL_ACCESS_MODE_NONE });
+    else updateGroup(members, enabled);
   }
 
   function preferenceEnabled(tool) {
@@ -295,32 +299,24 @@
   </div>
 {/snippet}
 
+{#snippet resetAction()}
+  <Button variant="tertiary" {disabled} onClick={onReset}
+    >{resetLabel || t('toolAccess.resetOverride')}</Button
+  >
+{/snippet}
+
 <div class="tool-access-editor" bind:this={editorRoot}>
   <ToolCatalogEditor
     items={catalogItems}
     {disabled}
     onToggle={updateTool}
     onToggleGroup={updateGroup}
+    onSetAll={setAllTools}
     rowAction={onDemand ? alwaysLoadedPin : undefined}
     {onOpenExtensions}
     intro={showToolLoading ? toolLoadingIntro : undefined}
+    toolbar={showReset ? resetAction : undefined}
   >
-    {#snippet toolbar()}
-      <Button variant="tertiary" {disabled} onClick={selectAllTools}
-        >{t('toolAccess.selectAll')}</Button
-      >
-      <Button
-        variant="tertiary"
-        {disabled}
-        onClick={() => onChange({ mode: TOOL_ACCESS_MODE_NONE })}
-        >{t('toolAccess.deselectAll')}</Button
-      >
-      {#if showReset}
-        <Button variant="tertiary" {disabled} onClick={onReset}
-          >{resetLabel || t('toolAccess.resetOverride')}</Button
-        >
-      {/if}
-    {/snippet}
     {#snippet details(tool)}
       {#if tool.name === 'analyze_image'}
         <FormField label={t('toolAccess.imageAlwaysAvailable')}>

@@ -181,6 +181,13 @@ export default Object.freeze({
   'common.unknown': 'Unknown',
   'common.sortable.instructions':
     'Drag a row to reorder it, or press Alt+Up or Alt+Down to move the focused row.',
+  'common.selection.group': 'Selection',
+  'common.selection.all': 'All',
+  'common.selection.none': 'None',
+  'common.selection.allHint': 'Select all',
+  'common.selection.noneHint': 'Select none',
+  'common.selection.allShown': 'Select all shown',
+  'common.selection.noneShown': 'Select none of those shown',
   'common.sortable.moved': 'Moved {name} to position {position} of {total}',
   'common.dataTable.empty': 'Nothing to show.',
   'common.dataTable.noMatches': 'No rows match the filter.',

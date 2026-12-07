@@ -50,6 +50,17 @@
     if (names.length)
       onChange(toggleSkills(access, names, on, groupId === 'own'));
   }
+
+  // All / None: own Skills are granted by not excluding them,
+  // the others by the allowlist.
+  function setItems(items, on) {
+    let next = access;
+    const own = items.filter((item) => item.own).map((item) => item.name);
+    const other = items.filter((item) => !item.own).map((item) => item.name);
+    if (own.length) next = toggleSkills(next, own, on, true);
+    if (other.length) next = toggleSkills(next, other, on, false);
+    onChange(next);
+  }
 </script>
 
 <SkillSelectionPanel
@@ -66,6 +77,7 @@
   onToggle={(_group, name, on, item) =>
     onChange(toggleSkill(access, name, on, item.own))}
   onSetAll={setGroup}
+  onSetItems={setItems}
   {onOpen}
   onContextMenu={onContextMenu &&
     ((_group, item, event) =>

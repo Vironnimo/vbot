@@ -19,7 +19,10 @@
   import { createSkillActions } from '../skills/actions.svelte.js';
   import { skillAccessOf } from '../skills/skillAccess.js';
   import { agentRowMenu } from '../skills/skillMenus.js';
-  import AgentSelectionGroup from './AgentSelectionGroup.svelte';
+  import AgentSelectionGroup, {
+    filterSelectionItems,
+  } from './AgentSelectionGroup.svelte';
+  import SelectionActions from '../ui/SelectionActions.svelte';
   import AgentUsedBy from './AgentUsedBy.svelte';
   import InfoHint from '../ui/InfoHint.svelte';
   import {
@@ -201,6 +204,13 @@
       agentTargetItems.filter((item) => item.allowed).length,
     total: automaticItems.length + agentTargetItems.length,
   });
+
+  // All / None act on the changeable targets the filter shows.
+  let shownAgentTargets = $derived(
+    filterSelectionItems(agentTargetItems, agentQuery).filter(
+      (item) => !item.locked,
+    ),
+  );
 
   let configuredAgentTargets = $derived(
     subagentAllowedAgents(formValues.tools),
@@ -402,65 +412,91 @@
             agentsAreWildcard && visibleAgentTargetItems.length > 0
               ? t('agents.form.agentWildcardNote')
               : t('agents.form.agentAddressNote'),
-            t('toolAccess.selectionCount', {
-              enabled: agentTargetCount.enabled,
-              total: agentTargetCount.total,
-            }),
-            agentTargetItems.length > 3,
           )}
-          <div class="cfg-rows">
-            {#if automaticItems.length}
+          <div class="s-check-panel agents-view__targets">
+            <div class="s-check-panel__head">
+              <div class="s-check-panel__line">
+                <span class="s-check-panel__meta">
+                  {t('toolAccess.selectionCount', {
+                    enabled: agentTargetCount.enabled,
+                    total: agentTargetCount.total,
+                  })}
+                </span>
+                {#if agentTargetItems.length > 0}
+                  <SelectionActions
+                    filtered={Boolean(agentQuery.trim())}
+                    disabled={shownAgentTargets.length === 0}
+                    onAll={() => setAgentGroupAccess(shownAgentTargets, true)}
+                    onNone={() => setAgentGroupAccess(shownAgentTargets, false)}
+                  />
+                {/if}
+                {#if agentTargetItems.length > 3}
+                  <TextField
+                    type="search"
+                    class="s-check-panel__filter"
+                    value={agentQuery}
+                    placeholder={t('agents.access.filterAgentsPlaceholder')}
+                    ariaLabel={t('agents.access.filterAgents')}
+                    onInput={(next) => (agentQuery = next)}
+                  />
+                {/if}
+              </div>
+            </div>
+            <div class="cfg-rows">
+              {#if automaticItems.length}
+                <AgentSelectionGroup
+                  layout="chips"
+                  title={t('agents.access.alwaysAvailable')}
+                  titleId="agent-automatic-targets-label"
+                  items={automaticItems}
+                  query={agentQuery}
+                />
+              {/if}
               <AgentSelectionGroup
                 layout="chips"
-                title={t('agents.access.alwaysAvailable')}
-                titleId="agent-automatic-targets-label"
-                items={automaticItems}
+                title={t('agents.access.identityAgents')}
+                titleId="agent-identity-targets-label"
+                items={identityAgentItems}
                 query={agentQuery}
-                groupToggle={false}
-              />
-            {/if}
-            <AgentSelectionGroup
-              layout="chips"
-              title={t('agents.access.identityAgents')}
-              titleId="agent-identity-targets-label"
-              items={identityAgentItems}
-              query={agentQuery}
-              allLabel={t('agents.access.allIdentityAgents')}
-              toggleLabel={agentToggleLabel}
-              emptyLabel={t('agents.access.noIdentityAgentTargets')}
-              onToggle={updateAgentTargetAccessItem}
-              onSetAll={(next) => setAgentGroupAccess(identityAgentItems, next)}
-            />
-            {#if helperAgentItems.length > 0}
-              <AgentSelectionGroup
-                layout="chips"
-                title={t('agents.access.helperAgents')}
-                titleId="agent-helper-targets-label"
-                items={helperAgentItems}
-                query={agentQuery}
-                allLabel={t('agents.access.helperAgents')}
+                allLabel={t('agents.access.allIdentityAgents')}
                 toggleLabel={agentToggleLabel}
-                contentId="agent-helper-targets"
-                onToggle={updateAgentTargetAccessItem}
-                onSetAll={(next) => setAgentGroupAccess(helperAgentItems, next)}
-              />
-            {/if}
-            {#if projectAgentItems.length > 0}
-              <AgentSelectionGroup
-                layout="chips"
-                class="agents-view__project-targets"
-                title={t('agents.access.projectAgents')}
-                titleId="agent-project-targets-label"
-                items={projectAgentItems}
-                query={agentQuery}
-                allLabel={t('agents.access.allProjectAgents')}
-                toggleLabel={agentToggleLabel}
-                contentId="agent-project-targets"
+                emptyLabel={t('agents.access.noIdentityAgentTargets')}
                 onToggle={updateAgentTargetAccessItem}
                 onSetAll={(next) =>
-                  setAgentGroupAccess(projectAgentItems, next)}
+                  setAgentGroupAccess(identityAgentItems, next)}
               />
-            {/if}
+              {#if helperAgentItems.length > 0}
+                <AgentSelectionGroup
+                  layout="chips"
+                  title={t('agents.access.helperAgents')}
+                  titleId="agent-helper-targets-label"
+                  items={helperAgentItems}
+                  query={agentQuery}
+                  allLabel={t('agents.access.helperAgents')}
+                  toggleLabel={agentToggleLabel}
+                  contentId="agent-helper-targets"
+                  onToggle={updateAgentTargetAccessItem}
+                  onSetAll={(next) =>
+                    setAgentGroupAccess(helperAgentItems, next)}
+                />
+              {/if}
+              {#if projectAgentItems.length > 0}
+                <AgentSelectionGroup
+                  layout="chips"
+                  class="agents-view__project-targets"
+                  title={t('agents.access.projectAgents')}
+                  titleId="agent-project-targets-label"
+                  items={projectAgentItems}
+                  query={agentQuery}
+                  allLabel={t('agents.access.allProjectAgents')}
+                  toggleLabel={agentToggleLabel}
+                  contentId="agent-project-targets"
+                  onToggle={updateAgentTargetAccessItem}
+                  onSetAll={(next) =>
+                    setAgentGroupAccess(projectAgentItems, next)}
+                />
+              {/if}
+            </div>
           </div>
           {#if agentTargetCatalogError}
             <p class="agents-view__catalog-error" role="status">
@@ -486,26 +522,12 @@
   <ContextMenu menu={skillMenu} onClose={() => (skillMenu = null)} />
 </div>
 
-<!-- A list's toolbar: its title with the "?" and, where the list's editor
-     shows none, the selection count and a filter. -->
-{#snippet listHead(id, title, help, count = '', filter = false)}
+<!-- A list's title with its "?"; its controls sit inside its panel. -->
+{#snippet listHead(id, title, help)}
   <div class="cfg-toolbar">
     <h4 class="cfg-toolbar__title" {id}>
       {title}
       {#if help}<InfoHint text={help} />{/if}
     </h4>
-    {#if count}<span class="cfg-count">{count}</span>{/if}
-    {#if filter}
-      <div class="cfg-toolbar__end">
-        <TextField
-          type="search"
-          class="agents-view__filter"
-          value={agentQuery}
-          placeholder={t('agents.access.filterAgentsPlaceholder')}
-          ariaLabel={t('agents.access.filterAgents')}
-          onInput={(next) => (agentQuery = next)}
-        />
-      </div>
-    {/if}
   </div>
 {/snippet}

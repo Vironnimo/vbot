@@ -899,6 +899,12 @@
                 onToggle={(_groupId, name, on) =>
                   actions.updateProjectSkills(scopeProject, [name], on)}
                 onSetAll={setProjectGroup}
+                onSetItems={(items, on) =>
+                  actions.updateProjectSkills(
+                    scopeProject,
+                    items.map((item) => item.name),
+                    on,
+                  )}
                 onOpen={openPackage}
                 onContextMenu={openProjectMenu}
                 emptyTitle={collectionText.empty}
