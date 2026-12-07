@@ -243,15 +243,13 @@
   transition: background 150ms ease;
 }
 
-.sidebar-sessions__list {
-  display: flex;
+/* The rows and their paging scroll together, so Show more and Less always
+   follow the last row. */
+.sidebar-sessions__scroll {
   flex: 0 1 auto;
   min-height: 0;
-  flex-direction: column;
-  margin: 2px 0 0;
-  padding: 0;
+  margin-top: 2px;
   overflow-y: auto;
-  list-style: none;
   scrollbar-width: none;
   /* The rail's scroll-driven edge fade (below) says that rows hide there. */
   mask-image: linear-gradient(
@@ -265,7 +263,15 @@
   animation-timeline: scroll(self);
 }
 
-.sidebar-sessions__list::-webkit-scrollbar {
+.sidebar-sessions__list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sidebar-sessions__scroll::-webkit-scrollbar {
   display: none;
 }
 
@@ -279,7 +285,6 @@
 
 .sidebar-sessions__paging {
   display: flex;
-  flex-shrink: 0;
   gap: 12px;
   padding: 3px 10px 6px;
   color: var(--text-med);
