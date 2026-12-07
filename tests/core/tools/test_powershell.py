@@ -75,34 +75,43 @@ async def test_ssh_stock_windows_powershell_runs_pipelines_with_guarded_cmdlets(
             (str(Path(native).parent), str(Path(os.environ["SYSTEMROOT"]) / "System32"))
         ),
         "PSModulePath": str(Path(native).parent / "Modules"),
+        "TEMP": str(tmp_path),
+        "TMP": str(tmp_path),
     }
+    assert start.request.ssh_prefix
+    ready = start.request.ssh_prefix + b"R\r\n"
     output = bytearray()
 
     async def collect_output() -> None:
         while chunk := await process.read():
             output.extend(chunk)
 
-    # Bound the nested shell and compiler with a Windows Job. Leave time to
-    # close the Job and report a timeout before pytest's worker watchdog.
-    async with asyncio.timeout(20):
-        process = await launch_pipe_process(
-            [native, *start.argv[-1].split()[1:]],
-            tmp_path,
-            env,
-            track_process_tree,
-            request_pipe=True,
-        )
-        try:
-            process.send(start.request.data)  # Keep the raw SSH frames in the output.
+    process = await launch_pipe_process(
+        [native, *start.argv[-1].split()[1:]],
+        tmp_path,
+        env,
+        track_process_tree,
+        request_pipe=True,
+    )
+    try:
+        process.send(start.request.data)  # Keep the raw SSH frames in the output.
+        # The inbox shell compiles the guards before emitting its ready frame.
+        # Measure command completion from that receipt even on a busy worker.
+        async with asyncio.timeout(20):
+            while len(output) < len(ready):
+                chunk = await process.read()
+                assert chunk, bytes(output)
+                output.extend(chunk)
+            assert output.startswith(ready), bytes(output)
+        async with asyncio.timeout(5):
             async with asyncio.TaskGroup() as tasks:
                 tasks.create_task(collect_output())
                 exit_code = await process.wait()
                 # The launcher has waited for the nested shell. An incidental
                 # descendant can still hold stdout open until its Job closes.
                 process.tree.close()
-        finally:
-            process.kill()
-    assert start.request.ssh_prefix and output.startswith(start.request.ssh_prefix + b"R\r\n")
+    finally:
+        process.kill()
     assert output.count(b"\x1e" + start.request.ssh_prefix + b"E\r\n") == 1
     assert exit_code == 13, output
     assert b"invalid-number" in output
