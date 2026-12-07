@@ -12,6 +12,8 @@
   import Banner from '../ui/Banner.svelte';
 
   const PAGE_SIZE = 100;
+  // The list stays readable even beside a narrow trigger.
+  const PANEL_MIN_WIDTH = 320;
 
   let {
     id,
@@ -104,27 +106,46 @@
     );
   }
 
+  // Where a Session works and its id: shown on hover, searchable.
+  function sessionDetails(row) {
+    const place = row.working_project_id
+      ? projectName(row.working_project_id)
+      : t('sessionPicker.workspace');
+    return `${place} · ${row.id}`;
+  }
+
+  // Each option shows only the Session's title; the rest is in its tooltip.
   let options = $derived.by(() => {
     const rows = [...sessions];
     if (selected && !rows.some((row) => row.id === selected.id))
       rows.unshift(selected);
-    const result = rows.map((row) => ({
-      value: row.id,
-      label: sessionDisplayName(row),
-      secondaryLabel: `${row.working_project_id ? projectName(row.working_project_id) : t('sessionPicker.workspace')} · ${row.id}`,
-    }));
+    const result = rows.map((row) => {
+      const title = sessionDisplayName(row);
+      const details = sessionDetails(row);
+      return {
+        value: row.id,
+        label: title,
+        searchText: `${title} ${details}`,
+        tooltip: { text: `${title}\n${details}`, placement: 'right' },
+      };
+    });
     if (value && !result.some((option) => option.value === value)) {
       result.unshift({
         value,
         label: selectedLoading
           ? t('common.loading')
           : t('sessionPicker.unavailable'),
-        secondaryLabel: value,
+        tooltip: { text: value, placement: 'right' },
         disabled: true,
       });
     }
     return result;
   });
+  let triggerTooltip = $derived(
+    selected
+      ? `${sessionDisplayName(selected)}\n${sessionDetails(selected)}`
+      : '',
+  );
 </script>
 
 <div class="session-picker">
@@ -134,6 +155,8 @@
     value={value ?? ''}
     {options}
     {ariaLabel}
+    {triggerTooltip}
+    panelMinWidth={PANEL_MIN_WIDTH}
     placeholder={listLoading
       ? t('common.loading')
       : t('sessionPicker.placeholder')}
@@ -151,8 +174,13 @@
 <style>
   .session-picker {
     display: flex;
+    width: min(360px, 100%);
+    min-width: 0;
     flex-direction: column;
     gap: var(--space-sm);
-    min-width: 0;
+  }
+
+  .session-picker > :global(.searchable-dropdown) {
+    width: 100%;
   }
 </style>
