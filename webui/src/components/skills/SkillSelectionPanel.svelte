@@ -1,13 +1,14 @@
 <script>
   // The Skills of one Agent or Project as selection groups (one
-  // AgentSelectionGroup per group) under a header with the active count, an
-  // optional "add new skills automatically" switch and an optional filter.
+  // AgentSelectionGroup per group) in one panel whose head carries the active
+  // count, an optional "add new skills automatically" switch and an optional
+  // filter; `columns` flows the groups through columns, else one column.
   // Callers own what toggling means; the Skills manager, the Agent editor and
   // the Project editor share this one presentation. `onContextMenu(groupId,
   // item, event)` offers a row's context menu (see AgentSelectionGroup), also
   // from a "⋯" button on every row, so a Skill's actions are found where it
-  // is seen. The panel carries its own layout styles because Extension pages
-  // render it without the Skills view's stylesheet.
+  // is seen. Its layout comes from the shared `.s-check-panel` styles
+  // (styles/settings/sections.css).
   import { t } from '$lib/i18n.js';
   import AgentSelectionGroup, {
     filterSelectionItems,
@@ -62,42 +63,59 @@
   );
 </script>
 
-<div class={['skills-selection', className].filter(Boolean).join(' ')}>
+<div
+  class={['skills-selection', 's-check-panel', className]
+    .filter(Boolean)
+    .join(' ')}
+>
   {#if total > 0 || autoAdd}
-    <div class="s-group-toolbar">
-      <span class="s-group-toolbar__meta" aria-live="polite"
-        >{t('skills.panel.count', { active, total })}</span
-      >
-      {#if autoAdd}
-        <label class="skills-selection__auto">
-          <Toggle
-            size="sm"
-            checked={autoAdd.checked}
-            ariaLabel={t('skills.panel.autoAdd')}
-            onChange={autoAdd.onChange}
+    <div class="s-check-panel__head">
+      <div class="s-check-panel__line">
+        <span class="s-check-panel__meta" aria-live="polite"
+          >{t('skills.panel.count', { active, total })}</span
+        >
+        {#if autoAdd}
+          <label class="skills-selection__auto">
+            <Toggle
+              size="sm"
+              checked={autoAdd.checked}
+              ariaLabel={t('skills.panel.autoAdd')}
+              onChange={autoAdd.onChange}
+            />
+            <span>{t('skills.panel.autoAdd')}</span>
+          </label>
+          <InfoHint text={t('skills.panel.autoAddHelp')} />
+        {/if}
+        {#if showFilter && total > 1}
+          <TextField
+            type="search"
+            class="s-check-panel__filter"
+            value={query}
+            placeholder={t('skills.panel.filterPlaceholder')}
+            ariaLabel={t('skills.panel.filter')}
+            onInput={onQuery}
           />
-          <span>{t('skills.panel.autoAdd')}</span>
-        </label>
-        <InfoHint text={t('skills.panel.autoAddHelp')} />
-      {/if}
-      {#if showFilter && total > 1}
-        <TextField
-          type="search"
-          class="skills-selection__filter"
-          value={query}
-          placeholder={t('skills.panel.filterPlaceholder')}
-          ariaLabel={t('skills.panel.filter')}
-          onInput={onQuery}
-        />
-      {/if}
+        {/if}
+      </div>
     </div>
   {/if}
   {#if total === 0}
-    <EmptyState density="compact" title={emptyTitle} description={emptyHelp} />
+    <div class="s-check-panel__empty">
+      <EmptyState
+        density="compact"
+        title={emptyTitle}
+        description={emptyHelp}
+      />
+    </div>
   {:else if visibleGroups.length === 0}
-    <EmptyState density="compact" title={t('skills.noMatches')} />
+    <div class="s-check-panel__empty">
+      <EmptyState density="compact" title={t('skills.noMatches')} />
+    </div>
   {:else}
-    <div class={columns ? 's-check-groups' : 'skills-selection__groups'}>
+    <div
+      class="s-check-groups"
+      style={columns ? undefined : '--s-check-columns: 1'}
+    >
       {#each visibleGroups as group (group.id)}
         <AgentSelectionGroup
           title={group.title}
@@ -118,12 +136,6 @@
 </div>
 
 <style>
-  .skills-selection {
-    display: grid;
-    gap: 12px;
-    min-width: 0;
-  }
-
   .skills-selection__auto {
     display: inline-flex;
     align-items: center;
@@ -131,17 +143,5 @@
     color: var(--text-med);
     font: 500 var(--fs-body-sm) / 1.4 var(--font-ui);
     cursor: pointer;
-  }
-
-  /* The filter takes a line of its own; as a box it reaches the groups'
-     outer edges, out of the toolbar's text inset (sections.css). */
-  .skills-selection :global(.skills-selection__filter) {
-    flex: 1 0 calc(100% + 2 * var(--s-group-inset));
-    margin-inline: calc(-1 * var(--s-group-inset));
-  }
-
-  .skills-selection__groups {
-    display: grid;
-    gap: 12px;
   }
 </style>

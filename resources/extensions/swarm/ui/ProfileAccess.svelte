@@ -8,6 +8,7 @@
   // Each Swarm stores its own `tool_access` and `allowed_skills` (seeded from
   // `catalog.agent_defaults` when creating a new Swarm).
   import { SvelteSet } from 'svelte/reactivity';
+  import InfoHint from '@vbot/extension-sdk/ui/InfoHint.svelte';
   import PermissionProfileSelect from '@vbot/extension-sdk/ui/PermissionProfileSelect.svelte';
   import { t } from '@vbot/extension-sdk/lib/i18n.js';
   import SkillSelectionPanel from '@vbot/extension-sdk/ui/SkillSelectionPanel.svelte';
@@ -133,8 +134,8 @@
     <h3 class="s-section__title" id="swarm-section-tools">
       {t('swarm.profile.tools')}
     </h3>
+    <InfoHint text={t('swarm.profile.toolSelectionHelp')} />
   </header>
-  <p class="s-section__desc">{t('swarm.profile.toolSelectionHelp')}</p>
   <div class="s-section__body">
     <ToolAccessEditor
       value={toolAccess}
@@ -150,8 +151,8 @@
     <h3 class="s-section__title" id="swarm-section-skills">
       {t('swarm.profile.skillsHeading')}
     </h3>
+    <InfoHint text={t('swarm.profile.skillsHelp')} />
   </header>
-  <p class="s-section__desc">{t('swarm.profile.skillsHelp')}</p>
   <div class="s-section__body">
     <SkillSelectionPanel
       groups={skillGroups}

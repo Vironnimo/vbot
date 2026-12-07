@@ -408,19 +408,76 @@
    Skills, Project Skill ceilings, Skill access) as a quiet list
    (webui/design.md -> Configuration page design requirement): a head that
    reads as a heading, not as a member (the title larger and bolder than the
-   names, its selected/total count, the optional group Checkbox at its end,
+   names, its selected/total count, the optional group Checkbox leading it,
    and a hairline under it), then one borderless single-line row per member:
-   the Checkbox, the name and an optional short state at its end. Descriptions never show inline;
-   rows carry them in their tooltip. `.s-check-groups` is one bordered panel
-   that flows its groups through CSS columns without splitting one; a group
-   outside it is its own bordered panel. */
+   the Checkbox, the name and an optional short state at its end.
+   Descriptions never show inline; rows carry them in their tooltip.
+
+   A whole list is one `.s-check-panel`: only the section title stands above
+   it; every control of the list (settings such as on-demand loading or
+   adding new Skills automatically, Select all, the count, the filter) sits
+   in the panel's `.s-check-panel__head` over a hairline, and `.s-check-groups`
+   inside flows the groups through CSS columns without splitting one. A
+   group outside a panel is its own bordered panel. */
+.s-check-panel {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+}
+
+/* The head's text starts on the members' box column; one that starts with
+   a tertiary button pulls it out by the button's padding so its label is
+   on that column. Each `.s-check-panel__line` is one line of controls. */
+.s-check-panel__head {
+  display: grid;
+  gap: 6px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.s-check-panel__line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  min-width: 0;
+  min-height: 32px;
+}
+
+.s-check-panel__line > .btn-tertiary:first-child,
+.s-check-panel__line > :first-child > .btn-tertiary:first-child {
+  margin-left: -11px;
+}
+
+.s-check-panel__meta {
+  color: var(--text-lo);
+  font-size: var(--fs-body-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+/* The filter ends the line it shares. */
+.s-check-panel__filter {
+  flex: 1 1 180px;
+  max-width: 260px;
+  margin-left: auto;
+}
+
+.s-check-panel__empty {
+  padding: 8px 14px 12px;
+}
+
+@media (max-width: 640px) {
+  .s-check-panel__filter {
+    max-width: none;
+    margin-left: 0;
+  }
+}
+
 .s-check-groups {
   columns: var(--s-check-columns, 2) var(--s-check-column-min, 240px);
   column-gap: 20px;
   padding: 12px 6px 0;
-  border: 1px solid var(--border);
-  border-radius: var(--r-lg);
-  background: var(--surface);
 }
 
 .s-check-groups > .s-check-group {

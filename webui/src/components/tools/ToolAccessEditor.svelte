@@ -247,54 +247,55 @@
   }
 </script>
 
-<div class="tool-access-editor" bind:this={editorRoot}>
-  {#if showToolLoading}
-    <!-- On-demand loading as one quiet line above the list: the choice as a
-         small segment, then how many allowed Tools stay loaded. -->
-    <div class="tool-loading-line">
-      <span class="tool-loading-line__label" id={`${editorId}-on-demand-label`}
-        >{t('toolAccess.onDemand.label')}</span
-      >
-      <InfoHint
-        text={`${t('toolAccess.onDemand.description')}\n\n${t('toolAccess.onDemand.help')}`}
-      />
-      <SegmentedControl
-        id={`${editorId}-on-demand`}
-        size="sm"
-        ariaLabelledby={`${editorId}-on-demand-label`}
-        value={onDemandChoice}
-        options={onDemandOptions}
-        disabled={loadingLocked}
-        onChange={(choice) =>
-          onToolLoadingChange(
-            setToolsOnDemand(
-              loading,
-              choice === 'default' ? null : choice === 'on',
-            ),
-          )}
-      />
-      {#if onDemand}
-        <span class="tool-loading-line__summary" data-tool-loading-summary>
-          {t('toolAccess.alwaysLoaded.summary', {
-            alwaysLoaded: loadingCounts.alwaysLoaded,
-            onDemand: loadingCounts.onDemand,
-          })}
-          {#if toolLoadingInheritsList(loading)}
-            {t('toolAccess.alwaysLoaded.followsDefault')}
-          {/if}
-        </span>
-        {#if !toolLoadingInheritsList(loading)}
-          <Button
-            variant="tertiary"
-            disabled={loadingLocked}
-            tooltip={t('toolAccess.alwaysLoaded.resetHint')}
-            onClick={resetAlwaysLoaded}
-            >{t('toolAccess.alwaysLoaded.reset')}</Button
-          >
+{#snippet toolLoadingIntro()}
+  <div class="tool-loading-line">
+    <!-- On-demand loading heads the panel: the choice as a small segment,
+         then how many allowed Tools stay loaded. -->
+    <span class="tool-loading-line__label" id={`${editorId}-on-demand-label`}
+      >{t('toolAccess.onDemand.label')}</span
+    >
+    <InfoHint
+      text={`${t('toolAccess.onDemand.description')}\n\n${t('toolAccess.onDemand.help')}`}
+    />
+    <SegmentedControl
+      id={`${editorId}-on-demand`}
+      size="sm"
+      ariaLabelledby={`${editorId}-on-demand-label`}
+      value={onDemandChoice}
+      options={onDemandOptions}
+      disabled={loadingLocked}
+      onChange={(choice) =>
+        onToolLoadingChange(
+          setToolsOnDemand(
+            loading,
+            choice === 'default' ? null : choice === 'on',
+          ),
+        )}
+    />
+    {#if onDemand}
+      <span class="tool-loading-line__summary" data-tool-loading-summary>
+        {t('toolAccess.alwaysLoaded.summary', {
+          alwaysLoaded: loadingCounts.alwaysLoaded,
+          onDemand: loadingCounts.onDemand,
+        })}
+        {#if toolLoadingInheritsList(loading)}
+          {t('toolAccess.alwaysLoaded.followsDefault')}
         {/if}
+      </span>
+      {#if !toolLoadingInheritsList(loading)}
+        <Button
+          variant="tertiary"
+          disabled={loadingLocked}
+          tooltip={t('toolAccess.alwaysLoaded.resetHint')}
+          onClick={resetAlwaysLoaded}
+          >{t('toolAccess.alwaysLoaded.reset')}</Button
+        >
       {/if}
-    </div>
-  {/if}
+    {/if}
+  </div>
+{/snippet}
+
+<div class="tool-access-editor" bind:this={editorRoot}>
   <ToolCatalogEditor
     items={catalogItems}
     {disabled}
@@ -302,6 +303,7 @@
     onToggleGroup={updateGroup}
     rowAction={onDemand ? alwaysLoadedPin : undefined}
     {onOpenExtensions}
+    intro={showToolLoading ? toolLoadingIntro : undefined}
   >
     {#snippet toolbar()}
       <Button variant="tertiary" {disabled} onClick={selectAllTools}
@@ -384,16 +386,15 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 6px 10px;
-    padding-inline: var(--s-group-inset);
-    color: var(--text-med);
-    font-size: var(--fs-label-sm);
+    min-width: 0;
   }
   .tool-loading-line__label {
     color: var(--text-hi);
-    font-weight: 500;
+    font: 500 var(--fs-body-sm) / 1.4 var(--font-ui);
   }
   .tool-loading-line__summary {
     color: var(--text-lo);
+    font-size: var(--fs-body-sm);
   }
   /* The pin shares the row's "⋯" button geometry. An on-demand Tool's pin
      shows while the row is hovered or focused (always on touch screens), so

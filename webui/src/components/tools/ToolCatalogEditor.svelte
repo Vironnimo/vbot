@@ -7,6 +7,9 @@
   import { floatingHoverCard, tooltip } from '$lib/tooltip.js';
 
   // Presentation only: each owner supplies its policy projection and mutations.
+  // The list is one panel (`.s-check-panel`): `intro` renders a line of the
+  // owner's settings at the top of its head, above the line with `toolbar`,
+  // the count and the search.
   // `rowAction(tool)` renders one compact control at the end of each Tool row,
   // outside the row's hover card; without it the rows have no action column.
   // An owner whose checkboxes mean something other than access names the
@@ -19,6 +22,7 @@
     toggleLabel = (tool) => tool.name,
     summaryLabel = (enabled, total) =>
       t('toolAccess.selectionCount', { enabled, total }),
+    intro,
     toolbar,
     details,
     rowAction,
@@ -208,26 +212,34 @@
   </div>
 {/snippet}
 
-<div class="tool-catalog">
-  <div class="tool-catalog-toolbar">
-    <div class="tool-catalog-actions">{@render toolbar?.()}</div>
-    <span class="tool-catalog-summary">
-      {summaryLabel(enabledCount, items.length)}
-    </span>
-    <label class="tool-catalog-search">
-      <input
-        type="search"
-        bind:value={search}
-        placeholder={t('toolAccess.searchPlaceholder')}
-        aria-label={t('toolAccess.searchLabel')}
-      />
-    </label>
+<div class="tool-catalog s-check-panel">
+  <div class="s-check-panel__head">
+    {#if intro}<div class="s-check-panel__line">{@render intro()}</div>{/if}
+    <div class="s-check-panel__line">
+      {#if toolbar}
+        <div class="tool-catalog-actions">{@render toolbar()}</div>
+      {/if}
+      <span class="s-check-panel__meta">
+        {summaryLabel(enabledCount, items.length)}
+      </span>
+      <label class="s-check-panel__filter tool-catalog-search">
+        <input
+          type="search"
+          bind:value={search}
+          placeholder={t('toolAccess.searchPlaceholder')}
+          aria-label={t('toolAccess.searchLabel')}
+        />
+      </label>
+    </div>
   </div>
   {#if groups.length === 0}
-    <EmptyState density="compact" title={t('toolAccess.empty')} />
+    <div class="s-check-panel__empty">
+      <EmptyState density="compact" title={t('toolAccess.empty')} />
+    </div>
   {/if}
   <div
     class="s-check-groups"
+    hidden={groups.length === 0}
     style="--s-check-columns: 3; --s-check-column-min: 200px"
   >
     {#each groups as group (group.id ?? 'individual')}
@@ -285,41 +297,13 @@
 </div>
 
 <style>
-  .tool-catalog {
-    display: grid;
-    gap: 14px;
-    min-width: 0;
-  }
-  .tool-catalog-toolbar {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 8px 12px;
-    /* The first text starts on the page's text edge (sections.css); the
-       leading actions are tertiary buttons. */
-    padding-left: var(--s-group-inset);
-  }
-  .tool-catalog-toolbar:has(> .tool-catalog-actions:not(:empty)) {
-    padding-left: var(--s-group-inset-tertiary);
-  }
+  /* The panel, its head and the filter's place come from sections.css
+     (`.s-check-panel`). */
   .tool-catalog-actions {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: 4px;
-  }
-  .tool-catalog-actions:empty {
-    display: none;
-  }
-  .tool-catalog-summary {
-    color: var(--text-lo);
-    font-size: var(--fs-body-sm);
-    font-variant-numeric: tabular-nums;
-  }
-  .tool-catalog-search {
-    margin-left: auto;
-    flex: 1 1 180px;
-    max-width: 260px;
   }
   .tool-catalog-search input {
     width: 100%;
@@ -409,11 +393,5 @@
   .tool-access-facts code {
     font-family: var(--font-mono);
     font-size: var(--fs-mono-sm);
-  }
-  @media (max-width: 640px) {
-    .tool-catalog-search {
-      max-width: none;
-      margin-left: 0;
-    }
   }
 </style>
