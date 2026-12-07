@@ -193,7 +193,7 @@ def _package_may_be_needed(work: Path) -> bool:
         for operation in operations(install)
         if operation.package and Path(operation.package).is_relative_to(work_root)
     ]
-    # A launcher whose exit we did not see may still be about to admit its update.
+    # An attempted launch without a recorded exit may still be admitting its update.
     return any(not operation.terminal for operation in matches) or (
         not matches and record.get("returned") is not True
     )
@@ -229,6 +229,39 @@ def _prune_builds() -> None:
             continue
         except (ApplicationError, DeployError, OSError) as error:
             _warn(f"could not check cached build {work}: {error}")
+
+
+def _run_update(install: Installation, archive: Path, *, handoff: Path | None) -> int:
+    launcher = install.root / "vBot.exe"
+    command = [str(launcher), "update", "--package", str(archive)]
+    env = os.environ.copy()
+    # Wait for the updater even when deploy runs inside an Agent's command.
+    env.pop("VBOT_UPDATE_HANDOFF", None)
+    # Outside the checkout, so its development defaults never reach the installation.
+    cwd = Path.home()
+    record = {"install": str(install.root), "returned": False}
+    try:
+        # Publish before spawning because the updater can outlive this process.
+        if handoff is not None:
+            write_json(handoff, record)
+        process = subprocess.Popen(command, cwd=cwd, env=env)
+    except OSError as error:
+        if handoff is not None:
+            try:
+                handoff.unlink(missing_ok=True)
+            except OSError as cleanup_error:
+                _warn(f"could not clear the unstarted update record at {handoff}: {cleanup_error}")
+        raise DeployError(f"could not start the updater at {launcher}: {error}") from error
+
+    with process as updater:
+        exit_code = updater.wait()
+    if handoff is not None:
+        record["returned"] = True
+        try:
+            write_json(handoff, record)
+        except OSError as error:
+            _warn(f"could not record the updater exit at {handoff}: {error}")
+    return exit_code
 
 
 def deploy(install_root: Path, *, keep_build: bool) -> int:
@@ -309,30 +342,15 @@ def deploy(install_root: Path, *, keep_build: bool) -> int:
         if handoff is not None:
             _discard(source, within=work)
             _discard(output / PLATFORM, within=work)
-            write_json(handoff, {"install": str(install.root), "returned": False})
 
         step(f"Installing into {install.root}")
         warning = confinement_warning()
         if warning:
             _warn(warning)
-        # Keep both archives available until the updater has finished using them.
-        env = os.environ.copy()
-        env.pop("VBOT_UPDATE_HANDOFF", None)
-        # Outside the checkout, so nothing of the development checkout applies to the installation.
-        result = subprocess.run(
-            [str(install.root / "vBot.exe"), "update", "--package", str(archive)],
-            cwd=Path.home(),
-            check=False,
-            env=env,
-        )
-        if handoff is not None:
-            try:
-                write_json(handoff, {"install": str(install.root), "returned": True})
-            except OSError as error:
-                _warn(f"could not record the updater exit in {work}: {error}")
-        if result.returncode != 0:
-            step(f"Update failed with exit code {result.returncode}; build kept in {work}")
-            return result.returncode
+        exit_code = _run_update(install, archive, handoff=handoff)
+        if exit_code != 0:
+            step(f"Update failed with exit code {exit_code}; build kept in {work}")
+            return exit_code
         if install.version().name != target:
             raise DeployError(
                 f"The update returned success but {target} is not active; build kept in {work}"

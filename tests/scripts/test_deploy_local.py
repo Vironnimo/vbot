@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import os
-import subprocess
 import time
 from collections.abc import Sequence
+from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -33,7 +34,14 @@ def test_deploy_exports_the_selected_commit_when_head_advances(
 
 
 @pytest.mark.parametrize(
-    ("installed_protocol", "target_protocol", "keep_build", "exit_code", "split", "cleanup_fails"),
+    (
+        "installed_protocol",
+        "target_protocol",
+        "keep_build",
+        "update_result",
+        "split",
+        "cleanup_fails",
+    ),
     [
         pytest.param(None, 1, False, 0, False, False, id="older-installed-updater"),
         pytest.param(1, None, False, 0, False, False, id="older-target"),
@@ -41,6 +49,9 @@ def test_deploy_exports_the_selected_commit_when_head_advances(
         pytest.param(1, 1, True, 0, True, False, id="keep-both-parts"),
         pytest.param(1, 1, False, 1, True, False, id="retain-parts-after-failure"),
         pytest.param(1, 1, False, 0, True, True, id="successful-update-with-locked-cache"),
+        pytest.param(1, 1, False, "preflight", True, False, id="preflight-failed"),
+        pytest.param(1, 1, False, "spawn", True, False, id="updater-could-not-start"),
+        pytest.param(1, 1, False, "wait", True, False, id="updater-outcome-unknown"),
     ],
 )
 def test_deploy_builds_and_passes_the_package_the_installed_updater_supports(
@@ -50,7 +61,7 @@ def test_deploy_builds_and_passes_the_package_the_installed_updater_supports(
     installed_protocol: int | None,
     target_protocol: int | None,
     keep_build: bool,
-    exit_code: int,
+    update_result: int | str,
     split: bool,
     cleanup_fails: bool,
 ) -> None:
@@ -92,26 +103,42 @@ def test_deploy_builds_and_passes_the_package_the_installed_updater_supports(
 
     archives: list[Path] = []
 
+    def activate_target() -> None:
+        install.version(target).mkdir(parents=True)
+        write_json(install.version(target) / "release.json", {})
+        install.activate(target)
+
     def update(
-        command: list[str], *, cwd: Path, check: bool, env: dict[str, str]
-    ) -> subprocess.CompletedProcess[str]:
+        command: list[str], *, cwd: Path, env: dict[str, str]
+    ) -> nullcontext[SimpleNamespace]:
         args = [str(install.root / "vBot.exe"), "update", "--package"]
         archive = Path(command[-1])
         assert command[:-1] == args
         assert archive.name == (app_part if split else full_archive)
-        assert cwd == Path.home() and not check
+        assert cwd == Path.home()
         assert "VBOT_UPDATE_HANDOFF" not in env
         assert env["VBOT_TEST_OTHER_ENVIRONMENT_VARIABLE"] == "preserved"
         assert {path.name for path in archive.parent.iterdir()} == produced
         assert (archive.parents[2] / "source").is_dir() is keep_build
         assert (archive.parents[1] / deploy_local.PLATFORM).is_dir() is keep_build
-        result = 0 if archives else exit_code
         archives.append(archive)
-        if result == 0:
-            install.version(target).mkdir(parents=True)
-            write_json(install.version(target) / "release.json", {})
-            install.activate(target)
-        return subprocess.CompletedProcess(command, result)
+        if update_result == "spawn":
+            raise FileNotFoundError("test launcher is missing")
+
+        def wait() -> int:
+            if update_result == "wait":
+                raise OSError("test wait failed")
+            assert isinstance(update_result, int)
+            result = update_result if len(archives) == 1 else 0
+            if result == 0:
+                activate_target()
+            return result
+
+        return nullcontext(SimpleNamespace(wait=wait))
+
+    def preflight() -> None:
+        if update_result == "preflight":
+            raise OSError("test preflight failed")
 
     monkeypatch.setattr(deploy_local, "WORK_ROOT", work)
     monkeypatch.setattr(deploy_local, "RUNTIME_CACHE", work / "runtime-cache")
@@ -128,8 +155,8 @@ def test_deploy_builds_and_passes_the_package_the_installed_updater_supports(
     )
     monkeypatch.setattr(deploy_local, "_build_webui", lambda _: None)
     monkeypatch.setattr(deploy_local, "_run", build)
-    monkeypatch.setattr(deploy_local, "confinement_warning", lambda: None)
-    monkeypatch.setattr(deploy_local.subprocess, "run", update)
+    monkeypatch.setattr(deploy_local, "confinement_warning", preflight)
+    monkeypatch.setattr(deploy_local.subprocess, "Popen", update)
     monkeypatch.setenv("VBOT_UPDATE_HANDOFF", "inherited-handoff")
     monkeypatch.setenv("VBOT_TEST_OTHER_ENVIRONMENT_VARIABLE", "preserved")
 
@@ -143,6 +170,21 @@ def test_deploy_builds_and_passes_the_package_the_installed_updater_supports(
 
         monkeypatch.setattr(deploy_local, "remove_tree", remove)
 
+    if isinstance(update_result, str):
+        error_type = deploy_local.DeployError if update_result == "spawn" else OSError
+        with pytest.raises(error_type):
+            deploy_local.deploy(install.root, keep_build=False)
+        (failed_build,) = (work / "builds").iterdir()
+        assert bool(archives) is (update_result != "preflight")
+        assert {file.name for file in (failed_build / "build" / "artifacts").iterdir()} == produced
+        expired = time.time() - deploy_local.BUILD_RETENTION_SECONDS - 1
+        os.utime(failed_build, (expired, expired))
+        activate_target()
+        assert deploy_local.deploy(install.root, keep_build=False) == 0
+        assert failed_build.exists() is (update_result == "wait")
+        return
+
+    exit_code = update_result
     assert deploy_local.deploy(install.root, keep_build=keep_build) == exit_code
     (first,) = archives
     if exit_code:
