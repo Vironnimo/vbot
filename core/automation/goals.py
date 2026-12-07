@@ -189,6 +189,7 @@ class GoalService:
         self._unobserve: Callable[[], None] | None = None
         self._closed = False
         self._restart_pauses: set[SessionAddress] | None = set()
+        self._restart_skip: frozenset[SessionAddress] = frozenset()
         self._restart_scan_lock = asyncio.Lock()
         # State transitions and automatic admission share one Session boundary.
         self._locks: WeakValueDictionary[SessionAddress, asyncio.Lock] = WeakValueDictionary()
@@ -225,6 +226,7 @@ class GoalService:
         try:
             addresses = self._active_goal_addresses()
         except DatabaseUnavailableError as error:
+            self._restart_skip = frozenset(skip_addresses)
             self._restart_pauses = None
             _LOGGER.warning("Restart goal scan deferred until goal processing resumes: %s", error)
             return 0
@@ -277,7 +279,8 @@ class GoalService:
                 if self._restart_pauses is None:
                     self._restart_pauses = set(
                         await self._sessions.run_async(self._active_goal_addresses)
-                    )
+                    ).difference(self._restart_skip)
+                    self._restart_skip = frozenset()
                     _LOGGER.info(
                         "Restart goal scan recovered (goals=%d)", len(self._restart_pauses)
                     )

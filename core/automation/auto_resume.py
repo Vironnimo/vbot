@@ -8,9 +8,10 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from core.automation import _cron_delivery as cron_delivery
-from core.automation._cron_execution import _ceiling_kwargs, _execution_kwargs
+from core.automation._cron_execution import _ceiling_kwargs
 from core.chat import ChatLoop, ReplySurface, reply_surface_from_note
 from core.chat.messages import REPLY_SURFACE_NOTE_PREFIX
+from core.database import DatabaseError
 from core.runs import ActiveRunError, Run, RunCancelledError, RunKind, RunStatus
 from core.sessions import (
     AutoResumeCandidate,
@@ -194,6 +195,7 @@ class AutoResumeCoordinator:
         self._closed = False
         self._activation_task: asyncio.Task[None] | None = None
         self._watchers: set[asyncio.Task[Any]] = set()
+        self._pending_cron_holds: dict[str, Callable[[], None]] = {}
 
     @property
     def plan(self) -> AutoResumePlan:
@@ -201,6 +203,25 @@ class AutoResumeCoordinator:
 
     def set_cron_service(self, cron_service: CronService | None) -> None:
         self._cron_service = cron_service
+        self._hold_cron_jobs()
+
+    def _hold_cron_jobs(self) -> None:
+        if self._cron_service is None:
+            return
+        for candidate in self._plan.candidates:
+            if (
+                candidate.run_kind == RunKind.CRON.value
+                and candidate.schedule_id
+                and candidate.run_id not in self._pending_cron_holds
+            ):
+                self._pending_cron_holds[candidate.run_id] = (
+                    self._cron_service._scheduler.hold_for_resume(candidate.schedule_id)
+                )
+
+    def _release_pending_cron_holds(self) -> None:
+        for release in self._pending_cron_holds.values():
+            release()
+        self._pending_cron_holds.clear()
 
     def set_goal_service(self, goal_service: GoalService | None) -> None:
         self._goal_service = goal_service
@@ -224,6 +245,7 @@ class AutoResumeCoordinator:
             self._plan = AutoResumePlan.empty()
             return self._plan
         self._plan = build_plan(snapshot)
+        self._hold_cron_jobs()
         if self._plan.resuming_addresses:
             self._trigger_service.hold_completion_wakes(self._plan.resuming_addresses)
         return self._plan
@@ -246,6 +268,7 @@ class AutoResumeCoordinator:
 
     def stop(self) -> None:
         self._closed = True
+        self._release_pending_cron_holds()
         self._trigger_service.release_completion_wakes(self._plan.resuming_addresses)
         if self._activation_task is not None and not self._activation_task.done():
             self._activation_task.cancel()
@@ -314,18 +337,16 @@ class AutoResumeCoordinator:
                             exc_info=True,
                         )
         finally:
+            # Excluded candidates and failed admissions have no Run to wait for.
+            self._release_pending_cron_holds()
             self._trigger_service.release_completion_wakes(plan.resuming_addresses)
 
     async def _system_continuation_addresses(self) -> frozenset[SessionAddress]:
         cron = self._cron_service
         if cron is None:
             return frozenset()
-        try:
-            await cron.load_projection()
-            return cron.startup.system_continuation_addresses()
-        except Exception:
-            _LOGGER.warning("Could not read startup continuations for Auto-Resume", exc_info=True)
-            return frozenset()
+        await cron.wait_for_startup_catalog()
+        return cron.startup.system_continuation_addresses()
 
     async def _persist_closed_terminals_note(
         self, address: SessionAddress, terminals: tuple[ClosedTerminalRecord, ...]
@@ -398,6 +419,8 @@ class AutoResumeCoordinator:
                 await self._goal_service.pause_after_failed_resume(address)
             return
         finally:
+            if release := self._pending_cron_holds.pop(candidate.run_id, None):
+                release()
             self._trigger_service.release_completion_wakes((address,))
 
         if run is not None:
@@ -439,42 +462,48 @@ class AutoResumeCoordinator:
     async def _start_cron_resume(self, candidate: AutoResumeCandidate, message: str) -> Run:
         address = candidate.address
         cron = self._cron_service
-        job = (
-            cron._jobs.get(candidate.schedule_id)
-            if cron is not None and candidate.schedule_id
-            else None
-        )
-        if job is None or cron is None:
-            return await self._start_session_resume(candidate, message)
-        with ssh_work_scope(job.ssh_target or False):
-            run = await self._chat_loop.start_run(
-                address.agent_id,
-                message,
-                session_id=address.session_id,
-                project_id=address.project_id,
-                internal=True,
-                run_kind=RunKind.CRON,
-                work_id=candidate.work_id,
-                contributes_to_agent_activity=False,
-                schedule_id=job.id,
-                completion_activity=cron_delivery.completion_activity(
-                    lambda: cron._jobs.get(job.id)
-                ),
-                notification_policy=lambda: (
-                    cron._jobs[job.id].notification_policy
-                    if job.id in cron._jobs
-                    else job.notification_policy
-                ),
-                cron_approval_scope=job.operator_approval if job.operator_approved else None,
-                expected_session_generation_id=candidate.generation_id,
-                auto_resume_of=candidate.run_id,
-                **_ceiling_kwargs(job),
-                **_execution_kwargs(job),
+        if cron is None or candidate.schedule_id is None:
+            raise RuntimeError("Cron is unavailable for this interrupted Run")
+        await cron._run_slots.acquire()
+        try:
+            job = cron.get_job(candidate.schedule_id)
+            with ssh_work_scope(job.ssh_target or False):
+                run = await self._chat_loop.start_run(
+                    address.agent_id,
+                    message,
+                    session_id=address.session_id,
+                    project_id=address.project_id,
+                    internal=True,
+                    run_kind=RunKind.CRON,
+                    work_id=candidate.work_id,
+                    contributes_to_agent_activity=False,
+                    schedule_id=job.id,
+                    completion_activity=cron_delivery.completion_activity(
+                        lambda: cron._jobs.get(job.id)
+                    ),
+                    notification_policy=lambda: (
+                        cron._jobs[job.id].notification_policy
+                        if job.id in cron._jobs
+                        else job.notification_policy
+                    ),
+                    cron_approval_scope=job.operator_approval if job.operator_approved else None,
+                    expected_session_generation_id=candidate.generation_id,
+                    auto_resume_of=candidate.run_id,
+                    **_ceiling_kwargs(job),
+                    run_overrides=job.run_settings(),
+                )
+            if latest := cron._jobs.get(job.id):
+                latest.last_run_id, latest.last_session_id = run.id, run.session_id
+            watcher = self._track(
+                self._observe_cron_resume(cron, job.id, run),
+                name=f"auto-resume-cron:{run.id}",
             )
-        self._track(
-            self._observe_cron_resume(cron, job.id, run),
-            name=f"auto-resume-cron:{run.id}",
-        )
+        except BaseException:
+            cron._run_slots.release()
+            raise
+        watcher.add_done_callback(lambda _: cron._run_slots.release())
+        if release := self._pending_cron_holds.pop(candidate.run_id, None):
+            watcher.add_done_callback(lambda _: release())
         return run
 
     async def _observe_cron_resume(self, cron: CronService, job_id: str, run: Run) -> None:
@@ -502,15 +531,25 @@ class AutoResumeCoordinator:
         try:
             session = await self._sessions.get_async(address)
             note = await session.latest_note_async(REPLY_SURFACE_NOTE_PREFIX)
-        except Exception:
+        except SessionNotFoundError:
+            return None
+        except DatabaseError, OSError:
+            _LOGGER.warning(
+                "Auto-Resume could not read the reply surface; resuming without a Channel relay "
+                "(agent=%s session=%s)",
+                address.agent_id,
+                address.session_id,
+                exc_info=True,
+            )
             return None
         return None if note is None else reply_surface_from_note(note)
 
-    def _track(self, coro: Coroutine[Any, Any, Any], *, name: str) -> None:
+    def _track(self, coro: Coroutine[Any, Any, Any], *, name: str) -> asyncio.Task[Any]:
         task: asyncio.Task[Any] = asyncio.create_task(coro, name=name)
         self._watchers.add(task)
         task.add_done_callback(self._watchers.discard)
         task.add_done_callback(self._log_task_failure)
+        return task
 
     @staticmethod
     def _log_task_failure(task: asyncio.Task[Any]) -> None:
