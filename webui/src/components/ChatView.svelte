@@ -84,6 +84,13 @@
     onSessionFiltersChange,
     initialSessionListOpen = false,
     onSessionListOpenChange = () => {},
+    // Opens or closes the Session list from outside (`{open, view?,
+    // requestId}`; `view` also switches the list to that view): the Main
+    // menu's swap and its All sessions entry.
+    sessionListRequest = null,
+    // Receives what the Main menu's Recent Sessions need from this area, or
+    // null when it unmounts (the first area only).
+    onMenuSessionsSource = null,
     onDisplayedSession = () => {},
     // Reports this Chat's Main menu indicator: `{count, tone, label}` while
     // Agents hold unread results, otherwise null.
@@ -458,6 +465,65 @@
       !target.activeAgent ||
       chatState.loadingHistory,
   );
+
+  // A changed view reaches an open list by mounting it again, since the list
+  // takes its filters only when it mounts.
+  let sessionListGeneration = $state(0);
+  const setSessionListOpen = (open) => {
+    if (showSessionDrawer === open) return;
+    showSessionDrawer = open;
+    onSessionListOpenChange(open);
+  };
+  let handledSessionListRequest = untrack(() => sessionListRequest);
+  $effect(() => {
+    const request = sessionListRequest;
+    if (!request || request === handledSessionListRequest) return;
+    handledSessionListRequest = request;
+    untrack(() => {
+      if (request.view && sessionFilters?.view !== request.view) {
+        sessionFilters = { ...sessionFilters, view: request.view };
+        onSessionFiltersChange?.(sessionFilters);
+        sessionListGeneration += 1;
+      }
+      setSessionListOpen(request.open === true);
+    });
+  });
+
+  // The Main menu's Recent Sessions list what this area's All agents view
+  // lists, refresh with it and start New session like it.
+  const menuSessionsSource = {
+    get roster() {
+      return target.sessionDrawerAgents;
+    },
+    get reloadToken() {
+      return `${sessionsRefreshToken}:${createdSessions}:${sessionEdits}`;
+    },
+    get invalidations() {
+      return sessionInvalidations;
+    },
+    get liveActivity() {
+      return activity.sessionDrawerActivity;
+    },
+    get sessionActivity() {
+      return sessionActivity;
+    },
+    get shownSession() {
+      const shown = navigation.shownSession();
+      return shown?.sessionId
+        ? { agentAddress: shown.agentId, sessionId: shown.sessionId }
+        : null;
+    },
+    get newSessionDisabled() {
+      return newSessionDisabled;
+    },
+    newSession: () => navigation.handleNewSession(),
+  };
+  $effect(() => {
+    const report = onMenuSessionsSource;
+    if (!report) return;
+    report(menuSessionsSource);
+    return () => report(null);
+  });
 
   // Ctrl+Shift+O (Cmd+Shift+O) starts a new Session in the focused Chat area,
   // unless a dialog is open over it.
@@ -948,10 +1014,7 @@
       onSelectAgent={handleSelectPickerAgent}
       sessionListOpen={showSessionDrawer}
       sessionListDisabled={!target.activeAgent}
-      onToggleSessionList={() => {
-        showSessionDrawer = !showSessionDrawer;
-        onSessionListOpenChange(showSessionDrawer);
-      }}
+      onToggleSessionList={() => setSessionListOpen(!showSessionDrawer)}
       {newSessionDisabled}
       onNewSession={navigation.handleNewSession}
       {otherArea}
@@ -1027,36 +1090,38 @@
   {:else}
     <div class="chat-view__content-shell">
       {#if showSessionDrawer}
-        <LazyContent load={loadSessionListDrawer}>
-          {#snippet children(Component)}
-            <Component
-              agentId={target.activeAgentAddress}
-              currentSessionId={navigation.viewingSessionId ||
-                target.activeAgent.current_session_id}
-              reloadToken={`${sessionsRefreshToken}:${createdSessions}:${sessionEdits}`}
-              invalidations={sessionInvalidations}
-              agents={target.sessionDrawerAgents}
-              liveActivity={activity.sessionDrawerActivity}
-              {sessionActivity}
-              initialFilters={sessionFilters}
-              onFiltersChange={(next) => {
-                sessionFilters = next;
-                onSessionFiltersChange(next);
-              }}
-              onSessionSelected={navigation.handleSessionSelected}
-              {otherArea}
-              onSessionDeleted={navigation.handleSessionDeleted}
-              onSessionDeleteStarted={navigation.beginSessionDeletion}
-              onCompactionPolicyChange={chatController.applySessionCompactionPolicy}
-              {projects}
-              {onReorderProjects}
-              projectTeams={target.projectGroups}
-              onNewSessionInProject={startSessionInProject}
-              {newSessionDisabled}
-              onNewSession={navigation.handleNewSession}
-            />
-          {/snippet}
-        </LazyContent>
+        {#key sessionListGeneration}
+          <LazyContent load={loadSessionListDrawer}>
+            {#snippet children(Component)}
+              <Component
+                agentId={target.activeAgentAddress}
+                currentSessionId={navigation.viewingSessionId ||
+                  target.activeAgent.current_session_id}
+                reloadToken={`${sessionsRefreshToken}:${createdSessions}:${sessionEdits}`}
+                invalidations={sessionInvalidations}
+                agents={target.sessionDrawerAgents}
+                liveActivity={activity.sessionDrawerActivity}
+                {sessionActivity}
+                initialFilters={sessionFilters}
+                onFiltersChange={(next) => {
+                  sessionFilters = next;
+                  onSessionFiltersChange(next);
+                }}
+                onSessionSelected={navigation.handleSessionSelected}
+                {otherArea}
+                onSessionDeleted={navigation.handleSessionDeleted}
+                onSessionDeleteStarted={navigation.beginSessionDeletion}
+                onCompactionPolicyChange={chatController.applySessionCompactionPolicy}
+                {projects}
+                {onReorderProjects}
+                projectTeams={target.projectGroups}
+                onNewSessionInProject={startSessionInProject}
+                {newSessionDisabled}
+                onNewSession={navigation.handleNewSession}
+              />
+            {/snippet}
+          </LazyContent>
+        {/key}
       {/if}
       <div
         class="chat-view__surface"

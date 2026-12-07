@@ -95,6 +95,7 @@
   import NewToolsDialog from './components/tools/NewToolsDialog.svelte';
   import LiveVoice from './components/voice/LiveVoiceHost.svelte';
   import ChatWorkspace from './components/ChatWorkspace.svelte';
+  import RecentSessions from './components/sessions/RecentSessions.svelte';
   import { createAppChats, provideAppChats } from '$lib/appChats.svelte.js';
   import { qualifyAgentAddress } from '$lib/agentAddress.js';
   import { appearancePrefs } from '$lib/appearancePrefs.svelte.js';
@@ -582,6 +583,19 @@
     navigator.navigate('agents', [selection.selectedAgentId]);
 
   const navigateToProjects = () => openView('projects');
+
+  // The expanded Main menu's Recent Sessions read from Chat's first area; an
+  // open Session list in Chat folds the menu, and expanding it by hand there
+  // closes the lists again.
+  let menuSessions = $state.raw(null);
+  let chatSessionListShown = $state(false);
+  let sessionListCommand = $state.raw(null);
+  const commandSessionLists = (kind) => {
+    sessionListCommand = {
+      kind,
+      requestId: (sessionListCommand?.requestId ?? 0) + 1,
+    };
+  };
   const saveProjectOrder = (projectIds) =>
     selection.saveProjectOrder(projectIds).catch((error) => {
       desktop.showToast({
@@ -815,6 +829,27 @@
 
 <svelte:window onbeforeunload={protectPendingEdits} />
 
+{#snippet recentSessionsMenu({ dismiss })}
+  <RecentSessions
+    source={menuSessions}
+    chatShown={activeViewId === 'chat'}
+    onOpenSession={(session) => {
+      chatNavigation.navigateToSession(session.agent_address, session.id);
+      dismiss();
+    }}
+    onNewSession={() => {
+      menuSessions.newSession();
+      openView('chat');
+      dismiss();
+    }}
+    onShowAll={() => {
+      commandSessionLists('showAll');
+      openView('chat');
+      dismiss();
+    }}
+  />
+{/snippet}
+
 <AppShell
   items={visibleNavigationItems}
   indicators={{ ...navigationIndicators, ...extensions.pageIndicators }}
@@ -833,6 +868,9 @@
   onNavigateToVoiceSettings={navigateToVoiceSettings}
   onStopVoiceRecording={desktop.handleStopVoiceRecording}
   onToast={desktop.showToast}
+  compactForContent={activeViewId === 'chat' && chatSessionListShown}
+  onReleaseCompact={() => commandSessionLists('release')}
+  sidebarSessions={menuSessions ? recentSessionsMenu : null}
 >
   {#snippet sidebarFooter()}
     <LiveVoice
@@ -892,6 +930,9 @@
         onNavigationIndicator={(indicator) =>
           (navigationIndicators.chat = indicator)}
         onUnattendedResults={(count) => (chatUnattendedResults = count)}
+        {sessionListCommand}
+        onSessionListShownChange={(shown) => (chatSessionListShown = shown)}
+        onMenuSessionsSource={(source) => (menuSessions = source)}
       />
       {#if activeViewId.startsWith('extension:')}
         {@const page = extensions.extensionPages.find(

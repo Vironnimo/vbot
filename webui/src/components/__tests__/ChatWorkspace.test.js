@@ -295,6 +295,53 @@ describe('ChatWorkspace', () => {
     ).toEqual(Array(5).fill('false'));
   });
 
+  it('reports shown Session lists to the Main menu and follows its release and All sessions requests', async () => {
+    const onSessionListShownChange = vi.fn();
+    const onMenuSessionsSource = vi.fn();
+    const props = reactiveProps({
+      sharedAgents: [createAgent()],
+      sharedSelectedAgentId: 'alpha',
+      sessionListCommand: null,
+      onSessionListShownChange,
+      onMenuSessionsSource,
+    });
+    rpcMock.mockImplementation(createChatRpcMock());
+    listSessionsMock.mockResolvedValue({ sessions: [] });
+    harness.mount({ target: document.body, props }, ChatWorkspace);
+    await waitForCondition(() => button(pane(0), 'Session list'));
+    const shown = () => onSessionListShownChange.mock.lastCall?.[0];
+    const drawer = (index) => pane(index).querySelector('.session-drawer');
+
+    expect(shown()).toBe(false);
+    expect(onMenuSessionsSource.mock.lastCall[0]).toMatchObject({
+      roster: [expect.objectContaining({ address: 'alpha' })],
+      newSession: expect.any(Function),
+    });
+
+    action(0, 'Split view');
+    await waitForCondition(() => button(pane(1), 'Session list'));
+    action(1, 'Session list');
+    expect(shown()).toBe(true);
+    action(0, 'Session list');
+
+    props.sessionListCommand = { kind: 'release', requestId: 1 };
+    flushSync();
+
+    expect(drawer(0)).toBeNull();
+    expect(drawer(1)).toBeNull();
+    expect(shown()).toBe(false);
+
+    props.sessionListCommand = { kind: 'showAll', requestId: 2 };
+    flushSync();
+    await waitForCondition(() => drawer(0));
+
+    expect(drawer(1)).toBeNull();
+    expect(shown()).toBe(true);
+    expect(button(pane(0), 'All agents').getAttribute('aria-selected')).toBe(
+      'true',
+    );
+  });
+
   it('keeps two real Chat owners independent, retains drafts, and restores closed areas', async () => {
     await start();
     expect(pane(0).textContent).toContain('Hello');

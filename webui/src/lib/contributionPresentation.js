@@ -40,6 +40,7 @@ const BUILTIN_ENTRIES = {
   ],
   'shell.sidebar': [
     ['core:sidebar.navigation', () => t('navigation.sections'), 10],
+    ['core:sidebar.sessions', () => t('navigation.recentSessions'), 20],
   ],
   'chat.header': [
     ['core:chat-header.area', () => t('chat.title'), 10],
