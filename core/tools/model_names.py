@@ -22,6 +22,7 @@ from collections.abc import Collection, Container
 from core.utils.edit_distance import edit_distance
 
 BASH_TOOL_NAME = "bash"
+CODE_MODE_TOOL_NAME = "code_mode"
 READ_TOOL_NAME = "read"
 SUBAGENT_TOOL_NAME = "subagent"
 SHELL_MODEL_NAME = "powershell" if os.name == "nt" else BASH_TOOL_NAME
@@ -45,6 +46,10 @@ _TYPO_MIN_LENGTH = 5
 _HARNESS_NAMES: dict[str, tuple[str, ...]] = {
     "computeraction": ("computer",),
     **dict.fromkeys(("todowrite", "writetodos"), ("update_plan",)),
+    **dict.fromkeys(
+        ("executecode", "codeexecution", "runcode", "codemode"),
+        (CODE_MODE_TOOL_NAME,),
+    ),
     **dict.fromkeys(
         (
             "shell",

@@ -465,6 +465,7 @@ describe('Tool row presentation', () => {
     ['apply_patch', 'change'],
     ['bash', 'run'],
     ['powershell', 'run'],
+    ['code_mode', 'run'],
     ['execute_code', 'run'],
     ['session_search', 'search'],
     ['web_fetch', 'web'],

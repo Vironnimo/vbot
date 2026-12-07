@@ -42,7 +42,7 @@ def _runtime(tmp_path: Path, handler: Any) -> Any:
                     "tool_calls": [
                         {
                             "id": "program",
-                            "name": "execute_code",
+                            "name": "code_mode",
                             "arguments": {"code": "print('selected')"},
                         }
                     ],
@@ -102,7 +102,7 @@ async def test_script_dispatch_preserves_authority_payloads_and_hides_intermedia
     await run.wait()
     assert len(contexts) == 1
     assert contexts[0].run_id == run.id and contexts[0].programmatic
-    assert hooks == ["execute_code", "probe"]
+    assert hooks == ["code_mode", "probe"]
     messages = runtime.chat_sessions.get(_ADDRESS).load()
     children = [message for message in messages if message.programmatic]
     assert [message.role for message in children] == ["assistant", "tool", "assistant", "tool"]
@@ -116,7 +116,7 @@ async def test_script_dispatch_preserves_authority_payloads_and_hides_intermedia
     wire_text = json.dumps(wire)
     assert "private intermediate body" not in wire_text
     assert "pcall_" not in wire_text
-    assert "selected" in wire_text and '"name": "execute_code"' in wire_text
+    assert "selected" in wire_text and '"name": "code_mode"' in wire_text
     assert all(not message.get("programmatic") for message in wire)
 
 

@@ -1095,6 +1095,7 @@ def bootstrap(runtime: Runtime, *, defer_background: bool = False) -> None:
             command_checker=runtime._command_checker,
             credential_names=runtime.environment_credential_names,
             scratch_areas=runtime._scratch_areas,
+            prompt_blocks=runtime._tool_prompt_blocks,
         )
         runtime._session_activity = SessionActivity(
             runs=runtime._chat_run_manager,

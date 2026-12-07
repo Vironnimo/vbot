@@ -368,6 +368,7 @@ async def test_shared_bus_only_projects_queue_and_tool_facts(
     ("name", "result", "display", "status"),
     [
         ("bash", {"ok": True, "data": {"status": "stopped"}}, {}, "cancelled"),
+        ("code_mode", {"ok": True, "data": {"status": "timed_out"}}, {}, "failed"),
         ("execute_code", {"ok": True, "data": {"status": "timed_out"}}, {}, "failed"),
         (
             "read",

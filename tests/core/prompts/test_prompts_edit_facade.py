@@ -29,6 +29,7 @@ _BUNDLED_LAYOUT = [
     "core:runtime",
     "core:identity_runtime",
     "core:tools",
+    "tool:code_mode",
     "extension:mcp_guidance",
     "core:system_reminders",
     "core:subagent_role",

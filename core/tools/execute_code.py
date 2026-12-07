@@ -19,9 +19,9 @@ from core.tools._code_process import CodeExecutionResult, new_program_path, run_
 from core.tools._permission_preflight import authorize_command
 from core.tools._tool_display import display_notice, display_text
 from core.tools.arguments import required_string
-from core.tools.availability import TOOL_ACTIVATION_FOLLOWS
 from core.tools.call_syntax import SpellingAliases, normalize_call_arguments
 from core.tools.contracts import JsonObject, ToolContract, ToolContractError, compile_tool_contract
+from core.tools.model_names import BASH_TOOL_NAME, CODE_MODE_TOOL_NAME, model_tool_name
 from core.tools.scratch_areas import ScratchAreas, ScratchFolder, ScratchUnavailableError
 from core.tools.shell_environment import (
     NO_CLI_LAUNCHERS,
@@ -34,6 +34,7 @@ from core.tools.tools import (
     ToolContext,
     ToolDisplay,
     ToolNotAllowedError,
+    ToolPromptBlockRegistry,
     ToolRegistry,
     run_tool_worker,
     tool_failure,
@@ -41,38 +42,61 @@ from core.tools.tools import (
 )
 from core.utils.python_process import python_executable
 
-EXECUTE_CODE_DESCRIPTION = (
-    "Run Python to combine Tool calls and process their results. "
-    "Print the results you want in the conversation."
+CODE_MODE_SUMMARY = (
+    "Run, chain, and process multiple Tool calls in Python, "
+    "printing only a summary to save context."
 )
-EXECUTE_CODE_PARAMETERS: JsonObject = {
+CODE_MODE_DESCRIPTION = (
+    "Call multiple Tools from Python, process their results, and feed them into further Tool "
+    "calls in one step. Intermediate Tool results stay out of context; only what you print "
+    "enters the conversation."
+)
+CODE_MODE_PARAMETERS: JsonObject = {
     "type": "object",
     "properties": {
         "code": {
             "type": "string",
             "description": (
-                "Python source. Import tools with `from vbot_tools import tools`, then call "
-                "any of your Tools as `tools.<name>(<parameter>=<value>)`. Each call returns "
-                "the result's fields as a dictionary, its text under content or output; "
-                "failures raise vbot_tools.ToolError. The standard library and local modules "
-                "are available. "
-                "For text files and commands, use Python's open() and subprocess; call read "
-                "for documents such as PDFs. MCP results retain content blocks and "
-                "structuredContent. Each execution starts fresh in the working directory and "
-                "stops after 300 seconds."
+                "Python source. Import `from vbot_tools import tools` and call any allowed Tool "
+                "as `tools.<name>(<param>=<value>)`; `tools` is thread-safe, so "
+                "`concurrent.futures.ThreadPoolExecutor` runs calls in parallel. Each call "
+                "returns a dictionary (text under `content` or `output`); failures raise "
+                "`vbot_tools.ToolError`. Only the standard library and local modules are "
+                "available. Inside a script that also reads text files or runs commands, use "
+                "`open()` and `subprocess` instead of `tools.read` or shell calls, and use "
+                "`tools.read` for documents such as PDFs. MCP results keep `content` blocks and "
+                "`structuredContent`. Each call starts fresh in the working directory and stops "
+                "after 300 seconds."
             ),
         },
     },
     "required": ["code"],
 }
+CODE_MODE_PROMPT_GUIDANCE = (
+    "Use `code_mode` to save context and round trips when a task calls multiple Tools, "
+    "filters large Tool outputs, or uses one Tool's result to drive further Tool calls: "
+    "intermediate results stay in Python and only what you print enters the conversation. "
+    "For a few calls whose full results you need, call those Tools directly."
+)
 
 _ALIASES = SpellingAliases({"code": ("python", "script", "source", "command")})
+
+
+def _render_code_mode_prompt_block(context: Any) -> str:
+    text = f"## Code Mode\n\n{CODE_MODE_PROMPT_GUIDANCE}"
+    if context.tool_available(BASH_TOOL_NAME):
+        shell = model_tool_name(
+            BASH_TOOL_NAME,
+            shell_name="bash" if getattr(context, "ssh_directory", None) is not None else None,
+        )
+        text += f" For shell commands or plain Python without Tool calls, use `{shell}` instead."
+    return text
 
 
 @cache
 def _contract() -> ToolContract:
     return compile_tool_contract(
-        name="execute_code", input_schema=EXECUTE_CODE_PARAMETERS, require_closed_input=False
+        name=CODE_MODE_TOOL_NAME, input_schema=CODE_MODE_PARAMETERS, require_closed_input=False
     )
 
 
@@ -134,22 +158,21 @@ class _ExecuteCode:
         if context.programmatic:
             return tool_failure(
                 "code_recursion",
-                "Nothing was run: execute_code cannot call itself. "
+                f"Nothing was run: {CODE_MODE_TOOL_NAME} cannot call itself. "
                 "Continue in this Python program.",
             )
 
-        def require_shell_access() -> None:
-            if not context.can_call("bash"):
+        def require_code_mode_access() -> None:
+            if not context.can_call(CODE_MODE_TOOL_NAME):
                 raise ToolNotAllowedError(
-                    "Nothing was run: Python execution needs the same access as "
-                    f"{context.model_tool_name('bash')}, which this Run does not allow."
+                    f"Nothing was run: {CODE_MODE_TOOL_NAME} is not allowed in this Run."
                 )
 
-        require_shell_access()
+        require_code_mode_access()
         if not context.tool_calls_available:
             return tool_failure(
                 "code_unavailable",
-                "Nothing was run: execute_code needs an active conversation Run.",
+                f"Nothing was run: {CODE_MODE_TOOL_NAME} needs an active conversation Run.",
             )
         cwd = context.path_target(context.effective_cwd, access="start_dir")
         confined = context.permissions.restricted
@@ -186,7 +209,7 @@ class _ExecuteCode:
             withhold_new_credentials()
             while True:
                 await context.revalidate_permissions(force_refresh=not confined)
-                require_shell_access()
+                require_code_mode_access()
                 if context.permissions.restricted != confined:
                     raise ToolContractError(
                         "Permission Rules changed while Python was prepared. Call it again."
@@ -248,11 +271,14 @@ class _ExecuteCode:
             else:
                 notes.append("Nothing was run: Python could not be started.")
             if result.status != "stopped":
-                notes.append(
-                    "Repeating this call will not fix the startup failure. "
-                    f"Use {context.model_tool_name('bash')} for Python-only work, "
-                    "or call the Tools directly."
-                )
+                if context.can_call(BASH_TOOL_NAME):
+                    recovery = (
+                        f"Use {context.model_tool_name(BASH_TOOL_NAME)} for Python-only work, "
+                        "or call the Tools directly."
+                    )
+                else:
+                    recovery = "Call the Tools directly."
+                notes.append(f"Repeating this call will not fix the startup failure. {recovery}")
         elif not result.ran:
             notes.append(
                 "Nothing was run: Python could not compile the program. Fix the error in stderr."
@@ -377,22 +403,23 @@ def register_execute_code_tool(
     cli_launchers: CliLaunchers = NO_CLI_LAUNCHERS,
     credential_names: Callable[[], Container[str]],
     scratch_areas: ScratchAreas | None = None,
+    prompt_blocks: ToolPromptBlockRegistry | None = None,
 ) -> None:
+    if prompt_blocks is not None:
+        prompt_blocks.register(CODE_MODE_TOOL_NAME, render=_render_code_mode_prompt_block)
     registry.register(
-        "execute_code",
-        EXECUTE_CODE_DESCRIPTION,
-        EXECUTE_CODE_PARAMETERS,
+        CODE_MODE_TOOL_NAME,
+        CODE_MODE_DESCRIPTION,
+        CODE_MODE_PARAMETERS,
         _ExecuteCode(
             command_checker,
             cli_launchers=cli_launchers,
             credential_names=credential_names,
             scratch_areas=scratch_areas,
         ),
-        summary="Combine Tool calls with Python.",
+        summary=CODE_MODE_SUMMARY,
         constraints=("local_working_directory",),
         family="execution",
-        activation=TOOL_ACTIVATION_FOLLOWS,
-        activation_source="bash",
         parallel_safe=False,
         open_input_schema=True,
         argument_normalizer=_arguments,

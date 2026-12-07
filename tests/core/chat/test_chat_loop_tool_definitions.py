@@ -133,7 +133,7 @@ async def test_ssh_shell_wire_name_and_history_follow_the_working_host(
         open_input_schema=True,
     )
     tools.register(
-        "execute_code",
+        "code_mode",
         "Execute Python on the server.",
         {"type": "object"},
         _recording_handler(dispatched),
@@ -143,7 +143,7 @@ async def test_ssh_shell_wire_name_and_history_follow_the_working_host(
         tmp_path,
         tools,
         [tool_turn(("one", shell_name, {"command": "echo ready"})), final("done")],
-        allowed_tools=["bash", "background_tasks", "execute_code"],
+        allowed_tools=["bash", "background_tasks", "code_mode"],
     )
     target = SshDirectory("test-host", "/srv/repo" if platform == "linux" else "/C:/repo", platform)
     runtime.chat_sessions.create(
@@ -158,7 +158,7 @@ async def test_ssh_shell_wire_name_and_history_follow_the_working_host(
     paging = definitions["background_tasks"]["parameters"]["properties"]
     assert {"offset", "limit"} <= paging.keys()
     assert "Remote processes can keep running" in paging["action"]["description"]
-    assert "execute_code" not in definitions
+    assert "code_mode" not in definitions
     definition = definitions[shell_name]
     assert "SSH" in definition["description"]
     assert "env_keys" not in definition["parameters"]["properties"]
@@ -185,7 +185,7 @@ async def test_damaged_unicode_is_refused_before_running_or_forwarding_code(
         },
         shell,
     )
-    for name in ("execute_code", "call_tool"):
+    for name in ("code_mode", "call_tool"):
         tools.register(name, "Run.", {"type": "object"}, _recording_handler(executed))
     runtime = tool_runtime(
         tmp_path,
@@ -193,7 +193,7 @@ async def test_damaged_unicode_is_refused_before_running_or_forwarding_code(
         [
             tool_turn(
                 ("bad", "functions.bash", {"command": "echo \ud800"}),
-                ("bad-code", "execute_code", {"code": "print('\udfff')"}),
+                ("bad-code", "code_mode", {"code": "print('\udfff')"}),
                 (
                     "forwarded",
                     "call_tool",
