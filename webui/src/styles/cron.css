@@ -165,6 +165,8 @@
   justify-content: space-between;
   gap: var(--space-lg);
   margin-bottom: 28px;
+  /* The header starts on the page's text edge (sections.css). */
+  padding-inline: var(--s-group-inset);
 }
 
 .cron-view .cron-overview + .banner {

@@ -67,6 +67,8 @@
    outrank the text field's own border and hover rules. */
 .cfg-identity {
   margin-bottom: 32px;
+  /* The header starts on the page's text edge (sections.css). */
+  padding-inline: var(--s-group-inset);
 }
 
 .cfg-identity__heading {

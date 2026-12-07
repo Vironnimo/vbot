@@ -262,7 +262,9 @@
 /* The one page-header pattern: title plus an optional one-line description,
    no eyebrow above it. */
 .view-header__title {
-  margin: 0;
+  /* Block margins only: as a direct child of `.page-scroll` the title keeps
+     the page's centered measure. */
+  margin-block: 0;
   color: var(--text-hi);
   font-size: var(--fs-display);
   font-weight: 600;
