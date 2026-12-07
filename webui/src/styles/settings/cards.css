@@ -1,6 +1,6 @@
 /* Content-driven configuration pieces (webui/design.md -> Configuration
    page design requirement): cards that hold one decision or a few related
-   ones, labels above their controls, setting tiles,
+   ones, labels above their controls,
    summary strips, list toolbars and chip rows. The segmented control's
    styles are global (app/controls/selection.css). Pages migrated to this grammar use
    these instead of `.s-group` / `.s-row` (sections.css). */
