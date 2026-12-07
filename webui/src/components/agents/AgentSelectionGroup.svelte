@@ -231,10 +231,6 @@
     aria-labelledby={titleId}
   >
     <div class="s-check-group__head">
-      <h4 class="s-check-group__title" id={titleId}>{title}</h4>
-      <span class="s-check-group__count">
-        {selectedCount}/{items.length}
-      </span>
       {#if groupToggle && changeable.length > 0}
         <Checkbox
           checked={groupState === 'on'}
@@ -242,7 +238,13 @@
           ariaLabel={allLabel}
           onChange={onSetAll}
         />
+      {:else if groupToggle}
+        <span class="s-check-group__head-space" aria-hidden="true"></span>
       {/if}
+      <h4 class="s-check-group__title" id={titleId}>{title}</h4>
+      <span class="s-check-group__count">
+        {selectedCount}/{items.length}
+      </span>
     </div>
     <div class="s-check-group__rows" id={contentId}>
       {#if items.length === 0}

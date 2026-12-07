@@ -234,6 +234,21 @@
       {@const state = familyState(group)}
       <section class="s-group s-check-group">
         <header class="s-check-group__head">
+          {#if group.family && onToggleGroup}
+            <Checkbox
+              class="tool-access-family-toggle"
+              checked={state === 'on'}
+              indeterminate={state === 'mixed'}
+              ariaLabel={t('toolAccess.family.all', {
+                family: familyLabel(group),
+              })}
+              data-tool-family={group.id}
+              {disabled}
+              onChange={(next) => onToggleGroup(group.members, next)}
+            />
+          {:else if onToggleGroup}
+            <span class="s-check-group__head-space" aria-hidden="true"></span>
+          {/if}
           <h4 class="s-check-group__title">{familyLabel(group)}</h4>
           <span class="s-check-group__count"
             >{group.members.filter((tool) => tool.allowed).length}/{group
@@ -247,19 +262,6 @@
               use:tooltip={familyUnavailableHint(group)}
               >{@render unavailableMark()}</span
             >
-          {/if}
-          {#if group.family && onToggleGroup}
-            <Checkbox
-              class="tool-access-family-toggle"
-              checked={state === 'on'}
-              indeterminate={state === 'mixed'}
-              ariaLabel={t('toolAccess.family.all', {
-                family: familyLabel(group),
-              })}
-              data-tool-family={group.id}
-              {disabled}
-              onChange={(next) => onToggleGroup(group.members, next)}
-            />
           {/if}
         </header>
         <div class="s-check-group__rows">

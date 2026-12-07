@@ -455,10 +455,17 @@
   padding-top: 8px;
 }
 
-/* The group Checkbox selects the whole group, so it ends the head instead of
-   standing in the members' box column. */
-.s-check-group__head .checkbox:not(.checkbox--labelled) {
-  margin-left: auto;
+/* The group Checkbox leads the head in the members' box column, spaced like
+   a member's box from its name; a group without one keeps its place so the
+   titles stay aligned. */
+.s-check-group__head .checkbox:not(.checkbox--labelled),
+.s-check-group__head-space {
+  margin-right: 2px;
+}
+
+.s-check-group__head-space {
+  flex-shrink: 0;
+  width: 16px;
 }
 
 .s-check-group__title {
