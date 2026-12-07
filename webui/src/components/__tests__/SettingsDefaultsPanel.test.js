@@ -13,16 +13,15 @@ import {
   getButton,
   getSettingsUpdateCalls,
   openSearchableDropdown,
-  openSimpleDropdown,
   resetSettingsViewHarness,
   rpcMock,
   selectSearchableOption,
-  selectSimpleOption,
   setInputValue,
   settingsPayload,
   waitForCondition,
   waitForModelCatalogs,
 } from './SettingsView.support.js';
+import { chooseSegment } from './AgentsView.support.js';
 
 vi.mock('svelte', async () => {
   return import('../../../node_modules/svelte/src/index-client.js');
@@ -84,8 +83,7 @@ describe('SettingsDefaultsPanel', () => {
 
     setInputValue('#settings-defaults-temperature', '0.7');
     setInputValue('#settings-defaults-top-p', '0.9');
-    openSimpleDropdown('settings-defaults-thinking-effort');
-    selectSimpleOption('settings-defaults-thinking-effort', 'high');
+    chooseSegment('settings-defaults-thinking-effort', 'High');
 
     getButton('Save').click();
     await waitForCondition(() => getSettingsUpdateCalls().length >= 1);
@@ -132,8 +130,7 @@ describe('SettingsDefaultsPanel', () => {
       .click();
     flushSync();
     // The thinking effort always names a level: it changes, never clears.
-    openSimpleDropdown('settings-defaults-thinking-effort');
-    selectSimpleOption('settings-defaults-thinking-effort', 'low');
+    chooseSegment('settings-defaults-thinking-effort', 'Low');
 
     getButton('Save').click();
     await waitForCondition(() => getSettingsUpdateCalls().length >= 2);

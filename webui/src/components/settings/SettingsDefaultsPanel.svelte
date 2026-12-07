@@ -6,7 +6,8 @@
 
   import { onDestroy, onMount, untrack } from 'svelte';
 
-  import Dropdown from '../Dropdown.svelte';
+  import Button from '../ui/Button.svelte';
+  import SegmentedControl from '../ui/SegmentedControl.svelte';
   import SearchableDropdown from '../SearchableDropdown.svelte';
   import SaveStatus from '../ui/SaveStatus.svelte';
   import InfoHint from '../ui/InfoHint.svelte';
@@ -24,6 +25,7 @@
     createModelCatalogLoader,
     filterModelSelectOptions,
     modelFilterFooterLabel,
+    modelSelectionParts,
     modelSelectionValue,
     parseModelSelectionValue,
     selectModelValue,
@@ -122,11 +124,38 @@
   let canAddFallbackModelRow = $derived(
     agentDefaults.fallback_models.length < MAX_FALLBACK_MODEL_ROWS,
   );
-  let thinkingEffortOptions = $derived(
+  let thinkingEffortSegments = $derived(
     AGENT_THINKING_EFFORT_OPTIONS.map((option) => ({
       value: option,
-      label: t(`agents.form.thinkingEffortOption.${option}`),
+      label: t(`agents.form.effortLevel.${option}`),
     })),
+  );
+  // The fallback chain and sampling are rarely changed: the strip names
+  // them and Edit opens their rows. They stay mounted, so settings search
+  // still reaches them.
+  let detailsOpen = $state(false);
+  let fallbackSummary = $derived(
+    agentDefaults.fallback_models.filter(Boolean).length
+      ? agentDefaults.fallback_models
+          .filter(Boolean)
+          .map(
+            (value) =>
+              modelSelectionParts(value, availableConnections).model || value,
+          )
+          .join(', ')
+      : t('agents.form.fallbackNone'),
+  );
+  let samplingSummary = $derived(
+    [
+      String(agentDefaults.temperature ?? '').trim()
+        ? t('sampling.summaryTemperature', { value: agentDefaults.temperature })
+        : '',
+      String(agentDefaults.top_p ?? '').trim()
+        ? t('sampling.summaryTopP', { value: agentDefaults.top_p })
+        : '',
+    ]
+      .filter(Boolean)
+      .join(' · ') || t('agents.form.samplingProvider'),
   );
   // A global default serves every Model, so no single Model's recommendation
   // is offered here.
@@ -288,17 +317,18 @@
   }
 </script>
 
-<div class="s-group">
-  <div class="s-row">
-    <div class="s-row-info">
-      <div class="s-row-label">
-        {t('settings.defaults.model')}
+<!-- The shared Model card (webui/design.md -> Configuration page design
+     requirement, rule 4): Model and Thinking effort on one line, then the
+     fallback chain and sampling as a summary strip whose Edit opens them. -->
+<div class="cfg-card cfg-card--split agent-defaults-card">
+  <div class="cfg-pair">
+    <div class="agent-defaults-card__field">
+      <div class="cfg-label">
+        <label for="settings-defaults-model">
+          {t('settings.defaults.model')}
+        </label>
+        <InfoHint text={t('settings.defaults.modelDescription')} />
       </div>
-      <div class="s-row-desc">
-        {t('settings.defaults.modelDescription')}
-      </div>
-    </div>
-    <div class="s-row-control s-row-control--model">
       <SearchableDropdown
         id="settings-defaults-model"
         value={defaultModelSelectValue}
@@ -316,88 +346,106 @@
           updateAgentDefaultsModelSelection('model', selectedValue)}
       />
     </div>
-  </div>
-
-  <div class="s-row">
-    <div class="s-row-info">
-      <div class="s-row-label">
+    <div class="agent-defaults-card__field">
+      <div class="cfg-label" id="settings-defaults-thinking-effort-label">
         {t('settings.defaults.thinkingEffort')}
         <InfoHint text={t('settings.defaults.thinkingEffortHelp')} />
       </div>
-      <div class="s-row-desc">
-        {t('settings.defaults.thinkingEffortDescription')}
-      </div>
-    </div>
-    <div class="s-row-control s-row-control--model">
-      <Dropdown
+      <SegmentedControl
         id="settings-defaults-thinking-effort"
+        fill
         value={agentDefaults.thinking_effort}
-        options={thinkingEffortOptions}
-        ariaLabel={t('settings.defaults.thinkingEffort')}
-        triggerClass="settings-view__dropdown"
-        listClass="settings-view__thinking-list"
-        onValueChange={(selectedValue) =>
+        options={thinkingEffortSegments}
+        ariaLabelledby="settings-defaults-thinking-effort-label"
+        onChange={(selectedValue) =>
           handleAgentDefaultsChange('thinking_effort', selectedValue)}
       />
     </div>
   </div>
-
-  <div class="s-row">
-    <div class="s-row-info">
-      <div class="s-row-label">
-        {t('settings.defaults.fallbackModels')}
-        <InfoHint text={t('agents.form.fallbackModelsHelp')} />
+  <div class="cfg-strip">
+    <span
+      >{t('settings.defaults.fallbackModels')}
+      <span class="cfg-strip__value">{fallbackSummary}</span></span
+    >
+    <span aria-hidden="true">·</span>
+    <span
+      >{t('agents.form.sampling')}
+      <span class="cfg-strip__value">{samplingSummary}</span></span
+    >
+    <Button
+      variant="tertiary"
+      class="cfg-strip__end"
+      aria-expanded={detailsOpen}
+      aria-controls="settings-defaults-model-details"
+      onClick={() => (detailsOpen = !detailsOpen)}
+      >{detailsOpen
+        ? t('agents.form.modelDetailsDone')
+        : t('common.edit')}</Button
+    >
+  </div>
+  <div
+    class="cfg-strip-body s-group__rows agent-defaults-card__details"
+    id="settings-defaults-model-details"
+    hidden={!detailsOpen}
+  >
+    <div class="s-row">
+      <div class="s-row-info">
+        <div class="s-row-label">
+          {t('settings.defaults.fallbackModels')}
+          <InfoHint text={t('agents.form.fallbackModelsHelp')} />
+        </div>
+        <div class="s-row-desc">
+          {t('settings.defaults.fallbackModelDescription')}
+        </div>
       </div>
-      <div class="s-row-desc">
-        {t('settings.defaults.fallbackModelDescription')}
-      </div>
-    </div>
-    <div class="s-row-control agent-defaults-fallbacks">
-      {#each fallbackModelRows as row, index (index)}
-        <div class="settings-view__fallback-row">
-          <SearchableDropdown
-            id={`settings-defaults-fallback-model-${index}`}
-            value={row.selectValue}
-            options={allFallbackModelOptions}
-            placeholder={t('settings.defaults.noFallbackModelDefault')}
-            searchPlaceholder={t('agents.form.modelSearchPlaceholder')}
-            emptyLabel={t('agents.form.modelSearchEmpty')}
-            ariaLabel={`${t('settings.defaults.fallbackModels')} ${index + 1}`}
-            triggerClass="settings-view__dropdown"
-            panelClass="settings-view__model-panel"
-            onOpenChange={modelCatalogLoader.trackPickerOpen}
-            onValueChange={(selectedValue) =>
-              updateFallbackModelEntry(index, selectedValue)}
-          />
+      <div class="s-row-control agent-defaults-fallbacks">
+        {#each fallbackModelRows as row, index (index)}
+          <div class="settings-view__fallback-row">
+            <SearchableDropdown
+              id={`settings-defaults-fallback-model-${index}`}
+              value={row.selectValue}
+              options={allFallbackModelOptions}
+              placeholder={t('settings.defaults.noFallbackModelDefault')}
+              searchPlaceholder={t('agents.form.modelSearchPlaceholder')}
+              emptyLabel={t('agents.form.modelSearchEmpty')}
+              ariaLabel={`${t('settings.defaults.fallbackModels')} ${index + 1}`}
+              triggerClass="settings-view__dropdown"
+              panelClass="settings-view__model-panel"
+              onOpenChange={modelCatalogLoader.trackPickerOpen}
+              onValueChange={(selectedValue) =>
+                updateFallbackModelEntry(index, selectedValue)}
+            />
+            <button
+              type="button"
+              class="settings-view__fallback-remove"
+              aria-label={t('agents.form.removeFallbackModel')}
+              use:tooltip={t('agents.form.removeFallbackModel')}
+              onclick={() => removeFallbackModelEntry(index)}
+            >
+              ×
+            </button>
+          </div>
+        {/each}
+        {#if canAddFallbackModelRow}
           <button
             type="button"
-            class="settings-view__fallback-remove"
-            aria-label={t('agents.form.removeFallbackModel')}
-            use:tooltip={t('agents.form.removeFallbackModel')}
-            onclick={() => removeFallbackModelEntry(index)}
+            class="settings-view__fallback-add"
+            onclick={addFallbackModelEntry}
           >
-            ×
+            {t('agents.form.addFallbackModel')}
           </button>
-        </div>
-      {/each}
-      {#if canAddFallbackModelRow}
-        <button
-          type="button"
-          class="settings-view__fallback-add"
-          onclick={addFallbackModelEntry}
-        >
-          {t('agents.form.addFallbackModel')}
-        </button>
-      {/if}
+        {/if}
+      </div>
     </div>
-  </div>
 
-  <SamplingSettings
-    idPrefix="settings-defaults"
-    fields={samplingFields}
-    onChange={handleAgentDefaultsChange}
-    onClear={(key) => handleAgentDefaultsChange(key, '')}
-  />
+    <SamplingSettings
+      idPrefix="settings-defaults"
+      expanded
+      fields={samplingFields}
+      onChange={handleAgentDefaultsChange}
+      onClear={(key) => handleAgentDefaultsChange(key, '')}
+    />
+  </div>
 </div>
 <div class="s-footer">
   <SaveStatus

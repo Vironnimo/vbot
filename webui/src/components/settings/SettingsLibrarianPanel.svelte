@@ -460,17 +460,14 @@
     inheritedValue={agentEditor.inheritedValue}
     onModelDropdownOpenChange={modelCatalogLoader.trackPickerOpen}
     idPrefix="settings-librarian"
-  >
-    {@render passesDisclosure()}
-  </AgentModelSettings>
+  />
 {/if}
-{#if problem || agentEditor.loadError || !agentEditor.agent}
-  <div class="s-group">{@render passesDisclosure()}</div>
-{/if}
+<div class="s-group">{@render passesDisclosure()}</div>
 
-<!-- The Librarian's passes belong to it, so they close its group: a
-     disclosure row whose head says what is running or how many passes it
-     lists. A load problem opens it to show the problem. -->
+<!-- The Librarian's passes are a log, not a model setting, so they follow
+     its model card as a group of their own: a disclosure row whose head says
+     what is running or how many passes it lists. A load problem opens it to
+     show the problem. -->
 {#snippet passesDisclosure()}
   <details class="s-disclosure" data-librarian-passes bind:open={passesOpen}>
     <summary>

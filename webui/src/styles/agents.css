@@ -178,6 +178,31 @@
   padding: 4px 10px;
 }
 
+/* The Shared defaults card: Model and Thinking effort on one line
+   (`.cfg-card--split`); the opened fallback chain and sampling rows sit
+   flush in the card. */
+.agents-view .agent-defaults-card__field {
+  min-width: 0;
+}
+
+.agents-view .agent-defaults-card__details[hidden] {
+  display: none;
+}
+
+.agents-view .agent-defaults-card__details > .s-row,
+.agents-view .agent-defaults-card__details > .s-group__rows > .s-row {
+  padding-inline: 0;
+}
+
+.agents-view .agent-defaults-card__details > * + *,
+.agents-view .agent-defaults-card__details > .s-group__rows > * + * {
+  border-top: 1px solid var(--border);
+}
+
+.agents-view .agent-defaults-card__details .sampling-settings__note {
+  padding-inline: 0;
+}
+
 /* Fallback chains of the Shared defaults stack their entries in the control
    column, like an Agent's own (below). */
 .agents-view .agent-defaults-fallbacks {

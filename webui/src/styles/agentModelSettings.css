@@ -6,23 +6,24 @@
   width: 100%;
 }
 
-.agent-model-settings__thinking-list {
-  max-height: 280px;
-  overflow-y: auto;
-}
-
 /* The fallback chain grows downward; its label stays at the top. */
 .s-row.agent-model-settings__fallbacks {
   align-items: start;
 }
 
-/* The Agent page's Model card (`card`): picker and effort segments always
+/* The Model card: picker and effort segments always
    share one line (webui/design.md -> Configuration page design
    requirement, rule 4); the picker takes the room the segments leave. Only
    a card too narrow for both, on a phone, stacks them. The opened fallback
    chain and sampling rows sit flush in the card. */
 .agent-model-card {
   container-type: inline-size;
+}
+
+/* Inside a disclosure (`nested`), the card's content is the first row: it
+   keeps the card's own spacing instead of a stacked row's gaps. */
+.s-row.agent-model-card--inset {
+  display: block;
 }
 
 .agent-model-card .agent-model-card__pair {

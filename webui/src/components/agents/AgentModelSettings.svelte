@@ -1,18 +1,16 @@
 <script>
-  // How an Agent runs: its Model with the thinking effort, the fallback chain,
-  // and the collapsed Advanced sampling block. It edits the bound
-  // Agent form values (`createAgentFormValues`), and an empty field shows
-  // what it inherits (`inheritSource`/`inheritDisplayValue` read the Agent's
-  // `effective` block). An Agent's page and the Librarian's Settings panel
-  // both use it; `idPrefix` keeps their element ids apart. `children`
-  // continues the group with more rows of the same Agent (Live voice adds
-  // its Tools there). `nested` renders the rows inside a disclosure of a
-  // larger group (Live voice's Agent for requests) instead of a group of
-  // their own. `card` renders the Agent page's Model card (webui/design.md ->
-  // Configuration page design requirement): the Model picker and the
-  // Thinking effort segments on one line, a note when a Model change moves
-  // the effort, and a summary strip of the fallback chain and sampling whose
-  // Edit opens them.
+  // An Agent's Model card (webui/design.md -> Configuration page design
+  // requirement, rule 4): the Model picker and the Thinking effort segments
+  // on one line, a note when a Model change moves the effort, and a summary
+  // strip of the fallback chain and sampling whose Edit opens them. It edits
+  // the bound Agent form values (`createAgentFormValues`), and an empty field
+  // shows what it inherits (`inheritSource`/`inheritDisplayValue` read the
+  // Agent's `effective` block). An Agent's page, the Librarian's Settings
+  // panel and Live voice's Agent for requests use it; `idPrefix` keeps their
+  // element ids apart. `children` continues the card with more rows of the
+  // same Agent (Live voice adds its Tools there). `nested` makes the card's
+  // content the first row of a disclosure in a larger group instead of a
+  // card of its own.
   import '../../styles/agentModelSettings.css';
   import { t } from '$lib/i18n.js';
   import {
@@ -21,10 +19,8 @@
     effortForReasoning,
     inheritedEffortForReasoning,
     samplingRecommendationsForModelValue,
-    THINKING_EFFORT_OPTIONS,
   } from '$lib/agentForm.js';
   import SearchableDropdown from '../SearchableDropdown.svelte';
-  import Dropdown from '../Dropdown.svelte';
   import SamplingSettings from '../sampling/SamplingSettings.svelte';
   import Button from '../ui/Button.svelte';
   import InfoHint from '../ui/InfoHint.svelte';
@@ -60,7 +56,6 @@
     onModelDropdownOpenChange = noop,
     idPrefix = 'agent',
     nested = false,
-    card = false,
     children,
   } = $props();
 
@@ -68,13 +63,13 @@
   // stay mounted, so settings search and validation still reach them; a
   // sampling error opens them.
   let detailsOpen = $state(false);
-  let detailsHidden = $derived(card && !detailsOpen);
+  let detailsHidden = $derived(!detailsOpen);
   // What the last Model change did to the chosen effort, until the effort
   // is chosen again.
   let effortNote = $state('');
 
   $effect(() => {
-    if (card && (formErrors.temperature || formErrors.top_p)) {
+    if (formErrors.temperature || formErrors.top_p) {
       detailsOpen = true;
     }
   });
@@ -230,15 +225,6 @@
     ),
   );
 
-  let thinkingEffortOptions = $derived(
-    markDefaultOption(
-      effortOptionsForReasoning(selectedModelReasoning)
-        .filter(Boolean)
-        .map((option) => ({ value: option, label: effortLabel(option) })),
-      { defaultValue: inheritedThinkingEffort },
-    ),
-  );
-
   // The segments: the Model's levels, the inherited one marked "(default)".
   let effortSegments = $derived(
     markDefaultOption(
@@ -323,12 +309,6 @@
     formValues.fallback_models = formValues.fallback_models.filter(
       (_, entryIndex) => entryIndex !== index,
     );
-  }
-
-  function effortLabel(option) {
-    return THINKING_EFFORT_OPTIONS.includes(option)
-      ? t(`agents.form.thinkingEffortOption.${option}`)
-      : option;
   }
 
   function inheritModelLabel() {
@@ -430,56 +410,6 @@
   </div>
 {/snippet}
 
-{#snippet rows()}
-  <div class="s-row">
-    <div class="s-row-info">
-      <label class="s-row-label" for={`${idPrefix}-model`}>
-        {t('agents.form.model')}
-      </label>
-    </div>
-    <div class="s-row-control">
-      {@render modelPicker()}
-    </div>
-  </div>
-
-  <div class="s-row">
-    <div class="s-row-info">
-      <label class="s-row-label" for={`${idPrefix}-thinking-effort`}>
-        {t('agents.form.thinkingEffort')}
-      </label>
-      <div class="s-row-desc" id={`${idPrefix}-thinking-effort-help`}>
-        {effortDropdownDisabled
-          ? t('agents.form.thinkingEffortUnsupported')
-          : t('agents.form.thinkingEffortDescription')}
-      </div>
-    </div>
-    <div class="s-row-control">
-      <Dropdown
-        id={`${idPrefix}-thinking-effort`}
-        value={thinkingEffortValue}
-        options={thinkingEffortOptions}
-        disabled={effortDropdownDisabled}
-        ariaLabel={t('agents.form.thinkingEffort')}
-        ariaDescribedby={`${idPrefix}-thinking-effort-help`}
-        triggerClass="agent-model-settings__dropdown"
-        listClass="agent-model-settings__thinking-list"
-        onValueChange={(selectedValue) => {
-          formValues.thinking_effort = selectedValue;
-        }}
-      />
-    </div>
-  </div>
-
-  {@render fallbackRow()}
-
-  <SamplingSettings
-    {idPrefix}
-    fields={samplingFields}
-    onChange={(fieldName, value) => (formValues[fieldName] = value)}
-    onClear={(fieldName) => (formValues[fieldName] = '')}
-  />
-{/snippet}
-
 {#snippet fallbackRow()}
   <div class="s-row agent-model-settings__fallbacks">
     <div class="s-row-info">
@@ -529,18 +459,16 @@
   </div>
 {/snippet}
 
-{#if card}
-  <div class="cfg-card agent-model-settings agent-model-card">
-    {@render cardContent()}
+{#if nested}
+  <div class="s-group__rows agent-model-settings">
+    <div class="s-row s-row--stacked agent-model-card agent-model-card--inset">
+      {@render cardContent()}
+    </div>
     {@render children?.()}
   </div>
 {:else}
-  <div
-    class={nested
-      ? 's-group__rows agent-model-settings'
-      : 's-group agent-model-settings'}
-  >
-    {@render rows()}
+  <div class="cfg-card agent-model-settings agent-model-card">
+    {@render cardContent()}
     {@render children?.()}
   </div>
 {/if}

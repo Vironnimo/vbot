@@ -41,7 +41,6 @@
     <div class="s-section__body">
       <AgentModelSettings
         bind:formValues
-        card
         {availableModels}
         {availableConnections}
         {formErrors}
