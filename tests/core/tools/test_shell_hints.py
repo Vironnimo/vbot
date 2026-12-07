@@ -26,6 +26,13 @@ _STORE_PYTHON = (
         pytest.param("true", 7, "some arbitrary failure text", None, id="unknown_failure"),
         ("python setup.py", 127, "bash: python: command not found", ["python3"]),
         ("pip install x", 127, "sh: pip: command not found", ["pip3"]),
+        ("-c", 127, "bash: line 1: -c: command not found", None),
+        ("--color=always", 127, "bash: line 1: --color=always: command not found", None),
+        ("'-H: Accept'", 127, "bash: line 1: -H: Accept: command not found", None),
+        ("sudo cargo", 1, "sudo: cargo: command not found", ["`command -v cargo`"]),
+        ("-c", 1, NOT_RECOGNIZED.format(name="-c"), None),
+        ("-c\nWrite-Output ok", 0, NOT_RECOGNIZED.format(name="-c") + "\nok", None),
+        ("--color=always", 1, NOT_RECOGNIZED.format(name="--color=always"), None),
         (
             "make build",
             127,

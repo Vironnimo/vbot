@@ -800,6 +800,16 @@ async def test_calls_refused_before_the_start_run_nothing(
     assert conflict["error"]["code"] == "invalid_arguments"
     conflict = await shell.call({"command": "ls", "timeout": 20, "timeout_seconds": 20000})
     assert conflict["error"]["code"] == "invalid_arguments"
+    for arguments in (
+        {"commands": ["python", "-c", "print(1)"]},
+        {"commands": ["npm install", "npm test"]},
+        {"command": "pytest", "request": {"commands": ["pytest", "ruff"]}},
+    ):
+        refused = await shell.call(arguments)
+        assert refused["error"]["code"] == "invalid_arguments"
+        assert "command line" in refused["error"]["message"]
+    empty_conflict = await shell.call({"command": "echo ok", "commands": []})
+    assert empty_conflict["error"]["code"] == "invalid_arguments"
     for malformed_notes in (True, [["stdin", "input"]]):
         invalid_notes = await shell.call(
             {

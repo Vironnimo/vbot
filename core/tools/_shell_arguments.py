@@ -95,6 +95,7 @@ MILLISECOND_TIMEOUT_THRESHOLD = 10_000
 _FIELD_ALIASES = SpellingAliases(
     {
         "command": ("cmd", "cmdline", "command_line", "script", "shell_command", "argv"),
+        "commands": ("commands",),
         "workdir": ("cwd", "dir", "directory", "working_directory", "working_dir"),
         "timeout_seconds": ("timeout_secs", "timeout_sec", "timeout_s"),
         "timeout_ms": ("timeout_millis", "timeout_milliseconds"),
@@ -145,9 +146,15 @@ _CREDENTIAL_NAME_PARTS = frozenset(
 
 @cache
 def _repair_contract() -> ToolContract:
+    properties = SHELL_TOOL_PARAMETERS["properties"]
     schema = {
         **SHELL_TOOL_PARAMETERS,
-        "properties": {**SHELL_TOOL_PARAMETERS["properties"], **SHELL_UNADVERTISED_PARAMETERS},
+        # Keep even an empty commands value until it has been checked against command.
+        "properties": {
+            **properties,
+            **SHELL_UNADVERTISED_PARAMETERS,
+            "commands": properties["command"],
+        },
     }
     return compile_tool_contract(
         name=BASH_TOOL_NAME, input_schema=schema, require_closed_input=False
@@ -169,17 +176,25 @@ def _normalize_shell_arguments(arguments: Any, *, windows: bool | None) -> Any:
 
     Fields that cannot have an effect are collected under ``NO_EFFECT_FIELDS``.
     """
-    if isinstance(arguments, dict):
-        arguments = _lift_command_list(arguments)
     normalized = normalize_call_arguments(
         _repair_contract(),
         arguments,
         field_aliases=_FIELD_ALIASES,
-        field_normalizers={"command": partial(_command_text, windows=windows), "mode": _mode_value},
+        field_normalizers={
+            "command": partial(_command_text, windows=windows),
+            "commands": _single_command,
+            "mode": _mode_value,
+        },
         empty_as_omitted=("command", "workdir", "description", "mode", "run_in_background"),
     )
     if not isinstance(normalized, dict):
         return normalized
+    if "commands" in normalized:
+        command = normalized.pop("commands")
+        if "command" in normalized and normalized["command"] != command:
+            raise ValueError(_not_run("command and commands are both given; send one."))
+        if command not in (None, "", []):
+            normalized["command"] = command
     wrapped = normalized.pop("action", None)
     if isinstance(wrapped, dict):
         # OpenAI local_shell: {"action": {"type": "exec", "command": [...], ...}}.
@@ -207,20 +222,17 @@ def _normalize_shell_arguments(arguments: Any, *, windows: bool | None) -> Any:
     return normalized
 
 
-def _lift_command_list(arguments: dict[str, Any]) -> dict[str, Any]:
-    """A ``commands`` list is a sequence of shell commands, unlike an argv array."""
-    lifted = dict(arguments)
-    for key in list(lifted):
-        if spelling(key) != "commands":
-            continue
-        value = lifted.pop(key)
-        if isinstance(value, list) and all(isinstance(item, str) for item in value):
-            value = "\n".join(item for item in value if item.strip())
-        existing = lifted.get("command")
-        if existing not in (None, "", value):
-            raise ValueError(_not_run("command and commands are both given; send one."))
-        lifted["command"] = value
-    return lifted
+def _single_command(value: Any) -> Any:
+    if not isinstance(value, list):
+        return value
+    if len(value) > 1:
+        raise ValueError(
+            _not_run(
+                "commands contains multiple items. Pass the full command line as a string in "
+                "command. For a sequence of commands, put one per line in that string."
+            )
+        )
+    return value[0] if value and isinstance(value[0], str) else value
 
 
 def _command_text(value: Any, *, windows: bool | None = None) -> Any:

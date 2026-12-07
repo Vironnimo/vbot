@@ -51,9 +51,13 @@ def _description_as_command(failure: _Failure, missing: str) -> str | None:
 
 
 # POSIX: bash/sh report "<name>: command not found", after a prefix such as
-# "bash: line 1: " or "sh: 1: ". The name is a whole run of name characters; the
-# lookbehind keeps a failed attempt from rescanning the rest of the same run.
-_COMMAND_NOT_FOUND = re.compile(r"(?<![\w.+-])([\w.+-]++): command not found")
+# "bash: line 1: ", "sh: 1: " or "sudo: ". Match from the start of the
+# diagnostic so a fragment of an option cannot look like a program or a prefix.
+_COMMAND_NOT_FOUND = re.compile(
+    r"^(?:(?:-bash|[^:\s-][^:\r\n]*+): )?(?:(?:line )?\d+: )?"
+    r"(?!-)([\w.+-]++): command not found",
+    re.M,
+)
 
 
 def _hint_command_not_found(failure: _Failure) -> str | None:
@@ -271,6 +275,8 @@ def _missing_program_file(failure: _Failure, missing: str) -> str:
 
 
 def _not_recognized_hint(failure: _Failure, missing: str) -> str | None:
+    if missing.startswith("-"):
+        return None
     described = _description_as_command(failure, missing)
     if described is not None:
         return described

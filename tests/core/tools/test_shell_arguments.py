@@ -27,7 +27,8 @@ NOT_RUN = f"{SHELL_MODEL_NAME} was not run: "
         ({"script": "ls", "cwd": "src"}, {"command": "ls", "workdir": "src"}),
         ({"command": "ls", "directory": "src"}, {"command": "ls", "workdir": "src"}),
         ({"command": "ls", "working_directory": "src"}, {"command": "ls", "workdir": "src"}),
-        ({"commands": ["cd src", "", "ls"]}, {"command": "cd src\nls"}),
+        ({"commands": ["git status"]}, {"command": "git status"}),
+        ({"command": "pytest\nruff"}, {"command": "pytest\nruff"}),
         ({"command": ["ls"]}, {"command": "ls"}),
         ({"command": "ls", "timeout_ms": 5000}, {"command": "ls", "timeout_ms": 5000}),
         ({"command": "ls", "timeout_secs": 5}, {"command": "ls", "timeout_seconds": 5}),
@@ -344,7 +345,7 @@ def test_env_object_refuses_written_credentials_and_reserved_names(env, granted,
             {"commands": ["pwd", "ls"], "title": "List here", "mode": "invalid"},
             "description",
             "List here",
-            "pwd\nls",
+            None,
         ),
         (
             {
