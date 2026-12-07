@@ -611,8 +611,28 @@ def test_server_keep_awake_reads_the_flat_raw_key(raw: dict[str, object], keep_a
 
 
 @pytest.mark.parametrize(
+    ("raw", "enabled"),
+    [
+        ({}, True),
+        ({"resume_interrupted_runs": False}, False),
+        ({"resume_interrupted_runs": "no"}, True),
+    ],
+    ids=["default", "disabled", "unusable-falls-back"],
+)
+def test_server_resume_interrupted_runs_reads_the_flat_raw_key(
+    raw: dict[str, object], enabled: bool
+) -> None:
+    assert build_effective_settings(raw)["server"]["resume_interrupted_runs"] is enabled
+    assert setting_details(raw, "server.resume_interrupted_runs")["value"] is enabled
+
+
+@pytest.mark.parametrize(
     ("path", "raw_key", "value"),
-    [("server.keep_awake", "keep_awake", True), ("server.timezone", "timezone", "Europe/Berlin")],
+    [
+        ("server.keep_awake", "keep_awake", True),
+        ("server.resume_interrupted_runs", "resume_interrupted_runs", False),
+        ("server.timezone", "timezone", "Europe/Berlin"),
+    ],
 )
 def test_server_patch_maps_to_a_flat_raw_key(path: str, raw_key: str, value: object) -> None:
     updated, changed = apply_settings_patch(

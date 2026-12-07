@@ -444,9 +444,11 @@ class Runtime(RuntimeServiceGraph):
         )
 
     def activate_bootstrap(self) -> None:
-        """Start eligible Bootstrap Runs after the serving lifespan is ready."""
+        """Start eligible Bootstrap Runs and Auto-Resume after the serving lifespan is ready."""
         if self.safe_startup_mode is None and self._operational_producers == "enabled":
             self.cron_service.startup.activate()
+            if self._auto_resume is not None:
+                self._auto_resume.activate()
             if self._video is not None and self._video.recovery is not None:
                 self._video.recovery.start()
 

@@ -137,6 +137,7 @@ async def test_settings_get_returns_normalized_settings_payload_without_secrets(
                 "release": False,
             },
             "keep_awake": False,
+            "resume_interrupted_runs": True,
         },
         "providers": {
             "items": [

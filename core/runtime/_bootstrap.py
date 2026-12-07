@@ -22,6 +22,8 @@ from core.archive import ArchiveService
 from core.attachments import AttachmentStore
 from core.automation import (
     AutomationReferences,
+    AutoResumeCoordinator,
+    AutoResumePlan,
     CronService,
     GoalService,
     LearningChanges,
@@ -125,6 +127,7 @@ from core.sessions.titles import SessionTitleService
 from core.settings.paths import (
     DEFAULT_ATTACHMENT_MAX_SIZE_BYTES,
     DEFAULT_SPEECH_UPLOAD_MAX_SIZE_BYTES,
+    resume_interrupted_runs_enabled,
 )
 from core.settings.settings import effective_timezone_name
 from core.skills.authoring import SkillAuthoringService
@@ -891,6 +894,18 @@ def bootstrap(runtime: Runtime, *, defer_background: bool = False) -> None:
         )
         runtime._trigger_service.set_owned_completion_starter(runtime._start_owned_completion)
         runtime._trigger_service.set_owned_completion_validator(runtime._validate_owned_completion)
+        assert runtime._startup_id is not None
+        runtime._auto_resume = AutoResumeCoordinator(
+            sessions=runtime._chat_sessions,
+            chat_loop=runtime._chat_loop,
+            trigger_service=runtime._trigger_service,
+            startup_id=runtime._startup_id,
+        )
+        auto_resume_plan = (
+            runtime._auto_resume.prepare(enabled=resume_interrupted_runs_enabled(settings))
+            if runtime.safe_startup_mode is None and runtime._operational_producers == "enabled"
+            else AutoResumePlan.empty()
+        )
         # Analyzes restricted Sessions' commands; its analyzer starts on first use.
         runtime._command_checker = CommandChecker(_command_analyzer)
         runtime._computers = ComputerRegistry(runtime._storage.data_dir)
@@ -914,9 +929,13 @@ def bootstrap(runtime: Runtime, *, defer_background: bool = False) -> None:
             chat_loop=runtime._chat_loop,
             work_pending=partial(_goal_work_pending, runtime),
         )
-        # No Run is active yet: goals a previous Runtime left active pause here.
-        runtime._goal_service.pause_after_restart()
+        # No Run is active yet: goals a previous Runtime left active pause here
+        # unless Auto-Resume keeps them active across the restart.
+        runtime._goal_service.pause_after_restart(
+            skip_addresses=auto_resume_plan.keep_active_goal_addresses
+        )
         runtime._goal_service.install()
+        runtime._auto_resume.set_goal_service(runtime._goal_service)
         runtime._calendar_service = CalendarService(runtime._storage.data_dir, tz=timezone_name)
         # Load before the scheduler and live requests can consult the catalog.
         runtime._calendar_service.list_events()
@@ -933,6 +952,7 @@ def bootstrap(runtime: Runtime, *, defer_background: bool = False) -> None:
         )
         runtime._calendar_service.bind_event_jobs(runtime._cron_service)
         runtime._cron_service.tasks.bind_chat(runtime._chat_loop)
+        runtime._auto_resume.set_cron_service(runtime._cron_service)
         runtime._chat_run_manager.add_run_started_callback(runtime._cron_service.tasks.run_started)
         runtime._chat_run_manager.add_queue_changed_callback(
             runtime._cron_service.tasks.queue_changed
@@ -997,6 +1017,7 @@ def bootstrap(runtime: Runtime, *, defer_background: bool = False) -> None:
                 runtime._channel_service.relay_completion_run
             )
             runtime._goal_service.set_run_relay(runtime._channel_service.relay_completion_run)
+            runtime._auto_resume.set_run_relay(runtime._channel_service.relay_completion_run)
             runtime._channel_service.set_mail_sink(runtime._cron_service)
             runtime._channel_service._notify_tool_registration_changed_hook = partial(
                 runtime._reload_channel_tool_if_started, runtime._channel_service

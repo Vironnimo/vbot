@@ -63,7 +63,7 @@ Every emitted event, transient deltas included, increments the Run-local `sequen
 
 ## Constraints & Gotchas
 
-- Scheduling, reservations and replay are bounded and process-local. Sessions persists ordinary Accessor input; Chat restores unstarted receipts into this Queue before startup producers run. Other queued work is transient. Started Runs settle interrupted after restart without replay. See `runs/queue-and-admission.md`.
+- Scheduling, reservations and replay are bounded and process-local. Sessions persists ordinary Accessor input; Chat restores unstarted receipts into this Queue before startup producers run. Other queued work is transient. Started Runs settle interrupted after restart without replay; optional Auto-Resume continues eligible Sessions in a fresh Run (`automation/auto-resume.md`). See `runs/queue-and-admission.md`.
 - The manager alone settles terminal state. Executors emit domain events and return or raise (`RunInterruptedError` for an interruption); they do not call `mark_completed`, `mark_failed`, `mark_cancelled` or `mark_interrupted` unless they deliberately own lifecycle completion. Every executor exit settles terminal state before the Session is released. The one `mark_*` call writes the Run's one terminal log line (`vbot.runs`); executors fill its facts and never log the outcome (`runs/lifecycle.md` -> Terminal log line). A Run a previous process left running is settled and logged by Session restart recovery instead (`sessions/runs.md` -> Admission and settlement).
 
 ## Internal source routing

@@ -399,6 +399,7 @@ class ChatLoop:
         context_note: str | ChatMessage | None = None,
         context_note_factory: Callable[[], str] | None = None,
         permission_ceiling: PermissionCeiling | None = None,
+        auto_resume_of: str | None = None,
     ) -> Run:
         """Start one chat run against an existing session for server-facing callers.
 
@@ -466,6 +467,7 @@ class ChatLoop:
             context_note=context_note,
             context_note_factory=context_note_factory,
             permission_ceiling=permission_ceiling,
+            auto_resume_of=auto_resume_of,
         )
 
     async def edit_run(
@@ -521,6 +523,7 @@ class ChatLoop:
         context_note: str | ChatMessage | None = None,
         context_note_factory: Callable[[], str] | None = None,
         permission_ceiling: PermissionCeiling | None = None,
+        auto_resume_of: str | None = None,
     ) -> Run:
         """Validate a target, create its Session, and start one Run.
 
@@ -575,6 +578,7 @@ class ChatLoop:
             context_note=context_note,
             context_note_factory=context_note_factory,
             permission_ceiling=permission_ceiling,
+            auto_resume_of=auto_resume_of,
         )
 
     async def queue_run(
@@ -874,6 +878,7 @@ class ChatLoop:
         context_note: str | ChatMessage | None = None,
         context_note_factory: Callable[[], str] | None = None,
         permission_ceiling: PermissionCeiling | None = None,
+        auto_resume_of: str | None = None,
     ) -> Run:
         _validate_run_tool_iteration_limit(max_tool_iterations)
         if continuation_source is not None and (
@@ -1035,6 +1040,7 @@ class ChatLoop:
                             or session.generation_id
                         ),
                         history_edit=edit_message_id is not None,
+                        auto_resume_of=auto_resume_of,
                     ),
                 )
             except BaseException:

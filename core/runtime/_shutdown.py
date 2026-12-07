@@ -143,6 +143,8 @@ def _steps(runtime: Runtime) -> Iterator[_Step]:
         yield _Step("channels", channels.stop, channels.aclose)
     if (cron := runtime._cron_service) is not None:
         yield _Step("cron", cron.stop, cron.aclose)
+    if (auto_resume := runtime._auto_resume) is not None:
+        yield _Step("auto_resume", auto_resume.stop, auto_resume.aclose)
     if (archive := runtime._archive) is not None:
         # A purge in progress ends before its next Session; the next start continues it.
         yield _Step("archive_retention", archive.stop, archive.aclose)

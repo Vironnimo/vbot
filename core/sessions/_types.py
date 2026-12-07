@@ -143,6 +143,7 @@ class SessionRunAdmission:
     notification_policy: str = "all"
     notification_eligible: bool = False
     history_edit: bool = False
+    auto_resume_of: str | None = None
 
 
 @dataclass(frozen=True)
@@ -403,6 +404,69 @@ class RecoveredRun:
     iteration_count: int
     #: The approval request the Run waited for when the process stopped.
     unanswered_approval: JsonObject | None = None
+    #: The Session's last durable activity before restart recovery touched it.
+    pre_recovery_activity_at: str | None = None
+
+
+@dataclass(frozen=True)
+class ClosedTerminalRecord:
+    """An Agent-attached interactive Terminal that was open when vBot stopped."""
+
+    terminal_id: str
+    address: SessionAddress
+    generation_id: str
+    call_name: str
+    program: str
+    computer_id: str
+    started_at: str
+
+
+@dataclass(frozen=True)
+class AutoResumeCandidate:
+    """One interrupted working Run eligible for automatic continuation after restart."""
+
+    address: SessionAddress
+    generation_id: str
+    run_id: str
+    run_kind: str
+    work_id: str | None
+    schedule_id: str | None
+    contributes_to_activity: bool
+    subagent_parent_id: str | None = None
+    subagent_title: str | None = None
+    parent_address: SessionAddress | None = None
+    parent_generation_id: str | None = None
+    has_active_goal: bool = False
+
+
+@dataclass(frozen=True)
+class SkippedSubAgentResume:
+    """A Sub-Agent Run interrupted by restart that did not qualify for Auto-Resume."""
+
+    subagent_id: str
+    title: str | None
+    address: SessionAddress
+    parent_address: SessionAddress
+    parent_generation_id: str | None
+
+
+@dataclass(frozen=True)
+class IdleActiveGoalCandidate:
+    """An active Session Goal whose Session had no interrupted Run of its own."""
+
+    address: SessionAddress
+    generation_id: str
+    has_pending_wake: bool
+
+
+@dataclass(frozen=True)
+class AutoResumeRecoverySnapshot:
+    """Durable restart-recovery state claimed once per startup."""
+
+    candidates: tuple[AutoResumeCandidate, ...]
+    skipped_subagents: tuple[SkippedSubAgentResume, ...]
+    closed_terminals: tuple[ClosedTerminalRecord, ...]
+    idle_active_goals: tuple[IdleActiveGoalCandidate, ...]
 
 
 @dataclass(frozen=True)

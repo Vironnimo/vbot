@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -220,17 +220,20 @@ class GoalService:
 
         return remove
 
-    def pause_after_restart(self) -> int:
-        """Pause every goal a previous Runtime left active; returns how many. Blocking."""
+    def pause_after_restart(self, *, skip_addresses: Collection[SessionAddress] = ()) -> int:
+        """Pause every goal a previous Runtime left active, except *skip_addresses*. Blocking."""
         try:
             addresses = self._active_goal_addresses()
         except DatabaseUnavailableError as error:
             self._restart_pauses = None
             _LOGGER.warning("Restart goal scan deferred until goal processing resumes: %s", error)
             return 0
+        skip = frozenset(skip_addresses)
         self._restart_pauses = set()
         paused = 0
         for address in addresses:
+            if address in skip:
+                continue
             try:
                 if self._pause_sync(address, "restart"):
                     paused += 1
@@ -243,6 +246,24 @@ class GoalService:
                     exc_info=True,
                 )
         return paused
+
+    async def continue_after_restart(self, address: SessionAddress) -> None:
+        """Start the next automatic turn for an active goal kept alive across restart."""
+        if self._closed:
+            return
+        goal = await self.goal(address)
+        if goal is None or goal["status"] != "active":
+            return
+        if int(goal.get("turns", 0)) >= int(goal.get("max_turns", DEFAULT_GOAL_TURN_LIMIT)):
+            await self._pause(address, "limit")
+            return
+        await self._continue(address, ended=None)
+
+    async def pause_after_failed_resume(self, address: SessionAddress) -> None:
+        """Pause an active goal whose Auto-Resume Run failed to start."""
+        if self._closed:
+            return
+        await self._pause(address, "run_failed")
 
     def _active_goal_addresses(self) -> list[SessionAddress]:
         return self._sessions.live_addresses_with_metadata_field(

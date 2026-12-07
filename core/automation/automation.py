@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from typing import TYPE_CHECKING, Any
 
 from core.chat import ChatLoop, ChatMessage, MessageSender, ReplySurface
@@ -193,6 +193,14 @@ class TriggerService:
     ) -> Awaitable[int]:
         """Suppress held wakes now; await their pending admission cleanup."""
         return self._completion_delivery.suppress_wakes(addresses, reason, initiator)
+
+    def hold_completion_wakes(self, addresses: Iterable[SessionAddress]) -> None:
+        """Hold idle wake Runs for *addresses* until Auto-Resume admits its Runs."""
+        self._completion_delivery.hold_wakes(addresses)
+
+    def release_completion_wakes(self, addresses: Iterable[SessionAddress]) -> None:
+        """Release held idle wake Runs for *addresses*."""
+        self._completion_delivery.release_wakes(addresses)
 
     def add_completion_changed_callback(
         self, callback: CompletionChangedCallback

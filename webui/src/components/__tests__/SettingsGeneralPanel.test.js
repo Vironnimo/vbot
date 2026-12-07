@@ -354,4 +354,36 @@ describe('SettingsGeneralPanel', () => {
     expect(updateSettingsMock).toHaveBeenCalledTimes(2);
     expect(props.settings.general.keep_awake).toBe(true);
   });
+
+  it('defaults resume-interrupted-runs on and saves a toggle to false', async () => {
+    listClientsMock.mockResolvedValue({ clients: [] });
+    updateSettingsMock.mockResolvedValue({
+      general: { keep_awake: false, resume_interrupted_runs: false },
+    });
+    const onCommit = vi.fn();
+
+    mountedComponent = mount(SettingsGeneralPanel, {
+      target: document.body,
+      props: {
+        settings: { general: { keep_awake: false } },
+        clientsRefreshToken: 0,
+        onCommit,
+      },
+    });
+    flushSync();
+    await flushAsync();
+
+    const toggle = document.body.querySelector(
+      '[data-setting-path="server.resume_interrupted_runs"] [role="switch"]',
+    );
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+
+    toggle.click();
+    await flushAsync();
+
+    expect(updateSettingsMock).toHaveBeenCalledWith({
+      server: { resume_interrupted_runs: false },
+    });
+    expect(onCommit).toHaveBeenCalledTimes(1);
+  });
 });

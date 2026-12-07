@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -145,6 +145,19 @@ class _CompletionDeliveryCoordinator:
         self._owned_run_starter: Callable[..., Awaitable[Run]] | None = None
         self._owned_completion_validator: OwnedCompletionValidator | None = None
         self._changed_callbacks: list[CompletionChangedCallback] = []
+        self._held_wakes: dict[SessionAddress, asyncio.Event] = {}
+
+    def hold_wakes(self, addresses: Iterable[SessionAddress]) -> None:
+        """Defer idle wake Runs for *addresses* until Auto-Resume admits its Runs."""
+        for address in addresses:
+            self._held_wakes.setdefault(address, asyncio.Event())
+
+    def release_wakes(self, addresses: Iterable[SessionAddress]) -> None:
+        """Allow deferred idle wake Runs for *addresses* to proceed."""
+        for address in addresses:
+            event = self._held_wakes.pop(address, None)
+            if event is not None:
+                event.set()
 
     def set_run_relay(
         self,
@@ -550,6 +563,11 @@ class _CompletionDeliveryCoordinator:
                 active_run = self._active_run(address)
                 if active_run is not None:
                     _join_run(pending, active_run)
+                    continue
+
+                hold = self._held_wakes.get(address)
+                if hold is not None and not hold.is_set():
+                    await hold.wait()
                     continue
 
                 try:
@@ -1210,6 +1228,9 @@ class _CompletionDeliveryCoordinator:
         if self._closed:
             return
         self._closed = True
+        for event in self._held_wakes.values():
+            event.set()
+        self._held_wakes.clear()
         tasks = tuple(
             bucket.delivery_task
             for bucket in self._buckets.values()

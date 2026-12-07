@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 
 from core.sessions import (
     _store_accessor_inputs,
+    _store_auto_resume,
     _store_commands,
     _store_extension_results,
     _store_external_notes,
@@ -26,6 +27,7 @@ from core.sessions import (
 from core.sessions._archive_types import ArchiveEntryRef
 from core.sessions._types import (
     AccessorInputRecord,
+    AutoResumeRecoverySnapshot,
     JsonObject,
     OwnedRunRecord,
     RecoveredRun,
@@ -626,6 +628,51 @@ class SessionExecutionStore:
     def background_command_delivered(self, command_id: str, body: str) -> bool:
         return self._store._read(
             lambda connection: _store_commands.delivered(connection, command_id, body)
+        )
+
+    def open_terminal_put(
+        self,
+        address: SessionAddress,
+        *,
+        terminal_id: str,
+        call_name: str,
+        program: str,
+        computer_id: str,
+        started_at: str,
+    ) -> None:
+        self._store._execute_write(
+            lambda connection: _store_auto_resume.open_terminal_put(
+                connection,
+                address,
+                terminal_id=terminal_id,
+                call_name=call_name,
+                program=program,
+                computer_id=computer_id,
+                started_at=started_at,
+            )
+        )
+
+    def open_terminal_delete(self, terminal_id: str) -> None:
+        self._store._execute_write(
+            lambda connection: _store_auto_resume.open_terminal_delete(connection, terminal_id)
+        )
+
+    def claim_auto_resume_candidates(
+        self,
+        *,
+        enabled: bool,
+        max_age_seconds: float,
+        recovered_activity_at: Mapping[str, str] = {},
+        now_iso: str | None = None,
+    ) -> AutoResumeRecoverySnapshot:
+        return self._store._execute_write(
+            lambda connection: _store_auto_resume.claim_auto_resume_candidates(
+                connection,
+                enabled=enabled,
+                max_age_seconds=max_age_seconds,
+                recovered_activity_at=recovered_activity_at,
+                now_iso=now_iso,
+            )
         )
 
     def capture_tool_receipt(

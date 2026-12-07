@@ -20,7 +20,7 @@ from dataclasses import replace
 from datetime import timedelta
 from functools import partial
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 from core.computers import normalize_execution
 from core.runs import RunExecutionOwner
@@ -45,6 +45,7 @@ from core.tools.terminal_store import (
 from core.utils.ids import new_id
 from core.utils.logging import get_logger
 from core.utils.processes import process_tree_runs
+from core.utils.timestamps import format_canonical_timestamp
 from core.utils.workers import settle_before_cancelling
 
 from ._terminal_catalog import (
@@ -120,6 +121,27 @@ if TYPE_CHECKING:
     from core.computers.ssh import SshDirectory
 
 
+class TerminalCheckpointStore(Protocol):
+    """Durable store for live Agent-attached Terminals across restarts."""
+
+    def open_terminal_put(
+        self,
+        address: SessionAddress,
+        *,
+        terminal_id: str,
+        call_name: str,
+        program: str,
+        computer_id: str,
+        started_at: str,
+    ) -> None: ...
+
+    def open_terminal_delete(self, terminal_id: str) -> None: ...
+
+    async def run_async[Result](
+        self, function: Callable[..., Result], *args: Any, **kwargs: Any
+    ) -> Result: ...
+
+
 class TerminalManager:
     """Own Agent and manually started interactive terminal processes.
 
@@ -156,6 +178,7 @@ class TerminalManager:
         session_execution: Callable[[SessionAddress], Any] | None = None,
         output_allowed: Callable[[SessionAddress, TerminalInfo], Awaitable[bool]] | None = None,
         output_masker: Callable[[], SecretMasker] | None = None,
+        checkpoint_store: TerminalCheckpointStore | None = None,
     ) -> None:
         """*process_observer* watches a program's process tree for work its output
         does not show; without it, only output and declared signals show work.
@@ -220,6 +243,8 @@ class TerminalManager:
         )
         self._credential_names = credential_names
         self._cli_launchers = cli_launchers
+        self._checkpoint_store = checkpoint_store
+        self._checkpoint_tasks: dict[str, asyncio.Task[None]] = {}
         self._services = TerminalSessionServices(
             trigger_service=trigger_service,
             activity_quiet_seconds=activity_quiet_seconds,
@@ -228,13 +253,76 @@ class TerminalManager:
             sleep=sleep,
             program_probe=program_probe,
             operator_summary=self._catalog.summary,
-            changed=self._catalog.notify_changed,
+            changed=self._on_terminal_changed,
             open_screen=self._factory.open_screen,
             granted=partial(_session_grants_computer, session_execution),
             output_allowed=output_allowed,
             output_masker=output_masker,
         )
         self._sweeper_task: asyncio.Task[None] | None = None
+
+    def _on_terminal_changed(self, terminal_id: str) -> None:
+        self._catalog.notify_changed(terminal_id)
+        self._sync_open_terminal(terminal_id)
+
+    def _sync_open_terminal(self, terminal_id: str) -> None:
+        store = self._checkpoint_store
+        if store is None or self._closed:
+            return
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        session = self._sessions.get(terminal_id)
+        if (
+            session is not None
+            and not session.finished
+            and session.attachment is not None
+            and session.execution_owner is None
+        ):
+            info = session.info()
+            address = session.attachment.address
+            started_at = format_canonical_timestamp(info.started_at)
+
+            async def write() -> None:
+                await store.run_async(
+                    store.open_terminal_put,
+                    address,
+                    terminal_id=info.terminal_id,
+                    call_name=info.call_name,
+                    program=info.program,
+                    computer_id=info.computer_id,
+                    started_at=started_at,
+                )
+
+        else:
+
+            async def write() -> None:
+                await store.run_async(store.open_terminal_delete, terminal_id)
+
+        previous = self._checkpoint_tasks.get(terminal_id)
+
+        async def run_serialized() -> None:
+            if previous is not None:
+                with contextlib.suppress(Exception):
+                    await previous
+            try:
+                await write()
+            except Exception:
+                _LOGGER.warning(
+                    "Open-terminal checkpoint write failed (terminal=%s)",
+                    terminal_id,
+                    exc_info=True,
+                )
+
+        task = asyncio.create_task(run_serialized(), name=f"terminal-checkpoint:{terminal_id}")
+        self._checkpoint_tasks[terminal_id] = task
+
+        def cleanup(done: asyncio.Task[None]) -> None:
+            if self._checkpoint_tasks.get(terminal_id) is done:
+                self._checkpoint_tasks.pop(terminal_id, None)
+
+        task.add_done_callback(cleanup)
 
     # Operator catalog
 
@@ -375,6 +463,10 @@ class TerminalManager:
         try:
             await self._shutdown_sessions()
         finally:
+            if self._checkpoint_tasks:
+                await asyncio.gather(
+                    *tuple(self._checkpoint_tasks.values()), return_exceptions=True
+                )
             await self._operator_store.drain_group_writes()
             if self._owns_render_host:
                 await renderer_workers.for_owner(self._render_host).run(self._render_host.close)
@@ -765,6 +857,7 @@ class TerminalManager:
         self._pending_spawns.pop(launch, None)
         self._pending_execution_spawns.pop(launch, None)
         session.start()
+        self._sync_open_terminal(session.terminal_id)
         if durable_order:
             await self._operator_store.persist_groups()
         return session
@@ -811,6 +904,7 @@ class TerminalManager:
             attachment, origin_run_id=origin_run_id, execution_owner=execution_owner
         )
         if changed:
+            self._sync_open_terminal(terminal_id)
             _LOGGER.info(
                 "Attached Terminal Session (terminal=%s agent=%s session=%s project=%s)",
                 terminal_id,
@@ -826,6 +920,7 @@ class TerminalManager:
         if session.attachment != attachment:
             raise TerminalNotAttachedError("Terminal Session is not attached to this vBot Session.")
         session.detach()
+        self._sync_open_terminal(terminal_id)
         _LOGGER.info(
             "Detached Terminal Session (terminal=%s agent=%s session=%s project=%s)",
             terminal_id,
@@ -1117,7 +1212,12 @@ class TerminalManager:
     async def transfer_scope(self, source: TerminalOwner, target: TerminalOwner) -> int:
         """Transfer lifecycle and attachment scopes after a successful Session move."""
         await self._scopes.settle_transfers(lambda owner: owner == source)
-        return sum(session.transfer(source, target) for session in self._sessions.values())
+        moved = 0
+        for session in self._sessions.values():
+            if session.transfer(source, target):
+                moved += 1
+                self._sync_open_terminal(session.terminal_id)
+        return moved
 
     async def transfer_agent_scope(self, agent_id: str, new_agent_id: str) -> int:
         """Move every lifecycle and attachment scope of a renamed Identity Agent to its new id.
@@ -1138,7 +1238,9 @@ class TerminalManager:
             }
             for scope in scopes:
                 session.transfer(scope, replace(scope, agent_id=new_agent_id))
-            moved += bool(scopes)
+            if scopes:
+                moved += 1
+                self._sync_open_terminal(session.terminal_id)
         return moved
 
     # Retention

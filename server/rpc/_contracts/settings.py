@@ -97,7 +97,13 @@ SETTINGS_SECTIONS: JsonObject = {
         }
     ),
     "permissions": obj({"refuse_approvals": boolean()}),
-    "server": obj({"keep_awake": boolean(), "timezone": string("IANA timezone name.")}),
+    "server": obj(
+        {
+            "keep_awake": boolean(),
+            "resume_interrupted_runs": boolean(),
+            "timezone": string("IANA timezone name."),
+        }
+    ),
     "skills": obj({"directories": array(string())}, ("directories",)),
     "subagents": obj(
         {name: integer(1) for name in SUBAGENT_SETTING_FIELDS}, tuple(SUBAGENT_SETTING_FIELDS)

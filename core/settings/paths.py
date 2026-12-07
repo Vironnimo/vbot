@@ -160,6 +160,7 @@ def build_effective_settings(raw_settings: JsonObject) -> JsonObject:
         "server": {
             "port": port,
             "keep_awake": raw_settings.get("keep_awake") is True,
+            "resume_interrupted_runs": resume_interrupted_runs_enabled(raw_settings),
             "timezone": effective_timezone_name(raw_settings),
         },
         "appearance": appearance,
@@ -602,6 +603,12 @@ def refuse_approvals_default(raw_settings: Mapping[str, Any]) -> bool:
     return bool(_tolerant_permission_settings(raw_settings.get("permissions"))["refuse_approvals"])
 
 
+def resume_interrupted_runs_enabled(raw_settings: Mapping[str, Any]) -> bool:
+    """Whether interrupted working Sessions resume automatically after a restart."""
+    value = raw_settings.get("resume_interrupted_runs")
+    return value if isinstance(value, bool) else True
+
+
 def _tolerant_permission_settings(value: Any) -> JsonObject:
     """Read the ``permissions`` section; an invalid value keeps asking for approval."""
     try:
@@ -615,6 +622,8 @@ def _raw_path(public_path: tuple[str, ...]) -> tuple[str, ...]:
         return ("server_port",)
     if public_path == ("server", "keep_awake"):
         return ("keep_awake",)
+    if public_path == ("server", "resume_interrupted_runs"):
+        return ("resume_interrupted_runs",)
     if public_path == ("server", "timezone"):
         return ("timezone",)
     prefix_mappings = {
