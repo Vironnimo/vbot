@@ -4,8 +4,9 @@
     agentProfileParams,
     useAgentProfileBinding,
   } from '$lib/agentProfileBinding.js';
-  import { onDestroy } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import Button from '../ui/Button.svelte';
+  import DisclosureRow from '../ui/DisclosureRow.svelte';
   import Banner from '../ui/Banner.svelte';
   import StatusChip from '../ui/StatusChip.svelte';
   import TextArea from '../ui/TextArea.svelte';
@@ -62,15 +63,26 @@
 
   let lastMemoriesRefreshToken = null;
 
-  function toggleMemoryPanel() {
-    memoryPanelOpen = !memoryPanelOpen;
-    if (memoryPanelOpen && !memoriesLoading && Boolean(agentId || projectId)) {
-      void loadAgentMemoryEntries({
-        showLoading: !memoriesLoaded,
-        deferWhileBusy: true,
-      });
-    }
-  }
+  // The closed row shows the entry count, so the entries load with the
+  // owner; opening the row reads them again.
+  $effect(() => {
+    if (!(projectId || agentId)) return;
+    untrack(() => {
+      memoriesLoaded = false;
+      void loadAgentMemoryEntries({ showLoading: false, deferWhileBusy: true });
+    });
+  });
+  $effect(() => {
+    if (!memoryPanelOpen) return;
+    untrack(() => {
+      if (!memoriesLoading && Boolean(agentId || projectId)) {
+        void loadAgentMemoryEntries({
+          showLoading: !memoriesLoaded,
+          deferWhileBusy: true,
+        });
+      }
+    });
+  });
 
   async function loadAgentMemoryEntries(options = {}) {
     const ownerId = projectId || agentId;
@@ -366,7 +378,7 @@
       return;
     }
     lastMemoriesRefreshToken = refreshToken;
-    if (memoryPanelOpen && Boolean(agentId || projectId)) {
+    if (agentId || projectId) {
       void loadAgentMemoryEntries({ showLoading: false, deferWhileBusy: true });
     }
   });
@@ -386,190 +398,170 @@
   });
 </script>
 
-<div class="memory-editor">
-  <button
-    type="button"
-    class="s-row s-row--compact s-disclosure-row agents-view__memory-disclosure-toggle"
-    aria-expanded={memoryPanelOpen}
-    aria-controls={`memory-manager-${editorId}`}
-    aria-label={memoryPanelOpen ? t('memory.hide') : t('memory.manage')}
-    onclick={toggleMemoryPanel}
-  >
-    <span class="s-row-label">
-      <span
-        class="disclosure-chevron"
-        class:disclosure-chevron--open={memoryPanelOpen}
-        aria-hidden="true"
-      ></span>
-      {memoryPanelOpen ? t('memory.hide') : t('memory.manage')}
-    </span>
-    {#if memoriesLoaded}
-      <span class="s-disclosure__meta agents-view__memory-total">
-        {memoryCountLabel(totalMemoryCount())}
-      </span>
-    {/if}
-  </button>
-
+<!-- A disclosure row of the surrounding group, like Commands at Session
+     start: the entry count while closed, the entries by scope when open. -->
+<DisclosureRow
+  label={t('memory.entries')}
+  summary={memoriesLoaded ? memoryCountLabel(totalMemoryCount()) : ''}
+  toggleLabel={t('memory.manage')}
+  bind:open={memoryPanelOpen}
+  attached={false}
+  blockId={`memory-manager-${editorId}`}
+  blockClass="memory-editor agents-view__memory-manager"
+>
   {#if memoryPanelOpen}
-    <div
-      id={`memory-manager-${editorId}`}
-      class="s-group__block agents-view__memory-manager"
-    >
-      {#if memoriesLoading && !memoriesLoaded}
-        <Banner variant="neutral" aria-live="polite">
-          {t('memory.loading')}
-        </Banner>
-      {/if}
+    {#if memoriesLoading && !memoriesLoaded}
+      <Banner variant="neutral" aria-live="polite">
+        {t('memory.loading')}
+      </Banner>
+    {/if}
 
-      {#if memoryError}
-        <Banner variant="error" role="alert">
-          <span>{memoryError}</span>
-          <Button variant="secondary" onClick={() => loadAgentMemoryEntries()}>
-            {t('common.retry')}
-          </Button>
-        </Banner>
-      {/if}
+    {#if memoryError}
+      <Banner variant="error" role="alert">
+        <span>{memoryError}</span>
+        <Button variant="secondary" onClick={() => loadAgentMemoryEntries()}>
+          {t('common.retry')}
+        </Button>
+      </Banner>
+    {/if}
 
-      {#if memoriesLoaded}
-        {#each scopes as scope (scope)}
-          {@const entries = memoryEntries(scope)}
-          <section
-            class="agents-view__memory-scope"
-            class:agents-view__memory-scope--inactive={!memoryScopeActive(
-              scope,
-            )}
-            aria-labelledby={`memory-${editorId}-${scope}-title`}
-          >
-            <div class="agents-view__memory-scope-header">
-              <div class="agents-view__memory-scope-copy">
-                <div class="agents-view__memory-scope-title-row">
-                  <h4 id={`memory-${editorId}-${scope}-title`}>
-                    {memoryScopeLabel(scope)}
-                  </h4>
-                  <StatusChip
-                    variant={memoryScopeActive(scope) ? 'success' : 'neutral'}
-                  >
-                    {memoryScopeState(scope)}
-                  </StatusChip>
-                </div>
-                <p>{memoryScopeDescription(scope)}</p>
+    {#if memoriesLoaded}
+      {#each scopes as scope (scope)}
+        {@const entries = memoryEntries(scope)}
+        <section
+          class="agents-view__memory-scope"
+          class:agents-view__memory-scope--inactive={!memoryScopeActive(scope)}
+          aria-labelledby={`memory-${editorId}-${scope}-title`}
+        >
+          <div class="agents-view__memory-scope-header">
+            <div class="agents-view__memory-scope-copy">
+              <div class="agents-view__memory-scope-title-row">
+                <h4 id={`memory-${editorId}-${scope}-title`}>
+                  {memoryScopeLabel(scope)}
+                </h4>
+                <StatusChip
+                  variant={memoryScopeActive(scope) ? 'success' : 'neutral'}
+                >
+                  {memoryScopeState(scope)}
+                </StatusChip>
               </div>
-              <span class="agents-view__memory-count">
-                {memoryCountLabel(entries.length)}
-              </span>
+              <p>{memoryScopeDescription(scope)}</p>
             </div>
+            <span class="agents-view__memory-count">
+              {memoryCountLabel(entries.length)}
+            </span>
+          </div>
 
-            {#if entries.length === 0}
-              <p class="agents-view__memory-empty">
-                {t('memory.emptyTitle')}
-              </p>
-            {:else}
-              <ol class="agents-view__memory-list">
-                {#each entries as entry (entry.id)}
-                  <li class="agents-view__memory-entry">
-                    <span class="agents-view__memory-entry-id">
-                      {entry.id}
-                    </span>
-                    {#if editingMemory?.scope === scope && editingMemory?.id === entry.id}
-                      <div class="agents-view__memory-entry-editor">
-                        <TextArea
-                          rows={3}
-                          value={editingMemory.content}
-                          ariaLabel={t('memory.editLabel')}
-                          onInput={(next) => {
-                            editingMemory.content = next;
-                          }}
-                          disabled={Boolean(memoryMutation) || historyBusy}
-                        />
-                        <div class="agents-view__memory-entry-actions">
-                          <Button
-                            variant="secondary"
-                            onClick={cancelEditingMemory}
-                            disabled={Boolean(memoryMutation) || historyBusy}
-                          >
-                            {t('common.cancel')}
-                          </Button>
-                          <Button
-                            variant="primary"
-                            onClick={saveEditedMemory}
-                            loading={memoryMutation.startsWith('replace:')}
-                            disabled={!editingMemory.content.trim() ||
-                              historyBusy}
-                          >
-                            {t('common.save')}
-                          </Button>
-                        </div>
-                      </div>
-                    {:else}
-                      <p class="agents-view__memory-entry-content">
-                        {entry.content}
-                      </p>
+          {#if entries.length === 0}
+            <p class="agents-view__memory-empty">
+              {t('memory.emptyTitle')}
+            </p>
+          {:else}
+            <ol class="agents-view__memory-list">
+              {#each entries as entry (entry.id)}
+                <li class="agents-view__memory-entry">
+                  <span class="agents-view__memory-entry-id">
+                    {entry.id}
+                  </span>
+                  {#if editingMemory?.scope === scope && editingMemory?.id === entry.id}
+                    <div class="agents-view__memory-entry-editor">
+                      <TextArea
+                        rows={3}
+                        value={editingMemory.content}
+                        ariaLabel={t('memory.editLabel')}
+                        onInput={(next) => {
+                          editingMemory.content = next;
+                        }}
+                        disabled={Boolean(memoryMutation) || historyBusy}
+                      />
                       <div class="agents-view__memory-entry-actions">
                         <Button
-                          variant="tertiary"
-                          onClick={() => startEditingMemory(scope, entry)}
+                          variant="secondary"
+                          onClick={cancelEditingMemory}
                           disabled={Boolean(memoryMutation) || historyBusy}
                         >
-                          {t('common.edit')}
+                          {t('common.cancel')}
                         </Button>
                         <Button
-                          variant="tertiary"
-                          class="agents-view__memory-delete"
-                          onClick={() => requestDeleteMemory(scope, entry)}
-                          disabled={Boolean(memoryMutation) || historyBusy}
+                          variant="primary"
+                          onClick={saveEditedMemory}
+                          loading={memoryMutation.startsWith('replace:')}
+                          disabled={!editingMemory.content.trim() ||
+                            historyBusy}
                         >
-                          {t('common.delete')}
+                          {t('common.save')}
                         </Button>
                       </div>
-                    {/if}
-                  </li>
-                {/each}
-              </ol>
-            {/if}
+                    </div>
+                  {:else}
+                    <p class="agents-view__memory-entry-content">
+                      {entry.content}
+                    </p>
+                    <div class="agents-view__memory-entry-actions">
+                      <Button
+                        variant="tertiary"
+                        onClick={() => startEditingMemory(scope, entry)}
+                        disabled={Boolean(memoryMutation) || historyBusy}
+                      >
+                        {t('common.edit')}
+                      </Button>
+                      <Button
+                        variant="tertiary"
+                        class="agents-view__memory-delete"
+                        onClick={() => requestDeleteMemory(scope, entry)}
+                        disabled={Boolean(memoryMutation) || historyBusy}
+                      >
+                        {t('common.delete')}
+                      </Button>
+                    </div>
+                  {/if}
+                </li>
+              {/each}
+            </ol>
+          {/if}
 
-            <div class="agents-view__memory-add">
-              <TextArea
-                rows={2}
-                value={memoryDrafts[scope]}
-                placeholder={t('memory.addPlaceholder')}
-                ariaLabel={t('memory.addLabel', {
-                  category: memoryScopeLabel(scope),
-                })}
-                onInput={(next) => {
-                  memoryDrafts[scope] = next;
-                }}
-                disabled={Boolean(memoryMutation) || historyBusy}
-              />
-              <Button
-                variant="secondary"
-                onClick={() => addMemoryEntry(scope)}
-                loading={memoryMutation === `add:${scope}`}
-                disabled={!memoryDrafts[scope].trim() || historyBusy}
-              >
-                {t('memory.add')}
-              </Button>
-            </div>
-          </section>
-        {/each}
-      {/if}
-      {#if projectId && memoriesLoaded}
-        <ProjectMemoryHistory
-          {projectId}
-          refreshToken={`${refreshToken}:${historyRefresh}`}
-          disabled={memoryEditorBusy()}
-          {onToast}
-          onBusyChange={(busy) => {
-            historyBusy = busy;
-            if (busy) {
-              memoryRequestId += 1;
-              memoriesLoading = false;
-              pendingMemoryResponse = null;
-            }
-          }}
-          onReverted={applyMemoryMutation}
-        />
-      {/if}
-    </div>
+          <div class="agents-view__memory-add">
+            <TextArea
+              rows={2}
+              value={memoryDrafts[scope]}
+              placeholder={t('memory.addPlaceholder')}
+              ariaLabel={t('memory.addLabel', {
+                category: memoryScopeLabel(scope),
+              })}
+              onInput={(next) => {
+                memoryDrafts[scope] = next;
+              }}
+              disabled={Boolean(memoryMutation) || historyBusy}
+            />
+            <Button
+              variant="secondary"
+              onClick={() => addMemoryEntry(scope)}
+              loading={memoryMutation === `add:${scope}`}
+              disabled={!memoryDrafts[scope].trim() || historyBusy}
+            >
+              {t('memory.add')}
+            </Button>
+          </div>
+        </section>
+      {/each}
+    {/if}
+    {#if projectId && memoriesLoaded}
+      <ProjectMemoryHistory
+        {projectId}
+        refreshToken={`${refreshToken}:${historyRefresh}`}
+        disabled={memoryEditorBusy()}
+        {onToast}
+        onBusyChange={(busy) => {
+          historyBusy = busy;
+          if (busy) {
+            memoryRequestId += 1;
+            memoriesLoading = false;
+            pendingMemoryResponse = null;
+          }
+        }}
+        onReverted={applyMemoryMutation}
+      />
+    {/if}
   {/if}
   {#if deletingMemory}
     <ConfirmDialog
@@ -580,4 +572,4 @@
       onCancel={cancelDeleteMemory}
     />
   {/if}
-</div>
+</DisclosureRow>

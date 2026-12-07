@@ -716,7 +716,7 @@ export default Object.freeze({
   'agents.detail.idValue': 'id: {id}',
   'agents.detail.model': 'Model',
   'memory.manage': 'Manage Memory entries',
-  'memory.hide': 'Hide Memory entries',
+  'memory.entries': 'Memory entries',
   'memory.loading': 'Loading Memory entries…',
   'memory.loadError': 'Memory entries could not be loaded.',
   'memory.scope.agent': 'Agent Memory',

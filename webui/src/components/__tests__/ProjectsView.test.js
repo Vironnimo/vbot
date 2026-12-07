@@ -795,7 +795,8 @@ describe('ProjectsView Project settings', () => {
           'aria-checked',
         ),
       ).toBe('true');
-      expect(rpcCalls('memory.list')).toBe(0);
+      // The closed row counts the entries, so they load with the Project.
+      await waitForCondition(() => rpcCalls('memory.list') === 1);
       toggleByAriaLabel(t('memory.projectEnabled')).click();
       flushSync();
       await waitForCondition(() =>
@@ -807,7 +808,7 @@ describe('ProjectsView Project settings', () => {
         memory_enabled: false,
       });
 
-      buttonWithTextContent(t('memory.manage')).click();
+      document.querySelector(`[aria-label="${t('memory.manage')}"]`).click();
       await waitForCondition(() =>
         document.querySelector('.agents-view__memory-entry-content'),
       );
@@ -828,9 +829,10 @@ describe('ProjectsView Project settings', () => {
       // the mutation's authoritative result with its earlier list snapshot.
       const staleResponse = structuredClone(response());
       deferMemoryRead = true;
+      const readsBefore = rpcCalls('memory.list');
       props.memoriesRefreshToken += 1;
       flushSync();
-      await waitForCondition(() => rpcCalls('memory.list') === 2);
+      await waitForCondition(() => rpcCalls('memory.list') === readsBefore + 1);
       const editor = scope.closest('.memory-editor');
       if (refreshOutcome === 'early failure') {
         refreshing.reject(new Error('Read failed before the write completed'));
