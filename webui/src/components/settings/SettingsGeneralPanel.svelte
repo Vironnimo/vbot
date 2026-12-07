@@ -121,12 +121,7 @@
           next?.general?.resume_interrupted_runs !== false;
         if (resumeInterruptedRunsValue === submittedResume)
           resumeInterruptedRunsValue = baselineResumeInterruptedRuns;
-        onCommit(
-          next,
-          Object.keys(patch).length === 1 && 'keep_awake' in patch
-            ? 'keep_awake'
-            : 'server',
-        );
+        onCommit(next, ...Object.keys(patch));
         return true;
       } catch (error) {
         onError(`${t('settings.saveError')} ${error.message}`);

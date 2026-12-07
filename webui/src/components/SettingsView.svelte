@@ -329,8 +329,11 @@
     reconcileCommittedSections(response, sections);
   }
 
-  function commitGeneralSettings(nextSettings, field) {
-    commitSettings(nextSettings, [`general.${field}`]);
+  function commitGeneralSettings(nextSettings, ...fields) {
+    commitSettings(
+      nextSettings,
+      fields.map((field) => `general.${field}`),
+    );
   }
 
   function commitProviderSettings(nextSettings, response = nextSettings) {

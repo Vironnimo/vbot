@@ -384,6 +384,10 @@ describe('SettingsGeneralPanel', () => {
     expect(updateSettingsMock).toHaveBeenCalledWith({
       server: { resume_interrupted_runs: false },
     });
-    expect(onCommit).toHaveBeenCalledTimes(1);
+    expect(onCommit).toHaveBeenCalledExactlyOnceWith(
+      { general: { keep_awake: false, resume_interrupted_runs: false } },
+      'resume_interrupted_runs',
+    );
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
   });
 });
