@@ -6,7 +6,7 @@
   import { t } from '$lib/i18n.js';
   import Dropdown from '../Dropdown.svelte';
   import SearchableDropdown from '../SearchableDropdown.svelte';
-  import Button from '../ui/Button.svelte';
+  import DisclosureRow from '../ui/DisclosureRow.svelte';
   import InfoHint from '../ui/InfoHint.svelte';
   import SegmentedControl from '../ui/SegmentedControl.svelte';
   import SamplingSettings from '../sampling/SamplingSettings.svelte';
@@ -30,7 +30,6 @@
   let {
     projectsState = $bindable(),
     projectsController,
-    onNavigateToSettingsPanel,
     trackModelDropdownOpen,
   } = $props();
 
@@ -150,10 +149,6 @@
     projectsController.updateEditField(field, value);
   }
 
-  function navigateToAgentDefaults() {
-    onNavigateToSettingsPanel('defaults');
-  }
-
   function updateModelSelection(selectedValue) {
     const selection = parseModelSelectionValue(selectedValue);
     projectsController.updateEditField(
@@ -170,11 +165,6 @@
         {t('projects.defaultsSection')}
       </h3>
       <InfoHint text={t('projects.defaultsSummary')} />
-      <div class="s-section__aside">
-        <Button variant="tertiary" onClick={navigateToAgentDefaults}>
-          {t('inherit.editGlobalDefaults')}
-        </Button>
-      </div>
     </header>
     <div class="s-section__body">
       <div class="cfg-card cfg-card--split projects-defaults-card">
@@ -239,37 +229,26 @@
               />
             </div>
           </div>
-          <div class="cfg-strip">
-            <span
-              >{t('agents.form.sampling')}
-              <span class="cfg-strip__value">{samplingSummary}</span></span
-            >
-            <Button
-              variant="tertiary"
-              class="cfg-strip__end"
-              aria-expanded={samplingOpen}
-              aria-controls="project-model-details"
-              onClick={() => (samplingOpen = !samplingOpen)}
-              >{samplingOpen
-                ? t('agents.form.modelDetailsDone')
-                : t('common.edit')}</Button
-            >
-          </div>
-          <div
-            class="cfg-strip-body s-group__rows projects-defaults-card__details"
-            id="project-model-details"
-            hidden={!samplingOpen}
+          <DisclosureRow
+            class="cfg-disclosure"
+            label={t('agents.form.sampling')}
+            summary={samplingSummary}
+            bind:open={samplingOpen}
+            blockId="project-model-details"
+            blockClass="cfg-disclosure-body"
           >
-            <SamplingSettings
-              idPrefix="project-edit"
-              expanded
-              fields={samplingFields}
-              onChange={(fieldName, value) =>
-                updateEditField(`default_${fieldName}`, value)}
-              onClear={(fieldName) =>
-                updateEditField(`default_${fieldName}`, '')}
-            />
-          </div>
+            <div class="s-group__rows projects-defaults-card__details">
+              <SamplingSettings
+                idPrefix="project-edit"
+                expanded
+                fields={samplingFields}
+                onChange={(fieldName, value) =>
+                  updateEditField(`default_${fieldName}`, value)}
+                onClear={(fieldName) =>
+                  updateEditField(`default_${fieldName}`, '')}
+              />
+            </div>
+          </DisclosureRow>
         </div>
       </div>
     </div>

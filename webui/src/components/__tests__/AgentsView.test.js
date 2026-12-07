@@ -329,6 +329,11 @@ describe('AgentsView', () => {
     await waitForCondition(() =>
       document.querySelector('[aria-labelledby="agent-used-by-group"]'),
     );
+    // The header names a non-chat Placement as a chip.
+    expect(
+      document.querySelector('[data-testid="agent-placement-chip"]')
+        .textContent,
+    ).toContain(t('agents.placement.helper'));
     const group = document.querySelector(
       '[aria-labelledby="agent-used-by-group"]',
     );
@@ -374,6 +379,18 @@ describe('AgentsView', () => {
       }),
     );
     mountedComponent = mount(AgentsView, { target: document.body });
+    // Placement is a row of the closed Workspace & advanced block; an
+    // In chat Agent shows no chip in the header.
+    await waitForCondition(() =>
+      document.querySelector('.agents-view__advanced .s-disclosure-btn'),
+    );
+    expect(
+      document.querySelector('[data-testid="agent-placement-chip"]'),
+    ).toBeNull();
+    expect(document.getElementById('agent-detail-advanced-block').hidden).toBe(
+      true,
+    );
+    document.querySelector('.agents-view__advanced .s-disclosure-btn').click();
     await waitForCondition(() => document.getElementById('agent-placement'));
     chooseSegment('agent-placement', t('agents.placement.privateShort'));
     await flushAsyncUpdates();
@@ -1685,7 +1702,6 @@ describe('AgentsView', () => {
     const projectField = document
       .querySelector('#agent-project')
       .closest('.agent-identity__field');
-    expect(projectField.textContent).toContain(t('agents.form.projectShort'));
     expect(
       projectField.querySelector('.info-hint').getAttribute('data-help-text'),
     ).toContain('Existing sessions keep the project they started in.');

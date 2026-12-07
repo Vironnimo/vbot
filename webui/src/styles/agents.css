@@ -100,29 +100,52 @@
   flex-shrink: 0;
 }
 
-.agents-view .agent-identity__field,
-.agents-view .agent-placement,
-.agents-view .agent-placement__owner {
+.agents-view .agent-identity__field {
   display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
 }
 
+/* The Default project leads the meta line as a pill with a folder icon
+   inside it, like the Project picker under the Chat composer. */
+.agents-view .agent-identity__project {
+  position: relative;
+}
+
+.agents-view .agent-identity__project-icon {
+  position: absolute;
+  top: 7px;
+  left: 10px;
+  z-index: 1;
+  fill: none;
+  stroke: var(--text-lo);
+  stroke-width: 1.3;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+
+.agents-view .agent-identity__project .dropdown-trigger {
+  padding-left: 29px;
+}
+
+.agents-view .agent-identity__placement {
+  cursor: default;
+}
+
+/* `triggerClass` names the picker's wrapper; the pill is its trigger. */
 .agents-view .agent-identity__pill {
   width: auto;
+}
+
+.agents-view .agent-identity__pill .dropdown-trigger {
   min-height: 28px;
-  padding: 3px 10px;
+  padding-block: 3px;
   font-size: var(--fs-label-sm);
 }
 
 .agents-view .agent-identity__warn {
   color: var(--amber);
-}
-
-.agents-view .agent-placement__error {
-  margin: 0;
-  flex-basis: 100%;
 }
 
 /* Each editor panel renders one or more sections; consecutive panels keep

@@ -1,12 +1,11 @@
 <script>
   // The Agent page's Model section: one card with the Model and its thinking
-  // effort side by side, and a summary strip for fallbacks and sampling
+  // effort side by side, and a closed row for fallbacks and sampling
   // (`AgentModelSettings.svelte`, webui/design.md -> Configuration page
-  // design requirement). Name, description, Placement and Default project
-  // live in the identity header (`AgentIdentityHeader.svelte`).
+  // design requirement). Values inherited from the Shared defaults carry
+  // "(default)" in the controls; the title's "?" says where they come from.
   import { t } from '$lib/i18n.js';
-  import { AGENT_FORM_MODE_EDIT } from '$lib/agentForm.js';
-  import Button from '../ui/Button.svelte';
+  import InfoHint from '../ui/InfoHint.svelte';
   import AgentModelSettings from './AgentModelSettings.svelte';
 
   let {
@@ -14,10 +13,8 @@
     availableConnections,
     onModelDropdownOpenChange,
     formValues = $bindable(),
-    formMode,
     formErrors,
     fieldError,
-    navigateToAgentDefaults,
     inheritSource,
     inheritDisplayValue,
     inheritedValue,
@@ -30,13 +27,7 @@
       <h3 class="s-section__title" id="agent-section-model">
         {t('agents.detail.model')}
       </h3>
-      {#if formMode === AGENT_FORM_MODE_EDIT}
-        <div class="s-section__aside">
-          <Button variant="tertiary" onClick={navigateToAgentDefaults}>
-            {t('inherit.editGlobalDefaults')}
-          </Button>
-        </div>
-      {/if}
+      <InfoHint text={t('agents.detail.modelHelp')} />
     </header>
     <div class="s-section__body">
       <AgentModelSettings

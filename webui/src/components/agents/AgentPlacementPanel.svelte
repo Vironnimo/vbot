@@ -1,9 +1,13 @@
 <script>
-  // The Placement of an existing Agent in the identity header's meta line:
-  // a small segmented control (In chat, Helper, Private) and, for a Private
-  // Agent, its owner. Why an option is unavailable is part of the "?".
-  // Placement saves on its own, outside the autosaved form, after pending
-  // edits settle. A Helper's callers are edited in `AgentUsedBy.svelte`.
+  // The Placement of an existing Agent as rows of Workspace & advanced
+  // (user decision 2026-12-07: almost every Agent stays in chat, so the
+  // choice does not belong in the header): a segmented control (In chat,
+  // Helper, Private) whose description says what the current one means,
+  // and for a Private Agent an Owner row. The "?" explains all three and why
+  // an option is unavailable. Placement saves on its own, outside the
+  // autosaved form, after pending edits settle. A Helper's callers are
+  // edited in `AgentUsedBy.svelte`; the header shows a non-chat Placement as
+  // a chip.
   import { t } from '$lib/i18n.js';
   import {
     agentProfileParams,
@@ -63,15 +67,21 @@
       disabled: Boolean(restriction) || owners.length === 0,
     },
   ]);
+  // What the current Placement means, as the row's description.
+  let meaning = $derived(
+    placement.orphaned
+      ? t('agents.placement.orphanedHelp')
+      : placement.kind === 'chat'
+        ? t('agents.placement.chatHelp')
+        : placement.kind === 'helper'
+          ? t('agents.placement.helperHelp')
+          : t('agents.placement.privateHelp'),
+  );
   let help = $derived(
     [
-      placement.orphaned
-        ? t('agents.placement.orphanedHelp')
-        : placement.kind === 'chat'
-          ? t('agents.placement.chatHelp')
-          : placement.kind === 'helper'
-            ? t('agents.placement.helperHelp')
-            : t('agents.placement.privateHelp'),
+      `${t('agents.placement.chat')}: ${t('agents.placement.chatHelp')}`,
+      `${t('agents.placement.helper')}: ${t('agents.placement.helperHelp')}`,
+      `${t('agents.placement.privateShort')}: ${t('agents.placement.privateHelp')}`,
       restriction,
     ]
       .filter(Boolean)
@@ -133,19 +143,35 @@
   }
 </script>
 
-<span class="agent-placement">
-  <SegmentedControl
-    id="agent-placement"
-    size="sm"
-    ariaLabel={t('agents.placement.title')}
-    value={placement.kind}
-    {options}
-    disabled={saving}
-    onChange={chooseKind}
-  />
-  {#if placement.kind === 'private'}
-    <span class="agent-placement__owner">
-      <span>{t('agents.placement.ownerShort')}</span>
+<div class="s-row agent-placement">
+  <div class="s-row-info">
+    <div class="s-row-label" id="agent-placement-label">
+      {t('agents.placement.title')}
+      <InfoHint text={help} />
+    </div>
+    <div class="s-row-desc">{meaning}</div>
+    {#if error}
+      <p class="agents-view__row-error" role="alert">{error}</p>
+    {/if}
+  </div>
+  <div class="s-row-control">
+    <SegmentedControl
+      id="agent-placement"
+      fill
+      ariaLabelledby="agent-placement-label"
+      value={placement.kind}
+      {options}
+      disabled={saving}
+      onChange={chooseKind}
+    />
+  </div>
+</div>
+{#if placement.kind === 'private'}
+  <div class="s-row agent-placement__owner">
+    <div class="s-row-info">
+      <div class="s-row-label">{t('agents.placement.owner')}</div>
+    </div>
+    <div class="s-row-control">
       <Dropdown
         id="agent-placement-owner"
         ariaLabel={t('agents.placement.owner')}
@@ -153,16 +179,11 @@
         options={ownerOptions}
         placeholder={placement.orphaned ? t('agents.placement.orphaned') : ''}
         disabled={saving}
-        triggerClass="agent-identity__pill"
         onValueChange={(owner_id) => choose({ kind: 'private', owner_id })}
       />
-    </span>
-  {/if}
-  <InfoHint text={help} />
-  {#if error}
-    <span class="cfg-error agent-placement__error" role="alert">{error}</span>
-  {/if}
-</span>
+    </div>
+  </div>
+{/if}
 {#if pending}
   <ConfirmDialog
     title={t('agents.placement.privateConfirmTitle', {

@@ -7,7 +7,6 @@ export default Object.freeze({
   'agents.placement.helper': 'Helper',
   'agents.placement.private': 'Private to…',
   'agents.placement.privateShort': 'Private',
-  'agents.placement.ownerShort': 'of',
   'agents.placement.privateTo': 'Private to {owner}',
   'agents.placement.owner': 'Owner',
   'agents.placement.chatHelp': 'Shown on the Agent bar.',
@@ -51,11 +50,15 @@ export default Object.freeze({
   'agents.storageDetails': 'Workspace & advanced',
   'agents.storageDetailsSummary': 'ID, Workspace, Session and deletion',
   'agents.storageDetailsSummaryNoDelete': 'ID, Workspace and Session',
+  'agents.storageDetailsSummaryPlacement':
+    'Placement, ID, Workspace, Session and deletion',
+  'agents.storageDetailsSummaryPlacementNoDelete':
+    'Placement, ID, Workspace and Session',
   'projects.advancedSection': 'Repository & advanced',
   'projects.advancedSummary': 'Repository folder and removal',
   'projects.defaultsSection': 'Team defaults',
   'projects.defaultsSummary':
-    'Starting values for the Agents from the repository. Each Agent can override them.',
+    'Starting values for the Agents from the repository. Each Agent can override them. Values marked (default) come from the Shared defaults in the Agents tab.',
   'projects.part.context': 'Working context',
   'projects.part.team': 'Team',
   'skills.descriptionLabel': 'When to use this skill',
@@ -458,7 +461,6 @@ export default Object.freeze({
   'inherit.resetToValue':
     'Reset to the inherited value: {value} (global default)',
   'inherit.resetToProviderDefault': 'Reset to the provider default',
-  'inherit.editGlobalDefaults': 'Edit global defaults',
   'sampling.title': 'Advanced sampling',
   'sampling.note':
     'We recommend the Provider defaults. Change these only to fix a problem or when you know what the Model needs.',
@@ -555,7 +557,7 @@ export default Object.freeze({
   'agents.form.sampling': 'Sampling',
   'agents.form.samplingShared': 'Shared defaults',
   'agents.form.samplingProvider': 'Provider defaults',
-  'agents.form.modelDetailsDone': 'Done',
+  'agents.form.modelDetails': 'Fallback models & sampling',
   'agents.form.effortLevel.none': 'Off',
   'agents.form.effortLevel.minimal': 'Minimal',
   'agents.form.effortLevel.low': 'Low',
@@ -691,7 +693,6 @@ export default Object.freeze({
     "Home of this agent's identity and memory files (SOUL.md, USER.md, MEMORY.md); the memory tool works here. File tools follow the session's working directory instead — the project repository in project sessions.",
   'agents.form.workspaceSetToDefault': 'Set to default',
   'agents.form.project': 'Default project',
-  'agents.form.projectShort': 'Starts in',
   'agents.form.noProject': 'No project',
   'agents.form.projectHelp':
     'New sessions of this agent work in this project: relative file and shell work runs in its repository. Existing sessions keep the project they started in. Workspace remains the identity and memory home.',
@@ -714,6 +715,8 @@ export default Object.freeze({
   'agents.detail.newSubtitle': 'id assigned at creation',
   'agents.detail.idValue': 'id: {id}',
   'agents.detail.model': 'Model',
+  'agents.detail.modelHelp':
+    'Values marked (default) come from the Shared defaults at the top of the Agent list.',
   'memory.manage': 'Manage Memory entries',
   'memory.entries': 'Memory entries',
   'memory.loading': 'Loading Memory entries…',

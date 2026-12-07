@@ -525,10 +525,6 @@
     return value === null || value === undefined ? '' : String(value);
   }
 
-  function navigateToAgentDefaults() {
-    onNavigateToSettingsPanel('defaults');
-  }
-
   function navigateToExtensions(_extensionName) {
     onNavigateToSettingsPanel('extensions');
   }
@@ -628,7 +624,6 @@
     <AgentIdentityHeader
       {agent}
       {agents}
-      {onPlacementChanged}
       {projectOptions}
       {projectCatalogError}
       bind:formValues
@@ -651,10 +646,8 @@
         {availableConnections}
         {onModelDropdownOpenChange}
         bind:formValues
-        {formMode}
         {formErrors}
         {fieldError}
-        {navigateToAgentDefaults}
         {inheritSource}
         {inheritDisplayValue}
         {inheritedValue}
@@ -698,6 +691,8 @@
     {#snippet detailsSection()}
       <AgentDetailsPanel
         {agent}
+        {agents}
+        {onPlacementChanged}
         bind:formValues
         {formMode}
         {formErrors}

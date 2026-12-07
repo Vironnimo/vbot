@@ -22,7 +22,7 @@
   } from '$lib/agentForm.js';
   import SearchableDropdown from '../SearchableDropdown.svelte';
   import SamplingSettings from '../sampling/SamplingSettings.svelte';
-  import Button from '../ui/Button.svelte';
+  import DisclosureRow from '../ui/DisclosureRow.svelte';
   import InfoHint from '../ui/InfoHint.svelte';
   import SegmentedControl from '../ui/SegmentedControl.svelte';
   import {
@@ -63,7 +63,6 @@
   // stay mounted, so settings search and validation still reach them; a
   // sampling error opens them.
   let detailsOpen = $state(false);
-  let detailsHidden = $derived(!detailsOpen);
   // What the last Model change did to the chosen effort, until the effort
   // is chosen again.
   let effortNote = $state('');
@@ -74,7 +73,7 @@
     }
   });
 
-  // The strip names the fallback chain and the sampling values in force.
+  // The closed row names the fallback chain and the sampling values in force.
   let fallbackSummary = $derived(
     formValues.fallback_models.filter(Boolean).length
       ? formValues.fallback_models
@@ -373,41 +372,25 @@
   {#if effortNote}
     <p class="cfg-note" role="status">{effortNote}</p>
   {/if}
-  <div class="cfg-strip">
-    <span
-      >{t('agents.form.fallbackModels')}
-      <span class="cfg-strip__value">{fallbackSummary}</span></span
-    >
-    <span aria-hidden="true">·</span>
-    <span
-      >{t('agents.form.sampling')}
-      <span class="cfg-strip__value">{samplingSummary}</span></span
-    >
-    <Button
-      variant="tertiary"
-      class="cfg-strip__end"
-      aria-expanded={detailsOpen}
-      aria-controls={`${idPrefix}-model-details`}
-      onClick={() => (detailsOpen = !detailsOpen)}
-      >{detailsOpen
-        ? t('agents.form.modelDetailsDone')
-        : t('common.edit')}</Button
-    >
-  </div>
-  <div
-    class="cfg-strip-body s-group__rows agent-model-card__details"
-    id={`${idPrefix}-model-details`}
-    hidden={detailsHidden}
+  <DisclosureRow
+    class="cfg-disclosure"
+    label={t('agents.form.modelDetails')}
+    summary={`${fallbackSummary} · ${samplingSummary}`}
+    bind:open={detailsOpen}
+    blockId={`${idPrefix}-model-details`}
+    blockClass="cfg-disclosure-body"
   >
-    {@render fallbackRow()}
-    <SamplingSettings
-      {idPrefix}
-      expanded
-      fields={samplingFields}
-      onChange={(fieldName, value) => (formValues[fieldName] = value)}
-      onClear={(fieldName) => (formValues[fieldName] = '')}
-    />
-  </div>
+    <div class="s-group__rows agent-model-card__details">
+      {@render fallbackRow()}
+      <SamplingSettings
+        {idPrefix}
+        expanded
+        fields={samplingFields}
+        onChange={(fieldName, value) => (formValues[fieldName] = value)}
+        onClear={(fieldName) => (formValues[fieldName] = '')}
+      />
+    </div>
+  </DisclosureRow>
 {/snippet}
 
 {#snippet fallbackRow()}

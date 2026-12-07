@@ -6,10 +6,10 @@
 
   import { onDestroy, onMount, untrack } from 'svelte';
 
-  import Button from '../ui/Button.svelte';
   import SegmentedControl from '../ui/SegmentedControl.svelte';
   import SearchableDropdown from '../SearchableDropdown.svelte';
   import SaveStatus from '../ui/SaveStatus.svelte';
+  import DisclosureRow from '../ui/DisclosureRow.svelte';
   import InfoHint from '../ui/InfoHint.svelte';
   import SamplingSettings from '../sampling/SamplingSettings.svelte';
   import { tooltip } from '$lib/tooltip.js';
@@ -362,90 +362,74 @@
       />
     </div>
   </div>
-  <div class="cfg-strip">
-    <span
-      >{t('settings.defaults.fallbackModels')}
-      <span class="cfg-strip__value">{fallbackSummary}</span></span
-    >
-    <span aria-hidden="true">·</span>
-    <span
-      >{t('agents.form.sampling')}
-      <span class="cfg-strip__value">{samplingSummary}</span></span
-    >
-    <Button
-      variant="tertiary"
-      class="cfg-strip__end"
-      aria-expanded={detailsOpen}
-      aria-controls="settings-defaults-model-details"
-      onClick={() => (detailsOpen = !detailsOpen)}
-      >{detailsOpen
-        ? t('agents.form.modelDetailsDone')
-        : t('common.edit')}</Button
-    >
-  </div>
-  <div
-    class="cfg-strip-body s-group__rows agent-defaults-card__details"
-    id="settings-defaults-model-details"
-    hidden={!detailsOpen}
+  <DisclosureRow
+    class="cfg-disclosure"
+    label={t('agents.form.modelDetails')}
+    summary={`${fallbackSummary} · ${samplingSummary}`}
+    bind:open={detailsOpen}
+    blockId="settings-defaults-model-details"
+    blockClass="cfg-disclosure-body"
   >
-    <div class="s-row">
-      <div class="s-row-info">
-        <div class="s-row-label">
-          {t('settings.defaults.fallbackModels')}
-          <InfoHint text={t('agents.form.fallbackModelsHelp')} />
+    <div class="s-group__rows agent-defaults-card__details">
+      <div class="s-row">
+        <div class="s-row-info">
+          <div class="s-row-label">
+            {t('settings.defaults.fallbackModels')}
+            <InfoHint text={t('agents.form.fallbackModelsHelp')} />
+          </div>
+          <div class="s-row-desc">
+            {t('settings.defaults.fallbackModelDescription')}
+          </div>
         </div>
-        <div class="s-row-desc">
-          {t('settings.defaults.fallbackModelDescription')}
-        </div>
-      </div>
-      <div class="s-row-control agent-defaults-fallbacks">
-        {#each fallbackModelRows as row, index (index)}
-          <div class="settings-view__fallback-row">
-            <SearchableDropdown
-              id={`settings-defaults-fallback-model-${index}`}
-              value={row.selectValue}
-              options={allFallbackModelOptions}
-              placeholder={t('settings.defaults.noFallbackModelDefault')}
-              searchPlaceholder={t('agents.form.modelSearchPlaceholder')}
-              emptyLabel={t('agents.form.modelSearchEmpty')}
-              ariaLabel={`${t('settings.defaults.fallbackModels')} ${index + 1}`}
-              triggerClass="settings-view__dropdown"
-              panelClass="settings-view__model-panel"
-              onOpenChange={modelCatalogLoader.trackPickerOpen}
-              onValueChange={(selectedValue) =>
-                updateFallbackModelEntry(index, selectedValue)}
-            />
+        <div class="s-row-control agent-defaults-fallbacks">
+          {#each fallbackModelRows as row, index (index)}
+            <div class="settings-view__fallback-row">
+              <SearchableDropdown
+                id={`settings-defaults-fallback-model-${index}`}
+                value={row.selectValue}
+                options={allFallbackModelOptions}
+                placeholder={t('settings.defaults.noFallbackModelDefault')}
+                searchPlaceholder={t('agents.form.modelSearchPlaceholder')}
+                emptyLabel={t('agents.form.modelSearchEmpty')}
+                ariaLabel={`${t('settings.defaults.fallbackModels')} ${index + 1}`}
+                triggerClass="settings-view__dropdown"
+                panelClass="settings-view__model-panel"
+                onOpenChange={modelCatalogLoader.trackPickerOpen}
+                onValueChange={(selectedValue) =>
+                  updateFallbackModelEntry(index, selectedValue)}
+              />
+              <button
+                type="button"
+                class="settings-view__fallback-remove"
+                aria-label={t('agents.form.removeFallbackModel')}
+                use:tooltip={t('agents.form.removeFallbackModel')}
+                onclick={() => removeFallbackModelEntry(index)}
+              >
+                ×
+              </button>
+            </div>
+          {/each}
+          {#if canAddFallbackModelRow}
             <button
               type="button"
-              class="settings-view__fallback-remove"
-              aria-label={t('agents.form.removeFallbackModel')}
-              use:tooltip={t('agents.form.removeFallbackModel')}
-              onclick={() => removeFallbackModelEntry(index)}
+              class="settings-view__fallback-add"
+              onclick={addFallbackModelEntry}
             >
-              ×
+              {t('agents.form.addFallbackModel')}
             </button>
-          </div>
-        {/each}
-        {#if canAddFallbackModelRow}
-          <button
-            type="button"
-            class="settings-view__fallback-add"
-            onclick={addFallbackModelEntry}
-          >
-            {t('agents.form.addFallbackModel')}
-          </button>
-        {/if}
+          {/if}
+        </div>
       </div>
-    </div>
 
-    <SamplingSettings
-      idPrefix="settings-defaults"
-      expanded
-      fields={samplingFields}
-      onChange={handleAgentDefaultsChange}
-      onClear={(key) => handleAgentDefaultsChange(key, '')}
-    />
-  </div>
+      <SamplingSettings
+        idPrefix="settings-defaults"
+        expanded
+        fields={samplingFields}
+        onChange={handleAgentDefaultsChange}
+        onClear={(key) => handleAgentDefaultsChange(key, '')}
+      />
+    </div>
+  </DisclosureRow>
 </div>
 <div class="s-footer">
   <SaveStatus

@@ -1,7 +1,7 @@
 /* Content-driven configuration pieces (webui/design.md -> Configuration
    page design requirement): cards that hold one decision or a few related
    ones, labels above their controls,
-   summary strips, list toolbars and chip rows. The segmented control's
+   in-card disclosure rows, list toolbars and chip rows. The segmented control's
    styles are global (app/controls/selection.css). Pages migrated to this grammar use
    these instead of `.s-group` / `.s-row` (sections.css). */
 
@@ -166,30 +166,17 @@
   border-top: 1px solid var(--border);
 }
 
-/* Summary strip: rarely changed values as one quiet line under a hairline,
-   with a tertiary Edit at its end. */
-.cfg-strip {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 10px;
+/* A card's closed part (rule 5): a disclosure row (`ui/DisclosureRow.svelte`)
+   under a hairline, flush with the card's content; its block opens below. */
+.s-row.cfg-disclosure {
+  flex-wrap: nowrap;
   margin-top: 14px;
-  padding-top: 10px;
+  padding: 10px 0 0;
   border-top: 1px solid var(--border);
-  color: var(--text-lo);
-  font-size: var(--fs-label-sm);
 }
 
-.cfg-strip__value {
-  color: var(--text-med);
-}
-
-.cfg-strip > .cfg-strip__end {
-  margin-left: auto;
-}
-
-.cfg-strip-body {
-  margin-top: 12px;
+.cfg-disclosure-body {
+  margin-top: 4px;
 }
 
 /* A list's toolbar above its panel: title, quiet count, filters, search. */

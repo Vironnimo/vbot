@@ -1,9 +1,10 @@
 <script>
   // The Agent page's identity header (webui/design.md -> Configuration page
   // design requirement): the name as an inline-editable title, the
-  // description as an editable line with Suggest, then one quiet meta line
-  // with Placement, the Default project ("Starts in") and the id. Name and
-  // description edit the autosaved form; Placement saves on its own
+  // description as an editable line with Suggest, then one quiet meta line:
+  // the Default project as a folder pill, a chip for a Placement other than
+  // In chat, and the id. Name and description edit the autosaved form; the
+  // Placement itself is chosen in Workspace & advanced
   // (`AgentPlacementPanel.svelte`).
   import { t } from '$lib/i18n.js';
   import {
@@ -16,16 +17,16 @@
     AGENT_FORM_MODE_CREATE,
     AGENT_FORM_MODE_EDIT,
   } from '$lib/agentForm.js';
+  import { agentPlacement } from '$lib/agentPlacement.js';
+  import { tooltip } from '$lib/tooltip.js';
   import Button from '../ui/Button.svelte';
   import Dropdown from '../Dropdown.svelte';
   import InfoHint from '../ui/InfoHint.svelte';
   import TextField from '../ui/TextField.svelte';
-  import AgentPlacementPanel from './AgentPlacementPanel.svelte';
 
   let {
     agent = null,
     agents = [],
-    onPlacementChanged = async () => {},
     projectOptions,
     projectCatalogError,
     formValues = $bindable(),
@@ -35,10 +36,31 @@
   } = $props();
 
   const binding = useAgentProfileBinding();
-  // Placement belongs to the Agent itself: built-in and Extension Agents and
-  // a Team member's profile have none.
-  let placementEditable = $derived(
-    Boolean(agent && !agent.builtin && !agent.extension_owner),
+  // Almost every Agent is In chat, which needs no mark; a Helper or Private
+  // Agent shows its Placement as a quiet chip.
+  let placement = $derived(agent ? agentPlacement(agent) : { kind: 'chat' });
+  let placementChip = $derived(
+    placement.kind === 'helper'
+      ? {
+          label: t('agents.placement.helper'),
+          help: t('agents.placement.helperHelp'),
+        }
+      : placement.kind === 'private'
+        ? placement.orphaned
+          ? {
+              label: t('agents.placement.orphaned'),
+              help: t('agents.placement.orphanedHelp'),
+              variant: 'warn',
+            }
+          : {
+              label: t('agents.placement.privateTo', {
+                owner:
+                  agents.find((other) => other.id === placement.owner_id)
+                    ?.name || placement.owner_id,
+              }),
+              help: t('agents.placement.privateHelp'),
+            }
+        : null,
   );
   let projectDropdownOptions = $derived(buildProjectDropdownOptions());
   let isSuggesting = $state(false);
@@ -141,13 +163,19 @@
   {/if}
 
   <div class="cfg-identity__meta">
-    {#if placementEditable}
-      <AgentPlacementPanel {agent} {agents} onChanged={onPlacementChanged} />
-      <span class="cfg-identity__sep" aria-hidden="true"></span>
-    {/if}
     {#if formMode === AGENT_FORM_MODE_EDIT}
-      <span class="agent-identity__field">
-        <span id="agent-project-label">{t('agents.form.projectShort')}</span>
+      <span class="agent-identity__field agent-identity__project">
+        <svg
+          class="agent-identity__project-icon"
+          viewBox="0 0 16 16"
+          width="13"
+          height="13"
+          aria-hidden="true"
+        >
+          <path
+            d="M2 4.5V12a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1H8L6.5 3H3a1 1 0 0 0-1 1.5z"
+          />
+        </svg>
         <Dropdown
           id="agent-project"
           value={formValues.root_project_id ?? ''}
@@ -158,6 +186,7 @@
             ? 'agent-project-help'
             : undefined}
           triggerClass="agent-identity__pill"
+          triggerTooltip={t('agents.form.project')}
           onValueChange={(selectedValue) => {
             formValues.root_project_id = selectedValue || null;
           }}
@@ -169,6 +198,17 @@
           >
         {/if}
       </span>
+      {#if placementChip}
+        <span class="cfg-identity__sep" aria-hidden="true"></span>
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users reach the chip's explanation.) -->
+        <span
+          class="chip {placementChip.variant ??
+            'neutral'} agent-identity__placement"
+          tabindex="0"
+          data-testid="agent-placement-chip"
+          use:tooltip={placementChip.help}>{placementChip.label}</span
+        >
+      {/if}
       <span class="cfg-identity__sep" aria-hidden="true"></span>
       <span class="cfg-identity__code agent-identity__id">
         {t('agents.detail.idValue', { id: agent?.id ?? formValues.id })}

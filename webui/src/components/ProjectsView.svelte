@@ -505,7 +505,6 @@
                 <ProjectDefaultsPanel
                   bind:projectsState
                   {projectsController}
-                  {onNavigateToSettingsPanel}
                   {trackModelDropdownOpen}
                 />
                 <ProjectTeamPanel

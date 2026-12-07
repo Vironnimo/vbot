@@ -8,9 +8,12 @@
   } from '$lib/agentForm.js';
   import Button from '../ui/Button.svelte';
   import DisclosureRow from '../ui/DisclosureRow.svelte';
+  import AgentPlacementPanel from './AgentPlacementPanel.svelte';
   import { formatDateTimeInApplicationZone } from '$lib/dateTimePrefs.svelte.js';
   let {
     agent,
+    agents = [],
+    onPlacementChanged = async () => {},
     formValues = $bindable(),
     formMode,
     formErrors,
@@ -24,6 +27,29 @@
     canDeleteSelectedAgent,
     showLifecycleActions = true,
   } = $props();
+
+  // Placement belongs to the Agent itself: built-in and Extension Agents and
+  // a Team member's profile have none.
+  let placementEditable = $derived(
+    Boolean(
+      agent &&
+      formMode === AGENT_FORM_MODE_EDIT &&
+      !agent.builtin &&
+      !agent.extension_owner,
+    ),
+  );
+  let lifecycle = $derived(
+    showLifecycleActions && formMode === AGENT_FORM_MODE_EDIT,
+  );
+  let summary = $derived(
+    placementEditable
+      ? lifecycle
+        ? t('agents.storageDetailsSummaryPlacement')
+        : t('agents.storageDetailsSummaryPlacementNoDelete')
+      : lifecycle
+        ? t('agents.storageDetailsSummary')
+        : t('agents.storageDetailsSummaryNoDelete'),
+  );
 
   let expanded = $state(false);
   $effect(() => {
@@ -65,14 +91,15 @@
   <div class="s-group">
     <DisclosureRow
       label={t('agents.storageDetails')}
-      summary={showLifecycleActions && formMode === AGENT_FORM_MODE_EDIT
-        ? t('agents.storageDetailsSummary')
-        : t('agents.storageDetailsSummaryNoDelete')}
+      {summary}
       bind:open={expanded}
       attached={false}
       blockId="agent-detail-advanced-block"
       blockClass="s-group__block--list s-group__rows s-group__rows--flush"
     >
+      {#if placementEditable}
+        <AgentPlacementPanel {agent} {agents} onChanged={onPlacementChanged} />
+      {/if}
       <div class="s-row">
         <div class="s-row-info">
           <label class="s-row-label" for="agent-id">
