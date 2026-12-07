@@ -486,14 +486,30 @@ async def _apply_new_tools(state: Any, params: JsonObject) -> JsonObject:
 
 @_guard_agent_lifecycle
 async def _apply_new_tools_guarded(state: Any, params: JsonObject) -> JsonObject:
-    _reject_unsupported(params, frozenset({"tools", "agent_ids"}), "agent.apply_new_tools")
+    _reject_unsupported(
+        params, frozenset({"tools", "agent_ids", "acknowledge_only"}), "agent.apply_new_tools"
+    )
     tools = _validate_string_list("tools", params.get("tools"))
     if not tools:
         raise RpcError(RPC_ERROR_INVALID_REQUEST, "params.tools must not be empty")
-    agent_ids = _validate_string_list("agent_ids", params.get("agent_ids", []))
-    updated_ids, changed = await _run_agent_operation(
-        state, apply_new_tools, state.runtime, tools, agent_ids
+    acknowledge_only = _optional_bool(params, "acknowledge_only", default=False)
+    if acknowledge_only and "agent_ids" in params:
+        raise RpcError(RPC_ERROR_INVALID_REQUEST, "Omit agent_ids when only acknowledging Tools")
+    agent_ids = (
+        None
+        if acknowledge_only
+        else _validate_string_list("agent_ids", params.get("agent_ids", []))
     )
+    try:
+        updated_ids, changed = await _run_agent_operation(
+            state, apply_new_tools, state.runtime, tools, agent_ids
+        )
+    except RpcError:
+        # Some policies may already be durable before another policy or the
+        # acknowledgement fails. Readers must see them even if a retry is a no-op.
+        if not acknowledge_only:
+            publish_resource_changed(state, RESOURCE_KIND_AGENTS)
+        raise
     if updated_ids:
         publish_resource_changed(state, RESOURCE_KIND_AGENTS)
     if changed:

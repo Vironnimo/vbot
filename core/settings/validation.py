@@ -393,6 +393,7 @@ def validate_data_dir_config(data_dir: str | Path) -> tuple[JsonValidationReport
     from core.skills import validate_skill_policy_file
     from core.statistics._period import validate_statistics_period_file
     from core.storage.prompt_blocks import validate_prompt_layout_file
+    from core.tools.known_tools import validate_known_tools_file
     from core.tools.terminal_store import (
         validate_terminal_groups_file,
         validate_terminal_launch_history_file,
@@ -415,6 +416,7 @@ def validate_data_dir_config(data_dir: str | Path) -> tuple[JsonValidationReport
         "project_order": validate_project_order_file,
         "cron_jobs": validate_cron_jobs_file,
         "calendar_events": validate_calendar_events_file,
+        "known_tools": validate_known_tools_file,
         "skill_policy": validate_skill_policy_file,
         "terminal_launch_history": validate_terminal_launch_history_file,
         "terminal_groups": validate_terminal_groups_file,

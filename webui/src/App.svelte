@@ -1155,6 +1155,7 @@
 />
 
 <NewToolsDialog
+  onToast={desktop.showToast}
   refreshToken={`${appControllerState.newToolsRefreshToken}:${selection.agentsRefreshToken}:${serverRecoveryGeneration}`}
   paused={setup.onboardingActive}
 />

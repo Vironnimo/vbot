@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -85,3 +87,39 @@ def test_first_run_keeps_all_mode_without_the_tools_that_needed_a_grant(
     if not fresh_instance:
         expected["denied"] = ["computer", "weather"]
     assert runtime._agents.get("alpha").tool_access.to_dict() == expected
+    known.flush()
+
+
+@pytest.mark.asyncio
+async def test_registry_offers_tools_while_an_earlier_registration_is_being_saved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from core.tools import known_tools
+
+    runtime = _runtime(tmp_path)
+    path = runtime._storage.data_dir / "known_tools.json"
+    path.write_text('{"format_version":1,"known":["read"]}', encoding="utf-8")
+    known = attach_known_tools(runtime, fresh_instance=False)
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    release = threading.Event()
+    write = known_tools.write_json_document
+    loop_thread = threading.get_ident()
+
+    def held_write(*args: Any, **kwargs: Any) -> None:
+        assert threading.get_ident() != loop_thread
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(5)
+        write(*args, **kwargs)
+
+    monkeypatch.setattr(known_tools, "write_json_document", held_write)
+    try:
+        _register(runtime._tools, "first")
+        await asyncio.wait_for(entered.wait(), 2)
+        _register(runtime._tools, "second")
+        assert known.pending(["first", "second"]) == ("first", "second")
+    finally:
+        release.set()
+        await known.aflush()
+    reloaded = known_tools.KnownTools(path.parent, migrate=lambda _: None)
+    assert reloaded.pending(["first", "second"]) == ("first", "second")

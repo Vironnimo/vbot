@@ -964,6 +964,7 @@ async def test_placement_rpc_contract_and_transition_reasons(tmp_path: Path):
 @pytest.mark.asyncio
 async def test_new_tools_are_offered_to_the_users_agents_and_applied_as_chosen(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     state = _real_agent_state(tmp_path, {})
     state.agent_delete_lock = asyncio.Lock()
@@ -981,7 +982,9 @@ async def test_new_tools_are_offered_to_the_users_agents_and_applied_as_chosen(
     data_dir = tmp_path / "known"
     data_dir.mkdir()
     # An earlier run knew the Tools before; read_file arrives later.
-    KnownTools(data_dir, migrate=lambda names: None).observe([SimpleNamespace(name="read")])
+    first = KnownTools(data_dir, migrate=lambda names: None)
+    first.observe([SimpleNamespace(name="read")])
+    await first.aflush()
     known = KnownTools(data_dir, migrate=lambda names: None)
     runtime._known_tools = known
     register_read_file(runtime.tools)
@@ -1009,3 +1012,45 @@ async def test_new_tools_are_offered_to_the_users_agents_and_applied_as_chosen(
     }
     assert await rpc_result(state, "agent.new_tools") == {"tools": [], "agents": []}
     assert resource_changes(state) == [{"kind": "agents"}, {"kind": "new_tools"}]
+
+    # Closing an offer preserves a partial selection as well as All-mode denials.
+    for name in ("one", "two"):
+        runtime.tools.register(
+            name,
+            name,
+            {"type": "object", "properties": {}, "additionalProperties": False},
+            lambda *_: {},
+        )
+    agents.update("beta", tool_access={"mode": "selected", "allowed": ["one"]})
+    known.observe(runtime.tools.list_tools())
+    with bound_principal(HOST):
+        result = await rpc_result(
+            state, "agent.apply_new_tools", tools=["one", "two"], acknowledge_only=True
+        )
+    assert result == {"updated": []}
+    assert agents.get("beta").tool_access.to_dict() == {"mode": "selected", "allowed": ["one"]}
+    assert await rpc_result(state, "agent.new_tools") == {"tools": [], "agents": []}
+
+    runtime.tools.register(
+        "later",
+        "later",
+        {"type": "object", "properties": {}, "additionalProperties": False},
+        lambda *_: {},
+    )
+    known.observe(runtime.tools.list_tools())
+    await known.aflush()
+
+    def fail_write(*args: Any, **kwargs: Any) -> None:
+        raise PermissionError("test acknowledgement failed")
+
+    events.clear()
+    with bound_principal(HOST):
+        with monkeypatch.context() as failed:
+            failed.setattr("core.tools.known_tools.write_json_document", fail_write)
+            await rpc_error(state, "agent.apply_new_tools", tools=["later"], agent_ids=[])
+        assert resource_changes(state) == [{"kind": "agents"}]
+        assert "later" in agents.get("alpha").tool_access.denied
+        assert known.pending(["later"]) == ("later",)
+        retried = await rpc_result(state, "agent.apply_new_tools", tools=["later"], agent_ids=[])
+    assert retried == {"updated": []}
+    assert known.pending(["later"]) == ()

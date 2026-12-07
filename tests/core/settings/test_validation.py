@@ -118,6 +118,7 @@ _SPEECH_ARTIFACT_METADATA: dict[str, object] = {
 # in a minimal current form.
 _DATA_DIR_DOCUMENTS: dict[str, tuple[str, dict[str, object]]] = {
     "settings.json": ("{}", {}),
+    "known_tools.json": ("{}", {"known": [], "pending": ["weather"]}),
     "agents/order.json": ("{}", {"revision": 1, "agent_ids": []}),
     "agents/rename-pending.json": ("{}", {"source_id": "main", "target_id": "renamed"}),
     "agents/main/prompts/layout.json": ("[]", {"entries": []}),

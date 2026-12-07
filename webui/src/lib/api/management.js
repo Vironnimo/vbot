@@ -161,6 +161,10 @@ export function applyNewTools(tools, agentIds) {
   return rpc('agent.apply_new_tools', { tools, agent_ids: agentIds });
 }
 
+export function acknowledgeNewTools(tools) {
+  return rpc('agent.apply_new_tools', { tools, acknowledge_only: true });
+}
+
 export function listPermissionProfiles() {
   return rpc('permissions.profiles', {});
 }

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from threading import RLock
 from typing import Any
@@ -20,13 +21,14 @@ from typing import Any
 from core.config_validation import (
     JsonConfigValidationError,
     JsonDiagnostic,
+    JsonValidationReport,
     add_error,
     error_diagnostic,
     load_validated_json_file,
+    validate_json_file,
 )
 from core.json_documents import (
     JsonDocumentFormat,
-    JsonDocumentWriteError,
     json_document,
     validate_format_version,
     warn_unknown_fields,
@@ -41,6 +43,7 @@ from core.tools.availability import (
     ToolAccess,
 )
 from core.utils.logging import get_logger
+from core.utils.workers import OrderedWorker
 
 _LOGGER = get_logger("tools.known")
 _SHAPE = json_document({"known", "pending"})
@@ -61,6 +64,10 @@ def _validate(data: Any) -> list[JsonDiagnostic]:
 
 
 _FORMAT = JsonDocumentFormat("Known Tools", 1, _SHAPE, _validate)
+
+
+def validate_known_tools_file(path: Path) -> JsonValidationReport:
+    return validate_json_file(path, _validate, missing_ok=True)
 
 
 def offered_tool(tool: Any) -> bool:
@@ -128,18 +135,19 @@ class KnownTools:
         self._lock = RLock()
         self._migrate = migrate
         self._changed = changed
-        # The first process without the file records what it sees as known;
-        # only then may it preserve earlier access, never after a damaged file.
-        self._baseline = not self.path.exists()
-        self._migrating = self._baseline
-        # A damaged file is left for the user to repair; nothing is saved over it.
+        self._writer = OrderedWorker(name="known-tools")
+        self._write_queued = False
+        self._dirty = False
         self._damaged = False
-        self._known: set[str] = set()
-        self._pending: list[str] = []
-        if not self._baseline:
-            data = self._read()
-            self._known = set(data.get("known", []))
-            self._pending = list(dict.fromkeys(data.get("pending", [])))
+        try:
+            data = load_validated_json_file(self.path, _validate, missing_ok=True)
+        except (JsonConfigValidationError, OSError) as error:
+            _LOGGER.warning("The known Tools could not be read; no Tool is offered: %s", error)
+            self._damaged = True
+            data = None
+        self._baseline = data is None
+        self._known: set[str] = set((data or {}).get("known", []))
+        self._pending: list[str] = list(dict.fromkeys((data or {}).get("pending", [])))
 
     def set_changed(self, changed: Callable[[], None] | None) -> None:
         """Install the callback told when the new Tools change."""
@@ -147,6 +155,8 @@ class KnownTools:
 
     def observe(self, tools: Iterable[Any]) -> None:
         """Record the Tools now registered; new ones wait for the user's decision."""
+        if self._damaged:
+            return
         offered = [tool for tool in tools if offered_tool(tool)]
         with self._lock:
             unseen = [
@@ -158,12 +168,16 @@ class KnownTools:
                 return
             if self._baseline:
                 legacy = [tool.name for tool in unseen if getattr(tool, "legacy_opt_in", False)]
-                if legacy and self._migrating:
+                if legacy:
                     self._migrate(legacy)
                 self._known.update(tool.name for tool in unseen)
             else:
                 self._pending.extend(tool.name for tool in unseen)
-            self._write()
+            self._dirty = True
+            if not self._write_queued:
+                # At most one running observation and one queued successor.
+                self._writer.hand_off(self._save_observation, limit=2)
+                self._write_queued = True
         if not self._baseline:
             _LOGGER.info("New Tools offered (tools=%s)", ",".join(tool.name for tool in unseen))
             if self._changed is not None:
@@ -177,38 +191,45 @@ class KnownTools:
 
     def acknowledge(self, names: Sequence[str]) -> bool:
         """Mark the Tools ``names`` as offered; return whether that changed anything."""
-        with self._lock:
-            done = set(names) & set(self._pending)
-            if not done:
-                return False
-            self._pending = [name for name in self._pending if name not in done]
-            self._known.update(done)
-            self._write()
-        if self._changed is not None:
+        changed = self._writer.call(partial(self._persist, frozenset(names)))
+        if changed and self._changed is not None:
             self._changed()
-        return True
+        return changed
 
-    def _read(self) -> dict[str, Any]:
+    def flush(self) -> None:
+        """Settle registration writes before releasing the data directory."""
+        self._writer.call(self._persist)
+
+    async def aflush(self) -> None:
+        await self._writer.call_async(self._persist)
+
+    def _save_observation(self) -> None:
+        # All observations during one write share the next queued write.
+        with self._lock:
+            self._write_queued = False
         try:
-            data: dict[str, Any] = load_validated_json_file(
-                self.path, _validate, missing_ok=True, missing_default={}
-            )
+            self._persist()
         except (JsonConfigValidationError, OSError) as error:
-            # Unreadable state offers nothing rather than everything.
-            _LOGGER.warning("The known Tools could not be read; no Tool is offered: %s", error)
-            self._baseline = True
-            self._damaged = True
-            return {}
-        return data
-
-    def _write(self) -> None:
-        if self._damaged:
-            return
-        try:
-            write_json_document(
-                self.path,
-                {"known": sorted(self._known), "pending": list(self._pending)},
-                _FORMAT,
-            )
-        except (JsonConfigValidationError, JsonDocumentWriteError, OSError) as error:
             _LOGGER.warning("The known Tools could not be saved: %s", error)
+
+    def _persist(self, acknowledge: frozenset[str] = frozenset()) -> bool:
+        # Only the ordered worker writes. Registry callbacks can still record a
+        # Tool while the snapshot is being written, including during an acknowledgement.
+        with self._lock:
+            done = acknowledge.intersection(self._pending)
+            if not self._dirty and not done:
+                return False
+            known = sorted(self._known | done)
+            pending = [name for name in self._pending if name not in done]
+            self._dirty = False
+        try:
+            write_json_document(self.path, {"known": known, "pending": pending}, _FORMAT)
+        except Exception:
+            with self._lock:
+                self._dirty = True
+            raise
+        if done:
+            with self._lock:
+                self._known.update(done)
+                self._pending = [name for name in self._pending if name not in done]
+        return bool(done)

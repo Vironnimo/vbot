@@ -46,7 +46,10 @@
   aria-checked={indeterminate ? 'mixed' : checked}
   aria-label={ariaLabel || undefined}
   disabled={disabled || locked}
-  onclick={() => onChange(indeterminate ? true : !checked)}
+  onclick={(event) => {
+    event.currentTarget.dispatchEvent(new Event('change', { bubbles: true }));
+    onChange(indeterminate ? true : !checked);
+  }}
 >
   <span class="checkbox__box" aria-hidden="true">
     {#if locked && checked}

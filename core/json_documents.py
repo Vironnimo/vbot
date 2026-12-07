@@ -78,6 +78,7 @@ DURABLE_DOCUMENTS: Mapping[str, str] = MappingProxyType(
         "project_order": "projects/order.json",
         "cron_jobs": "cron/jobs.json",
         "calendar_events": "calendar/events.json",
+        "known_tools": "known_tools.json",
         "skill_policy": "skills/policy.json",
         "terminal_launch_history": "terminals/launch-history.json",
         "terminal_groups": "terminals/groups.json",
