@@ -15,7 +15,14 @@ from cli.application import _data_removal, integration, services, update_checkpo
 from cli.application._data_removal import DataRemoval
 from cli.application.autostart import UNIT_NAME, CommandRun, autostart, owned_unit, user_unit_dir
 from cli.application.integration import RemovalMode, request_host_exit, uninstall
-from cli.application.state import ApplicationError, Installation, Operation, exclusive, write_json
+from cli.application.state import (
+    ApplicationError,
+    ApplicationLockBusyError,
+    Installation,
+    Operation,
+    exclusive,
+    write_json,
+)
 from cli.server_management import ServerState
 from core.utils import server_control, tree_move
 from core.utils.server_control import server_control_claim
@@ -62,14 +69,18 @@ def test_removal_preserves_application_and_data_while_checkpoint_worker_owns_the
     def unexpected(*_args, **_kwargs):
         pytest.fail("uninstall must refuse before stopping or removing anything")
 
-    # Advance the bounded wait for finalization without sleeping.
-    ticks = iter(range(0, 100, 10))
-    monkeypatch.setattr(
-        "cli.application.state.time", SimpleNamespace(monotonic=lambda: next(ticks))
-    )
+    now = 0.0
+
+    def advance(_delay: float) -> None:
+        nonlocal now
+        now += 3600.0
+
+    clock = SimpleNamespace(monotonic=lambda: now, sleep=advance)
+    monkeypatch.setattr("cli.application.state.time", clock)
+    monkeypatch.setattr(update_checkpoints, "time", clock)
     with (
         exclusive(install.root, update_checkpoints.FINALIZATION_LOCK),
-        pytest.raises(ApplicationError, match="checkpoint is being finalized"),
+        pytest.raises(ApplicationLockBusyError),
     ):
         uninstall(
             install,

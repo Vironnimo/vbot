@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from cli.application import operations, update_checkpoints, worker
+from cli.application import operations, state, update_checkpoints, worker
 from cli.application.state import Installation, Operation, exclusive, load_operation, write_json
 from core.database import (
     DatabaseCorruptError,
@@ -384,6 +384,29 @@ def test_version_switch_waits_for_source_process_and_releases_obsolete_claim(
         for record in caplog.records
         if record.name == "vbot.application.update" and record.levelno == logging.WARNING
     ]
+
+
+def test_version_switch_waits_for_finalization_without_a_worker_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install = _install(tmp_path)
+    now = 0.0
+    with ExitStack() as finalizer:
+        finalizer.enter_context(exclusive(install.root, update_checkpoints.FINALIZATION_LOCK))
+
+        def advance(_delay: float) -> None:
+            nonlocal now
+            now += 6.0
+            if now == 12.0:
+                finalizer.close()
+
+        clock = SimpleNamespace(monotonic=lambda: now, sleep=advance)
+        monkeypatch.setattr(state, "time", clock)
+        monkeypatch.setattr(update_checkpoints, "time", clock)
+        with exclusive(install.root):
+            update_checkpoints.settle_before_switch(install)
+
+    assert now == 12.0
 
 
 @pytest.mark.parametrize("entry", ["already_published", "switch", "startup"])
