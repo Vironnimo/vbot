@@ -374,6 +374,24 @@ export function visibleSessionsForSelection(
   );
 }
 
+// The Main menu's Recent Sessions: raw `session.list` rows of the listed
+// Agents reduced to the conversations the Session list shows by default,
+// newest activity first without lifting pins, at most `limit` rows.
+export function recentSessions(sessions, limit) {
+  return normalizeSessions(sessions)
+    .filter(
+      (session) =>
+        !isSessionHiddenByDefault(session) ||
+        isReportedBackgroundSession(session),
+    )
+    .sort(
+      (left, right) =>
+        resolveTimestamp(right) - resolveTimestamp(left) ||
+        left.id.localeCompare(right.id),
+    )
+    .slice(0, Math.max(0, limit));
+}
+
 // A background Run the user was told about (such as a Cron Run that delivers
 // to vBot) lists its Session with the conversations, as the server does. It
 // stays out of the Agent's landing choice.

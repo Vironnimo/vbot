@@ -83,6 +83,15 @@ const navItem = (item) =>
   [...document.querySelectorAll('.app-shell__nav-item')].find((element) =>
     element.textContent.includes(item.label()),
   );
+// Stands in for the menu's Recent Sessions; a click picks a Session.
+const recentsSnippet = () =>
+  createRawSnippet((args) => ({
+    render: () => '<button type="button" class="test-recents">Recent</button>',
+    setup: (node) => {
+      node.addEventListener('click', () => args().dismiss());
+    },
+  }));
+const recents = () => document.querySelector('.test-recents');
 
 describe('AppShell sidebar', () => {
   it('renders the brand mark without a separate image request', () => {
@@ -183,6 +192,42 @@ describe('AppShell sidebar', () => {
       t('navigation.collapseSidebar'),
     );
     expect(localStorage.getItem(SIDEBAR_COLLAPSED_KEY)).toBe('false');
+  });
+
+  it('folds while the content needs room, keeps the saved choice and gives the room back when expanded by hand', async () => {
+    localStorage.setItem(SIDEBAR_COLLAPSED_KEY, 'false');
+    const onReleaseCompact = vi.fn();
+    mountShell({
+      activeViewId: 'chat',
+      items: [CHAT],
+      compactForContent: true,
+      onReleaseCompact,
+      sidebarSessions: recentsSnippet(),
+    });
+
+    expect(shell().dataset.sidebarCollapsed).toBe('true');
+    expect(sidebarToggle().getAttribute('aria-pressed')).toBe('true');
+    expect(recents()).toBeNull();
+
+    sidebarToggle().click();
+    flushSync();
+
+    expect(onReleaseCompact).toHaveBeenCalledOnce();
+    expect(localStorage.getItem(SIDEBAR_COLLAPSED_KEY)).toBe('false');
+
+    // The content released its room: the saved expanded menu returns with
+    // its Recent Sessions.
+    await unmount(mountedComponent);
+    mountShell({
+      activeViewId: 'chat',
+      items: [CHAT],
+      onReleaseCompact,
+      sidebarSessions: recentsSnippet(),
+    });
+
+    expect(shell().dataset.sidebarCollapsed).toBeUndefined();
+    expect(recents()).not.toBeNull();
+    expect(onReleaseCompact).toHaveBeenCalledOnce();
   });
 
   it('shows a view indicator as a count that the entry names in words', () => {
@@ -663,6 +708,7 @@ describe('AppShell mobile More sheet', () => {
       items: [CHAT, SETTINGS],
       activeViewId: 'settings',
       onSelectView,
+      sidebarSessions: recentsSnippet(),
     });
     return document.querySelector('.app-shell__nav-more');
   }
@@ -685,6 +731,8 @@ describe('AppShell mobile More sheet', () => {
     expect(more.getAttribute('aria-expanded')).toBe('true');
     expect(content().inert).toBe(true);
     expect(document.activeElement).toBe(settingsItem);
+    // The phone keeps its destinations only; Recent Sessions live in Chat.
+    expect(recents()).toBeNull();
   });
 
   it('closes on Escape, restores focus to More and releases the content', () => {
@@ -722,6 +770,7 @@ describe('AppShell tablet navigation', () => {
       items: [CHAT, SETTINGS],
       activeViewId: 'settings',
       onSelectView,
+      sidebarSessions: recentsSnippet(),
     });
     return sidebarToggle();
   }
@@ -774,14 +823,20 @@ describe('AppShell tablet navigation', () => {
     expect(localStorage.getItem(SIDEBAR_COLLAPSED_KEY)).toBe('true');
   });
 
-  it('closes the overlay when a destination is chosen', async () => {
-    const onSelectView = vi.fn();
-    await openTabletMenu(onSelectView);
-
-    navItem(CHAT).click();
+  it.each([
+    ['a destination', () => navItem(CHAT)],
+    ['a Recent Session', () => recents()],
+  ])('closes the overlay when %s is chosen', async (_name, target) => {
+    const toggle = mountAtWidth(800);
+    expect(recents()).toBeNull();
+    toggle.click();
+    flushSync();
+    await tick();
     flushSync();
 
-    expect(onSelectView).toHaveBeenCalledWith('chat');
+    target().click();
+    flushSync();
+
     expect(shell().dataset.tabletMenuOpen).toBeUndefined();
     expect(Boolean(content().inert)).toBe(false);
   });

@@ -39,7 +39,17 @@
     onNavigateToVoiceSettings = () => {},
     onStopVoiceRecording = () => {},
     onToast = () => {},
+    // The shown content needs the room of the expanded menu (Chat with its
+    // Session list open): the menu shows its compact rail meanwhile without
+    // changing the saved preference. Expanding the menu by hand then calls
+    // `onReleaseCompact`, so the content gives that room back.
+    compactForContent = false,
+    onReleaseCompact = () => {},
     sidebarFooter,
+    // Shown below the destinations while the menu is expanded (not on
+    // phones); receives `{ dismiss }`, which closes the tablet overlay after
+    // a choice that does not change the view.
+    sidebarSessions,
     children,
   } = $props();
   const navigation = useNavigation();
@@ -87,9 +97,10 @@
   let moreButton = $state(null);
 
   // The persisted preference applies only from desktop width upward; tablet
-  // widths always show the rail unless its overlay is open.
+  // widths always show the rail unless its overlay is open. Content that
+  // needs the room folds the expanded menu for as long as it does.
   const railCompact = $derived(
-    tabletLayout ? !tabletMenuOpen : sidebarCollapsed,
+    tabletLayout ? !tabletMenuOpen : sidebarCollapsed || compactForContent,
   );
 
   const activeInMobileSheet = $derived(
@@ -155,9 +166,12 @@
     if (restoreFocus) sidebarToggleElement()?.focus();
   };
 
+  // Expanding a menu the content folded swaps the two: the content gives its
+  // room back and the expanded menu becomes the saved preference.
   const toggleSidebar = () => {
     if (!tabletLayout) {
-      setSidebarCollapsed(!sidebarCollapsed);
+      if (railCompact && compactForContent) onReleaseCompact();
+      setSidebarCollapsed(!railCompact);
     } else if (tabletMenuOpen) {
       closeTabletMenu();
     } else {
@@ -505,6 +519,14 @@
   </nav>
 {/snippet}
 
+{#snippet sessionsContribution()}
+  {@render sidebarSessions?.({
+    dismiss: () => {
+      tabletMenuOpen = false;
+    },
+  })}
+{/snippet}
+
 {#snippet liveVoiceContribution()}
   {@render sidebarFooter?.()}
 {/snippet}
@@ -602,7 +624,7 @@
         class="app-shell__sidebar-toggle"
         ariaLabel={sidebarToggleLabel}
         tooltip={sidebarToggleLabel}
-        aria-pressed={tabletLayout ? undefined : sidebarCollapsed}
+        aria-pressed={tabletLayout ? undefined : railCompact}
         aria-expanded={tabletLayout ? tabletMenuOpen : undefined}
         onClick={toggleSidebar}
       >
@@ -629,6 +651,16 @@
           order: 10,
           render: navigationContribution,
         },
+        ...(sidebarSessions && !railCompact && !mobileLayout
+          ? [
+              {
+                id: 'core:sidebar.sessions',
+                title: t('navigation.recentSessions'),
+                order: 20,
+                render: sessionsContribution,
+              },
+            ]
+          : []),
       ]}
     />
 

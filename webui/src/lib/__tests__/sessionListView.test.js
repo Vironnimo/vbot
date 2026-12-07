@@ -10,6 +10,7 @@ import {
   loadSessionListFilters,
   loadSessionListOpen,
   overlayLiveSessionActivity,
+  recentSessions,
   selectSession,
   sessionDisplayName,
   sessionParentReference,
@@ -517,6 +518,61 @@ describe('sessionListView helpers', () => {
         next.sessions.find((session) => session.id === 'subagent-session'),
       ),
     ).toBe(true);
+  });
+
+  it('lists recent conversations by activity alone, without pins or hidden kinds', () => {
+    const rows = [
+      {
+        id: 'pinned-old',
+        run_kinds: ['user'],
+        pinned_at: '2026-12-07T12:00:00Z',
+        last_active_at: '2026-12-01T10:00:00Z',
+      },
+      {
+        id: 'newest',
+        run_kinds: ['user'],
+        last_active_at: '2026-12-06T10:00:00Z',
+      },
+      {
+        id: 'reported-cron',
+        run_kinds: ['cron'],
+        latest_completion_run_id: 'run-1',
+        last_active_at: '2026-12-05T10:00:00Z',
+      },
+      {
+        id: 'middle',
+        run_kinds: ['user'],
+        last_active_at: '2026-12-04T10:00:00Z',
+      },
+      {
+        id: 'silent-cron',
+        run_kinds: ['cron'],
+        last_active_at: '2026-12-06T11:00:00Z',
+      },
+      {
+        id: 'subagent',
+        is_subagent_session: true,
+        last_active_at: '2026-12-06T12:00:00Z',
+      },
+      {
+        id: 'channel',
+        run_kinds: ['user'],
+        platform: 'telegram',
+        platform_conv_id: '12345',
+        last_active_at: '2026-12-06T13:00:00Z',
+      },
+    ];
+
+    expect(recentSessions(rows, 10).map((session) => session.id)).toEqual([
+      'newest',
+      'reported-cron',
+      'middle',
+      'pinned-old',
+    ]);
+    expect(recentSessions(rows, 2).map((session) => session.id)).toEqual([
+      'newest',
+      'reported-cron',
+    ]);
   });
 
   it('reveals channels independently and retains the selected channel', () => {

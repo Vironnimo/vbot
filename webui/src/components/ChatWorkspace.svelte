@@ -31,6 +31,14 @@
     // A request from another view to show an Agent beside the area shown now
     // (`{ target: { agentAddress }, requestId }`), applied once Chat shows.
     splitRequest = null,
+    // The Main menu's request to the Session lists (`{ kind, requestId }`):
+    // `release` closes the lists of the shown areas, `showAll` opens the first
+    // area's list in its All agents view.
+    sessionListCommand = null,
+    // Whether a shown Chat area has its Session list open, while Chat shows.
+    onSessionListShownChange = () => {},
+    // What the Main menu's Recent Sessions need from the first area.
+    onMenuSessionsSource = null,
     ...chatProps
   } = $props();
   const id = $props.id();
@@ -48,6 +56,9 @@
   let firstSessionFilters = $state(loadSessionListFilters(0));
   const secondSessionFilters = loadSessionListFilters(1);
   const sessionListsOpen = paneIds.map(loadSessionListOpen);
+  let listsOpen = $state([...sessionListsOpen]);
+  let sessionListRequests = $state([null, null]);
+  let sessionListSequence = 0;
   let sameSession = $derived(
     Boolean(sessions[0]?.sessionId) &&
       sessions[0]?.agentId === sessions[1]?.agentId &&
@@ -519,6 +530,52 @@
       requestId: ++navigationSequence,
     };
   }
+
+  // A Chat area on screen, as opposed to a retained or preview one.
+  const chatAreaShown = (index) =>
+    (index === 0 || secondChatCreated) &&
+    kinds[index] === 'chat' &&
+    (split || singlePane === index);
+
+  // The Main menu folds while a shown area's Session list needs its room.
+  let sessionListShown = $derived(
+    active && paneIds.some((index) => chatAreaShown(index) && listsOpen[index]),
+  );
+  $effect(() => onSessionListShownChange(sessionListShown));
+
+  function changeSessionListOpen(index, open) {
+    listsOpen[index] = open;
+    saveSessionListOpen(index, open);
+  }
+
+  function requestSessionList(index, request) {
+    sessionListSequence += 1;
+    sessionListRequests[index] = {
+      ...request,
+      requestId: sessionListSequence,
+    };
+  }
+
+  let handledSessionListCommand = untrack(() => sessionListCommand);
+  $effect(() => {
+    const command = sessionListCommand;
+    if (!command || command === handledSessionListCommand) return;
+    handledSessionListCommand = command;
+    untrack(() => {
+      if (command.kind === 'release') {
+        for (const index of paneIds) {
+          if (chatAreaShown(index) && listsOpen[index]) {
+            requestSessionList(index, { open: false });
+          }
+        }
+      } else if (command.kind === 'showAll') {
+        if (!split) singlePane = 0;
+        kinds[0] = 'chat';
+        focusedPane = 0;
+        requestSessionList(0, { open: true, view: 'all' });
+      }
+    });
+  });
 </script>
 
 <svelte:window onresize={() => closeMenu()} />
@@ -743,7 +800,9 @@
               }}
               initialSessionListOpen={sessionListsOpen[index]}
               onSessionListOpenChange={(open) =>
-                saveSessionListOpen(index, open)}
+                changeSessionListOpen(index, open)}
+              sessionListRequest={sessionListRequests[index]}
+              {onMenuSessionsSource}
               onDisplayedSession={(session) => (sessions[index] = session)}
             />
           {:else if secondChatCreated}
@@ -768,7 +827,8 @@
                 saveSessionListFilters(1, filters)}
               initialSessionListOpen={sessionListsOpen[index]}
               onSessionListOpenChange={(open) =>
-                saveSessionListOpen(index, open)}
+                changeSessionListOpen(index, open)}
+              sessionListRequest={sessionListRequests[index]}
               sharedSelectedAgentId={secondAgent}
               selectedProjectId={secondProject}
               sharedSelectedProjectAgentId={secondProjectAgent}
