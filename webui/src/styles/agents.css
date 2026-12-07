@@ -93,84 +93,11 @@
 
 .agents-view .agent-detail-scroll > .management-header,
 .agents-view .agent-detail-scroll > .banner,
-.agents-view .agent-detail-scroll > .agent-identity {
-  margin-bottom: 28px;
-}
-
-/* Identity header (`AgentIdentityHeader.svelte`): the name as an editable
-   title, the description as an editable line, then one quiet meta line with
-   Placement, the Default project and the id. The fields look like text
-   until hovered or focused. */
-.agents-view .agent-identity {
-  margin-bottom: 32px;
-}
-
-.agents-view .agent-identity__heading {
-  margin: 0;
-  font: inherit;
-}
-
-.agents-view .agent-identity__title,
-.agents-view .agent-identity__line {
-  margin-left: -9px;
-  padding: 2px 8px;
-  border-color: transparent;
-  background: transparent;
-}
-
-.agents-view .agent-identity__title {
-  color: var(--text-hi);
-  font: 600 var(--fs-display) / 1.25 var(--font-ui);
-  letter-spacing: -0.02em;
-}
-
-.agents-view .agent-identity__title:hover,
-.agents-view .agent-identity__line:hover {
-  border-color: var(--border);
-}
-
-.agents-view .agent-identity__title:focus-visible,
-.agents-view .agent-identity__line:focus-visible {
-  border-color: var(--accent);
-  background: var(--surface-2);
-}
-
-.agents-view .agent-identity__title[aria-invalid='true'],
-.agents-view .agent-identity__line[aria-invalid='true'] {
-  border-color: var(--red);
-}
-
-.agents-view .agent-identity__description {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: 2px;
-}
-
-.agents-view .agent-identity__line {
-  flex: 1;
-  color: var(--text-med);
-  font-size: var(--fs-body-md);
-}
-
+/* Identity header (`AgentIdentityHeader.svelte`, shared `.cfg-identity` in
+   styles/settings/cards.css): the meta line holds Placement, the Default
+   project and the id. */
 .agents-view .agent-identity__suggest {
   flex-shrink: 0;
-}
-
-.agents-view .agent-identity__meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 12px;
-  margin-top: 12px;
-  color: var(--text-lo);
-  font-size: var(--fs-label-sm);
-}
-
-.agents-view .agent-identity__sep {
-  width: 1px;
-  height: 16px;
-  background: var(--border-2);
 }
 
 .agents-view .agent-identity__field,
@@ -191,12 +118,6 @@
 
 .agents-view .agent-identity__warn {
   color: var(--amber);
-}
-
-.agents-view .agent-identity__id {
-  font-family: var(--font-mono);
-  font-size: var(--fs-mono-xs);
-  overflow-wrap: anywhere;
 }
 
 .agents-view .agent-placement__error {
@@ -379,28 +300,6 @@
   font-size: var(--fs-label-md);
 }
 
-/* ── Workspace & advanced ───────────────────────────────────────────────── */
-
-.agents-view .agents-view__advanced-summary {
-  gap: 0;
-  border-radius: var(--r-sm);
-  list-style: none;
-  cursor: pointer;
-}
-
-.agents-view .agents-view__advanced-summary::-webkit-details-marker {
-  display: none;
-}
-
-.agents-view .agents-view__advanced-summary:hover .disclosure-chevron {
-  color: var(--text-hi);
-}
-
-.agents-view .agents-view__advanced-summary:focus-visible {
-  outline: none;
-  box-shadow: var(--focus-ring);
-}
-
 /* ── Shared defaults ────────────────────────────────────────────────────── */
 
 .agents-view .agent-shared-scope {
@@ -426,10 +325,6 @@
 }
 
 @media (max-width: 640px) {
-  .agents-view .agent-identity__sep {
-    display: none;
-  }
-
   .agents-view .agent-defaults-fallbacks .settings-view__fallback-add {
     align-self: flex-start;
   }

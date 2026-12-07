@@ -61,6 +61,131 @@
   line-height: 1.4;
 }
 
+/* Identity header: the name as an editable title, an optional editable
+   description line, then one quiet meta line (path, placement, id). The
+   fields look like text until hovered or focused; the descendant selectors
+   outrank the text field's own border and hover rules. */
+.cfg-identity {
+  margin-bottom: 32px;
+}
+
+.cfg-identity__heading {
+  margin: 0;
+  font: inherit;
+}
+
+.cfg-identity .cfg-identity__title,
+.cfg-identity .cfg-identity__line {
+  margin-left: -9px;
+  padding: 2px 8px;
+  border-color: transparent;
+  background: transparent;
+}
+
+.cfg-identity .cfg-identity__title {
+  color: var(--text-hi);
+  font: 600 var(--fs-display) / 1.25 var(--font-ui);
+  letter-spacing: -0.02em;
+}
+
+.cfg-identity .cfg-identity__title:hover,
+.cfg-identity .cfg-identity__line:hover {
+  border-color: var(--border);
+}
+
+.cfg-identity .cfg-identity__title:focus-visible,
+.cfg-identity .cfg-identity__line:focus-visible {
+  border-color: var(--accent);
+  background: var(--surface-2);
+}
+
+.cfg-identity .cfg-identity__title[aria-invalid='true'],
+.cfg-identity .cfg-identity__line[aria-invalid='true'] {
+  border-color: var(--red);
+}
+
+.cfg-identity__description {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.cfg-identity .cfg-identity__line {
+  flex: 1;
+  color: var(--text-med);
+  font-size: var(--fs-body-md);
+}
+
+.cfg-identity__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 12px;
+  color: var(--text-lo);
+  font-size: var(--fs-label-sm);
+}
+
+.cfg-identity__sep {
+  width: 1px;
+  height: 16px;
+  background: var(--border-2);
+}
+
+/* Paths and ids in the meta line are values a user copies. */
+.cfg-identity__code {
+  font-family: var(--font-mono);
+  font-size: var(--fs-mono-xs);
+  overflow-wrap: anywhere;
+}
+
+/* The closed "… & advanced" section that ends a page: its heading is the
+   summary of a native details element. */
+.cfg-advanced__summary {
+  gap: 0;
+  border-radius: var(--r-sm);
+  list-style: none;
+  cursor: pointer;
+}
+
+.cfg-advanced__summary::-webkit-details-marker {
+  display: none;
+}
+
+.cfg-advanced__summary:hover .disclosure-chevron {
+  color: var(--text-hi);
+}
+
+.cfg-advanced__summary:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+/* A card whose first line pairs a picker with segments (Model and Thinking
+   effort): the picker takes the room the segments leave; only a card too
+   narrow for both stacks them. */
+.cfg-card--split {
+  container-type: inline-size;
+}
+
+.cfg-card--split .cfg-pair {
+  grid-template-columns: minmax(200px, 1fr) auto;
+}
+
+@container (max-width: 560px) {
+  .cfg-card--split .cfg-pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Parts of one card divided by a hairline (a field above the Model pair). */
+.cfg-card__part + .cfg-card__part {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+
 /* Summary strip: rarely changed values as one quiet line under a hairline,
    with a tertiary Edit at its end. */
 .cfg-strip {
@@ -213,6 +338,10 @@
 @media (max-width: 640px) {
   .cfg-card {
     padding: 14px;
+  }
+
+  .cfg-identity__sep {
+    display: none;
   }
 
   .cfg-pair,

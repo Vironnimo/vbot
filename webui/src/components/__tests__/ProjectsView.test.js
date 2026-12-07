@@ -25,7 +25,6 @@ import {
   confirmDialog,
   submitButtonInDialog,
   inputById,
-  optionByText,
   optionLabels,
   expectSectionOrder,
   setInputValue,
@@ -61,14 +60,23 @@ describe('ProjectsView list and selection', () => {
       document.querySelector('[data-testid="project-panel-demo"]'),
     ).toBeTruthy();
     expectSectionOrder([
-      'Repository',
       'Instructions & Memory',
       'Skills',
       'Defaults',
       'Agents',
+      'Repository & advanced',
     ]);
-    // Lists and their explanations stay closed: Additional files, Commands
-    // at Session start, the Skill parts and Agent sources open on request.
+    // The display name is the page title; Repository & advanced ends the
+    // page closed.
+    expect(
+      inputById('project-edit-name').closest('.cfg-identity'),
+    ).not.toBeNull();
+    expect(document.getElementById('project-detail-panel-details').open).toBe(
+      false,
+    );
+    // Rarely changed lists stay closed: Additional files, Commands at
+    // Session start, sampling, Skill folders and Agent sources open on
+    // request; the Skill selection is open.
     for (const id of [
       'project-auto-load-block',
       'project-context-commands-block',
@@ -79,7 +87,7 @@ describe('ProjectsView list and selection', () => {
       Array.from(document.querySelectorAll('.s-part__title'), (title) =>
         title.textContent.trim(),
       ),
-    ).toEqual(['Skill folders', 'Skill selection', 'Agent sources']);
+    ).toEqual(['Skill folders', 'Agent sources']);
     for (const body of document.querySelectorAll('.s-part__body'))
       expect(body.hidden).toBe(true);
     // Below the Repository, what every Agent in the Project shares comes
@@ -103,11 +111,11 @@ describe('ProjectsView list and selection', () => {
       document.querySelectorAll('.management-topic'),
     ).filter((panel) => !panel.hidden);
     expect(visible.map((panel) => panel.id)).toEqual([
-      'project-detail-panel-overview',
       'project-detail-panel-context',
       'project-detail-panel-access',
       'project-detail-panel-defaults',
       'project-detail-panel-team',
+      'project-detail-panel-details',
     ]);
     expect(
       buttonByTestId('project-repository-rescan').closest(
@@ -116,7 +124,7 @@ describe('ProjectsView list and selection', () => {
     ).not.toBeNull();
     expect(
       buttonByTestId('project-remove-demo').closest(
-        '.projects-repository-actions',
+        '#project-detail-panel-details',
       ),
     ).not.toBeNull();
     expect(inputById('project-edit-name')).toBe(name);
@@ -426,7 +434,7 @@ describe('ProjectsView list and selection', () => {
     serveProject({ ssh_directory: remote, cwd: remote.path, cwd_exists: null });
     view.mount();
     await selectDemo();
-    expect(document.querySelector('.detail-sub').textContent).toBe(
+    expect(document.querySelector('.projects-identity__path').textContent).toBe(
       'devbox:/C:/shop',
     );
     expect(buttonByTestId('project-toggle-demo').textContent).not.toContain(
@@ -1176,14 +1184,26 @@ describe('ProjectsView Project settings', () => {
 
     await waitForCondition(() => inputById('project-edit-temperature'));
     expect(inputById('project-edit-temperature').value).toBe('0.4');
-    const effort = inputById('project-edit-thinking-effort');
-    expect(effort.textContent).toContain('high');
+    // Thinking effort is a segment; the shared default's level is marked
+    // "(default)" and choosing it removes the project default.
+    const segment = (label) =>
+      [
+        ...document.querySelectorAll(
+          '#project-edit-thinking-effort [role="radio"]',
+        ),
+      ].find((option) => option.textContent.trim() === label);
+    const checkedLabel = () =>
+      [
+        ...document.querySelectorAll(
+          '#project-edit-thinking-effort [role="radio"]',
+        ),
+      ]
+        .find((option) => option.getAttribute('aria-checked') === 'true')
+        ?.textContent.trim();
+    expect(checkedLabel()).toBe(t('agents.form.effortLevel.high'));
 
     setInputValue('project-edit-temperature', '0.2');
-    effort.click();
-    flushSync();
-    await waitForCondition(() => optionByText('low'));
-    optionByText('low').click();
+    segment(t('agents.form.effortLevel.low')).click();
     flushSync();
     buttonByTestId('project-save-demo').click();
 
@@ -1193,15 +1213,11 @@ describe('ProjectsView Project settings', () => {
       default_thinking_effort: 'low',
     });
 
-    // The shared default is the option marked "(default)"; choosing it
-    // removes the project default.
-    const followGlobal = t('common.defaultOption', {
-      label: t('agents.form.thinkingEffortOption.medium'),
-    });
-    inputById('project-edit-thinking-effort').click();
-    flushSync();
-    await waitForCondition(() => optionByText(followGlobal));
-    optionByText(followGlobal).click();
+    segment(
+      t('common.defaultOption', {
+        label: t('agents.form.effortLevel.medium'),
+      }),
+    ).click();
     flushSync();
     await waitForCondition(() =>
       document.querySelector('[data-testid="project-save-demo"]'),

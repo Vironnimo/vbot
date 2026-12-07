@@ -406,17 +406,18 @@
 
 /* Checkbox groups select the members of a list (Tool families, an Agent's
    Skills, Project Skill ceilings, Skill access) as a quiet list
-   (webui/design.md -> Configuration page design requirement): a quiet head
-   with the optional group Checkbox, the title and a selected/total count,
-   then one borderless single-line row per member: the Checkbox, the name
-   and an optional short state at its end. Descriptions never show inline;
+   (webui/design.md -> Configuration page design requirement): a head that
+   reads as a heading, not as a member (the title larger and bolder than the
+   names, its selected/total count, the optional group Checkbox at its end,
+   and a hairline under it), then one borderless single-line row per member:
+   the Checkbox, the name and an optional short state at its end. Descriptions never show inline;
    rows carry them in their tooltip. `.s-check-groups` is one bordered panel
    that flows its groups through CSS columns without splitting one; a group
    outside it is its own bordered panel. */
 .s-check-groups {
   columns: var(--s-check-columns, 2) var(--s-check-column-min, 240px);
-  column-gap: 14px;
-  padding: 10px 6px 0;
+  column-gap: 20px;
+  padding: 12px 6px 0;
   border: 1px solid var(--border);
   border-radius: var(--r-lg);
   background: var(--surface);
@@ -424,7 +425,7 @@
 
 .s-check-groups > .s-check-group {
   display: block;
-  padding-bottom: 10px;
+  padding-bottom: 18px;
   border: 0;
   border-radius: 0;
   background: transparent;
@@ -443,22 +444,27 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 28px;
-  padding: 2px 8px;
+  min-height: 30px;
+  margin: 0 8px 4px;
+  padding: 0 0 4px;
+  border-bottom: 1px solid var(--border);
 }
 
 .s-group.s-check-group:not(.s-check-groups > *) > .s-check-group__head {
-  padding: 8px 14px 2px;
+  margin: 0 14px 4px;
+  padding-top: 8px;
 }
 
+/* The group Checkbox selects the whole group, so it ends the head instead of
+   standing in the members' box column. */
 .s-check-group__head .checkbox:not(.checkbox--labelled) {
-  margin-right: 2px;
+  margin-left: auto;
 }
 
 .s-check-group__title {
   margin: 0;
-  color: var(--text-med);
-  font: 600 var(--fs-label-sm) / 1.4 var(--font-ui);
+  color: var(--text-hi);
+  font: 600 var(--fs-body-md) / 1.4 var(--font-ui);
 }
 
 .s-check-group__count {
@@ -468,7 +474,7 @@
 }
 
 /* Rows sit inset from the panel's edges, so a row's rounded hover band
-   never touches the border; the box lines up with the head's Checkbox. */
+   never touches the border; the box lines up with the head's title. */
 .s-check-group__rows {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

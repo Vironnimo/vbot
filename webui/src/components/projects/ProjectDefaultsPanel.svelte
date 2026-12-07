@@ -1,9 +1,14 @@
 <script>
+  // The Project's Agent defaults (webui/design.md -> Configuration page
+  // design requirement): one card with the Default agent, then the default
+  // Model and Thinking effort on one line, then sampling as a summary strip
+  // whose Edit opens its fields in place.
   import { t } from '$lib/i18n.js';
   import Dropdown from '../Dropdown.svelte';
   import SearchableDropdown from '../SearchableDropdown.svelte';
   import Button from '../ui/Button.svelte';
   import InfoHint from '../ui/InfoHint.svelte';
+  import SegmentedControl from '../ui/SegmentedControl.svelte';
   import SamplingSettings from '../sampling/SamplingSettings.svelte';
   import {
     buildDefaultAgentOptions,
@@ -69,13 +74,17 @@
   // No project default ('') follows the shared default, whose level is marked
   // "(default)".
   let globalThinkingEffort = $derived(globalDefaultText('thinking_effort'));
-  let thinkingEffortOptions = $derived(
+  let thinkingEffortSegments = $derived(
     markDefaultOption(
       PROJECT_THINKING_EFFORT_OPTIONS.map((option) => ({
         value: option,
-        label: t(`agents.form.thinkingEffortOption.${option}`),
+        label: t(`agents.form.effortLevel.${option}`),
       })),
       { defaultValue: globalThinkingEffort },
+    ).map((option) =>
+      option.value === ''
+        ? { ...option, tooltip: t('agents.form.effortDefaultShared') }
+        : option,
     ),
   );
   let thinkingEffortValue = $derived(
@@ -91,19 +100,11 @@
     top_p: samplingField('top_p'),
   });
 
-  // Thinking effort and sampling stay closed under the Model row, whose
-  // description names the values the Project sets itself while closed.
-  let detailsOpen = $state(false);
-  let detailsSummary = $derived(
+  // Sampling is rarely changed: a summary strip names the Project's own
+  // values, or where the values come from, and Edit opens the fields.
+  let samplingOpen = $state(false);
+  let samplingSummary = $derived(
     [
-      projectsState.editForm.default_thinking_effort
-        ? t('agents.form.thinkingSummary', {
-            effort:
-              thinkingEffortOptions.find(
-                (option) => option.value === thinkingEffortValue,
-              )?.label ?? '',
-          })
-        : '',
       samplingFields.temperature.value
         ? t('sampling.summaryTemperature', {
             value: samplingFields.temperature.value,
@@ -114,17 +115,11 @@
         : '',
     ]
       .filter(Boolean)
-      .join(' · '),
+      .join(' · ') ||
+      (globalDefaultText('temperature') || globalDefaultText('top_p')
+        ? t('agents.form.samplingShared')
+        : t('agents.form.samplingProvider')),
   );
-
-  function handleModelRowClick(event) {
-    if (
-      event.target.closest('button, a, input, select, textarea') ||
-      window.getSelection()?.toString()
-    )
-      return;
-    detailsOpen = !detailsOpen;
-  }
 
   function samplingField(fieldName) {
     const inherited = globalDefaultText(fieldName);
@@ -182,104 +177,100 @@
       </div>
     </header>
     <div class="s-section__body">
-      <div class="s-group">
-        <div class="s-row">
-          <div class="s-row-info">
-            <div class="s-row-label">
-              <label for="project-edit-agent">
-                {t('projects.manage.defaultAgent')}
-              </label>
-              <InfoHint text={t('projects.manage.defaultAgentHelp')} />
-            </div>
+      <div class="cfg-card cfg-card--split projects-defaults-card">
+        <div class="cfg-card__part projects-defaults-card__agent">
+          <div class="cfg-label">
+            <label for="project-edit-agent">
+              {t('projects.manage.defaultAgent')}
+            </label>
+            <InfoHint text={t('projects.manage.defaultAgentHelp')} />
           </div>
-          <div class="s-row-control">
-            <Dropdown
-              id="project-edit-agent"
-              value={projectsState.editForm.default_agent}
-              options={agentOptions}
-              placeholder={t('projects.manage.defaultAgentEmpty')}
-              ariaLabel={t('projects.manage.defaultAgent')}
-              triggerClass="projects-dropdown"
-              onValueChange={(value) => updateEditField('default_agent', value)}
-            />
-          </div>
+          <Dropdown
+            id="project-edit-agent"
+            value={projectsState.editForm.default_agent}
+            options={agentOptions}
+            placeholder={t('projects.manage.defaultAgentEmpty')}
+            ariaLabel={t('projects.manage.defaultAgent')}
+            triggerClass="projects-dropdown"
+            onValueChange={(value) => updateEditField('default_agent', value)}
+          />
         </div>
-        <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (pointer shortcut for the row; the details button is the keyboard control) -->
-        <div class="s-row s-entity__head--toggle" onclick={handleModelRowClick}>
-          <div class="s-row-info">
-            <div class="s-row-label">
-              <label for="project-edit-model">
-                {t('projects.manage.defaultModel')}
-              </label>
-              <InfoHint text={t('projects.manage.defaultModelHelp')} />
+        <div class="cfg-card__part">
+          <div class="cfg-pair">
+            <div class="projects-defaults-card__field">
+              <div class="cfg-label">
+                <label for="project-edit-model">
+                  {t('projects.manage.defaultModel')}
+                </label>
+                <InfoHint text={t('projects.manage.defaultModelHelp')} />
+              </div>
+              <SearchableDropdown
+                id="project-edit-model"
+                value={modelSelectValue}
+                options={modelOptions}
+                placeholder={defaultModelInheritLabel()}
+                searchPlaceholder={t('projects.manage.modelSearchPlaceholder')}
+                emptyLabel={t('projects.manage.modelSearchEmpty')}
+                ariaLabel={t('projects.manage.defaultModel')}
+                triggerClass="projects-dropdown"
+                panelClass="projects-view__search-panel"
+                footerActionLabel={modelFilterFooter}
+                onFooterAction={() =>
+                  (projectsState.showAllModels = !projectsState.showAllModels)}
+                onOpenChange={trackModelDropdownOpen}
+                onValueChange={updateModelSelection}
+              />
             </div>
-            {#if !detailsOpen && detailsSummary}
-              <div class="s-row-desc">{detailsSummary}</div>
-            {/if}
+            <div class="projects-defaults-card__field">
+              <div class="cfg-label" id="project-edit-thinking-effort-label">
+                {t('projects.manage.defaultThinkingEffort')}
+                <InfoHint
+                  text={t('projects.manage.defaultThinkingEffortHelp')}
+                />
+              </div>
+              <SegmentedControl
+                id="project-edit-thinking-effort"
+                fill
+                value={thinkingEffortValue}
+                options={thinkingEffortSegments}
+                ariaLabelledby="project-edit-thinking-effort-label"
+                onChange={(value) =>
+                  updateEditField('default_thinking_effort', value)}
+              />
+            </div>
           </div>
-          <div class="s-row-control projects-model-control">
-            <SearchableDropdown
-              id="project-edit-model"
-              value={modelSelectValue}
-              options={modelOptions}
-              placeholder={defaultModelInheritLabel()}
-              searchPlaceholder={t('projects.manage.modelSearchPlaceholder')}
-              emptyLabel={t('projects.manage.modelSearchEmpty')}
-              ariaLabel={t('projects.manage.defaultModel')}
-              triggerClass="projects-dropdown"
-              panelClass="projects-view__search-panel"
-              footerActionLabel={modelFilterFooter}
-              onFooterAction={() =>
-                (projectsState.showAllModels = !projectsState.showAllModels)}
-              onOpenChange={trackModelDropdownOpen}
-              onValueChange={updateModelSelection}
-            />
+          <div class="cfg-strip">
+            <span
+              >{t('agents.form.sampling')}
+              <span class="cfg-strip__value">{samplingSummary}</span></span
+            >
             <Button
               variant="tertiary"
-              icon
-              class="s-disclosure-btn"
+              class="cfg-strip__end"
+              aria-expanded={samplingOpen}
               aria-controls="project-model-details"
-              aria-expanded={detailsOpen}
-              ariaLabel={t('agents.form.modelDetailsAria')}
-              onClick={() => (detailsOpen = !detailsOpen)}
+              onClick={() => (samplingOpen = !samplingOpen)}
+              >{samplingOpen
+                ? t('agents.form.modelDetailsDone')
+                : t('common.edit')}</Button
             >
-              <span
-                class="disclosure-chevron"
-                class:disclosure-chevron--open={detailsOpen}
-                aria-hidden="true"
-              ></span>
-            </Button>
           </div>
-        </div>
-        <div class="s-row" id="project-model-details" hidden={!detailsOpen}>
-          <div class="s-row-info">
-            <div class="s-row-label">
-              <label for="project-edit-thinking-effort">
-                {t('projects.manage.defaultThinkingEffort')}
-              </label>
-              <InfoHint text={t('projects.manage.defaultThinkingEffortHelp')} />
-            </div>
-          </div>
-          <div class="s-row-control">
-            <Dropdown
-              id="project-edit-thinking-effort"
-              value={thinkingEffortValue}
-              options={thinkingEffortOptions}
-              ariaLabel={t('projects.manage.defaultThinkingEffort')}
-              triggerClass="projects-dropdown"
-              onValueChange={(value) =>
-                updateEditField('default_thinking_effort', value)}
+          <div
+            class="cfg-strip-body s-group__rows projects-defaults-card__details"
+            id="project-model-details"
+            hidden={!samplingOpen}
+          >
+            <SamplingSettings
+              idPrefix="project-edit"
+              expanded
+              fields={samplingFields}
+              onChange={(fieldName, value) =>
+                updateEditField(`default_${fieldName}`, value)}
+              onClear={(fieldName) =>
+                updateEditField(`default_${fieldName}`, '')}
             />
           </div>
         </div>
-        <SamplingSettings
-          idPrefix="project-edit"
-          hidden={!detailsOpen}
-          fields={samplingFields}
-          onChange={(fieldName, value) =>
-            updateEditField(`default_${fieldName}`, value)}
-          onClear={(fieldName) => updateEditField(`default_${fieldName}`, '')}
-        />
       </div>
     </div>
   </section>

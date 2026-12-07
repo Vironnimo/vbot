@@ -58,7 +58,7 @@
   id="agent-detail-panel-details"
   bind:open={expanded}
 >
-  <summary class="s-section__head agents-view__advanced-summary">
+  <summary class="s-section__head cfg-advanced__summary">
     <span
       class="disclosure-chevron"
       class:disclosure-chevron--open={expanded}

@@ -210,6 +210,16 @@
       {@const state = familyState(group)}
       <section class="s-group s-check-group">
         <header class="s-check-group__head">
+          <h4 class="s-check-group__title">{familyLabel(group)}</h4>
+          {#if familyUnavailable(group)}
+            <span class="tool-catalog-unavailable tool-catalog-family-status"
+              >{t('toolAccess.unavailable')}</span
+            >
+          {/if}
+          <span class="s-check-group__count"
+            >{group.members.filter((tool) => tool.allowed).length}/{group
+              .members.length}</span
+          >
           {#if group.family && onToggleGroup}
             <Checkbox
               class="tool-access-family-toggle"
@@ -223,16 +233,6 @@
               onChange={(next) => onToggleGroup(group.members, next)}
             />
           {/if}
-          <h4 class="s-check-group__title">{familyLabel(group)}</h4>
-          {#if familyUnavailable(group)}
-            <span class="tool-catalog-unavailable tool-catalog-family-status"
-              >{t('toolAccess.unavailable')}</span
-            >
-          {/if}
-          <span class="s-check-group__count"
-            >{group.members.filter((tool) => tool.allowed).length}/{group
-              .members.length}</span
-          >
         </header>
         <div class="s-check-group__rows">
           {#each group.members as tool (tool.name)}
@@ -337,7 +337,15 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  /* A family's unavailable state takes its own line under the title, so a
+     narrow column keeps the title on one line. */
+  :global(.s-check-group__head:has(> .tool-catalog-family-status)) {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
   .tool-catalog-family-status {
+    flex-basis: 100%;
+    order: 1;
     font-size: var(--fs-label-sm);
   }
   /* Full Tool details use the shared floating card (styles/app/hints.css);

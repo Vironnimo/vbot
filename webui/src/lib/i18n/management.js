@@ -55,7 +55,7 @@ export default Object.freeze({
   'toolAccess.access.explicit': 'Explicit permission; selecting grants it',
   'toolAccess.access.selected': 'Allowed while selected',
   'agents.storageDetails': 'Workspace & advanced',
-  'projects.repositorySection': 'Repository',
+  'projects.advancedSection': 'Repository & advanced',
   'projects.defaultsSection': 'Defaults',
   'projects.defaultsSummary':
     'Shared starting values for the Team. Individual Agents can override them.',
@@ -65,7 +65,6 @@ export default Object.freeze({
   'projects.part.team': 'Team',
   'projects.part.teamSummary':
     'Applies only to the Agents from the repository.',
-  'projects.repositoryActions': 'Repository management',
   'skills.descriptionLabel': 'When to use this skill',
   'skills.descriptionHelp':
     'Agents use this description to decide when this playbook is relevant.',
@@ -844,6 +843,9 @@ export default Object.freeze({
     'Project skills are active by default when working in this project. Turn off any you do not want loaded.',
   'projects.manage.saveError': 'Project changes could not be saved.',
   'projects.remove': 'Remove',
+  'projects.removeTitle': 'Remove project',
+  'projects.removeHelp':
+    'Moves the project and its Sessions to the Archive, or deletes them. The repository itself is not touched.',
   'projects.menu.label': 'Actions for {name}',
   'projects.menu.copyPath': 'Copy path',
   'projects.menu.pathCopied': 'Repository path copied',
@@ -883,6 +885,11 @@ export default Object.freeze({
   'projects.instructions.mainNone':
     'The repository has no AGENTS.md, CLAUDE.md, GEMINI.md or Copilot instructions.',
   'projects.instructions.folders': 'Load folder instructions',
+  'projects.instructions.foldersOn':
+    'Subfolder instructions load as Agents reach them.',
+  'projects.instructions.foldersOff': 'Subfolder instructions are not loaded.',
+  'projects.memoryOn': 'Agents that use Project Memory share these entries.',
+  'projects.memoryOff': 'Off. The entries are kept and stay editable.',
   'projects.instructions.foldersHelp':
     'An agent working in a subfolder receives its AGENTS.md, CLAUDE.md or GEMINI.md.',
   'projects.instructions.additional': 'Additional files',
@@ -920,6 +927,7 @@ export default Object.freeze({
   'projects.team.sourceGlobalDefault': 'global default',
   'projects.team.overridesTitle': 'Overrides',
   'projects.team.clearOverride': 'Clear override',
+  'projects.team.projectMemoryOff': 'Off in this project.',
   'projects.team.overrideCleared': 'Override cleared.',
   'projects.team.overrideError': 'The override could not be saved.',
   'projects.team.overrideClearError': 'The override could not be cleared.',

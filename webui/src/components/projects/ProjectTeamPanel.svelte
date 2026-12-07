@@ -4,7 +4,7 @@
   import InfoHint from '../ui/InfoHint.svelte';
   import Banner from '../ui/Banner.svelte';
   import Button from '../ui/Button.svelte';
-  import Toggle from '../ui/Toggle.svelte';
+  import SettingTile from '../ui/SettingTile.svelte';
   import EmptyState from '../ui/EmptyState.svelte';
   import { tooltip } from '$lib/tooltip.js';
   import SearchableDropdown from '../SearchableDropdown.svelte';
@@ -471,109 +471,107 @@
                   </ul>
 
                   <div class="projects-member-block">
-                    <div class="s-subhead">
-                      <h4 class="s-subhead__title">
+                    <div class="cfg-toolbar projects-member-toolbar">
+                      <h4 class="cfg-toolbar__title">
                         {t('projects.team.overridesTitle')}
+                        <InfoHint text={t('projects.team.overrideHelp')} />
                       </h4>
-                      <p class="s-subhead__desc">
-                        {t('projects.team.overrideHelp')}
-                      </p>
                     </div>
 
-                    <div class="projects-member-fields">
-                      <div class="projects-member-field">
-                        <div class="projects-member-field__info">
-                          <label
-                            class="s-row-label"
-                            for={`project-override-model-${member.agent_id}`}
-                          >
-                            {t('projects.team.effectiveModel')}
-                          </label>
-                          {#if memberFieldIsOverridden(member, 'model')}
-                            <Button
-                              variant="tertiary"
-                              class="projects-clear-override"
-                              data-testid={`project-override-clear-model-${member.agent_id}`}
-                              onClick={() =>
-                                applyClearOverride(member.agent_id, 'model')}
+                    <div class="cfg-card projects-override-card">
+                      <div class="cfg-pair projects-override-card__pair">
+                        <div class="projects-override-field">
+                          <div class="cfg-label">
+                            <label
+                              for={`project-override-model-${member.agent_id}`}
                             >
-                              {t('projects.team.clearOverride')}
-                            </Button>
-                          {/if}
-                        </div>
-                        <div class="projects-member-field__control">
-                          <SearchableDropdown
-                            id={`project-override-model-${member.agent_id}`}
-                            value={selectModelValue(
-                              overrideDraft(member.agent_id).model,
-                              overrideModelOptions(member),
-                            )}
-                            options={overrideModelOptions(member)}
-                            placeholder={t(
-                              'projects.team.overrideModelPlaceholder',
-                            )}
-                            searchPlaceholder={t(
-                              'projects.manage.modelSearchPlaceholder',
-                            )}
-                            emptyLabel={t('projects.manage.modelSearchEmpty')}
-                            ariaLabel={t('projects.team.effectiveModel')}
-                            triggerClass="projects-dropdown"
-                            panelClass="projects-view__search-panel"
-                            footerActionLabel={overrideModelFilterFooter(
-                              member,
-                            )}
-                            onFooterAction={() =>
-                              toggleShowAllOverrideModels(member.agent_id)}
-                            onOpenChange={trackModelDropdownOpen}
-                            onValueChange={(value) =>
-                              updateOverrideModelSelection(
-                                member.agent_id,
-                                value,
+                              {t('projects.team.effectiveModel')}
+                            </label>
+                            {#if memberFieldIsOverridden(member, 'model')}
+                              <Button
+                                variant="tertiary"
+                                class="projects-clear-override"
+                                data-testid={`project-override-clear-model-${member.agent_id}`}
+                                onClick={() =>
+                                  applyClearOverride(member.agent_id, 'model')}
+                              >
+                                {t('projects.team.clearOverride')}
+                              </Button>
+                            {/if}
+                          </div>
+                          <div>
+                            <SearchableDropdown
+                              id={`project-override-model-${member.agent_id}`}
+                              value={selectModelValue(
+                                overrideDraft(member.agent_id).model,
+                                overrideModelOptions(member),
                               )}
-                          />
+                              options={overrideModelOptions(member)}
+                              placeholder={t(
+                                'projects.team.overrideModelPlaceholder',
+                              )}
+                              searchPlaceholder={t(
+                                'projects.manage.modelSearchPlaceholder',
+                              )}
+                              emptyLabel={t('projects.manage.modelSearchEmpty')}
+                              ariaLabel={t('projects.team.effectiveModel')}
+                              triggerClass="projects-dropdown"
+                              panelClass="projects-view__search-panel"
+                              footerActionLabel={overrideModelFilterFooter(
+                                member,
+                              )}
+                              onFooterAction={() =>
+                                toggleShowAllOverrideModels(member.agent_id)}
+                              onOpenChange={trackModelDropdownOpen}
+                              onValueChange={(value) =>
+                                updateOverrideModelSelection(
+                                  member.agent_id,
+                                  value,
+                                )}
+                            />
+                          </div>
                         </div>
-                      </div>
 
-                      <div class="projects-member-field">
-                        <div class="projects-member-field__info">
-                          <label
-                            class="s-row-label"
-                            for={`project-override-thinking-${member.agent_id}`}
-                          >
-                            {t('projects.team.effectiveThinkingEffort')}
-                          </label>
-                          {#if memberFieldIsOverridden(member, 'thinking_effort')}
-                            <Button
-                              variant="tertiary"
-                              class="projects-clear-override"
-                              data-testid={`project-override-clear-thinking-${member.agent_id}`}
-                              onClick={() =>
-                                applyClearOverride(
+                        <div class="projects-override-field">
+                          <div class="cfg-label">
+                            <label
+                              for={`project-override-thinking-${member.agent_id}`}
+                            >
+                              {t('projects.team.effectiveThinkingEffort')}
+                            </label>
+                            {#if memberFieldIsOverridden(member, 'thinking_effort')}
+                              <Button
+                                variant="tertiary"
+                                class="projects-clear-override"
+                                data-testid={`project-override-clear-thinking-${member.agent_id}`}
+                                onClick={() =>
+                                  applyClearOverride(
+                                    member.agent_id,
+                                    'thinking_effort',
+                                  )}
+                              >
+                                {t('projects.team.clearOverride')}
+                              </Button>
+                            {/if}
+                          </div>
+                          <div>
+                            <Dropdown
+                              id={`project-override-thinking-${member.agent_id}`}
+                              value={overrideDraft(member.agent_id)
+                                .thinking_effort}
+                              options={overrideEffortOptions(member)}
+                              ariaLabel={t(
+                                'projects.team.effectiveThinkingEffort',
+                              )}
+                              triggerClass="projects-dropdown"
+                              onValueChange={(value) =>
+                                updateOverrideDraft(
                                   member.agent_id,
                                   'thinking_effort',
+                                  value,
                                 )}
-                            >
-                              {t('projects.team.clearOverride')}
-                            </Button>
-                          {/if}
-                        </div>
-                        <div class="projects-member-field__control">
-                          <Dropdown
-                            id={`project-override-thinking-${member.agent_id}`}
-                            value={overrideDraft(member.agent_id)
-                              .thinking_effort}
-                            options={overrideEffortOptions(member)}
-                            ariaLabel={t(
-                              'projects.team.effectiveThinkingEffort',
-                            )}
-                            triggerClass="projects-dropdown"
-                            onValueChange={(value) =>
-                              updateOverrideDraft(
-                                member.agent_id,
-                                'thinking_effort',
-                                value,
-                              )}
-                          />
+                            />
+                          </div>
                         </div>
                       </div>
 
@@ -658,17 +656,45 @@
                     </div>
                   </div>
 
+                  <div class="cfg-tiles">
+                    <SettingTile
+                      label={t('memory.projectUsage')}
+                      help={t('memory.projectUsageHelp')}
+                      checked={overrideDraft(member.agent_id)
+                        .project_memory_enabled}
+                      onChange={(value) =>
+                        updateOverrideDraft(
+                          member.agent_id,
+                          'project_memory_enabled',
+                          value,
+                        )}
+                    >
+                      {overrideDraft(member.agent_id).project_memory_enabled
+                        ? t('agents.form.projectMemoryOn')
+                        : t('projects.team.projectMemoryOff')}
+                      {#if memberFieldIsOverridden(member, 'project_memory_enabled')}
+                        <Button
+                          variant="tertiary"
+                          onClick={() =>
+                            applyClearOverride(
+                              member.agent_id,
+                              'project_memory_enabled',
+                            )}>{t('projects.team.clearOverride')}</Button
+                        >
+                      {/if}
+                    </SettingTile>
+                  </div>
+
                   <div class="projects-member-block">
-                    <div class="s-subhead projects-member-subhead">
-                      <div class="projects-member-subhead__copy">
-                        <h4 class="s-subhead__title">
-                          {t('projects.team.toolAccessOverride')}
-                        </h4>
-                        <p class="s-subhead__desc">
-                          {t('projects.team.toolAccessOverrideHelp')}
-                        </p>
-                      </div>
+                    <div class="cfg-toolbar projects-member-toolbar">
+                      <h4 class="cfg-toolbar__title">
+                        {t('projects.team.toolAccessOverride')}
+                        <InfoHint
+                          text={t('projects.team.toolAccessOverrideHelp')}
+                        />
+                      </h4>
                       <StatusChip
+                        class="cfg-toolbar__end"
                         variant={memberFieldIsOverridden(member, 'tool_access')
                           ? 'info'
                           : 'neutral'}
@@ -677,39 +703,6 @@
                           ? t('projects.team.toolOverrideActive')
                           : t('projects.team.repositoryPolicyActive')}
                       </StatusChip>
-                    </div>
-                    <div class="s-row s-row--compact">
-                      <div class="s-row-info">
-                        <div class="s-row-label">
-                          {t('memory.projectUsage')}
-                        </div>
-                        <div class="s-row-desc">
-                          {t('memory.projectUsageHelp')}
-                        </div>
-                        {#if memberFieldIsOverridden(member, 'project_memory_enabled')}
-                          <Button
-                            variant="tertiary"
-                            onClick={() =>
-                              applyClearOverride(
-                                member.agent_id,
-                                'project_memory_enabled',
-                              )}>{t('projects.team.clearOverride')}</Button
-                          >
-                        {/if}
-                      </div>
-                      <div class="s-row-control">
-                        <Toggle
-                          checked={overrideDraft(member.agent_id)
-                            .project_memory_enabled}
-                          ariaLabel={t('memory.projectUsage')}
-                          onChange={(value) =>
-                            updateOverrideDraft(
-                              member.agent_id,
-                              'project_memory_enabled',
-                              value,
-                            )}
-                        />
-                      </div>
                     </div>
                     <ToolAccessEditor
                       value={overrideDraft(member.agent_id).tool_access}
@@ -743,16 +736,13 @@
                   </div>
 
                   <div class="projects-member-block">
-                    <div class="s-subhead projects-member-subhead">
-                      <div class="projects-member-subhead__copy">
-                        <h4 class="s-subhead__title">
-                          {t('permissions.title')}
-                        </h4>
-                        <p class="s-subhead__desc">
-                          {t('permissions.overrideDescription')}
-                        </p>
-                      </div>
+                    <div class="cfg-toolbar projects-member-toolbar">
+                      <h4 class="cfg-toolbar__title">
+                        {t('permissions.title')}
+                        <InfoHint text={t('permissions.overrideDescription')} />
+                      </h4>
                       <StatusChip
+                        class="cfg-toolbar__end"
                         variant={member.overrides?.permission_profile ||
                         memberFieldIsOverridden(member, 'permission_rules')
                           ? 'info'
@@ -794,7 +784,11 @@
                   </div>
 
                   <div class="projects-member-block">
-                    <h4>{t('projects.team.translation')}</h4>
+                    <div class="cfg-toolbar projects-member-toolbar">
+                      <h4 class="cfg-toolbar__title">
+                        {t('projects.team.translation')}
+                      </h4>
+                    </div>
                     {#if member.unavailable_reason}<p>
                         {member.unavailable_reason}
                       </p>{/if}
