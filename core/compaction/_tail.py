@@ -8,9 +8,9 @@ from core.chat import note_request_messages
 from core.chat.messages import (
     COMPACTION_SKILL_NOTE_PREFIX,
     COMPACTION_SUMMARY_NOTE_PREFIX,
-    COMPACTION_USER_QUOTE_PREFIX,
     ChatMessage,
     JsonObject,
+    strip_compaction_user_quote_prefix,
 )
 from core.chat.wire_shaping import history_request_messages, history_request_positions
 from core.compaction._cycles import ToolCycleSuffix
@@ -263,7 +263,7 @@ def _is_compaction_user_quote(message: ChatMessage) -> bool:
     return (
         message.role == "note"
         and isinstance(message.content, str)
-        and message.content.startswith(COMPACTION_USER_QUOTE_PREFIX)
+        and strip_compaction_user_quote_prefix(message.content) is not None
     )
 
 

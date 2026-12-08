@@ -79,6 +79,19 @@ STRATEGY_SUMMARY_TAIL = "summary_tail"
 STRATEGY_CONTINUATION = "continuation"
 COMPACTION_POLICY_META_KEY = "compaction_policy"
 COMPACTION_REFERENCE_PREFIX = (
+    "Context checkpoint: the summary below records the conversation up to a cutoff. "
+    "Later messages follow in original order and override earlier state. "
+    "Continue any unfinished work from the latest state without restarting or repeating "
+    "completed actions:"
+)
+COMPACTION_CONTINUATION_REFERENCE_PREFIX = (
+    "Context checkpoint: the summary below replaces the conversation up to this point. "
+    "Later messages override earlier state. "
+    "Continue any unfinished work from the latest state without restarting or repeating "
+    "completed actions:"
+)
+# Checkpoints persisted before wording updates still carry these leads; strip them too.
+_PREVIOUS_COMPACTION_REFERENCE_PREFIX = (
     "Context checkpoint: the summary below records the conversation and task state up to a "
     "cutoff. The messages after this checkpoint follow the cutoff in their original order "
     "and can advance or correct that state. Continue unfinished work from the latest state "
@@ -86,7 +99,6 @@ COMPACTION_REFERENCE_PREFIX = (
     "restart the task or repeat completed actions only because the summary or the quoted "
     "user message mentions them:"
 )
-# Checkpoints persisted before the wording change still carry this lead; strip it too.
 _LEGACY_COMPACTION_REFERENCE_PREFIX = (
     "[CONTEXT COMPACTION] The summary below records the conversation and task state up to "
     "a cutoff. The historical User quote attached to this checkpoint, if present, belongs "
@@ -97,13 +109,29 @@ _LEGACY_COMPACTION_REFERENCE_PREFIX = (
     "User updates. Do not restart the task or repeat completed actions merely because "
     "they appear in the summary or quote:"
 )
+_CONDITIONAL_REQUIREMENTS_MARKER = "{conditional_requirements}"
+_PREVIOUS_CHECKPOINT_REQUIREMENT = (
+    "- An earlier checkpoint is included above; carry its still-relevant facts forward "
+    "and drop details superseded or resolved since then."
+)
+_USER_QUOTE_REQUIREMENT = (
+    "- vBot attaches the latest user message separately as an exact quote; "
+    "explain what it refers to without repeating its text."
+)
+_ACTIVE_SKILLS_REQUIREMENT = (
+    "- Do not copy, paraphrase, or list loaded Skill instructions, rules, or "
+    "Skill-prescribed commands; vBot records active Skill names separately."
+)
+_USER_INSTRUCTION_INTRO = (
+    "The user gave the following focus for this compaction. Follow it when deciding what to "
+    "emphasize or condense without dropping required facts:"
+)
 COMPACTION_TRIGGER_AUTO = "auto"
 COMPACTION_TRIGGER_MANUAL = "manual"
 COMPACTION_TRIGGERS = frozenset({COMPACTION_TRIGGER_AUTO, COMPACTION_TRIGGER_MANUAL})
 SKILL_COMPACTION_GUIDANCE = (
-    "Skills active before this Compaction: {skill_names_json}. Their instructions and "
-    "environment access are no longer active after this checkpoint. If a Skill is still "
-    "relevant, load it again by name with the `skill` Tool before following it."
+    "Skills active before this checkpoint were cleared: {skill_names_json}. "
+    "If any is still needed, load it again by name with the `skill` Tool before following it."
 )
 
 MIN_AUTO_COMPACTION_RECLAIM_TOKENS = 4_096
@@ -216,6 +244,8 @@ class CompactionContext:
     estimate_request_tokens: RequestTokenEstimator
     trigger: str = COMPACTION_TRIGGER_AUTO
     server_files: bool = True
+    has_previous_checkpoint: bool = False
+    has_active_skills: bool = False
 
     def history_tokens(self, messages: Sequence[ChatMessage]) -> int:
         """Count *messages* as the active request sends them, in the Context unit.
@@ -257,11 +287,6 @@ def find_tail_boundary(messages: list[ChatMessage], tail_tokens: int) -> str:
     ).boundary_id
 
 
-def _fragment_name_for_trigger(trigger: str) -> str:
-    """Return the compaction instruction fragment for one trigger scenario."""
-    return "compaction-manual.md" if trigger == COMPACTION_TRIGGER_MANUAL else "compaction.md"
-
-
 class SummarizationStrategy:
     """Summarize an exact provider-request prefix and retain one safe canonical tail."""
 
@@ -284,9 +309,13 @@ class SummarizationStrategy:
             tail_plan.request_start,
         )
         uncovered = _notes_outside_request(head, request_prefix, server_files=context.server_files)
+        user_quote = _summary_user_quote(head, tail_plan.retained_messages)
         prompt = _build_compaction_instruction(
-            context.storage.read_prompt_fragment(_fragment_name_for_trigger(context.trigger)),
+            context.storage.read_prompt_fragment("compaction.md"),
             context.instruction,
+            has_previous_checkpoint=context.has_previous_checkpoint,
+            has_user_quote=user_quote is not None,
+            has_active_skills=context.has_active_skills,
         )
         if not prompt:
             raise CompactionError("Compaction System Reminder must render as one request message")
@@ -297,7 +326,7 @@ class SummarizationStrategy:
             ),
             model_target="summary",
             after_summary=(*uncovered, *tail_plan.retained_messages),
-            user_quote=_summary_user_quote(head, tail_plan.retained_messages),
+            user_quote=user_quote,
             compacted_token_count=(
                 context.previous_compacted_token_count
                 + context.history_tokens(_summarized_messages(head, uncovered))
@@ -319,7 +348,12 @@ class ContinuationStrategy:
             if context.trigger == COMPACTION_TRIGGER_MANUAL
             else "compaction-continuation.md"
         ).strip()
-        reminder = _build_compaction_instruction(base_instruction, context.instruction)
+        reminder = _build_compaction_instruction(
+            base_instruction,
+            context.instruction,
+            has_previous_checkpoint=context.has_previous_checkpoint,
+            has_active_skills=context.has_active_skills,
+        )
         model_messages = (
             *context.request_messages,
             system_reminder_request_message(reminder),
@@ -672,6 +706,7 @@ class CompactionService:
             raise CompactionError(f"Unknown compaction strategy: {settings.strategy}")
         effective = effective_compaction_messages(messages)
         checkpoint = latest_compaction_checkpoint(messages)
+        active_skill_names = tuple(current_skill_activation_contents(messages))
         context = CompactionContext(
             messages=tuple(effective),
             request_messages=tuple(dict(message) for message in request_messages or []),
@@ -681,10 +716,11 @@ class CompactionService:
             estimate_request_tokens=estimate_request_tokens,
             trigger=trigger,
             server_files=server_files,
+            has_previous_checkpoint=checkpoint is not None,
+            has_active_skills=bool(active_skill_names),
         )
         plan = strategy.plan(context, settings)
         _validate_plan(plan)
-        active_skill_names = tuple(current_skill_activation_contents(messages))
         return _PreparedCompaction(
             plan=plan,
             context=context,
@@ -725,8 +761,11 @@ def _finalize_compaction(
             raise CompactionError("Summary response contained no summary text")
         if response.get("_compaction_omitted_exchanges"):
             summary = f"{OVERFLOW_SUMMARY_NOTICE}\n\n{summary}"
-    if summary and prepared.strategy_id == STRATEGY_SUMMARY_TAIL:
-        summary = _reference_summary(summary)
+    if summary:
+        if prepared.strategy_id == STRATEGY_SUMMARY_TAIL:
+            summary = _reference_summary(summary)
+        elif prepared.strategy_id == STRATEGY_CONTINUATION:
+            summary = _reference_summary(summary, prefix=COMPACTION_CONTINUATION_REFERENCE_PREFIX)
     projection = [*plan.before_summary]
     if summary:
         projection.append(ChatMessage.note(f"{COMPACTION_SUMMARY_NOTE_PREFIX}{summary}"))
@@ -940,7 +979,12 @@ def _summary_body(summary: str) -> str:
     """Return the Model's summary without framing or delimiters it copied from its request."""
 
     body = _strip_outer_system_reminder_tags(summary)
-    for prefix in (COMPACTION_REFERENCE_PREFIX, _LEGACY_COMPACTION_REFERENCE_PREFIX):
+    for prefix in (
+        COMPACTION_REFERENCE_PREFIX,
+        COMPACTION_CONTINUATION_REFERENCE_PREFIX,
+        _PREVIOUS_COMPACTION_REFERENCE_PREFIX,
+        _LEGACY_COMPACTION_REFERENCE_PREFIX,
+    ):
         if body.startswith(prefix):
             body = body.removeprefix(prefix).lstrip()
     if body.endswith(COMPACTION_SUMMARY_END_MARKER):
@@ -948,10 +992,10 @@ def _summary_body(summary: str) -> str:
     return _strip_outer_system_reminder_tags(body)
 
 
-def _reference_summary(body: str) -> str:
+def _reference_summary(body: str, *, prefix: str = COMPACTION_REFERENCE_PREFIX) -> str:
     """Frame the cutoff and continuation semantics of one historical summary."""
 
-    return f"{COMPACTION_REFERENCE_PREFIX}\n{body}\n{COMPACTION_SUMMARY_END_MARKER}"
+    return f"{prefix}\n{body}\n{COMPACTION_SUMMARY_END_MARKER}"
 
 
 def _strip_outer_system_reminder_tags(summary: str) -> str:
@@ -1000,11 +1044,33 @@ def _previous_compacted_token_count(checkpoint: ChatMessage | None) -> int:
 def _build_compaction_instruction(
     prompt_fragment: str,
     instruction: str | None = None,
+    *,
+    has_previous_checkpoint: bool = False,
+    has_user_quote: bool = False,
+    has_active_skills: bool = False,
 ) -> str:
-    sections = [prompt_fragment.strip()]
+    extra_bullets: list[str] = []
+    if has_previous_checkpoint:
+        extra_bullets.append(_PREVIOUS_CHECKPOINT_REQUIREMENT)
+    if has_user_quote:
+        extra_bullets.append(_USER_QUOTE_REQUIREMENT)
+    if has_active_skills:
+        extra_bullets.append(_ACTIVE_SKILLS_REQUIREMENT)
+
+    body = prompt_fragment.strip()
+    if _CONDITIONAL_REQUIREMENTS_MARKER in body:
+        replacement = ("\n".join(extra_bullets) + "\n") if extra_bullets else ""
+        body = body.replace(_CONDITIONAL_REQUIREMENTS_MARKER, replacement)
+        sections = [body]
+    else:
+        sections = [body]
+        if extra_bullets:
+            sections.append("\n".join(extra_bullets))
     if instruction and instruction.strip():
-        sections.append(f"<user_instruction>\n{instruction.strip()}\n</user_instruction>")
-    return "\n\n".join(sections)
+        sections.append(
+            f"{_USER_INSTRUCTION_INTRO}\n<user_instruction>\n{instruction.strip()}\n</user_instruction>"
+        )
+    return "\n\n".join(section for section in sections if section)
 
 
 def _extract_summary_text(response: dict[str, Any]) -> str:

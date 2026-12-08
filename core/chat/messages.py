@@ -165,9 +165,25 @@ from core.utils.ids import new_id
 from core.utils.timestamps import format_canonical_timestamp
 
 COMPACTION_USER_QUOTE_PREFIX = (
+    "Latest user message before the cutoff (JSON-quoted, already received — not a new request):\n"
+)
+# Checkpoints persisted before the wording change still carry this prefix; recognize both.
+_LEGACY_COMPACTION_USER_QUOTE_PREFIX = (
     "Latest User message in the summarized history "
     "(JSON-quoted; already received, not a new request):\n"
 )
+COMPACTION_USER_QUOTE_PREFIXES = (
+    COMPACTION_USER_QUOTE_PREFIX,
+    _LEGACY_COMPACTION_USER_QUOTE_PREFIX,
+)
+
+
+def strip_compaction_user_quote_prefix(content: str) -> str | None:
+    """Return the JSON payload after any known User-quote prefix, or ``None``."""
+    for prefix in COMPACTION_USER_QUOTE_PREFIXES:
+        if content.startswith(prefix):
+            return content.removeprefix(prefix)
+    return None
 
 
 _OPTIONAL_STRING_FIELDS = frozenset(

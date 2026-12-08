@@ -197,7 +197,7 @@ def test_new_compactable_context_decides_whether_a_model_call_is_worth_it(
     ("strategy", "trigger", "fragment"),
     [
         ("summary_tail", COMPACTION_TRIGGER_AUTO, "compaction.md"),
-        ("summary_tail", COMPACTION_TRIGGER_MANUAL, "compaction-manual.md"),
+        ("summary_tail", COMPACTION_TRIGGER_MANUAL, "compaction.md"),
         ("continuation", COMPACTION_TRIGGER_AUTO, "compaction-continuation.md"),
         ("continuation", COMPACTION_TRIGGER_MANUAL, "compaction-continuation-manual.md"),
     ],
@@ -226,6 +226,62 @@ async def test_compaction_instruction_is_one_reminder_from_the_strategy_and_trig
     assert reminder.endswith("\n</system-reminder>")
     assert reminder.count(PROMPT_FRAGMENT) == 1
     assert "<retained_tail>" not in reminder
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("include_checkpoint", "include_skill", "include_instruction"),
+    [
+        (False, False, False),
+        (True, True, True),
+    ],
+    ids=["plain", "all-conditionals"],
+)
+async def test_compaction_instruction_includes_conditional_clauses_only_when_applicable(
+    include_checkpoint: bool, include_skill: bool, include_instruction: bool
+) -> None:
+    from core.compaction.compaction import (
+        _ACTIVE_SKILLS_REQUIREMENT,
+        _PREVIOUS_CHECKPOINT_REQUIREMENT,
+        _USER_INSTRUCTION_INTRO,
+        _USER_QUOTE_REQUIREMENT,
+    )
+
+    class TemplateStorage:
+        def read_prompt_fragment(self, _name: str) -> str:
+            return "Requirements:\n- Base.\n{conditional_requirements}- End."
+
+    adapter = StubAdapter("SUMMARY")
+    messages: list[ChatMessage] = []
+    if include_checkpoint:
+        messages.append(checkpoint([user("u0", "earlier")]))
+    messages.append(user("u1", "old request"))
+    if include_skill:
+        messages.append(ChatMessage.note(_skill_context_note_content("demo", "secret")))
+    messages.append(assistant("a1", "recent response"))
+
+    await compact(
+        messages,
+        summary_adapter=adapter,
+        active_adapter=adapter,
+        active_model_id="openai/summary",
+        storage=TemplateStorage(),
+        settings=CompactionSettings(strategy="summary_tail", tail_tokens=1),
+        request_messages=provider_request(
+            [m for m in messages if m.role != "compaction_checkpoint"]
+        ),
+        instruction="Focus on auth." if include_instruction else None,
+    )
+
+    reminder = str(adapter.requests[0]["messages"][-1]["content"])
+    assert "{conditional_requirements}" not in reminder
+    assert (_PREVIOUS_CHECKPOINT_REQUIREMENT in reminder) is include_checkpoint
+    assert _USER_QUOTE_REQUIREMENT in reminder
+    assert (_ACTIVE_SKILLS_REQUIREMENT in reminder) is include_skill
+    assert (_USER_INSTRUCTION_INTRO in reminder) is include_instruction
+    assert ("<user_instruction>\nFocus on auth.\n</user_instruction>" in reminder) is (
+        include_instruction
+    )
 
 
 @pytest.mark.asyncio
