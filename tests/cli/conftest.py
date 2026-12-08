@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import argparse
+import sys
+from collections.abc import Callable
+from copy import deepcopy
 from pathlib import Path
 
 import httpx
 import pytest
 
 from cli import main as cli_main
-from cli import recovery_report, sign_ins
+from cli import parser, recovery_report, sign_ins
 from cli.server_management import ServerInstance
 from core.utils import processes
 from tests.cli.cli_test_support import FakeRpc, RunCli, make_instance
@@ -71,8 +75,41 @@ def rpc(monkeypatch: pytest.MonkeyPatch) -> FakeRpc:
 
 
 @pytest.fixture
-def run_cli(instance: ServerInstance, capsys: pytest.CaptureFixture[str]) -> RunCli:
+def cli_parser(
+    monkeypatch: pytest.MonkeyPatch,
+    _cli_parser_template: Callable[[], argparse.ArgumentParser],
+) -> argparse.ArgumentParser:
+    """Reuse a parser for comparisons of valid commands within one test."""
+    tree = deepcopy(_cli_parser_template())
+    monkeypatch.setattr(parser, "build_parser", lambda: tree)
+    return tree
+
+
+@pytest.fixture(scope="session")
+def _cli_parser_template() -> Callable[[], argparse.ArgumentParser]:
+    build_parser = parser.build_parser
+    # Keep one pristine grammar per help color mode. Callers parse with a copy
+    # so error diagnostics and mutable defaults stay local to the command.
+    templates: dict[bool, argparse.ArgumentParser] = {}
+
+    def template() -> argparse.ArgumentParser:
+        colored = sys.stdout is not None and parser.color_enabled(sys.stdout)
+        if colored not in templates:
+            templates[colored] = build_parser()
+        return templates[colored]
+
+    return template
+
+
+@pytest.fixture
+def run_cli(
+    instance: ServerInstance,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    _cli_parser_template: Callable[[], argparse.ArgumentParser],
+) -> RunCli:
     """Run one ``vbot`` command line against ``instance`` and return (exit code, out, err)."""
+    monkeypatch.setattr(parser, "build_parser", lambda: deepcopy(_cli_parser_template()))
 
     def run(*argv: str) -> tuple[int, str, str]:
         capsys.readouterr()
@@ -81,3 +118,23 @@ def run_cli(instance: ServerInstance, capsys: pytest.CaptureFixture[str]) -> Run
         return code, out, err
 
     return run
+
+
+@pytest.fixture(autouse=True)
+def _textual_message_barrier(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if not request.node.path.name.startswith("test_tui"):
+        return
+
+    from textual import app, pilot
+    from textual._context import active_app
+
+    async def wait_for_messages(_min_sleep: float = 0) -> None:
+        # Pilot.pause(0) drains the pending widget messages and updates the
+        # layout. Use that barrier instead of polling CPU usage on every key
+        # and pause. Fake server work that can block has its own synchronization.
+        await pilot.Pilot(active_app.get()).pause(delay=0)
+
+    monkeypatch.setattr(app, "wait_for_idle", wait_for_messages)
+    monkeypatch.setattr(pilot, "wait_for_idle", wait_for_messages)
