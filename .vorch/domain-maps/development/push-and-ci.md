@@ -6,6 +6,10 @@ Mechanics behind `development.md` -> Push check and CI that only a change to `sc
 
 Rotation records closure order under its lock and keeps the last ten finished checks plus all active ones. An OS lease protects each writer and is released even if it crashes.
 
+## Backend shards
+
+When `VBOT_TEST_SHARD` is set, every test file belongs to one shard based on its checkout-relative path. Workers skip Python files from other shards before import. The shard also applies to explicit files and Node IDs.
+
 ## WSL test scope
 
 The WSL suite runs alongside WebUI in four sequential CI-style shards with two workers each, releasing retained state between groups. `push.py` puts extraction, setup and all test processes in one systemd user scope: memory reclamation above 2.5 GiB, a hard 3 GiB limit including file cache, and no swap. An OOM kills the whole scope and fails the step, rather than retrying an incomplete suite. This needs WSL 2 with systemd and a working user manager; there is no unbounded fallback. The limit belongs to this test run, not the whole WSL VM: Linux, existing cache and other workloads add to the Windows Task Manager total. CI keeps its own concurrency.

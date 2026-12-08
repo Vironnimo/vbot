@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import faulthandler
+import hashlib
 import itertools
 import logging
 import os
@@ -12,10 +13,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import zlib
 from collections.abc import Iterator
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any, TextIO
 
 import pytest
@@ -25,6 +25,7 @@ from tests import cpu_pool
 from tests.session_store_support import empty_session_store_template
 
 _CRASH_LOG = pytest.StashKey[TextIO]()
+_TEST_SHARD = pytest.StashKey[tuple[int, int]]()
 
 
 @pytest.hookimpl(trylast=True)
@@ -376,9 +377,13 @@ def _selected_shard() -> tuple[int, int] | None:
     return index, count
 
 
-def in_shard(nodeid: str, index: int, count: int) -> bool:
-    """Return whether *nodeid* belongs to shard *index* of *count* (stable across runs)."""
-    return zlib.crc32(nodeid.encode("utf-8")) % count == index - 1
+def in_shard(path: PurePath, root: PurePath, index: int, count: int) -> bool:
+    """Assign a whole test file to a stable shard using its checkout-relative path."""
+    if path.is_relative_to(root):
+        path = path.relative_to(root)
+    # Windows accepts a different spelling of the case in an explicit path.
+    digest = hashlib.sha256(path.as_posix().casefold().encode("utf-8")).digest()
+    return int.from_bytes(digest[:8]) % count == index - 1
 
 
 def pytest_xdist_auto_num_workers(config: pytest.Config) -> int | None:
@@ -388,16 +393,34 @@ def pytest_xdist_auto_num_workers(config: pytest.Config) -> int | None:
 # First, so that pytest-xdist starts only the workers the pool grants.
 @pytest.hookimpl(tryfirst=True)
 def pytest_configure(config: pytest.Config) -> None:
+    shard = _selected_shard()
+    if shard is not None:
+        config.stash[_TEST_SHARD] = shard
     cpu_pool.claim(config)
 
 
+def pytest_ignore_collect(collection_path: Path, config: pytest.Config) -> bool | None:
+    """Skip other shards' Python files before importing them."""
+    shard = config.stash.get(_TEST_SHARD, None)
+    if (
+        shard is not None
+        and collection_path.suffix == ".py"
+        and not in_shard(collection_path, config.rootpath, *shard)
+    ):
+        return True
+    return None
+
+
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    """Keep one CI shard of the collected tests when ``VBOT_TEST_SHARD`` is set."""
-    shard = _selected_shard()
+    """Apply the same shard to explicit paths and collectors that still yield items."""
+    shard = config.stash.get(_TEST_SHARD, None)
     if shard is None:
         return
-    selected = [item for item in items if in_shard(item.nodeid, *shard)]
-    deselected = [item for item in items if not in_shard(item.nodeid, *shard)]
+    selected: list[pytest.Item] = []
+    deselected: list[pytest.Item] = []
+    for item in items:
+        target = selected if in_shard(item.path, config.rootpath, *shard) else deselected
+        target.append(item)
     if deselected:
         config.hook.pytest_deselected(items=deselected)
     items[:] = selected
