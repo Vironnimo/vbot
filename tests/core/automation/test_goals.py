@@ -82,7 +82,7 @@ class _GoalChatLoop:
 class _Harness:
     def __init__(self, tmp_path: Path) -> None:
         self.runs = ChatRunManager()
-        self.sessions = ChatSessionManager(tmp_path)
+        self.sessions = ChatSessionManager(tmp_path, maintain_search=False)
         self.sessions.create("coder", session_id="session-one")
         self.loop = _GoalChatLoop(self.runs, self.sessions)
         self.work_pending = False

@@ -177,7 +177,7 @@ def world(tmp_path: Path, current_session_store_template: Path) -> Iterator[Arch
     data_dir.mkdir()
     for name in ("data-store.json", "sessions.db"):
         shutil.copy2(current_session_store_template / name, data_dir)
-    sessions = ChatSessionManager(data_dir)
+    sessions = ChatSessionManager(data_dir, maintain_search=False)
     barrier = SnapshotBarrier()
     secrets = AgentSecrets(
         open_store(tmp_path, data_dir),
