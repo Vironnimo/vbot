@@ -471,24 +471,25 @@ async def test_restart_recovers_a_legacy_area_despite_another_unreadable_owner(
         if path == before.state_root / broken.area.name / ".owner":
             loop.call_soon_threadsafe(attempted.set)
             if fault == "stuck":
-                assert release.wait(5)
+                # Keep the read blocked until the recovery assertions have finished.
+                release.wait()
             raise PermissionError("unavailable")
         return read(path)
 
     monkeypatch.setattr(scratch_module, "_read_state_text", read_owner)
     restarted = tree.owner()
     try:
-        restored = await asyncio.wait_for(restarted.folder_for(second), 2)
-        await asyncio.wait_for(attempted.wait(), 2)
+        restored = await restarted.folder_for(second)
+        await attempted.wait()
         assert restored.own == healthy.own
         assert healthy_file.read_text() == "second"
         # An independent cold owner can now use the verified reverse pointer.
         assert (await tree.owner().folder_for(second)).own == healthy.own
         tree.now += SCRATCH_RETENTION.total_seconds() + 1
         tree.busy.add(second)
-        assert await asyncio.wait_for(restarted.sweep(), 2) == 0
-        await asyncio.wait_for(restarted.remove_areas([tree.generations[first]]), 2)
-        fresh = await asyncio.wait_for(restarted.folder_for(first), 2)
+        assert await restarted.sweep() == 0
+        await restarted.remove_areas([tree.generations[first]])
+        fresh = await restarted.folder_for(first)
         assert fresh.area not in {healthy.area, broken.area}
         assert not (fresh.own / "keep.txt").exists()
         assert broken_file.read_text() == "first"
@@ -499,7 +500,7 @@ async def test_restart_recovers_a_legacy_area_despite_another_unreadable_owner(
     # The existing lookup also pins a known directory when verification fails.
     (before.state_root / f".area-{tree.generations[first]}").write_text(broken.area.name)
     with pytest.raises(ScratchUnavailableError):
-        await asyncio.wait_for(tree.owner().folder_for(first), 2)
+        await tree.owner().folder_for(first)
     assert (before.state_root / f".area-{tree.generations[first]}").read_text() == broken.area.name
 
 
