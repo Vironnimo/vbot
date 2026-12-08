@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, override
@@ -18,7 +18,7 @@ from core.providers._claude_agent_sdk import PendingTools, options
 from core.providers._claude_agent_sessions import ClaudeAgentSessions, NativeSession
 from core.providers._claude_agent_wire import Restore
 from core.providers._native_agent_wire import Conversation
-from core.providers.errors import ClaudeAgentLoginRequiredError, ProviderAuthError, ProviderError
+from core.providers.errors import ProviderError
 from core.storage import TemporaryFileManager
 from tests.core.providers.claude_agent_test_support import (
     MESSAGES,
@@ -358,45 +358,6 @@ async def test_parked_process_is_evictable_and_reconstructs_from_completed_canon
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("local_status", "expected"),
-    [
-        ("logged_in", ProviderAuthError),
-        ("logged_out", ClaudeAgentLoginRequiredError),
-        ("expired", ClaudeAgentLoginRequiredError),
-    ],
-)
-async def test_sdk_signout_checks_whether_a_local_oauth_login_is_still_available(
-    native_registry: ClaudeAgentSessions,
-    monkeypatch: pytest.MonkeyPatch,
-    local_status: str,
-    expected: type[ProviderAuthError],
-) -> None:
-    class LoggedOutNative(FakeNative):
-        @override
-        async def start(self) -> dict:
-            self.info["subscription"] = False
-            raise ClaudeAgentLoginRequiredError()
-
-    observations = []
-
-    async def probe(_owner: ClaudeAgentSessions, path: str) -> dict[str, Any]:
-        observations.append(path)
-        return {"status": local_status, "subscription_source": None}
-
-    monkeypatch.setattr(ClaudeAgentSessions, "_refresh_login_status", probe)
-    sessions = ClaudeAgentSessions(native_factory=LoggedOutNative)  # type: ignore[arg-type]
-    try:
-        with pytest.raises(expected) as raised:
-            await collect(adapter(sessions), MESSAGES)
-        assert type(raised.value) is expected
-        [native] = FakeNative.instances
-        assert observations and native.closed and not native.sent
-    finally:
-        await sessions.aclose()
-
-
-@pytest.mark.asyncio
 async def test_login_checks_share_a_fresh_run_only_for_the_same_executable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -444,60 +405,6 @@ async def test_login_checks_share_a_fresh_run_only_for_the_same_executable(
         finish_first.set()
         await asyncio.gather(*contenders, return_exceptions=True)
         await sessions.aclose()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("parked", [False, True])
-async def test_live_process_rechecks_subscription_before_sending_or_releasing_results(
-    native_registry: ClaudeAgentSessions, parked: bool
-) -> None:
-    subscription = True
-
-    class ChangingLoginNative(FakeNative):
-        @override
-        async def start(self) -> dict:
-            self.info["subscription"] = subscription
-            return self.info
-
-        @override
-        async def has_current_subscription(
-            self, _probe_login: Callable[[str], Awaitable[dict[str, Any]]]
-        ) -> bool:
-            return subscription
-
-    registry = ClaudeAgentSessions(native_factory=ChangingLoginNative)  # type: ignore[arg-type]
-    client = adapter(registry)
-    context = client.request_context_kwargs(agent_id="a", session_id="s")
-    tools = TOOLS if parked else []
-    try:
-        await collect(client, MESSAGES, tools=tools, **context)
-        [original] = FakeNative.instances
-        parked_results = list(original.pending.waiting.values())
-        if parked:
-            assistant = {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [{"id": "tool-1", "name": "echo", "arguments": {"count": "2"}}],
-            }
-            result = {"role": "tool", "tool_call_id": "tool-1", "content": "masked result"}
-            continued = [*MESSAGES, assistant, result]
-        else:
-            continued = [*MESSAGES, {"role": "assistant", "content": "Done"}]
-        continued.append({"role": "user", "content": "New instructions"})
-        subscription = False
-        with pytest.raises(ProviderAuthError):
-            await collect(client, continued, tools=tools, **context)
-        assert original.closed and len(original.sent) == 1
-        assert all(future.cancelled() for future in parked_results)
-        assert len(FakeNative.instances) == 2 and not FakeNative.instances[-1].sent
-        subscription = True
-        parts = await collect(client, continued, tools=tools, **context)
-        assert parts[-1] == {"type": "finish", "reason": "stop"}
-        assert FakeNative.instances[-1].sent == [
-            ([{"type": "text", "text": "New instructions"}], False)
-        ]
-    finally:
-        await registry.aclose()
 
 
 @pytest.mark.asyncio

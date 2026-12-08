@@ -17,12 +17,6 @@ const EXTERNAL_STATUS_LABELS = {
   login_unverified: () => t('claudeCodeLogin.unverified'),
   check_failed: (provider) =>
     t('settings.providers.external.status.checkFailed', { provider }),
-  api_billing: (provider) =>
-    t('settings.providers.external.status.apiBilling', { provider }),
-  subscription_unconfirmed: (provider) =>
-    t('settings.providers.external.status.subscriptionUnconfirmed', {
-      provider,
-    }),
   incompatible: (provider) =>
     t('settings.providers.external.status.incompatible', { provider }),
   missing: (provider) =>

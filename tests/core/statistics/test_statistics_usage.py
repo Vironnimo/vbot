@@ -753,9 +753,11 @@ async def test_claude_billing_evidence_survives_the_ledger_and_statistics(
         "estimated": True,
         "billing_source": "extra_usage",
     }
+    api = {**extra, "billing_source": "api"}
     for model, evidence in (
         ("included", {"cost": included}),
         ("extra", {"cost": extra}),
+        ("api", {"cost": api}),
         ("estimated", {"cost": estimate}),
         ("legacy", {"reported_cost_usd": 0.0}),
         ("unknown", {}),
@@ -770,10 +772,11 @@ async def test_claude_billing_evidence_survives_the_ledger_and_statistics(
     totals = usage["totals"]
     assert totals["cost_usd"] == totals["estimated_cost_usd"] == 0.15
     assert totals["reported_calls"] == totals["included_calls"] == totals["estimated_calls"] == 1
-    assert totals["unpriced_calls"] == 3
+    assert totals["unpriced_calls"] == 4
     costs = {row["model"]: row["cost"] for row in usage["recent_calls"]}
     assert costs["claude-agent/included"] == included
     assert costs["claude-agent/extra"] == extra
+    assert costs["claude-agent/api"] == api
     assert costs["claude-agent/estimated"] == estimate
     assert (
         costs["claude-agent/legacy"]

@@ -74,7 +74,7 @@ The `claude-agent` Provider uses the user's installed Claude Code program and it
 
 `vbot provider connection status claude-agent` shows the latest expected login expiry when Claude Code supplies it. The login can end up to three days earlier. For an expired login, give the user the server command printed by the status check. For an organization or Model access error, follow the reported access or Model guidance.
 
-This Connection accepts Claude subscription billing; a detected API-key or cloud-billed login is refused before inference. If status reports `api_billing`, the user signs in with a Claude subscription and removes conflicting API or cloud credentials from the vBot server environment, then repeats `connect`. For intentional direct API use, select the existing `anthropic` Provider and configure its API-key Connection.
+Claude Code chooses the billing route for each request: the Claude subscription, extra usage after a subscription limit when the user enabled it in their Claude account, or an API key or cloud credential configured for Claude Code. vBot admits all of them and records for each Model call which route paid. A user who wants subscription billing only removes API or cloud credentials from Claude Code and the vBot server environment and turns off extra usage in their Claude account. For direct API use with a key stored in vBot, select the existing `anthropic` Provider instead.
 
 ```bash
 vbot provider connect claude-agent

@@ -561,6 +561,14 @@ export function callCostLabel(call, locale = 'en') {
       });
     }
   }
+  if (cost.billing_source === 'api') {
+    if (amount === null) return t('statistics.cost.claudeApiUnknown');
+    if (cost.estimated === true) {
+      return t('statistics.cost.claudeApiEstimate', {
+        amount: formatCostExact(amount, locale),
+      });
+    }
+  }
   if (cost.billing_source === 'subscription_unknown')
     return t('statistics.cost.billingUnknown');
   return amount === null
@@ -579,7 +587,7 @@ export function callCostTooltip(call, locale = 'en') {
   } else if (cost.source === 'provider') {
     title =
       cost.estimated === true
-        ? cost.billing_source === 'extra_usage'
+        ? cost.billing_source === 'extra_usage' || cost.billing_source === 'api'
           ? t('statistics.cost.claudeEstimateSource')
           : t('statistics.cost.providerEstimate')
         : t('statistics.cost.providerSource');
@@ -626,9 +634,11 @@ export function callCostTooltip(call, locale = 'en') {
           ? t('statistics.cost.claudePlan')
           : cost.billing_source === 'extra_usage'
             ? t('statistics.cost.claudeExtra')
-            : cost.billing_source === 'subscription_unknown'
-              ? t('statistics.cost.billingUnknown')
-              : cost.billing_source,
+            : cost.billing_source === 'api'
+              ? t('statistics.cost.claudeApi')
+              : cost.billing_source === 'subscription_unknown'
+                ? t('statistics.cost.billingUnknown')
+                : cost.billing_source,
     });
   }
   rows.push(...providerBillingRows(cost, locale));

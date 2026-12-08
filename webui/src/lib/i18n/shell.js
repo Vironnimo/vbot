@@ -237,12 +237,12 @@ export default Object.freeze({
   'claudeCodeLogin.expiringShort': 'Sign-in expiring',
   'claudeCodeLogin.warningTitle': 'Claude Code sign-in may expire soon',
   'claudeCodeLogin.warningBody':
-    'Sign in again to keep using your Claude subscription in vBot.',
+    'Sign in again to keep using Claude Code in vBot.',
   'claudeCodeLogin.expiryRange':
     'Your sign-in can end between {earliest} and {latest}.',
   'claudeCodeLogin.launch': 'Open Claude Code sign-in',
   'claudeCodeLogin.manual':
-    'Open a terminal on the vBot server (PowerShell on Windows) under the operating-system account that runs vBot. Run this command and sign in with your Claude subscription.',
+    'Open a terminal on the vBot server (PowerShell on Windows) under the operating-system account that runs vBot. Run this command and sign in with your Claude account.',
   'claudeCodeLogin.check': 'Check sign-in',
   'claudeCodeLogin.launched':
     'Finish signing in in the command window. vBot will check the sign-in again automatically.',
@@ -253,8 +253,6 @@ export default Object.freeze({
   'claudeCodeLogin.copyFailed':
     'The command could not be copied. You can select and copy it manually.',
   'settings.providers.external.checkLogin': 'Check login and connect',
-  'settings.providers.external.status.apiBilling':
-    '{provider} is using API or cloud billing. Sign in with a subscription and remove conflicting API or cloud credentials from the server environment.',
   'settings.providers.external.status.busy':
     '{provider} has no free process slots. Check again after an active Run finishes.',
   'settings.providers.external.status.checkFailed':
@@ -270,8 +268,6 @@ export default Object.freeze({
   'settings.providers.external.status.notChecked':
     '{provider} has not been checked yet.',
   'settings.providers.external.status.ready': '{provider} is ready.',
-  'settings.providers.external.status.subscriptionUnconfirmed':
-    '{provider} did not confirm a subscription for this login. Sign in with your subscription account on the vBot server and check again.',
   'settings.providers.external.status.unavailable':
     '{provider} could not be checked. Check the server installation and login, then try again.',
   'settings.providers.modelCount': '{count} Models',

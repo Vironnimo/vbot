@@ -388,6 +388,9 @@ export default Object.freeze({
   'statistics.cost.billingSource': 'Billing source',
   'statistics.cost.billingUnknown': 'Billing unknown',
   'statistics.cost.callCount': '{count} calls',
+  'statistics.cost.claudeApi': 'API or cloud billing',
+  'statistics.cost.claudeApiEstimate': 'API · est. {amount}',
+  'statistics.cost.claudeApiUnknown': 'API · cost unknown',
   'statistics.cost.claudeEstimateSource': 'Claude Agent SDK estimate',
   'statistics.cost.claudeExtra': 'Claude extra usage',
   'statistics.cost.claudeExtraEstimate': 'Extra usage · est. {amount}',
@@ -420,7 +423,7 @@ export default Object.freeze({
   'statistics.cost.withoutSession': 'Outside a Session',
   'statistics.cost.source': 'Price source',
   'statistics.cost.subscriptionHint':
-    'A call included in a plan still uses its allowance. Claude Agent SDK reports estimates for some extra usage.',
+    'A call included in a plan still uses its allowance. Claude Agent SDK reports estimates for some extra usage and API billing.',
   'statistics.cost.unknown': 'Unpriced',
   'statistics.cost.unpriced': 'Calls without a price',
   'statistics.limits.activityLoadError': 'vBot activity could not be loaded.',

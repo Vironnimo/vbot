@@ -8,7 +8,7 @@ import json
 import re
 import sys
 import uuid
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -21,8 +21,6 @@ from core.providers._claude_agent_auth import (
 )
 from core.providers._claude_agent_sdk import (
     SDK_POOL,
-    SUBSCRIPTION_REQUIRED_MESSAGE,
-    SUBSCRIPTION_UNCONFIRMED_MESSAGE,
     PendingTools,
     abort_client,
     executable,
@@ -294,11 +292,7 @@ class NativeSession:
             raise ProviderAuthError(
                 info.get("message", "Run `claude auth login` on the vBot server.")
             )
-        if (
-            info.get("subscription") is True
-            and self._restore is not None
-            and not await self._loaded_restore()
-        ):
+        if self._restore is not None and not await self._loaded_restore():
             await self.stop()
             raise ProviderError(
                 "Claude Code did not load the restored conversation.", retryable=False
@@ -324,14 +318,6 @@ class NativeSession:
             and (category.get("id") == "messages" or category.get("name") == "Messages")
         ]
         return not tokens or not all(value == 0 for value in tokens)
-
-    async def has_current_subscription(
-        self, probe_login: Callable[[str], Awaitable[JsonObject]]
-    ) -> bool:
-        # SDK get_server_info() caches the account from initialization. The
-        # native process can change its credential source before another step.
-        status = await probe_login(str(self._options.cli_path))
-        return status["status"] == "logged_in" and status.get("subscription_source") is True
 
     async def send(self, blocks: list[JsonObject], *, priority: bool = False) -> None:
         if self.closed:
@@ -419,7 +405,7 @@ class ClaudeAgentSessions:
         executable_path: Callable[[], str | None] | None = None,
         observe_usage: Callable[[JsonObject], None] | None = None,
         on_auth_error: Callable[[bool], None] | None = None,
-        on_auth_success: Callable[[], None] | None = None,
+        on_auth_success: Callable[[bool], None] | None = None,
     ) -> None:
         self._entries: dict[Conversation, Entry] = {}
         self._temporary: set[NativeSession] = set()
@@ -503,7 +489,7 @@ class ClaudeAgentSessions:
                 match = re.match(r"^(\d+)\.(\d+)\.(\d+)", native.version)
                 if (
                     check_context
-                    and info.get("subscription") is True
+                    and info.get("connected") is True
                     and match
                     and tuple(map(int, match.groups())) >= (2, 1, 257)
                 ):
@@ -716,18 +702,7 @@ class ClaudeAgentSessions:
                         restore=plan,
                     )
                     self._temporary.add(entry.session)
-                    try:
-                        info = await entry.session.start()
-                    except ClaudeAgentLoginRequiredError:
-                        login = await self._refresh_login_status(path)
-                        if (
-                            login["status"] == "logged_in"
-                            and login.get("subscription_source") is None
-                        ):
-                            raise ProviderAuthError(SUBSCRIPTION_UNCONFIRMED_MESSAGE) from None
-                        raise
-                    if info.get("subscription") is not True:
-                        raise ProviderAuthError(info.get("message", SUBSCRIPTION_REQUIRED_MESSAGE))
+                    await entry.session.start()
                     entry.signature = signature
                     entry.history = []
                     entry.pending_ids = ()
@@ -780,7 +755,7 @@ class ClaudeAgentSessions:
                             entry.history = current + [state.assistant()]
                             parked = True
                             complete = True
-                            self._confirm_auth(auth_epoch)
+                            self._confirm_auth(auth_epoch, native)
                         for delta in deltas:
                             yield delta
                         return
@@ -789,14 +764,14 @@ class ClaudeAgentSessions:
                         entry.history = current + [state.assistant()]
                         entry.result_cost = state.result_cost
                         complete = True
-                        self._confirm_auth(auth_epoch)
+                        self._confirm_auth(auth_epoch, native)
                     for delta in deltas:
                         yield delta
                     if kind(native_message) == "result":
                         return
             except ProviderAuthError:
                 failed = entry.session
-                verified = failed is not None and failed.info.get("subscription") is True
+                verified = failed is not None and failed.info.get("connected") is True
                 if verified:
                     self._auth_error_epoch += 1
                 if self._on_auth_error is not None:
@@ -808,10 +783,10 @@ class ClaudeAgentSessions:
                 elif not parked and conversation is not None:
                     self._arm_idle(conversation, entry)
 
-    def _confirm_auth(self, auth_epoch: int) -> None:
+    def _confirm_auth(self, auth_epoch: int, native: NativeSession) -> None:
         # A concurrent Step can finish after a newer rejection while using its old login.
         if self._auth_error_epoch == auth_epoch and self._on_auth_success is not None:
-            self._on_auth_success()
+            self._on_auth_success(native.info.get("subscription") is True)
 
     async def _continue_live(self, entry: Entry, missing: list[JsonObject], epoch: int) -> bool:
         """Hand new canonical input to the live process; False when only a restore fits."""
@@ -825,8 +800,6 @@ class ClaudeAgentSessions:
                 raise ProviderError(
                     "Claude Agent received no new conversation input.", retryable=False
                 )
-            if not await native.has_current_subscription(self._refresh_login_status):
-                return False
             if epoch != self._epoch:
                 raise ProviderError("Claude Agent was closed before sending.", retryable=False)
             await native.send(content)
@@ -851,8 +824,6 @@ class ClaudeAgentSessions:
         release_results = await native.pending.prepare_results(
             [results[call_id] for call_id in entry.pending_ids]
         )
-        if not await native.has_current_subscription(self._refresh_login_status):
-            return False
         if epoch != self._epoch:
             raise ProviderError(
                 "Claude Agent was closed during Tool continuation.", retryable=False

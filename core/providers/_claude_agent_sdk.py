@@ -22,15 +22,6 @@ MINIMUM_VERSION = (2, 1, 248)
 MCP_PREFIX = "mcp__vbot__"
 MCP_NAME_LIMIT = 64 - len(MCP_PREFIX)
 SDK_POOL = BoundedWorkerPool(name="claude-agent-sdk", max_workers=2)
-SUBSCRIPTION_REQUIRED_MESSAGE = (
-    "Claude Code is using API or cloud billing. Sign in with a Claude subscription "
-    "and remove conflicting API or cloud credentials from Claude Code's configuration "
-    "or the vBot server environment."
-)
-SUBSCRIPTION_UNCONFIRMED_MESSAGE = (
-    "Claude Code did not confirm a subscription for this login. "
-    "Run `claude auth login` with your subscription account on the vBot server."
-)
 
 ISOLATION_ENV = {
     "DISABLE_AUTOUPDATER": "1",
@@ -42,7 +33,7 @@ ISOLATION_ENV = {
     "CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "1",
     "CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK": "1",
     "CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK": "1",
-    # A resumed process must wait for vBot to confirm subscription billing.
+    # A restored process waits for vBot's next request instead of finishing an old turn.
     "CLAUDE_CODE_RESUME_INTERRUPTED_TURN": "0",
     "MAX_MCP_OUTPUT_TOKENS": "200000",
     "CLAUDE_CODE_SIMPLE": "",
@@ -110,6 +101,7 @@ def login_info(info: Any) -> JsonObject:
         or account.get("apiKeySource")
         or account.get("subscriptionType")
     )
+    # Informational only: Claude Code chooses the billing route for each request.
     subscription = (
         connected
         and account.get("apiProvider") in (None, "firstParty")
@@ -155,13 +147,6 @@ def login_info(info: Any) -> JsonObject:
     }
     if not connected:
         result["message"] = "Run `claude auth login` on the vBot server."
-    elif not subscription:
-        if account.get("apiKeySource") or account.get("apiProvider") not in (None, "firstParty"):
-            result["status"] = "api_billing"
-            result["message"] = SUBSCRIPTION_REQUIRED_MESSAGE
-        else:
-            result["status"] = "subscription_unconfirmed"
-            result["message"] = SUBSCRIPTION_UNCONFIRMED_MESSAGE
     return result
 
 
