@@ -8,6 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast, override
+from unittest.mock import Mock
 
 import pytest
 
@@ -107,7 +108,8 @@ async def test_steer_keeps_same_run_and_follows_complete_tool_batch(
     agent = StubAgent(id="coder", model="openai/gpt-5.2", allowed_tools=["probe"])
     runtime: Any = StubRuntime(data_dir=tmp_path, agent=agent, adapter=adapter, tools=tools)
     runtime.chat_sessions.create("coder", session_id="one")
-    loop = build_chat_loop(runtime)
+    titles = Mock()
+    loop = build_chat_loop(runtime, session_title_service=titles)
     run = await loop.start_run(
         "coder", "Original", session_id="one", reply_surface=ReplySurface.webui()
     )
@@ -153,6 +155,10 @@ async def test_steer_keeps_same_run_and_follows_complete_tool_batch(
         "Steer one",
         "Steer two",
     ]
+    assert [
+        history[call.kwargs["cursor"].next_seq - 1].content
+        for call in titles.notify_user_message.call_args_list
+    ] == ["Original", "Steer one", "Steer two"]
     steering_notes = _steering_notes(history)
     assert len(steering_notes) == 2
     for note in steering_notes:

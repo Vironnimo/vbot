@@ -329,23 +329,45 @@ def active_user_message_count(
     )
 
 
-def single_active_user_message(
-    connection: sqlite3.Connection, address: SessionAddress
-) -> Callable[[], tuple[int, ChatMessage] | None]:
-    """Read the single current User entry eligible for the Session title."""
-    state, ranges = current_view(connection, address)
-    rows = _store_lineage.ordered_rows(
+def title_user_rows(
+    connection: sqlite3.Connection,
+    ranges: Sequence[ViewRange],
+    state: sqlite3.Row,
+    *,
+    columns: str,
+    upper: int = _store_lineage.MAX_SEQ,
+    limit: int = 2,
+) -> list[sqlite3.Row]:
+    """Read the User entries that can name this conversation, in title-source order."""
+    return _store_lineage.ordered_rows(
         connection,
         ranges,
-        columns=_store_codec.ENTRY_COLUMNS,
-        where="e.role = 'user'",
+        columns=columns,
+        where="e.role = 'user' AND NOT EXISTS (SELECT 1 FROM user_entry_senders s "
+        "WHERE s.entry_key = e.entry_key AND s.source_kind = 'session')",
         lower=_store_values.title_source_floor(state),
-        limit=2,
+        upper=upper,
+        limit=limit,
+        role_index=True,
     )
-    if len(rows) != 1:
-        return lambda: None
+
+
+def title_user_messages(
+    connection: sqlite3.Connection,
+    address: SessionAddress,
+    before: int | None,
+    expected_generation_id: str | None,
+) -> Callable[[], list[tuple[int, ChatMessage]]]:
+    state, ranges = current_view(connection, address, expected_generation_id=expected_generation_id)
+    rows = title_user_rows(
+        connection,
+        ranges,
+        state,
+        columns=_store_codec.ENTRY_COLUMNS,
+        upper=before if before is not None else _store_lineage.MAX_SEQ,
+    )
     batch = _store_codec.select_batch(connection, rows)
-    return lambda: (int(rows[0]["seq"]), batch.message(rows[0]))
+    return lambda: [(int(row["seq"]), batch.message(row)) for row in rows]
 
 
 def tool_result_persisted(

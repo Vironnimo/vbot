@@ -60,7 +60,7 @@ Sub-Agent children store their Parent's public address, so `move` retargets thei
 2. Supersede own non-superseded entries at or after the target at `marker_seq` (the current `next_seq`), then `truncate` the lineage at the target. Segments starting at or after it are deleted and longer ones shortened. `fork_point_seq` stays in place. The canonical triggers record entries whose search membership could change.
 3. Insert the superseded `history_edit` marker at `marker_seq` and advance `next_seq` and `cursor_floor_seq` to `marker_seq + 1`, so every earlier cursor stops continuing.
 4. Append the replacement Messages and record `seen_skills` if given. The prompt-cache affinity id stays.
-5. If no current User entry precedes the target, clear `auto_title` and `auto_title_initialized` without firing the title callback.
+5. If an edit replaces a title source, clear the automatic title and its initialization flag without firing the title callback. Editing the opening also clears the follow-up flag, so the replacement is classified anew (`sessions/titles.md`).
 6. Return the complete own audit and current view. `ChatSession.apply_edit` then drops its Skill activation cache.
 
 ## Delete

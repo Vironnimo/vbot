@@ -7,6 +7,7 @@ together, so no caller ever observes (or crashes between) half of one.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
@@ -21,7 +22,7 @@ from core.sessions import (
     _store_timeline,
     _store_values,
 )
-from core.sessions._types import PromptEpoch, SeenSkillsUpdate
+from core.sessions._types import SESSION_TITLE_FOLLOWUP_KEY, PromptEpoch, SeenSkillsUpdate
 
 if TYPE_CHECKING:
     from core.chat.messages import ChatMessage
@@ -101,9 +102,8 @@ def apply_edit(
     Everything from the target on leaves the current view: the Session's own
     entries are superseded and inherited history is cut at the target. A
     ``history_edit`` marker (kept only in the own audit) and *messages* follow
-    at the end. A generated title is cleared when the edit replaces the first User
-    message. The prompt-cache affinity id stays, so the Provider keeps routing
-    to the cache that holds the unchanged history before the edit. Returns
+    at the end. Editing a title source clears the generated title. The prompt-cache
+    affinity id stays, so the Provider keeps routing to the unchanged prefix. Returns
     the complete history after the edit.
     """
     from core.chat.messages import ChatMessage
@@ -115,16 +115,17 @@ def apply_edit(
     state, ranges = _store_history.current_view(connection, address)
     session_key = int(state["session_key"])
     target = _edit_target(connection, ranges, target_message_id)
-    reset_title = (
-        _store_history.view_seq(
-            connection,
-            ranges,
-            where="e.role = 'user'",
-            lower=_store_values.title_source_floor(state),
-            upper=target,
-        )
-        is None
+    followup_title = json.loads(state["metadata_json"]).get(SESSION_TITLE_FOLLOWUP_KEY) is True
+    source_count = 2 if followup_title else 1
+    preceding = _store_history.title_user_rows(
+        connection,
+        ranges,
+        state,
+        columns="e.seq",
+        upper=target,
+        limit=source_count,
     )
+    reset_title = len(preceding) < source_count
     run_key = None
     if run_id is not None:
         run = connection.execute(
@@ -173,6 +174,11 @@ def apply_edit(
     if seen_skills is not None:
         _store_prompts.record_seen_skills(connection, session_key, seen_skills)
     if reset_title:
+        if not preceding and followup_title:
+            connection.execute(
+                "UPDATE sessions SET metadata_json = json_remove(metadata_json, ?) WHERE session_key = ?",
+                (f"$.{SESSION_TITLE_FOLLOWUP_KEY}", session_key),
+            )
         connection.execute(
             "UPDATE sessions SET auto_title = NULL, auto_title_initialized = 0, "
             "state_revision = state_revision + 1 WHERE session_key = ? "

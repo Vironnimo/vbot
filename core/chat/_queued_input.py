@@ -190,21 +190,33 @@ async def persist_steering_input(
     )
     # Resolve the execution authority before this commit. Once it succeeds the
     # Queue must acknowledge this input even if a downstream observer fails.
-    await session.append_many_async(
+    direct_input = (
+        not request.internal
+        and not request.parent_agent_input
+        and not request.session_message
+        and item.admission.run_kind in (RunKind.USER, RunKind.CHANNEL)
+        and (request.sender is None or request.sender.kind != "session")
+    )
+    titles = (
+        executor.loop._session_title_service
+        if (
+            direct_input
+            and context.run.execution_owner is None
+            and context.owner_binding is None
+            and context.request.temporary_parent_binding is None
+        )
+        else None
+    )
+    batch = await session.append_many_async(
         [*session.take_deferred_notes(), message],
+        since=context.session_snapshot.cursor if titles is not None else None,
         subagent_reply_target=reply_target,
         accessor_input_ids=(item.admission.accessor_input_id,)
         if item.admission.accessor_input_id is not None
         else (),
     )
     context.request = active_request
-    if (
-        not request.internal
-        and not request.parent_agent_input
-        and not request.session_message
-        and item.admission.run_kind in (RunKind.USER, RunKind.CHANNEL)
-        and (request.sender is None or request.sender.kind != "session")
-    ):
+    if direct_input:
         context.direct_user_input = True
     if reply_to_user:
         report_subagent_user_input(dependencies, session, message.id)
@@ -217,6 +229,15 @@ async def persist_steering_input(
             },
             allow_after_cancel=True,
         )
+        if titles is not None and batch is not None:
+            titles.notify_user_message(
+                agent_id=context.run.agent_id,
+                session_id=context.run.session_id,
+                project_id=context.project_id,
+                agent=context.agent,
+                run_id=context.run.id,
+                cursor=batch.cursor,
+            )
     except Exception, asyncio.CancelledError:
         _LOGGER.warning(
             "Steering notification failed after commit (run=%s)", context.run.id, exc_info=True

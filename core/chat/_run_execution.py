@@ -518,6 +518,7 @@ class RunExecution:
                         project_id=project_id,
                         agent=agent,
                         run_id=run.id,
+                        cursor=context.session_snapshot.cursor,
                     )
                 if isinstance(request.content, str):
                     session.activated_skill_contents(context.session_snapshot.active_messages)

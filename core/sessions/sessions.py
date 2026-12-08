@@ -331,18 +331,28 @@ class ChatSessionManager:
         *,
         initialized: bool = True,
         expected_generation_id: str | None = None,
-        expected_first_user_sequence: int | None = None,
+        expected_user_sequences: tuple[int, ...] = (),
     ) -> str | None:
         return self._lifecycle.set_auto_title(
             address,
             title,
             initialized=initialized,
             expected_generation_id=expected_generation_id,
-            expected_first_user_sequence=expected_first_user_sequence,
+            expected_user_sequences=expected_user_sequences,
         )
 
-    def mark_auto_title_initialized(self, address: SessionAddress) -> None:
-        return self._lifecycle.mark_auto_title_initialized(address)
+    def mark_auto_title_initialized(
+        self,
+        address: SessionAddress,
+        *,
+        expected_generation_id: str | None = None,
+        expected_user_sequences: tuple[int, ...] = (),
+    ) -> None:
+        return self._lifecycle.mark_auto_title_initialized(
+            address,
+            expected_generation_id=expected_generation_id,
+            expected_user_sequences=expected_user_sequences,
+        )
 
     async def create_async(
         self,

@@ -16,6 +16,7 @@ from core.sessions import (
     _store_accessor_inputs,
     _store_codec,
     _store_copies,
+    _store_history,
     _store_lineage,
     _store_prompts,
     _store_values,
@@ -28,6 +29,7 @@ from core.sessions._types import (
     SESSION_AUTO_TITLE_KEY,
     SESSION_FORK_ALWAYS_STRIP_META_KEYS,
     SESSION_SIDE_CHAT_META_KEY,
+    SESSION_TITLE_FOLLOWUP_KEY,
     SESSION_TITLE_KEY,
     SIDE_CHAT_LAUNCH_PREFIX,
     SUBAGENT_PARENT_META_KEY,
@@ -253,7 +255,7 @@ def mutate_metadata(
     mutation: Callable[[JsonObject], None],
     *,
     expected_generation_id: str | None = None,
-    expected_first_user_sequence: int | None = None,
+    expected_user_sequences: tuple[int, ...] = (),
 ) -> tuple[JsonObject, JsonObject]:
     """Apply one metadata read-modify-write under the writer transaction.
 
@@ -262,16 +264,15 @@ def mutate_metadata(
     state = _store_values._live_metadata_row(connection, address)
     if expected_generation_id is not None and str(state["generation_id"]) != expected_generation_id:
         raise SessionNotFoundError(f"session generation changed: {address.session_id}")
-    if expected_first_user_sequence is not None:
-        first_user = _store_lineage.ordered_rows(
+    if expected_user_sequences:
+        source = _store_history.title_user_rows(
             connection,
             _store_lineage.view_ranges(connection, int(state["session_key"])),
+            state,
             columns="e.seq",
-            where="e.role = 'user'",
-            lower=_store_values.title_source_floor(state),
-            limit=1,
+            limit=len(expected_user_sequences),
         )
-        if not first_user or int(first_user[0][0]) != expected_first_user_sequence:
+        if tuple(int(row[0]) for row in source) != expected_user_sequences:
             raise SessionNotFoundError(f"session title source changed: {address.session_id}")
     previous, updated, storage = metadata_change(state, mutation)
     if storage is not None:
@@ -688,6 +689,7 @@ def fork(
         metadata[SESSION_SIDE_CHAT_META_KEY] = True
         metadata.pop(SESSION_AUTO_TITLE_KEY, None)
         metadata.pop(SESSION_AUTO_TITLE_INITIALIZED_KEY, None)
+        metadata.pop(SESSION_TITLE_FOLLOWUP_KEY, None)
     else:
         metadata.pop("fast_mode", None)
     overrides = metadata.get("agent_overrides")

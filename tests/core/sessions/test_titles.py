@@ -19,11 +19,12 @@ from core.chat.content_blocks import (
     MediaBlock,
     TextBlock,
 )
+from core.chat.messages import MessageSender
 from core.models.pricing import TokenPricing, TokenRates
 from core.providers.accounts import ConnectionRef
 from core.providers.errors import ProviderError
 from core.secrets.agent_secrets import EMPTY_MASKER, SecretMasker
-from core.sessions import ChatSessionManager, OwnedSessionSummary, SessionAddress
+from core.sessions import ChatSessionManager, OwnedSessionSummary, SessionAddress, SessionReadCursor
 from core.sessions.titles import (
     GENERATED_TITLE_MAX_CHARACTERS,
     TITLE_INPUT_HEAD_BYTES,
@@ -123,13 +124,16 @@ async def _wait_for_background(service: SessionTitleService) -> None:
         await asyncio.gather(*tasks)
 
 
-def _notify(service: SessionTitleService, run_id: str = "run-one") -> None:
+def _notify(
+    service: SessionTitleService, run_id: str = "run-one", cursor: SessionReadCursor | None = None
+) -> None:
     service.notify_user_message(
         agent_id="coder",
         session_id="session-one",
         project_id=None,
         agent=SimpleNamespace(model="openai/agent::main"),
         run_id=run_id,
+        cursor=cursor,
     )
 
 
@@ -176,8 +180,8 @@ async def test_aclose_cancels_and_drains_generated_title_tasks(manager) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("change", ["archive", "edit", "append"])
-async def test_a_late_title_only_lands_while_its_first_user_entry_is_current(
+@pytest.mark.parametrize("change", ["archive", "edit", "edit-followup", "append"])
+async def test_a_late_title_only_lands_while_its_source_entries_are_current(
     manager, change
 ) -> None:
     started, release = asyncio.Event(), asyncio.Event()
@@ -193,8 +197,14 @@ async def test_a_late_title_only_lands_while_its_first_user_entry_is_current(
     runtime = StubRuntime(
         manager, enabled=True, configured_model="openai/title::cheap", adapters=[SlowAdapter()]
     )
-    _append_first_user(runtime, "Archived conversation")
     service = SessionTitleService(cast(Any, runtime))
+    if change == "edit-followup":
+        _append_first_user(runtime, "Hello")
+        await _title_first_message(service)
+        session = manager.get(_address("coder", "session-one"))
+        session.append(ChatMessage.user("Archived conversation"))
+    else:
+        _append_first_user(runtime, "Archived conversation")
     _notify(service)
     await started.wait()
 
@@ -203,8 +213,8 @@ async def test_a_late_title_only_lands_while_its_first_user_entry_is_current(
         _append_first_user(runtime, "New conversation")
     else:
         session = manager.get(_address("coder", "session-one"))
-        if change == "edit":
-            session.apply_edit(session.load_active()[0].id, [ChatMessage.user("New conversation")])
+        if change in ("edit", "edit-followup"):
+            session.apply_edit(session.load_active()[-1].id, [ChatMessage.user("New conversation")])
         else:
             session.append(ChatMessage.assistant(content="An answer", model="openai/agent"))
     release.set()
@@ -214,6 +224,91 @@ async def test_a_late_title_only_lands_while_its_first_user_entry_is_current(
         assert _metadata(runtime)["auto_title"] == "Generated title"
     else:
         assert "auto_title" not in _metadata(runtime)
+        if change == "edit-followup":
+            runtime.storage.settings["enabled"] = False
+            await _title_first_message(service)
+            assert _metadata(runtime)["auto_title"] == "New conversation"
+
+
+@pytest.mark.parametrize(
+    ("opening", "defer"),
+    [
+        ("Hi!", True),
+        ("Hallo 👋", True),
+        ("Hey, wie geht’s?", True),
+        ("GOOD MORNING! How are you doing today?", True),
+        ("How’s it going?", True),
+        ("Hi, wie geht’s mit dem Import weiter?", False),
+        ("Hey, what's up with backups?", False),
+        ("Login kaputt", False),
+        (
+            [
+                TextBlock(type="text", text="Hello"),
+                FileBlock(
+                    type="file",
+                    attachment_id="logfile",
+                    filename="error.log",
+                    media_type="text/plain",
+                ),
+            ],
+            False,
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_only_a_standalone_greeting_waits_one_user_message(manager, opening, defer) -> None:
+    adapter = StubAdapter("Session topic")
+    runtime = StubRuntime(manager, enabled=True, adapters=[adapter])
+    _append_first_user(runtime, opening)
+    service = SessionTitleService(cast(Any, runtime))
+    await _title_first_message(service)
+    if not defer:
+        assert len(adapter.requests) == 1
+        return
+    assert runtime.adapter_calls == []
+    assert _metadata(runtime)["auto_title"] == opening
+    await service.aclose()
+    service = SessionTitleService(cast(Any, runtime))
+    session = manager.get(_address("coder", "session-one"))
+    session.append(ChatMessage.assistant(model="openai/agent", content="assistant-only text"))
+    session.append(
+        ChatMessage.user("peer-only text", sender=MessageSender("peer", "Peer", kind="session"))
+    )
+    second = "Hi there!" if opening == "Hi!" else "Investigate the backup"
+    session.append(ChatMessage.user(second))
+    _notify(service, "run-two")
+    _notify(service, "run-two")
+    await _wait_for_background(service)
+    assert len(runtime.adapter_calls) == 1
+    value = adapter.requests[0]["messages"][1]["content"]
+    assert value.index(opening) < value.index(second)
+    assert "assistant-only text" not in value and "peer-only text" not in value
+    assert _metadata(runtime)["auto_title"] == "Session topic"
+
+
+@pytest.mark.asyncio
+async def test_back_to_back_inputs_title_only_the_opening_and_first_followup(manager) -> None:
+    adapter = StubAdapter()
+    runtime = StubRuntime(manager, enabled=True, adapters=[adapter])
+    service = SessionTitleService(cast(Any, runtime))
+    session = manager.create("coder", session_id="session-one")
+    attachment = FileBlock(
+        type="file", attachment_id="receipt", filename="receipt.pdf", media_type="application/pdf"
+    )
+    for message in (
+        ChatMessage.user("Hello"),
+        ChatMessage.user([attachment]),
+        ChatMessage.user("Third input"),
+    ):
+        session.append(message)
+        batch = session.load_since()
+        assert batch is not None
+        _notify(service, cursor=batch.cursor)
+    await _wait_for_background(service)
+    assert len(runtime.adapter_calls) == 1
+    value = adapter.requests[0]["messages"][1]["content"]
+    assert value.index("Hello") < value.index("receipt.pdf")
+    assert "Third input" not in value
 
 
 @pytest.mark.asyncio

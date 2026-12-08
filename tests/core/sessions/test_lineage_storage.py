@@ -204,16 +204,16 @@ async def test_side_chat_keeps_session_settings_and_uses_its_first_own_input_for
         "permission_rules": {"mode": "strict"},
     }
     assert not {"title", "auto_title", "auto_title_initialized", "goal", "ephemeral"} & meta.keys()
-    assert side.single_active_user_message() is None
+    assert side.title_user_messages() == []
     own = ChatMessage.user("Side input")
     side.append(own)
-    seq, message = side.single_active_user_message()
+    [(seq, message)] = side.title_user_messages()
     assert message.id == own.id
-    manager.set_auto_title(side.address, "Own title", expected_first_user_sequence=seq)
+    manager.set_auto_title(side.address, "Own title", expected_user_sequences=(seq,))
     next_message = ChatMessage.user("New side input")
     side.apply_edit(own.id, [next_message])
     assert [m.content for m in side.load_active() if m.role == "note"] == ["Branch context"]
-    assert side.single_active_user_message()[1].id == next_message.id
+    assert side.title_user_messages()[0][1].id == next_message.id
     assert "auto_title" not in manager.get_metadata(side.address)
     with pytest.raises(ChatSessionError, match="managed"):
         manager.set_metadata(side.address, {"side_chat": "invalid"})

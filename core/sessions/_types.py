@@ -176,6 +176,7 @@ class BootstrapRunReceipt:
 SESSION_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
 SESSION_TITLE_KEY = "title"
 SESSION_AUTO_TITLE_KEY = "auto_title"
+SESSION_TITLE_FOLLOWUP_KEY = "auto_title_followup"
 SESSION_AUTO_TITLE_INITIALIZED_KEY = "auto_title_initialized"
 SESSION_TITLE_MAX_LENGTH = 200
 FORK_SOURCE_META_KEY = "fork_source"

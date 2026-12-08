@@ -1040,7 +1040,7 @@ class ReflectionNotifier(Protocol):
 
 
 class SessionTitleNotifier(Protocol):
-    """Non-blocking first-message hook for automatic Session titles."""
+    """Non-blocking User-message hook for automatic Session titles."""
 
     def notify_user_message(
         self,
@@ -1050,6 +1050,7 @@ class SessionTitleNotifier(Protocol):
         project_id: str | None,
         agent: Any,
         run_id: str,
+        cursor: SessionReadCursor,
     ) -> None:
         """Persist the local title and optionally schedule its Model replacement."""
         ...

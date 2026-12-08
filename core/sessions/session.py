@@ -464,9 +464,9 @@ class ChatSession:
     def active_user_message_count(self, *, limit: int = 2) -> int:
         return self._store.active_user_message_count(self.address, limit=limit)
 
-    def single_active_user_message(self) -> tuple[int, ChatMessage] | None:
-        """The sole current User entry eligible for this conversation's title."""
-        return self._store.single_active_user_message(self.address)
+    def title_user_messages(self, *, before: int | None = None) -> list[tuple[int, ChatMessage]]:
+        """The first two current User entries eligible for this conversation's title."""
+        return self._store.title_user_messages(self.address, before, self.generation_id)
 
     def latest_note(self, content_prefix: str) -> ChatMessage | None:
         return self._store.latest_note(self.address, content_prefix=content_prefix)

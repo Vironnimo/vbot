@@ -647,7 +647,7 @@ class SessionStore:
         mutation: Callable[[JsonObject], None],
         *,
         expected_generation_id: str | None = None,
-        expected_first_user_sequence: int | None = None,
+        expected_user_sequences: tuple[int, ...] = (),
     ) -> tuple[JsonObject, JsonObject]:
         return self._execute_write(
             lambda connection: _store_mutations.mutate_metadata(
@@ -655,7 +655,7 @@ class SessionStore:
                 address,
                 mutation,
                 expected_generation_id=expected_generation_id,
-                expected_first_user_sequence=expected_first_user_sequence,
+                expected_user_sequences=expected_user_sequences,
             )
         )
 
@@ -939,9 +939,16 @@ class SessionStore:
             )
         )
 
-    def single_active_user_message(self, address: SessionAddress) -> tuple[int, ChatMessage] | None:
+    def title_user_messages(
+        self,
+        address: SessionAddress,
+        before: int | None,
+        expected_generation_id: str | None,
+    ) -> list[tuple[int, ChatMessage]]:
         return self._read_decoded(
-            lambda connection: _store_history.single_active_user_message(connection, address)
+            lambda connection: _store_history.title_user_messages(
+                connection, address, before, expected_generation_id
+            )
         )
 
     def tool_result_persisted(self, address: SessionAddress, tool_call_id: str) -> bool:

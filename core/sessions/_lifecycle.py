@@ -23,6 +23,7 @@ from core.sessions._types import (
     AGENT_DEFAULT_PROJECT,
     SESSION_AUTO_TITLE_INITIALIZED_KEY,
     SESSION_AUTO_TITLE_KEY,
+    SESSION_TITLE_FOLLOWUP_KEY,
     SESSION_TITLE_KEY,
     JsonObject,
     SessionAddress,
@@ -290,12 +291,12 @@ class SessionLifecycle:
         *,
         initialized: bool = True,
         expected_generation_id: str | None = None,
-        expected_first_user_sequence: int | None = None,
+        expected_user_sequences: tuple[int, ...] = (),
     ) -> str | None:
         """Store the automatic title; with *expected_generation_id*, only on that generation.
 
         Raises ``SessionNotFoundError`` when the Session is missing, another
-        generation holds its address, or its guarded first User entry changed.
+        generation holds its address, or any guarded User entry changed.
         """
         normalized = _normalize_session_title(title)
 
@@ -306,22 +307,32 @@ class SessionLifecycle:
                 metadata[SESSION_AUTO_TITLE_KEY] = normalized
             if initialized:
                 metadata[SESSION_AUTO_TITLE_INITIALIZED_KEY] = True
+            else:
+                metadata[SESSION_TITLE_FOLLOWUP_KEY] = True
 
         previous_metadata, _updated = self._store.mutate_metadata(
             address,
             update,
             expected_generation_id=expected_generation_id,
-            expected_first_user_sequence=expected_first_user_sequence,
+            expected_user_sequences=expected_user_sequences,
         )
         previous = previous_metadata.get(SESSION_AUTO_TITLE_KEY)
         if previous != normalized:
             self._notify_callbacks("title_changed", self.title_changed_callbacks, address)
         return normalized
 
-    def mark_auto_title_initialized(self, address: SessionAddress) -> None:
+    def mark_auto_title_initialized(
+        self,
+        address: SessionAddress,
+        *,
+        expected_generation_id: str | None = None,
+        expected_user_sequences: tuple[int, ...] = (),
+    ) -> None:
         self._store.mutate_metadata(
             address,
             lambda metadata: metadata.__setitem__(SESSION_AUTO_TITLE_INITIALIZED_KEY, True),
+            expected_generation_id=expected_generation_id,
+            expected_user_sequences=expected_user_sequences,
         )
 
     @staticmethod

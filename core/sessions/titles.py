@@ -7,6 +7,7 @@ import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
+from weakref import WeakValueDictionary
 
 from core.chat.content_blocks import (
     ContentBlock,
@@ -28,10 +29,12 @@ from core.secrets.agent_secrets import EMPTY_MASKER, SecretMasker
 from core.sessions._types import (
     SESSION_AUTO_TITLE_INITIALIZED_KEY,
     SESSION_EPHEMERAL_META_KEY,
+    SESSION_TITLE_FOLLOWUP_KEY,
     SESSION_TITLE_KEY,
     SUBAGENT_SESSION_META_KEY,
     OwnedSessionSummary,
     SessionAddress,
+    SessionReadCursor,
 )
 from core.sessions.errors import SessionNotFoundError
 from core.utils.logging import get_logger
@@ -39,6 +42,7 @@ from core.utils.workers import BoundedWorkerPool
 
 if TYPE_CHECKING:
     from core.runtime.interfaces import RuntimeServices
+    from core.sessions.session import ChatSession
     from core.usage import UsageRecorder
 
 
@@ -103,8 +107,31 @@ _META_TITLE_PATTERNS = (
     re.compile(r"^(?:in\s+)?dieser\s+(?:session|unterhaltung)\b", re.IGNORECASE),
 )
 
+# Match the whole normalized message. Ordinary words, numbers and symbols outside
+# these phrases can be a topic, even when the message starts with a greeting.
+_GREETING = (
+    r"(?:hi|hey|hello)(?: there| everyone)?|howdy|greetings|good (?:morning|afternoon|evening)|"
+    r"hallo(?: zusammen)?|hallöchen|hallihallo|huhu|moin(?: moin)?|servus|grüss (?:dich|gott)|"
+    r"guten (?:morgen|tag|abend)"
+)
+_SMALL_TALK = (
+    r"how are you(?: doing)?(?: today)?|how(?:s| is) it going|whats up|how have you been|"
+    r"(?:na )?wie geht(?:s| es)(?: dir| ihnen)?(?: heute| so)?|wie läufts(?: bei dir)?|"
+    r"alles (?:klar|gut)"
+)
+_GREETING_ONLY = re.compile(rf"(?:(?:{_GREETING})(?: (?:{_SMALL_TALK}))?|(?:{_SMALL_TALK}))")
+_GREETING_DECORATION = re.compile(r"[\s.,!?…👋🏻🏼🏽🏾🏿🙂😊☺️]+")
+
+
+def _is_greeting(text: str) -> bool:
+    if len(text) > 160:
+        return False
+    words = _GREETING_DECORATION.sub(" ", text.casefold().replace("’", "").replace("'", "")).strip()
+    return _GREETING_ONLY.fullmatch(words) is not None
+
+
 TITLE_SYSTEM_PROMPT = (
-    "Write one title for the supplied message.\n\n"
+    "Write one title for the latest supplied user message.\n\n"
     "Name the concrete subject as a topic label (2 to 4 words, at most 40 characters) "
     'instead of a full sentence or framing like "Help with", "Question about", or '
     '"Issue with". If the message has no concrete topic yet (for example, only a '
@@ -125,7 +152,7 @@ class _TitleGenerationRequest:
     title_input: str
     # The Session generation the title belongs to; a later one at the same address keeps its own.
     generation_id: str | None
-    first_user_sequence: int
+    user_sequences: tuple[int, ...]
 
 
 class _InvalidGeneratedTitleError(ValueError):
@@ -146,6 +173,9 @@ class SessionTitleService:
         self._usage_recorder = usage_recorder
         self._secret_masker = secret_masker
         self._background_tasks: set[asyncio.Task[None]] = set()
+        self._preparation_locks: WeakValueDictionary[SessionAddress, asyncio.Lock] = (
+            WeakValueDictionary()
+        )
         self._closed = False
 
     def notify_user_message(
@@ -156,8 +186,9 @@ class SessionTitleService:
         project_id: str | None,
         agent: Any,
         run_id: str,
+        cursor: SessionReadCursor | None = None,
     ) -> None:
-        """Handle the first visible user message without delaying its Run."""
+        """Handle a visible user message without delaying its Run."""
         if self._closed:
             return
         task = asyncio.create_task(
@@ -167,6 +198,7 @@ class SessionTitleService:
                 project_id=project_id,
                 agent=agent,
                 run_id=run_id,
+                cursor=cursor,
             ),
             name=f"session-title:{run_id}",
         )
@@ -181,15 +213,25 @@ class SessionTitleService:
         project_id: str | None,
         agent: Any,
         run_id: str,
+        cursor: SessionReadCursor | None,
     ) -> None:
+        address = SessionAddress(project_id=project_id, agent_id=agent_id, session_id=session_id)
         try:
-            request = await self._runtime.chat_sessions.run_async(
-                self._prepare_title,
-                agent_id=agent_id,
-                session_id=session_id,
-                project_id=project_id,
-                agent=agent,
-            )
+            # Claim the local title in notification order, even for back-to-back
+            # messages. The independent Model request never holds this lock.
+            lock = self._preparation_locks.setdefault(address, asyncio.Lock())
+            async with lock:
+                sessions = self._runtime.chat_sessions
+                session, metadata = await sessions.get_with_metadata_async(
+                    address, expected_generation_id=cursor.generation_id if cursor else None
+                )
+                if metadata.get(SESSION_AUTO_TITLE_INITIALIZED_KEY) or metadata.get(
+                    SUBAGENT_SESSION_META_KEY
+                ):
+                    return
+                request = await sessions.run_async(
+                    self._prepare_title, session, metadata, agent, cursor
+                )
             if request is not None:
                 await self._generate_title(
                     agent_id=agent_id,
@@ -208,50 +250,57 @@ class SessionTitleService:
 
     def _prepare_title(
         self,
-        *,
-        agent_id: str,
-        session_id: str,
-        project_id: str | None,
+        session: ChatSession,
+        metadata: dict[str, Any],
         agent: Any,
+        cursor: SessionReadCursor | None,
     ) -> _TitleGenerationRequest | None:
         sessions = self._runtime.chat_sessions
-        address = SessionAddress(project_id=project_id, agent_id=agent_id, session_id=session_id)
-        metadata = sessions.get_metadata(address)
-        if metadata.get(SESSION_AUTO_TITLE_INITIALIZED_KEY) is True:
-            return None
-        if metadata.get(SUBAGENT_SESSION_META_KEY) is True:
-            return None
+        address = session.address
         has_manual_title = isinstance(metadata.get(SESSION_TITLE_KEY), str) and bool(
             metadata[SESSION_TITLE_KEY].strip()
         )
 
-        session = sessions.get(address)
-        source = session.single_active_user_message()
-        if source is None:
-            sessions.mark_auto_title_initialized(address)
+        sources = session.title_user_messages(
+            before=cursor.next_seq if cursor is not None else None
+        )
+        if not sources:
+            return None
+        sequences = tuple(seq for seq, _ in sources)
+        followup = metadata.get(SESSION_TITLE_FOLLOWUP_KEY) is True
+        if len(sources) == 2 and not followup:
+            # An existing conversation that was never automatically titled.
+            sessions.mark_auto_title_initialized(
+                address,
+                expected_generation_id=session.generation_id,
+                expected_user_sequences=sequences,
+            )
             return None
 
-        first_user_sequence, first_user = source
         masker = self._secret_masker()
-        text, attachment_lines = _title_source_parts(first_user.content or "", masker)
+        text, attachments = _title_source_parts(sources[-1][1].content or "", masker)
         text = masker.mask(text)
-        attachment_lines = [masker.mask(line) for line in attachment_lines]
-        local_title = _local_title(text, attachment_lines)
+        attachments = [masker.mask(line) for line in attachments]
+        waiting = len(sources) == 1 and not attachments and _is_greeting(text)
+        local_title = _local_title(text, attachments)
         sessions.set_auto_title(
             address,
             local_title,
+            initialized=not waiting,
             expected_generation_id=session.generation_id,
-            expected_first_user_sequence=first_user_sequence,
+            expected_user_sequences=sequences,
         )
-
-        # An Ephemeral Session is never listed, so a generated title would only cost.
-        if has_manual_title or metadata.get(SESSION_EPHEMERAL_META_KEY) is True:
+        if waiting or has_manual_title or metadata.get(SESSION_EPHEMERAL_META_KEY) is True:
             return None
-
         settings = self._runtime.storage.load_session_title_settings()
         if not settings["enabled"]:
             return None
-        title_input = _title_input(text, attachment_lines)
+
+        opening = None
+        if len(sources) == 2:
+            opening_text, _ = _title_source_parts(sources[0][1].content or "", masker)
+            opening = masker.mask(opening_text)
+        title_input = _title_input(text, attachments, opening=opening)
         if not title_input:
             return None
 
@@ -261,7 +310,7 @@ class SessionTitleService:
             model=model,
             title_input=title_input,
             generation_id=session.generation_id,
-            first_user_sequence=first_user_sequence,
+            user_sequences=sequences,
         )
 
     def _on_background_task_done(self, task: asyncio.Task[None]) -> None:
@@ -309,7 +358,7 @@ class SessionTitleService:
                 SessionAddress(project_id=project_id, agent_id=agent_id, session_id=session_id),
                 title,
                 expected_generation_id=request.generation_id,
-                expected_first_user_sequence=request.first_user_sequence,
+                expected_user_sequences=request.user_sequences,
             )
             _LOGGER.debug(
                 "Generated automatic Session title (agent=%s session=%s model=%s)",
@@ -318,7 +367,7 @@ class SessionTitleService:
                 model,
             )
         except SessionNotFoundError:
-            # The Session or its first User entry changed while the Model ran.
+            # The Session or a title source changed while the Model ran.
             _LOGGER.debug(
                 "Generated Session title dropped; the Session ended (agent=%s session=%s)",
                 agent_id,
@@ -616,16 +665,20 @@ def _local_group_title(text: str) -> str:
     return _local_title(_MARKDOWN_HEADING_MARKER.sub("", paragraph), [])
 
 
-def _title_input(text: str, attachment_lines: list[str]) -> str:
+def _title_input(text: str, attachment_lines: list[str], *, opening: str | None = None) -> str:
     projected_text = _bounded_text_projection(text)
     bounded_attachments = _utf8_prefix(
         "\n".join(attachment_lines), TITLE_ATTACHMENT_METADATA_MAX_BYTES
     )
     sections: list[str] = []
+    if opening is not None:
+        sections.append(f"First user message:\n{_bounded_text_projection(opening)}")
     if projected_text.strip():
-        sections.append(f"First user message:\n{projected_text}")
+        label = "First user message" if opening is None else "Second user message"
+        sections.append(f"{label}:\n{projected_text}")
     if bounded_attachments.strip():
-        sections.append(f"Attachments:\n{bounded_attachments}")
+        label = "Attachments" if opening is None else "Second user message attachments"
+        sections.append(f"{label}:\n{bounded_attachments}")
     return "\n\n".join(sections)
 
 
