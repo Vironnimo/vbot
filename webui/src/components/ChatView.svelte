@@ -7,6 +7,14 @@
 <script>
   import LazyContent from './ui/LazyContent.svelte';
   import { modelProviderLimits } from '$lib/modelSelection.js';
+  import {
+    CLAUDE_CODE_LOGIN_CONTEXT,
+    claudeCodeAuth,
+    claudeCodeLoginNeeded,
+    describeClaudeCodeLogin,
+    isClaudeCodeModel,
+  } from '$lib/claudeCodeLogin.js';
+  import ClaudeCodeLoginDialog from './ClaudeCodeLoginDialog.svelte';
   import ContextUsageRing from './chat/ContextUsageRing.svelte';
   import ChatHeader from './chat/ChatHeader.svelte';
   import {
@@ -446,6 +454,7 @@
   // which becomes the active one. Its text, attachments and Project follow;
   // Model and effort become the new Agent's (user decision).
   let composer = $state(null);
+  let composerSessionSettings = $state(null);
   const moveDraftToAgent = (agentAddress) => {
     const from = target.activeDraft();
     const view = sessionSettings.view;
@@ -597,6 +606,24 @@
   let providerSetupMissing = $derived(
     Boolean(target.activeAgent) && hasConnectedProvider === false,
   );
+  const claudeAuth = $derived(claudeCodeAuth(providers));
+  const claudeLoginNeeded = $derived.by(() => {
+    const view = sessionSettings.view;
+    const model =
+      view?.modelKnown || view?.kind === 'draft'
+        ? view.model
+        : target.activeSessionState?.sessionModel || view?.defaultModel;
+    return claudeCodeLoginNeeded(claudeAuth) && isClaudeCodeModel(model);
+  });
+  let claudeLoginOpen = $state(false);
+  const claudeLoginUi = getContext(CLAUDE_CODE_LOGIN_CONTEXT);
+  function openClaudeCodeLogin() {
+    if (claudeLoginUi?.open) {
+      claudeLoginUi.open();
+      return;
+    }
+    claudeLoginOpen = true;
+  }
   let agentModelMissing = $derived(
     Boolean(target.activeAgent) &&
       !target.projectAgentActive &&
@@ -1179,6 +1206,10 @@
                   ? t('chat.editUnavailableQueued')
                   : ''}
             onEditMessage={actions.handleEditMessage}
+            onChooseModel={!readOnly && composerSessionSettings
+              ? () => composerSessionSettings?.openModelPicker()
+              : null}
+            onClaudeCodeLogin={readOnly ? null : openClaudeCodeLogin}
           />
         </div>
         <div
@@ -1288,7 +1319,15 @@
                     {/if}
                   </Banner>
                 {/if}
-                {#if providerSetupMissing}
+                {#if claudeLoginNeeded && composerAvailable && !liveCallSession}
+                  <Banner appearance="tray" aria-live="polite">
+                    {@render setupIcon()}
+                    <p>{describeClaudeCodeLogin(claudeAuth)}</p>
+                    <Button variant="tertiary" onClick={openClaudeCodeLogin}>
+                      {t('claudeCodeLogin.open')}
+                    </Button>
+                  </Banner>
+                {:else if providerSetupMissing}
                   <Banner appearance="tray" aria-live="polite">
                     {@render setupIcon()}
                     <p>{t('chat.noProvider.title')}</p>
@@ -1387,6 +1426,7 @@
                   {#snippet footer(contributions)}
                     {#if !boundSession && sessionSettings.view}
                       <ComposerSessionSettings
+                        bind:this={composerSessionSettings}
                         {active}
                         uiContext={contributions.context}
                         commands={contributions.commands}
@@ -1514,3 +1554,10 @@
     </div>
   {/if}
 </section>
+
+{#if active && claudeLoginOpen}
+  <ClaudeCodeLoginDialog
+    auth={claudeAuth}
+    onClose={() => (claudeLoginOpen = false)}
+  />
+{/if}

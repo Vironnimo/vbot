@@ -119,7 +119,17 @@ def billing_details(raw: Any) -> dict[str, Any]:
     for name in ("list_cost_usd", "allowance_usd"):
         if (amount := nonnegative_amount(raw.get(name))) is not None:
             result[name] = amount
-    if raw.get("billing_source") in ("free", "balance", "go", "go-plus", "byok", "mixed"):
+    if raw.get("billing_source") in (
+        "free",
+        "balance",
+        "go",
+        "go-plus",
+        "byok",
+        "mixed",
+        "subscription",
+        "extra_usage",
+        "subscription_unknown",
+    ):
         result["billing_source"] = raw["billing_source"]
     if raw.get("estimated") is True:
         result["estimated"] = True
@@ -145,6 +155,7 @@ def project_cost(raw: Any) -> dict[str, Any] | None:
         if not isinstance(reason, str) or reason not in {
             "missing_usage",
             "missing_price",
+            "missing_billing",
             "unsupported_tier",
             "invalid_cache",
             "invalid_reasoning",

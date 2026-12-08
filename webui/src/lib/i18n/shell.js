@@ -222,16 +222,49 @@ export default Object.freeze({
   'settings.providers.accounts.sourceHint.processEnv':
     'Read from the environment of the vBot server process. Change or remove it where the server is started.',
   'settings.providers.accounts.variable': 'Variable',
+  'claudeCodeLogin.open': 'Claude Code sign-in',
+  'claudeCodeLogin.provider': 'Claude Code',
+  'claudeCodeLogin.signedOut': 'Claude Code is signed out.',
+  'claudeCodeLogin.signedOutShort': 'Signed out',
+  'claudeCodeLogin.expired': 'Your Claude Code sign-in has expired.',
+  'claudeCodeLogin.expiredShort': 'Sign-in expired',
+  'claudeCodeLogin.rejected':
+    'Claude Code rejected your sign-in. Sign in again to continue.',
+  'claudeCodeLogin.rejectedShort': 'Sign-in rejected',
+  'claudeCodeLogin.unverified':
+    'Claude Code reports that you’re signed in. Your next successful Run will confirm the sign-in.',
+  'claudeCodeLogin.unverifiedShort': 'Sign-in awaiting confirmation',
+  'claudeCodeLogin.expiringShort': 'Sign-in expiring',
+  'claudeCodeLogin.warningTitle': 'Claude Code sign-in may expire soon',
+  'claudeCodeLogin.warningBody':
+    'Sign in again to keep using your Claude subscription in vBot.',
+  'claudeCodeLogin.expiryRange':
+    'Your sign-in can end between {earliest} and {latest}.',
+  'claudeCodeLogin.launch': 'Open Claude Code sign-in',
+  'claudeCodeLogin.manual':
+    'Open a terminal on the vBot server (PowerShell on Windows) under the operating-system account that runs vBot. Run this command and sign in with your Claude subscription.',
+  'claudeCodeLogin.check': 'Check sign-in',
+  'claudeCodeLogin.launched':
+    'Finish signing in in the command window. vBot will check the sign-in again automatically.',
+  'claudeCodeLogin.launchFailed':
+    'vBot could not open Claude Code sign-in. Use the command below.',
+  'claudeCodeLogin.checkFailed':
+    'vBot could not check your Claude Code sign-in. Try again.',
+  'claudeCodeLogin.copyFailed':
+    'The command could not be copied. You can select and copy it manually.',
+  'settings.providers.external.checkLogin': 'Check login and connect',
   'settings.providers.external.status.apiBilling':
     '{provider} is using API or cloud billing. Sign in with a subscription and remove conflicting API or cloud credentials from the server environment.',
   'settings.providers.external.status.busy':
     '{provider} has no free process slots. Check again after an active Run finishes.',
+  'settings.providers.external.status.checkFailed':
+    'vBot could not check the sign-in for {provider}. Try checking again.',
   'settings.providers.external.status.disabled':
     '{provider} is disabled in vBot. Its external login is unchanged.',
   'settings.providers.external.status.incompatible':
     'Update the program required by {provider} on the server computer, then check again.',
   'settings.providers.external.status.loggedOut':
-    'Sign in on the server computer, then check {provider} again.',
+    '{provider} is signed out. Sign in on the server computer, then check again.',
   'settings.providers.external.status.missing':
     'The program required by {provider} was not found. Install it on the server computer, then check the login again.',
   'settings.providers.external.status.notChecked':

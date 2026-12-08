@@ -18,6 +18,9 @@ from cli.rpc_client import public_fields
 from cli.rpc_client import rpc_call as _rpc_call
 from cli.server_management import CommandResult, ServerInstance
 
+_LOGIN_REQUIRED = {"logged_out", "expired", "auth_rejected"}
+_EXTERNAL_LOGIN_FIELDS = ("status", "connected", "message", "login_expires_at", "login_command")
+
 
 def _public_connection(row: object) -> dict[str, Any]:
     if not isinstance(row, Mapping):
@@ -33,16 +36,14 @@ def _public_connection(row: object) -> dict[str, Any]:
         "configured",
         "usable",
         "reachable",
-        "connected",
         "flow_active",
         "account",
         "setup_command",
         "setup_url",
-        "status",
-        "message",
+        *_EXTERNAL_LOGIN_FIELDS,
     )
     if isinstance(auth := row.get("external_auth"), Mapping):
-        result["external_auth"] = public_fields(auth, "status", "connected", "message")
+        result["external_auth"] = public_fields(auth, *_EXTERNAL_LOGIN_FIELDS)
     if isinstance(accounts := row.get("accounts"), list):
         result["accounts"] = [
             public_fields(account, "id", "usable", "source")
@@ -584,7 +585,7 @@ def provider_set_enabled(
     state = "enabled" if payload.data.get("enabled") else "disabled"
     lines = [f"{state} {resolved_connection_id}"]
     if isinstance(payload.data.get("external_auth"), Mapping):
-        lines.extend(_external_login_lines(payload.data))
+        lines.extend(external_login_lines(payload.data))
     if "reachable" in payload.data:
         reachable = payload.data.get("reachable")
         if reachable is True:
@@ -691,16 +692,14 @@ def provider_connect(
     if not payload.ok:
         return payload.to_command_result()
 
-    if isinstance(payload.data.get("external_auth"), Mapping):
+    if isinstance(auth := payload.data.get("external_auth"), Mapping):
         connected = payload.data.get("connected") is True
         return CommandResult(
             data={"connection_id": connection_id, **_public_connection(payload.data)},
             ok=connected,
-            message="\n".join([f"enabled {connection_id}", *_external_login_lines(payload.data)]),
+            message="\n".join([f"enabled {connection_id}", *external_login_lines(payload.data)]),
             instance=instance,
-            attention=()
-            if connected
-            else (f"Complete the {provider_id} login on the server computer",),
+            attention=_external_login_attention(auth, provider_id),
         )
 
     user_code = _string_or_default(payload.data.get("user_code"), "?")
@@ -787,6 +786,12 @@ def provider_connect_status(
     if account is not None:
         params["account"] = account
     payload = _rpc_call(instance, "provider.connection_status", params)
+    if payload.ok and payload.data.get("status") == "auth_rejected":
+        # Older servers support only the ordinary check. A rejection from a
+        # current server lets this explicit request verify the native sign-in.
+        payload = _rpc_call(
+            instance, "provider.connection_status", {**params, "recheck_rejected": True}
+        )
     if not payload.ok:
         return payload.to_command_result()
     connected = "yes" if payload.data.get("connected") else "no"
@@ -797,13 +802,10 @@ def provider_connect_status(
             data={"connection_id": connection_id, **_public_connection(payload.data)},
             ok=True,
             message="\n".join(
-                [f"{connection_id}: connected={connected}", *_external_login_lines(payload.data)]
+                [f"{connection_id}: connected={connected}", *external_login_lines(payload.data)]
             ),
             instance=instance,
-            attention=()
-            if payload.data.get("connected")
-            or payload.data.get("status") not in {"missing", "logged_out"}
-            else (f"Complete the {provider_id} login on the server computer",),
+            attention=_external_login_attention(payload.data, provider_id),
         )
     return CommandResult(
         data={"connection_id": connection_id, **_public_connection(payload.data)},
@@ -819,17 +821,32 @@ def provider_connect_status(
     )
 
 
-def _external_login_lines(data: Mapping[str, Any]) -> list[str]:
+def _external_login_attention(status: Mapping[str, Any], provider_id: str) -> tuple[str, ...]:
+    if status.get("status") in _LOGIN_REQUIRED:
+        return (f"Complete the {provider_id} login on the server computer",)
+    if status.get("status") == "missing":
+        return ("Check the external program's installation and path on the server computer",)
+    return ()
+
+
+def external_login_lines(data: Mapping[str, Any]) -> list[str]:
     status = data.get("external_auth")
     status = status if isinstance(status, Mapping) else data
     lines = [f"external login: {_string_or_default(status.get('status'), 'unknown')}"]
     if isinstance(status.get("message"), str) and status["message"]:
         lines.append(f"  {status['message']}")
-    command = data.get("setup_command")
-    if isinstance(command, str) and command:
+    expires_at = status.get("login_expires_at")
+    if isinstance(expires_at, str) and expires_at:
+        lines.append(f"Latest expected login expiry: {expires_at}")
+    command = status.get("login_command") or data.get("setup_command")
+    if isinstance(command, str) and command and status.get("status") in _LOGIN_REQUIRED:
         lines.append(f"Server setup (same operating-system account as vBot): {command}")
     setup_url = data.get("setup_url")
-    if isinstance(setup_url, str) and setup_url:
+    if (
+        status.get("status") in {"missing", "incompatible"}
+        and isinstance(setup_url, str)
+        and setup_url
+    ):
         lines.append(f"Installation guide: {setup_url}")
     return lines
 
@@ -1119,7 +1136,11 @@ def _format_connection_row(connection: object, *, details: bool = True) -> str:
         description += " · reachability not checked"
     if connection_type == "external" and connection.get("enabled"):
         auth = connection.get("external_auth")
-        if isinstance(auth, Mapping) and auth.get("connected") is True:
+        if isinstance(auth, Mapping) and auth.get("status") == "login_unverified":
+            state, description = "info", "Signed in locally. The next Run can confirm access."
+        elif isinstance(auth, Mapping) and auth.get("status") == "check_failed":
+            state, description = "warning", "External login check failed"
+        elif isinstance(auth, Mapping) and auth.get("connected") is True:
             state, description = "success", "External login connected"
         else:
             state, description = "warning", "External login not ready"
@@ -1145,7 +1166,7 @@ def _format_connection_row(connection: object, *, details: bool = True) -> str:
         header = f"{header}  reachable: {reachable_text}"
     rows = [heading, header, _format_account_rows(connection.get("accounts"))]
     if connection_type == "external":
-        rows.extend(_external_login_lines(connection))
+        rows.extend(external_login_lines(connection))
     return "\n".join(rows)
 
 

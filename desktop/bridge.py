@@ -36,6 +36,7 @@ from desktop.system_actions import DesktopSystemActions
 from desktop.wakeword.engine import MAX_CUSTOM_WAKEWORD_MODEL_BYTES, WakewordModelError
 
 if TYPE_CHECKING:
+    from desktop.access import ServerAccess
     from desktop.connection_types import PreparedConnection
     from desktop.dictation.controller import DictationController
     from desktop.execution import ComputerSharing
@@ -186,6 +187,7 @@ class DesktopBridge:
         permissions: PagePermissions | None = None,
         computer_sharing: ComputerSharing | None = None,
         confirm: Callable[[str, str], bool] | None = None,
+        claude_code_access: ServerAccess | None = None,
     ) -> None:
         self._voice = voice
         # Without a way to ask, another server's page is refused what needs asking.
@@ -201,6 +203,7 @@ class DesktopBridge:
         self._zoom = zoom
         self._taskbar_badge = taskbar_badge
         self._computer_sharing = computer_sharing
+        self._claude_code_access = claude_code_access
         # The native dialog for choices that stop local work.
         self._confirm = confirm
         # Remote HTTP origins WebView2 treats as secure for this process. A
@@ -233,7 +236,22 @@ class DesktopBridge:
             # the window to the connection screen's pairing offer.
             "signIn": self._connection is not None,
             "computerSharing": self._computer_sharing is not None,
+            "claudeCodeLogin": (
+                origin is not None
+                and self._claude_code_access is not None
+                and self._claude_code_access.can_start_claude_code_login(origin)
+            ),
         }
+
+    def startClaudeCodeLogin(self) -> dict[str, bool]:  # noqa: N802
+        """Start the installation server's interactive Claude Code sign-in."""
+        origin = self._permissions.origin
+        if self._claude_code_access is None or origin is None:
+            raise BridgeError("claude_code_login_unavailable")
+        self._claude_code_access.start_claude_code_login(
+            origin, document_is_current=lambda: self._permissions.origin == origin
+        )
+        return {"started": True}
 
     def getComputerSharing(self) -> dict[str, Any]:  # noqa: N802
         """Describe this Desktop's grants to its selected server, without its keys."""

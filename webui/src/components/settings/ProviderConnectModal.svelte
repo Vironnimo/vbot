@@ -6,9 +6,11 @@
   import Modal from '../ui/Modal.svelte';
   import TextField from '../ui/TextField.svelte';
   import PathField from '../ui/PathField.svelte';
+  import ClaudeCodeLogin from '../ClaudeCodeLogin.svelte';
   import {
     connectProvider as connectProviderRequest,
     disconnectProvider as disconnectProviderRequest,
+    getProviderConnectionStatus,
     setConnectionEnabled,
     setProviderKey,
     updateSettings,
@@ -78,6 +80,7 @@
   let copiedCode = $state(false);
   let providerQuery = $state('');
   let handledAuthEvent = null;
+  let claudeEnrolled = false;
   let closed = false;
   onDestroy(() => {
     closed = true;
@@ -162,6 +165,7 @@
       return t('settings.providers.add.localIntro');
     }
     if (currentStep === 'external') {
+      if (selectedProvider.id === 'claude-agent') return '';
       return t('settings.providers.external.setupHelp', {
         provider: providerName(selectedProvider),
       });
@@ -357,32 +361,64 @@
     }
   }
 
+  async function saveClaudeExecutable() {
+    const previous = selectedProvider.executable_path ?? '';
+    const path = executablePath.trim();
+    if (path === previous) return;
+    saving = true;
+    try {
+      await updateSettings({
+        providers: { claude_agent: { executable_path: path } },
+        base: { providers: { claude_agent: { executable_path: previous } } },
+      });
+      selectedProvider = { ...selectedProvider, executable_path: path };
+    } finally {
+      saving = false;
+    }
+  }
+
+  function finishExternalConnect() {
+    onToast({
+      title: t('settings.providers.device_flow.success_toast', {
+        provider: providerName(selectedProvider),
+      }),
+      variant: 'success',
+    });
+    finishClose();
+  }
+
+  async function checkClaudeConnection({ signal, manual, recheckRejected }) {
+    if (manual) await saveClaudeExecutable();
+    if (closed || signal.aborted) return null;
+    const providerId = selectedProvider.id;
+    const connectionId = getPublicConnectionId(selectedConnection);
+    if (!claudeEnrolled) {
+      const result = await callConnectProvider(
+        providerId,
+        connectionId,
+        DEFAULT_ACCOUNT_ID,
+      );
+      claudeEnrolled = true;
+      if (!closed) await onCompleted();
+      if (result?.connected === true && !closed) finishExternalConnect();
+      return result;
+    }
+    const result = await getProviderConnectionStatus(providerId, connectionId, {
+      signal,
+      recheckRejected,
+    });
+    if (result?.connected === true && !closed) {
+      await onCompleted();
+      if (!closed) finishExternalConnect();
+    }
+    return result;
+  }
+
   async function connectExternalProvider() {
     if (saving) return;
     saving = true;
     errorMessage = '';
     try {
-      if (
-        selectedProvider.id === 'claude-agent' &&
-        executablePath.trim() !== (selectedProvider.executable_path ?? '')
-      ) {
-        await updateSettings({
-          providers: {
-            claude_agent: { executable_path: executablePath.trim() },
-          },
-          base: {
-            providers: {
-              claude_agent: {
-                executable_path: selectedProvider.executable_path ?? '',
-              },
-            },
-          },
-        });
-        selectedProvider = {
-          ...selectedProvider,
-          executable_path: executablePath.trim(),
-        };
-      }
       const result = await callConnectProvider(
         selectedProvider.id,
         getPublicConnectionId(selectedConnection),
@@ -394,13 +430,7 @@
         errorMessage = describeExternalStatus(selectedProvider, result?.status);
         return;
       }
-      onToast({
-        title: t('settings.providers.device_flow.success_toast', {
-          provider: providerName(selectedProvider),
-        }),
-        variant: 'success',
-      });
-      finishClose();
+      finishExternalConnect();
     } catch (error) {
       if (!closed) errorMessage = error.message;
     } finally {
@@ -750,8 +780,13 @@
               />
             {/snippet}
           </FormField>
-        {/if}
-        {#if selectedConnection.setup_command}
+          <ClaudeCodeLogin
+            setup
+            auth={selectedConnection.external_auth}
+            beforeLaunch={saveClaudeExecutable}
+            checkConnection={checkClaudeConnection}
+          />
+        {:else if selectedConnection.setup_command}
           <code class="device-flow-code"
             >{selectedConnection.setup_command}</code
           >
@@ -867,7 +902,7 @@
             ? t('common.saving')
             : t('settings.providers.add.localSubmit')}
         </Button>
-      {:else if step === 'external'}
+      {:else if step === 'external' && selectedProvider.id !== 'claude-agent'}
         <Button
           variant="primary"
           disabled={saving}

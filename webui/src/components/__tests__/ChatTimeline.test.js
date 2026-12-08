@@ -196,6 +196,41 @@ describe('ChatTimeline messages', () => {
     expect(errorMessage.textContent).toContain('Provider rate limit exceeded');
   });
 
+  it('offers the right recovery action on Claude Code errors', () => {
+    const onChooseModel = vi.fn();
+    const onClaudeCodeLogin = vi.fn();
+    timeline.render(
+      sessionWithMessages(
+        [
+          'claude_agent_permission_denied',
+          'claude_agent_model_unavailable',
+          'claude_agent_login_required',
+        ].map((kind) => ({
+          id: kind,
+          role: 'error',
+          error_kind: kind,
+          content: 'English server message',
+          timestamp: '2026-05-10T12:00:00Z',
+        })),
+      ),
+      { onChooseModel, onClaudeCodeLogin },
+    );
+
+    const [permission, model, login] = document.querySelectorAll('.msg.error');
+    expect(permission.textContent).toContain(
+      t('chat.claudeCodePermissionDenied'),
+    );
+    expect(permission.querySelectorAll('button')).toHaveLength(0);
+    const choose = model.querySelector('button');
+    const signIn = login.querySelector('button');
+    expect(choose.textContent.trim()).toBe(t('chat.chooseAnotherModel'));
+    expect(signIn.textContent.trim()).toBe(t('claudeCodeLogin.open'));
+    choose.click();
+    signIn.click();
+    expect(onChooseModel).toHaveBeenCalledOnce();
+    expect(onClaudeCodeLogin).toHaveBeenCalledOnce();
+  });
+
   // Each separator is marked by whether it reads Today.
   it.each([
     ['single-day', ['2026-05-10T09:00:00', '2026-05-10T09:01:00'], []],

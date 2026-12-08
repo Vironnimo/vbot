@@ -301,6 +301,8 @@ def model_fallback_scope(
         return None
     if isinstance(error, ProviderAuthError | ProviderUsageLimitError):
         return "connection"
+    if error.fallback_scope is not None:
+        return error.fallback_scope
     if error.retryable or getattr(error, "status_code", None) == 404:
         return "route"
     message = str(error).lower()
@@ -689,6 +691,9 @@ class StreamingAccumulator:
                 return []
             case "usage":
                 self._add_usage(delta)
+                return []
+            case "usage_limit_warning" | "provider_retry":
+                # Only Chat has an interactive Run to present this progress.
                 return []
             case "finish":
                 self._add_finish(delta)
@@ -1251,6 +1256,7 @@ async def iter_with_chunk_timeout(
     OpenAI-compatible gateways may buffer a complete Tool Call while sending SSE
     comments, so those comments prove the request is alive without pretending
     the Model produced a delta.
+    A Provider-owned retry pauses the stall windows during its announced backoff.
     An optional monotonic deadline bounds recovery regardless of fresh deltas.
     """
     if timeout_seconds is None and progress_timeout_seconds is None and deadline is None:
@@ -1262,12 +1268,16 @@ async def iter_with_chunk_timeout(
         return
     iterator = source.__aiter__()
     progress_remaining = progress_timeout_seconds
+    provider_backoff_until = 0.0
     timer = _StreamReadTimer()
     try:
         while True:
             started = time.monotonic()
             deadline_remaining = None if deadline is None else max(0.0, deadline - started)
-            wait_timeout = _minimum_timeout(timeout_seconds, progress_remaining, deadline_remaining)
+            backoff = max(0.0, provider_backoff_until - started)
+            transport_wait = None if timeout_seconds is None else timeout_seconds + backoff
+            progress_wait = None if progress_remaining is None else progress_remaining + backoff
+            wait_timeout = _minimum_timeout(transport_wait, progress_wait, deadline_remaining)
             try:
                 assert wait_timeout is not None
                 chunk = await timer.read(iterator, wait_timeout)
@@ -1285,7 +1295,7 @@ async def iter_with_chunk_timeout(
                     raise StreamingProgressTimeoutError(
                         "Model recovery time budget exhausted"
                     ) from exc
-                if progress_remaining is not None and wait_timeout == progress_remaining:
+                if progress_wait is not None and wait_timeout == progress_wait:
                     raise StreamingProgressTimeoutError(
                         "provider connection stayed alive but produced no Model delta for "
                         f"{progress_timeout_seconds:g} seconds"
@@ -1296,9 +1306,15 @@ async def iter_with_chunk_timeout(
                 raise StreamingChunkTimeoutError(
                     f"provider stream stalled for {active_stall_seconds or 0.0:g} seconds"
                 ) from exc
-            if progress_remaining is not None and chunk.get("type") == "heartbeat":
-                progress_remaining = max(0.0, progress_remaining - (time.monotonic() - started))
+            if chunk.get("type") == "provider_retry":
+                provider_backoff_until = time.monotonic() + chunk.get("delay_seconds", 0)
+                progress_remaining = progress_timeout_seconds
+            elif chunk.get("type") in ("heartbeat", "usage_limit_warning"):
+                if progress_remaining is not None:
+                    active_wait = time.monotonic() - max(started, provider_backoff_until)
+                    progress_remaining = max(0.0, progress_remaining - max(0.0, active_wait))
             else:
+                provider_backoff_until = 0.0
                 progress_remaining = progress_timeout_seconds
             yield chunk
     except asyncio.CancelledError, GeneratorExit:

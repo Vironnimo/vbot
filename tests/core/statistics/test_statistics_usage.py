@@ -736,6 +736,58 @@ async def test_billing_preserves_provider_estimates_list_prices_and_allowance(
     assert costs["byok/m"] == byok
 
 
+@pytest.mark.asyncio
+async def test_claude_billing_evidence_survives_the_ledger_and_statistics(
+    statistics: StatisticsFactory, ledger: UsageRecorder
+) -> None:
+    included = {"source": "provider", "amount_usd": 0.0, "billing_source": "subscription"}
+    extra = {
+        "source": "unknown",
+        "amount_usd": None,
+        "reason": "missing_billing",
+        "billing_source": "extra_usage",
+    }
+    estimate = {
+        "source": "provider",
+        "amount_usd": 0.15,
+        "estimated": True,
+        "billing_source": "extra_usage",
+    }
+    for model, evidence in (
+        ("included", {"cost": included}),
+        ("extra", {"cost": extra}),
+        ("estimated", {"cost": estimate}),
+        ("legacy", {"reported_cost_usd": 0.0}),
+        ("unknown", {}),
+    ):
+        await _call(
+            ledger,
+            {"input_tokens": 10, "output_tokens": 2, **evidence},
+            model=f"claude-agent/{model}",
+        )
+    await _call(ledger, {"reported_cost_usd": 0.0}, model="other/model")
+    usage = _usage(statistics(usage_recorder=ledger, clock=_clock))
+    totals = usage["totals"]
+    assert totals["cost_usd"] == totals["estimated_cost_usd"] == 0.15
+    assert totals["reported_calls"] == totals["included_calls"] == totals["estimated_calls"] == 1
+    assert totals["unpriced_calls"] == 3
+    costs = {row["model"]: row["cost"] for row in usage["recent_calls"]}
+    assert costs["claude-agent/included"] == included
+    assert costs["claude-agent/extra"] == extra
+    assert costs["claude-agent/estimated"] == estimate
+    assert (
+        costs["claude-agent/legacy"]
+        == costs["claude-agent/unknown"]
+        == {
+            "source": "unknown",
+            "amount_usd": None,
+            "reason": "missing_billing",
+            "billing_source": "subscription_unknown",
+        }
+    )
+    assert costs["other/model"] == {"source": "provider", "amount_usd": 0.0}
+
+
 def test_costs_preserve_saved_prices_and_reprice_retrospective_calls(
     manager: ChatSessionManager, statistics: StatisticsFactory, ledger: UsageRecorder
 ) -> None:

@@ -5,20 +5,24 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-import os
 import re
 import sys
-import threading
-import unicodedata
 import uuid
-from collections.abc import AsyncGenerator, AsyncIterator, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from core.providers._claude_agent_auth import (
+    AUTH_CHECK_FAILED_MESSAGE,
+    AUTH_STATUS_POOL,
+    read_cli_version,
+    read_login_status,
+)
 from core.providers._claude_agent_sdk import (
     SDK_POOL,
     SUBSCRIPTION_REQUIRED_MESSAGE,
+    SUBSCRIPTION_UNCONFIRMED_MESSAGE,
     PendingTools,
     abort_client,
     executable,
@@ -29,6 +33,7 @@ from core.providers._claude_agent_sdk import (
 from core.providers._claude_agent_wire import (
     JsonObject,
     Restore,
+    ResultCost,
     StreamState,
     kind,
     prompt_content,
@@ -37,12 +42,12 @@ from core.providers._claude_agent_wire import (
     transcript,
 )
 from core.providers._native_agent_wire import Conversation, history
-from core.providers.errors import ProviderAuthError, ProviderError
+from core.providers.errors import ClaudeAgentLoginRequiredError, ProviderAuthError, ProviderError
 from core.storage import TemporaryFileLease, TemporaryFileManager
 from core.utils.logging import get_logger
 from core.utils.owner_only import restrict_to_owner
 from core.utils.retry import stream_packet_received
-from core.utils.workers import finish_despite_cancel, settle_before_cancelling
+from core.utils.workers import SharedRefresh, finish_despite_cancel, settle_before_cancelling
 
 IDLE_SECONDS = 300.0
 STARTUP_SECONDS = 30.0
@@ -54,18 +59,10 @@ CAPACITY_WAIT_SECONDS = 30.0
 USAGE_PROBE_SECONDS = 60.0
 #: Claude Code's moving alias for its smallest Model; it resolves to the current one.
 USAGE_PROBE_MODEL = "haiku"
-#: A restored process that ends in Tool Results continues its Run without a prompt.
-CONTINUE_RUN_ENV = "CLAUDE_CODE_RESUME_INTERRUPTED_TURN"
-#: The bound for Claude Code to begin continuing a restored Run.
-CONTINUE_SECONDS = 30.0
 #: The bound for confirming that Claude Code loaded a restored transcript.
 RESTORE_CHECK_SECONDS = 10.0
 #: The first Claude Code version that reports its loaded Context.
 CONTEXT_USAGE_VERSION = (2, 1, 257)
-
-# Transcripts written but not yet loaded; other files in vBot's project folder are leftovers.
-_TRANSCRIPTS: set[Path] = set()
-_TRANSCRIPTS_LOCK = threading.Lock()
 
 _LOGGER = get_logger("providers.claude_agent")
 
@@ -96,22 +93,15 @@ class NativeSession:
         self._temporary_files = temporary_files
         self._prompt_file: TemporaryFileLease | None = None
         self._restore = restore if restore is not None and restore.transcript else None
-        self._transcript: Path | None = None
-        self._project_key: Callable[[str], str] | None = getattr(
-            sdk, "project_key_for_directory", None
-        )
-        if self._restore is not None:
-            if temporary_files is None or self._project_key is None:
-                raise ProviderError(
-                    "Claude Agent cannot restore a conversation without its private files.",
-                    retryable=False,
-                )
-            # Claude Code resumes the transcript under this id without persisting it again.
-            client_options.resume = str(uuid.uuid4())
-            if self._restore.prompt is None:
-                client_options.env = {**client_options.env, CONTINUE_RUN_ENV: "1"}
+        self._transcript: TemporaryFileLease | None = None
+        if self._restore is not None and temporary_files is None:
+            raise ProviderError(
+                "Claude Agent cannot restore a conversation without its private files.",
+                retryable=False,
+            )
         self._observe_usage = observe_usage
         self._process_error = getattr(sdk, "ProcessError", ())
+        self._result_error = getattr(sdk, "ResultError", ())
         self._visible_output = False
         self._native_failure = False
         self.client = sdk.ClaudeSDKClient(options=client_options)
@@ -119,11 +109,7 @@ class NativeSession:
         self.events: asyncio.Queue[JsonObject | Exception] = asyncio.Queue()
         self.ready: asyncio.Future[JsonObject] = asyncio.get_running_loop().create_future()
         self.turn_done = asyncio.Event()
-        if self.continues_run:
-            # Claude Code starts the continued turn itself as soon as it loads.
-            self.turn_done.clear()
-        else:
-            self.turn_done.set()
+        self.turn_done.set()
         self.closed = False
         self.info: JsonObject = {}
         self.version = ""
@@ -157,12 +143,17 @@ class NativeSession:
             initialized = await self.client.get_server_info()
             # Claude Code reads the transcript before it answers initialization.
             await SDK_POOL.run(self._forget_transcript)
-            self.version = str((initialized or {}).get("claude_code_version", ""))
-            self.info = login_info(initialized)
+            info = initialized if isinstance(initialized, dict) else {}
+            self.version = str(info.get("claude_code_version") or "")
+            if not self.version and (path := self._options.cli_path):
+                self.version = await AUTH_STATUS_POOL.run(read_cli_version, str(path))
+            self.info = login_info({**info, "claude_code_version": self.version})
             self.ready.set_result(self.info)
             async for value in self.client.receive_messages():
                 message = record(value)
-                if kind(message) == "assistant" and message.get("error"):
+                if (kind(message) == "assistant" and message.get("error")) or (
+                    kind(message) == "system" and message.get("subtype") == "api_retry"
+                ):
                     self._native_failure = True
                 if kind(message) == "assistant" and not message.get("error"):
                     self._visible_output |= bool(message.get("message", message).get("content"))
@@ -188,10 +179,18 @@ class NativeSession:
             # SDK errors can contain request text or credentials; expose only this boundary.
             # Native failure diagnostics already own recovery, even when the
             # CLI dies before publishing its terminal Result.
+            restore_rejected = (
+                self._restore is not None
+                and not self.ready.done()
+                and isinstance(error, self._result_error)
+            )
             failure = ProviderError(
-                "Claude Code's local process stopped unexpectedly.",
+                "Claude Code did not load the restored conversation."
+                if restore_rejected
+                else "Claude Code's local process stopped unexpectedly.",
                 retryable=(
                     isinstance(error, self._process_error)
+                    and not restore_rejected
                     and not self._visible_output
                     and not self._native_failure
                 ),
@@ -242,51 +241,33 @@ class NativeSession:
         if self._restore is not None:
             self._write_transcript(directory)
 
-    @property
-    def continues_run(self) -> bool:
-        return self._restore is not None and self._restore.prompt is None
-
     def _write_transcript(self, directory: Path) -> None:
-        assert self._restore is not None and self._project_key is not None
-        configured = self._options.env.get("CLAUDE_CONFIG_DIR") or os.environ.get(
-            "CLAUDE_CONFIG_DIR"
+        assert self._restore is not None and self._temporary_files is not None
+        lease = self._temporary_files.create("providers", ".jsonl")
+        self._transcript = lease
+        restrict_to_owner(lease.path)
+        lease.path.write_text(
+            transcript(
+                self._restore.transcript,
+                session_id=str(uuid.uuid4()),
+                cwd=str(directory),
+                model=str(self._options.model or ""),
+            ),
+            encoding="utf-8",
+            newline="\n",
         )
-        home = Path(unicodedata.normalize("NFC", configured or str(Path.home() / ".claude")))
-        # Claude Code derives this folder from its working directory, which only vBot uses.
-        project = home / "projects" / self._project_key(str(directory))
-        project.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if sys.platform == "win32":
-            restrict_to_owner(project)
-        else:
-            project.chmod(0o700)
-        session_id = str(self._options.resume)
-        path = project / f"{session_id}.jsonl"
-        content = transcript(
-            self._restore.transcript,
-            session_id=session_id,
-            cwd=str(directory),
-            model=str(self._options.model or ""),
+        # A transcript path keeps Claude Code on its native credential store.
+        # On Windows the SDK's --resume guard blocks some valid absolute paths.
+        # The generated name is safe relative to the controlled working directory.
+        self._options.resume = (
+            f"../{lease.path.name}" if sys.platform == "win32" else str(lease.path.absolute())
         )
-        with _TRANSCRIPTS_LOCK:
-            for leftover in project.glob("*.jsonl"):
-                if leftover not in _TRANSCRIPTS:
-                    leftover.unlink(missing_ok=True)
-            _TRANSCRIPTS.add(path)
-            self._transcript = path
-        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        try:
-            restrict_to_owner(path)
-            with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n", closefd=False) as file:
-                file.write(content)
-        finally:
-            os.close(descriptor)
 
     def _forget_transcript(self) -> None:
-        with _TRANSCRIPTS_LOCK:
-            path, self._transcript = self._transcript, None
-            if path is not None:
-                _TRANSCRIPTS.discard(path)
-                path.unlink(missing_ok=True)
+        if self._transcript is not None:
+            self._transcript.finish()
+            self._transcript.path.unlink(missing_ok=True)
+            self._transcript = None
 
     def _cleanup_files(self) -> None:
         try:
@@ -308,10 +289,16 @@ class NativeSession:
             ) from error
         if not info["connected"]:
             await self.stop()
+            if info.get("status") == "logged_out":
+                raise ClaudeAgentLoginRequiredError()
             raise ProviderAuthError(
                 info.get("message", "Run `claude auth login` on the vBot server.")
             )
-        if self._restore is not None and not await self._loaded_restore():
+        if (
+            info.get("subscription") is True
+            and self._restore is not None
+            and not await self._loaded_restore()
+        ):
             await self.stop()
             raise ProviderError(
                 "Claude Code did not load the restored conversation.", retryable=False
@@ -337,6 +324,14 @@ class NativeSession:
             and (category.get("id") == "messages" or category.get("name") == "Messages")
         ]
         return not tokens or not all(value == 0 for value in tokens)
+
+    async def has_current_subscription(
+        self, probe_login: Callable[[str], Awaitable[JsonObject]]
+    ) -> bool:
+        # SDK get_server_info() caches the account from initialization. The
+        # native process can change its credential source before another step.
+        status = await probe_login(str(self._options.cli_path))
+        return status["status"] == "logged_in" and status.get("subscription_source") is True
 
     async def send(self, blocks: list[JsonObject], *, priority: bool = False) -> None:
         if self.closed:
@@ -408,6 +403,7 @@ class Entry:
     signature: str = ""
     history: list[JsonObject] = field(default_factory=list)
     pending_ids: tuple[str, ...] = ()
+    result_cost: ResultCost | None = None
     idle: asyncio.TimerHandle | None = None
     requests: int = 0
 
@@ -422,7 +418,8 @@ class ClaudeAgentSessions:
         temporary_files: TemporaryFileManager | None = None,
         executable_path: Callable[[], str | None] | None = None,
         observe_usage: Callable[[JsonObject], None] | None = None,
-        on_auth_error: Callable[[], None] | None = None,
+        on_auth_error: Callable[[bool], None] | None = None,
+        on_auth_success: Callable[[], None] | None = None,
     ) -> None:
         self._entries: dict[Conversation, Entry] = {}
         self._temporary: set[NativeSession] = set()
@@ -454,10 +451,13 @@ class ClaudeAgentSessions:
         else:
             self._factory = native_factory
         self._executable_path = executable_path
+        self._login_checks: dict[str, SharedRefresh[JsonObject]] = {}
         self._on_auth_error = on_auth_error
+        self._on_auth_success = on_auth_success
         self._admission = asyncio.Lock()
         self._capacity_changed = asyncio.Event()
         self._epoch = 0
+        self._auth_error_epoch = 0
         self._closed = False
 
     def _executable(self) -> str:
@@ -465,7 +465,24 @@ class ClaudeAgentSessions:
             return executable()
         return executable(self._executable_path())
 
-    async def probe(self) -> JsonObject:
+    async def probe_login(self) -> JsonObject:
+        try:
+            path = await SDK_POOL.run(self._executable)
+        except ProviderAuthError as error:
+            return {"status": "missing", "message": str(error)}
+        except OSError:
+            return {"status": "check_failed", "message": AUTH_CHECK_FAILED_MESSAGE}
+        return await self._refresh_login_status(path)
+
+    async def _refresh_login_status(self, path: str) -> JsonObject:
+        check = self._login_checks.get(path)
+        if check is None:
+            check = self._login_checks[path] = SharedRefresh(
+                lambda: AUTH_STATUS_POOL.run(read_login_status, path), name="claude-auth-status"
+            )
+        return await check.run()
+
+    async def probe(self, *, check_context: bool = True) -> JsonObject:
         epoch = self._epoch
         try:
             if self._closed:
@@ -484,7 +501,12 @@ class ClaudeAgentSessions:
                 async with asyncio.timeout(STARTUP_SECONDS):
                     info = await asyncio.shield(native.ready)
                 match = re.match(r"^(\d+)\.(\d+)\.(\d+)", native.version)
-                if info["connected"] and match and tuple(map(int, match.groups())) >= (2, 1, 257):
+                if (
+                    check_context
+                    and info.get("subscription") is True
+                    and match
+                    and tuple(map(int, match.groups())) >= (2, 1, 257)
+                ):
                     try:
                         async with asyncio.timeout(CONTEXT_DISCOVERY_SECONDS):
                             for model in info["models"]:
@@ -624,7 +646,9 @@ class ClaudeAgentSessions:
         async with self._admit(conversation) as entry:
             parked = False
             complete = False
-            continuing = False
+            fresh_native_turn = False
+            prior_result_cost = None
+            auth_epoch = self._auth_error_epoch
             try:
                 current = await SDK_POOL.run(history, messages)
                 signature = await SDK_POOL.run(
@@ -647,7 +671,12 @@ class ClaudeAgentSessions:
                             "Claude Agent received no new conversation input.", retryable=False
                         )
                     # Input the live process cannot take as its next turn restores instead.
-                    if not await self._continue_live(entry, missing, epoch):
+                    previous = entry.result_cost if not entry.pending_ids else None
+                    entry.result_cost = None
+                    auth_epoch = self._auth_error_epoch
+                    if await self._continue_live(entry, missing, epoch):
+                        prior_result_cost = previous
+                    else:
                         await self._stop_entry(entry)
                 if entry.session is None:
                     pending = PendingTools(tools)
@@ -687,7 +716,16 @@ class ClaudeAgentSessions:
                         restore=plan,
                     )
                     self._temporary.add(entry.session)
-                    info = await entry.session.start()
+                    try:
+                        info = await entry.session.start()
+                    except ClaudeAgentLoginRequiredError:
+                        login = await self._refresh_login_status(path)
+                        if (
+                            login["status"] == "logged_in"
+                            and login.get("subscription_source") is None
+                        ):
+                            raise ProviderAuthError(SUBSCRIPTION_UNCONFIRMED_MESSAGE) from None
+                        raise
                     if info.get("subscription") is not True:
                         raise ProviderAuthError(info.get("message", SUBSCRIPTION_REQUIRED_MESSAGE))
                     entry.signature = signature
@@ -697,26 +735,18 @@ class ClaudeAgentSessions:
                         raise ProviderError(
                             "Claude Agent was closed during startup.", retryable=False
                         )
-                    if plan.prompt is not None:
-                        await entry.session.send(plan.prompt)
-                    else:
-                        continuing = True
+                    auth_epoch = self._auth_error_epoch
+                    await entry.session.send(plan.prompt)
+                    fresh_native_turn = not plan.transcript
                 native = entry.session
                 state = StreamState(
-                    native.pending.names, subscription=bool(native.info.get("subscription"))
+                    native.pending.names,
+                    subscription=native.info.get("subscription") is True,
+                    fresh_native_turn=fresh_native_turn,
+                    prior_result_cost=prior_result_cost,
                 )
                 while True:
-                    if continuing:
-                        try:
-                            async with asyncio.timeout(CONTINUE_SECONDS):
-                                native_message = await native.events.get()
-                        except TimeoutError as error:
-                            raise ProviderError(
-                                "Claude Code did not continue the restored Run.", retryable=False
-                            ) from error
-                        continuing = False
-                    else:
-                        native_message = await native.events.get()
+                    native_message = await native.events.get()
                     stream_packet_received()
                     if isinstance(native_message, Exception):
                         raise native_message
@@ -750,26 +780,38 @@ class ClaudeAgentSessions:
                             entry.history = current + [state.assistant()]
                             parked = True
                             complete = True
+                            self._confirm_auth(auth_epoch)
                         for delta in deltas:
                             yield delta
                         return
                     if kind(native_message) == "result":
                         # Consumers can close at finish: publish settled state before yielding it.
                         entry.history = current + [state.assistant()]
+                        entry.result_cost = state.result_cost
                         complete = True
+                        self._confirm_auth(auth_epoch)
                     for delta in deltas:
                         yield delta
                     if kind(native_message) == "result":
                         return
             except ProviderAuthError:
+                failed = entry.session
+                verified = failed is not None and failed.info.get("subscription") is True
+                if verified:
+                    self._auth_error_epoch += 1
                 if self._on_auth_error is not None:
-                    self._on_auth_error()
+                    self._on_auth_error(verified)
                 raise
             finally:
                 if not complete or conversation is None:
                     await finish_despite_cancel(self._stop_entry(entry))
                 elif not parked and conversation is not None:
                     self._arm_idle(conversation, entry)
+
+    def _confirm_auth(self, auth_epoch: int) -> None:
+        # A concurrent Step can finish after a newer rejection while using its old login.
+        if self._auth_error_epoch == auth_epoch and self._on_auth_success is not None:
+            self._on_auth_success()
 
     async def _continue_live(self, entry: Entry, missing: list[JsonObject], epoch: int) -> bool:
         """Hand new canonical input to the live process; False when only a restore fits."""
@@ -783,6 +825,10 @@ class ClaudeAgentSessions:
                 raise ProviderError(
                     "Claude Agent received no new conversation input.", retryable=False
                 )
+            if not await native.has_current_subscription(self._refresh_login_status):
+                return False
+            if epoch != self._epoch:
+                raise ProviderError("Claude Agent was closed before sending.", retryable=False)
             await native.send(content)
             return True
         results: dict[str, JsonObject] = {}
@@ -805,6 +851,8 @@ class ClaudeAgentSessions:
         release_results = await native.pending.prepare_results(
             [results[call_id] for call_id in entry.pending_ids]
         )
+        if not await native.has_current_subscription(self._refresh_login_status):
+            return False
         if epoch != self._epoch:
             raise ProviderError(
                 "Claude Agent was closed during Tool continuation.", retryable=False
@@ -892,6 +940,7 @@ class ClaudeAgentSessions:
         native, entry.session = entry.session, None
         entry.history = []
         entry.pending_ids = ()
+        entry.result_cost = None
         if native:
             await self._stop_native(native)
 

@@ -175,7 +175,9 @@ class Totals:
     @property
     def cost_usd(self) -> float | None:
         return cost_usd(
-            self["calls"], self["reported_calls"] + self["estimated_calls"], self.cost_nusd
+            self["calls"],
+            self["reported_calls"] + self["estimated_calls"] + self["included_calls"],
+            self.cost_nusd,
         )
 
     def json(self) -> JsonObject:
@@ -197,6 +199,7 @@ class Totals:
                 for field, amount, count in _COST_FIELDS
             },
             "reported_calls": self["reported_calls"],
+            **({"included_calls": self["included_calls"]} if self["included_calls"] else {}),
             "estimated_calls": estimated_calls,
             "unpriced_calls": self["unpriced_calls"],
             "retrospective_calls": self["retrospective_calls"],

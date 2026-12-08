@@ -12,9 +12,12 @@ from dataclasses import dataclass, fields, is_dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from core.models.pricing import nonnegative_amount
+from core.providers._claude_agent_usage import _WINDOWS
 from core.providers._messages_constants import REASONING_META_CONTENT_BLOCKS
 from core.providers._messages_stream import messages_terminal_outcome
 from core.providers._native_agent_wire import calls
+from core.providers._usage_parsers import _epoch_to_iso
 from core.providers.adapter import (
     canonical_tool_result_is_error,
     tool_result_content_blocks,
@@ -22,7 +25,8 @@ from core.providers.adapter import (
 )
 from core.providers.anthropic_compatible import extract_anthropic_usage
 from core.providers.errors import (
-    ProviderAuthError,
+    ClaudeAgentAccessError,
+    ClaudeAgentLoginRequiredError,
     ProviderContextOverflowError,
     ProviderError,
     ProviderUsageLimitError,
@@ -63,6 +67,7 @@ def kind(value: JsonObject) -> str:
         "StreamEvent": "stream_event",
         "AssistantMessage": "assistant",
         "ResultMessage": "result",
+        "ConversationResetMessage": "conversation_reset",
         "SystemMessage": "system",
         "UserMessage": "user",
         "RateLimitEvent": "rate_limit_event",
@@ -277,12 +282,12 @@ def native_messages(
 class Restore:
     """How a new native process continues canonical history.
 
-    ``prompt`` is the next user input. Without one the history ends in Tool
-    Results, and Claude Code continues the interrupted Run on its own.
+    ``prompt`` is the next user input. An empty block list starts a turn from
+    the Tool Results at the end of the transcript.
     """
 
     transcript: list[JsonObject]
-    prompt: list[JsonObject] | None
+    prompt: list[JsonObject]
 
 
 def restore(
@@ -294,9 +299,13 @@ def restore(
     native = native_messages(messages, tool_name=tool_name, reasoning=reasoning)
     if not native or native[-1]["role"] != "user":
         raise ProviderError("Claude Agent received no new conversation input.", retryable=False)
-    if any(block["type"] == "tool_result" for block in native[-1]["content"]):
-        return Restore(native, None)
-    return Restore(native[:-1], native[-1]["content"])
+    tail = native.pop()["content"]
+    results = [block for block in tail if block["type"] == "tool_result"]
+    if results:
+        # Some CLI versions drop text mixed into the last restored Result
+        # turn. Send that Steer as live input after the Tool Results are loaded.
+        native.append({"role": "user", "content": results})
+    return Restore(native, [block for block in tail if block["type"] != "tool_result"])
 
 
 def transcript(
@@ -360,12 +369,69 @@ def _remember_count(counters: JsonObject, key: str, value: int) -> None:
         counters[key] = max(previous, value)
 
 
+def _http_error_status(value: Any) -> int | None:
+    return value if type(value) is int and 400 <= value <= 599 else None
+
+
+def _result_failed(message: JsonObject) -> bool:
+    return (
+        bool(message.get("is_error"))
+        or message.get("terminal_reason") == "prompt_too_long"
+        or message.get("subtype") != "success"
+        or _http_error_status(message.get("api_error_status")) is not None
+    )
+
+
+def _retry_delta(message: JsonObject) -> JsonObject:
+    info = message.get("data", message)
+    if not isinstance(info, Mapping):
+        return {"type": "provider_retry", "error_kind": "provider_error"}
+    status = _http_error_status(info.get("error_status"))
+    category = info.get("error")
+    if category == "rate_limit" or status == 429:
+        error_kind = "rate_limit"
+    elif category == "overloaded" or status == 529:
+        error_kind = "provider_overloaded"
+    elif isinstance(info.get("no_response"), Mapping) or status in (408, 504):
+        error_kind = "timeout"
+    else:
+        error_kind = "provider_error"
+    delta: JsonObject = {"type": "provider_retry", "error_kind": error_kind}
+    attempt, maximum = info.get("attempt"), info.get("max_retries")
+    if type(attempt) is int and type(maximum) is int and 1 <= attempt <= maximum < 2**53:
+        delta.update(attempt=attempt, max_attempts=maximum)
+    delay = info.get("retry_delay_ms")
+    if type(delay) is int and 0 <= delay < 2**53:
+        delta["delay_seconds"] = delay / 1000
+    return delta
+
+
+@dataclass(frozen=True)
+class ResultCost:
+    """The SDK's cumulative price estimate at a native turn boundary."""
+
+    session_id: str
+    total_usd: float
+
+
 class StreamState:
     """One vBot Model step, even while the native Claude turn spans Tools."""
 
-    def __init__(self, names: Mapping[str, str], *, subscription: bool) -> None:
+    def __init__(
+        self,
+        names: Mapping[str, str],
+        *,
+        subscription: bool,
+        fresh_native_turn: bool = False,
+        prior_result_cost: ResultCost | None = None,
+    ) -> None:
         self.names = names
         self.subscription = subscription
+        self._fresh_native_turn = fresh_native_turn
+        self._prior_result_cost = prior_result_cost
+        self.result_cost: ResultCost | None = None
+        self._cost_reset = False
+        self._native_retried = False
         self.text = ""
         self.reasoning = ""
         self.calls: list[JsonObject] = []
@@ -375,6 +441,7 @@ class StreamState:
         self.stop_reason: str | None = None
         self.usage: JsonObject = {}
         self._usage_by_message: dict[str, JsonObject] = {}
+        self._overage_observed: set[bool] = set()
         self.error_code: str | None = None
         self.rate_limit: JsonObject = {}
         self._reasoning_blocks: list[JsonObject] = []
@@ -383,7 +450,8 @@ class StreamState:
     def _begin_message(self, message_id: str, parts: list[JsonObject]) -> None:
         self.message_id = message_id
         if message_id not in self._usage_by_message:
-            if self._usage_by_message:
+            self._usage_by_message[message_id] = {}
+            if len(self._usage_by_message) > 1:
                 # The native harness dispatched another API request internally.
                 # Its output may arrive without counters or an observable start.
                 self.usage["last_request_usage"] = {}
@@ -393,7 +461,6 @@ class StreamState:
                 if self._reasoning_blocks:
                     self._reasoning_blocks = []
                     parts.append(self._reasoning_meta())
-            self._usage_by_message[message_id] = {}
 
     def _reasoning_meta(self) -> JsonObject:
         return {
@@ -423,12 +490,7 @@ class StreamState:
                     _remember_count(saved, "thinking_tokens", thinking)
         normalized = extract_anthropic_usage({"usage": counters})
         if normalized is None:
-            if not (
-                self.subscription
-                and any(key in counters for key in ("input_tokens", "output_tokens"))
-            ):
-                return None
-            normalized = {}
+            return None
         if len(self._usage_by_message) > 1:
             # The SDK reports message start on receipt. The dispatch time of this
             # internal Model request is unavailable to the Chat timer.
@@ -447,21 +509,129 @@ class StreamState:
                 values = [item[field] for item in normalized_calls if field in item]
                 if values:
                     set_request_token_sum(normalized, field, values)
-        self.usage = normalized
-        if self.subscription:
-            normalized["reported_cost_usd"] = 0.0
-        return {"type": "usage", **normalized}
+        self.usage = {**normalized, **self._usage_cost()}
+        return {"type": "usage", **self.usage}
+
+    def _usage_cost(self, *, sdk_estimate: Any = None) -> JsonObject:
+        if not self.subscription:
+            return {}
+        if True in self._overage_observed:
+            estimate = nonnegative_amount(sdk_estimate)
+            if self._overage_observed == {True} and estimate:
+                # The SDK computes this from local prices. It never gives us a charge.
+                cost = {
+                    "amount_usd": estimate,
+                    "source": "provider",
+                    "estimated": True,
+                    "billing_source": "extra_usage",
+                }
+            else:
+                cost = {
+                    "amount_usd": None,
+                    "source": "unknown",
+                    "reason": "missing_billing",
+                    "billing_source": "extra_usage",
+                }
+        elif self._overage_observed == {False} and len(self._usage_by_message) == 1:
+            cost = {"amount_usd": 0.0, "source": "provider", "billing_source": "subscription"}
+        else:
+            cost = {
+                "amount_usd": None,
+                "source": "unknown",
+                "reason": "missing_billing",
+                "billing_source": "subscription_unknown",
+            }
+        return {"cost": cost}
 
     def result_usage(self, message: JsonObject) -> JsonObject | None:
-        """A single-call Result can complete counters even when its outcome is an error."""
-        if (
+        """Settle step Usage before the Result succeeds or raises."""
+        self.result_cost = self._result_cost(message)
+        single_call = (
             message.get("parent_tool_use_id") is None
-            and message.get("num_turns") == 1
+            and type(message.get("num_turns")) is int
+            and message["num_turns"] == 1
             and len(self._usage_by_message) <= 1
+        )
+        # A Result counter can complete measured Usage, but cannot prove an API
+        # message was observed before the Result or how many attempts it took.
+        estimate = (
+            self._single_request_estimate()
+            if single_call and self.message_id and len(self._usage_by_message) == 1
+            else None
+        )
+        if single_call:
+            self.update_usage(message.get("usage"))
+        cost = self._usage_cost(sdk_estimate=estimate)
+        if cost:
+            self.usage.update(cost)
+        return {"type": "usage", **self.usage} if self.usage else None
+
+    def _result_cost(self, message: JsonObject) -> ResultCost | None:
+        if not self.subscription or _result_failed(message) or message.get("parent_tool_use_id"):
+            return None
+        session_id = message.get("session_id")
+        total = nonnegative_amount(message.get("total_cost_usd"))
+        if not isinstance(session_id, str) or not session_id or not total:
+            return None
+        previous = self._prior_result_cost
+        if (
+            previous
+            and not self._cost_reset
+            and session_id == previous.session_id
+            and total < previous.total_usd
         ):
-            return self.update_usage(message.get("usage"))
-        # Multi-call Result totals include prior Tool steps.
+            # A decreasing total for the same conversation cannot form either
+            # side of a comparison without an observed reset boundary.
+            return None
+        return ResultCost(session_id, total)
+
+    def _single_request_estimate(self) -> float | None:
+        result = self.result_cost
+        if result is None or self._cost_reset or self._native_retried or self.calls:
+            return None
+        if self._fresh_native_turn:
+            return result.total_usd
+        previous = self._prior_result_cost
+        if previous is not None and previous.session_id == result.session_id:
+            return result.total_usd - previous.total_usd
         return None
+
+    def _emit_cost_change(self, parts: list[JsonObject]) -> None:
+        cost = self._usage_cost()
+        if cost and cost["cost"] != self.usage.get("cost"):
+            self.usage.update(cost)
+            parts.append({"type": "usage", **cost})
+
+    def _consume_rate_limit(self, info: object, parts: list[JsonObject]) -> None:
+        if not isinstance(info, dict):
+            return
+        status = info.get("status")
+        self.rate_limit = info if status == "rejected" else {}
+        if not self.subscription:
+            return
+        raw = info.get("raw")
+        active = (raw if isinstance(raw, dict) else info).get("isUsingOverage")
+        if active is True or (active is False and status in ("allowed", "allowed_warning")):
+            self._overage_observed.add(active)
+            if self._usage_by_message:
+                # The event can follow streamed Usage for the same response.
+                self._emit_cost_change(parts)
+        if status != "allowed_warning":
+            return
+        window = info.get("rate_limit_type") or info.get("rateLimitType")
+        warning: JsonObject = {"type": "usage_limit_warning", "provider": "claude-agent"}
+        if isinstance(window, str) and window in _WINDOWS:
+            warning["window"] = window
+        resets_at = info.get("resets_at")
+        if resets_at is None:
+            resets_at = info.get("resetsAt")
+        if (
+            isinstance(resets_at, int | float)
+            and not isinstance(resets_at, bool)
+            and (reset := _epoch_to_iso(resets_at))
+        ):
+            warning["resets_at"] = reset
+        parts.append(warning)
 
     def consume(self, message: JsonObject) -> list[JsonObject]:
         parts: list[JsonObject] = []
@@ -470,9 +640,16 @@ class StreamState:
             raise ProviderError(
                 "Claude Code emitted an unexpected nested Agent response", retryable=False
             )
+        if message_kind == "system" and message.get("subtype") == "api_retry":
+            self._native_retried = True
+            return [_retry_delta(message)]
+        if message_kind == "conversation_reset":
+            self._cost_reset = True
+            self._overage_observed.clear()
+            if self._usage_by_message:
+                self._emit_cost_change(parts)
         if message_kind == "rate_limit_event":
-            info = message.get("rate_limit_info", {})
-            self.rate_limit = info if info.get("status") == "rejected" else {}
+            self._consume_rate_limit(message.get("rate_limit_info"), parts)
         if message_kind == "stream_event":
             event = message.get("event", {})
             event_type = event.get("type")
@@ -484,6 +661,8 @@ class StreamState:
                 usage = self.update_usage(event.get("message", {}).get("usage"))
                 if usage:
                     parts.append(usage)
+                else:
+                    self._emit_cost_change(parts)
             if event_type == "content_block_delta":
                 delta = event.get("delta", {})
                 if delta.get("type") == "text_delta":
@@ -545,6 +724,8 @@ class StreamState:
             usage = self.update_usage(raw.get("usage"))
             if usage:
                 parts.append(usage)
+            else:
+                self._emit_cost_change(parts)
             for block in raw.get("content", []):
                 block = record(block)
                 block_type = block.get("type")
@@ -583,12 +764,7 @@ class StreamState:
                         }
                     )
         if message_kind == "result":
-            if (
-                message.get("is_error")
-                or message.get("terminal_reason") == "prompt_too_long"
-                or message.get("subtype") != "success"
-                or (message.get("api_error_status") or 0) >= 400
-            ):
+            if _result_failed(message):
                 self.raise_error(message)
             if self.calls:
                 # Older native versions can omit message_stop on a cut stream.
@@ -605,9 +781,14 @@ class StreamState:
         return parts
 
     def raise_error(self, message: JsonObject) -> None:
-        status = message.get("api_error_status")
+        status = _http_error_status(message.get("api_error_status"))
+        error = self._terminal_error(message, status)
+        error.status_code = status
+        raise error
+
+    def _terminal_error(self, message: JsonObject, status: int | None) -> ProviderError:
         if message.get("terminal_reason") == "prompt_too_long":
-            raise ProviderContextOverflowError(
+            return ProviderContextOverflowError(
                 "Claude Code rejected input beyond its Context window."
             )
         if status in {None, 400, 422} and self.error_code in {None, "invalid_request"}:
@@ -617,39 +798,43 @@ class StreamState:
                     detail, classifier=self.error_code
                 ):
                     # Do not forward native errors, which can echo request content.
-                    raise ProviderContextOverflowError(
+                    return ProviderContextOverflowError(
                         "Claude Code rejected input beyond its Context window."
                     )
-        if self.error_code in {"authentication_failed", "authentication_error"} or status in {
-            401,
-            403,
-        }:
-            raise ProviderAuthError(
-                "Claude Code is not signed in. Run `claude auth login` on the vBot server."
-            )
+        if self.error_code == "model_not_found":
+            return ClaudeAgentAccessError("model_unavailable")
+        if self.error_code == "account_on_hold":
+            return ClaudeAgentAccessError("account_on_hold")
+        if self.error_code == "oauth_org_not_allowed":
+            return ClaudeAgentAccessError("permission_denied")
+        if self.error_code == "billing_error" or status == 402:
+            return ClaudeAgentAccessError("billing_error")
+        if status == 403 or self.error_code in ("permission_error", "permission_denied"):
+            return ClaudeAgentAccessError("permission_denied")
+        if status == 401 or self.error_code in ("authentication_failed", "authentication_error"):
+            return ClaudeAgentLoginRequiredError()
+        if status == 404:
+            return ClaudeAgentAccessError("model_unavailable")
         if self.error_code == "rate_limit" or status == 429:
             reset = self.rate_limit.get("resets_at", self.rate_limit.get("resetsAt"))
             timestamp = None
             if isinstance(reset, (int, float)) and not isinstance(reset, bool):
                 with contextlib.suppress(OverflowError, OSError, ValueError):
                     timestamp = datetime.fromtimestamp(reset, UTC)
-            raise ProviderUsageLimitError(
+            return ProviderUsageLimitError(
                 "Claude Code's usage limit is reached.", resets_at=timestamp
             )
-        if self.error_code == "billing_error":
-            raise ProviderError(
-                "Claude Code could not authorize usage. "
-                "Check your Claude plan and extra-usage settings.",
+        if status is not None and status >= 500:
+            return ProviderError(
+                f"Anthropic returned HTTP {status}. Try again in a few minutes.",
                 retryable=False,
             )
-        if isinstance(status, int) and status >= 500:
-            raise ProviderError(
-                f"Anthropic returned HTTP {status} after Claude Code exhausted its retries.",
+        if self.error_code in ("server_error", "overloaded"):
+            return ProviderError(
+                "Claude Code encountered a service error. Try again in a few minutes.",
                 retryable=False,
             )
-        raise ProviderError(
-            "Claude Code could not complete the request after its own recovery.", retryable=False
-        )
+        return ProviderError("Claude Code could not complete the request.", retryable=False)
 
     def assistant(self) -> JsonObject:
         return {"role": "assistant", "content": self.text, "tool_calls": copy.deepcopy(self.calls)}

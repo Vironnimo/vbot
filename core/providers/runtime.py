@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import threading
 import time
 from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Mapping
@@ -15,7 +16,13 @@ from weakref import WeakValueDictionary
 from core.debug import DebugTraceStore, ProviderDebugRecorder
 from core.models.models import Model, ModelRegistry
 from core.providers import _catalog_refresh
-from core.providers._claude_agent_sdk import SUBSCRIPTION_REQUIRED_MESSAGE
+from core.providers._claude_agent_auth import login_command
+from core.providers._claude_agent_sdk import (
+    SDK_POOL,
+    SUBSCRIPTION_REQUIRED_MESSAGE,
+    SUBSCRIPTION_UNCONFIRMED_MESSAGE,
+    executable,
+)
 from core.providers._claude_agent_sessions import ClaudeAgentSessions
 from core.providers._claude_agent_usage import ClaudeAgentUsage
 from core.providers._responses_websocket import ResponsesTransports, responses_conversation_id
@@ -66,7 +73,7 @@ from core.settings.settings import effective_timezone_name
 from core.storage import StorageManager
 from core.utils.errors import ConfigError, StorageError
 from core.utils.logging import get_logger
-from core.utils.timestamps import named_timezone
+from core.utils.timestamps import named_timezone, parse_timestamp
 from core.utils.workers import cancel_and_wait, settle_before_cancelling
 
 _LOGGER = get_logger("providers.runtime")
@@ -103,6 +110,9 @@ class ProviderRuntime:
         self._catalog_refresh_closed = False
         self._external_catalog_task: asyncio.Task[None] | None = None
         self._external_refresh_at: dict[str, float] = {}
+        self._external_login_checked_at: dict[str, float] = {}
+        self._external_recheck_tasks: dict[str, asyncio.Task[None]] = {}
+        self._external_status_changed_callbacks: list[Callable[[], None]] = []
         self._account_catalog_locks: WeakValueDictionary[Account, asyncio.Lock] = (
             WeakValueDictionary()
         )
@@ -167,8 +177,7 @@ class ProviderRuntime:
             self._retired_claude_sessions.add(self._claude_sessions)
             self._claude_configured_path = self._claude_executable_path()
             self._claude_sessions = self._new_claude_sessions()
-            self._external_status.clear()
-            self._external_refresh_at.clear()
+            self._forget_external_status()
             self._account_catalog_at.clear()
             self._forget_claude_usage()
             self.retire_http_transports()
@@ -185,20 +194,29 @@ class ProviderRuntime:
             ]
         )
 
+    async def claude_code_login_executable(self) -> str:
+        """Resolve the same server-side program that the Provider uses."""
+        return await SDK_POOL.run(lambda: executable(self._claude_executable_path()))
+
     def _new_claude_sessions(self) -> ClaudeAgentSessions:
         def observe(info: dict[str, Any]) -> None:
             if sessions is self._claude_sessions and not self._catalog_refresh_closed:
                 self._claude_usage.observe(info)
 
-        def auth_failed() -> None:
+        def auth_failed(verified: bool) -> None:
             if sessions is self._claude_sessions:
-                self._native_auth_failed()
+                self._native_auth_failed(verified=verified)
+
+        def auth_succeeded() -> None:
+            if sessions is self._claude_sessions:
+                self._native_auth_succeeded()
 
         sessions = ClaudeAgentSessions(
             temporary_files=self._storage.temporary_files,
             executable_path=self._claude_executable_path,
             observe_usage=observe,
             on_auth_error=auth_failed,
+            on_auth_success=auth_succeeded,
         )
         return sessions
 
@@ -242,29 +260,65 @@ class ProviderRuntime:
             return
         self._claude_configured_path = configured_path
         previous, self._claude_sessions = self._claude_sessions, self._new_claude_sessions()
-        self._external_status.clear()
-        self._external_refresh_at.clear()
+        self._forget_external_status()
         self._forget_claude_usage()
         await previous.aclose()
+        for provider_id, provider, connection in self._auto_refresh_targets():
+            if provider.adapter == "claude_agent" and connection.type == "external":
+                self._start_external_recheck(provider_id, f"{provider_id}:{connection.id}")
 
-    def _native_auth_failed(self) -> None:
-        self._claude_usage.clear()
+    def _native_auth_failed(self, *, verified: bool) -> None:
         if self._catalog_refresh_closed:
             return
+        self._claude_usage.clear()
         for provider_id, provider, connection in self._auto_refresh_targets():
             if provider.adapter != "claude_agent" or connection.type != "external":
                 continue
             key = f"{provider_id}:{connection.id}"
-            self._external_status[key] = {"connected": False, "status": "not_checked"}
-            self._external_refresh_at.pop(key, None)
+            previous = self._external_status.get(key, {})
+            if previous.get("status") in {"expired", "logged_out", "auth_rejected"}:
+                continue
+            if verified:
+                self._set_external_status(
+                    key,
+                    {
+                        **previous,
+                        "connected": False,
+                        "status": "auth_rejected",
+                        "message": "Anthropic rejected the Claude Code sign-in.",
+                    },
+                )
+            else:
+                # Retry SDK readiness if it could not authenticate during startup.
+                self._external_refresh_at.pop(key, None)
+            self._start_external_recheck(provider_id, key)
 
-            async def check(provider_id: str = provider_id, key: str = key) -> None:
-                try:
-                    await self.refresh_external_connection(provider_id, key)
-                except ConfigError:
-                    return
+    def _start_external_recheck(self, provider_id: str, key: str) -> None:
+        self._external_login_checked_at.pop(key, None)
+        task = self._external_recheck_tasks.get(key)
+        if self._catalog_refresh_closed or (task is not None and not task.done()):
+            return
 
-            self._track_catalog_refresh(asyncio.create_task(check(), name="native-login-refresh"))
+        async def check() -> None:
+            try:
+                await self.refresh_external_connection(provider_id, key, status_only=True)
+            except ConfigError:
+                # Disconnect or replacement superseded this observation.
+                return
+
+        task = asyncio.create_task(check(), name="native-login-refresh")
+        self._external_recheck_tasks[key] = task
+        self._track_catalog_refresh(task)
+
+    def _native_auth_succeeded(self) -> None:
+        if self._catalog_refresh_closed:
+            return
+        for key, previous in tuple(self._external_status.items()):
+            if previous.get("status") not in {"auth_rejected", "login_unverified"}:
+                continue
+            result = {**previous, "connected": True, "status": "ready", "subscription": True}
+            result.pop("message", None)
+            self._set_external_status(key, result)
 
     def reload_custom_wire_profiles(
         self, custom_providers: Mapping[str, Mapping[str, Any]]
@@ -348,8 +402,7 @@ class ProviderRuntime:
         """
         if self._providers.get(provider_id).adapter == "claude_agent":
             previous, self._claude_sessions = self._claude_sessions, self._new_claude_sessions()
-            self._external_status.clear()
-            self._external_refresh_at.clear()
+            self._forget_external_status()
             self._forget_claude_usage()
             await previous.aclose()
         try:
@@ -621,22 +674,90 @@ class ProviderRuntime:
         config, _ = self._connection_config(self._providers.get(provider_id), connection_id)
         if config.type != "external":
             raise ConfigError("Connection does not use an external login")
-        return dict(
-            self._external_status.get(
-                f"{provider_id}:{config.id}",
-                {"connected": False, "status": "not_checked"},
+        return {
+            "connected": False,
+            "status": "not_checked",
+            "login_command": login_command(
+                os.environ.get("VBOT_CLAUDE_PATH") or self._claude_configured_path
+            ),
+            **self._external_status.get(f"{provider_id}:{config.id}", {}),
+        }
+
+    def add_external_status_changed_callback(
+        self, callback: Callable[[], None]
+    ) -> Callable[[], None]:
+        self._external_status_changed_callbacks.append(callback)
+        return lambda: self._external_status_changed_callbacks.remove(callback)
+
+    def _notify_external_status_changed(self) -> None:
+        for callback in tuple(self._external_status_changed_callbacks):
+            try:
+                callback()
+            except Exception:
+                self._logger.exception("External Provider sign-in status callback failed")
+
+    def _forget_external_status(self) -> None:
+        changed = bool(self._external_status)
+        for key in self._external_status:
+            self._connection_reachability.pop(key, None)
+        self._external_status.clear()
+        self._external_refresh_at.clear()
+        self._external_login_checked_at.clear()
+        self._external_recheck_tasks.clear()
+        if changed:
+            self._notify_external_status_changed()
+
+    def _set_external_status(self, key: str, result: dict[str, Any]) -> None:
+        public: dict[str, Any] = {
+            field: result[field]
+            for field in (
+                "connected",
+                "status",
+                "message",
+                "subscription",
+                "login_command",
+                "login_expires_at",
             )
-        )
+            if field in result
+        }
+        if result.get("status") != "busy":
+            reachable = bool(result.get("connected"))
+            previous = self._connection_reachability.get(key)
+            self._connection_reachability[key] = reachable
+            if previous is True and not reachable:
+                _LOGGER.warning(
+                    "Native Provider connection became unavailable (connection=%s status=%s)",
+                    key,
+                    result.get("status"),
+                )
+            elif previous is False and reachable:
+                _LOGGER.info("Native Provider connection recovered (connection=%s)", key)
+        if self._external_status.get(key) != public:
+            self._external_status[key] = public
+            self._notify_external_status_changed()
 
     async def _probe_external_connection(
-        self, provider: ProviderConfig, connection: ConnectionConfig
+        self,
+        provider: ProviderConfig,
+        connection: ConnectionConfig,
+        *,
+        catalog: bool = True,
+        recheck_rejected: bool = False,
     ) -> dict[str, Any]:
         provider_id = provider.id
         if provider.adapter != "claude_agent" or connection.type != "external":
             raise ConfigError("Provider does not support an external login")
         sessions = self._claude_sessions
-        result = await sessions.probe()
         key = f"{provider_id}:{connection.id}"
+        previous = self._external_status.get(key)
+        login = await sessions.probe_login()
+        result = await self._combine_external_login(
+            sessions,
+            login,
+            previous or {},
+            catalog=catalog,
+            recheck_rejected=recheck_rejected,
+        )
         usable = await _catalog_refresh.connection_access_workers(self, key).run(
             self._credentials.is_usable, provider_id, key
         )
@@ -645,14 +766,106 @@ class ProviderRuntime:
             or provider_id not in self._providers.list_ids()
             or self._providers.get(provider_id) is not provider
             or not usable
+            or self._external_status.get(key) is not previous
         ):
             raise ConfigError("External Connection changed during login check; retry the check")
+        self._set_external_status(key, result)
+        if previous and previous.get("connected") and not result.get("connected"):
+            self._forget_claude_usage()
+        return result
+
+    async def _combine_external_login(
+        self,
+        sessions: ClaudeAgentSessions,
+        login: dict[str, Any],
+        previous: dict[str, Any],
+        *,
+        catalog: bool,
+        recheck_rejected: bool,
+    ) -> dict[str, Any]:
+        state = login["status"]
+        previous_state = previous.get("status")
+        details: dict[str, Any] = {
+            field: login[field] for field in ("login_command", "login_expires_at") if field in login
+        }
+        if state == "check_failed":
+            # A local executable error establishes neither sign-out nor recovery.
+            if previous_state in {"auth_rejected", "expired", "logged_out", "login_unverified"}:
+                return {**previous, **details}
+            return {"connected": False, **previous, **login}
+        old_expiry = previous.get("login_expires_at", "")
+        if (
+            state == "logged_out"
+            and old_expiry
+            and parse_timestamp(old_expiry) <= datetime.now(UTC)
+        ):
+            return {
+                **details,
+                "connected": False,
+                "subscription": False,
+                "status": "expired",
+                "login_expires_at": old_expiry,
+            }
+        if state != "logged_in":
+            return {"connected": False, "subscription": False, **login}
+
+        subscription_source = login.get("subscription_source")
+        if subscription_source is False:
+            return {
+                **details,
+                "connected": False,
+                "subscription": False,
+                "status": "api_billing",
+                "message": SUBSCRIPTION_REQUIRED_MESSAGE,
+            }
+
+        new_expiry = details.get("login_expires_at", "")
+        renewal = bool(old_expiry and new_expiry > old_expiry)
+        awaiting_inference = previous_state in {"auth_rejected", "login_unverified"} and not renewal
+        if (
+            awaiting_inference
+            and not recheck_rejected
+            and (previous_state == "auth_rejected" or not catalog)
+        ):
+            result = {**previous, **details}
+            if previous_state == "login_unverified" and not new_expiry:
+                result.pop("login_expires_at", None)
+            return result
+        if (
+            not awaiting_inference
+            and not catalog
+            and previous.get("connected")
+            and subscription_source is True
+            and old_expiry == new_expiry
+            and previous.get("login_command") == login.get("login_command")
+        ):
+            return {"connected": True, "status": "ready", "subscription": True, **details}
+
+        if awaiting_inference and not catalog:
+            result = {**await sessions.probe(check_context=False), **details}
+            result.pop("models", None)
+        else:
+            result = {**await sessions.probe(), **details}
+        if previous_state in {"auth_rejected", "login_unverified"} and result.get("status") in {
+            "busy",
+            "unavailable",
+        }:
+            return dict(previous)
         if result.get("status") == "busy":
-            previous = self._external_status.get(f"{provider_id}:{connection.id}", {})
-            result["connected"] = previous.get("connected", False)
-            if "subscription" in previous:
-                result["subscription"] = previous["subscription"]
-        elif result.get("connected") and result.get("subscription") is not True:
+            return {
+                **result,
+                "connected": previous.get("connected", False),
+                "subscription": previous.get("subscription", False),
+            }
+        if subscription_source is None and result.get("status") == "logged_out":
+            # The CLI found a credential but SDK initialization could not
+            # identify its billing route. Keep that distinct from signed out.
+            return {
+                **result,
+                "status": "subscription_unconfirmed",
+                "message": SUBSCRIPTION_UNCONFIRMED_MESSAGE,
+            }
+        if result.get("connected") and result.get("subscription") is not True:
             result = {
                 **result,
                 "connected": False,
@@ -661,20 +874,30 @@ class ProviderRuntime:
                 else "api_billing",
                 "message": result.get("message", SUBSCRIPTION_REQUIRED_MESSAGE),
             }
-        self._external_status[f"{provider_id}:{connection.id}"] = {
-            key: result[key]
-            for key in ("connected", "status", "message", "subscription")
-            if key in result
-        }
+        elif result.get("connected") and awaiting_inference:
+            result.update(
+                status="login_unverified",
+                message="Claude Code reports signed in. Your next Run can confirm the sign-in.",
+            )
         return result
 
     async def refresh_external_connection(
-        self, provider_id: str, connection_id: str
+        self,
+        provider_id: str,
+        connection_id: str,
+        *,
+        status_only: bool = False,
+        recheck_rejected: bool = False,
     ) -> dict[str, Any]:
         """Check the user's native login and publish its installation catalog."""
         with self._catalog_operation():
             return await _catalog_refresh.refresh_external_connection(
-                self, provider_id, connection_id
+                self,
+                provider_id,
+                connection_id,
+                force=not status_only,
+                recheck=status_only,
+                recheck_rejected=recheck_rejected,
             )
 
     def discovery_credential(

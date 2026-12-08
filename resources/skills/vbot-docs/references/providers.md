@@ -72,6 +72,8 @@ vbot provider disconnect <provider-id> [--connection <provider:connection-id>] [
 
 The `claude-agent` Provider uses the user's installed Claude Code program and its own login. The user installs Claude Code and runs `claude auth login` on the computer running the vBot server, under the server process's operating-system account.
 
+`vbot provider connection status claude-agent` shows the latest expected login expiry when Claude Code supplies it. The login can end up to three days earlier. For an expired login, give the user the server command printed by the status check. For an organization or Model access error, follow the reported access or Model guidance.
+
 This Connection accepts Claude subscription billing; a detected API-key or cloud-billed login is refused before inference. If status reports `api_billing`, the user signs in with a Claude subscription and removes conflicting API or cloud credentials from the vBot server environment, then repeats `connect`. For intentional direct API use, select the existing `anthropic` Provider and configure its API-key Connection.
 
 ```bash

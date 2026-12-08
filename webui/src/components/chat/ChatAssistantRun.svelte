@@ -129,6 +129,23 @@
     pendingApprovals.some((request) => request.run_id === item.runId),
   );
 
+  function usageLimitWindow(window) {
+    switch (window) {
+      case 'five_hour':
+        return t('chat.usageLimit.window.five_hour');
+      case 'seven_day':
+        return t('chat.usageLimit.window.seven_day');
+      case 'seven_day_opus':
+        return t('chat.usageLimit.window.seven_day_opus');
+      case 'seven_day_sonnet':
+        return t('chat.usageLimit.window.seven_day_sonnet');
+      case 'overage':
+        return t('chat.usageLimit.window.overage');
+      default:
+        return t('chat.usageLimit.window.default');
+    }
+  }
+
   // Refresh an open tooltip as the Run advances. A closed tooltip only
   // captures its inputs and leaves the detail rows unbuilt.
   function footerTooltip(run, options) {
@@ -902,6 +919,17 @@
               : t('chat.modelFallbackActivated', {
                   model: child.to_model,
                 })}
+        </Banner>
+      {:else if child.type === 'usage_limit_warning'}
+        <Banner variant="warn" role="status" class="run-inline-banner">
+          {t('chat.usageLimit.warning', {
+            window: usageLimitWindow(child.window),
+          })}
+          {#if child.resets_at}
+            {t('chat.usageLimit.resets', {
+              time: formatAbsoluteTime(child.resets_at),
+            })}
+          {/if}
         </Banner>
       {:else if child.type === 'compaction_separator'}
         <ChatCompactionSeparator item={child} inRun />

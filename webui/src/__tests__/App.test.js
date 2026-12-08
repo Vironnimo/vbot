@@ -84,6 +84,140 @@ describe('App', () => {
     return subscribeServerEventsMock.mock.calls[0][0];
   }
 
+  it('warns once for an approaching Claude Code sign-in expiry and offers renewal', async () => {
+    let settingsReads = 0;
+    const day = 24 * 60 * 60 * 1000;
+    const timeZone = 'America/Los_Angeles';
+    const expiry = new Date().setUTCHours(1, 0, 0, 0) + 7 * day;
+    const expiresAt = new Date(expiry).toISOString();
+    const dates = new Intl.DateTimeFormat('en', {
+      dateStyle: 'medium',
+      timeZone,
+    });
+    const expiryRange = t('claudeCodeLogin.expiryRange', {
+      earliest: dates.format(expiry - 3 * day),
+      latest: dates.format(expiry),
+    });
+    rpcMock.mockImplementation(
+      createAppRpcMock({
+        agents: ALPHA,
+        methods: {
+          'settings.get': () => {
+            settingsReads += 1;
+            return {
+              general: { timezone: timeZone },
+              providers: {
+                items: [
+                  {
+                    id: 'claude-agent',
+                    connections: [
+                      {
+                        id: 'claude-agent:subscription',
+                        type: 'external',
+                        added: true,
+                        enabled: true,
+                        usable: true,
+                        external_auth: {
+                          connected: true,
+                          status: 'ready',
+                          login_expires_at: expiresAt,
+                        },
+                      },
+                    ],
+                  },
+                ],
+              },
+            };
+          },
+        },
+      }),
+    );
+    const connection = mountApp();
+    const warning = () =>
+      [...document.querySelectorAll('.toast.warn')].find((item) =>
+        item.textContent.includes(t('claudeCodeLogin.warningTitle')),
+      );
+    await waitForCondition(() => expect(warning()).toBeTruthy());
+    expect(warning().textContent).not.toContain(expiryRange);
+    warning().querySelector('.toast-actions button').click();
+    flushSync();
+    const dialog = document.querySelector('[role="dialog"]');
+    expect(dialog.textContent).toContain(t('claudeCodeLogin.warningBody'));
+    expect(dialog.textContent).toContain(expiryRange);
+    buttonWithText('[role="dialog"] button', t('common.close')).click();
+    flushSync();
+
+    const readCount = settingsReads;
+    connection.onEvent({
+      type: 'resource_changed',
+      payload: { kind: 'providers' },
+    });
+    await waitForCondition(() =>
+      expect(settingsReads).toBeGreaterThan(readCount),
+    );
+    expect(warning()).toBeUndefined();
+  });
+
+  it('reports a server sign-out without an expiry date and resets after recovery', async () => {
+    let status = 'logged_out';
+    let settingsReads = 0;
+    rpcMock.mockImplementation(
+      createAppRpcMock({
+        agents: ALPHA,
+        methods: {
+          'settings.get': () => {
+            settingsReads += 1;
+            return {
+              providers: {
+                items: [
+                  {
+                    id: 'claude-agent',
+                    connections: [
+                      {
+                        id: 'claude-agent:subscription',
+                        enabled: true,
+                        usable: status === 'ready',
+                        external_auth: {
+                          connected: status === 'ready',
+                          status,
+                        },
+                      },
+                    ],
+                  },
+                ],
+              },
+            };
+          },
+        },
+      }),
+    );
+    const connection = mountApp();
+    const warning = () =>
+      [...document.querySelectorAll('.toast.warn')].find((item) =>
+        item.textContent.includes(t('claudeCodeLogin.signedOut')),
+      );
+    async function refresh(next) {
+      status = next;
+      const readCount = settingsReads;
+      connection.onEvent({
+        type: 'resource_changed',
+        payload: { kind: 'providers' },
+      });
+      await waitForCondition(() =>
+        expect(settingsReads).toBeGreaterThan(readCount),
+      );
+    }
+
+    await waitForCondition(() => expect(warning()).toBeTruthy());
+    warning().querySelector('.toast-close').click();
+    flushSync();
+    await refresh('logged_out');
+    expect(warning()).toBeUndefined();
+    await refresh('ready');
+    await refresh('logged_out');
+    await waitForCondition(() => expect(warning()).toBeTruthy());
+  });
+
   it('replaces keyed Extension toasts, opens their detail route and refreshes navigation badges', async () => {
     let badge = 3;
     let catalogAvailable = true;

@@ -8,6 +8,7 @@ import {
   axisLabelIndices,
   barEntries,
   cacheHitRate,
+  callCostLabel,
   callCostTooltip,
   compactionStrategyLabel,
   compactionStrategyTooltip,
@@ -483,6 +484,30 @@ describe('statisticsView labels and tooltips', () => {
     expect(byLabel(estimated)['Billing source'].value).toBe('byok');
     expect(byLabel(estimated)['Reported list price'].value).toBe('$0.015');
     expect(byLabel(estimated)['Go allowance used']).toBeUndefined();
+    expect(
+      callCostLabel({
+        cost: { amount_usd: 0, billing_source: 'subscription' },
+      }),
+    ).toBe('Included in Claude plan');
+    expect(
+      callCostLabel({
+        cost: { amount_usd: null, billing_source: 'extra_usage' },
+      }),
+    ).toBe('Extra usage · cost unknown');
+    expect(
+      callCostLabel({
+        cost: {
+          amount_usd: 0.015,
+          estimated: true,
+          billing_source: 'extra_usage',
+        },
+      }),
+    ).toBe('Extra usage · est. $0.015');
+    expect(
+      callCostLabel({
+        cost: { amount_usd: null, billing_source: 'subscription_unknown' },
+      }),
+    ).toBe('Billing unknown');
 
     // Each basis has its own evidence; stream rates remain approximate.
     const speed = outputSpeedTooltip(

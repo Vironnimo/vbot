@@ -30,6 +30,24 @@ def block(timeline: RunTimeline) -> JsonObject:
     return next(item for item in timeline.snapshot() if item["type"] == "assistant_run")
 
 
+def test_usage_limit_warning_stays_inline_and_updates_without_repeating() -> None:
+    timeline = RunTimeline("run")
+    kind = "provider_usage_limit_warning"
+    warning = {"provider": "claude-agent", "window": "five_hour"}
+    emit(timeline, kind, warning)
+    [original] = block(timeline)["items"]
+    assert original["type"] == "usage_limit_warning" and original["resets_at"] is None
+
+    reset = "2026-10-15T12:00:00+00:00"
+    emit(timeline, kind, {**warning, "resets_at": reset})
+    emit(timeline, kind, {**warning, "resets_at": reset})
+    emit(timeline, "assistant_output_delta", {"content_delta": "I can continue."})
+    notice, answer = block(timeline)["items"]
+    assert notice["id"] == original["id"] and notice["resets_at"] == reset
+    assert original["resets_at"] is None
+    assert answer["content"] == "I can continue."
+
+
 def test_canonical_output_settles_streamed_phase_in_place_after_early_tool_completion() -> None:
     timeline = RunTimeline("run")
     emit(

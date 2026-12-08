@@ -6,7 +6,7 @@ import asyncio
 import contextlib
 import copy
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from types import SimpleNamespace
 from typing import Any, override
 
@@ -55,10 +55,12 @@ class FakeNative:
         self.instances.append(self)
 
     async def start(self) -> dict:
-        if self.restore is not None and self.restore.prompt is None:
-            # Claude Code continues a restored Run that ends in Tool Results by itself.
-            await self.answer()
         return self.info
+
+    async def has_current_subscription(
+        self, _probe_login: Callable[[str], Awaitable[dict[str, Any]]]
+    ) -> bool:
+        return bool(self.info["subscription"])
 
     def begin_step(self) -> None:
         pass
@@ -71,7 +73,12 @@ class FakeNative:
 
     async def send(self, blocks: list[dict], *, priority: bool = False) -> None:
         self.sent.append((copy.deepcopy(blocks), priority))
-        if self.pending.tools and len(self.sent) == 1:
+        restored_results = bool(
+            self.restore
+            and self.restore.transcript
+            and self.restore.transcript[-1]["role"] == "user"
+        )
+        if self.pending.tools and len(self.sent) == 1 and not restored_results:
             calls = [
                 ToolUseBlock(f"tool-{index + 1}", "mcp__vbot__echo", {"count": "2"})
                 for index in range(self.tool_count)

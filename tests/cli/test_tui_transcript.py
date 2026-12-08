@@ -18,6 +18,40 @@ from tests.cli.test_tui import Server
 
 
 @pytest.mark.asyncio
+async def test_provider_retry_notice_shows_the_announced_delay_while_running() -> None:
+    server = Server()
+    run = {
+        "id": "run-retrying",
+        "type": "assistant_run",
+        "status": "running",
+        "items": [],
+        "providerRequestStatus": {
+            "state": "retrying",
+            "source": "provider",
+            "attempt": 1,
+            "max_attempts": 4,
+            "delay_seconds": 15,
+        },
+    }
+    server.items = [run]
+    app = ConversationApp(server, agent_id="main")
+    async with app.run_test(size=(100, 25)) as pilot:
+        await pilot.pause()
+        view = app.conversation
+        assert view is not None
+        transcript = app.transcript
+
+        def shown() -> str:
+            return "\n".join(transcript.render_line(y).text for y in range(transcript.size.height))
+
+        assert "Provider retry 1/4 · announced delay 15s" in shown()
+        view.items = [{**run, "providerRequestStatus": {"state": "waiting"}}]
+        await app._render()
+        await pilot.pause()
+        assert "Provider retry" not in shown()
+
+
+@pytest.mark.asyncio
 async def test_long_run_viewport_keeps_disclosures_and_reading_position(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -849,7 +849,6 @@ export default Object.freeze({
   'settings.providers.external.setupHelp':
     'Install the program required by {provider} and sign in on the vBot server computer, under the same operating-system account. Then check the login here.',
   'settings.providers.external.installGuide': 'Installation guide',
-  'settings.providers.external.checkLogin': 'Check login and connect',
   'settings.providers.external.notCheckedChip': 'Not checked',
   'settings.providers.external.notCheckedHint':
     'Enabled; the external login has not been checked yet.',

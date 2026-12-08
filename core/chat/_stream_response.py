@@ -59,6 +59,7 @@ from core.providers.errors import (
 from core.runs import (
     PROVIDER_HEARTBEAT_EVENT,
     PROVIDER_REQUEST_STATUS_EVENT,
+    PROVIDER_USAGE_LIMIT_WARNING_EVENT,
     STREAM_ATTEMPT_RESTARTED_EVENT,
     RunInterruptedError,
 )
@@ -153,6 +154,7 @@ async def consume_stream_response(
     delta_emitter = _StreamingRunDeltaEmitter(run)
     attempt_started = time.perf_counter()
     awaiting_first_delta = True
+    provider_retry_pending = False
     accumulator.request_sent()
     if isinstance(adapter, ProviderAdapter):
         adapter.ensure_available()
@@ -178,6 +180,37 @@ async def consume_stream_response(
                 ),
             ):
                 run.raise_if_cancelled()
+                if delta.get("type") == "usage_limit_warning":
+                    delta_emitter.flush()
+                    run.emit(
+                        PROVIDER_USAGE_LIMIT_WARNING_EVENT,
+                        {key: value for key, value in delta.items() if key != "type"},
+                    )
+                    continue
+                if delta.get("type") == "provider_retry":
+                    # The native Provider is already retrying this request.
+                    can_restart = False
+                    provider_retry_pending = True
+                    delta_emitter.flush()
+                    run.emit(
+                        PROVIDER_REQUEST_STATUS_EVENT,
+                        {
+                            "state": "retrying",
+                            "model": response_model,
+                            "source": "provider",
+                            **{
+                                key: delta[key]
+                                for key in (
+                                    "error_kind",
+                                    "attempt",
+                                    "max_attempts",
+                                    "delay_seconds",
+                                )
+                                if key in delta
+                            },
+                        },
+                    )
+                    continue
                 if delta.get("type") == "heartbeat":
                     delta_emitter.flush()
                     run.emit(
@@ -188,6 +221,11 @@ async def consume_stream_response(
                         },
                     )
                     continue
+                if provider_retry_pending:
+                    provider_retry_pending = False
+                    run.emit(
+                        PROVIDER_REQUEST_STATUS_EVENT, {"state": "waiting", "model": response_model}
+                    )
                 if awaiting_first_delta:
                     awaiting_first_delta = False
                     _record_first_token(run, attempt_started)

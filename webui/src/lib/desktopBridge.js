@@ -34,6 +34,7 @@ const DISABLED_DESKTOP_CAPABILITIES = Object.freeze({
   taskbarBadge: false,
   restart: false,
   computerSharing: false,
+  claudeCodeLogin: false,
   secureOrigins: Object.freeze([]),
 });
 
@@ -185,6 +186,9 @@ export async function getDesktopCapabilities() {
     taskbarBadge: Boolean(caps?.taskbarBadge),
     restart: Boolean(caps?.restart),
     computerSharing: Boolean(caps?.computerSharing),
+    claudeCodeLogin:
+      caps?.claudeCodeLogin === true &&
+      typeof window.pywebview.api.startClaudeCodeLogin === 'function',
     secureOrigins: Array.isArray(caps?.secureOrigins)
       ? caps.secureOrigins.filter((origin) => typeof origin === 'string')
       : [],
@@ -196,6 +200,11 @@ export async function getDesktopCapabilities() {
 /** Disabled capability flags for accessors without a Desktop bridge. */
 export function disabledDesktopCapabilities() {
   return { ...DISABLED_DESKTOP_CAPABILITIES, secureOrigins: [] };
+}
+
+/** Open the installation server's interactive Claude Code sign-in console. */
+export async function startClaudeCodeLogin() {
+  return callBridge('startClaudeCodeLogin');
 }
 
 function normalizeComputerSharing(raw) {

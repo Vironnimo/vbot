@@ -8,14 +8,17 @@ from types import SimpleNamespace
 from typing import Any, cast, override
 
 import pytest
-from claude_agent_sdk import ClaudeAgentOptions, HookMatcher, ThinkingBlock
+from claude_agent_sdk import ClaudeAgentOptions, HookMatcher, SystemMessage, ThinkingBlock
 
 from core.providers import _claude_agent_sessions as sessions_module
+from core.providers._claude_agent_wire import record
 from core.providers.claude_agent import ClaudeAgentAdapter, ClaudeAgentSessions
+from core.providers.errors import ProviderError
 from core.providers.providers import AuthConfig, ConnectionConfig, ProviderConfig
 from core.runs import (
     ASSISTANT_OUTPUT_DELTA_EVENT,
     MODEL_STEP_USAGE_EVENT,
+    PROVIDER_REQUEST_STATUS_EVENT,
     TOOL_CALL_RESULT_EVENT,
     Run,
     RunCancelledError,
@@ -31,6 +34,106 @@ from tests.core.providers.claude_agent_test_support import adapter as native_ada
 from tests.core.providers.claude_agent_test_support import (
     native_registry as native_registry,
 )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "native_error", "error_kind"),
+    [
+        (None, None, None),
+        (401, "authentication_failed", "claude_agent_login_required"),
+        (403, "authentication_failed", "claude_agent_permission_denied"),
+        (None, "oauth_org_not_allowed", "claude_agent_permission_denied"),
+        (403, "model_not_found", "claude_agent_model_unavailable"),
+        (401, "account_on_hold", "claude_agent_account_on_hold"),
+        (402, "billing_error", "claude_agent_billing_error"),
+    ],
+)
+async def test_native_retry_and_failure_reach_the_chat_run_without_replaying(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    native_registry: ClaudeAgentSessions,
+    status: int | None,
+    native_error: str | None,
+    error_kind: str | None,
+) -> None:
+    secret = "private native diagnostic"
+    original_answer = FakeNative.answer
+
+    async def answer(native: FakeNative) -> None:
+        await native.events.put(
+            record(
+                SystemMessage(
+                    "api_retry",
+                    {
+                        "attempt": 1,
+                        "max_retries": 4,
+                        "retry_delay_ms": 600,
+                        "error_status": 529,
+                        "error": "overloaded",
+                        "message": secret,
+                    },
+                )
+            )
+        )
+        if native_error is None:
+            await original_answer(native)
+        else:
+            await native.events.put({"type": "assistant", "error": native_error})
+            await native.events.put(
+                {
+                    "type": "result",
+                    "subtype": "success",
+                    "is_error": True,
+                    "api_error_status": status,
+                    "result": secret,
+                }
+            )
+
+    monkeypatch.setattr(FakeNative, "answer", answer)
+    adapter = native_adapter(native_registry)
+    runtime = tool_runtime(
+        tmp_path,
+        ToolRegistry(),
+        [],
+        model="claude-agent/opus::subscription",
+        allowed_tools=[],
+        adapter=adapter,
+        adapters_by_connection={"claude-agent:subscription": adapter},
+        models=StubModels({("claude-agent", "opus"): 1_000_000}),
+    )
+    try:
+        send = build_chat_loop(runtime).send("coder", "Work", session_id="session-one")
+        if error_kind is None:
+            assert (await send).content == "Done"
+        else:
+            with pytest.raises(ProviderError) as failure:
+                await send
+            assert not failure.value.retryable and secret not in str(failure.value)
+            error = next(message for message in history(runtime) if message.role == "error")
+            assert error.error_kind == error_kind and secret not in str(error.content)
+
+        run = last_run(runtime)
+        events = await runtime.timelines.events(run)
+        [notice] = [
+            event.payload
+            for event in events
+            if event.type == PROVIDER_REQUEST_STATUS_EVENT
+            and event.payload.get("state") == "retrying"
+        ]
+        assert notice == {
+            "state": "retrying",
+            "model": "claude-agent/opus::subscription",
+            "source": "provider",
+            "attempt": 1,
+            "max_attempts": 4,
+            "delay_seconds": 0.6,
+            "error_kind": "provider_overloaded",
+        }
+        [native] = FakeNative.instances
+        assert len(native.sent) == 1 and run.retry_count == 0
+    finally:
+        await native_registry.aclose()
 
 
 @pytest.mark.asyncio

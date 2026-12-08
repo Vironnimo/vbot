@@ -69,6 +69,35 @@ async def test_iter_with_chunk_timeout_passes_every_chunk_through(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("deadline", "backoff_wait"), [(None, 61.0), (8.0, 8.0)])
+async def test_provider_retry_extends_the_stall_windows_only_during_backoff(
+    monkeypatch: pytest.MonkeyPatch, deadline: float | None, backoff_wait: float
+) -> None:
+    _fake_clock(monkeypatch)
+    waits = []
+
+    async def read(_timer: Any, source: AsyncIterator[JsonObject], timeout: float) -> JsonObject:
+        waits.append(timeout)
+        return await anext(source)
+
+    monkeypatch.setattr(streaming_module._StreamReadTimer, "read", read)
+
+    async def source() -> AsyncIterator[JsonObject]:
+        yield {"type": "provider_retry", "delay_seconds": 60.0}
+        yield {"type": "content_delta", "text": "recovered"}
+
+    received = [
+        chunk
+        async for chunk in iter_with_chunk_timeout(
+            source(), timeout_seconds=1.0, progress_timeout_seconds=2.0, deadline=deadline
+        )
+    ]
+
+    assert [chunk["type"] for chunk in received] == ["provider_retry", "content_delta"]
+    assert waits == [1.0, backoff_wait, 1.0]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "close_error", [None, ProviderError("cleanup broke", retryable=False), asyncio.CancelledError()]
 )

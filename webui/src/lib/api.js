@@ -152,6 +152,7 @@ export {
   deleteChannel,
   connectProvider,
   disconnectProvider,
+  getProviderConnectionStatus,
   debugStatus,
   debugTraceList,
   debugTraceGet,

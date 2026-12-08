@@ -154,6 +154,8 @@ def _emit_tool_context_event(run: Run, event_type: str, payload: JsonObject) -> 
 
 
 def _exception_to_error_kind(exc: Exception) -> str:
+    if isinstance(exc, ProviderError) and exc.public_error_kind is not None:
+        return exc.public_error_kind
     if isinstance(exc, ProviderRateLimitError):
         return ERROR_KIND_RATE_LIMIT
     if isinstance(exc, ProviderTimeoutError):

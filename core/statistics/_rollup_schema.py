@@ -9,6 +9,7 @@ _SPEED_COLUMNS = """    effective_speed_calls INTEGER NOT NULL,
     provider_speed_window_ms INTEGER NOT NULL,"""
 _COST_COLUMNS = """    reported_nusd INTEGER NOT NULL,
     reported_calls INTEGER NOT NULL,
+    included_calls INTEGER NOT NULL,
     estimated_nusd INTEGER NOT NULL,
     estimated_calls INTEGER NOT NULL,
     list_nusd INTEGER NOT NULL,

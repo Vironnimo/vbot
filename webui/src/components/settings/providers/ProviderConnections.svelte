@@ -25,8 +25,10 @@
   import InfoHint from '../../ui/InfoHint.svelte';
   import StatusChip from '../../ui/StatusChip.svelte';
   import ClaudeExecutableSetting from './ClaudeExecutableSetting.svelte';
+  import ClaudeCodeLogin from '../../ClaudeCodeLogin.svelte';
   let {
     provider,
+    expanded,
     summaryStatus,
     connectionToggleBusy,
     connectionStatus,
@@ -116,7 +118,17 @@
         </div>
       </div>
 
-      {#if isExternalConnection(connection)}
+      {#if isExternalConnection(connection) && provider.id === 'claude-agent'}
+        {#if isConnectionEnabled(connection)}
+          <ClaudeCodeLogin auth={connection.external_auth} active={expanded} />
+        {/if}
+        <ClaudeExecutableSetting {provider} />
+        {#if connection.setup_url}
+          <a href={connection.setup_url} target="_blank" rel="noreferrer"
+            >{t('settings.providers.external.installGuide')}</a
+          >
+        {/if}
+      {:else if isExternalConnection(connection)}
         <p class="s-row-desc">
           {t('settings.providers.external.setupHelp', {
             provider: provider.name,
@@ -127,9 +139,6 @@
         <p class="s-row-desc">
           {describeExternalStatus(provider, connection.external_auth?.status)}
         </p>
-        {#if provider.id === 'claude-agent'}
-          <ClaudeExecutableSetting {provider} />
-        {/if}
         {#if connection.setup_url}
           <a href={connection.setup_url} target="_blank" rel="noreferrer"
             >{t('settings.providers.external.installGuide')}</a

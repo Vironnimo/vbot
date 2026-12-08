@@ -773,7 +773,13 @@ async def test_a_run_row_sums_its_steps_tools_and_requests(
     assert (run["changed_files"], run["lines_added"], run["lines_removed"]) == (2, 10, 4)
     requests = {key: run[key] for key in list(run)[21:]}
     del requests["changed_files"], requests["lines_added"], requests["lines_removed"]
-    for measure in ("list_nusd", "list_calls", "allowance_nusd", "allowance_calls"):
+    for measure in (
+        "list_nusd",
+        "list_calls",
+        "allowance_nusd",
+        "allowance_calls",
+        "included_calls",
+    ):
         assert requests.pop(measure) == 0
     if source == "saved":
         assert requests == {

@@ -7,6 +7,7 @@ import {
   getDesktopCapabilities,
   getDesktopClipboardText,
   openDesktopExternalUrl,
+  startClaudeCodeLogin,
   setDesktopClipboardText,
   listDesktopServers,
   addDesktopServer,
@@ -57,6 +58,7 @@ const DISABLED_CAPABILITIES = {
   taskbarBadge: false,
   restart: false,
   computerSharing: false,
+  claudeCodeLogin: false,
   secureOrigins: [],
 };
 
@@ -201,9 +203,14 @@ describe('getDesktopCapabilities', () => {
       taskbarBadge: 1,
       restart: true,
       computerSharing: true,
+      claudeCodeLogin: true,
       secureOrigins: ['http://pi.lan:8420', 42, null],
     }));
-    desktopWindow({ getDesktopCapabilities: reportCapabilities });
+    const startLogin = vi.fn(() => ({ started: true }));
+    desktopWindow({
+      getDesktopCapabilities: reportCapabilities,
+      startClaudeCodeLogin: startLogin,
+    });
 
     const capabilities = await getDesktopCapabilities();
     expect(capabilities).toEqual({
@@ -218,8 +225,11 @@ describe('getDesktopCapabilities', () => {
       taskbarBadge: true,
       restart: true,
       computerSharing: true,
+      claudeCodeLogin: true,
       secureOrigins: ['http://pi.lan:8420'],
     });
+    await expect(startClaudeCodeLogin()).resolves.toEqual({ started: true });
+    expect(startLogin).toHaveBeenCalledExactlyOnceWith();
     expect(await getDesktopCapabilities()).toBe(capabilities);
     expect(reportCapabilities).toHaveBeenCalledOnce();
 

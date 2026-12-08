@@ -232,6 +232,8 @@ class RowPainter:
         if kind == "model_fallback":
             text = " ".join((item_text(item) or "Model fallback").split())
             return [Strip([Segment(f"  ⚠ {text}", self.style("warning"))])]
+        if kind in {"usage_limit_warning", "provider_retry"}:
+            return self._lines(Text(f"  ⚠ {item_text(item)}"), width, self.style("warning"))
         if kind == "goal_event":
             text = " ".join(item_text(item).split())
             return [Strip([Segment(f"  ◆ {text}", muted)]).crop(0, width)]

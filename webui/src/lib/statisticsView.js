@@ -401,6 +401,12 @@ export function costTooltip(totals, locale = 'en') {
       value: `${formatCostExact(totals.reported_cost_usd, locale)} · ${callCount(totals.reported_calls)}`,
     });
   }
+  if (toFiniteNumber(totals.included_calls) > 0) {
+    rows.push({
+      label: t('statistics.cost.claudeIncluded'),
+      value: callCount(totals.included_calls),
+    });
+  }
   if (toFiniteNumber(totals.estimated_calls) > 0) {
     rows.push({
       label: t('statistics.cost.estimated'),
@@ -524,6 +530,7 @@ export function firstTokenTooltip(row, locale = 'en') {
 }
 
 const COST_REASONS = Object.freeze({
+  missing_billing: () => t('statistics.cost.reason.billing'),
   missing_usage: () => t('statistics.cost.reason.usage'),
   missing_price: () => t('statistics.cost.reason.price'),
   unsupported_tier: () => t('statistics.cost.reason.tier'),
@@ -541,16 +548,40 @@ const PRICE_RATES = Object.freeze([
   ['reasoning', () => t('statistics.cost.rate.reasoning')],
 ]);
 
+export function callCostLabel(call, locale = 'en') {
+  const cost = call?.cost ?? {};
+  const amount = finite(cost.amount_usd);
+  if (cost.billing_source === 'subscription' && amount === 0)
+    return t('statistics.cost.claudeIncluded');
+  if (cost.billing_source === 'extra_usage') {
+    if (amount === null) return t('statistics.cost.claudeExtraUnknown');
+    if (cost.estimated === true) {
+      return t('statistics.cost.claudeExtraEstimate', {
+        amount: formatCostExact(amount, locale),
+      });
+    }
+  }
+  if (cost.billing_source === 'subscription_unknown')
+    return t('statistics.cost.billingUnknown');
+  return amount === null
+    ? t('statistics.cost.unknown')
+    : formatCostExact(amount, locale);
+}
+
 /** How one Model call's cost was determined: its price source, the reason
  *  it has none, and the catalog rates used. */
 export function callCostTooltip(call, locale = 'en') {
   const cost = call?.cost ?? {};
   const rows = [];
   let title;
-  if (cost.source === 'provider') {
+  if (cost.billing_source === 'subscription' && cost.amount_usd === 0) {
+    title = t('statistics.cost.claudeIncluded');
+  } else if (cost.source === 'provider') {
     title =
       cost.estimated === true
-        ? t('statistics.cost.providerEstimate')
+        ? cost.billing_source === 'extra_usage'
+          ? t('statistics.cost.claudeEstimateSource')
+          : t('statistics.cost.providerEstimate')
         : t('statistics.cost.providerSource');
   } else if (cost.source === 'catalog') {
     title = call?.retrospective
@@ -590,7 +621,14 @@ export function callCostTooltip(call, locale = 'en') {
   if (cost.billing_source) {
     rows.push({
       label: t('statistics.cost.billingSource'),
-      value: cost.billing_source,
+      value:
+        cost.billing_source === 'subscription'
+          ? t('statistics.cost.claudePlan')
+          : cost.billing_source === 'extra_usage'
+            ? t('statistics.cost.claudeExtra')
+            : cost.billing_source === 'subscription_unknown'
+              ? t('statistics.cost.billingUnknown')
+              : cost.billing_source,
     });
   }
   rows.push(...providerBillingRows(cost, locale));

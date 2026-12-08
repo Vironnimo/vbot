@@ -85,6 +85,8 @@
     // Why User messages cannot be edited right now; '' allows editing.
     messageEditingDisabledReason = '',
     onEditMessage = async () => false,
+    onChooseModel = null,
+    onClaudeCodeLogin = null,
     hasOlderHistory = false,
     loadingOlderHistory = false,
     olderHistoryError = '',
@@ -798,6 +800,8 @@
         onReasoningOpenChange={setReasoningOpen}
         {messageEditingDisabledReason}
         {onEditMessage}
+        {onChooseModel}
+        {onClaudeCodeLogin}
         {onNavigateToSubAgent}
         onSubAgentContextMenu={otherArea ? openSubAgentMenu : null}
       />

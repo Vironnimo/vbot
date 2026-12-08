@@ -37,8 +37,10 @@ from __future__ import annotations
 import ipaddress
 import json
 import logging
+import os
 import platform
 import re
+import sys
 import threading
 import time
 import unicodedata
@@ -188,6 +190,64 @@ class ServerAccess:
         """Whether ``server_url`` is the installation's own server, signed in to locally."""
         address = _address(server_url)
         return address is not None and self._local_token(address) is not None
+
+    def can_start_claude_code_login(self, server_url: str) -> bool:
+        """Whether this Windows Desktop can ask its own server to launch sign-in."""
+        return self._claude_code_login_target(server_url) is not None
+
+    def start_claude_code_login(
+        self, server_url: str, *, document_is_current: Callable[[], bool]
+    ) -> None:
+        """Ask the local server to open Claude Code's own sign-in console."""
+        import httpx
+
+        target = self._claude_code_login_target(server_url)
+        if target is None or not document_is_current():
+            raise AccessFailure("claude_code_login_unavailable", "No interactive local server")
+        address, token, desktop_session_id = target
+        try:
+            response = self._post(
+                address,
+                RPC_PATH,
+                {
+                    "method": "provider.claude_code_login",
+                    "params": {"desktop_session_id": desktop_session_id},
+                },
+                token=token,
+            )
+        except httpx.RequestError as exc:
+            raise AccessFailure(
+                "claude_code_login_failed", "The local server could not be contacted"
+            ) from exc
+        payload = _json_object(response)
+        result = payload.get("result") if payload is not None else None
+        if (
+            response.status_code == 200
+            and payload is not None
+            and payload.get("ok") is True
+            and isinstance(result, dict)
+            and result.get("started") is True
+        ):
+            return
+        code, _ = _failure(response)
+        if response.status_code in {401, 403, 404} or code in {
+            "method_not_found",
+            "claude_code_login_unavailable",
+        }:
+            raise AccessFailure("claude_code_login_unavailable", "No interactive local server")
+        raise AccessFailure("claude_code_login_failed", "The sign-in console could not be started")
+
+    def _claude_code_login_target(self, server_url: str) -> tuple[ServerAddress, str, int] | None:
+        if sys.platform != "win32" or self._server_data_dir is None:
+            return None
+        address = _address(server_url)
+        if address is None or (token := self._local_token(address)) is None:
+            return None
+
+        from core.utils.process_flags import windows_process_session_id
+
+        desktop_session = windows_process_session_id(os.getpid())
+        return (address, token, desktop_session) if desktop_session else None
 
     def set_sign_in_lost_listener(self, listener: Callable[[ServerAddress], None] | None) -> None:
         """Register who learns that a server refused this Desktop's stored sign-in."""

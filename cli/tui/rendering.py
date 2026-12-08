@@ -192,6 +192,28 @@ def widget_states(item: JsonObject) -> list[JsonObject]:
 
 def item_text(item: JsonObject) -> str:
     kind = item.get("type")
+    if kind == "provider_retry":
+        attempt, maximum = item.get("attempt"), item.get("max_attempts")
+        retry_notice = "Provider retry"
+        if type(attempt) is int and type(maximum) is int and 1 <= attempt <= maximum:
+            retry_notice += f" {attempt}/{maximum}"
+        delay = item.get("delay_seconds")
+        if isinstance(delay, (int, float)) and not isinstance(delay, bool) and 0 < delay < 2**53:
+            retry_notice += f" · announced delay {delay:g}s"
+        return retry_notice
+    if kind == "usage_limit_warning":
+        window = item.get("window")
+        label = {
+            "five_hour": "five-hour limit",
+            "seven_day": "weekly limit",
+            "seven_day_opus": "weekly Opus limit",
+            "seven_day_sonnet": "weekly Sonnet limit",
+            "overage": "extra usage limit",
+        }.get(window if isinstance(window, str) else "", "usage limit")
+        warning = f"You’re approaching Claude’s {label}."
+        if (reset := _instant(item.get("resets_at"))) is not None:
+            warning += f" Resets {reset.astimezone(UTC):%Y-%m-%d %H:%M UTC}."
+        return warning
     if kind == "goal_event":
         return goal_text(item)
     if kind == "widget_state":

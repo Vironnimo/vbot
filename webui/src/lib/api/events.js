@@ -71,6 +71,7 @@ export const RUN_EVENT_TYPES = [
   RUN_EVENT_CHANGE_STATS,
   RUN_EVENT_PROVIDER_HEARTBEAT,
   RUN_EVENT_PROVIDER_REQUEST_STATUS,
+  'provider_usage_limit_warning',
   'run_completed',
   'run_cancelled',
   'run_failed',

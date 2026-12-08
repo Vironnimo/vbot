@@ -32,6 +32,12 @@ READY = {
         },
     ],
 }
+LOGIN_COMMAND = "claude auth login"
+LOCAL_LOGIN = {
+    "status": "logged_in",
+    "subscription_source": True,
+    "login_command": LOGIN_COMMAND,
+}
 
 
 class _NativeSessions:
@@ -39,7 +45,10 @@ class _NativeSessions:
 
     def __init__(self) -> None:
         self.result: dict[str, Any] = copy.deepcopy(READY)
+        self.login = dict(LOCAL_LOGIN)
+        self.login_checks = 0
         self.probes = 0
+        self.lightweight_probes = 0
         self.usage_probes = 0
         self.usage: dict[str, Any] | None = None
         self.closed_sessions: list[set[tuple[str, str]]] = []
@@ -47,9 +56,15 @@ class _NativeSessions:
         self.aborted = 0
         self.bindings: dict[str, Any] = {}
 
-    async def probe(self) -> dict[str, Any]:
+    async def probe(self, *, check_context: bool = True) -> dict[str, Any]:
         self.probes += 1
+        if not check_context:
+            self.lightweight_probes += 1
         return copy.deepcopy(self.result)
+
+    async def probe_login(self) -> dict[str, Any]:
+        self.login_checks += 1
+        return dict(self.login)
 
     async def probe_usage(self) -> None:
         self.usage_probes += 1
@@ -105,6 +120,7 @@ async def test_native_catalog_requires_opt_in_then_publishes_only_to_the_instanc
         "status": "disabled",
     }
     assert native.probes == 0
+    assert native.login_checks == 0
 
     runtime.storage.set_provider_connection_enabled(CONNECTION, True)
     native.result = {"connected": False, "status": "missing", "message": "Synthetic missing CLI"}
@@ -125,7 +141,12 @@ async def test_native_catalog_requires_opt_in_then_publishes_only_to_the_instanc
     native.result = copy.deepcopy(READY)
     status = await runtime.refresh_external_connection(PROVIDER, CONNECTION)
 
-    assert status == {"connected": True, "status": "ready", "subscription": True}
+    assert status == {
+        "connected": True,
+        "status": "ready",
+        "subscription": True,
+        "login_command": LOGIN_COMMAND,
+    }
     assert runtime.connection_reachability(CONNECTION) is True
     assert runtime.models is registry
     model = registry.get(PROVIDER, "opus")
@@ -181,6 +202,41 @@ async def test_a_failed_native_login_check_keeps_the_last_published_catalog(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("sdk_connected", "sdk_status", "expected_status"),
+    [
+        (True, "ready", "ready"),
+        (True, "subscription_unconfirmed", "subscription_unconfirmed"),
+        (False, "logged_out", "subscription_unconfirmed"),
+        (True, "api_billing", "api_billing"),
+    ],
+)
+async def test_ambiguous_cli_oauth_leaves_subscription_confirmation_to_sdk(
+    native_runtime: tuple[Runtime, list[_NativeSessions]],
+    sdk_connected: bool,
+    sdk_status: str,
+    expected_status: str,
+) -> None:
+    runtime, registries = native_runtime
+    runtime.storage.set_provider_connection_enabled(CONNECTION, True)
+    await runtime.refresh_external_connection(PROVIDER, CONNECTION)
+    native = registries[0]
+    native.login = {**LOCAL_LOGIN, "subscription_source": None}
+    native.result = {
+        **native.result,
+        "connected": sdk_connected,
+        "subscription": sdk_status == "ready",
+        "status": sdk_status,
+    }
+
+    status = await runtime.refresh_external_connection(PROVIDER, CONNECTION, status_only=True)
+
+    assert native.probes == 2
+    assert status["status"] == expected_status
+    assert status["connected"] is (expected_status == "ready")
+
+
+@pytest.mark.asyncio
 async def test_busy_native_discovery_preserves_readiness_catalog_and_reachability(
     native_runtime: tuple[Runtime, list[_NativeSessions]],
 ) -> None:
@@ -210,7 +266,7 @@ async def test_busy_native_discovery_preserves_readiness_catalog_and_reachabilit
     [None, "background", "manual", "enumeration", "unusable"],
     ids=["ready", "background-busy", "manual-busy", "unavailable-registry", "unusable"],
 )
-async def test_native_background_checks_are_hourly_and_never_part_of_listing_sweeps(
+async def test_background_login_checks_are_separate_from_hourly_catalog_checks(
     native_runtime: tuple[Runtime, list[_NativeSessions]],
     monkeypatch: pytest.MonkeyPatch,
     busy_path: str | None,
@@ -268,21 +324,163 @@ async def test_native_background_checks_are_hourly_and_never_part_of_listing_swe
         native.result = ready
         now[0] += 30
         wake.put_nowait(None)
-    assert await sleeps.get() == 3600
+    assert await sleeps.get() == 30
     assert native.probes == 1 + busy_probes
     assert runtime.start_external_catalog_refresh() is task
-    now[0] += 3599
+    now[0] += 30
     wake.put_nowait(None)
-    assert await sleeps.get() == 1
+    assert await sleeps.get() == 30
+    assert native.login_checks == 1 + busy_probes
+    now[0] += 270
+    wake.put_nowait(None)
+    assert await sleeps.get() == 30
+    assert native.login_checks == 2 + busy_probes
     assert native.probes == 1 + busy_probes
-    now[0] += 1
+    now[0] += 3300
     wake.put_nowait(None)
-    assert await sleeps.get() == 3600
+    assert await sleeps.get() == 30
     assert native.probes == 2 + busy_probes
     await runtime.refresh_external_connection(PROVIDER, CONNECTION)
     assert native.probes == 3 + busy_probes
+    before_logout = native.login_checks
+    native.login = {"status": "logged_out"}
+    signed_out = await runtime.refresh_external_connection(PROVIDER, CONNECTION, status_only=True)
+    assert signed_out["status"] == "logged_out"
+    native.login = dict(LOCAL_LOGIN)
+    now[0] += 30
+    wake.put_nowait(None)
+    assert await sleeps.get() == 30
+    assert native.login_checks == before_logout + 2
+    assert native.probes == 4 + busy_probes
+    assert runtime.external_connection_status(PROVIDER, CONNECTION)["status"] == "ready"
     await runtime.aclose()
     assert task.done()
+
+
+@pytest.mark.asyncio
+async def test_login_status_transitions_keep_the_catalog_and_invalidate_consumers(
+    native_runtime: tuple[Runtime, list[_NativeSessions]],
+) -> None:
+    runtime, registries = native_runtime
+    native = registries[0]
+    expired = "2000-02-01T12:00:00.000000Z"
+    renewed = "3000-03-01T12:00:00.000000Z"
+    runtime.storage.set_provider_connection_enabled(CONNECTION, True)
+    notifications: list[str] = []
+    runtime.add_external_status_changed_callback(
+        lambda: notifications.append(
+            runtime.external_connection_status(PROVIDER, CONNECTION)["status"]
+        )
+    )
+
+    async def check() -> dict[str, Any]:
+        status = await runtime.refresh_external_connection(PROVIDER, CONNECTION, status_only=True)
+        assert status == runtime.external_connection_status(PROVIDER, CONNECTION)
+        return status
+
+    native.login = {**LOCAL_LOGIN, "login_expires_at": expired}
+    assert (await check())["login_expires_at"] == expired
+    assert (await check())["status"] == "ready"
+    assert native.probes == 1 and notifications == ["ready"]
+
+    native.login = {"status": "check_failed"}
+    assert (await check())["status"] == "check_failed"
+    assert native.probes == 1
+
+    native.login = {**LOCAL_LOGIN, "login_expires_at": expired}
+    native.bindings["on_auth_error"](True)
+    assert (await check())["status"] == "auth_rejected"
+    assert native.probes == 1
+
+    native.login = {"status": "logged_out"}
+    status = await check()
+    assert status["status"] == "expired"
+    assert status["connected"] is False
+    assert (await check())["login_expires_at"] == expired
+    assert runtime.models.get(PROVIDER, "opus").name == "Subscription Opus"
+
+    native.login = {**LOCAL_LOGIN, "login_expires_at": renewed}
+    assert (await check())["login_expires_at"] == renewed
+    assert (await check())["status"] == "ready"
+    assert native.probes == 2
+    native.login = {"status": "logged_out"}
+    assert "login_expires_at" not in await check()
+    assert notifications == [
+        "ready",
+        "check_failed",
+        "auth_rejected",
+        "expired",
+        "ready",
+        "logged_out",
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "recovery", ["run", "billing", "timeout", "new_expiry", "deadline_removed"]
+)
+async def test_manual_check_after_rejection_confirms_only_local_subscription(
+    native_runtime: tuple[Runtime, list[_NativeSessions]], recovery: str
+) -> None:
+    runtime, registries = native_runtime
+    native = registries[0]
+    runtime.storage.set_provider_connection_enabled(CONNECTION, True)
+    if recovery in {"new_expiry", "deadline_removed"}:
+        native.login["login_expires_at"] = "3000-02-01T12:00:00.000000Z"
+    observations: list[tuple[str, bool | None]] = []
+
+    def observe() -> None:
+        status = runtime.external_connection_status(PROVIDER, CONNECTION)
+        observations.append((status["status"], runtime.connection_reachability(CONNECTION)))
+
+    runtime.add_external_status_changed_callback(observe)
+
+    async def check(*, manual: bool = False) -> dict[str, Any]:
+        return await runtime.refresh_external_connection(
+            PROVIDER, CONNECTION, status_only=True, recheck_rejected=manual
+        )
+
+    assert (await check())["status"] == "ready"
+    native.bindings["on_auth_error"](True)
+    assert (await check())["status"] == "auth_rejected"
+    assert native.probes == 1
+    if recovery == "billing":
+        native.login["subscription_source"] = False
+        assert (await check())["status"] == "api_billing"
+        assert not (await check(manual=True))["connected"]
+        assert native.probes == 1
+        return
+    if recovery == "timeout":
+        native.result = {"connected": False, "status": "unavailable"}
+        assert (await check(manual=True))["status"] == "auth_rejected"
+        assert native.lightweight_probes == 1
+        return
+    if recovery == "new_expiry":
+        native.login["login_expires_at"] = "3000-03-01T12:00:00.000000Z"
+        assert (await check())["status"] == "ready"
+        assert native.probes == 2
+        return
+
+    if recovery == "deadline_removed":
+        native.login.pop("login_expires_at")
+    current = await check(manual=True)
+    assert current["status"] == "login_unverified" and current["connected"]
+    assert "login_expires_at" not in current
+    assert (await check())["status"] == "login_unverified"
+    assert native.probes == 2 and native.lightweight_probes == 1
+    native.bindings["on_auth_success"]()
+    confirmed = runtime.external_connection_status(PROVIDER, CONNECTION)
+    assert confirmed["status"] == "ready"
+    assert "login_expires_at" not in confirmed
+    native.bindings["on_auth_error"](True)
+    assert (await check())["status"] == "auth_rejected"
+    assert observations == [
+        ("ready", True),
+        ("auth_rejected", False),
+        ("login_unverified", True),
+        ("ready", True),
+        ("auth_rejected", False),
+    ]
 
 
 @pytest.mark.asyncio

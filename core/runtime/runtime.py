@@ -1251,12 +1251,27 @@ class Runtime(RuntimeServiceGraph):
         """Read the cached native-program login status."""
         return self._provider_operations().external_connection_status(provider_id, connection_id)
 
+    def add_external_status_changed_callback(
+        self, callback: Callable[[], None]
+    ) -> Callable[[], None]:
+        """Subscribe to cached native login changes."""
+        return self._provider_operations().add_external_status_changed_callback(callback)
+
+    async def claude_code_login_executable(self) -> str:
+        """Resolve the Claude Code program used by the server's subscription Connection."""
+        return await self._provider_operations().claude_code_login_executable()
+
     async def refresh_external_connection(
-        self, provider_id: str, connection_id: str
+        self,
+        provider_id: str,
+        connection_id: str,
+        *,
+        status_only: bool = False,
+        recheck_rejected: bool = False,
     ) -> dict[str, Any]:
         """Check the external login and refresh its available Models."""
         return await self._provider_operations().refresh_external_connection(
-            provider_id, connection_id
+            provider_id, connection_id, status_only=status_only, recheck_rejected=recheck_rejected
         )
 
     def start_auto_catalog_refresh(self) -> asyncio.Task[None]:

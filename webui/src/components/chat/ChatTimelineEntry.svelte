@@ -88,6 +88,8 @@
     onReasoningOpenChange = () => {},
     messageEditingDisabledReason = '',
     onEditMessage = async () => false,
+    onChooseModel = null,
+    onClaudeCodeLogin = null,
     onNavigateToSubAgent = () => {},
     onSubAgentContextMenu = null,
   } = $props();
@@ -511,8 +513,25 @@
             {:else if item.message.role === 'error'}
               {@const errorPresentation = errorMessagePresentation(
                 textFromMessage(item.message),
+                item.message.error_kind,
               )}
               <p class="msg-body-text">{errorPresentation.summary}</p>
+              {#if item.message.error_kind === 'claude_agent_model_unavailable' && onChooseModel}
+                <Button variant="secondary" onClick={onChooseModel}>
+                  {t('chat.chooseAnotherModel')}
+                </Button>
+              {:else if item.message.error_kind === 'claude_agent_login_required' && onClaudeCodeLogin}
+                <Button variant="secondary" onClick={onClaudeCodeLogin}>
+                  {t('claudeCodeLogin.open')}
+                </Button>
+              {:else if item.message.error_kind === 'claude_agent_account_on_hold'}
+                <a
+                  href="https://claude.ai/restricted"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  >{t('chat.claudeCodeReviewAccount')}</a
+                >
+              {/if}
               {#if errorPresentation.details}
                 <details
                   class="error-details"

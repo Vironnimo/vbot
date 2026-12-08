@@ -38,6 +38,8 @@ from server.events import (
     RESOURCE_KIND_MODELS,
     RESOURCE_KIND_PROVIDERS,
 )
+from server.rpc._claude_code_login import METHOD as CLAUDE_CODE_LOGIN_METHOD
+from server.rpc._claude_code_login import start_claude_code_login
 from server.rpc._mutations import (
     MutationHandler,
     require_mutation_available,
@@ -72,7 +74,9 @@ _LOGGER = logging.getLogger("vbot.server.rpc.connection_methods")
 _CONNECTION_WORKERS = BoundedWorkerPool(name="connection-rpc", max_workers=2)
 
 
-async def _set_connection_enabled(state: Any, params: JsonObject) -> JsonObject:
+async def _set_connection_enabled(
+    state: Any, params: JsonObject, *, recheck_rejected: bool = False
+) -> JsonObject:
     """Enable or disable one provider connection (persisted settings override).
 
     Enabling a local auto-refresh connection also forces an immediate catalog
@@ -119,7 +123,7 @@ async def _set_connection_enabled(state: Any, params: JsonObject) -> JsonObject:
         if connection.type == "external":
             if enabled:
                 external_auth = await runtime.refresh_external_connection(
-                    provider_id, connection.id
+                    provider_id, connection.id, recheck_rejected=recheck_rejected and was_enabled
                 )
             else:
                 await runtime.close_connection_transports(provider_id, connection.id)
@@ -647,8 +651,9 @@ async def _connect_provider(state: Any, params: JsonObject) -> JsonObject:
                 "connection_id": compose_connection_id(provider_id, connection.id),
                 "enabled": True,
             },
+            recheck_rejected=True,
         )
-        if result["external_auth"].get("status") == "connected":
+        if result["external_auth"].get("status") == "ready":
             state.runtime.chat_loop.account_credentials_changed(
                 provider_id, connection.id, DEFAULT_ACCOUNT_ID
             )
@@ -772,10 +777,17 @@ async def _provider_connection_status(state: Any, params: JsonObject) -> JsonObj
     provider_id = _required_string(params, "provider_id")
     connection_id = _required_string(params, "connection_id")
     account = _account_param(params)
+    recheck_rejected = params.get("recheck_rejected", False)
+    if not isinstance(recheck_rejected, bool):
+        raise RpcError(RPC_ERROR_INVALID_REQUEST, "params.recheck_rejected must be a boolean")
 
     async with state_read_lock(state, "_settings_mutation_lock"):
         connection = _login_connection(state.runtime, provider_id, connection_id)
         if connection.type != "external":
+            if recheck_rejected:
+                raise RpcError(
+                    RPC_ERROR_INVALID_REQUEST, "Explicit sign-in checks require an external login"
+                )
             return await _oauth_status(state, provider_id, connection_id, account)
         _require_external_default_account(provider_id, connection_id, account)
         enabled = await _CONNECTION_WORKERS.run(
@@ -786,7 +798,9 @@ async def _provider_connection_status(state: Any, params: JsonObject) -> JsonObj
     probe_error = None
     if enabled:
         try:
-            status = await state.runtime.refresh_external_connection(provider_id, connection.id)
+            status = await state.runtime.refresh_external_connection(
+                provider_id, connection.id, status_only=True, recheck_rejected=recheck_rejected
+            )
         except ConfigError as error:
             # Disabling enrollment retires an in-flight native probe.
             probe_error = error
@@ -801,6 +815,10 @@ async def _provider_connection_status(state: Any, params: JsonObject) -> JsonObj
             status = {"connected": False, "status": "disabled"}
         elif probe_error is not None:
             raise _map_expected_error(probe_error) from probe_error
+        if status["status"] == "disabled":
+            cached = state.runtime.external_connection_status(provider_id, connection.id)
+            if command := cached.get("login_command"):
+                status["login_command"] = command
         return {
             "provider_id": provider_id,
             "connection_id": compose_connection_id(provider_id, connection.id),
@@ -894,4 +912,5 @@ def method_handlers() -> dict[str, RpcMethodHandler]:
         "provider.connect": _connection_mutation(_connect_provider),
         "provider.disconnect": _connection_mutation(_disconnect_provider),
         "provider.connection_status": _provider_connection_status,
+        CLAUDE_CODE_LOGIN_METHOD: start_claude_code_login,
     }

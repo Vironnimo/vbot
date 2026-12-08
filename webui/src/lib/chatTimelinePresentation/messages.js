@@ -152,7 +152,19 @@ export const textFromMessage = (message) => {
 // without a parseable embedded JSON object stay summary-only. In-band errors
 // are persisted as "<message>: <json-body>"; a prefix the summary message
 // already starts with is shown only once.
-export const errorMessagePresentation = (text) => {
+export const errorMessagePresentation = (text, kind) => {
+  switch (kind) {
+    case 'claude_agent_login_required':
+      return { summary: t('chat.claudeCodeLoginRequired'), details: '' };
+    case 'claude_agent_permission_denied':
+      return { summary: t('chat.claudeCodePermissionDenied'), details: '' };
+    case 'claude_agent_model_unavailable':
+      return { summary: t('chat.claudeCodeModelUnavailable'), details: '' };
+    case 'claude_agent_billing_error':
+      return { summary: t('chat.claudeCodeBillingError'), details: '' };
+    case 'claude_agent_account_on_hold':
+      return { summary: t('chat.claudeCodeAccountOnHold'), details: '' };
+  }
   const fullText = typeof text === 'string' ? text.trim() : '';
   const jsonStart = fullText.indexOf('{');
   if (jsonStart === -1) {

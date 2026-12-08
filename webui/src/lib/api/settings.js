@@ -904,6 +904,22 @@ export async function disconnectProvider(
   );
 }
 
+export function getProviderConnectionStatus(
+  providerId,
+  connectionId,
+  { recheckRejected = false, ...options } = {},
+) {
+  return rpc(
+    'provider.connection_status',
+    {
+      provider_id: providerId,
+      connection_id: connectionId,
+      ...(recheckRejected ? { recheck_rejected: true } : {}),
+    },
+    options,
+  );
+}
+
 export function debugStatus(options = {}) {
   return rpc('debug.status', {}, options);
 }

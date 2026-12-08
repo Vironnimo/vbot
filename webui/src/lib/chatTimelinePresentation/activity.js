@@ -43,7 +43,8 @@ export const visibleRunChildren = (assistantRun) =>
       child.type === 'history_gap' ||
       child.type === 'goal_event' ||
       child.type === 'subagent_message' ||
-      child.type === 'widget_state'
+      child.type === 'widget_state' ||
+      child.type === 'usage_limit_warning'
     ) {
       return true;
     }
@@ -357,6 +358,13 @@ export const runFooterNotice = (assistantRun, nowMs = Date.now()) => {
     ) {
       return '';
     }
+    const providerRetry = request.source === 'provider';
+    const retrySecondsLeft =
+      providerRetry &&
+      waitingMs !== null &&
+      Number.isFinite(request.delay_seconds)
+        ? Math.ceil(request.delay_seconds - waitingMs / 1000)
+        : 0;
     const reason =
       request.error_kind === 'timeout'
         ? t('chat.requestTimeout')
@@ -364,21 +372,38 @@ export const runFooterNotice = (assistantRun, nowMs = Date.now()) => {
           ? t('chat.requestRateLimit')
           : request.error_kind === 'network_error'
             ? t('chat.requestNetwork')
-            : request.error_kind
-              ? t('chat.requestFailed')
-              : '';
-    const status =
-      request.state === 'retrying'
-        ? t('chat.requestRetrying')
-        : t('chat.requestWaiting');
-    const attempt =
+            : providerRetry && request.error_kind === 'provider_overloaded'
+              ? t('chat.requestOverloaded')
+              : request.error_kind
+                ? t('chat.requestFailed')
+                : '';
+    let status = t('chat.requestWaiting');
+    if (request.state === 'retrying') {
+      if (retrySecondsLeft > 0) {
+        status = t('chat.providerRequestRetriesIn', {
+          seconds: retrySecondsLeft,
+        });
+      } else {
+        status = providerRetry
+          ? t('chat.providerRequestRetrying')
+          : t('chat.requestRetrying');
+      }
+    }
+    let attempt = '';
+    if (
       Number.isInteger(request.attempt) &&
       Number.isInteger(request.max_attempts)
-        ? t('chat.requestAttempt', {
+    ) {
+      attempt = providerRetry
+        ? t('chat.providerRequestRetryNumber', {
             attempt: request.attempt,
             total: request.max_attempts,
           })
-        : '';
+        : t('chat.requestAttempt', {
+            attempt: request.attempt,
+            total: request.max_attempts,
+          });
+    }
     return [reason, status, attempt].filter(Boolean).join(' ');
   }
   const idleSeconds = assistantRun.providerHeartbeat?.idleSeconds;
