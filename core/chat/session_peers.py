@@ -136,7 +136,7 @@ class SessionPeers:
                 "use list to find another Session.",
             )
         if address.project_id is None and address.agent_id in _BUILTINS:
-            raise _unavailable()
+            raise _excluded()
         # Capture the generation before reading mutable descriptors. A later
         # replacement then fails the content projection's generation check;
         # cross-Session reads never acquire the recipient's write lock while
@@ -145,21 +145,25 @@ class SessionPeers:
         if version is None or generation is not None and version[0] != generation:
             raise _unavailable()
         summary = self.sessions.summary(address, filters=None if own else _FILTERS)
-        if summary is None or not own and summary.get("is_subagent_session"):
+        if summary is None:
+            if not own and self.sessions.summary(address) is not None:
+                raise _excluded()
             raise _unavailable()
+        if not own and summary.get("is_subagent_session"):
+            raise _excluded()
         try:
             binding = self.sessions.working_project(address)
         except SessionNotFoundError as error:
             raise _unavailable() from error
-        if (
-            binding.archived
-            or binding.generation_id != version[0]
-            or self.sessions.temporary_binding(address) is not None
-        ):
+        if binding.archived or binding.generation_id != version[0]:
             raise _unavailable()
+        if self.sessions.temporary_binding(address) is not None:
+            raise _excluded()
         descriptor = self.sessions.descriptor_sources([address]).get(address)
-        if descriptor is None or descriptor.recall_visibility == "hidden":
+        if descriptor is None:
             raise _unavailable()
+        if descriptor.recall_visibility == "hidden":
+            raise _excluded()
         return SessionPeer(
             address=address,
             generation_id=version[0],
@@ -277,12 +281,18 @@ class SessionPeers:
             result["next_cursor"] = _encode("sessions", state)
         if not items:
             scope = f" in Project {project}" if project else ""
-            result["content"] = (
-                f"No other reachable Sessions{scope} were found on this page. "
-                "Pass next_cursor to continue."
-                if state is not None
-                else f"No other reachable Sessions{scope} were found."
-            )
+            if state is not None:
+                result["content"] = (
+                    f"No other reachable Sessions{scope} were found on this page. "
+                    "Pass next_cursor to continue."
+                )
+            elif project:
+                result["content"] = (
+                    f"No other reachable Sessions in Project {project} were found. "
+                    "Omit project to list all reachable Sessions and see their project values."
+                )
+            else:
+                result["content"] = "No other reachable Sessions were found."
         return result
 
     def _list_cursor(self, cursor: str | None, project: str | None) -> JsonObject:
@@ -608,8 +618,17 @@ def _not_a_reference(value: object) -> SessionPeerError:
     shown = value if isinstance(value, str) and len(value) <= 80 else f"{str(value)[:80]}..."
     return SessionPeerError(
         "invalid_session_reference",
-        f'id "{shown}" is not a Session reference from list. This Tool reaches other '
-        "Sessions only by the id list returns for them.",
+        f'id "{shown}" is not a peer_session reference. Use list to get the Session\'s id, '
+        "or pass the id from a received message.",
+    )
+
+
+def _excluded() -> SessionPeerError:
+    return SessionPeerError(
+        "session_unavailable",
+        "This Session is not reachable with peer_session "
+        "(Sub-Agent, scheduled-job and internal Sessions are excluded). "
+        "Use list to find an available Session.",
     )
 
 
@@ -623,5 +642,5 @@ def _unavailable() -> SessionPeerError:
 def _caller_unavailable() -> SessionPeerError:
     return SessionPeerError(
         "session_unavailable",
-        "Your Session is no longer current. Continue in a current Session.",
+        "This Session was archived or replaced, so peer_session cannot run from it.",
     )

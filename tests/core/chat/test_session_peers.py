@@ -113,10 +113,13 @@ async def test_peers_span_projects_without_subagents_generation_bound_and_workin
     assert [(item["id"], item["project"]) for item in in_project["data"]["items"]] == [
         (h.reference(outsider), "elsewhere")
     ]
+    missing_project = await h.call({"action": "list", "project": "no-such-project"})
+    assert missing_project["ok"] and missing_project["data"]["items"] == []
+    assert "Omit project" in missing_project["data"]["content"]
     for hidden in (child, cron_idle, cron_active):
-        assert (await h.call({"action": "read", "id": h.reference(hidden)}))["error"][
-            "code"
-        ] == "session_unavailable"
+        refused = await h.call({"action": "read", "id": h.reference(hidden)})
+        assert refused["error"]["code"] == "session_unavailable"
+        assert "excluded" in refused["error"]["message"]
     # A Cron Session can still call peer_session itself when it holds the Tool.
     cron_caller = await h.call({"action": "list"}, context=h.context(cron_idle))
     assert cron_caller["ok"], cron_caller

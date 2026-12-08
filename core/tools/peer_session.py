@@ -73,16 +73,14 @@ PEER_SESSION_TOOL_PARAMETERS: JsonObject = {
         "limit": {
             "type": "integer",
             "minimum": 1,
-            "maximum": 20,
-            "description": "For list or read. Omit for 15 Sessions or 8 messages.",
+            "description": "For list or read, up to 20. Omit for 15 Sessions or 8 messages.",
         },
         "timeout": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 60,
             "default": 60,
             "description": (
-                "For wait, in seconds. Use 0 to check immediately. Omit for 60 seconds."
+                "For wait, in seconds (up to 60). Use 0 to check immediately. Omit for 60 seconds."
             ),
         },
     },
@@ -133,6 +131,24 @@ def _normalize(arguments: Any) -> Any:
         for field in ("cursor", "limit", "timeout", "project"):
             if is_placeholder(normalized.get(field)):
                 normalized.pop(field, None)
+        for key in ("agent", "agent_id"):
+            if key not in normalized:
+                continue
+            raw = normalized[key]
+            if is_placeholder(raw) or (isinstance(raw, str) and raw.strip().lower() == "all"):
+                normalized.pop(key)
+                continue
+            if action == "list":
+                raise ToolContractError(
+                    f"list does not filter by Agent. Call list without {key} "
+                    "(or with project) and pick the Agent from the returned agent_id values."
+                )
+            if action in {"read", "send", "wait"} and not normalized.get("id"):
+                state = "Nothing was sent. " if action == "send" else ""
+                raise ToolContractError(
+                    f"{state}{key} is not a Session reference. "
+                    "Use list to find the Agent's Session and pass its id."
+                )
     return normalized
 
 
@@ -141,12 +157,14 @@ def register_peer_session_tool(registry: ToolRegistry, peers: SessionPeers, chat
         action = required_string(arguments.get("action"), field_name="action")
         try:
             if action == "list":
+                limit, note = _limit(arguments, 15)
                 data = await peers.list(
                     context,
                     cursor=optional_string(arguments.get("cursor"), field_name="cursor"),
-                    limit=_limit(arguments, 15),
+                    limit=limit,
                     project=optional_string(arguments.get("project"), field_name="project") or None,
                 )
+                _append_note(data, note)
             else:
                 target = optional_string(arguments.get("id"), field_name="id")
                 if not target:
@@ -162,32 +180,31 @@ def register_peer_session_tool(registry: ToolRegistry, peers: SessionPeers, chat
                         )
                     data = await _send(context, peers, chat, target, content)
                 elif action == "read":
+                    limit, note = _limit(arguments, 8)
                     data = await peers.read(
                         context,
                         target,
                         cursor=optional_string(arguments.get("cursor"), field_name="cursor"),
-                        limit=_limit(arguments, 8),
+                        limit=limit,
                     )
+                    _append_note(data, note)
                     if data.get("task", {}).get("truncated") or any(
                         message.get("truncated") for message in data["messages"]
                     ):
-                        data["note"] = (
+                        _append_note(
+                            data,
                             "Messages marked truncated show only their beginning. "
-                            "If you need the missing passage, ask for it with send."
+                            "If you need the missing passage, ask for it with send.",
                         )
                 elif action == "wait":
+                    timeout, note = _timeout(arguments)
                     data = await peers.wait(
                         context,
                         target,
                         cursor=optional_string(arguments.get("cursor"), field_name="cursor"),
-                        timeout=optional_int(
-                            arguments.get("timeout"),
-                            field_name="timeout",
-                            default=60,
-                            minimum=0,
-                            maximum=60,
-                        ),
+                        timeout=timeout,
                     )
+                    _append_note(data, note)
                 else:
                     raise ToolContractError(
                         f'Unknown action "{action}". Use list, read, send or wait.'
@@ -214,10 +231,41 @@ def register_peer_session_tool(registry: ToolRegistry, peers: SessionPeers, chat
     )
 
 
-def _limit(arguments: JsonObject, default: int) -> int:
-    return optional_int(
-        arguments.get("limit"), field_name="limit", default=default, minimum=1, maximum=20
-    )
+def _limit(arguments: JsonObject, default: int) -> tuple[int, str | None]:
+    value = optional_int(arguments.get("limit"), field_name="limit", default=default, minimum=1)
+    if value > 20:
+        return 20, f"limit {value} was capped at 20; pass next_cursor for more."
+    return value, None
+
+
+def _timeout(arguments: JsonObject) -> tuple[int, str | None]:
+    value = optional_int(arguments.get("timeout"), field_name="timeout", default=60, minimum=0)
+    if value >= 1000 and value % 1000 == 0:
+        seconds = value // 1000
+        if seconds > 60:
+            return (
+                60,
+                f"timeout {value} was read as milliseconds and capped at 60 seconds; "
+                "call wait again with the returned cursor to keep waiting.",
+            )
+        return (
+            seconds,
+            f"timeout {value} was read as milliseconds ({seconds} seconds); timeout takes seconds.",
+        )
+    if value > 60:
+        return (
+            60,
+            f"timeout {value} was capped at 60 seconds; "
+            "call wait again with the returned cursor to keep waiting.",
+        )
+    return value, None
+
+
+def _append_note(data: JsonObject, note: str | None) -> None:
+    if not note:
+        return
+    existing = data.get("note")
+    data["note"] = f"{existing} {note}" if isinstance(existing, str) and existing else note
 
 
 async def _send(

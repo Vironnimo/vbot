@@ -39,7 +39,11 @@ still resolves `message_session` and `peer_sessions` to `peer_session`.
   and recent progress. `read` returns the latest human task and a bounded conversation
   page without Tool output or Reasoning. Pagination and wait cursors are opaque values
   copied from results. Fields belonging only to other actions are ignored. Placeholder
-  cursor, limit, timeout and project values take their omission defaults.
+  cursor, limit, timeout, project and `agent`/`agent_id` values take their omission
+  defaults; non-placeholder `agent`/`agent_id` refuses with targeted guidance instead
+  of falling through to an unrelated near-name suggestion. `limit > 20` caps at 20 and
+  `timeout > 60` or whole-thousand millisecond values (>= 1000) interpret/cap at 60 s
+  with a result `note`.
 - `send` returns after durable acceptance, not after the recipient reads or acts.
   Its baseline cursor is captured before admission so a fast reply is not lost. A
   replay of the same Tool invocation uses the same accepted-input receipt; identity
@@ -107,21 +111,24 @@ The framing of an incoming message (`core/chat/wire_shaping.py`) is recorded in 
 | `wait returns on new conversation, completion, or a message to you.` | Explains what wakes a blocked caller and permits progress without polling. |
 | `Session reference from list or a received message.` | Uses the returned, generation-bound target; forwarded answers and incoming messages carry one. |
 | `For list, a project from list results to show only Sessions working in it. Omit for all Sessions.` | Without "from list results" Agents guess Project names from directories; the omit rule keeps the default global. |
-| `For list or read. Omit for 15 Sessions or 8 messages.` | Names both defaults so Agents do not request large pages. |
+| `For list or read, up to 20. Omit for 15 Sessions or 8 messages.` | Names both defaults and the cap so Agents do not request oversized pages. |
 | `For list or read, omit for the first page or pass next_cursor for another.` and the wait cursor instructions | A read result supplies both kinds of cursor. Name each by its key so an Agent retrieves older messages or waits for new work as intended. |
-| `For wait, in seconds. Use 0 to check immediately. Omit for 60 seconds.` | Distinguishes a one-time status check from waiting and names the unit. |
+| `For wait, in seconds (up to 60). Use 0 to check immediately. Omit for 60 seconds.` | Distinguishes a one-time status check from waiting and names the unit and maximum. |
+| `limit <n> was capped at 20; pass next_cursor for more.` / `timeout <n> was read as milliseconds ...` / `timeout <n> was capped at 60 seconds; call wait again with the returned cursor to keep waiting.` | Tolerates oversized limits and millisecond or long wait timeouts on read-only calls instead of costing a retry turn, while reporting the interpretation and continuation. |
+| `list does not filter by Agent. Call list without <key> ...` / `<key> is not a Session reference. Use list to find the Agent's Session and pass its id.` | Prevents shared unknown-field validation from suggesting `id` for `agent_id` on `list` (where `id` is ignored) or failing silently without `Nothing was sent.` on `send`. |
 | `Required for send.` and the missing content/id instructions | Send needs both a generation-bound id and message text. Refusals name the absent input and confirm that no message was sent. |
 | `Messages marked truncated show only their beginning.` / `If you need the missing passage, ask for it with send.` | Pagination retrieves older messages, not the cut part of one message; the recipient can resend the passage. |
 | `Message accepted for delivery.` | Acceptance proves durable receipt, not that the recipient consumed or complied with the message. |
 | `The recipient's final answer arrives as a message; continue other work, or use wait with this id and cursor.` | Gives the next step without polling or serializing otherwise independent work. |
 | `Delivery was not confirmed.` and the read-before-resend instruction | A failure after submission cannot safely assert no effect or invite blind duplicate delivery. |
 | `This is your Session. Use its existing conversation; use list to find another Session.` | Prevents treating peer communication as a second input route into the caller. |
-| `This Session is no longer reachable. Use list to find an available Session.` | Handles stale references, replaced generations and excluded targets (Sub-Agent Sessions) without inviting a bare-id retry. |
-| `id "<value>" is not a Session reference from list. This Tool reaches other Sessions only by the id list returns for them.` (`invalid_session_reference`) | In the eval of 2026-10-30, 3 of 4 runs passed a Session id from `session_search` to `read`; "no longer reachable" made one run read `sessions.db` directly. The text names the wrong kind of id and the source of the right one. |
-| `Your Session is no longer current. Continue in a current Session.` | A stale or archived caller cannot recover through a replacement Session at the same address. |
+| `This Session is not reachable with peer_session (Sub-Agent, scheduled-job and internal Sessions are excluded). Use list to find an available Session.` | Names the real exclusion when a recipient tries to address a live Sub-Agent or Cron Session (for example from an incoming message's sender id) instead of falsely claiming it disappeared. |
+| `This Session is no longer reachable. Use list to find an available Session.` | Handles archived or replaced target generations without inviting a bare-id retry. |
+| `id "<value>" is not a peer_session reference. Use list to get the Session's id, or pass the id from a received message.` (`invalid_session_reference`) | In the eval of 2026-10-30, 3 of 4 runs passed a Session id from `session_search` to `read`; "no longer reachable" made one run read `sessions.db` directly. The text names the wrong kind of id, stays consistent with received messages and gives `list` as the next call. |
+| `This Session was archived or replaced, so peer_session cannot run from it.` | Names the real caller state without misusing "current" (active tab) or telling the Agent to switch Sessions itself. |
 | `This cursor does not match this operation or Session.` and the action-specific next step | Distinguishes the pagination key (`next_cursor`) from the wait baseline (`cursor`) even after a Model copied the wrong one. |
 | History-changed refusal and the instruction to read again | An edit invalidates the previous follow position; a fresh read establishes a meaningful baseline. |
-| Empty-page result and `Pass next_cursor to continue.` when present | Describes only this page. An empty last page can follow earlier matching Sessions. |
+| Empty-page result, `Pass next_cursor to continue.` when present, and `Omit project to list all reachable Sessions and see their project values.` when filtered by `project` | Describes only this page and gives a one-step recovery when an Agent guessed a Project name instead of taking it from `list`. |
 | `A message reached your Session. Continue to receive it.` | Releases a waiting Tool so the ordinary Run boundary can consume its accepted input. |
 | `More new messages are available. Use wait with this cursor to continue.` | Keeps bounded response pages complete without replaying or skipping messages. |
 | `No new message or completion arrived before the wait ended.` | Describes a timeout without repeating old output or claiming the target finished. |

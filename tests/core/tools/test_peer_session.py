@@ -35,6 +35,14 @@ class Peers:
             generation_id="target-generation",
             title="Target task",
         )
+        self.list_limits: list[int] = []
+        self.wait_timeouts: list[int] = []
+
+    async def list(
+        self, context: ToolContext, *, cursor: str | None, limit: int, project: str | None
+    ) -> dict[str, Any]:
+        self.list_limits.append(limit)
+        return {"items": []}
 
     async def own(self, context: ToolContext) -> Any:
         return self.source
@@ -43,9 +51,18 @@ class Peers:
         assert id == self.target.id
         return self.target
 
-    async def read(self, context: ToolContext, id: str, *, limit: int) -> dict[str, Any]:
+    async def read(
+        self, context: ToolContext, id: str, *, cursor: str | None = None, limit: int = 8
+    ) -> dict[str, Any]:
         assert id == self.target.id
-        return {"id": id, "cursor": "before-send"}
+        return {"id": id, "cursor": "before-send", "messages": []}
+
+    async def wait(
+        self, context: ToolContext, id: str, *, cursor: str | None, timeout: int
+    ) -> dict[str, Any]:
+        assert id == self.target.id
+        self.wait_timeouts.append(timeout)
+        return {"status": "unchanged", "cursor": "after-wait"}
 
 
 class Sender:
@@ -130,6 +147,8 @@ async def test_send_preserves_intent_and_returns_a_pre_send_baseline(
         },
         {"action": "delete", "id": "target-reference"},
         {"action": "wait", "id": "target-reference", "timeout": "after work"},
+        {"action": "list", "agent_id": "coder"},
+        {"action": "send", "agent_id": "coder", "content": "hello"},
     ],
 )
 async def test_ambiguous_or_unsupported_calls_have_no_delivery(
@@ -139,6 +158,31 @@ async def test_ambiguous_or_unsupported_calls_have_no_delivery(
     result = await dispatch_as_executor(registry, context, arguments)
     assert result["error"]["code"] == "invalid_arguments"
     assert sender.calls == []
+    if arguments.get("action") == "list" and "agent_id" in arguments:
+        assert 'Did you mean "id"' not in result["error"]["message"]
+    if arguments.get("action") == "send" and "agent_id" in arguments:
+        assert result["error"]["message"].startswith("Nothing was sent.")
+
+
+async def test_read_limits_and_wait_timeouts_are_capped_with_notes(
+    harness: tuple[ToolRegistry, ToolContext, Peers, Sender],
+) -> None:
+    registry, context, peers, _ = harness
+    listed = await dispatch_as_executor(
+        registry, context, {"action": "list", "limit": 50, "agent": "all"}
+    )
+    assert listed["ok"] and peers.list_limits == [20] and "20" in listed["data"]["note"]
+
+    waited_ms = await dispatch_as_executor(
+        registry, context, {"action": "wait", "id": "target-reference", "timeout": 30000}
+    )
+    assert waited_ms["ok"] and "milliseconds" in waited_ms["data"]["note"]
+
+    waited_long = await dispatch_as_executor(
+        registry, context, {"action": "wait", "id": "target-reference", "timeout": 120}
+    )
+    assert waited_long["ok"] and "60" in waited_long["data"]["note"]
+    assert peers.wait_timeouts == [30, 60]
 
 
 async def test_send_works_under_execution_limits(
