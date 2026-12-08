@@ -241,7 +241,6 @@ class ChatLoop:
         expected_source_generation_id: str,
         target: SessionAddress,
         expected_generation_id: str,
-        expected_working_project_id: str,
         content: str,
         input_id: str,
         request_hash: str,
@@ -249,8 +248,8 @@ class ChatLoop:
         """Durably accept attributed peer input into the existing Session Queue.
 
         The caller authorizes the source and destination before this seam.
-        Target generation and Working Project are rechecked before acceptance;
-        the accepted message steers a busy Run and starts a Run when idle.
+        Both generations are rechecked before acceptance; the accepted message
+        steers a busy Run and starts a Run when idle.
         """
         if source == target:
             raise ChatError("A Session cannot send a peer message to itself.")
@@ -265,7 +264,6 @@ class ChatLoop:
             project_id=target.project_id,
             sender=MessageSender(id=source_ref, display_name=source.agent_id, kind="session"),
             expected_generation_id=expected_generation_id,
-            expected_working_project_id=expected_working_project_id,
             source=source,
             expected_source_generation_id=expected_source_generation_id,
         )

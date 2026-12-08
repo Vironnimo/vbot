@@ -17,6 +17,7 @@ from core.chat._run_state import (
     RequestBuildInputs,
     _RunRequest,
     joined_input_authority,
+    report_peer_message,
     report_subagent_user_input,
     ssh_scope_fields,
     subagent_input_reply_target,
@@ -220,6 +221,8 @@ async def persist_steering_input(
         context.direct_user_input = True
     if reply_to_user:
         report_subagent_user_input(dependencies, session, message.id)
+    if request.session_message and request.sender is not None:
+        report_peer_message(dependencies, context.run, request.sender)
     try:
         context.run.emit(
             USER_MESSAGE_EVENT,

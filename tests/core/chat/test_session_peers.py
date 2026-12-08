@@ -1,4 +1,4 @@
-"""Project communication reads and waits through production Tool dispatch."""
+"""Peer discovery, reads and waits through production Tool dispatch."""
 
 from __future__ import annotations
 
@@ -46,7 +46,7 @@ async def test_peers_can_observe_each_other_while_both_hold_caller_write_leases(
     assert all(result["ok"] for result in results), results
 
 
-async def test_peers_are_project_scoped_generation_bound_and_working_first(
+async def test_peers_span_projects_without_subagents_generation_bound_and_working_first(
     peer_harness: PeerHarness,
 ):
     h = peer_harness
@@ -55,10 +55,25 @@ async def test_peers_are_project_scoped_generation_bound_and_working_first(
     h.activity.states[active.address] = SessionActivityState("working")
     other_owner = h.create("builder", "same")
     other_owner.append(ChatMessage.user("Current builder work"))
-    h.create("outsider", "outside", project="elsewhere").append(ChatMessage.user("OUTSIDE"))
+    outsider = h.create("outsider", "outside", project="elsewhere")
+    outsider.append(ChatMessage.user("Other Project"))
+    home = h.create("helper", "home", project=None)
+    home.append(ChatMessage.user("Workspace task"))
+    child = h.create("coder", "child")
+    child.append(ChatMessage.user("Delegated task"))
+    link_session(
+        h.sessions,
+        child.address,
+        subagent_id="sub_child",
+        parent=h.caller.address,
+        run_id="run",
+        tool_call_id=None,
+        tool_call_index=None,
+    )
     h.create("reviewer", "ephemeral", metadata={"ephemeral": True})
     h.create("reviewer", "system", run_kind=RunKind.SYSTEM)
     h.create("live-voice", "live")
+    others = {h.reference(other_owner), h.reference(outsider), h.reference(home)}
 
     first = await h.call({"action": "list", "limit": 1})
     assert first["ok"], first
@@ -66,8 +81,28 @@ async def test_peers_are_project_scoped_generation_bound_and_working_first(
     assert row["id"] == h.reference(active)
     assert row["activity"] == "working"
     next_page = await h.call({"action": "list", "cursor": first["data"]["next_cursor"]})
-    assert [item["id"] for item in next_page["data"]["items"]] == [h.reference(other_owner)]
-    assert h.reference(active) != h.reference(other_owner)
+    assert {item["id"] for item in next_page["data"]["items"]} == others
+    in_project = await h.call({"action": "list", "project": "elsewhere"})
+    assert [(item["id"], item["project"]) for item in in_project["data"]["items"]] == [
+        (h.reference(outsider), "elsewhere")
+    ]
+    assert (await h.call({"action": "read", "id": h.reference(child)}))["error"][
+        "code"
+    ] == "session_unavailable"
+    # Neither a missing Working Project nor Permission Rules narrow the reach.
+    restricted = PermissionBoundary.build(
+        normalize_permission_rules({"read": "work_area"}),
+        BoundaryContext(workdir=h.root / "work", home=h.root / "home", data_dir=h.root),
+    )
+    for context in (
+        replace(h.context(), working_project_id=None),
+        replace(h.context(), permissions=restricted),
+    ):
+        listing = await h.call({"action": "list"}, context=context)
+        assert {item["id"] for item in listing["data"]["items"]} == {
+            h.reference(active),
+            *others,
+        }
 
     old_ref = h.reference(other_owner)
     h.sessions.delete(other_owner.address)
@@ -78,10 +113,6 @@ async def test_peers_are_project_scoped_generation_bound_and_working_first(
     foreign = await h.call({"action": "read", "id": other_owner.id})
     assert foreign["error"]["code"] == "invalid_session_reference"
     assert other_owner.id in foreign["error"]["message"]
-    missing_project = await h.call(
-        {"action": "list"}, context=replace(h.context(), working_project_id=None)
-    )
-    assert missing_project["error"]["code"] == "project_required"
     old_caller = h.context()
     h.sessions.delete(h.caller.address)
     h.create("coder", "caller")
@@ -115,13 +146,6 @@ async def test_peer_read_paginates_and_keeps_the_human_task(peer_harness: PeerHa
     assert data["messages"][1]["truncated"] is True
     assert len(data["messages"][1]["text"]) == 2000
     assert "send" in data["note"]
-    ephemeral = h.create("coder", "ephemeral", metadata={"ephemeral": True})
-    for reader in (h.context(tool_restriction=("session",)), h.context(ephemeral)):
-        restricted = await h.call(
-            {"action": "read", "id": h.reference(peer), "limit": 1}, context=reader
-        )
-        assert restricted["data"]["messages"][0]["truncated"]
-        assert "send" not in restricted["data"]["note"]
     for action, wrong, expected in (
         ("read", data["cursor"], "next_cursor"),
         ("wait", data["next_cursor"], "cursor"),
@@ -135,50 +159,6 @@ async def test_peer_read_paginates_and_keeps_the_human_task(peer_harness: PeerHa
     assert [message["text"] for message in older["data"]["messages"]] == ["Human task", "Progress"]
     assert "next_cursor" not in older["data"]
     assert "note" not in older["data"]
-
-
-async def test_peer_read_permissions_match_recall_agent_and_inherited_tree(
-    peer_harness: PeerHarness,
-):
-    h = peer_harness
-    own = h.create("coder", "own")
-    sibling = h.create("coder", "sibling")
-    stranger = h.create("reviewer", "other")
-    for session in (own, sibling, stranger):
-        session.append(ChatMessage.user(session.id))
-    boundary_context = BoundaryContext(
-        workdir=h.root / "work", home=h.root / "home", data_dir=h.root
-    )
-    restricted = PermissionBoundary.build(
-        normalize_permission_rules({"read": "work_area"}), boundary_context
-    )
-    context = replace(h.context(), permissions=restricted)
-    listing = await h.call({"action": "list"}, context=context)
-    assert {item["id"] for item in listing["data"]["items"]} == {
-        h.reference(own),
-        h.reference(sibling),
-    }
-    forbidden = await h.call({"action": "read", "id": h.reference(stranger)}, context=context)
-    assert forbidden["error"]["code"] == "permission_denied"
-    link_session(
-        h.sessions,
-        sibling.address,
-        subagent_id="sub_sibling",
-        parent=h.caller.address,
-        run_id="run",
-        tool_call_id=None,
-        tool_call_index=None,
-    )
-    ceiling = restricted.ceiling(source="parent")
-    assert ceiling is not None
-    inherited = replace(
-        context, permissions=PermissionBoundary.build(None, boundary_context, ceilings=(ceiling,))
-    )
-    listing = await h.call({"action": "list"}, context=inherited)
-    assert [item["id"] for item in listing["data"]["items"]] == [h.reference(sibling)]
-    assert (await h.call({"action": "read", "id": h.reference(own)}, context=inherited))["error"][
-        "code"
-    ] == "permission_denied"
 
 
 async def test_peer_wait_ignores_old_results_and_own_sent_input_without_skipping_pages(

@@ -63,7 +63,7 @@ This domain owns the context-command note, the Compaction checkpoint guidance, t
 Read when the task matches.
 
 - Choosing how a producer informs the Model (notes, System Reminders, announcements, prompt blocks, Tool Results) or adding a kernel-to-Model channel -> `model-communication.md`
-- Session peer coordination (`session_peers.py`) -> `tools/session.md`
+- Session peer coordination and reply forwarding (`session_peers.py`, `_peer_replies.py`) -> `tools/message_session.md`
 - the shared semantic conversation projection, complete-Run paging or timeline snapshots/patches -> `chat/timeline.md`
 - Exact completed-Run lookup for voice announcements (`chat.run_result`) -> `model_tasks/live-operator.md`
 - canonical message fields, request history, notes and their display records, Skill activation/catalog stability, the prompt-epoch Tool list or Tool-change announcements, reasoning replay, Assistant output-file references, Content Blocks, file mentions, attachment routing, or Tool-cycle repair -> `chat/request-building.md`

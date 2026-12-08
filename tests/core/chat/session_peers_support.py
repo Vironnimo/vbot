@@ -18,7 +18,7 @@ from core.chat.session_peers import SessionPeers
 from core.runs import ChatRunManager
 from core.sessions import ChatSession, ChatSessionManager, SessionAddress
 from core.tools import ToolContext, ToolRegistry
-from core.tools.session import register_session_tool
+from core.tools.message_session import register_message_session_tool
 from tests.core.tools.tools_test_support import dispatch_as_executor, make_context
 
 
@@ -62,7 +62,7 @@ class PeerHarness:
     def context(self, session: ChatSession | None = None, **fields: Any) -> ToolContext:
         session = session or self.caller
         return make_context(
-            "session",
+            "message_session",
             agent_id=session.address.agent_id,
             session_id=session.id,
             session_generation_id=session.generation_id,
@@ -90,7 +90,7 @@ async def peer_harness(
     activity = PeerActivity()
     peers = SessionPeers(sessions, cast(SessionActivity, activity), runs)
     registry = ToolRegistry()
-    register_session_tool(registry, peers, cast(ChatLoop, SimpleNamespace()))
+    register_message_session_tool(registry, peers, cast(ChatLoop, SimpleNamespace()))
     caller = sessions.create("coder", session_id="caller", working_project_id="shared")
     harness = PeerHarness(sessions, runs, activity, peers, registry, tmp_path, caller)
     try:

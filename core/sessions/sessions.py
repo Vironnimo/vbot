@@ -630,7 +630,6 @@ class ChatSessionManager:
         fallback_notes: Sequence[ChatMessage] = (),
         source: SessionAddress | None = None,
         expected_source_generation_id: str | None = None,
-        expected_working_project_id: str | None = None,
     ) -> tuple[AccessorInputRecord, bool]:
         """Commit ordinary input acceptance; exact retries return its original receipt."""
         return await self._store.write_async(
@@ -646,7 +645,6 @@ class ChatSessionManager:
             fallback_notes=fallback_notes,
             source=source,
             expected_source_generation_id=expected_source_generation_id,
-            expected_working_project_id=expected_working_project_id,
         )
 
     async def lookup_accessor_input_async(
