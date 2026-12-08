@@ -17,6 +17,7 @@ from core.tools.watch_checks import WatchCheckError
 from core.utils.config import Config
 from tests.core.extensions.extension_test_support import tool_context
 from tests.directory_links import link_directory
+from tests.session_store_support import prepare_session_store
 
 
 @pytest.mark.asyncio
@@ -38,7 +39,9 @@ async def test_shell_and_watch_checks_receive_current_protected_roots(
     monkeypatch.setattr("core.tools.watch_checks.host_shell_start", capture)
     context = replace(tool_context("bash", tmp_path), agent_id="main")
     data_link = tmp_path / "linked-data"
-    link_directory(data_link, tmp_path / "data")
+    data_dir = tmp_path / "data"
+    prepare_session_store(data_dir)
+    link_directory(data_link, data_dir)
     runtime = Runtime(Config(data_dir=data_link))
     expected = {data_link, data_link.resolve()}
     runtime.start()

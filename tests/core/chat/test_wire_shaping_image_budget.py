@@ -11,13 +11,13 @@ from core.chat.wire_shaping import RequestImageBudget, limit_request_images
 from core.providers.adapter import TOOL_RESULT_CONTENT_BLOCKS_FIELD
 
 
-def _resolved_image_result(index: int, size: int = 4) -> dict:
+def _resolved_image_result(index: int, encoded: str = "AAAA") -> dict:
     return {
         "role": "tool",
         "tool_call_id": f"call-{index}",
         "content": f"result-{index}",
         TOOL_RESULT_CONTENT_BLOCKS_FIELD: [
-            {"type": "media", "media_type": "image/png", "base64": "A" * size},
+            {"type": "media", "media_type": "image/png", "base64": encoded},
             {"type": "text", "text": f"path-{index}"},
         ],
     }
@@ -41,7 +41,9 @@ def _native_image_calls(messages: list[dict]) -> list[str]:
 
 
 def test_without_a_limit_every_image_stays_and_the_request_prefix_is_stable() -> None:
-    source = [_resolved_image_result(index, 1024 * 1024) for index in range(200)]
+    # Keep a 200 MiB logical request without allocating 200 copies of the same pixels.
+    encoded = "A" * (1024 * 1024)
+    source = [_resolved_image_result(index, encoded) for index in range(200)]
     source.insert(2, {"role": "assistant", "content": "inspection findings"})
     before = deepcopy(source)
 
@@ -129,7 +131,7 @@ def test_body_rejection_retires_image_data_down_to_half(
     max_bytes: int | None, kept: list[str]
 ) -> None:
     budget = RequestImageBudget()
-    messages = [_resolved_image_result(i, 10) for i in range(9)]
+    messages = [_resolved_image_result(i, "A" * 10) for i in range(9)]
     budget.record_delivered(messages[:-1])
 
     smaller = budget.shrink(messages, max_bytes=max_bytes)

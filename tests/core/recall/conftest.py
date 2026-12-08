@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-import shutil
 from collections.abc import Callable, Iterator
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from pathlib import Path
 from typing import Any
 
@@ -15,18 +14,20 @@ from core.sessions import ChatSessionManager
 from tests.core.recall.recall_test_support import HybridBackendFactory, VectorBackendFactory
 
 
-@pytest.fixture(autouse=True)
-def current_format_data_directory(tmp_path: Path, current_session_store_template: Path) -> None:
-    """Clone the current empty store; Recall tests do not exercise schema bootstrap."""
-    shutil.copy2(current_session_store_template / "data-store.json", tmp_path)
-    shutil.copy2(current_session_store_template / "sessions.db", tmp_path)
+@pytest.fixture
+def sessions(tmp_path: Path, current_format_data_directory: None) -> Iterator[ChatSessionManager]:
+    """Canonical history for tests of the scan, Passage index or semantic indexer."""
+    with closing(ChatSessionManager(tmp_path, maintain_search=False)) as manager:
+        yield manager
 
 
 @pytest.fixture
-def sessions(tmp_path: Path, current_format_data_directory: None) -> Iterator[ChatSessionManager]:
-    manager = ChatSessionManager(tmp_path)
-    yield manager
-    manager.close()
+def indexed_sessions(
+    tmp_path: Path, current_format_data_directory: None
+) -> Iterator[ChatSessionManager]:
+    """Canonical history with the Session keyword index used by sqlite_fts."""
+    with closing(ChatSessionManager(tmp_path)) as manager:
+        yield manager
 
 
 @pytest.fixture

@@ -22,6 +22,7 @@ import pytest
 
 from core.utils import config, tokens
 from tests import cpu_pool
+from tests.session_store_support import empty_session_store_template
 
 _CRASH_LOG = pytest.StashKey[TextIO]()
 
@@ -192,16 +193,9 @@ def _warm_token_estimation_encoding() -> None:
 
 
 @pytest.fixture(scope="session")
-def current_session_store_template(tmp_path_factory: pytest.TempPathFactory) -> Path:
+def current_session_store_template() -> Path:
     """Build one empty current-format store per test worker."""
-    # Imported here so that collecting a test module costs only its own imports.
-    from core.database import write_bootstrap_marker
-    from core.sessions import ChatSessionManager
-
-    template = tmp_path_factory.mktemp("current-session-store")
-    write_bootstrap_marker(template)
-    ChatSessionManager(template).close()
-    return template
+    return empty_session_store_template()
 
 
 @pytest.fixture
@@ -231,7 +225,9 @@ class _LoggerState:
         )
 
     def apply(self, logger: logging.Logger) -> None:
-        logger.setLevel(self.level)
+        # setLevel clears the effective-level cache on every logger.
+        if logger.level != self.level:
+            logger.setLevel(self.level)
         logger.propagate = self.propagate
         logger.disabled = self.disabled
         logger.handlers = list(self.handlers)

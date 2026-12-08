@@ -553,7 +553,7 @@ def test_status_session_facts_match_the_persisted_status_snapshot(tmp_path: Path
         context_tokens_after=400,
     )
     messages = [*_two_cached_turns(), measured, compaction, ChatMessage.user("Next question")]
-    sessions = ChatSessionManager(tmp_path)
+    sessions = ChatSessionManager(tmp_path, maintain_search=False)
     session = sessions.create("agent", session_id="session-one")
     session.append_many(messages)
 

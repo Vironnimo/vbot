@@ -120,7 +120,7 @@ async def board(
     _clone_swarm_data(swarm_data_template, tmp_path)
     _wake_without_default_delay(monkeypatch)
     _publish_changes_at_once(monkeypatch)
-    sessions = ChatSessionManager(tmp_path)
+    sessions = ChatSessionManager(tmp_path, maintain_search=False)
     manager = ChatRunManager()
     identity = SimpleNamespace(name="swarm", epoch="registration")
     groups = TemporaryExecutionGroups(

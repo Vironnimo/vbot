@@ -45,9 +45,9 @@ from tests.core.runtime.runtime_test_support import (
 
 
 @pytest.fixture
-def runtime(config: Config) -> Iterator[Runtime]:
+def runtime(initialized_runtime_config: Config) -> Iterator[Runtime]:
     """A started test-mode Runtime: Skill resolution needs no Extensions or producers."""
-    runtime = Runtime(config, safe_startup_mode="test")
+    runtime = Runtime(initialized_runtime_config, safe_startup_mode="test")
     runtime.start()
     yield runtime
     runtime.stop()

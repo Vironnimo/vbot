@@ -22,6 +22,11 @@ from tests.core.sessions.history_fixtures import append_tool_fixture
 pytestmark = pytest.mark.asyncio
 
 
+@pytest.fixture
+def sessions(indexed_sessions: ChatSessionManager) -> ChatSessionManager:
+    return indexed_sessions
+
+
 def backend(tmp_path: Path, sessions: ChatSessionManager) -> SqliteFtsRecallBackend:
     return SqliteFtsRecallBackend(RecallBackendContext(data_dir=tmp_path, sessions=sessions))
 

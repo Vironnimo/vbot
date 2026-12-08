@@ -321,7 +321,7 @@ class SubAgentHarness:
     def __init__(self, data_dir: Path) -> None:
         if not (data_dir / "data-store.json").exists():
             write_bootstrap_marker(data_dir)
-        self.sessions = ChatSessionManager(data_dir)
+        self.sessions = ChatSessionManager(data_dir, maintain_search=False)
         self.manager = ChatRunManager(persistence=self.sessions)
         self.loop = ScriptedLoop(self.sessions)
         self.storage = FakeStorage(data_dir)

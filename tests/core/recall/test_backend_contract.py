@@ -38,6 +38,11 @@ OpenBackend = Callable[[str], Awaitable[RecallBackend]]
 
 
 @pytest.fixture
+def sessions(indexed_sessions: ChatSessionManager) -> ChatSessionManager:
+    return indexed_sessions
+
+
+@pytest.fixture
 def open_backend(tmp_path: Path, sessions: ChatSessionManager) -> Iterator[OpenBackend]:
     """Create a backend by name over the existing Sessions, their documents already embedded.
 

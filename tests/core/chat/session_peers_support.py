@@ -85,7 +85,7 @@ async def peer_harness(
 ) -> AsyncIterator[PeerHarness]:
     for name in ("data-store.json", "sessions.db"):
         shutil.copy2(current_session_store_template / name, tmp_path)
-    sessions = ChatSessionManager(tmp_path)
+    sessions = ChatSessionManager(tmp_path, maintain_search=False)
     runs = ChatRunManager(persistence=sessions)
     activity = PeerActivity()
     peers = SessionPeers(sessions, cast(SessionActivity, activity), runs)

@@ -155,7 +155,7 @@ async def test_a_restored_history_replaces_the_passages_of_discarded_turns(
     # indexed revision before the restarted backend searches: only the restore
     # tells the new turn apart from the discarded one.
     restore_data_snapshot(tmp_path, snapshot, names=("sessions",))
-    restored = ChatSessionManager(tmp_path)
+    restored = ChatSessionManager(tmp_path, maintain_search=False)
     recall = backend(restored)
     try:
         restored.get(session.address).append(

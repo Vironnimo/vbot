@@ -83,7 +83,7 @@ class _Resolver:
 def sessions(tmp_path: Path, current_session_store_template: Path) -> Iterator[ChatSessionManager]:
     for name in ("data-store.json", "sessions.db"):
         shutil.copy2(current_session_store_template / name, tmp_path)
-    manager = ChatSessionManager(tmp_path)
+    manager = ChatSessionManager(tmp_path, maintain_search=False)
     yield manager
     manager.close()
 

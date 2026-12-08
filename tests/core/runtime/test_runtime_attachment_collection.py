@@ -18,6 +18,7 @@ from core.utils.config import Config
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("current_format_data_directory")
 @pytest.mark.parametrize("closing", ["clean", "failed", "synchronous"])
 @pytest.mark.parametrize("admitted", [True, False], ids=["orphan", "unused-upload"])
 async def test_shutdown_only_collects_after_a_successful_async_drain(
