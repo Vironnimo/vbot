@@ -14,6 +14,7 @@ from core.extensions.extensions import ExtensionAPI, ExtensionDeclarations
 from core.tools.availability import ToolAccess
 from core.tools.tools import ToolDefinitionProfileContext
 from resources.extensions.mcp import _discovery as discovery
+from resources.extensions.mcp._catalog import connection_summary
 from resources.extensions.mcp._tasks import TASKS_EXTENSION
 from resources.extensions.mcp._transport import ConnectionTransport
 from resources.extensions.mcp.client import TASK_OPERATIONS
@@ -62,7 +63,9 @@ async def test_connection_target_lists_remote_tool_names_through_disconnects(
     before = await _definitions(registry)
     assert before[0]["description"] == f"MCP connection example. {_USAGE}"
     assert _target(before[0]).endswith("Required for call. Tools: inspect")
-    assert registry.get("mcp_example").summary == "MCP connection example."
+    # Without the user's description, listed on demand the connection names its first
+    # Tools, which say what the application does.
+    assert registry.get("mcp_example").summary == "MCP connection example. Tools include inspect."
     # A Session that knows the connection Tool hears when its listed names change,
     # not when the server's title or the user's description does.
     assert registry.get("mcp_example").announce_changes == ("parameters.target",)
@@ -84,8 +87,18 @@ async def test_connection_target_lists_remote_tool_names_through_disconnects(
     assert after[0]["description"] == f"MCP connection example: Blender. {_USAGE}"
     fixed, listing = _target(after[0]).split(" Tools: ", 1)
     assert _target(before[0]).startswith(f"{fixed} Tools: ")
-    # Listed on demand, the connection shows only the heading, not its Tool names.
-    assert registry.get("mcp_example").summary == "MCP connection example: Blender."
+    # The summary names only the Tools that fit in about 100 characters.
+    summary = registry.get("mcp_example").summary
+    assert summary.startswith("MCP connection example: Blender. Tools include inspect, tool_000, ")
+    assert len(summary) <= 200
+    # A server title that only repeats the connection's name is left out, and the
+    # user's description replaces both title and Tool names.
+    assert connection_summary("blender", "blender-mcp", ["get_scene_info"]) == (
+        "MCP connection blender. Tools include get_scene_info."
+    )
+    assert (
+        connection_summary("blender", "Studio Blender") == "MCP connection blender: Studio Blender."
+    )
     *shown, more = listing.split(", ")
     names = [tool["name"] for tool in runner.catalog["tools"]]
     assert shown == names[: len(shown)]

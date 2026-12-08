@@ -15,6 +15,7 @@ import copy
 import hashlib
 import json
 import logging
+import re
 import sqlite3
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -29,14 +30,19 @@ from ._definitions import (
     DESCRIPTION_TITLE_CHARACTERS,
     MCP_DESCRIPTION_USAGE,
     MCP_PARAMETERS,
+    MCP_SUMMARY_TOOLS,
     MCP_TARGET_MORE_TOOLS,
     MCP_TARGET_NO_TOOLS,
     MCP_TARGET_TOOLS,
     SUMMARY_CHARACTERS,
+    SUMMARY_TOOLS_CHARACTERS,
     TARGET_TOOLS_CHARACTERS,
 )
 
 CATALOG_DATABASE = "catalog"
+
+# Words a server title adds to the connection's name without saying what it is for.
+_GENERIC_TITLE_WORDS = frozenset({"mcp", "server"})
 
 # One row per connection. Changes stay additive; reads name their columns.
 CATALOG_SCHEMA = """
@@ -114,17 +120,25 @@ def connection_parameters(tools: Sequence[str]) -> dict[str, Any]:
     return parameters
 
 
-def connection_summary(connection: str, about: str) -> str:
+def connection_summary(connection: str, about: str, tools: Sequence[str] = ()) -> str:
     """The line that lists the connection Tool while it is loaded on demand.
 
-    It is the description's heading, which changes only with *about*, not with
-    the catalog, so a catalog change does not re-list the Tool.
+    It is the description's heading. *tools*, the connection's Tool names in
+    server order, are given only when the user did not describe the connection:
+    the first of them then say what the application does, which a server title
+    such as ``blender-mcp`` does not.
     """
-    return _capped(_heading(connection, about), SUMMARY_CHARACTERS)
+    summary = _heading(connection, about)
+    shown, _hidden = _shown(tools, SUMMARY_TOOLS_CHARACTERS)
+    if shown:
+        summary = f"{summary} {MCP_SUMMARY_TOOLS.format(names=', '.join(shown))}"
+    return _capped(summary, SUMMARY_CHARACTERS)
 
 
 def _heading(connection: str, about: str) -> str:
     about = " ".join(about.split())
+    if _repeats_name(about, connection):
+        about = ""
     heading = f"MCP connection {connection}"
     if about:
         heading = f"{heading}: {about}"
@@ -202,8 +216,12 @@ class CatalogSummaries:
 
     def summary(self, connection: str, about: str | None) -> str:
         """The connection Tool's summary; *about* is the user's description."""
+        if about:
+            return connection_summary(connection, about)
         known = self._summaries.get(connection)
-        return connection_summary(connection, about or (known.title if known else ""))
+        if known is None:
+            return connection_summary(connection, "")
+        return connection_summary(connection, known.title, known.tools)
 
     def _save(self, connection: str) -> None:
         if self._database is None:
@@ -260,6 +278,13 @@ def _read_rows(
         "FROM connection_catalogs"
     ).fetchall()
     return [(str(row[0]), str(row[1]), str(row[2]), row[3], row[4]) for row in rows]
+
+
+def _repeats_name(about: str, connection: str) -> bool:
+    """Whether *about* only repeats the connection's name, such as ``blender-mcp`` for blender."""
+    words = [word for word in re.split(r"[^0-9a-z]+", about.casefold()) if word]
+    named = [word for word in words if word not in _GENERIC_TITLE_WORDS]
+    return bool(words) and "".join(named) == re.sub(r"[^0-9a-z]+", "", connection.casefold())
 
 
 def _capped(text: str, limit: int) -> str:
