@@ -809,10 +809,11 @@ class StreamState:
             return ClaudeAgentAccessError("permission_denied")
         if self.error_code == "billing_error" or status == 402:
             return ClaudeAgentAccessError("billing_error")
-        if status == 403 or self.error_code in ("permission_error", "permission_denied"):
-            return ClaudeAgentAccessError("permission_denied")
+        # Claude Code reports a revoked login as HTTP 403 with authentication_failed.
         if status == 401 or self.error_code in ("authentication_failed", "authentication_error"):
             return ClaudeAgentLoginRequiredError()
+        if status == 403 or self.error_code in ("permission_error", "permission_denied"):
+            return ClaudeAgentAccessError("permission_denied")
         if status == 404:
             return ClaudeAgentAccessError("model_unavailable")
         if self.error_code == "rate_limit" or status == 429:

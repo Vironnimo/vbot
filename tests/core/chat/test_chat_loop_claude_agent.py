@@ -42,7 +42,8 @@ from tests.core.providers.claude_agent_test_support import (
     [
         (None, None, None),
         (401, "authentication_failed", "claude_agent_login_required"),
-        (403, "authentication_failed", "claude_agent_permission_denied"),
+        (403, "authentication_failed", "claude_agent_login_required"),
+        (403, "unknown", "claude_agent_permission_denied"),
         (None, "oauth_org_not_allowed", "claude_agent_permission_denied"),
         (403, "model_not_found", "claude_agent_model_unavailable"),
         (401, "account_on_hold", "claude_agent_account_on_hold"),
