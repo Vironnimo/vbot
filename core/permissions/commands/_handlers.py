@@ -884,8 +884,9 @@ def handle_python(
                 "inline_code",
                 raw.source,
                 "the command runs inline Python code",
-                hint="Use a command for the operation, such as python -m pip show PACKAGE "
-                "for a package version or python -m py_compile FILE for a syntax check.",
+                hint="Use python -m pip show PACKAGE for a package version. For a syntax check, "
+                "use python -m py_compile FILE. If its folder is read-only, compile a copy "
+                "in a writable folder.",
             )
             return
         if option is not None:
