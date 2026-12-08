@@ -59,7 +59,9 @@ async def test_concurrent_step_started_before_auth_rejection_cannot_confirm_logi
         "_on_auth_error",
         lambda verified: observations.append(f"rejected={verified}"),
     )
-    monkeypatch.setattr(native_registry, "_on_auth_success", lambda: observations.append("ready"))
+    monkeypatch.setattr(
+        native_registry, "_on_auth_success", lambda _subscription: observations.append("ready")
+    )
     client = adapter(native_registry)
 
     async def run(session_id: str) -> None:
@@ -556,13 +558,9 @@ def test_sdk_dataclasses_stream_usage_and_terminal_errors_are_normalized(
 
 
 @pytest.mark.parametrize(
-    "account,expected,status",
+    "account,expected",
     [
-        (
-            {"tokenSource": "CLAUDE_CODE_OAUTH_TOKEN", "apiProvider": "firstParty"},
-            False,
-            "subscription_unconfirmed",
-        ),
+        ({"tokenSource": "CLAUDE_CODE_OAUTH_TOKEN", "apiProvider": "firstParty"}, False),
         (
             {
                 "tokenSource": "CLAUDE_CODE_OAUTH_TOKEN",
@@ -570,30 +568,21 @@ def test_sdk_dataclasses_stream_usage_and_terminal_errors_are_normalized(
                 "apiProvider": "firstParty",
             },
             True,
-            "ready",
         ),
-        (
-            {"tokenSource": "oauth", "subscriptionType": "", "apiProvider": "firstParty"},
-            False,
-            "subscription_unconfirmed",
-        ),
-        ({"subscriptionType": "Claude Team", "apiProvider": "firstParty"}, True, "ready"),
-        (
-            {"tokenSource": "none", "apiKeySource": "env", "apiProvider": "firstParty"},
-            False,
-            "api_billing",
-        ),
-        ({"tokenSource": "cloud", "apiProvider": "bedrock"}, False, "api_billing"),
+        ({"tokenSource": "oauth", "subscriptionType": "", "apiProvider": "firstParty"}, False),
+        ({"subscriptionType": "Claude Team", "apiProvider": "firstParty"}, True),
+        ({"tokenSource": "none", "apiKeySource": "env", "apiProvider": "firstParty"}, False),
+        ({"tokenSource": "cloud", "apiProvider": "bedrock"}, False),
     ],
 )
-def test_native_login_status_never_reports_api_keys_as_subscriptions(
-    account: dict, expected: bool, status: str
+def test_every_native_login_is_ready_and_only_subscriptions_are_marked(
+    account: dict, expected: bool
 ) -> None:
     result = login_info(
         {"claude_code_version": "2.1.257", "account": {**account, "email": "private"}, "models": []}
     )
-    assert result["connected"] and result["subscription"] is expected
-    assert result["status"] == status
+    assert result["connected"] and result["status"] == "ready"
+    assert result["subscription"] is expected
     assert "private" not in str(result)
 
 
@@ -1001,7 +990,7 @@ async def test_probe_reports_busy_without_replacing_native_login_or_parked_tools
 
 
 @pytest.mark.asyncio
-async def test_api_or_cloud_login_never_sends_a_model_request(
+async def test_api_or_cloud_login_runs_but_never_probes_subscription_usage(
     native_registry: ClaudeAgentSessions,
 ) -> None:
     class BilledNative(FakeNative):
@@ -1013,19 +1002,17 @@ async def test_api_or_cloud_login_never_sends_a_model_request(
     registry = ClaudeAgentSessions(native_factory=BilledNative)  # type: ignore[arg-type]
     client = adapter(registry)
     try:
-        interrupted = MESSAGES + [
-            {
-                "role": "assistant",
-                "tool_calls": [{"id": "tool-1", "name": "echo", "arguments": {}}],
-            },
-            {"role": "tool", "tool_call_id": "tool-1", "content": "masked result"},
-        ]
-        for messages in (MESSAGES, interrupted):
-            with pytest.raises(ProviderAuthError):
-                await collect(client, messages)
+        parts = await collect(client, MESSAGES)
+        assert parts[-1] == {"type": "finish", "reason": "stop"}
+        assert [part for part in parts if part["type"] == "usage"][-1]["cost"] == {
+            "amount_usd": None,
+            "source": "unknown",
+            "reason": "missing_billing",
+            "billing_source": "api",
+        }
         await registry.probe_usage()
-        assert len(FakeNative.instances) == 3
-        assert all(native.sent == [] and native.closed for native in FakeNative.instances)
+        assert len(FakeNative.instances) == 2
+        assert FakeNative.instances[-1].sent == [] and FakeNative.instances[-1].closed
     finally:
         await registry.aclose()
 
@@ -1174,13 +1161,15 @@ async def test_concurrent_native_stop_and_cancelled_waiter_finish_one_disconnect
         (2, False, True, 0.12, (10, 1), ("extra_usage", None, None)),
         (1, False, True, 0.0, (12, 40), ("extra_usage", None, None)),
         (1, False, False, 0.12, (12, 40), ("subscription", 0.0, None)),
+        # overage "api": an API or cloud login, which reports no subscription windows.
+        (1, False, "api", 0.12, (12, 40), ("api", 0.12, True)),
     ],
 )
 async def test_final_usage_completes_one_model_call_without_recounting_prior_tool_steps(
     native_registry: ClaudeAgentSessions,
     num_turns: int,
     failed: bool,
-    overage: bool | None,
+    overage: bool | str | None,
     estimate: float,
     expected_tokens: tuple[int, int],
     expected_cost: tuple[str, float | None, bool | None],
@@ -1189,25 +1178,31 @@ async def test_final_usage_completes_one_model_call_without_recounting_prior_too
 
     class FinalUsageNative(FakeNative):
         @override
+        async def start(self) -> dict:
+            self.info["subscription"] = overage != "api"
+            return self.info
+
+        @override
         async def answer(self) -> None:
             await self.response(
                 "last", [TextBlock("Done")], {"input_tokens": 10, "output_tokens": 1}, "end_turn"
             )
             # The SDK keeps explicit active overage in raw, and exposes
             # enabled/available overage in its separate typed status.
-            await self.events.put(
-                record(
-                    RateLimitEvent(
-                        rate_limit_info=RateLimitInfo(
-                            status="allowed",
-                            overage_status="allowed",
-                            raw={} if overage is None else {"isUsingOverage": overage},
-                        ),
-                        uuid="limit",
-                        session_id="native",
+            if overage != "api":
+                await self.events.put(
+                    record(
+                        RateLimitEvent(
+                            rate_limit_info=RateLimitInfo(
+                                status="allowed",
+                                overage_status="allowed",
+                                raw={} if overage is None else {"isUsingOverage": overage},
+                            ),
+                            uuid="limit",
+                            session_id="native",
+                        )
                     )
                 )
-            )
             await self.events.put(
                 record(
                     ResultMessage(
@@ -1255,7 +1250,7 @@ async def test_final_usage_completes_one_model_call_without_recounting_prior_too
             )
             assert len(FakeNative.instances) == 1
             latest = [part for part in second if part["type"] == "usage"][-1]
-            assert latest["cost"]["billing_source"] == "extra_usage"
+            assert latest["cost"]["billing_source"] == cost["billing_source"]
             assert latest["cost"]["estimated"] is True
             assert latest["cost"]["amount_usd"] == pytest.approx(0.15)
     finally:

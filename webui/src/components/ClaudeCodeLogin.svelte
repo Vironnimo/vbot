@@ -71,7 +71,6 @@
     warning ||
       !status ||
       status.status === 'not_checked' ||
-      status.status === 'subscription_unconfirmed' ||
       claudeCodeLoginNeeded(status),
   );
   const showActions = $derived(setup || launched || needsSignIn);

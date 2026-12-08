@@ -503,6 +503,21 @@ describe('statisticsView labels and tooltips', () => {
         },
       }),
     ).toBe('Extra usage · est. $0.015');
+    const api = callCostTooltip({
+      cost: {
+        source: 'provider',
+        amount_usd: 0.015,
+        estimated: true,
+        billing_source: 'api',
+      },
+    });
+    expect(api.title).toBe('Claude Agent SDK estimate');
+    expect(byLabel(api)['Billing source'].value).toBe('API or cloud billing');
+    expect(
+      callCostLabel({
+        cost: { amount_usd: 0.015, estimated: true, billing_source: 'api' },
+      }),
+    ).toBe('API · est. $0.015');
     expect(
       callCostLabel({
         cost: { amount_usd: null, billing_source: 'subscription_unknown' },

@@ -129,6 +129,7 @@ def billing_details(raw: Any) -> dict[str, Any]:
         "subscription",
         "extra_usage",
         "subscription_unknown",
+        "api",
     ):
         result["billing_source"] = raw["billing_source"]
     if raw.get("estimated") is True:

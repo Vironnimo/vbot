@@ -17,12 +17,7 @@ from core.debug import DebugTraceStore, ProviderDebugRecorder
 from core.models.models import Model, ModelRegistry
 from core.providers import _catalog_refresh
 from core.providers._claude_agent_auth import login_command
-from core.providers._claude_agent_sdk import (
-    SDK_POOL,
-    SUBSCRIPTION_REQUIRED_MESSAGE,
-    SUBSCRIPTION_UNCONFIRMED_MESSAGE,
-    executable,
-)
+from core.providers._claude_agent_sdk import SDK_POOL, executable
 from core.providers._claude_agent_sessions import ClaudeAgentSessions
 from core.providers._claude_agent_usage import ClaudeAgentUsage
 from core.providers._responses_websocket import ResponsesTransports, responses_conversation_id
@@ -207,9 +202,9 @@ class ProviderRuntime:
             if sessions is self._claude_sessions:
                 self._native_auth_failed(verified=verified)
 
-        def auth_succeeded() -> None:
+        def auth_succeeded(subscription: bool) -> None:
             if sessions is self._claude_sessions:
-                self._native_auth_succeeded()
+                self._native_auth_succeeded(subscription)
 
         sessions = ClaudeAgentSessions(
             temporary_files=self._storage.temporary_files,
@@ -310,13 +305,18 @@ class ProviderRuntime:
         self._external_recheck_tasks[key] = task
         self._track_catalog_refresh(task)
 
-    def _native_auth_succeeded(self) -> None:
+    def _native_auth_succeeded(self, subscription: bool) -> None:
         if self._catalog_refresh_closed:
             return
         for key, previous in tuple(self._external_status.items()):
             if previous.get("status") not in {"auth_rejected", "login_unverified"}:
                 continue
-            result = {**previous, "connected": True, "status": "ready", "subscription": True}
+            result = {
+                **previous,
+                "connected": True,
+                "status": "ready",
+                "subscription": subscription,
+            }
             result.pop("message", None)
             self._set_external_status(key, result)
 
@@ -810,15 +810,6 @@ class ProviderRuntime:
             return {"connected": False, "subscription": False, **login}
 
         subscription_source = login.get("subscription_source")
-        if subscription_source is False:
-            return {
-                **details,
-                "connected": False,
-                "subscription": False,
-                "status": "api_billing",
-                "message": SUBSCRIPTION_REQUIRED_MESSAGE,
-            }
-
         new_expiry = details.get("login_expires_at", "")
         renewal = bool(old_expiry and new_expiry > old_expiry)
         awaiting_inference = previous_state in {"auth_rejected", "login_unverified"} and not renewal
@@ -835,11 +826,17 @@ class ProviderRuntime:
             not awaiting_inference
             and not catalog
             and previous.get("connected")
-            and subscription_source is True
+            and subscription_source is not None
+            and previous.get("subscription") is subscription_source
             and old_expiry == new_expiry
             and previous.get("login_command") == login.get("login_command")
         ):
-            return {"connected": True, "status": "ready", "subscription": True, **details}
+            return {
+                "connected": True,
+                "status": "ready",
+                "subscription": subscription_source,
+                **details,
+            }
 
         if awaiting_inference and not catalog:
             result = {**await sessions.probe(check_context=False), **details}
@@ -857,24 +854,7 @@ class ProviderRuntime:
                 "connected": previous.get("connected", False),
                 "subscription": previous.get("subscription", False),
             }
-        if subscription_source is None and result.get("status") == "logged_out":
-            # The CLI found a credential but SDK initialization could not
-            # identify its billing route. Keep that distinct from signed out.
-            return {
-                **result,
-                "status": "subscription_unconfirmed",
-                "message": SUBSCRIPTION_UNCONFIRMED_MESSAGE,
-            }
-        if result.get("connected") and result.get("subscription") is not True:
-            result = {
-                **result,
-                "connected": False,
-                "status": result.get("status")
-                if result.get("status") == "subscription_unconfirmed"
-                else "api_billing",
-                "message": result.get("message", SUBSCRIPTION_REQUIRED_MESSAGE),
-            }
-        elif result.get("connected") and awaiting_inference:
+        if result.get("connected") and awaiting_inference:
             result.update(
                 status="login_unverified",
                 message="Claude Code reports signed in. Your next Run can confirm the sign-in.",

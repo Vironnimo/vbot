@@ -132,12 +132,6 @@ async def test_native_catalog_requires_opt_in_then_publishes_only_to_the_instanc
     assert native.probes == before
     assert runtime.connection_reachability(CONNECTION) is False
 
-    native.result = {**copy.deepcopy(READY), "subscription": False}
-    api_status = await runtime.refresh_external_connection(PROVIDER, CONNECTION)
-    assert api_status["connected"] is False
-    assert api_status["status"] == "api_billing"
-    assert registry.list_for_provider(PROVIDER) == []
-
     native.result = copy.deepcopy(READY)
     status = await runtime.refresh_external_connection(PROVIDER, CONNECTION)
 
@@ -174,10 +168,8 @@ async def test_native_catalog_requires_opt_in_then_publishes_only_to_the_instanc
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("login_status", ["logged_out", "subscription_unconfirmed"])
 async def test_a_failed_native_login_check_keeps_the_last_published_catalog(
     native_runtime: tuple[Runtime, list[_NativeSessions]],
-    login_status: str,
 ) -> None:
     runtime, registries = native_runtime
     runtime.storage.set_provider_connection_enabled(CONNECTION, True)
@@ -187,15 +179,15 @@ async def test_a_failed_native_login_check_keeps_the_last_published_catalog(
     previous = runtime.models.get(PROVIDER, "opus")
 
     registries[0].result = {
-        "connected": login_status == "subscription_unconfirmed",
-        "status": login_status,
+        "connected": False,
+        "status": "logged_out",
         "subscription": False,
         "message": "Synthetic external login ended",
     }
     status = await runtime.refresh_external_connection(PROVIDER, CONNECTION)
 
     assert status["connected"] is False
-    assert status["status"] == login_status
+    assert status["status"] == "logged_out"
     assert runtime.external_connection_status(PROVIDER, CONNECTION) == status
     assert catalog_path.read_bytes() == before
     assert runtime.models.get(PROVIDER, "opus") == previous
@@ -203,37 +195,30 @@ async def test_a_failed_native_login_check_keeps_the_last_published_catalog(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("sdk_connected", "sdk_status", "expected_status"),
-    [
-        (True, "ready", "ready"),
-        (True, "subscription_unconfirmed", "subscription_unconfirmed"),
-        (False, "logged_out", "subscription_unconfirmed"),
-        (True, "api_billing", "api_billing"),
-    ],
+    ("cli_source", "sdk_subscription"), [(None, True), (None, False), (False, False)]
 )
-async def test_ambiguous_cli_oauth_leaves_subscription_confirmation_to_sdk(
+async def test_every_native_login_is_ready_and_reports_its_billing_route(
     native_runtime: tuple[Runtime, list[_NativeSessions]],
-    sdk_connected: bool,
-    sdk_status: str,
-    expected_status: str,
+    cli_source: bool | None,
+    sdk_subscription: bool,
 ) -> None:
     runtime, registries = native_runtime
     runtime.storage.set_provider_connection_enabled(CONNECTION, True)
     await runtime.refresh_external_connection(PROVIDER, CONNECTION)
     native = registries[0]
-    native.login = {**LOCAL_LOGIN, "subscription_source": None}
-    native.result = {
-        **native.result,
-        "connected": sdk_connected,
-        "subscription": sdk_status == "ready",
-        "status": sdk_status,
-    }
+    native.login = {**LOCAL_LOGIN, "subscription_source": cli_source}
+    native.result = {**native.result, "subscription": sdk_subscription}
 
-    status = await runtime.refresh_external_connection(PROVIDER, CONNECTION, status_only=True)
+    async def check() -> dict[str, Any]:
+        return await runtime.refresh_external_connection(PROVIDER, CONNECTION, status_only=True)
 
+    status = await check()
     assert native.probes == 2
-    assert status["status"] == expected_status
-    assert status["connected"] is (expected_status == "ready")
+    assert status["status"] == "ready" and status["connected"] is True
+    assert status["subscription"] is sdk_subscription
+    # An unchanged identified route needs no new process; an unknown one does.
+    assert await check() == status
+    assert native.probes == (3 if cli_source is None else 2)
 
 
 @pytest.mark.asyncio
@@ -416,10 +401,8 @@ async def test_login_status_transitions_keep_the_catalog_and_invalidate_consumer
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "recovery", ["run", "billing", "timeout", "new_expiry", "deadline_removed"]
-)
-async def test_manual_check_after_rejection_confirms_only_local_subscription(
+@pytest.mark.parametrize("recovery", ["run", "timeout", "new_expiry", "deadline_removed"])
+async def test_manual_check_after_rejection_leaves_confirmation_to_the_next_run(
     native_runtime: tuple[Runtime, list[_NativeSessions]], recovery: str
 ) -> None:
     runtime, registries = native_runtime
@@ -444,12 +427,6 @@ async def test_manual_check_after_rejection_confirms_only_local_subscription(
     native.bindings["on_auth_error"](True)
     assert (await check())["status"] == "auth_rejected"
     assert native.probes == 1
-    if recovery == "billing":
-        native.login["subscription_source"] = False
-        assert (await check())["status"] == "api_billing"
-        assert not (await check(manual=True))["connected"]
-        assert native.probes == 1
-        return
     if recovery == "timeout":
         native.result = {"connected": False, "status": "unavailable"}
         assert (await check(manual=True))["status"] == "auth_rejected"
@@ -468,9 +445,9 @@ async def test_manual_check_after_rejection_confirms_only_local_subscription(
     assert "login_expires_at" not in current
     assert (await check())["status"] == "login_unverified"
     assert native.probes == 2 and native.lightweight_probes == 1
-    native.bindings["on_auth_success"]()
+    native.bindings["on_auth_success"](False)
     confirmed = runtime.external_connection_status(PROVIDER, CONNECTION)
-    assert confirmed["status"] == "ready"
+    assert confirmed["status"] == "ready" and confirmed["subscription"] is False
     assert "login_expires_at" not in confirmed
     native.bindings["on_auth_error"](True)
     assert (await check())["status"] == "auth_rejected"

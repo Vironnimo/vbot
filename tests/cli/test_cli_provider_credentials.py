@@ -289,11 +289,11 @@ def test_external_connect_reports_server_setup_instead_of_device_flow(
         pytest.param("check_failed", False, None, False, id="failed-status-check"),
         pytest.param("disabled", False, None, False, id="disabled-without-login-warning"),
         pytest.param(
-            "api_billing",
+            "incompatible",
             False,
-            "billing-recovery-sentinel",
+            "program-recovery-sentinel",
             False,
-            id="billing-diagnostic-without-generic-login-warning",
+            id="program-diagnostic-without-generic-login-warning",
         ),
     ],
 )

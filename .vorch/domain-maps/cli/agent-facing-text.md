@@ -450,9 +450,9 @@ The bundled `vbot-docs/references/projects-sessions.md` teaches minimal Project 
 | CLI account help: `Named credential slot.` and `Omit for default; external program logins use default only.` | Prevents a named vBot Account from being mistaken for selection of another Claude login. |
 | Skill routing row: `Provider keys, logins and limits` | Includes Claude subscription setup through an installed program, which is not vBot-managed OAuth. |
 | `disabled <connection> in vBot; the external login is unchanged` | Reports the actual local disable effect without implying a global Claude logout or claiming that a login already exists. |
-| `This Connection accepts Claude subscription billing; a detected API-key or cloud-billed login is refused before inference.` | A successful Claude Code authentication can select separately paid API or cloud billing; this Connection refuses it instead of silently charging a different route. |
-| `If status reports api_billing, the user signs in with a Claude subscription and removes conflicting API or cloud credentials from the vBot server environment, then repeats connect.` | Gives the recovery for the detected billing mode without collecting credentials or changing the user's environment automatically. |
-| `For intentional direct API use, select the existing anthropic Provider and configure its API-key Connection.` | Keeps intentional paid API use available through its explicit Provider instead of bypassing the subscription-only Connection's billing check. |
+| `Claude Code chooses the billing route for each request: the Claude subscription, extra usage ..., or an API key or cloud credential configured for Claude Code. vBot admits all of them and records for each Model call which route paid.` | The user decided that Claude Code may continue on extra usage or API billing; the Agent must not present a paid route as an error or try to block it. |
+| `A user who wants subscription billing only removes API or cloud credentials from Claude Code and the vBot server environment and turns off extra usage in their Claude account.` | Gives the user-side control for subscription-only billing without collecting credentials or changing the user's environment automatically. |
+| `For direct API use with a key stored in vBot, select the existing anthropic Provider instead.` | Keeps vBot-managed API keys on their explicit Provider instead of configuring credentials inside Claude Code. |
 
 ## Session inspection and consumption
 

@@ -414,6 +414,24 @@ class ResultCost:
     total_usd: float
 
 
+def _estimated_cost(billing_source: str, sdk_estimate: Any) -> JsonObject:
+    estimate = nonnegative_amount(sdk_estimate)
+    if estimate:
+        # The SDK computes this from local prices. It never gives us a charge.
+        return {
+            "amount_usd": estimate,
+            "source": "provider",
+            "estimated": True,
+            "billing_source": billing_source,
+        }
+    return {
+        "amount_usd": None,
+        "source": "unknown",
+        "reason": "missing_billing",
+        "billing_source": billing_source,
+    }
+
+
 class StreamState:
     """One vBot Model step, even while the native Claude turn spans Tools."""
 
@@ -514,24 +532,12 @@ class StreamState:
 
     def _usage_cost(self, *, sdk_estimate: Any = None) -> JsonObject:
         if not self.subscription:
-            return {}
-        if True in self._overage_observed:
-            estimate = nonnegative_amount(sdk_estimate)
-            if self._overage_observed == {True} and estimate:
-                # The SDK computes this from local prices. It never gives us a charge.
-                cost = {
-                    "amount_usd": estimate,
-                    "source": "provider",
-                    "estimated": True,
-                    "billing_source": "extra_usage",
-                }
-            else:
-                cost = {
-                    "amount_usd": None,
-                    "source": "unknown",
-                    "reason": "missing_billing",
-                    "billing_source": "extra_usage",
-                }
+            # An API key or cloud credential pays for every request of this process.
+            cost = _estimated_cost("api", sdk_estimate)
+        elif True in self._overage_observed:
+            cost = _estimated_cost(
+                "extra_usage", sdk_estimate if self._overage_observed == {True} else None
+            )
         elif self._overage_observed == {False} and len(self._usage_by_message) == 1:
             cost = {"amount_usd": 0.0, "source": "provider", "billing_source": "subscription"}
         else:
@@ -567,7 +573,7 @@ class StreamState:
         return {"type": "usage", **self.usage} if self.usage else None
 
     def _result_cost(self, message: JsonObject) -> ResultCost | None:
-        if not self.subscription or _result_failed(message) or message.get("parent_tool_use_id"):
+        if _result_failed(message) or message.get("parent_tool_use_id"):
             return None
         session_id = message.get("session_id")
         total = nonnegative_amount(message.get("total_cost_usd"))

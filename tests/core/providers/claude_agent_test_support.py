@@ -6,7 +6,7 @@ import asyncio
 import contextlib
 import copy
 import json
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator
 from types import SimpleNamespace
 from typing import Any, override
 
@@ -56,11 +56,6 @@ class FakeNative:
 
     async def start(self) -> dict:
         return self.info
-
-    async def has_current_subscription(
-        self, _probe_login: Callable[[str], Awaitable[dict[str, Any]]]
-    ) -> bool:
-        return bool(self.info["subscription"])
 
     def begin_step(self) -> None:
         pass
