@@ -94,8 +94,10 @@ def test_help_is_colored_only_where_status_lines_are(monkeypatch, terminal, term
         for legacy, path in paths.items()
     ],
 )
-def test_nested_commands_and_legacy_spellings_preserve_every_argument(area, legacy, path):
-    leaf = children(children(build_parser())[area])[legacy]
+def test_nested_commands_and_legacy_spellings_preserve_every_argument(
+    area, legacy, path, cli_parser
+):
+    leaf = children(children(cli_parser)[area])[legacy]
     example = leaf.description.split("Example: ", 1)[1]
     tokens = shlex.split(example.removeprefix("vbot "))
     # Examples may still be overridden by a builder. Both public paths must
@@ -108,6 +110,7 @@ def test_nested_commands_and_legacy_spellings_preserve_every_argument(area, lega
 
 
 @pytest.mark.parametrize("alias,canonical", AREA_ALIASES.items())
+@pytest.mark.usefixtures("cli_parser")
 def test_area_aliases_parse_identically(alias, canonical):
     # Collection areas share a list command; other aliased areas name their read command.
     command = {"performance": "status"}.get(canonical, "list")

@@ -362,9 +362,9 @@ def test_tool_result_persisted_needs_the_call_and_its_result_in_that_session(man
 
 @pytest.mark.parametrize("thinking_effort", ["high", ""])
 def test_role_specific_relational_message_storage_round_trips(
-    manager, tmp_path, monkeypatch, thinking_effort
+    indexed_manager, tmp_path, monkeypatch, thinking_effort
 ) -> None:
-    session = manager.create("coder", session_id="normalized")
+    session = indexed_manager.create("coder", session_id="normalized")
     user = ChatMessage.user(
         [
             TextBlock(type="text", text="inspect the normalized store"),
@@ -514,12 +514,12 @@ def test_role_specific_relational_message_storage_round_trips(
 
     with monkeypatch.context() as patch:
         patch.setattr(session_store_module, "insert_entry", fail_message_reconstruction)
-        forked = asyncio.run(manager.fork(session.address, target_agent_id="reviewer"))
+        forked = asyncio.run(indexed_manager.fork(session.address, target_agent_id="reviewer"))
 
     with sqlite3.connect(tmp_path / "sessions.db") as connection:
         assert connection.execute("SELECT COUNT(*) FROM entries").fetchone()[0] == entries_before
     assert forked.load_active() == session.load()
-    fork_hits = manager.search_messages(
+    fork_hits = indexed_manager.search_messages(
         "normalized",
         project_id=forked.address.project_id,
         agent_id=forked.address.agent_id,

@@ -1,9 +1,13 @@
-import { existsSync, readFileSync, rmSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { basename, resolve } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
+import {
+  buildExtensionPages,
+  extensionPageEntries,
+} from '../build-extension-pages.mjs';
+import { buildExtensionSdk } from '../extension-sdk.mjs';
 
 const webuiRoot = resolve(import.meta.dirname, '..', '..');
 const projectRoot = resolve(webuiRoot, '..');
@@ -15,24 +19,30 @@ const fixtureRoot = resolve(
 );
 const fixtureOwners = ['alpha', 'beta'];
 
-function pageBuild(owner) {
-  return resolve(fixtureRoot, owner, 'web');
-}
-
-afterEach(() => {
-  for (const owner of fixtureOwners)
-    rmSync(pageBuild(owner), { recursive: true, force: true });
-});
-
 describe('build-extension-pages', () => {
-  it('emits each fixture with relative hashed assets and matching gzip variants', () => {
-    execFileSync(process.execPath, ['scripts/build-extension-pages.mjs'], {
-      cwd: webuiRoot,
-      stdio: 'pipe',
+  it('emits each fixture with relative hashed assets and matching gzip variants', async ({
+    onTestFinished,
+  }) => {
+    const temporary = mkdtempSync(
+      resolve(webuiRoot, 'node_modules/.vbot-pages-test-'),
+    );
+    onTestFinished(() => rmSync(temporary, { recursive: true, force: true }));
+    const { directory } = buildExtensionSdk({
+      output: resolve(temporary, 'sdk'),
     });
+    const sources = [
+      ...fixtureOwners.map((owner) => resolve(fixtureRoot, owner)),
+      resolve(projectRoot, 'resources/extensions/swarm'),
+    ];
+    const pages = sources.map((source) => {
+      const entry = resolve(source, 'ui/page.html');
+      expect(extensionPageEntries).toContain(entry);
+      return { entry, outDir: resolve(temporary, basename(source)) };
+    });
+    await buildExtensionPages(directory, pages);
 
     for (const owner of fixtureOwners) {
-      const build = pageBuild(owner);
+      const build = resolve(temporary, owner);
       const html = readFileSync(resolve(build, 'page.html'), 'utf8');
       const imports = Array.from(
         html.matchAll(/(?:src|href)="\.\/assets\/([^"]+\.(?:js|css))"/g),
@@ -62,7 +72,7 @@ describe('build-extension-pages', () => {
     }
     // Check the production page too: shared CSS must not import fonts that its
     // opaque-origin CSP blocks, and every bundled font must actually ship.
-    const swarmBuild = resolve(projectRoot, 'resources/extensions/swarm/web');
+    const swarmBuild = resolve(temporary, 'swarm');
     const swarmHtml = readFileSync(resolve(swarmBuild, 'page.html'), 'utf8');
     // Shared chunks can add stylesheets before the page stylesheet. Check the
     // complete initial CSS, including the fonts needed before any lazy view.

@@ -21,6 +21,11 @@ from core.sessions.schema import FTS_TABLE
 from tests.core.sessions.history_fixtures import admit_run, append_tool_fixture, seed_history
 
 
+@pytest.fixture
+def manager(indexed_manager: ChatSessionManager) -> ChatSessionManager:
+    return indexed_manager
+
+
 @pytest.fixture(autouse=True)
 def _control_index_catchup(monkeypatch: pytest.MonkeyPatch) -> None:
     # Test the indexed path after a synchronous catch-up, and deliberately hold

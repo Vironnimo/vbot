@@ -416,6 +416,7 @@ function setupTerminalsViewSuite() {
       mountedComponent = null;
     }
     document.body.innerHTML = '';
+    vi.useRealTimers();
   });
   return {
     // Mount the view into the document; the suite unmounts it after the test.

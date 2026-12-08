@@ -10,7 +10,7 @@ import {
   listProjectsMock,
   showProjectMock,
   createStandaloneNavigation,
-  AUTO_SAVE_WAIT_MS,
+  runThroughAutosave,
   project,
   member,
   cleanScan,
@@ -22,7 +22,6 @@ import {
   optionByText,
   optionLabels,
   setInputValue,
-  wait,
   waitForCondition,
   selectDemo,
   expandMember,
@@ -228,9 +227,7 @@ describe('ProjectsView Team', () => {
       document.querySelectorAll('[role="option"]'),
     ).find((node) => node.textContent.includes('gpt-mini'));
     expect(option).toBeTruthy();
-    option.click();
-    flushSync();
-    await wait(AUTO_SAVE_WAIT_MS);
+    await runThroughAutosave(() => option.click());
 
     expect(setOverrideMock).toHaveBeenCalledWith(
       'demo',
@@ -451,9 +448,7 @@ describe('ProjectsView Team', () => {
     await expandMember('builder');
     inputById('project-permission-rules-builder-profile').click();
     flushSync();
-    optionByText('Reference desk').click();
-    flushSync();
-    await waitForCondition(() => setOverrideMock.mock.calls.length > 0);
+    await runThroughAutosave(() => optionByText('Reference desk').click());
     expect(setOverrideMock).toHaveBeenCalledExactlyOnceWith(
       'demo',
       'builder',
@@ -534,8 +529,9 @@ describe('ProjectsView Team', () => {
     await selectDemo();
     await expandMember('builder');
 
-    setInputValue('project-override-builder-top-p', '0,9');
-    await wait(AUTO_SAVE_WAIT_MS);
+    await runThroughAutosave(() =>
+      setInputValue('project-override-builder-top-p', '0,9'),
+    );
     await waitForCondition(() => setOverrideMock.mock.calls.length === 1);
     expect(setOverrideMock).toHaveBeenCalledWith(
       'demo',
@@ -564,8 +560,9 @@ describe('ProjectsView Team', () => {
     await selectDemo();
     await expandMember('builder');
 
-    setInputValue('project-override-builder-temperature', '0.3');
-    await wait(AUTO_SAVE_WAIT_MS);
+    await runThroughAutosave(() =>
+      setInputValue('project-override-builder-temperature', '0.3'),
+    );
     await waitForCondition(() =>
       onToast.mock.calls.some((call) => call[0]?.variant === 'error'),
     );
@@ -685,21 +682,22 @@ describe('ProjectsView Team', () => {
     await selectDemo();
     await expandMember('builder');
 
-    buttonWithTextContent(
-      'Customize for this agent',
-      document.querySelector('[data-testid="project-team-member-builder"]'),
-    ).click();
-    flushSync();
-    const editor = document.querySelector(
-      '[data-testid="project-compaction-builder-editor"]',
-    );
-    expect(
-      editor.querySelector(
-        'input[name="project-compaction-builder-strategy"]:checked',
-      ).value,
-    ).toBe('continuation');
+    await runThroughAutosave(() => {
+      buttonWithTextContent(
+        'Customize for this agent',
+        document.querySelector('[data-testid="project-team-member-builder"]'),
+      ).click();
+      flushSync();
+      const editor = document.querySelector(
+        '[data-testid="project-compaction-builder-editor"]',
+      );
+      expect(
+        editor.querySelector(
+          'input[name="project-compaction-builder-strategy"]:checked',
+        ).value,
+      ).toBe('continuation');
+    });
 
-    await wait(AUTO_SAVE_WAIT_MS);
     await waitForCondition(() => setOverrideMock.mock.calls.length === 1);
     expect(setOverrideMock).toHaveBeenCalledWith(
       'demo',
@@ -768,11 +766,11 @@ describe('ProjectsView Team', () => {
       ),
     );
     expect(document.querySelector('[data-tool-name="memory"]')).toBeNull();
-    document.querySelector('[data-tool-name="bash"]').click();
-    flushSync();
-    document.querySelector('[data-tool-name="read"]').click();
-    flushSync();
-    await wait(AUTO_SAVE_WAIT_MS);
+    await runThroughAutosave(() => {
+      document.querySelector('[data-tool-name="bash"]').click();
+      flushSync();
+      document.querySelector('[data-tool-name="read"]').click();
+    });
     await waitForCondition(() => setOverrideMock.mock.calls.length === 1);
     expect(setOverrideMock).toHaveBeenCalledWith(
       'demo',
@@ -843,17 +841,13 @@ describe('ProjectsView Team', () => {
           .find((option) => option.getAttribute('aria-checked') === 'true')
           .textContent.trim(),
       ).toBe(stored ? t('toolAccess.onDemand.on') : offDefault);
-      loadingOptions()
-        .find(
-          (option) =>
-            option.textContent.trim() ===
-            (choice === 'default'
-              ? offDefault
-              : t(`toolAccess.onDemand.${choice}`)),
-        )
-        .click();
-      flushSync();
-      await wait(AUTO_SAVE_WAIT_MS);
+      const label =
+        choice === 'default' ? offDefault : t(`toolAccess.onDemand.${choice}`);
+      await runThroughAutosave(() =>
+        loadingOptions()
+          .find((option) => option.textContent.trim() === label)
+          .click(),
+      );
       await waitForCondition(() => setOverrideMock.mock.calls.length === 1);
       expect(setOverrideMock).toHaveBeenCalledWith(
         'demo',

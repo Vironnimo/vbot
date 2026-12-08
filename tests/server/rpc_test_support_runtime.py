@@ -28,7 +28,7 @@ from core.chat import (
     CommandDispatcher,
 )
 from core.computers import ComputerRegistry
-from core.database import SnapshotBarrier, write_bootstrap_marker
+from core.database import SnapshotBarrier
 from core.extensions.services import ExtensionServiceCatalog
 from core.memory import MemoryService
 from core.permissions import BUILTIN_PERMISSION_PROFILES
@@ -74,6 +74,7 @@ from tests.server.rpc_test_support_common import (
     StubProjects,
     StubProviders,
 )
+from tests.session_store_support import prepare_session_store
 
 JsonObject = dict[str, Any]
 
@@ -606,11 +607,9 @@ class StubRuntime:
             run_active=lambda run_id: self.chat_run_manager.is_running(run_id),
         )
         self.projects = StubProjects()
-        tmp_path.mkdir(parents=True, exist_ok=True)
-        marker = tmp_path / "data-store.json"
-        if not marker.exists():
-            write_bootstrap_marker(tmp_path)
-        self.chat_sessions = ChatSessionManager(tmp_path)
+        prepare_session_store(tmp_path)
+        # Search and data-store RPC tests open their own indexed Session stores.
+        self.chat_sessions = ChatSessionManager(tmp_path, maintain_search=False)
         self.snapshot_barrier = SnapshotBarrier()
         self.agent_resolver = StubAgentResolver(
             self.agents, sessions=self.chat_sessions, projects=self.projects

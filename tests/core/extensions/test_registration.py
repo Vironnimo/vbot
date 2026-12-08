@@ -44,16 +44,16 @@ _HANGING_SOURCE = (
     "import threading\n"
     "release = threading.Event()\n"
     "cancelled = threading.Event()\n"
-    "finished = threading.Event()\n"
+    "thread = task = None\n"
     "async def register(api):\n"
-    "    try:\n"
-    "        while not release.is_set():\n"
-    "            try:\n"
-    "                await asyncio.sleep(0.01)\n"
-    "            except asyncio.CancelledError:\n"
-    "                cancelled.set()\n"
-    "    finally:\n"
-    "        finished.set()\n"
+    "    global thread, task\n"
+    "    thread = threading.current_thread()\n"
+    "    task = asyncio.current_task()\n"
+    "    while not release.is_set():\n"
+    "        try:\n"
+    "            await asyncio.sleep(0.01)\n"
+    "        except asyncio.CancelledError:\n"
+    "            cancelled.set()\n"
 )
 
 
@@ -112,23 +112,32 @@ async def test_register_timeout_fails_only_that_extension_and_detaches_it(
     write_extension(root, "healthy", marker_source(marker, "healthy"))
 
     registry = await _load(loader, root)
-    module = sys.modules["vbot_ext.hanging"]
+    module = sys.modules.get("vbot_ext.hanging")
     try:
         hanging = record(registry, "hanging")
         assert hanging.status == "failed"
         assert "timed out" in (hanging.error or "")
+        assert module is not None
         # The deadline requested cancellation; a coroutine that suppresses it keeps
         # running detached instead of holding the load.
         assert await asyncio.to_thread(module.cancelled.wait, 1)
-        assert not module.finished.is_set()
+        assert not module.task.done()
         again = await _load(loader, root)
         assert record(again, "hanging").status == "failed"
         assert sys.modules["vbot_ext.hanging"] is module
         await registry.dispatch_run_start(hook_context(), session_id="s", agent_id="a")
         assert marker_lines(marker) == ["healthy"]
     finally:
-        module.release.set()
-    assert await asyncio.to_thread(module.finished.wait, 1)
+        if module is not None:
+            module.release.set()
+            # The private loop still owns the name until its thread exits.
+            if loader == "load":
+                thread = module.thread
+                if thread is not None:
+                    await asyncio.to_thread(thread.join, 1)
+                    assert not thread.is_alive()
+            elif module.task is not None:
+                await asyncio.wait_for(asyncio.shield(module.task), 1)
 
 
 @pytest.mark.asyncio

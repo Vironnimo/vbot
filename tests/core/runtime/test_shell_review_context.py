@@ -14,6 +14,7 @@ from tests.core.extensions.extension_test_support import tool_context
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("current_format_data_directory")
 @pytest.mark.parametrize(
     ("source", "expected"),
     [
@@ -35,7 +36,7 @@ from tests.core.extensions.extension_test_support import tool_context
 async def test_current_input_authority_only_uses_this_runs_trusted_input(
     tmp_path, source, expected
 ):
-    sessions = ChatSessionManager(tmp_path)
+    sessions = ChatSessionManager(tmp_path, maintain_search=False)
     try:
         session = sessions.create(
             "main", metadata={"input_source_id": "feed"} if source == "task" else {}

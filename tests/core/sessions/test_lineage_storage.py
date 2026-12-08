@@ -25,6 +25,12 @@ from core.sessions.errors import HistoryEditForkBlockedError, SessionNotFoundErr
 from tests.core.sessions.history_fixtures import admit_run, complete_run, history_revision
 
 
+@pytest.fixture
+def manager(indexed_manager: ChatSessionManager) -> ChatSessionManager:
+    # Fork and deletion checks also inspect coverage of the resulting history.
+    return indexed_manager
+
+
 def _summary(run_id: str) -> ChatMessage:
     return ChatMessage.run_summary(
         run_id=run_id,

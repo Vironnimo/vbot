@@ -10,7 +10,7 @@ import pytest
 from cli import _output, main
 from cli._recovery import format_command, recovery_guidance
 from cli._server_target import CommandResult, RpcFailure, ServerInstance
-from cli.parser import build_parser, parse_args
+from cli.parser import parse_args
 
 
 def instance(tmp_path, host="192.0.2.8"):
@@ -28,14 +28,10 @@ def leaves(parser):
             yield from leaves(child)
 
 
-def test_every_published_leaf_example_has_valid_read_or_help_recovery(
-    tmp_path, capsys, monkeypatch
-):
+def test_every_published_leaf_example_has_valid_read_or_help_recovery(tmp_path, capsys, cli_parser):
     target = instance(tmp_path)
-    parser = build_parser()
-    monkeypatch.setattr("cli.parser.build_parser", lambda: parser)
     count = 0
-    for leaf in leaves(parser):
+    for leaf in leaves(cli_parser):
         if not leaf.description or "Example: " not in leaf.description:
             continue
         tokens = shlex.split(leaf.description.split("Example: ", 1)[1].removeprefix("vbot "))

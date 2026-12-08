@@ -226,9 +226,11 @@ class _Scenario:
 # entries other views still show and materialize views with gaps; they reach
 # every store branch that the first 24 seeds reach. Each costs about 90 writes.
 @pytest.mark.parametrize("seed", [0, 7])
-def test_lineage_views_match_a_reference_model(manager: ChatSessionManager, seed: int) -> None:
+def test_lineage_views_match_a_reference_model(
+    indexed_manager: ChatSessionManager, seed: int
+) -> None:
     rng = random.Random(seed)
-    scenario = _Scenario(manager, rng)
+    scenario = _Scenario(indexed_manager, rng)
     trail: list[str] = []
     while len(trail) < _STEPS:
         action = scenario.step()

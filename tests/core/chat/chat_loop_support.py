@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import atexit
-import shutil
-import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -19,7 +16,6 @@ from core.chat import (
 )
 from core.chat._run_state import RequestBuildInputs
 from core.computers.ssh import SshDirectory
-from core.database import write_bootstrap_marker
 from core.model_tasks import TASK_IMAGE_UNDERSTANDING
 from core.permissions import PermissionCeiling, PermissionRules, resolve_permission_profile
 from core.projects import (
@@ -53,6 +49,7 @@ from tests.core.chat.chat_loop_adapter_support import (
     TenToolsThenBlockingReasoningAdapter,
 )
 from tests.core.runs.runs_test_support import RunTimelines
+from tests.session_store_support import prepare_session_store
 
 __all__ = [
     "BlockingReasoningStreamingStubAdapter",
@@ -762,36 +759,6 @@ class StubCommandManager:
         self.run_events.append(("release", run_id))
 
 
-_empty_session_store: Path | None = None
-
-
-def _prepare_session_store(data_dir: Path) -> None:
-    """Give a new data directory an empty current-format Session store.
-
-    Creating the schema costs tens of milliseconds of durable SQLite writes, so
-    the first call builds one empty store per process and later calls copy it,
-    like the ``current_format_data_directory`` fixture. A directory that already
-    holds a marker or a Session database opens as it is.
-    """
-    global _empty_session_store
-    marker = data_dir / "data-store.json"
-    database = data_dir / "sessions.db"
-    if marker.exists():
-        return
-    if database.exists():
-        write_bootstrap_marker(data_dir)
-        return
-    if _empty_session_store is None:
-        template = Path(tempfile.mkdtemp(prefix="vbot-empty-session-store-"))
-        atexit.register(shutil.rmtree, template, ignore_errors=True)
-        write_bootstrap_marker(template)
-        ChatSessionManager(template).close()
-        _empty_session_store = template
-    data_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(_empty_session_store / "data-store.json", marker)
-    shutil.copy2(_empty_session_store / "sessions.db", database)
-
-
 class StubRuntime:
     def __init__(
         self,
@@ -810,9 +777,9 @@ class StubRuntime:
         projects: Any | None = None,
         available_task_models: set[str] | None = None,
     ) -> None:
-        _prepare_session_store(data_dir)
+        prepare_session_store(data_dir)
         self.agents = StubAgents(agent)
-        self.chat_sessions = ChatSessionManager(data_dir)
+        self.chat_sessions = ChatSessionManager(data_dir, maintain_search=False)
         self.agent_resolver = StubAgentResolver(
             self.agents,
             project_agents,

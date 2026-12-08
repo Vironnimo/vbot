@@ -49,10 +49,7 @@ const { default: AutosaveContextHost } =
 // runtime.
 const { createStandaloneNavigation } =
   await import('../../lib/navigation.svelte.js');
-
-// Just above the component's 800ms auto-save debounce, so the timer has fired
-// by the time the test inspects the mock.
-const AUTO_SAVE_WAIT_MS = 900;
+const { DEFAULT_AUTOSAVE_DEBOUNCE_MS } = await import('../../lib/autosave.js');
 
 function project(overrides = {}) {
   return {
@@ -222,6 +219,18 @@ function wait(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+async function runThroughAutosave(change) {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    change();
+    flushSync();
+    await vi.advanceTimersByTimeAsync(DEFAULT_AUTOSAVE_DEBOUNCE_MS);
+    flushSync();
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
 // Waits by time, not by turns: a condition behind a real timer (such as the
 // path field's listing delay) takes the same time on fast and slow machines.
 async function waitForCondition(condition, timeoutMs = 2000) {
@@ -347,7 +356,7 @@ export {
   setOverrideMock,
   clearOverrideMock,
   rpcMock,
-  AUTO_SAVE_WAIT_MS,
+  runThroughAutosave,
   project,
   member,
   cleanScan,

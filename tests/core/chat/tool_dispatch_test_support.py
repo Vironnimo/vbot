@@ -97,7 +97,8 @@ class ToolDispatchHarness:
             allowed_skills=allowed_skills,
             tools=agent_tools,
         )
-        self.session = ChatSessionManager(tmp_path).create("coder", session_id="session-one")
+        sessions = ChatSessionManager(tmp_path, maintain_search=False)
+        self.session = sessions.create("coder", session_id="session-one")
         self.run = self.new_run()
 
     def new_run(self, run_id: str = "run-one") -> Run:

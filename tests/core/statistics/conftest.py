@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import shutil
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, cast
@@ -24,22 +23,15 @@ from tests.core.statistics.statistics_test_support import (
 )
 
 
-@pytest.fixture(autouse=True)
-def current_format_data_directory(tmp_path, current_session_store_template):
-    """Clone the current empty store; Statistics tests exercise a derived read model."""
-    shutil.copy2(current_session_store_template / "data-store.json", tmp_path)
-    shutil.copy2(current_session_store_template / "sessions.db", tmp_path)
-
-
 @pytest.fixture
 def manager(tmp_path: Path, current_format_data_directory: None) -> Iterator[ChatSessionManager]:
-    sessions = ChatSessionManager(tmp_path)
+    sessions = ChatSessionManager(tmp_path, maintain_search=False)
     yield sessions
     sessions.close()
 
 
 @pytest.fixture
-def index(tmp_path: Path, current_format_data_directory: None) -> Iterator[StatisticsIndex]:
+def index(tmp_path: Path) -> Iterator[StatisticsIndex]:
     """The Statistics index over the test's data directory, for ``statistics(index=...)``."""
     statistics_index = StatisticsIndex(tmp_path)
     yield statistics_index

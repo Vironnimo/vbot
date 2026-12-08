@@ -6,6 +6,8 @@ How backend and WebUI tests are written so they stay deterministic and isolated:
 
 Inside a test directory, backend test modules follow owners and behaviors, not source files: `test_<owner>.py` for an owner's public interface, split into `test_<owner>_<behavior>.py` beyond about 1,000 lines; WebUI tests likewise as `<Owner>.test.js` and `<Owner>.<behavior>.test.js` (Owner is the source file's basename, behavior kebab-case, one level; support modules: `webui/source-map.md`).
 
+Vitest's default project gives each file a fresh VM and each jsdom file its own window. Workers reuse the loaded jsdom library and are recycled at the configured memory threshold. The `node-process` project in `webui/vite.config.js` runs native build tools, direct jsdom imports and DOM File tests that require a single realm in a separate process per file.
+
 ## Assertions and timing
 
 - **Text assertions:** exact strings only for stable contracts (protocol tokens, persisted formats, accessibility names, forbidden internal values) or test-owned transport sentinels. For editable prose, errors and help, assert exception types, codes, structured fields, DOM roles or security invariants instead. Evaluate wording in scenarios, not substring tests.
@@ -30,6 +32,8 @@ Async tests and fixtures on a worker share one session-scoped Event Loop, so a t
 - **Token estimation encoding:** production loads tiktoken's encoding on a background thread and counts with the character fallback until it is loaded (`providers/request-policy.md`), so a test that started with a cold encoding saw two counts for the same text when the load finished mid-test. The root `tests/conftest.py` loads it once per worker before the first test. A test that replaces or clears it restores the loaded one afterwards, as the fixture of `tests/core/utils/test_tokens.py` does; a test that needs the fallback patches `core.utils.tokens._load_estimation_encoding` for itself.
 
 ## Filesystem isolation
+
+- **Session stores:** the root `current_format_data_directory` fixture seeds a test's own directory from a closed, empty Session store built once per worker. For fixtures that only need canonical history, `ChatSessionManager(..., maintain_search=False)` skips background indexing. Use an indexed manager for keyword search and its lifecycle, and a fresh directory for schema bootstrap tests.
 
 - **Home:** the root `tests/conftest.py` gives every test an empty home directory (`HOME` and `USERPROFILE`, `XDG_CONFIG_HOME` unset), so `Path.home()` and `~` never reach the real home, its `~/.vbot` data or its Git configuration. A value computed from the home at import time, such as `core.storage.storage.DEFAULT_DATA_DIR`, still names the real home: tests pass an explicit data directory.
 - **Temporary files:** on Windows the root `tests/conftest.py` points `tempfile`, `tmp_path` and the `TMP`/`TEMP` of child processes at `<repo>-data/.tmp` beside the primary checkout, also from worktrees: outside the user profile, so the projects folder's antivirus exclusion covers test writes, and outside the repository, so test Git repositories and ignore rules stay their own. Assertions must not assume temporary paths are free of the word `vBot`.

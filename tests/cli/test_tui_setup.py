@@ -230,7 +230,8 @@ async def test_setup_masks_key_and_finishes_after_assigning_first_agent_model(
         key.value = "test-secret"
         if retry_enablement:
             server.fail_method = "connection.set_enabled"
-            await pilot.click("#setup-connect")
+            await pilot.pause()  # Apply the changed input and enable the button before clicking.
+            assert await pilot.click("#setup-connect")
         else:
             key.focus()
             await pilot.press("enter")

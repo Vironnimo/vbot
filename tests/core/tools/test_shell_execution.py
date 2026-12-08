@@ -8,6 +8,7 @@ import os
 import shutil
 import sys
 from collections.abc import AsyncIterator, Callable
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -19,8 +20,10 @@ from core.tools import _shell_definition as shell_definition
 from core.tools import _shell_launch
 from core.tools import shell as shell_module
 from core.tools._command_launch import PipeLauncher
+from core.tools._interpreter_host import InterpreterHost
 from core.tools._powershell import (
     PowerShellCulture,
+    powershell_bootstrap,
     powershell_culture,
 )
 from core.tools.command_manager import CommandManager
@@ -129,6 +132,20 @@ _HOST_SHELL = shutil.which("pwsh" if sys.platform == "win32" else "bash")
 real_shell_only = pytest.mark.skipif(_HOST_SHELL is None, reason="the host shell is not installed")
 
 
+@pytest.fixture
+def share_compiled_host_cache(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Each shell can load the same assembly from this worker's temporary directory.
+    if sys.platform == "win32":
+        cache_dir = tmp_path_factory.getbasetemp() / "powershell-host-cache"
+        monkeypatch.setattr(
+            _shell_launch,
+            "powershell_bootstrap",
+            partial(powershell_bootstrap, cache_dir=cache_dir),
+        )
+
+
 @contextlib.asynccontextmanager
 async def real_shell(tmp_path: Path) -> AsyncIterator[ToolRegistry]:
     # Each command starts its own shell; the warm shell has a test of its own.
@@ -136,6 +153,7 @@ async def real_shell(tmp_path: Path) -> AsyncIterator[ToolRegistry]:
         FakeSink(),
         temporary_files=TemporaryFileManager(tmp_path / "data"),
         launcher=PipeLauncher(warm=False),
+        output_host=InterpreterHost.in_process(),
     )
     manager.start()
     registry = ToolRegistry()
@@ -180,6 +198,7 @@ def _program(arguments: str) -> str:
 
 
 @real_shell_only
+@pytest.mark.usefixtures("share_compiled_host_cache")
 @pytest.mark.asyncio
 async def test_real_shell_reports_exit_code_and_unicode_output(tmp_path: Path) -> None:
     # The exit code of the last program, which pwsh -Command alone reduces to 1.
@@ -193,6 +212,7 @@ async def test_real_shell_reports_exit_code_and_unicode_output(tmp_path: Path) -
 
 
 @real_shell_only
+@pytest.mark.usefixtures("share_compiled_host_cache")
 @pytest.mark.asyncio
 async def test_a_shell_without_system_ripgrep_searches_ignored_and_hidden_files(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -238,6 +258,7 @@ async def test_a_shell_without_system_ripgrep_searches_ignored_and_hidden_files(
 @pytest.mark.skipif(
     sys.platform != "win32" or shutil.which("pwsh") is None, reason="Windows PowerShell 7"
 )
+@pytest.mark.usefixtures("share_compiled_host_cache")
 @pytest.mark.asyncio
 async def test_powershell_prompts_fail_at_once(tmp_path: Path) -> None:
     """User requirement: a command gets no input, so a PowerShell prompt fails at once."""
@@ -254,6 +275,7 @@ async def test_powershell_prompts_fail_at_once(tmp_path: Path) -> None:
 
 
 @real_shell_only
+@pytest.mark.usefixtures("share_compiled_host_cache")
 @pytest.mark.parametrize("terminal", [True, False])
 @pytest.mark.asyncio
 async def test_a_command_that_asks_for_input_fails_with_the_non_interactive_hint(

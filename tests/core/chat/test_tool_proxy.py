@@ -284,7 +284,7 @@ async def test_proxy_preserves_mcp_pagination_instead_of_python_raw_results(tmp_
     )
     data = result.results[0]["data"]
     assert data["result_id"] and len(json.dumps(data)) < RESULT_VIEW_CHARACTERS
-    manager = ChatSessionManager(tmp_path)
+    manager = ChatSessionManager(tmp_path, maintain_search=False)
     try:
         document = await manager.tool_result_payload_async(
             harness.session.address, data["result_id"], owner_name="mcp"

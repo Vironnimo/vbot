@@ -10,6 +10,7 @@ import math
 import sys
 import threading
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -57,15 +58,17 @@ def block_event_loop_for_test() -> None:
     spinner.join()
 
 
-async def block_in_task_for_test() -> None:
-    block_event_loop_for_test()
+async def block_in_task_for_test(block: Callable[[], None]) -> None:
+    block()
 
 
-async def await_blocking_task_for_test() -> None:
+async def await_blocking_task_for_test(
+    block: Callable[[], None] = block_event_loop_for_test,
+) -> None:
     # As a Run awaits its parallel Tool Tasks: the blocking Task's own stack
     # does not show who started it.
     async with asyncio.TaskGroup() as group:
-        group.create_task(block_in_task_for_test())
+        group.create_task(block_in_task_for_test(block))
 
 
 def collect_slowly_for_test() -> None:
@@ -86,26 +89,65 @@ def _is_test_stall(stall: dict, marker: str = "block_event_loop_for_test") -> bo
 
 @pytest.mark.asyncio
 async def test_blocked_loop_records_lag_and_a_stall_with_the_blocking_and_busy_stacks(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    blocking = threading.Event()
+    sampled = threading.Event()
+    worked = threading.Event()
+    stop = threading.Event()
+    sample = LoopMonitor._sample  # noqa: SLF001 - synchronization around a real sample.
+
+    def observe_sample(
+        monitor: LoopMonitor, capture: _monitor._StallCapture, loop: asyncio.AbstractEventLoop
+    ) -> None:
+        sampling_blocked_loop = blocking.is_set()
+        sample(monitor, capture, loop)
+        if sampling_blocked_loop:
+            sampled.set()
+
+    def spin_until_recorded() -> None:
+        sampled.wait()
+        # Spend CPU after the first sample, which only establishes a baseline.
+        deadline = time.thread_time() + 0.075
+        while time.thread_time() < deadline and not stop.is_set():
+            pass
+        worked.set()
+        # The watchdog can still read this thread's CPU when the loop resumes.
+        stop.wait()
+
+    def block_until_spinner_runs() -> None:
+        blocking.set()
+        try:
+            assert worked.wait(2), "the watchdog did not sample the blocked loop"
+        finally:
+            blocking.clear()
+
+    def is_blocking_stall(stall: dict) -> bool:
+        return _is_test_stall(stall, block_until_spinner_runs.__name__)
+
+    monkeypatch.setattr(LoopMonitor, "_sample", observe_sample)
+    busy_thread = threading.Thread(target=spin_until_recorded, name=SPINNER_THREAD)
     service = _fast_service(tmp_path)
-    service.start_recording()
-    service.start()
+    busy_thread.start()
     try:
-        awaiting = asyncio.create_task(await_blocking_task_for_test())
+        service.start_recording()
+        service.start()
+        await await_blocking_task_for_test(block_until_spinner_runs)
 
         async def stalled() -> bool:
-            return any(map(_is_test_stall, (await service.snapshot())["stalls"]))
+            return any(map(is_blocking_stall, (await service.snapshot())["stalls"]))
 
         await _wait_for(stalled, timeout=1)
-        await awaiting
         snapshot = await service.snapshot()
         result = await service.stop_recording()
     finally:
+        stop.set()
+        sampled.set()
+        busy_thread.join()
         await service.aclose()
 
     # A busy test host may add unrelated stalls; select the one this test caused.
-    stall = next(filter(_is_test_stall, snapshot["stalls"]))
+    stall = next(filter(is_blocking_stall, snapshot["stalls"]))
     assert set(stall) == {
         "started_at",
         "duration_ms",
@@ -119,8 +161,8 @@ async def test_blocked_loop_records_lag_and_a_stall_with_the_blocking_and_busy_s
     assert stall["duration_ms"] >= 150
     datetime.fromisoformat(stall["started_at"])
     frames = [frame for sample in stall["samples"] for frame in sample["stack"]]
-    blocking = next(frame for frame in frames if "block_event_loop_for_test" in frame)
-    assert blocking.startswith("tests/core/performance/test_monitor.py:")
+    blocking_frame = next(frame for frame in frames if block_until_spinner_runs.__name__ in frame)
+    assert blocking_frame.startswith("tests/core/performance/test_monitor.py:")
     assert all("\\" not in frame for frame in frames)
     # The Task that awaits the blocking Task is named with its own frames.
     assert not any("await_blocking_task_for_test" in frame for frame in frames)
@@ -134,7 +176,9 @@ async def test_blocked_loop_records_lag_and_a_stall_with_the_blocking_and_busy_s
         spinner = next(thread for thread in stall["threads"] if thread["name"] == SPINNER_THREAD)
         assert spinner["cpu_ms"] >= stall["cpu_window_ms"] / 10
         assert any(
-            "spin_for_test" in frame for sample in spinner["samples"] for frame in sample["stack"]
+            spin_until_recorded.__name__ in frame
+            for sample in spinner["samples"]
+            for frame in sample["stack"]
         )
         assert WATCHDOG_THREAD not in {thread["name"] for thread in stall["threads"]}
     else:
