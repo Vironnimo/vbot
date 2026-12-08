@@ -480,9 +480,11 @@ async def test_service_authorizes_local_prerequisites_then_uses_fresh_plan(
     monkeypatch.setattr(app, "suspend", nullcontext)
     async with app.run_test(size=(110, 40)) as pilot:
         await pilot.pause()
+        await app.workers.wait_for_complete(w for w in app.workers if w.group == "service-read")
         app.screen.query_one("#service-prerequisites", Checkbox).value = True
         app.screen.query_one("#service-install", Button).press()
         await pilot.pause()
+        await app.workers.wait_for_complete(w for w in app.workers if w.group == "service-write")
         await pilot.click("#setup-skip")
         await pilot.pause()
     assert authorized == [(server.target, True)]
