@@ -13,7 +13,13 @@ from core.activity import SessionActivityState
 from core.chat import ChatMessage
 from core.chat.messages import MessageSender
 from core.permissions import BoundaryContext, PermissionBoundary, normalize_permission_rules
-from core.runs import ASSISTANT_OUTPUT_EVENT, MODEL_STEP_USAGE_EVENT, RunAdmission, RunKind
+from core.runs import (
+    ASSISTANT_OUTPUT_EVENT,
+    MODEL_STEP_USAGE_EVENT,
+    RunAdmission,
+    RunCancelledError,
+    RunKind,
+)
 from core.sessions import SessionWriteLeaseScope
 from core.subagents.links import link_session
 from tests.core.chat.session_peers_support import PeerHarness
@@ -55,6 +61,18 @@ async def test_peers_span_projects_without_subagents_generation_bound_and_workin
     h.activity.states[active.address] = SessionActivityState("working")
     other_owner = h.create("builder", "same")
     other_owner.append(ChatMessage.user("Current builder work"))
+
+    started, hold = asyncio.Event(), asyncio.Event()
+
+    async def _cancelled(_run):
+        started.set()
+        await hold.wait()
+
+    cancelled_run = await h.runs.start(other_owner.address, _cancelled)
+    await started.wait()
+    await h.runs.cancel(cancelled_run.id, reason="stopped by user", initiator="user")
+    with pytest.raises(RunCancelledError):
+        await cancelled_run.wait()
     outsider = h.create("outsider", "outside", project="elsewhere")
     outsider.append(ChatMessage.user("Other Project"))
     home = h.create("helper", "home", project=None)
@@ -109,6 +127,12 @@ async def test_peers_span_projects_without_subagents_generation_bound_and_workin
         isinstance(item["last_active_at"], str) and item["last_active_at"]
         for item in next_page["data"]["items"]
     )
+    cancelled_item = next(
+        item for item in next_page["data"]["items"] if item["id"] == h.reference(other_owner)
+    )
+    assert cancelled_item["last_run_status"] == "cancelled"
+    other_summary = h.sessions.summary(other_owner.address)
+    assert other_summary is not None and other_summary["latest_completion_status"] == "cancelled"
     in_project = await h.call({"action": "list", "project": "elsewhere"})
     assert [(item["id"], item["project"]) for item in in_project["data"]["items"]] == [
         (h.reference(outsider), "elsewhere")

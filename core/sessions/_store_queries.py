@@ -456,6 +456,8 @@ def _summary(state: sqlite3.Row, metadata_keys: Sequence[str] = ()) -> JsonObjec
             str(state["agent_overrides_json"]), "Session agent overrides"
         )
     summary.update(_completion_activity_from_state(state))
+    if state["latest_completion_status"] is not None:
+        summary["latest_completion_status"] = str(state["latest_completion_status"])
     goal = _goal_from_state(state)
     if goal is not None:
         summary[SESSION_GOAL_META_KEY] = goal

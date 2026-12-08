@@ -30,13 +30,20 @@ def test_session_list_without_agent_preserves_global_paging(rpc: FakeRpc, run_cl
     rpc.reply(
         "session.list",
         {
-            "sessions": [{"id": "one", "agent_address": "coder", "run_kinds": ["cron"]}],
+            "sessions": [
+                {
+                    "id": "one",
+                    "agent_address": "coder",
+                    "run_kinds": ["cron"],
+                    "latest_completion_status": "cancelled",
+                }
+            ],
             "total_count": 2,
             "next_cursor": cursor,
         },
     )
     code, out, _err = run_cli("session", "list", "--limit", "5")
-    assert code == 0 and "agent=coder" in out and "type=cron" in out
+    assert code == 0 and "agent=coder" in out and "type=cron" in out and "last_run=cancelled" in out
     assert "agent_id" not in rpc.calls[0][1]
     next_command = shlex.split(
         next(line[6:] for line in out.splitlines() if line.startswith("Next: "))

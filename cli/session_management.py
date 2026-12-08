@@ -697,6 +697,9 @@ def _format_session_row(session: object) -> str:
     activity = session.get("activity_state")
     if isinstance(activity, str) and activity:
         fields.append(f"activity={inline_text(activity)}")
+    last_run = session.get("latest_completion_status")
+    if isinstance(last_run, str) and last_run:
+        fields.append(f"last_run={inline_text(last_run)}")
     title = session.get("title")
     if isinstance(title, str) and title:
         title = inline_text(title)

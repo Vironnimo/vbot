@@ -263,6 +263,8 @@ class SessionPeers:
             page = await self._page(peer, limit=1, max_text_chars=300, include_peer_messages=False)
             result = self._identity(peer)
             result["last_active_at"] = peer.last_active_at
+            if page.latest_completion_status is not None:
+                result["last_run_status"] = page.latest_completion_status
             result["cursor"] = self._cursor(peer, page)
             if page.messages:
                 result["progress"] = page.messages[-1].text

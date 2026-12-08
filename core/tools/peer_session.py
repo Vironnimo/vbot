@@ -329,6 +329,21 @@ async def _send(
     }
 
 
+def _list_meta(item: JsonObject) -> str | None:
+    activity = item.get("activity")
+    last_run = item.get("last_run_status")
+    if isinstance(activity, str) and activity:
+        if (
+            activity == "idle"
+            and isinstance(last_run, str)
+            and last_run
+            and last_run != "completed"
+        ):
+            return f"{activity} · {last_run}"
+        return activity
+    return last_run if isinstance(last_run, str) and last_run else None
+
+
 def _parts(arguments: JsonObject) -> list[ToolDisplayPart]:
     action = arguments.get("action")
     return [ToolDisplayPart(action)] if isinstance(action, str) and action else []
@@ -354,7 +369,7 @@ def _details(arguments: JsonObject, result: JsonObject | None) -> list[JsonObjec
                 [
                     {
                         "title": item.get("title") or item.get("agent_id") or "Session",
-                        "meta": item.get("activity"),
+                        "meta": _list_meta(item),
                         "text": item.get("progress"),
                         "time": item.get("last_active_at"),
                     }
