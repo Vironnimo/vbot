@@ -322,11 +322,11 @@ def _checkpoint_projection_message(entry: _records.JsonObject) -> _records.ChatM
     if (
         message.role == "note"
         and isinstance(content, str)
-        and (payload := _records.strip_compaction_user_quote_prefix(content)) is not None
-        and '"external_history"' in payload
+        and content.startswith(_records.COMPACTION_USER_QUOTE_PREFIX)
+        and '"external_history"' in content
     ):
         try:
-            quoted = json.loads(payload)
+            quoted = json.loads(content.removeprefix(_records.COMPACTION_USER_QUOTE_PREFIX))
         except ValueError, RecursionError:
             return message
         if isinstance(quoted, dict) and "external_history" in quoted:

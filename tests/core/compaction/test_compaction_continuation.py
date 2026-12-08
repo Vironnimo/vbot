@@ -12,10 +12,6 @@ from core.compaction import (
     CompactionService,
     CompactionSettings,
 )
-from core.compaction.compaction import (
-    COMPACTION_CONTINUATION_REFERENCE_PREFIX,
-    COMPACTION_SUMMARY_END_MARKER,
-)
 from core.utils.tokens import REPLAYED_REASONING_FRAMING_TOKENS
 from tests.core.compaction.compaction_test_support import (
     StubAdapter,
@@ -60,10 +56,7 @@ async def test_continuation_preserves_request_prefix_and_active_tools() -> None:
     assert "Preserve decisions and unfinished work." in sent["messages"][-1]["content"]
     assert sent["tools"] == tools
     assert "temperature" not in sent
-    assert result.content == (
-        f"{COMPACTION_CONTINUATION_REFERENCE_PREFIX}\n"
-        f"ACTIVE SUMMARY\n{COMPACTION_SUMMARY_END_MARKER}"
-    )
+    assert result.content == "ACTIVE SUMMARY"
     assert result.projection is not None
     assert len(result.projection) == 1
     assert storage.read_names == ["compaction-continuation.md"]

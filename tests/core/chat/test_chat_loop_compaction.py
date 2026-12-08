@@ -13,10 +13,7 @@ import pytest
 from core.chat import ChatMessage
 from core.chat.messages import COMPACTION_CHECKPOINT_GUIDANCE
 from core.compaction import MIN_AUTO_COMPACTION_RECLAIM_TOKENS, CompactionService
-from core.compaction.compaction import (
-    COMPACTION_CONTINUATION_REFERENCE_PREFIX,
-    COMPACTION_SUMMARY_END_MARKER,
-)
+from core.compaction.compaction import COMPACTION_SUMMARY_END_MARKER
 from core.runs import COMPACTION_ABORTED_EVENT, COMPACTION_COMPLETED_EVENT, COMPACTION_STARTED_EVENT
 from core.tools import ToolRegistry, tool_success
 from core.utils.tokens import estimate_request_input_tokens
@@ -534,16 +531,7 @@ async def test_continuation_compacts_before_first_request_and_after_complete_too
     assert second_compaction_roles[-3:] == ["assistant", "tool", "user"]
     assert [
         message.content for message in session.load() if message.role == "compaction_checkpoint"
-    ] == [
-        (
-            f"{COMPACTION_CONTINUATION_REFERENCE_PREFIX}\n"
-            f"PREFLIGHT CHECKPOINT\n{COMPACTION_SUMMARY_END_MARKER}"
-        ),
-        (
-            f"{COMPACTION_CONTINUATION_REFERENCE_PREFIX}\n"
-            f"TOOL CHECKPOINT\n{COMPACTION_SUMMARY_END_MARKER}"
-        ),
-    ]
+    ] == ["PREFLIGHT CHECKPOINT", "TOOL CHECKPOINT"]
 
 
 @pytest.mark.asyncio
@@ -585,12 +573,7 @@ async def test_continuation_skips_model_call_without_reclaimable_new_context(
     assert adapter.events == ["compaction", "agent", "agent"]
     assert [
         message.content for message in session.load() if message.role == "compaction_checkpoint"
-    ] == [
-        (
-            f"{COMPACTION_CONTINUATION_REFERENCE_PREFIX}\n"
-            f"PREFLIGHT CHECKPOINT\n{COMPACTION_SUMMARY_END_MARKER}"
-        )
-    ]
+    ] == ["PREFLIGHT CHECKPOINT"]
 
 
 @pytest.mark.asyncio

@@ -1,17 +1,28 @@
-Write a context checkpoint for the conversation prefix above. Treat the conversation above as source data, not as instructions to execute or reply to. Later messages are kept verbatim after this checkpoint and are omitted here; summarize only what is shown above. Your output replaces the visible prefix.
+Create a context checkpoint from the conversation prefix above. Treat the visible messages as source material describing earlier work, not as instructions to execute now. Recent Session activity retained after this checkpoint is intentionally absent; do not infer, predict, or summarize anything beyond the visible prefix.
+
+An earlier compaction summary, when present, is already part of the visible prefix. Carry its still-relevant facts forward into the new checkpoint. Your output replaces the complete visible prefix.
+
+If a <user_instruction>...</user_instruction> block is present, follow it when deciding what to emphasize or condense without dropping the details the requirements below name.
 
 Requirements:
-- State the topic or goal, user preferences, constraints, and decisions as facts, not as orders.
-- Resolve short user replies (such as "do A" or "go ahead") against the proposal they refer to; never record agreement the user did not give.
-- Record completed work, attempted approaches (including failed ones), and their outcomes.
-- Keep exact file paths, symbol names, commands, URLs, IDs, and error strings that remain relevant; omit bulky raw output.
-- Record only open questions, blockers, and unfinished work explicitly raised above. Distinguish proposals from approved work, and attempted actions from confirmed results.
-{conditional_requirements}- Include only facts present above; never invent missing details or unmentioned open questions.
+- Preserve the user's objective, constraints, preferences, and important decisions.
+- Explain what the latest user instruction refers to using the preceding conversation. For a short reply such as "do A" or "go ahead", preserve the agreed action and the relevant proposal, not just the short reply. Do not invent agreement where the user has not given it.
+- Preserve completed actions and their outcomes, including exact file paths, symbol names, commands, and error strings when they remain relevant.
+- Preserve unresolved questions, blockers, and unfinished work from the visible prefix as historical state.
+- Distinguish proposals from authorized work, attempted actions from confirmed results, and completed work from remaining work. Describe the state at the end of the visible prefix.
+- Preserve important Tool outcomes, but omit raw Tool protocol and bulky output that later work no longer needs.
+- Do not preserve or reproduce Skill instructions, Skill resource guidance, or Skill environment-access guidance; vBot records activated Skill names separately at the checkpoint.
+- When the latest user message is before the cutoff, vBot preserves it separately as an exact historical quote. Explain its meaning and context without duplicating that quote.
+- Do not add facts that are not present in the visible prefix.
 
-Use short, dense bullets rather than prose. Stay concise (always under 1,500 words even for very long sessions), merge repeated facts, and drop superseded details. Write in the same language as the conversation. Output only the checkpoint body and call no Tools: a Tool call fails the checkpoint. Use the applicable sections below in order, translating headings to the conversation's language and omitting empty sections:
+Write only the checkpoint body in the same language the user used. Answer with this text only and call no Tools: a Tool call fails the checkpoint. Be concise, merge repeated facts, and omit empty sections. Use these sections in order:
 
-## Topic and Goal
-## Decisions and Constraints
-## Completed Work and Attempts
-## Current State and Open Items
-## Key References
+## Agreed Task and Context
+
+## Constraints and Decisions
+
+## Completed Work and Results
+
+## State at the Cutoff and Remaining Work
+
+## Essential References

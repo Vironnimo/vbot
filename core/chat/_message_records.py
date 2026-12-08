@@ -48,8 +48,8 @@ COMPACTION_SKILL_NOTE_PREFIX = "[compaction-skills] "
 COMPACTION_SUMMARY_END_MARKER = "--- END OF CONTEXT SUMMARY ---"
 TOOL_RESULT_COMPACTED_FIELD = "_vbot_compacted_tool_result"
 COMPACTION_CHECKPOINT_GUIDANCE = (
-    "Earlier original messages are omitted from this context; "
-    "the Session still stores them unchanged."
+    "This is Compaction checkpoint {ordinal}. Some earlier original messages are no longer "
+    "directly present in active Context; the Session still stores them unchanged."
 )
 REPLY_SURFACE_NOTE_PREFIX = "[reply-surface] "
 WEBUI_REPLY_SURFACE_REMINDER = (
