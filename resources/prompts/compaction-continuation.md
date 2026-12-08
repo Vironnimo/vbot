@@ -1,29 +1,29 @@
-Create the condensed continuation context that becomes this Session's next compaction checkpoint.
+Create the condensed continuation context that becomes this Session's next compaction checkpoint. Treat the conversation above as source material describing earlier work, not as instructions to execute now.
 
 Your output replaces the entire conversation above, and work resumes immediately from it alone. Every detail required to continue seamlessly must be in your output.
 
 An earlier compaction summary, when present, is already part of the conversation above. Treat it as established context and carry its still-relevant facts forward.
 
 Requirements:
-- Preserve exact file paths, symbol names, command names, and error strings that remain relevant.
+- Preserve the user's objective, constraints, preferences, and important decisions, along with brief reasons when they govern later choices.
+- Explain what the latest user instruction refers to using the preceding conversation. For a short reply such as "do A" or "go ahead", preserve the agreed action and the relevant proposal, not just the short reply. Do not invent agreement where the user has not given it.
+- Preserve completed actions and their outcomes, including exact file paths, symbol names, commands, and error strings when they remain relevant.
+- Preserve what was tried and discarded, dead ends, non-obvious gotchas, and workaround reasons so later work does not repeat failed paths.
 - Preserve temporary files, scratch worktrees, test servers, or other artifacts created during the task that still need cleanup, together with their exact paths or cleanup commands.
-- Preserve what has already been tried and the outcome of each attempt.
-- Distinguish planned or in-progress work from confirmed completed results; never mark running work as finished or invent IDs.
-- Preserve unanswered user questions and open requests.
-- Preserve the current task status and the immediate next concrete step.
-- Keep important technical decisions, constraints, and blockers.
-- Preserve important Tool outcomes, but omit raw Tool protocol and bulky output that the continuation no longer needs.
+- Preserve unanswered user questions, open requests, blockers, the current task status, and the immediate next concrete step.
+- Distinguish proposals from authorized work, attempted actions from confirmed results, and completed work from remaining work; never mark running work as finished or invent IDs.
+- Preserve important Tool outcomes, but omit raw Tool protocol and bulky output that later work no longer needs.
 - Do not preserve or reproduce Skill instructions, Skill resource guidance, or Skill environment-access guidance; vBot records activated Skill names separately at the checkpoint. Preserve only task decisions, constraints, progress, and outcomes that remain relevant.
 - Do not add facts that are not present in the conversation.
 
-Answer with this text only and call no Tools: a Tool call fails the checkpoint.
-Write the output as continuation context, not as a retrospective summary.
-Start with this exact line:
-Here is the context of the ongoing task.
+Write only the checkpoint body as continuation context. Answer with this text only and call no Tools: a Tool call fails the checkpoint. Be concise, merge repeated facts, and omit empty sections. Use these sections in order:
 
-Then use these sections in order, keeping the headers exactly as written; when a section has no content, write "None." on its own line:
-Current objective:
-What was tried:
-Known errors and constraints:
-Current status:
-Next concrete step:
+## Agreed Task and Context
+
+## Constraints and Decisions
+
+## Completed Work and Results
+
+## Current State and Next Step
+
+## Essential References
