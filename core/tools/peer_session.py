@@ -28,14 +28,14 @@ from core.tools.tools import (
 if TYPE_CHECKING:
     from core.chat import ChatLoop
 
-MESSAGE_SESSION_TOOL_NAME = "message_session"
-MESSAGE_SESSION_TOOL_DESCRIPTION = (
+PEER_SESSION_TOOL_NAME = "peer_session"
+PEER_SESSION_TOOL_DESCRIPTION = (
     "Find, read and message other independent Sessions, yours or other Agents', "
-    "such as one working on a related task; Sub-Agents are not among them. "
+    "such as one working on a related task; Sub-Agents and scheduled jobs are not among them. "
     "A message is visible to the user and wakes an idle recipient, "
     "and the recipient's final answer comes back to you."
 )
-MESSAGE_SESSION_TOOL_PARAMETERS: JsonObject = {
+PEER_SESSION_TOOL_PARAMETERS: JsonObject = {
     "type": "object",
     "properties": {
         "action": {
@@ -104,8 +104,8 @@ _FIELDS = SpellingAliases(
 @cache
 def _contract() -> ToolContract:
     return compile_tool_contract(
-        name=MESSAGE_SESSION_TOOL_NAME,
-        input_schema=MESSAGE_SESSION_TOOL_PARAMETERS,
+        name=PEER_SESSION_TOOL_NAME,
+        input_schema=PEER_SESSION_TOOL_PARAMETERS,
         require_closed_input=False,
     )
 
@@ -136,9 +136,7 @@ def _normalize(arguments: Any) -> Any:
     return normalized
 
 
-def register_message_session_tool(
-    registry: ToolRegistry, peers: SessionPeers, chat: ChatLoop
-) -> None:
+def register_peer_session_tool(registry: ToolRegistry, peers: SessionPeers, chat: ChatLoop) -> None:
     async def handle(context: ToolContext, arguments: JsonObject) -> JsonObject:
         action = required_string(arguments.get("action"), field_name="action")
         try:
@@ -199,11 +197,11 @@ def register_message_session_tool(
             return tool_failure(error.code, str(error))
 
     registry.register(
-        MESSAGE_SESSION_TOOL_NAME,
-        MESSAGE_SESSION_TOOL_DESCRIPTION,
-        MESSAGE_SESSION_TOOL_PARAMETERS,
+        PEER_SESSION_TOOL_NAME,
+        PEER_SESSION_TOOL_DESCRIPTION,
+        PEER_SESSION_TOOL_PARAMETERS,
         handle,
-        summary="Message other independent Sessions and read their progress.",
+        summary="Coordinate with other independent Sessions: list, read or message them.",
         open_input_schema=True,
         argument_normalizer=_normalize,
         result_schema={"type": "object"},
@@ -310,6 +308,7 @@ def _details(arguments: JsonObject, result: JsonObject | None) -> list[JsonObjec
                         "title": item.get("title") or item.get("agent_id") or "Session",
                         "meta": item.get("activity"),
                         "text": item.get("progress"),
+                        "time": item.get("last_active_at"),
                     }
                     for item in items
                     if isinstance(item, dict)

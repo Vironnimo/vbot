@@ -470,6 +470,8 @@ describe('Tool row presentation', () => {
     ['session_search', 'search'],
     ['web_fetch', 'web'],
     ['subagent', 'agent'],
+    ['peer_session', 'agent'],
+    ['message_session', 'agent'],
     ['mcp__github__list_issues', 'other'],
     [undefined, 'other'],
   ])('puts %s in the %s icon category', (name, category) => {

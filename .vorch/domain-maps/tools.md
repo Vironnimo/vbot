@@ -76,6 +76,6 @@ Read these only when your task matches - not by default.
 - Updating an open Session Goal (`update_goal`): Session Grant, results and texts -> `tools/update_goal.md`
 - Fixed transport for Tools the Tool list does not show (`call_tool`) -> `tools/call_tool.md`
 - On-demand Tools: the `load_tools` Tool, which Tools are on demand, loadable-Tool inputs, and the `summary` every loadable Tool must declare -> `tools/load_tools.md`
-- Messaging other Sessions (`message_session`): global discovery, peer messages, reply forwarding, bounded reads and waiting -> `tools/message_session.md`
+- Coordinating with other independent Sessions (`peer_session`): global discovery, peer messages, reply forwarding, bounded reads and waiting -> `tools/peer_session.md`
 - The hidden App Agent's private `vbot` CLI Tool -> `tools/vbot.md`
 - Choosing how a Tool informs the Model beyond its own Result (notes, System Reminders, announcements) -> `model-communication.md`

@@ -1275,11 +1275,15 @@ class SessionStore:
         )
 
     def summary(
-        self, address: SessionAddress, *, metadata_keys: Sequence[str] = ()
+        self,
+        address: SessionAddress,
+        *,
+        metadata_keys: Sequence[str] = (),
+        filters: SessionListFilters | None = None,
     ) -> JsonObject | None:
         return self._read_decoded(
             lambda connection: _store_queries.summary(
-                connection, address, metadata_keys=metadata_keys
+                connection, address, metadata_keys=metadata_keys, filters=filters
             )
         )
 

@@ -181,6 +181,7 @@ _HARNESS_NAMES: dict[str, tuple[str, ...]] = {
     ),
     **dict.fromkeys(("createimage", "imagegen"), ("generate_image",)),
     **dict.fromkeys(("tts", "speak"), ("generate_speech",)),
+    **dict.fromkeys(("messagesession", "peersessions"), ("peer_session",)),
 }
 
 

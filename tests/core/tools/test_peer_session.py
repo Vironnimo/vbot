@@ -1,4 +1,4 @@
-"""message_session at production dispatch: intent, delivery and authority."""
+"""peer_session at production dispatch: intent, delivery and authority."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from core.chat.errors import ChatError
 from core.chat.session_peers import SessionPeers
 from core.permissions import BoundaryContext, PermissionBoundary, PermissionRules
 from core.sessions import SessionAddress
-from core.tools.message_session import register_message_session_tool
+from core.tools.peer_session import register_peer_session_tool
 from core.tools.tools import ToolContext, ToolRegistry
 from tests.core.tools.tools_test_support import dispatch_as_executor, make_context
 
@@ -63,8 +63,8 @@ class Sender:
 @pytest.fixture
 def harness() -> tuple[ToolRegistry, ToolContext, Peers, Sender]:
     registry, peers, sender = ToolRegistry(), Peers(), Sender()
-    register_message_session_tool(registry, cast(SessionPeers, peers), cast(ChatLoop, sender))
-    context = make_context("message_session", agent_id="coder")
+    register_peer_session_tool(registry, cast(SessionPeers, peers), cast(ChatLoop, sender))
+    context = make_context("peer_session", agent_id="coder")
     return registry, context, peers, sender
 
 
@@ -152,7 +152,7 @@ async def test_send_works_under_execution_limits(
     )
     for bounded in (
         replace(context, permissions=restricted),
-        replace(context, tool_restriction=("message_session",)),
+        replace(context, tool_restriction=("peer_session",)),
         replace(context, tool_denial_resolver=lambda _: None),
     ):
         result = await dispatch_as_executor(

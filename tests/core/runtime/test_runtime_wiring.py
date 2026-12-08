@@ -68,7 +68,7 @@ CANONICAL_BUILTIN_TOOLS = [
     "project",
     "read",
     "secrets",
-    "message_session",
+    "peer_session",
     "session_search",
     "show_widget",
     "skill",

@@ -1,6 +1,6 @@
 """Return the final answer of a Run that took in peer messages to their senders.
 
-A peer message (``message_session``) starts a Run in an idle recipient or steers
+A peer message (``peer_session``) starts a Run in an idle recipient or steers
 into its active Run. When that Run ends, its final answer goes back to every
 Session whose message it took in, as a completion delivery that wakes an idle
 sender. The answer keeps its ordinary destination as well; only the copy is
@@ -8,7 +8,7 @@ added here. A forwarded answer is a completion, never a peer message, so it
 cannot start another round of forwarding.
 
 Following is process-local: an answer whose Run ends after a restart is not
-forwarded, and the sender can still read it with ``message_session``.
+forwarded, and the sender can still read it with ``peer_session``.
 """
 
 from __future__ import annotations

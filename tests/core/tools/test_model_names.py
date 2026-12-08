@@ -16,6 +16,7 @@ OFFERED = (
     "web_fetch",
     "web_search",
     "subagent",
+    "peer_session",
     "analyze_image",
     "generate_speech",
     "skill",
@@ -68,6 +69,8 @@ def test_shell_tool_is_offered_under_the_host_shell_name() -> None:
         ("execute_code", "code_mode"),
         ("code_execution", "code_mode"),
         ("run_code", "code_mode"),
+        ("message_session", "peer_session"),
+        ("peer_sessions", "peer_session"),
         # One inserted, removed, replaced or swapped character.
         pytest.param(
             "powerhell",

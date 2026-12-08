@@ -33,9 +33,13 @@ if TYPE_CHECKING:
 
 JsonObject = dict[str, Any]
 _BUILTINS = (LIBRARIAN_AGENT_ID, LIVE_BACKEND_AGENT_ID, LIVE_VOICE_AGENT_ID)
-# Sub-Agent Sessions answer their Parent; a peer message would bypass it.
+# Sub-Agent Sessions answer their Parent; Cron Sessions are bounded background
+# jobs without peer coordination.
 _FILTERS = SessionListFilters(
-    include_subagents=False, include_memory_reflections=False, include_skill_reflections=False
+    include_subagents=False,
+    include_memory_reflections=False,
+    include_skill_reflections=False,
+    include_cron=False,
 )
 _MAX_SCAN = 1000
 
@@ -56,6 +60,7 @@ class SessionPeer:
     id: str
     title: str
     working_project_id: str | None
+    last_active_at: str
 
 
 class SessionPeers:
@@ -139,7 +144,7 @@ class SessionPeers:
         version = self.sessions.list_history_versions([address]).get(address)
         if version is None or generation is not None and version[0] != generation:
             raise _unavailable()
-        summary = self.sessions.summary(address)
+        summary = self.sessions.summary(address, filters=None if own else _FILTERS)
         if summary is None or not own and summary.get("is_subagent_session"):
             raise _unavailable()
         try:
@@ -163,6 +168,7 @@ class SessionPeers:
                 :200
             ],
             working_project_id=binding.project_id,
+            last_active_at=str(summary["last_active_at"]),
         )
 
     async def list(
@@ -252,6 +258,7 @@ class SessionPeers:
                 return None
             page = await self._page(peer, limit=1, max_text_chars=300, include_peer_messages=False)
             result = self._identity(peer)
+            result["last_active_at"] = peer.last_active_at
             result["cursor"] = self._cursor(peer, page)
             if page.messages:
                 result["progress"] = page.messages[-1].text

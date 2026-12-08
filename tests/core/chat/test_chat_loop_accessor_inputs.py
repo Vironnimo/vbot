@@ -22,7 +22,7 @@ from core.runs import ChatRunManager, RunAdmission, RunCancelledError, RunKind
 from core.sessions import ChatSession
 from core.sessions.errors import AccessorInputConflictError, SessionNotFoundError
 from core.tools import ToolRegistry
-from core.tools.message_session import register_message_session_tool
+from core.tools.peer_session import register_peer_session_tool
 from core.utils.ssh_authority import ssh_work_scope
 from tests.core.chat.chat_loop_support import (
     StubAdapter,
@@ -853,9 +853,9 @@ async def test_peer_input_is_attributed_and_its_answer_returns_to_the_sender(
             runtime.chat_sessions, submit_completion, peers.address_of, peers.reference
         )
         registry = ToolRegistry()
-        register_message_session_tool(registry, peers, loop)
+        register_peer_session_tool(registry, peers, loop)
         context = make_context(
-            "message_session",
+            "peer_session",
             agent_id=source.address.agent_id,
             session_id=source.id,
             session_generation_id=source.generation_id,

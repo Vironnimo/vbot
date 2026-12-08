@@ -170,7 +170,7 @@ from core.tools.cron import SessionAncestors, register_cron_tool
 from core.tools.execute_code import register_execute_code_tool
 from core.tools.live import LIVE_TOOL_FAMILY, LiveToolHosts, register_live_tools
 from core.tools.load_tools import register_load_tools_tool
-from core.tools.message_session import register_message_session_tool
+from core.tools.peer_session import register_peer_session_tool
 from core.tools.portal import register_portal_tool
 from core.tools.portal_registry import PortalRegistry
 from core.tools.secrets import register_secrets_tool
@@ -1146,7 +1146,7 @@ def bootstrap(runtime: Runtime, *, defer_background: bool = False) -> None:
             peers.address_of,
             peers.reference,
         )
-        register_message_session_tool(runtime._tools, peers, runtime._chat_loop)
+        register_peer_session_tool(runtime._tools, peers, runtime._chat_loop)
         register_subagent_tools(
             runtime._tools,
             runtime._subagent_coordinator,

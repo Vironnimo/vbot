@@ -13,7 +13,7 @@ from core.activity import SessionActivityState
 from core.chat import ChatMessage
 from core.chat.messages import MessageSender
 from core.permissions import BoundaryContext, PermissionBoundary, normalize_permission_rules
-from core.runs import ASSISTANT_OUTPUT_EVENT, MODEL_STEP_USAGE_EVENT, RunKind
+from core.runs import ASSISTANT_OUTPUT_EVENT, MODEL_STEP_USAGE_EVENT, RunAdmission, RunKind
 from core.sessions import SessionWriteLeaseScope
 from core.subagents.links import link_session
 from tests.core.chat.session_peers_support import PeerHarness
@@ -72,23 +72,55 @@ async def test_peers_span_projects_without_subagents_generation_bound_and_workin
     )
     h.create("reviewer", "ephemeral", metadata={"ephemeral": True})
     h.create("reviewer", "system", run_kind=RunKind.SYSTEM)
+    cron_idle = h.create("scout", "cron-idle", run_kind=RunKind.CRON)
+    cron_idle.append(ChatMessage.user("Scheduled sweep"))
+    cron_active = h.create("scout", "cron-active", run_kind=RunKind.CRON)
+    cron_active.append(ChatMessage.user("Running scheduled sweep"))
+    h.activity.states[cron_active.address] = SessionActivityState("working")
+    mixed = h.create("helper", "mixed", project=None, run_kind=RunKind.USER)
+    mixed.append(ChatMessage.user("User chat with a scheduled check-in"))
+
+    async def _noop(_run):
+        return None
+
+    mixed_run = await h.runs.start(
+        mixed.address, _noop, admission=RunAdmission(run_kind=RunKind.CRON)
+    )
+    await mixed_run.wait()
     h.create("live-voice", "live")
-    others = {h.reference(other_owner), h.reference(outsider), h.reference(home)}
+    others = {
+        h.reference(other_owner),
+        h.reference(outsider),
+        h.reference(home),
+        h.reference(mixed),
+    }
 
     first = await h.call({"action": "list", "limit": 1})
     assert first["ok"], first
     [row] = first["data"]["items"]
     assert row["id"] == h.reference(active)
     assert row["activity"] == "working"
+    active_summary = h.sessions.summary(active.address)
+    assert active_summary is not None
+    assert row["last_active_at"] == active_summary["last_active_at"]
     next_page = await h.call({"action": "list", "cursor": first["data"]["next_cursor"]})
     assert {item["id"] for item in next_page["data"]["items"]} == others
+    assert all(
+        isinstance(item["last_active_at"], str) and item["last_active_at"]
+        for item in next_page["data"]["items"]
+    )
     in_project = await h.call({"action": "list", "project": "elsewhere"})
     assert [(item["id"], item["project"]) for item in in_project["data"]["items"]] == [
         (h.reference(outsider), "elsewhere")
     ]
-    assert (await h.call({"action": "read", "id": h.reference(child)}))["error"][
-        "code"
-    ] == "session_unavailable"
+    for hidden in (child, cron_idle, cron_active):
+        assert (await h.call({"action": "read", "id": h.reference(hidden)}))["error"][
+            "code"
+        ] == "session_unavailable"
+    # A Cron Session can still call peer_session itself when it holds the Tool.
+    cron_caller = await h.call({"action": "list"}, context=h.context(cron_idle))
+    assert cron_caller["ok"], cron_caller
+    assert h.reference(active) in {item["id"] for item in cron_caller["data"]["items"]}
     # Neither a missing Working Project nor Permission Rules narrow the reach.
     restricted = PermissionBoundary.build(
         normalize_permission_rules({"read": "work_area"}),

@@ -873,14 +873,30 @@ def _summaries_page(
 
 
 def summary(
-    connection: sqlite3.Connection, address: SessionAddress, *, metadata_keys: Sequence[str] = ()
+    connection: sqlite3.Connection,
+    address: SessionAddress,
+    *,
+    metadata_keys: Sequence[str] = (),
+    filters: SessionListFilters | None = None,
 ) -> Callable[[], JsonObject | None]:
     """Select one live Session's list columns by its exact address; absent is ``None``."""
     selected_keys, metadata_columns = _summary_metadata_columns(metadata_keys)
+    where = "s.state = 'live' AND s.project_id = ? AND s.agent_id = ? AND s.session_id = ?"
+    params: list[Any] = list(_store_values._scope(address))
+    if filters is not None:
+        visibility_sql, visibility_params = _store_values._session_list_visibility_sql(
+            include_subagents=filters.include_subagents,
+            include_memory_reflections=filters.include_memory_reflections,
+            include_skill_reflections=filters.include_skill_reflections,
+            include_cron=filters.include_cron,
+            include_channels=filters.include_channels,
+        )
+        where += f" AND {visibility_sql}"
+        params.extend(visibility_params)
     row = connection.execute(
         f"SELECT {_store_values._SESSION_LIST_COLUMNS}{metadata_columns} {_LIST_FROM} "
-        "WHERE s.state = 'live' AND s.project_id = ? AND s.agent_id = ? AND s.session_id = ?",
-        _store_values._scope(address),
+        f"WHERE {where}",
+        params,
     ).fetchone()
     if row is None:
         return lambda: None

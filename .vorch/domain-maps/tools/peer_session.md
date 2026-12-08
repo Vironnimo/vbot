@@ -1,24 +1,29 @@
 # Session Messaging
 
-The `message_session` Tool lets a Session find, read and message other independent
+The `peer_session` Tool lets a Session find, read and message other independent
 Sessions of any Agent, across all Projects and the Workspace, and returns the
 recipient's final answer to the sender. It is peer communication, not Sub-Agent
-creation or ownership: Sub-Agent Sessions are neither listed nor reachable.
+creation or ownership: Sub-Agent and Cron-only Sessions are neither listed nor
+reachable.
 
 ## Ownership
 
-`core/tools/message_session.py` owns the flat Tool contract, argument repair, send
+`core/tools/peer_session.py` owns the flat Tool contract, argument repair, send
 admission and call display. `core/chat/session_peers.py` owns discovery, bounded
 reads and event-driven waiting over canonical Sessions, Run and Activity APIs.
 Chat's `submit_session_message` owns durable delivery through accepted input;
 `core/chat/_peer_replies.py` `PeerReplyForwarding` owns returning answers. There is
-no second scheduler or mailbox database.
+no second scheduler or mailbox database. `called_tool_name` (`core/tools/model_names.py`)
+still resolves `message_session` and `peer_sessions` to `peer_session`.
 
 ## Contracts
 
 - Scope is global (user decision 2026-12-08). Any Session with the Tool reaches
   every ordinary Session; the optional `project` filter narrows `list` to Sessions
-  whose Working Project matches. Excluded: the caller itself, Sub-Agent Sessions,
+  whose Working Project matches. Excluded as targets: the caller itself, Sub-Agent
+  Sessions, Cron-only Automation Sessions (mixed user/scheduled conversations stay
+  reachable via the canonical `SessionListFilters(include_cron=False)` visibility
+  predicate in both `list` and single-Session `summary(..., filters=...)`),
   Sessions hidden from Recall, Ephemeral Sessions, temporary bindings and built-in
   Live/Librarian Sessions. Ordering: active Sessions first, then idle ones by
   recency; 15 per page.
@@ -30,11 +35,11 @@ no second scheduler or mailbox database.
   continuity id as opaque `session:` values. They identify a target and grant no
   authority; reused Session ids cannot redirect a send. The caller's live, unarchived
   generation must match the Run's Session generation for all four actions.
-- `list` returns peers, their activity, Working Project and recent progress. `read`
-  returns the latest human task and a bounded conversation page without Tool output
-  or Reasoning. Pagination and wait cursors are opaque values copied from results.
-  Fields belonging only to other actions are ignored. Placeholder cursor, limit,
-  timeout and project values take their omission defaults.
+- `list` returns peers, their activity, `last_active_at` (ISO 8601 UTC), Working Project
+  and recent progress. `read` returns the latest human task and a bounded conversation
+  page without Tool output or Reasoning. Pagination and wait cursors are opaque values
+  copied from results. Fields belonging only to other actions are ignored. Placeholder
+  cursor, limit, timeout and project values take their omission defaults.
 - `send` returns after durable acceptance, not after the recipient reads or acts.
   Its baseline cursor is captured before admission so a fast reply is not lost. A
   replay of the same Tool invocation uses the same accepted-input receipt; identity
@@ -93,10 +98,10 @@ The framing of an incoming message (`core/chat/wire_shaping.py`) is recorded in 
 | Text | Reason |
 |---|---|
 | `Find, read and message other independent Sessions, yours or other Agents', such as one working on a related task;` | Names the reach (any Agent, global) and the typical use, so Agents pick it to coordinate rather than for recall or delegation. "independent" separates it from Sub-Agents (user requirement 2026-12-08). |
-| `Sub-Agents are not among them.` | Without it Agents try to steer their own Sub-Agents through this Tool instead of `subagent`/`message_parent` (user requirement 2026-12-08). |
+| `Sub-Agents and scheduled jobs are not among them.` | Without it Agents try to steer their own Sub-Agents instead of `subagent`/`message_parent` or look for Cron Sessions here (user requirements 2026-12-08). |
 | `A message is visible to the user and wakes an idle recipient,` | Sending has visible and execution effects the caller weighs before choosing it. |
-| `and the recipient's final answer comes back to you.` | Prevents polling with `wait` or `read` and asking the recipient to "reply with message_session"; the recipient needs no Tool to answer. |
-| `Message other independent Sessions and read their progress.` (summary) | Lets an on-demand Agent tell it apart from `session_search` (history) and `subagent` (delegation). |
+| `and the recipient's final answer comes back to you.` | Prevents polling with `wait` or `read` and asking the recipient to "reply with peer_session"; the recipient needs no Tool to answer. |
+| `Coordinate with other independent Sessions: list, read or message them.` (summary) | Lets an on-demand Agent tell it apart from `session_search` (history), `subagent` (delegation) and general Session listing while making `list` and `read` discoverable alongside messaging. |
 | `read shows the task and recent conversation.` | Explains the bounded coordination view rather than promising a full transcript. |
 | `send reaches a busy recipient at its next step.` | Avoids treating send as cancellation of the recipient's work or as waiting in a Queue behind it. |
 | `wait returns on new conversation, completion, or a message to you.` | Explains what wakes a blocked caller and permits progress without polling. |
@@ -125,7 +130,7 @@ The framing of an incoming message (`core/chat/wire_shaping.py`) is recorded in 
 
 ## Verification
 
-Tool-call interpretation and send behavior: `tests/core/tools/test_message_session.py`.
+Tool-call interpretation and send behavior: `tests/core/tools/test_peer_session.py`.
 Discovery scope, exclusions and the project filter: `tests/core/chat/test_session_peers.py`
 (production Tool dispatch). Canonical reads and wait behavior:
 `tests/core/sessions/test_conversation_page.py`. Peer admission, Steering,
