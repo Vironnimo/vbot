@@ -86,12 +86,12 @@ async function openRequest(payload, fields = {}) {
     expect(notice?.actions[0].label).toBe(REVIEW);
   });
   notice.actions[0].onClick();
-  return vi.waitFor(() => {
-    flushSync();
-    const dialog = document.querySelector('[role="dialog"]');
-    expect(dialog).toBeTruthy();
-    return dialog;
-  });
+  flushSync();
+  await vi.dynamicImportSettled();
+  flushSync();
+  const dialog = document.querySelector('[role="dialog"]');
+  expect(dialog).toBeTruthy();
+  return dialog;
 }
 
 function button(label) {

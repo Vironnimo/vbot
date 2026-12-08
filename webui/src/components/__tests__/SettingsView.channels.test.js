@@ -28,6 +28,7 @@ vi.mock('svelte', async () => {
 });
 
 const { default: SettingsView } = await import('../SettingsView.svelte');
+const { DEFAULT_AUTOSAVE_DEBOUNCE_MS } = await import('../../lib/autosave.js');
 
 function callsTo(method) {
   return rpcMock.mock.calls.filter((call) => call[0] === method);
@@ -833,9 +834,11 @@ describe('SettingsView Channels', () => {
     disclosure.click();
     flushSync();
     expect(disclosure.getAttribute('aria-expanded')).toBe('true');
+    vi.useFakeTimers();
     setInputValue('#channel-token-env-input', 'TELEGRAM_BOT_TOKEN_UPDATED');
-    // Real debounce: the channel form autosaves after its idle interval.
-    await new Promise((resolve) => setTimeout(resolve, 900));
+    expect(callsTo('channel.update')).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(DEFAULT_AUTOSAVE_DEBOUNCE_MS);
+    vi.useRealTimers();
     expect(document.querySelector('#channel-token-env-input').value).toBe(
       'TELEGRAM_BOT_TOKEN_UPDATED',
     );

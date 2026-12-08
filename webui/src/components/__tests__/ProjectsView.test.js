@@ -14,7 +14,7 @@ import {
   removeProjectMock,
   reorderProjectsMock,
   rpcMock,
-  AUTO_SAVE_WAIT_MS,
+  runThroughAutosave,
   project,
   member,
   cleanScan,
@@ -37,7 +37,8 @@ import {
 
 import { reactiveProps } from './reactiveProps.support.svelte.js';
 
-const { createAutosaveCoordinator } = await import('../../lib/autosave.js');
+const { createAutosaveCoordinator, DEFAULT_AUTOSAVE_DEBOUNCE_MS } =
+  await import('../../lib/autosave.js');
 
 function autoLoadNames() {
   return [...document.querySelectorAll('.projects-file-name')].map(
@@ -1039,8 +1040,10 @@ describe('ProjectsView Project settings', () => {
       document.querySelector('button[aria-label="Remove missing"]'),
     ).toBeNull();
 
-    setInputValue('project-skill-folder-add', 'C:/repos/demo/.vbot/skills');
-    buttonByTestId('project-skill-folder-add').click();
+    await runThroughAutosave(() => {
+      setInputValue('project-skill-folder-add', 'C:/repos/demo/.vbot/skills');
+      buttonByTestId('project-skill-folder-add').click();
+    });
     await waitForCondition(() =>
       document.querySelector('button[aria-label="Remove .vbot/skills"]'),
     );
@@ -1052,7 +1055,6 @@ describe('ProjectsView Project settings', () => {
       ],
     });
     expect(inputById('project-skill-folder-add').value).toBe('');
-    await wait(900);
     expect(setProjectMock).toHaveBeenCalledTimes(2);
   });
 
@@ -1315,8 +1317,9 @@ describe('ProjectsView Project settings', () => {
     await waitForCondition(
       () => inputById('project-edit-name')?.value === 'Demo',
     );
-    setInputValue('project-edit-name', 'Shared name');
-    await wait(AUTO_SAVE_WAIT_MS);
+    await runThroughAutosave(() =>
+      setInputValue('project-edit-name', 'Shared name'),
+    );
     await waitForCondition(() => setProjectMock.mock.calls.length === 1);
     expect(setProjectMock).toHaveBeenCalledWith('demo', {
       display_name: 'Shared name',
@@ -1327,8 +1330,9 @@ describe('ProjectsView Project settings', () => {
     await waitForCondition(
       () => inputById('project-edit-name')?.value === 'Other',
     );
-    setInputValue('project-edit-name', 'Shared name');
-    await wait(AUTO_SAVE_WAIT_MS);
+    await runThroughAutosave(() =>
+      setInputValue('project-edit-name', 'Shared name'),
+    );
     await waitForCondition(() => setProjectMock.mock.calls.length === 2);
     expect(setProjectMock).toHaveBeenLastCalledWith('other', {
       display_name: 'Shared name',
@@ -1458,7 +1462,7 @@ describe('ProjectsView auto-load files', () => {
         }
         expect(autoLoadNames()).toEqual(['AGENTS.md', filePath]);
         expect(input.value).toBe('');
-        await settle(AUTO_SAVE_WAIT_MS);
+        await settle(DEFAULT_AUTOSAVE_DEBOUNCE_MS);
         expect(setProjectMock).toHaveBeenCalledExactlyOnceWith('demo', {
           auto_load: ['AGENTS.md', filePath],
         });
@@ -1470,7 +1474,7 @@ describe('ProjectsView auto-load files', () => {
         expect(input.value).toBe('');
         buttonByTestId('project-auto-load-remove-0').click();
         flushSync();
-        await settle(AUTO_SAVE_WAIT_MS);
+        await settle(DEFAULT_AUTOSAVE_DEBOUNCE_MS);
         expect(setProjectMock).toHaveBeenCalledTimes(2);
         expect(setProjectMock).toHaveBeenLastCalledWith('demo', {
           auto_load: [filePath],
@@ -1513,12 +1517,14 @@ describe('ProjectsView auto-load files', () => {
     press('NOTES.md', 'ArrowDown');
     expect(autoLoadNames()).toEqual(['AGENTS.md', 'docs/guide.md', 'NOTES.md']);
 
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     press('AGENTS.md', 'ArrowDown');
-    await waitForCondition(() => document.activeElement === row('AGENTS.md'));
+    await vi.advanceTimersByTimeAsync(0);
+    flushSync();
+    expect(document.activeElement).toBe(row('AGENTS.md'));
     expect(autoLoadNames()).toEqual(expected);
-    await wait(AUTO_SAVE_WAIT_MS);
-    await waitForCondition(() => setProjectMock.mock.calls.length === 1);
-    expect(setProjectMock).toHaveBeenCalledWith('demo', {
+    await vi.advanceTimersByTimeAsync(DEFAULT_AUTOSAVE_DEBOUNCE_MS);
+    expect(setProjectMock).toHaveBeenCalledExactlyOnceWith('demo', {
       auto_load: expected,
     });
   });

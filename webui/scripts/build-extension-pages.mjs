@@ -1,6 +1,6 @@
 import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'vite';
 import {
   buildExtensionSdk,
@@ -14,7 +14,7 @@ const roots = [
   resolve(root, 'tests', 'fixtures', 'extension-pages'),
 ];
 
-const pages = roots.flatMap((parent) =>
+export const extensionPageEntries = roots.flatMap((parent) =>
   existsSync(parent)
     ? readdirSync(parent, { withFileTypes: true })
         .filter((item) => item.isDirectory())
@@ -23,20 +23,13 @@ const pages = roots.flatMap((parent) =>
     : [],
 );
 
-// Keep the SDK that Vite reads (including its build helper and font license)
-// and the SDK we ship together, even if a standalone SDK rebuild is running.
-const sdkDirectory = mkdtempSync(
-  resolve(root, 'webui/node_modules/.vbot-extension-sdk-'),
-);
-try {
-  buildExtensionSdk({ output: sdkDirectory });
+export async function buildExtensionPages(sdkDirectory, pages) {
   const { extensionPageConfig } = await import(
-    pathToFileURL(resolve(sdkDirectory, 'build.mjs')).href
+    /* @vite-ignore */ pathToFileURL(resolve(sdkDirectory, 'build.mjs')).href
   );
-  for (const entry of pages) {
-    const ui = resolve(entry, '..');
+  for (const { entry, outDir } of pages) {
     await build({
-      ...extensionPageConfig({ entry, outDir: resolve(ui, '..', 'web') }),
+      ...extensionPageConfig({ entry, outDir }),
       resolve: {
         alias: [
           ...extensionSdkAliases(sdkDirectory),
@@ -93,8 +86,25 @@ try {
       },
     });
   }
+}
 
-  packExtensionSdk({ directory: sdkDirectory });
-} finally {
-  rmSync(sdkDirectory, { recursive: true, force: true });
+if (
+  process.argv[1] &&
+  fileURLToPath(import.meta.url) === resolve(process.argv[1])
+) {
+  // Compile and package from the same private SDK even during a standalone SDK rebuild.
+  const sdkDirectory = mkdtempSync(
+    resolve(root, 'webui/node_modules/.vbot-extension-sdk-'),
+  );
+  try {
+    buildExtensionSdk({ output: sdkDirectory });
+    const pages = extensionPageEntries.map((entry) => ({
+      entry,
+      outDir: resolve(entry, '..', '..', 'web'),
+    }));
+    await buildExtensionPages(sdkDirectory, pages);
+    packExtensionSdk({ directory: sdkDirectory });
+  } finally {
+    rmSync(sdkDirectory, { recursive: true, force: true });
+  }
 }

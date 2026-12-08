@@ -66,10 +66,6 @@ function fireResize() {
   for (const observer of resizeObservers) observer.fire();
 }
 
-function wait(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 function keydown(target, key) {
   target.dispatchEvent(
     new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }),
@@ -846,6 +842,7 @@ describe('TerminalsView rendering and input', () => {
   });
 
   it('focuses the clicked tile, routes native keys to it, and exposes scrollback recovery', async () => {
+    vi.useFakeTimers();
     await view.mountWith(twoTerminals());
     readyAll(twoTerminals());
     expect(tileClasses().map((tile) => tile.focused)).toEqual([true, false]);
@@ -875,7 +872,7 @@ describe('TerminalsView rendering and input', () => {
       terminalInstances[0].onDataCallback(key);
     }
     terminalInstances[1].onDataCallback('ls');
-    await wait(30);
+    await vi.advanceTimersByTimeAsync(30);
     expect(terminalInputMock).toHaveBeenCalledWith('term-1', '\u001b[A\r');
     expect(terminalInputMock).toHaveBeenCalledWith('term-2', 'ls');
 
@@ -946,9 +943,10 @@ describe('TerminalsView rendering and input', () => {
   });
 
   it('fits a resized tile at the base font and debounces it into the PTY', async () => {
+    vi.useFakeTimers();
     await view.mountWith([terminal()]);
     readyAll([terminal()]);
-    await wait(150);
+    await vi.advanceTimersByTimeAsync(150);
     const xterm = terminalInstances[0];
     terminalResizeMock.mockClear();
 
@@ -959,20 +957,20 @@ describe('TerminalsView rendering and input', () => {
       fixtureState.mockHostWidth = width;
       fireResize();
     }
-    await flushAnimationFrames();
+    vi.advanceTimersToNextFrame();
     // One pass at the base font and one pass at the enlarged font.
     expect(fit).toHaveBeenCalledTimes(2);
-    await wait(120);
+    await vi.advanceTimersByTimeAsync(120);
     expect(xterm.options.fontSize).toBeGreaterThan(12);
     expect(terminalResizeMock).toHaveBeenLastCalledWith('term-1', 240, 25);
 
     // Shrinking again returns to the base font instead of keeping it large.
     fixtureState.mockHostWidth = 400;
     fireResize();
-    await flushAnimationFrames();
+    vi.advanceTimersToNextFrame();
     expect(xterm.options.fontSize).toBe(12);
     expect(terminalResizeMock).toHaveBeenCalledTimes(1);
-    await wait(120);
+    await vi.advanceTimersByTimeAsync(120);
     expect(terminalResizeMock).toHaveBeenLastCalledWith('term-1', 50, 32);
   });
 
@@ -993,9 +991,10 @@ describe('TerminalsView rendering and input', () => {
   });
 
   it('mirrors a grid another viewer set until this tile is used again', async () => {
+    vi.useFakeTimers();
     await view.mountWith([terminal()]);
     readyAll([terminal()]);
-    await wait(150);
+    await vi.advanceTimersByTimeAsync(150);
     const xterm = terminalInstances[0];
     expect(terminalResizeMock).toHaveBeenCalledWith('term-1', 100, 32);
     terminalResizeMock.mockClear();
@@ -1006,7 +1005,7 @@ describe('TerminalsView rendering and input', () => {
       sequence: 2,
       terminal: terminal({ columns: 90, rows: 30 }),
     });
-    await wait(120);
+    await vi.advanceTimersByTimeAsync(120);
     expect([xterm.cols, xterm.rows]).toEqual([90, 30]);
     expect(xterm.options.fontSize).toBe(12);
     expect(terminalResizeMock).not.toHaveBeenCalled();
@@ -1017,7 +1016,7 @@ describe('TerminalsView rendering and input', () => {
       sequence: 3,
       terminal: terminal({ columns: 200, rows: 40 }),
     });
-    await wait(120);
+    await vi.advanceTimersByTimeAsync(120);
     expect([xterm.cols, xterm.rows]).toEqual([200, 40]);
     expect(xterm.options.fontSize).toBeLessThanOrEqual(6);
     expect(xterm.options.fontSize).toBeGreaterThanOrEqual(4);
@@ -1046,11 +1045,11 @@ describe('TerminalsView rendering and input', () => {
     remoteState(5, 'new size');
     xterm.onDataCallback('x');
     remoteState(6, 'working');
-    await flushAnimationFrames();
+    vi.advanceTimersToNextFrame();
     remoteState(7, 'finished');
     finishSnapshot();
-    await flushAnimationFrames();
-    await wait(120);
+    vi.advanceTimersToNextFrame();
+    await vi.advanceTimersByTimeAsync(120);
     expect([xterm.cols, xterm.rows]).toEqual([100, 32]);
     expect(xterm.options.fontSize).toBe(12);
     expect(terminalResizeMock).toHaveBeenCalledWith('term-1', 100, 32);
@@ -1127,6 +1126,7 @@ describe('TerminalsView voice and dictation', () => {
           finishTranscription = resolve;
         }),
     );
+    vi.useFakeTimers();
     await view.mountWith(twoTerminals());
     readyAll(twoTerminals());
     const [microphone, otherMicrophone] = ['term-1', 'term-2'].map((id) =>
@@ -1159,7 +1159,7 @@ describe('TerminalsView voice and dictation', () => {
     );
     expect(terminalInstances[1].paste).not.toHaveBeenCalled();
     expect(terminalInstances[0].focus).not.toHaveBeenCalled();
-    await wait(30);
+    await vi.advanceTimersByTimeAsync(30);
     expect(terminalInputMock).toHaveBeenCalledWith(
       'term-1',
       'Bitte prüfen und ergänzen.',
