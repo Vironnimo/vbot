@@ -90,81 +90,88 @@
     </Button>
   </div>
 
-  {#if recent.error && recent.sessions.length === 0}
+  {#if recent.error}
     <p class="sidebar-sessions__state" role="alert">
       {t('navigation.recentSessionsError')}
     </p>
-  {:else}
-    <div class="sidebar-sessions__scroll">
-      <ul class="sidebar-sessions__list">
-        {#each recent.sessions as session (`${session.agent_address}::${session.id}`)}
-          {@const shown = chatShown && isShown(session)}
-          <li>
-            <button
-              type="button"
-              class="sidebar-sessions__row"
-              class:sidebar-sessions__row--active={shown}
-              aria-current={shown ? 'page' : undefined}
-              onclick={() => onOpenSession(session)}
-              use:tooltip={() =>
-                sessionHoverDetails(session, {
-                  ownerName: session.agent_name,
-                  sessions: recent.sessions,
-                  agents: source?.roster,
-                })}
-            >
-              {#if approvalKeys.has(`${session.agent_address}::${session.id}`)}
-                <span
-                  class="tab-indicator tab-indicator--approval"
-                  role="img"
-                  aria-label={t('sessions.awaitingApproval')}
-                ></span>
-              {:else if session.activity_state === 'working' || session.activity_state === 'waiting'}
-                <span
-                  class="tab-indicator"
-                  class:tab-indicator--running={session.activity_state ===
-                    'working'}
-                  class:tab-indicator--waiting={session.activity_state ===
-                    'waiting'}
-                  role="img"
-                  aria-label={sessionActivityLabel(session)}
-                  use:tooltip={() => sessionActivityDetails(session)}
-                ></span>
-              {:else if session.local_unread_count > 0 && !isShown(session)}
-                <span
-                  class="tab-indicator tab-indicator--unread"
-                  role="img"
-                  aria-label={t('sessions.unreadCompletion')}
-                  use:tooltip={() => unreadRunDetails(session)}
-                ></span>
-              {/if}
-              <span class="sidebar-sessions__name">{session.display_name}</span>
-            </button>
-          </li>
-        {/each}
-      </ul>
-      {#if recent.hasMore || limit > PAGE}
-        <div class="sidebar-sessions__paging">
-          {#if recent.hasMore}
-            <button
-              type="button"
-              class="sidebar-sessions__more"
-              onclick={() => (limit += PAGE)}
-            >
-              {t('navigation.recentSessionsMore')}
-            </button>
-          {/if}
-          {#if limit > PAGE}
-            <button
-              type="button"
-              class="sidebar-sessions__less"
-              onclick={() => (limit = PAGE)}
-            >
-              {t('navigation.recentSessionsLess')}
-            </button>
-          {/if}
-        </div>
-      {/if}
-    </div>
   {/if}
+  <div class="sidebar-sessions__scroll">
+    <ul class="sidebar-sessions__list">
+      {#each recent.sessions as session (`${session.agent_address}::${session.id}`)}
+        {@const shown = chatShown && isShown(session)}
+        <li>
+          <button
+            type="button"
+            class="sidebar-sessions__row"
+            class:sidebar-sessions__row--active={shown}
+            aria-current={shown ? 'page' : undefined}
+            onclick={() => onOpenSession(session)}
+            use:tooltip={() =>
+              sessionHoverDetails(session, {
+                ownerName: session.agent_name,
+                sessions: recent.sessions,
+                agents: source?.roster,
+              })}
+          >
+            {#if approvalKeys.has(`${session.agent_address}::${session.id}`)}
+              <span
+                class="tab-indicator tab-indicator--approval"
+                role="img"
+                aria-label={t('sessions.awaitingApproval')}
+              ></span>
+            {:else if session.activity_state === 'working' || session.activity_state === 'waiting'}
+              <span
+                class="tab-indicator"
+                class:tab-indicator--running={session.activity_state ===
+                  'working'}
+                class:tab-indicator--waiting={session.activity_state ===
+                  'waiting'}
+                role="img"
+                aria-label={sessionActivityLabel(session)}
+                use:tooltip={() => sessionActivityDetails(session)}
+              ></span>
+            {:else if session.local_unread_count > 0 && !isShown(session)}
+              <span
+                class="tab-indicator tab-indicator--unread"
+                role="img"
+                aria-label={t('sessions.unreadCompletion')}
+                use:tooltip={() => unreadRunDetails(session)}
+              ></span>
+            {/if}
+            <span class="sidebar-sessions__name">{session.display_name}</span>
+          </button>
+        </li>
+      {/each}
+    </ul>
+    {#if recent.error || recent.hasMore || limit > PAGE}
+      <div class="sidebar-sessions__paging">
+        {#if recent.error}
+          <button
+            type="button"
+            class="sidebar-sessions__more"
+            onclick={recent.retry}
+          >
+            {t('common.retry')}
+          </button>
+        {:else if recent.hasMore}
+          <button
+            type="button"
+            class="sidebar-sessions__more"
+            onclick={() => (limit += PAGE)}
+          >
+            {t('navigation.recentSessionsMore')}
+          </button>
+        {/if}
+        {#if limit > PAGE}
+          <button
+            type="button"
+            class="sidebar-sessions__less"
+            onclick={() => (limit = PAGE)}
+          >
+            {t('navigation.recentSessionsLess')}
+          </button>
+        {/if}
+      </div>
+    {/if}
+  </div>
 </div>
