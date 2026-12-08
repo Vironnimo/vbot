@@ -67,11 +67,20 @@
   const SIDEBAR_COLLAPSED_STORAGE_KEY = 'vbot.sidebar.collapsed.v1';
 
   // The expanded menu's width on desktop, which the user drags at its edge.
-  // It never gets narrower than the default (`--sidebar-width`); the CSS also
-  // keeps it within 30% of the window.
+  // The separator and the pane use the same viewport-dependent bounds.
+  let viewportWidth = $state(0);
   const menuWidth = createPaneWidth({
     key: 'vbot.mainMenu.width',
-    bounds: { min: 210, default: 210, max: 400 },
+    bounds: {
+      min: 210,
+      default: 210,
+      get max() {
+        return Math.max(
+          this.min,
+          Math.min(400, Math.floor(viewportWidth * 0.3)),
+        );
+      },
+    },
   });
   let menuResizing = $state(false);
   let sidebarElement = $state(null);
@@ -593,6 +602,7 @@
 {/snippet}
 
 <svelte:window
+  bind:innerWidth={viewportWidth}
   oncontextmenu={menu.handleContextMenu}
   onkeydown={handleWindowKeydown}
 />

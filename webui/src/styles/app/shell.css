@@ -32,8 +32,8 @@
    keep their fixed widths. */
 @media (min-width: 961px) {
   .app-shell__sidebar {
-    width: min(var(--main-menu-width, var(--sidebar-width)), 30vw);
-    min-width: min(var(--main-menu-width, var(--sidebar-width)), 30vw);
+    width: var(--main-menu-width, var(--sidebar-width));
+    min-width: var(--main-menu-width, var(--sidebar-width));
   }
 }
 

@@ -65,6 +65,7 @@ afterEach(async () => {
   if (originalMatchMedia === undefined) delete window.matchMedia;
   else window.matchMedia = originalMatchMedia;
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 function mountShell(props = {}) {
@@ -231,6 +232,7 @@ describe('AppShell sidebar', () => {
   });
 
   it('resizes the expanded desktop menu, restores the saved width and offers no separator on the rail', () => {
+    vi.stubGlobal('innerWidth', 1200);
     localStorage.setItem('vbot.mainMenu.width', '300');
     mountShell({ activeViewId: 'chat', items: [CHAT] });
     const separator = () =>
@@ -251,6 +253,16 @@ describe('AppShell sidebar', () => {
     press('ArrowRight', true);
     expect(shell().style.getPropertyValue('--main-menu-width')).toBe('340px');
     expect(localStorage.getItem('vbot.mainMenu.width')).toBe('340');
+
+    vi.stubGlobal('innerWidth', 1000);
+    window.dispatchEvent(new Event('resize'));
+    flushSync();
+    expect(separator().getAttribute('aria-valuemax')).toBe('300');
+    expect(separator().getAttribute('aria-valuenow')).toBe('300');
+    expect(shell().style.getPropertyValue('--main-menu-width')).toBe('300px');
+    expect(localStorage.getItem('vbot.mainMenu.width')).toBe('340');
+    press('End');
+    expect(localStorage.getItem('vbot.mainMenu.width')).toBe('300');
 
     // Never narrower than the default, which Enter restores.
     press('Home');
