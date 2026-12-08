@@ -550,7 +550,8 @@ def _apply_sender_attribution(data: JsonObject, sender: MessageSender) -> None:
     if sender.kind == "session":
         data["content"] = RequestContextText(
             "Message from another Session, not from the user. "
-            "The JSON identifies the sending Agent and the Session to address for a reply.\n"
+            "Your final answer also goes back to that Session. "
+            "The JSON identifies the sending Agent and its Session.\n"
             + _quote_external_json(
                 {"session": sender.id, "agent": sender.display_name, "content": data.get("content")}
             )

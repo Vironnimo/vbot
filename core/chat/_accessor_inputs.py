@@ -117,7 +117,6 @@ class AccessorInputs:
         ui_context: dict[str, str | list[str]] | None = None,
         sender: MessageSender | None = None,
         expected_generation_id: str | None = None,
-        expected_working_project_id: str | None = None,
         source: SessionAddress | None = None,
         expected_source_generation_id: str | None = None,
         file_reads: Sequence[MentionRead] = (),
@@ -160,7 +159,6 @@ class AccessorInputs:
                     ui_context=ui_context,
                     sender=sender,
                     expected_generation_id=expected_generation_id,
-                    expected_working_project_id=expected_working_project_id,
                     source=source,
                     expected_source_generation_id=expected_source_generation_id,
                     file_reads=file_reads,
@@ -193,7 +191,6 @@ class AccessorInputs:
         ui_context: dict[str, str | list[str]] | None,
         sender: MessageSender | None,
         expected_generation_id: str | None,
-        expected_working_project_id: str | None,
         source: SessionAddress | None,
         expected_source_generation_id: str | None,
         file_reads: Sequence[MentionRead],
@@ -284,8 +281,6 @@ class AccessorInputs:
             ):
                 raise ChatError("UI context requires a specialist app chat")
             await preparation.bind_working_project(working)
-            if expected_working_project_id is not None and working != expected_working_project_id:
-                raise ChatError("The receiving Session is not in the same Working Project.")
             run_kind = (
                 RunKind.CRON
                 if automation_id
@@ -371,7 +366,6 @@ class AccessorInputs:
                     fallback_notes=_fallback_notes(payload),
                     source=source,
                     expected_source_generation_id=expected_source_generation_id,
-                    expected_working_project_id=expected_working_project_id,
                 )
                 if not created:
                     raise AccessorInputConflictError("Accessor input id was already accepted")

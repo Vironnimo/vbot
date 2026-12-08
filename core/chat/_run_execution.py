@@ -33,6 +33,7 @@ from core.chat._run_state import (
     _SessionSnapshot,
     create_run_execution_context,
     joined_input_authority,
+    report_peer_message,
     report_subagent_user_input,
     require_session_working_directory,
     subagent_input_reply_target,
@@ -483,6 +484,8 @@ class RunExecution:
                         await context.session_snapshot.refresh(session)
                     if reply_to_user:
                         report_subagent_user_input(self._dependencies, session, user_message.id)
+                    if request.session_message and request.sender is not None:
+                        report_peer_message(self._dependencies, run, request.sender)
                     _emit_display_records(run, persisted_messages)
                     if not internal and not request.input_already_persisted:
                         # A Stop during speech-to-text still persisted the input.

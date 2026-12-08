@@ -1,4 +1,4 @@
-"""Session coordination at production dispatch: intent, delivery and authority."""
+"""message_session at production dispatch: intent, delivery and authority."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from core.chat.errors import ChatError
 from core.chat.session_peers import SessionPeers
 from core.permissions import BoundaryContext, PermissionBoundary, PermissionRules
 from core.sessions import SessionAddress
-from core.tools.session import register_session_tool
+from core.tools.message_session import register_message_session_tool
 from core.tools.tools import ToolContext, ToolRegistry
 from tests.core.tools.tools_test_support import dispatch_as_executor, make_context
 
@@ -27,14 +27,12 @@ class Peers:
             id="source-reference",
             address=SessionAddress(None, "coder", "source"),
             generation_id="source-generation",
-            working_project_id="project",
             title="Source task",
         )
         self.target = SimpleNamespace(
             id="target-reference",
             address=SessionAddress("project", "reviewer", "target"),
             generation_id="target-generation",
-            working_project_id="project",
             title="Target task",
         )
 
@@ -65,8 +63,8 @@ class Sender:
 @pytest.fixture
 def harness() -> tuple[ToolRegistry, ToolContext, Peers, Sender]:
     registry, peers, sender = ToolRegistry(), Peers(), Sender()
-    register_session_tool(registry, cast(SessionPeers, peers), cast(ChatLoop, sender))
-    context = make_context("session", working_project_id="project", agent_id="coder")
+    register_message_session_tool(registry, cast(SessionPeers, peers), cast(ChatLoop, sender))
+    context = make_context("message_session", agent_id="coder")
     return registry, context, peers, sender
 
 
@@ -99,7 +97,6 @@ async def test_send_preserves_intent_and_returns_a_pre_send_baseline(
     assert call["target"] == peers.target.address
     assert call["expected_source_generation_id"] == peers.source.generation_id
     assert call["expected_generation_id"] == peers.target.generation_id
-    assert call["expected_working_project_id"] == "project"
     # Replaying one admitted Tool invocation has the same receipt identity.
     await dispatch_as_executor(registry, context, arguments)
     assert sender.calls[1]["input_id"] == call["input_id"]
@@ -144,9 +141,10 @@ async def test_ambiguous_or_unsupported_calls_have_no_delivery(
     assert sender.calls == []
 
 
-async def test_send_cannot_route_work_around_execution_limits(
+async def test_send_works_under_execution_limits(
     harness: tuple[ToolRegistry, ToolContext, Peers, Sender], tmp_path: Path
 ) -> None:
+    # The recipient works with its own rights (user decision 2026-12-08).
     registry, context, _, sender = harness
     restricted = PermissionBoundary.build(
         PermissionRules(read="work_area", write="work_area"),
@@ -154,14 +152,14 @@ async def test_send_cannot_route_work_around_execution_limits(
     )
     for bounded in (
         replace(context, permissions=restricted),
-        replace(context, tool_restriction=("session",)),
+        replace(context, tool_restriction=("message_session",)),
         replace(context, tool_denial_resolver=lambda _: None),
     ):
         result = await dispatch_as_executor(
             registry, bounded, {"action": "send", "id": "target-reference", "content": "work"}
         )
-        assert result["error"]["code"] == "permission_denied"
-    assert sender.calls == []
+        assert result["ok"], result
+    assert len(sender.calls) == 3
 
 
 async def test_uncertain_delivery_is_not_reported_as_success_or_retried(

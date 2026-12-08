@@ -187,7 +187,6 @@ async def test_a_session_in_a_project_runs_only_the_projects_commands(
             expected_source_generation_id=source.generation_id,
             target=target.address,
             expected_generation_id=target.generation_id,
-            expected_working_project_id=PROJECT,
             content="Hi",
             input_id=f"peer-{session_id}",
             request_hash=f"peer-{session_id}",

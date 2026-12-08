@@ -26,6 +26,7 @@ from core.automation import (
 from core.calendar import CalendarService
 from core.channels import ChannelService
 from core.chat import ChatLoop, CommandDispatcher
+from core.chat.session_peers import PeerReplyForwarding
 from core.computers import ComputerRegistry
 from core.database import Database, DatabaseUnavailableError, SnapshotBarrier
 from core.extensions import (
@@ -192,6 +193,7 @@ class RuntimeServiceGraph:
         self._session_title_service: SessionTitleService | None = None
         self._subagent_coordinator: SubAgentCoordinator | None = None
         self._session_activity: SessionActivity | None = None
+        self._peer_replies: PeerReplyForwarding | None = None
         self._chat_loop: ChatLoop | None = None
         self._command_dispatcher: CommandDispatcher | None = None
         self._chat_run_manager: ChatRunManager | None = None

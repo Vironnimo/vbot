@@ -12,7 +12,7 @@ from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING
 
 from core.chat.errors import ChatError, ChatMessageValidationError, ChatSessionError
-from core.sessions import _store_queries, _store_values, _takeovers
+from core.sessions import _store_values, _takeovers
 from core.sessions._types import AccessorInputRecord, JsonObject, SessionAddress
 from core.sessions.errors import (
     AccessorInputConflictError,
@@ -138,7 +138,6 @@ def accept(
     fallback_notes: Sequence[ChatMessage],
     source: SessionAddress | None = None,
     expected_source_generation_id: str | None = None,
-    expected_working_project_id: str | None = None,
 ) -> tuple[sqlite3.Row, bool]:
     _identifier(input_id, "Accessor input id")
     _identifier(request_hash, "Accessor request hash")
@@ -183,12 +182,6 @@ def accept(
             raise SessionNotFoundError(
                 "The sending Session generation changed before input acceptance"
             )
-        if not expected_working_project_id:
-            raise ChatSessionError("A Session message requires a Working Project")
-        for peer in (source, address):
-            working = _store_queries.working_project(connection, peer)
-            if working.archived or working.project_id != expected_working_project_id:
-                raise ChatSessionError("The Sessions are not in the same live Working Project")
     cursor = connection.execute(
         "INSERT INTO session_accessor_inputs "
         "(input_id, session_key, queue_id, request_hash, state, created_at) "
