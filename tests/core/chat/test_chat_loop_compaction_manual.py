@@ -255,7 +255,7 @@ async def test_real_manual_compaction_after_completed_run_does_not_continue_agen
     ]
     assert reply == "Context compacted."
     assert adapter.events == ["agent", "compaction"]
-    assert runtime.storage.prompt_fragment_reads == ["compaction-manual.md"]
+    assert runtime.storage.prompt_fragment_reads == ["compaction.md"]
     assert "MANUAL_USER_MARKER" not in json.dumps(adapter.stream_requests[0]["messages"])
     assert isinstance(checkpoint.content, str)
     assert checkpoint.content.startswith(COMPACTION_REFERENCE_PREFIX)

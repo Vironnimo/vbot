@@ -197,7 +197,7 @@ def test_new_compactable_context_decides_whether_a_model_call_is_worth_it(
     ("strategy", "trigger", "fragment"),
     [
         ("summary_tail", COMPACTION_TRIGGER_AUTO, "compaction.md"),
-        ("summary_tail", COMPACTION_TRIGGER_MANUAL, "compaction-manual.md"),
+        ("summary_tail", COMPACTION_TRIGGER_MANUAL, "compaction.md"),
         ("continuation", COMPACTION_TRIGGER_AUTO, "compaction-continuation.md"),
         ("continuation", COMPACTION_TRIGGER_MANUAL, "compaction-continuation-manual.md"),
     ],
@@ -226,6 +226,32 @@ async def test_compaction_instruction_is_one_reminder_from_the_strategy_and_trig
     assert reminder.endswith("\n</system-reminder>")
     assert reminder.count(PROMPT_FRAGMENT) == 1
     assert "<retained_tail>" not in reminder
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("instruction", [None, "Focus on auth."], ids=["none", "with-focus"])
+async def test_compaction_instruction_adds_user_focus_intro_only_when_present(
+    instruction: str | None,
+) -> None:
+    from core.compaction.compaction import _USER_INSTRUCTION_INTRO
+
+    adapter = StubAdapter("SUMMARY")
+    messages = [user("u1", "old request"), assistant("a1", "recent response")]
+
+    await compact(
+        messages,
+        summary_adapter=adapter,
+        active_adapter=adapter,
+        active_model_id="openai/summary",
+        storage=StubStorage(),
+        settings=CompactionSettings(strategy="summary_tail", tail_tokens=1),
+        request_messages=provider_request(messages),
+        instruction=instruction,
+    )
+
+    reminder = str(adapter.requests[0]["messages"][-1]["content"])
+    assert (_USER_INSTRUCTION_INTRO in reminder) is (instruction is not None)
+    assert ("<user_instruction>" in reminder) is (instruction is not None)
 
 
 @pytest.mark.asyncio

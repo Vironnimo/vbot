@@ -150,7 +150,6 @@ class CompactionPromptStorage(StubStorage):
         self.prompt_fragment_reads.append(name)
         assert name in {
             "compaction.md",
-            "compaction-manual.md",
             "compaction-continuation.md",
             "compaction-continuation-manual.md",
         }

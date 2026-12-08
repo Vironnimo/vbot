@@ -25,8 +25,8 @@ OVERFLOW_INPUT_NOTICE = (
     "do not infer omitted details."
 )
 OVERFLOW_SUMMARY_NOTICE = (
-    "Some older conversation exchanges were omitted from this summary's input after the "
-    "Provider rejected its size. The original Session history is unchanged."
+    "Note: some older exchanges were omitted from this summary's input after the "
+    "Provider rejected its size."
 )
 # Exhaust observation reductions before dropping any User exchange. Three
 # altered requests are the absolute maximum; the last aims at half the input.

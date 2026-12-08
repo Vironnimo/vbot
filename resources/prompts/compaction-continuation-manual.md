@@ -4,8 +4,6 @@ No run is active and nothing continues automatically after this compaction. Your
 
 An earlier compaction summary, when present, is already part of the conversation above. Treat it as established context and carry its still-relevant facts forward.
 
-If a <user_instruction>...</user_instruction> block is present, the user gave it for this specific compaction. Follow it and let it steer what you emphasize, keep, or condense — without dropping the details the requirements below name.
-
 Requirements:
 - Preserve exact file paths, symbol names, command names, and error strings that remain relevant.
 - Preserve what has already been tried and the outcome of each attempt.

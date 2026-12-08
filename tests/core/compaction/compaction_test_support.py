@@ -30,7 +30,6 @@ class StubStorage:
         self.read_names.append(name)
         assert name in {
             "compaction.md",
-            "compaction-manual.md",
             "compaction-continuation.md",
             "compaction-continuation-manual.md",
         }

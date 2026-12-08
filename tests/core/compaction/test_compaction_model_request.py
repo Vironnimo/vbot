@@ -23,6 +23,7 @@ from core.chat.streaming import (
 from core.chat.wire_shaping import system_reminder_request_message
 from core.compaction import CompactionError, CompactionService, CompactionSettings
 from core.compaction._model_request import _send_streaming_model_request
+from core.compaction._overflow import OVERFLOW_SUMMARY_NOTICE
 from core.compaction.compaction import COMPACTION_REFERENCE_PREFIX, COMPACTION_SUMMARY_END_MARKER
 from core.providers.adapter import (
     TOOL_RESULT_CONTENT_BLOCKS_FIELD,
@@ -727,7 +728,9 @@ async def test_compaction_omits_only_old_complete_exchanges_after_context_reject
         checkpoint = await operation
         # The limitation is deterministic checkpoint context, not just a suggestion
         # the summary Model could forget to carry forward.
-        assert str(checkpoint.content).index("Summary") > str(checkpoint.content).index("Session")
+        assert str(checkpoint.content).index("Summary") > str(checkpoint.content).index(
+            OVERFLOW_SUMMARY_NOTICE
+        )
     else:
         with pytest.raises(CompactionError):
             await operation

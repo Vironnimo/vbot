@@ -40,7 +40,7 @@ Resolved per compaction decision: Session override -> Agent effective (incl. Pro
 
 ## Agent-facing text
 
-This domain owns the Compaction instructions (`resources/prompts/compaction.md`, `compaction-manual.md`, `compaction-continuation.md`, `compaction-continuation-manual.md`) and the checkpoint texts `COMPACTION_REFERENCE_PREFIX` and `SKILL_COMPACTION_GUIDANCE` (`core/compaction/compaction.py`) and `COMPACTION_USER_QUOTE_PREFIX` (defined in `core/chat/messages.py`, which parses it back out of history; re-exported by `compaction.py`). Before you change, add or delete a sentence of them, read `compaction/agent-facing-text.md`: it records why each sentence exists. Update its row for every sentence you change and add one for every sentence you add. The checkpoint guidance sentence `COMPACTION_CHECKPOINT_GUIDANCE` is Chat's (`chat/agent-facing-text.md`).
+This domain owns the Compaction instructions (`resources/prompts/compaction.md`, `compaction-continuation.md`, `compaction-continuation-manual.md`) and the checkpoint texts `COMPACTION_REFERENCE_PREFIX`, `COMPACTION_CONTINUATION_REFERENCE_PREFIX` and `SKILL_COMPACTION_GUIDANCE` (`core/compaction/compaction.py`), the overflow notices (`core/compaction/_overflow.py`) and `COMPACTION_USER_QUOTE_PREFIX` (defined in `core/chat/messages.py`, which parses it back out of history; re-exported by `compaction.py`). Before you change, add or delete a sentence of them, read `compaction/agent-facing-text.md`: it records why each sentence exists. Update its row for every sentence you change and add one for every sentence you add. The checkpoint guidance sentence `COMPACTION_CHECKPOINT_GUIDANCE` is Chat's (`chat/agent-facing-text.md`).
 
 ## References
 

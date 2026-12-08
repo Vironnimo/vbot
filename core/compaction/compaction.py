@@ -86,6 +86,11 @@ COMPACTION_REFERENCE_PREFIX = (
     "restart the task or repeat completed actions only because the summary or the quoted "
     "user message mentions them:"
 )
+COMPACTION_CONTINUATION_REFERENCE_PREFIX = (
+    "Context checkpoint: the summary below replaces the conversation up to this point. "
+    "Later messages override earlier state. Continue unfinished work from the latest state "
+    "without restarting the task or repeating completed actions:"
+)
 # Checkpoints persisted before the wording change still carry this lead; strip it too.
 _LEGACY_COMPACTION_REFERENCE_PREFIX = (
     "[CONTEXT COMPACTION] The summary below records the conversation and task state up to "
@@ -96,6 +101,10 @@ _LEGACY_COMPACTION_REFERENCE_PREFIX = (
     "from the latest state across the summary and those messages, following any later "
     "User updates. Do not restart the task or repeat completed actions merely because "
     "they appear in the summary or quote:"
+)
+_USER_INSTRUCTION_INTRO = (
+    "The user gave the following focus for this compaction. Follow it when deciding what to "
+    "emphasize or condense without dropping the details the requirements above name:"
 )
 COMPACTION_TRIGGER_AUTO = "auto"
 COMPACTION_TRIGGER_MANUAL = "manual"
@@ -257,11 +266,6 @@ def find_tail_boundary(messages: list[ChatMessage], tail_tokens: int) -> str:
     ).boundary_id
 
 
-def _fragment_name_for_trigger(trigger: str) -> str:
-    """Return the compaction instruction fragment for one trigger scenario."""
-    return "compaction-manual.md" if trigger == COMPACTION_TRIGGER_MANUAL else "compaction.md"
-
-
 class SummarizationStrategy:
     """Summarize an exact provider-request prefix and retain one safe canonical tail."""
 
@@ -285,7 +289,7 @@ class SummarizationStrategy:
         )
         uncovered = _notes_outside_request(head, request_prefix, server_files=context.server_files)
         prompt = _build_compaction_instruction(
-            context.storage.read_prompt_fragment(_fragment_name_for_trigger(context.trigger)),
+            context.storage.read_prompt_fragment("compaction.md"),
             context.instruction,
         )
         if not prompt:
@@ -725,8 +729,11 @@ def _finalize_compaction(
             raise CompactionError("Summary response contained no summary text")
         if response.get("_compaction_omitted_exchanges"):
             summary = f"{OVERFLOW_SUMMARY_NOTICE}\n\n{summary}"
-    if summary and prepared.strategy_id == STRATEGY_SUMMARY_TAIL:
-        summary = _reference_summary(summary)
+    if summary:
+        if prepared.strategy_id == STRATEGY_SUMMARY_TAIL:
+            summary = _reference_summary(summary)
+        elif prepared.strategy_id == STRATEGY_CONTINUATION:
+            summary = _reference_summary(summary, prefix=COMPACTION_CONTINUATION_REFERENCE_PREFIX)
     projection = [*plan.before_summary]
     if summary:
         projection.append(ChatMessage.note(f"{COMPACTION_SUMMARY_NOTE_PREFIX}{summary}"))
@@ -940,7 +947,11 @@ def _summary_body(summary: str) -> str:
     """Return the Model's summary without framing or delimiters it copied from its request."""
 
     body = _strip_outer_system_reminder_tags(summary)
-    for prefix in (COMPACTION_REFERENCE_PREFIX, _LEGACY_COMPACTION_REFERENCE_PREFIX):
+    for prefix in (
+        COMPACTION_REFERENCE_PREFIX,
+        COMPACTION_CONTINUATION_REFERENCE_PREFIX,
+        _LEGACY_COMPACTION_REFERENCE_PREFIX,
+    ):
         if body.startswith(prefix):
             body = body.removeprefix(prefix).lstrip()
     if body.endswith(COMPACTION_SUMMARY_END_MARKER):
@@ -948,10 +959,10 @@ def _summary_body(summary: str) -> str:
     return _strip_outer_system_reminder_tags(body)
 
 
-def _reference_summary(body: str) -> str:
+def _reference_summary(body: str, *, prefix: str = COMPACTION_REFERENCE_PREFIX) -> str:
     """Frame the cutoff and continuation semantics of one historical summary."""
 
-    return f"{COMPACTION_REFERENCE_PREFIX}\n{body}\n{COMPACTION_SUMMARY_END_MARKER}"
+    return f"{prefix}\n{body}\n{COMPACTION_SUMMARY_END_MARKER}"
 
 
 def _strip_outer_system_reminder_tags(summary: str) -> str:
@@ -1003,7 +1014,9 @@ def _build_compaction_instruction(
 ) -> str:
     sections = [prompt_fragment.strip()]
     if instruction and instruction.strip():
-        sections.append(f"<user_instruction>\n{instruction.strip()}\n</user_instruction>")
+        sections.append(
+            f"{_USER_INSTRUCTION_INTRO}\n<user_instruction>\n{instruction.strip()}\n</user_instruction>"
+        )
     return "\n\n".join(sections)
 
 

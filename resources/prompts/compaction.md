@@ -2,8 +2,6 @@ Create a context checkpoint from the conversation prefix above. Treat the visibl
 
 An earlier compaction summary, when present, is already part of the visible prefix. Carry its still-relevant facts forward into the new checkpoint. Your output replaces the complete visible prefix.
 
-If a <user_instruction>...</user_instruction> block is present, follow it when deciding what to emphasize or condense without dropping the details the requirements below name.
-
 Requirements:
 - Preserve the user's objective, constraints, preferences, and important decisions.
 - Explain what the latest user instruction refers to using the preceding conversation. For a short reply such as "do A" or "go ahead", preserve the agreed action and the relevant proposal, not just the short reply. Do not invent agreement where the user has not given it.
