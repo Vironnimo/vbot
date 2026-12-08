@@ -380,7 +380,7 @@ PROVIDER_HELP = {
     "disable": "Disable a provider connection (no probes, no listed models)",
     "connect": "Connect a provider through OAuth or its program's own login",
     "disconnect": "Disconnect a provider in vBot; external program logins are unchanged",
-    "connect-status": "Check provider login and device-flow state",
+    "connect-status": "Check Provider login, its known expiry, and any pending device flow",
     "custom-list": "List Settings-owned Custom Providers",
     "custom-save": "Create or replace a Custom Provider",
     "custom-delete": "Delete a Custom Provider",

@@ -427,14 +427,16 @@ The bundled `vbot-docs/references/projects-sessions.md` teaches minimal Project 
 |---|---|
 | CLI help: `Connect a provider through OAuth or its program's own login` | The existing connect command now reaches the external Claude login check; describing every login as a device flow makes Agents wait for a code that does not exist. |
 | CLI help: `Disconnect a provider in vBot; external program logins are unchanged` | Disabling vBot does not authorize or perform global Claude logout, and makes no claim that the program was already signed in. |
-| CLI help: `Check provider login and device-flow state` and `Check the login and device-flow state of a Provider` | Names both external status checks and OAuth flow state at their existing help entry points. |
+| CLI help: `Check Provider login, its known expiry, and any pending device flow` and `Check the login and device-flow state of a Provider` | Names both the native login check and the OAuth flow at their existing help entry points. |
 | CLI argument help: `Provider id of the login connection, or that Connection's id` | Includes externally managed login targets without suggesting that API-key Connections support connect. |
 | `Provider '<id>' has no login Connection.` | Names the refused capability instead of falsely saying external logins are OAuth. |
 | `enabled <connection>` followed by `external login: <status>` | A failed external check still enrolls the Connection; the command must report that saved effect separately from login readiness. |
 | `Server setup (same operating-system account as vBot): <command>` | On a remote accessor, authenticating its own computer or a different OS account cannot authenticate the server's Claude process. |
 | `Installation guide: <url>` | Gives the supported installation instructions when the external program is missing. |
-| `Complete Claude Code login on the server computer` | A missing external login needs the user's Claude authentication rather than OAuth polling or an API-key write. |
+| `Latest expected login expiry: <timestamp>` and the expiry guidance in `references/providers.md` | Claude Code reports the later end of the login's expiry window. The earlier end matters when advising the user to renew. |
+| `Complete the <provider> login on the server computer` | A signed-out, expired or rejected login requires the user's native sign-in. |
 | Provider detail statuses `External login connected` and `External login not ready` | Enrollment alone does not establish that the external program can authenticate. |
+| `Signed in locally. The next Run can confirm access.` | After a rejected request, a manual check can confirm a local subscription even when the program has no new expiry to establish renewal. |
 | `references/providers.md`: omitted connection selects `the Provider's only login Connection (OAuth or externally managed)`; `API-key Connections are excluded.` | Keeps default target selection aligned with the CLI filter after adding external authentication. |
 | `The claude-agent Provider uses the user's installed Claude Code program and its own login.` | Directs subscription requests to the external Provider instead of the API-key Anthropic route. |
 | `The user installs Claude Code and runs claude auth login on the computer running the vBot server, under the server process's operating-system account.` | Authentication happens in Anthropic's program under the account that runs inference; vBot never collects the credentials. |

@@ -17,6 +17,7 @@ from textual.widgets import Button, Checkbox, Input, OptionList, Select, Selecti
 from textual.widgets.option_list import Option
 
 from cli._server_target import ServerInstance
+from cli.provider_management import external_login_lines
 from cli.tui.models import model_choices
 from cli.tui.rendering import terminal_text
 from cli.tui.setup_services import ServicePanel
@@ -609,7 +610,11 @@ class SetupScreen(ModalScreen[bool]):
             await self._after_provider_connected(row["provider_id"], had_connected=had_connected)
         else:
             response = await self.client.rpc("provider.connect", params)
-            self.login = {**params, "_had_connected": had_connected}
+            self.login = {
+                **params,
+                "_had_connected": had_connected,
+                "_status": response.get("status"),
+            }
             if response.get("connected"):
                 await self._after_provider_connected(
                     row["provider_id"], had_connected=had_connected
@@ -620,15 +625,10 @@ class SetupScreen(ModalScreen[bool]):
                     f"Open {response['verification_uri']}\n"
                     f"Code: {response.get('user_code', '')}\nThen check sign-in."
                 )
+            elif kind == "external":
+                text = "\n".join(external_login_lines({**row, **response}))
             else:
-                auth = response.get("external_auth") or response
-                text = str(
-                    auth.get("message") or "Complete the Provider's login on the server computer."
-                )
-                if response.get("setup_command") or row.get("setup_command"):
-                    text += f"\n{response.get('setup_command') or row['setup_command']}"
-                if response.get("setup_url") or row.get("setup_url"):
-                    text += f"\n{response.get('setup_url') or row['setup_url']}"
+                text = str(response.get("message") or "Check the Provider's sign-in status.")
             self.query_one("#setup-detail", Static).update(terminal_text(text))
             self.query_one("#setup-login-check", Button).display = True
 
@@ -643,11 +643,18 @@ class SetupScreen(ModalScreen[bool]):
                 "provider_id": self.login["provider_id"],
                 "connection_id": self.login["connection_id"],
             }
+            if self.login.get("_status") == "auth_rejected":
+                rpc_params["recheck_rejected"] = True
             result = await self.client.rpc("provider.connection_status", rpc_params)
+            self.login["_status"] = result.get("status")
             if result.get("connected"):
                 self.query_one("#setup-login-check", Button).display = False
                 await self._after_provider_connected(
                     rpc_params["provider_id"], had_connected=had_connected
+                )
+            elif result.get("type") == "external":
+                self.query_one("#setup-detail", Static).update(
+                    terminal_text("\n".join(external_login_lines(result)))
                 )
             else:
                 self.query_one("#setup-error", Static).update(

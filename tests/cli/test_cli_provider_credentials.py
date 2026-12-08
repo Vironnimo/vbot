@@ -233,9 +233,9 @@ def test_oauth_connect_never_starts_without_exactly_one_oauth_connection(
         assert text in out
 
 
-@pytest.mark.parametrize("connected", [False, True])
+@pytest.mark.parametrize("status_name", ["missing", "logged_out", "ready"])
 def test_external_connect_reports_server_setup_instead_of_device_flow(
-    rpc: FakeRpc, run_cli: RunCli, connected: bool
+    rpc: FakeRpc, run_cli: RunCli, status_name: str
 ) -> None:
     rpc.reply(
         "connection.list",
@@ -249,7 +249,8 @@ def test_external_connect_reports_server_setup_instead_of_device_flow(
             ]
         },
     )
-    status = {"connected": connected, "status": "connected" if connected else "missing"}
+    connected = status_name == "ready"
+    status = {"connected": connected, "status": status_name}
     rpc.reply(
         "provider.connect",
         {
@@ -266,8 +267,8 @@ def test_external_connect_reports_server_setup_instead_of_device_flow(
         {"provider_id": "claude-agent", "connection_id": "claude-agent:subscription"},
     )
     assert "claude-agent:subscription" in out
-    assert "claude auth login" in out and "server" in out.lower()
-    assert "https://example.test/setup" in out
+    assert ("claude auth login" in out) is (status_name == "logged_out")
+    assert ("https://example.test/setup" in out) is (status_name == "missing")
     assert "user_code" not in out and "verification_uri" not in out
 
 
@@ -276,6 +277,16 @@ def test_external_connect_reports_server_setup_instead_of_device_flow(
     [
         pytest.param("connected", True, None, False, id="connected"),
         pytest.param("missing", False, "missing-server-sentinel", True, id="setup-required"),
+        pytest.param("expired", False, None, True, id="renew-login"),
+        pytest.param("auth_rejected", False, None, True, id="rejected-login"),
+        pytest.param(
+            "login_unverified",
+            True,
+            "The next Run can confirm access.",
+            False,
+            id="rechecked-login",
+        ),
+        pytest.param("check_failed", False, None, False, id="failed-status-check"),
         pytest.param("disabled", False, None, False, id="disabled-without-login-warning"),
         pytest.param(
             "api_billing",
@@ -294,9 +305,20 @@ def test_external_connection_status_preserves_program_state_and_server_recovery(
     message: str | None,
     warns: bool,
 ) -> None:
-    payload = {"type": "external", "status": status, "connected": connected}
+    payload: dict[str, Any] = {
+        "type": "external",
+        "status": status,
+        "connected": connected,
+        "setup_command": "claude auth login",
+    }
+    if connected:
+        payload["login_expires_at"] = "2026-12-10T12:00:00Z"
+    if status == "expired":
+        payload["login_command"] = "& 'C:/Claude Code/claude.exe' auth login"
     if message is not None:
         payload["message"] = message
+    if status == "login_unverified":
+        rpc.reply("provider.connection_status", {"type": "external", "status": "auth_rejected"})
     rpc.reply("provider.connection_status", payload)
 
     code, out, err = run_cli(
@@ -309,13 +331,19 @@ def test_external_connection_status_preserves_program_state_and_server_recovery(
     )
 
     assert code == 0
-    assert rpc.calls == [
-        (
-            "provider.connection_status",
-            {"provider_id": "claude-agent", "connection_id": "claude-agent:subscription"},
-        )
-    ]
+    params: dict[str, Any] = {
+        "provider_id": "claude-agent",
+        "connection_id": "claude-agent:subscription",
+    }
+    calls = [("provider.connection_status", params)]
+    if status in {"auth_rejected", "login_unverified"}:
+        calls.append(("provider.connection_status", {**params, "recheck_rejected": True}))
+    assert rpc.calls == calls
     assert f"external login: {status}" in out
+    if connected:
+        assert payload["login_expires_at"] in out
+    if status == "expired":
+        assert payload["login_command"] in out
     if message is not None:
         assert message in out
     assert ("[WARN]" in err) is warns
