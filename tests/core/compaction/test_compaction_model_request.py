@@ -734,8 +734,9 @@ async def test_compaction_omits_only_old_complete_exchanges_after_context_reject
     else:
         with pytest.raises(CompactionError):
             await operation
-    assert len(adapter.requests) == 2
-    first, reduced = [item["messages"] for item in adapter.requests]
+    expected_requests = 3 if text == "" else 2
+    assert len(adapter.requests) == expected_requests
+    first, reduced = [item["messages"] for item in adapter.requests[:2]]
     assert reduced[:2] == first[:2] == before[:2]
     assert [item["id"] for item in reduced if "id" in item] == [
         "system-1",
@@ -748,6 +749,52 @@ async def test_compaction_omits_only_old_complete_exchanges_after_context_reject
     assert reduced[-1] == first[-1]
     assert is_request_context_message(reduced[-2])
     assert request == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("strategy", ["summary_tail", "continuation"])
+@pytest.mark.parametrize("second_text", ["Recovered summary", ""], ids=["recovers", "stays-empty"])
+async def test_compaction_retries_empty_stop_summary_once_with_plain_text_nudge(
+    strategy: str, second_text: str
+) -> None:
+    class EmptyOnceAdapter(StubAdapter):
+        @override
+        async def stream(
+            self, messages: list[dict], **kwargs: Any
+        ) -> AsyncIterator[dict[str, Any]]:
+            self.requests.append({"messages": messages, **kwargs})
+            text = "" if len(self.requests) == 1 else second_text
+            if text:
+                yield {"type": "content_delta", "text": text}
+            yield {"type": "usage", "input_tokens": 50, "output_tokens": 2}
+            yield {"type": "finish", "reason": "stop"}
+
+    recorder = RecordingUsageRecorder()
+    adapter = EmptyOnceAdapter()
+    messages = [user("u1", "request"), assistant("a1", "answer")]
+    operation = compact(
+        messages,
+        service=CompactionService(usage_recorder=cast(Any, recorder)),
+        session_address=SessionAddress(project_id=None, agent_id="coder", session_id="one"),
+        prompt_cache_affinity_id="affinity",
+        summary_adapter=adapter,
+        summary_model_id="summary",
+        summary_model_reference="ollama-cloud/glm-5.3-flash",
+        active_adapter=adapter,
+        active_model_id="summary",
+        active_model_reference="ollama-cloud/glm-5.3-flash",
+        settings=CompactionSettings(strategy=strategy),
+        request_messages=provider_request(messages),
+    )
+    if second_text:
+        checkpoint = await operation
+        assert second_text in str(checkpoint.content)
+    else:
+        with pytest.raises(CompactionError, match="text content"):
+            await operation
+    assert len(adapter.requests) == 2
+    assert len(recorder.calls) == 2
+    assert "contained no text" in str(adapter.requests[1]["messages"][-1]["content"])
 
 
 @pytest.mark.asyncio

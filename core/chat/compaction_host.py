@@ -13,7 +13,7 @@ from core.chat._boundaries import _finish_visible_boundary
 from core.chat._request_builder import (
     RequestBuilder,
 )
-from core.chat._request_epoch import _finalize_compaction_checkpoint
+from core.chat._request_epoch import ActiveWorkSnapshot, _finalize_compaction_checkpoint
 from core.chat._request_images import PINNED_IMAGE_DELIVERY_SLOT, retain_delivery_pin
 from core.chat._request_targets import _resolve_request_image_limit, _resolved_model_reference
 from core.chat._run_permissions import (
@@ -62,8 +62,11 @@ from core.prompts.pinned_context import (
 from core.prompts.prompts import project_memory_visible
 from core.providers.accounts import ConnectionRef
 from core.providers.adapter import close_inactive_adapter
+from core.secrets.agent_secrets import EMPTY_MASKER
 from core.sessions import ChatSession, PromptEpoch
+from core.tools._command_types import CommandOwner
 from core.tools.file_state import FileRead
+from core.tools.terminal_manager import TerminalOwner
 from core.utils.logging import get_logger
 from core.utils.ssh_authority import require_ssh_work
 from core.utils.workers import settle_before_cancelling
@@ -422,6 +425,109 @@ class ChatCompactionHost:
                 "Compaction adapter cleanup failed (error_type=%s)", type(error).__name__
             )
 
+    async def _capture_active_work(self, session: ChatSession) -> ActiveWorkSnapshot:
+        """Snapshot live Sub-Agents, background commands and open Terminals for *session*."""
+        address = session.address
+        masker = (
+            self._dependencies.secrets.masker_for(address)
+            if self._dependencies.secrets is not None
+            else EMPTY_MASKER
+        )
+
+        def clean(value: str, *, limit: int = 160) -> str:
+            text = " ".join(masker.mask(value).split())
+            return text if len(text) <= limit else f"{text[: limit - 3]}..."
+
+        subagents: list[JsonObject] = []
+        if self._dependencies.list_subagents is not None:
+            try:
+                states = await self._dependencies.list_subagents(address)
+                for state in states:
+                    if state.status not in ("working", "queued"):
+                        continue
+                    entry: JsonObject = {
+                        "id": state.id,
+                        "title": clean(state.title, limit=120),
+                        "agent_id": state.agent_id,
+                        "status": state.status,
+                    }
+                    if state.parent_id:
+                        entry["parent_id"] = state.parent_id
+                    subagents.append(entry)
+            except Exception:
+                _LOGGER.warning(
+                    "Active Sub-Agent snapshot unavailable at Compaction (agent=%s session=%s)",
+                    address.agent_id,
+                    address.session_id,
+                    exc_info=True,
+                )
+
+        background_commands: list[JsonObject] = []
+        commands = self._dependencies.get_command_manager()
+        if commands is not None:
+            try:
+                owner = CommandOwner(address.project_id, address.agent_id, address.session_id)
+                for report in commands.commands((owner,)):
+                    if report.finished:
+                        continue
+                    cmd_entry: JsonObject = {
+                        "command_id": report.command_id,
+                        "state": "running" if not report.ended else "processes_running",
+                        "command": clean(report.command),
+                        "pid": report.pid,
+                    }
+                    if report.description:
+                        cmd_entry["description"] = clean(report.description, limit=120)
+                    if report.ssh_host:
+                        cmd_entry["ssh_host"] = report.ssh_host
+                    background_commands.append(cmd_entry)
+            except Exception:
+                _LOGGER.warning(
+                    "Background command snapshot unavailable at Compaction (agent=%s session=%s)",
+                    address.agent_id,
+                    address.session_id,
+                    exc_info=True,
+                )
+
+        open_terminals: list[JsonObject] = []
+        terminals = (
+            self._dependencies.get_terminal_manager()
+            if self._dependencies.get_terminal_manager is not None
+            else None
+        )
+        if terminals is not None:
+            try:
+                term_owner = TerminalOwner(address.project_id, address.agent_id, address.session_id)
+                for info in terminals.list_terminals():
+                    if info.state not in ("ready", "working"):
+                        continue
+                    if term_owner not in (info.attachment, info.owner, info.lifecycle_owner):
+                        continue
+                    term_entry: JsonObject = {
+                        "terminal_id": info.terminal_id,
+                        "state": info.state,
+                        "program": clean(info.call_name or info.command, limit=80),
+                        "cwd": str(info.cwd).replace("\\", "/"),
+                    }
+                    if info.title:
+                        term_entry["title"] = clean(info.title, limit=120)
+                    if info.computer_name and info.computer_id != "local":
+                        term_entry["computer"] = info.computer_name
+                    open_terminals.append(term_entry)
+            except Exception:
+                _LOGGER.warning(
+                    "Open Terminal snapshot unavailable at Compaction (agent=%s session=%s)",
+                    address.agent_id,
+                    address.session_id,
+                    exc_info=True,
+                )
+
+        return ActiveWorkSnapshot(
+            subagents=tuple(subagents),
+            background_commands=tuple(background_commands),
+            open_terminals=tuple(open_terminals),
+        )
+
     async def finalize_checkpoint(
         self,
         checkpoint: ChatMessage,
@@ -434,6 +540,7 @@ class ChatCompactionHost:
         scratch_note_id = announced.get("note_id") if isinstance(announced, dict) else None
         goal_open = await self.run_transform(has_open_goal, self.sessions, session.address)
         plan = await self._dependencies.stored_plan(session.address)
+        active_work = await self._capture_active_work(session)
         return cast(
             ChatMessage,
             await self.run_transform(
@@ -445,6 +552,7 @@ class ChatCompactionHost:
                 goal_open,
                 plan,
                 self._dependencies.local_date_reminder,
+                active_work,
             ),
         )
 

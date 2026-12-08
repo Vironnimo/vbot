@@ -82,6 +82,7 @@ from core.chat._response_ingestion import (
 from core.chat._tool_epoch import render_tool_change, tool_change_from_note
 from core.chat.errors import ChatMessageValidationError
 from core.chat.messages import (
+    COMPACTION_ACTIVE_WORK_NOTE_PREFIX,
     COMPACTION_SKILL_NOTE_PREFIX,
     COMPACTION_SUMMARY_NOTE_PREFIX,
     ChatMessage,
@@ -1216,6 +1217,7 @@ def _system_reminder_body(message: ChatMessage, *, server_files: bool = True) ->
         SKILL_AVAILABLE_NOTE_PREFIX,
         COMPACTION_SUMMARY_NOTE_PREFIX,
         COMPACTION_SKILL_NOTE_PREFIX,
+        COMPACTION_ACTIVE_WORK_NOTE_PREFIX,
     ):
         if content.startswith(prefix):
             return content.removeprefix(prefix)

@@ -192,6 +192,7 @@ from core.utils.version import detect_build_identity
 if TYPE_CHECKING:
     from core.permissions.commands.commands import CommandAnalyzer
     from core.runtime.runtime import Runtime
+    from core.subagents._types import SubAgentState
 
 
 def bootstrap(runtime: Runtime, *, defer_background: bool = False) -> None:
@@ -808,6 +809,10 @@ def bootstrap(runtime: Runtime, *, defer_background: bool = False) -> None:
             coordinator = runtime._subagent_coordinator
             return [] if coordinator is None else await coordinator.ancestor_sessions(address)
 
+        async def list_subagents(address: SessionAddress) -> list[SubAgentState]:
+            coordinator = runtime._subagent_coordinator
+            return [] if coordinator is None else await coordinator.subagents(address)
+
         prepared_skills = loading_skills.result()
         runtime._skills = prepared_skills.registry
         invalid_skill_count = len(runtime._skills.invalid_diagnostics())
@@ -855,6 +860,8 @@ def bootstrap(runtime: Runtime, *, defer_background: bool = False) -> None:
             usage_recorder=runtime._usage_recorder,
             deliver_background_completions=deliver_background_completions,
             get_command_manager=lambda: runtime._command_manager,
+            get_terminal_manager=lambda: runtime._terminal_manager,
+            list_subagents=list_subagents,
             get_context_command_runner=lambda: runtime._watch_checks,
             subagent_ancestors=subagent_ancestors,
             peer_message_committed=lambda run, sender: (

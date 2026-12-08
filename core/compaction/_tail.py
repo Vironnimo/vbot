@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from core.chat import note_request_messages
 from core.chat.messages import (
+    COMPACTION_ACTIVE_WORK_NOTE_PREFIX,
     COMPACTION_SKILL_NOTE_PREFIX,
     COMPACTION_SUMMARY_NOTE_PREFIX,
     COMPACTION_USER_QUOTE_PREFIX,
@@ -282,7 +283,10 @@ def _is_compaction_checkpoint_note(message: ChatMessage) -> bool:
         or (
             message.role == "note"
             and isinstance(message.content, str)
-            and message.content.startswith(COMPACTION_SKILL_NOTE_PREFIX)
+            and (
+                message.content.startswith(COMPACTION_SKILL_NOTE_PREFIX)
+                or message.content.startswith(COMPACTION_ACTIVE_WORK_NOTE_PREFIX)
+            )
         )
     )
 

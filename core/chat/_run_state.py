@@ -133,10 +133,12 @@ if TYPE_CHECKING:
     from core.sessions import ChatSessionManager
     from core.skills.skills import SkillRegistry
     from core.storage import StorageManager
+    from core.subagents._types import SubAgentState
     from core.tools.change_tracker import ChangeTracker
     from core.tools.command_manager import CommandManager
     from core.tools.file_state import FileReadState
     from core.tools.scratch_areas import ScratchAreas
+    from core.tools.terminal_manager import TerminalManager
     from core.tools.tools import ToolRegistry
     from core.usage import ChatOrigin, UsageRecorder
 
@@ -276,6 +278,9 @@ class ChatLoopDependencies:
     work_pending: Callable[[SessionAddress], Awaitable[bool]] | None = None
     # The plans Agents keep with ``update_plan``; ``None`` keeps none.
     plans: SessionPlans | None = None
+    # Open interactive Terminals and descendant Sub-Agents for checkpoint active-work snapshots.
+    get_terminal_manager: Callable[[], TerminalManager | None] | None = None
+    list_subagents: Callable[[SessionAddress], Awaitable[list[SubAgentState]]] | None = None
 
     async def stored_plan(self, address: SessionAddress) -> StoredPlan | None:
         """The Session's open plan (``SessionPlans``), or ``None``."""

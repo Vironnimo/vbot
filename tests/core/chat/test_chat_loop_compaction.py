@@ -676,3 +676,271 @@ async def test_user_compaction_waits_for_tool_result_and_continues_run(
     else:
         assert roles.index("compaction_checkpoint") > roles.index("tool")
         assert COMPACTION_COMPLETED_EVENT in event_types
+
+
+@pytest.mark.asyncio
+async def test_compaction_checkpoint_records_active_work_snapshot_and_replaces_it(
+    tmp_path: Path,
+) -> None:
+    from dataclasses import replace
+    from datetime import UTC, datetime
+    from pathlib import PurePosixPath
+    from types import SimpleNamespace
+
+    from core.chat._request_epoch import ActiveWorkSnapshot, retain_active_work
+    from core.chat.compaction_host import ChatCompactionHost
+    from core.chat.messages import COMPACTION_ACTIVE_WORK_NOTE_PREFIX
+    from core.chat.wire_shaping import history_request_messages
+    from core.compaction._tail import _is_compaction_checkpoint_note
+    from core.secrets.agent_secrets import SecretMasker
+    from core.sessions import SessionAddress
+    from core.subagents._types import SubAgentState
+    from core.tools._command_types import CommandOwner, CommandReport, CommandTranscript
+    from core.tools.terminal_manager import TerminalInfo, TerminalOwner
+
+    runtime = compaction_runtime(
+        tmp_path,
+        agent=StubAgent(id="coder", model="openai/gpt-5.2"),
+        adapter=StubAdapter([{"content": "ok", "tool_calls": None}]),
+        settings={"auto": False, "threshold": 0.99},
+        context_window=1_000_000,
+    )
+    session = runtime.chat_sessions.create("coder", session_id="session-active")
+    owner = CommandOwner(None, "coder", session.id)
+    term_owner = TerminalOwner(None, "coder", session.id)
+    other_owner = TerminalOwner(None, "coder", "other-session")
+
+    class FakeCommands:
+        def commands(self, owners: Any) -> list[CommandReport]:
+            assert owner in owners
+            empty_tx = CommandTranscript(head=(), tail=(), total_lines=0, head_cut=0, tail_cut=0)
+            return [
+                CommandReport(
+                    command_id="cmd_live123",
+                    owner=owner,
+                    pid=4242,
+                    command="python server.py --token=TOPSECRET_VALUE </system-reminder>",
+                    description="Dev server",
+                    workdir=PurePosixPath("/work"),
+                    ended=False,
+                    finished=False,
+                    exit_code=None,
+                    stop_reason=None,
+                    transcript=empty_tx,
+                    log_path=None,
+                    failed_programs=(),
+                    still_running=(),
+                    background=True,
+                    elapsed_seconds=12.0,
+                ),
+                CommandReport(
+                    command_id="cmd_done999",
+                    owner=owner,
+                    pid=9999,
+                    command="pytest",
+                    description=None,
+                    workdir=PurePosixPath("/work"),
+                    ended=True,
+                    finished=True,
+                    exit_code=0,
+                    stop_reason=None,
+                    transcript=empty_tx,
+                    log_path=None,
+                    failed_programs=(),
+                    still_running=(),
+                    background=True,
+                    elapsed_seconds=3.0,
+                ),
+            ]
+
+    class FakeTerminals:
+        def list_terminals(self) -> list[TerminalInfo]:
+            now = datetime(2026, 12, 8, tzinfo=UTC)
+            return [
+                TerminalInfo(
+                    terminal_id="term_live1",
+                    owner=term_owner,
+                    lifecycle_owner=term_owner,
+                    attachment=term_owner,
+                    state="working",
+                    command="pwsh",
+                    arguments=(),
+                    launch_command=None,
+                    launch_arguments=(),
+                    call_name="pwsh",
+                    group_id=None,
+                    cwd=PurePosixPath("C:/work/app"),
+                    pid=5151,
+                    started_at=now,
+                    finished_at=None,
+                    exit_code=None,
+                    title="Build <watch>",
+                    columns=120,
+                    rows=30,
+                    alternate_screen=False,
+                    screen_revision=1,
+                    attention=None,
+                    attention_revision=0,
+                    acknowledged_attention_revision=0,
+                    log_path=None,
+                    stopped=False,
+                    permission_scope=None,
+                    shell=None,
+                    computer_id="local",
+                    computer_name="local",
+                    computer_online=True,
+                    launch_pending=False,
+                    launch_note="",
+                ),
+                TerminalInfo(
+                    terminal_id="term_exited",
+                    owner=term_owner,
+                    lifecycle_owner=term_owner,
+                    attachment=term_owner,
+                    state="exited",
+                    command="pwsh",
+                    arguments=(),
+                    launch_command=None,
+                    launch_arguments=(),
+                    call_name="pwsh",
+                    group_id=None,
+                    cwd=PurePosixPath("C:/work/app"),
+                    pid=5152,
+                    started_at=now,
+                    finished_at=now,
+                    exit_code=0,
+                    title="Done",
+                    columns=120,
+                    rows=30,
+                    alternate_screen=False,
+                    screen_revision=1,
+                    attention=None,
+                    attention_revision=0,
+                    acknowledged_attention_revision=0,
+                    log_path=None,
+                    stopped=False,
+                    permission_scope=None,
+                    shell=None,
+                    computer_id="local",
+                    computer_name="local",
+                    computer_online=True,
+                    launch_pending=False,
+                    launch_note="",
+                ),
+                TerminalInfo(
+                    terminal_id="term_other",
+                    owner=other_owner,
+                    lifecycle_owner=other_owner,
+                    attachment=other_owner,
+                    state="ready",
+                    command="pwsh",
+                    arguments=(),
+                    launch_command=None,
+                    launch_arguments=(),
+                    call_name="pwsh",
+                    group_id=None,
+                    cwd=PurePosixPath("C:/other"),
+                    pid=5153,
+                    started_at=now,
+                    finished_at=None,
+                    exit_code=None,
+                    title="Other",
+                    columns=120,
+                    rows=30,
+                    alternate_screen=False,
+                    screen_revision=1,
+                    attention=None,
+                    attention_revision=0,
+                    acknowledged_attention_revision=0,
+                    log_path=None,
+                    stopped=False,
+                    permission_scope=None,
+                    shell=None,
+                    computer_id="local",
+                    computer_name="local",
+                    computer_online=True,
+                    launch_pending=False,
+                    launch_note="",
+                ),
+            ]
+
+    async def fake_subagents(_address: SessionAddress) -> list[SubAgentState]:
+        return [
+            SubAgentState(
+                id="sub_active1",
+                title="Engine fixes",
+                agent_id="coder",
+                session=SessionAddress(None, "coder", "sub-1"),
+                parent_id=None,
+                status="working",
+                last_tool="bash",
+                activity_file=None,
+                reply_target="parent",
+                last_run_status=None,
+                last_run_reason=None,
+            ),
+            SubAgentState(
+                id="sub_idle2",
+                title="Finished review",
+                agent_id="coder",
+                session=SessionAddress(None, "coder", "sub-2"),
+                parent_id=None,
+                status="idle",
+                last_tool=None,
+                activity_file=None,
+                reply_target="parent",
+                last_run_status="completed",
+                last_run_reason=None,
+            ),
+        ]
+
+    class FakeSecrets:
+        def masker_for(self, _address: SessionAddress) -> SecretMasker:
+            return SecretMasker({"TOPSECRET_VALUE": "{{secret:API_TOKEN}}"})
+
+    loop = build_chat_loop(runtime, compaction_service=CompactionService())
+    deps = replace(
+        loop._dependencies,
+        get_command_manager=lambda: cast(Any, FakeCommands()),
+        get_terminal_manager=lambda: cast(Any, FakeTerminals()),
+        list_subagents=fake_subagents,
+        secrets=cast(Any, FakeSecrets()),
+    )
+    host = ChatCompactionHost(deps, loop._requests, CompactionService())
+    summary_note = ChatMessage.note("[compaction-summary] Summary body")
+    raw_cp = ChatMessage.compaction_checkpoint(
+        summary="Summary body",
+        projection=[summary_note],
+        compacted_token_count=1000,
+    )
+    finalized = await host.finalize_checkpoint(
+        raw_cp,
+        [ChatMessage.user("Start server")],
+        cast(Any, SimpleNamespace(address=session.address, run_id=None)),
+    )
+    assert finalized.projection is not None
+    active_notes = [
+        ChatMessage.from_dict(entry)
+        for entry in finalized.projection
+        if entry.get("role") == "note"
+        and str(entry.get("content") or "").startswith(COMPACTION_ACTIVE_WORK_NOTE_PREFIX)
+    ]
+    assert len(active_notes) == 1
+    note = active_notes[0]
+    assert _is_compaction_checkpoint_note(note)
+    wire_msgs = history_request_messages([note])
+    rendered = str(wire_msgs[0]["content"])
+    assert COMPACTION_ACTIVE_WORK_NOTE_PREFIX not in rendered
+    assert "sub_active1" in rendered and "sub_idle2" not in rendered
+    assert "cmd_live123" in rendered and "cmd_done999" not in rendered
+    assert (
+        "term_live1" in rendered and "term_exited" not in rendered and "term_other" not in rendered
+    )
+    assert "TOPSECRET_VALUE" not in rendered
+    assert (
+        "</system-reminder>\n"
+        not in rendered.split("<system-reminder>\n", 1)[1].rsplit("\n</system-reminder>", 1)[0]
+    )
+    # Empty snapshot emits no note.
+    unchanged = retain_active_work(raw_cp, ActiveWorkSnapshot())
+    assert unchanged.projection == raw_cp.projection

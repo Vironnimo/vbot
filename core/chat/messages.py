@@ -14,6 +14,9 @@ from core.chat._message_records import (
     _USAGE_ESTIMATION_FIELDS as _USAGE_ESTIMATION_FIELDS,
 )
 from core.chat._message_records import (
+    COMPACTION_ACTIVE_WORK_NOTE_PREFIX as COMPACTION_ACTIVE_WORK_NOTE_PREFIX,
+)
+from core.chat._message_records import (
     COMPACTION_CHECKPOINT_GUIDANCE as COMPACTION_CHECKPOINT_GUIDANCE,
 )
 from core.chat._message_records import (

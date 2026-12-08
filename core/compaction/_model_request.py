@@ -17,6 +17,7 @@ from core.chat.streaming import (
     iter_with_chunk_timeout,
     stream_stall_timeout,
 )
+from core.chat.wire_shaping import system_reminder_request_message
 from core.compaction._estimates import _model_request_input_budget, _ModelRequestInput
 from core.compaction._overflow import (
     OVERFLOW_TARGET_RATIO,
@@ -59,6 +60,25 @@ MODEL_REQUEST_ATTEMPTS = 2
 MODEL_REQUEST_TIMEOUT_SECONDS = 7 * 60
 MAX_SUMMARY_CHARACTERS = 100_000
 _TIME_LIMIT_MESSAGE = "Compaction exceeded its 7-minute time limit. No checkpoint was saved."
+# Reasons for each sentence: compaction/agent-facing-text.md.
+EMPTY_SUMMARY_RETRY_NOTE = (
+    "Your previous response contained no text. "
+    "Write the checkpoint text now as plain text without calling Tools."
+)
+
+
+def _has_text_content(response: Mapping[str, Any]) -> bool:
+    content = response.get("content")
+    if isinstance(content, str):
+        return bool(content.strip())
+    if isinstance(content, list):
+        return any(
+            isinstance(text, str) and bool(text.strip())
+            for item in content
+            if isinstance(item, (str, dict))
+            for text in (item if isinstance(item, str) else item.get("text"),)
+        )
+    return False
 
 
 async def _send_streaming_model_request(
@@ -158,6 +178,7 @@ async def _send_streaming_model_request(
     try:
         async with budget:
             transient_retries = 0
+            empty_text_retried = False
             while True:
                 if _budget_exhausted(budget):
                     raise CompactionLimitError(_TIME_LIMIT_MESSAGE)
@@ -194,6 +215,19 @@ async def _send_streaming_model_request(
                                 reduction += 1
                             messages = projected.messages
                             omitted_exchanges = projected.omitted_exchanges
+                        if empty_text_retried:
+                            messages = [
+                                *messages,
+                                system_reminder_request_message(EMPTY_SUMMARY_RETRY_NOTE),
+                            ]
+                            counted = await COMPACTION_WORKERS.run(
+                                _model_request_input_budget,
+                                adapter,
+                                model_id,
+                                messages,
+                                request_options.get("tools"),
+                                factor=estimate_factor,
+                            )
                         input_estimate, recovery_budget = counted.estimated, counted.budget
                 try:
                     scope = (
@@ -222,6 +256,22 @@ async def _send_streaming_model_request(
                         )
                     if _budget_exhausted(budget):
                         raise CompactionLimitError(_TIME_LIMIT_MESSAGE)
+                    if not _has_text_content(response) and not empty_text_retried:
+                        empty_text_retried = True
+                        messages = [
+                            *messages,
+                            system_reminder_request_message(EMPTY_SUMMARY_RETRY_NOTE),
+                        ]
+                        counted = await COMPACTION_WORKERS.run(
+                            _model_request_input_budget,
+                            adapter,
+                            model_id,
+                            messages,
+                            request_options.get("tools"),
+                            factor=estimate_factor,
+                        )
+                        input_estimate, recovery_budget = counted.estimated, counted.budget
+                        continue
                     if remember_plain and isinstance(adapter, ProviderAdapter):
                         adapter.wire.remember_route(model_id, "stream")
                     if omitted_exchanges:

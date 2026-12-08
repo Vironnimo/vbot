@@ -6,7 +6,9 @@ An earlier compaction summary, when present, is already part of the conversation
 
 Requirements:
 - Preserve exact file paths, symbol names, command names, and error strings that remain relevant.
+- Preserve temporary files, scratch worktrees, test servers, or other artifacts created during the task that still need cleanup, together with their exact paths or cleanup commands.
 - Preserve what has already been tried and the outcome of each attempt.
+- Distinguish planned or in-progress work from confirmed completed results; never mark running work as finished or invent IDs.
 - Preserve unanswered user questions and open requests.
 - Preserve the current task status and, when the recorded work is unfinished, its concrete next step.
 - Keep important technical decisions, constraints, and blockers.

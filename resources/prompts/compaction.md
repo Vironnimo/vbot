@@ -6,6 +6,7 @@ Requirements:
 - Preserve the user's objective, constraints, preferences, and important decisions.
 - Explain what the latest user instruction refers to using the preceding conversation. For a short reply such as "do A" or "go ahead", preserve the agreed action and the relevant proposal, not just the short reply. Do not invent agreement where the user has not given it.
 - Preserve completed actions and their outcomes, including exact file paths, symbol names, commands, and error strings when they remain relevant.
+- Preserve temporary files, scratch worktrees, test servers, or other artifacts created during the task that still need cleanup, together with their exact paths or cleanup commands.
 - Preserve unresolved questions, blockers, and unfinished work from the visible prefix as historical state.
 - Distinguish proposals from authorized work, attempted actions from confirmed results, and completed work from remaining work. Describe the state at the end of the visible prefix.
 - Preserve important Tool outcomes, but omit raw Tool protocol and bulky output that later work no longer needs.
