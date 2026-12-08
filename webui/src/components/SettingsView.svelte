@@ -569,6 +569,7 @@
     <Panel
       {active}
       {agents}
+      {projects}
       wakewordAvailable={desktopCapabilities?.wakeword === true}
       {desktopVoice}
       {onToast}

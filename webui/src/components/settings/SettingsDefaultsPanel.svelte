@@ -130,9 +130,7 @@
       label: t(`agents.form.effortLevel.${option}`),
     })),
   );
-  // The fallback chain and sampling are rarely changed: the strip names
-  // them and Edit opens their rows. They stay mounted, so settings search
-  // still reaches them.
+  // Keep the fields mounted inside the disclosure so settings search can find them.
   let detailsOpen = $state(false);
   let fallbackSummary = $derived(
     agentDefaults.fallback_models.filter(Boolean).length
@@ -317,9 +315,6 @@
   }
 </script>
 
-<!-- The shared Model card (webui/design.md -> Configuration page design
-     requirement, rule 4): Model and Thinking effort on one line, then the
-     fallback chain and sampling as a summary strip whose Edit opens them. -->
 <div class="cfg-card cfg-card--split agent-defaults-card">
   <div class="cfg-pair">
     <div class="agent-defaults-card__field">

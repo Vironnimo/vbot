@@ -27,7 +27,7 @@ export function createRecentSessions(context) {
   let error = $state(null);
   let loadVersion = 0;
   // The `limit` the current rows were read for; a larger one reads again.
-  let readLimit = untrack(() => context.limit);
+  let readLimit = $state(untrack(() => context.limit));
 
   const addresses = $derived(
     (context.roster ?? []).map((entry) => entry.address),
@@ -39,7 +39,7 @@ export function createRecentSessions(context) {
       (context.roster ?? []).map((entry) => [entry.address, entry.name]),
     );
     return overlayLiveSessionActivity(
-      rows.slice(0, context.limit),
+      rows.slice(0, Math.min(readLimit, context.limit)),
       context.liveActivity,
       null,
       context.sessionActivity,
@@ -53,9 +53,10 @@ export function createRecentSessions(context) {
     const listed = untrack(() => addresses);
     const limit = untrack(() => context.limit);
     const version = ++loadVersion;
-    readLimit = limit;
     if (listed.length === 0) {
       rows = [];
+      readLimit = limit;
+      error = null;
       return;
     }
     try {
@@ -69,6 +70,7 @@ export function createRecentSessions(context) {
         includeChannels: false,
       });
       if (version !== loadVersion) return;
+      readLimit = limit;
       rows = recentSessions(
         [...(result?.pinned ?? []), ...(result?.sessions ?? [])],
         limit + 1,
@@ -88,11 +90,17 @@ export function createRecentSessions(context) {
 
   $effect(() => {
     void addressKey;
-    untrack(() => void reloads.run());
+    untrack(() => {
+      // A page is reusable only within the same roster, including on failure.
+      loadVersion += 1;
+      rows = [];
+      error = null;
+      void reloads.run();
+    });
   });
 
   $effect(() => {
-    if (context.limit > readLimit) untrack(() => void reloads.run());
+    if (context.limit > untrack(() => readLimit)) void reloads.run();
   });
 
   let lastReloadToken = untrack(() => context.reloadToken);
@@ -128,6 +136,7 @@ export function createRecentSessions(context) {
   });
 
   return {
+    retry: () => reloads.run(),
     get sessions() {
       return sessions;
     },

@@ -93,9 +93,14 @@ class VoiceServerClient(SpeechServerClient):
             error_code=ERROR_SESSION_RESOLUTION_FAILED,
             attempts=MAX_ATTEMPTS,
         )
-        if not isinstance(result.get("session"), Mapping):
+        if "session" in result and result["session"] is None:
             raise SpeechServerRejected(
                 ERROR_FIXED_SESSION_UNAVAILABLE, "The fixed Session does not exist"
+            )
+        session = result.get("session")
+        if not isinstance(session, Mapping) or session.get("id") != session_id:
+            raise SpeechServerInvalidResponse(
+                ERROR_SESSION_RESOLUTION_FAILED, "session.get did not return the requested Session"
             )
 
     def resolve_session(

@@ -142,8 +142,6 @@ describe('AgentsView models', () => {
     const temperature = document.querySelector('#agent-temperature');
     const options = document.querySelector('#agent-model-details');
     expect(options.contains(temperature)).toBe(true);
-    // Sampling sits in the Model card's closed details, opened by the
-    // summary strip's Edit.
     const details = document.querySelector(
       '[aria-controls="agent-model-details"]',
     );

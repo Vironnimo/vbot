@@ -62,7 +62,7 @@ const DEFAULT_COMMAND = {
 };
 const SESSIONS = [
   { id: 'ses-notes', auto_title: 'Morning notes' },
-  { id: 'ses-lights', auto_title: 'Lights' },
+  { id: 'ses-lights', auto_title: 'Lights', working_project_id: 'home' },
 ];
 const WITH_FIXED_SESSIONS = { session_behaviors: ['active', 'new', 'fixed'] };
 
@@ -482,6 +482,7 @@ describe('WakewordVoiceSettings', () => {
 
     it('sends a phrase to its own fixed Session', async () => {
       await mountPanel({
+        projects: [{ project_id: 'home', display_name: 'Lamp control' }],
         status: voiceStatus({
           ...WITH_FIXED_SESSIONS,
           default_session_behavior: 'fixed',
@@ -493,16 +494,36 @@ describe('WakewordVoiceSettings', () => {
         label: t('sessionPicker.choice'),
       });
 
+      expect(api.listSessions).toHaveBeenCalledTimes(1);
+      expect(api.getSession).toHaveBeenCalledTimes(1);
+      const page = Promise.withResolvers();
+      api.listSessions.mockReturnValueOnce(page.promise);
+      api.getSession.mockRejectedValueOnce(new Error('lookup failed'));
+      phraseCard(NABU).querySelector('button[aria-expanded]').click();
+      flushSync();
+
       // The phrase follows the default's fixed Session until it picks another.
       expect(buttonByLabel('Session for Okay Nabu').textContent).toContain(
         fixedDefault,
       );
       await waitForCondition(() =>
+        phraseCard(NABU).querySelector('[role="alert"]'),
+      );
+      expect(
+        phraseCard(NABU).querySelector('[role="alert"]').textContent,
+      ).toContain('lookup failed');
+      page.resolve({ sessions: SESSIONS, next_cursor: null });
+      await waitForCondition(() =>
         buttonByLabel('Fixed Session for Okay Nabu').textContent.includes(
           'Morning notes',
         ),
       );
-      await pickSession(buttonByLabel('Fixed Session for Okay Nabu'), 'Lights');
+      expect(phraseCard(NABU).querySelector('[role="alert"]')).toBeNull();
+      await pickSession(
+        buttonByLabel('Fixed Session for Okay Nabu'),
+        'Lights',
+        'Lamp control',
+      );
       expect(desktopBridge.updateVoiceConfig).toHaveBeenLastCalledWith({
         phrase_actions: {
           [NABU]: {
@@ -683,7 +704,9 @@ describe('WakewordVoiceSettings', () => {
     });
 
     it('saves a fixed default Session only once one is picked', async () => {
-      await mountPanel();
+      await mountPanel({
+        projects: [{ project_id: 'home', display_name: 'Lamp control' }],
+      });
 
       // A Desktop that names no fixed Session behavior does not offer it.
       buttonByLabel('Default Session behavior').click();
@@ -697,7 +720,18 @@ describe('WakewordVoiceSettings', () => {
 
       await choose('Default Session behavior', t('sessionPicker.choice'));
       expect(desktopBridge.updateVoiceConfig).not.toHaveBeenCalled();
-      await pickSession('voice-default-fixed-session', 'Lights');
+      // The listed Session has been removed by the time its selection is confirmed.
+      api.getSession.mockResolvedValueOnce({ session: null });
+      await pickSession(
+        'voice-default-fixed-session',
+        'Lights',
+        'Lamp control',
+      );
+      await waitForCondition(() =>
+        document
+          .getElementById('voice-default-fixed-session')
+          .textContent.includes(t('sessionPicker.unavailable')),
+      );
 
       expect(api.listSessions).toHaveBeenCalledWith(
         'main',
@@ -1279,12 +1313,21 @@ function setSlider(modelId, value) {
 }
 
 // Opens the Session picker (its id or trigger) and picks the Session titled so.
-async function pickSession(trigger, title) {
+async function pickSession(trigger, title, search = '') {
   const button =
     typeof trigger === 'string' ? document.getElementById(trigger) : trigger;
   await waitForCondition(() => !button.disabled);
   button.click();
   flushSync();
+  if (search) {
+    const input = document.querySelector(
+      'input[aria-label="' + t('sessionPicker.search') + '"]',
+    );
+    input.value = search;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await settle();
+    expect([...document.querySelectorAll('[role="option"]')]).toHaveLength(1);
+  }
   await waitForCondition(() =>
     [...document.querySelectorAll('[role="option"]')].some((item) =>
       item.textContent.trim().startsWith(title),

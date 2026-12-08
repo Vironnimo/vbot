@@ -1,8 +1,7 @@
 <script>
   // The Project's Agent defaults (webui/design.md -> Configuration page
   // design requirement): one card with the Default agent, then the default
-  // Model and Thinking effort on one line, then sampling as a summary strip
-  // whose Edit opens its fields in place.
+  // Model and Thinking effort on one line, then a disclosure for sampling.
   import { t } from '$lib/i18n.js';
   import Dropdown from '../Dropdown.svelte';
   import SearchableDropdown from '../SearchableDropdown.svelte';
@@ -99,8 +98,7 @@
     top_p: samplingField('top_p'),
   });
 
-  // Sampling is rarely changed: a summary strip names the Project's own
-  // values, or where the values come from, and Edit opens the fields.
+  // The closed disclosure summarizes the Project's own or inherited sampling values.
   let samplingOpen = $state(false);
   let samplingSummary = $derived(
     [

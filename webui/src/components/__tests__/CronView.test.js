@@ -176,7 +176,7 @@ describe('CronView', () => {
         };
       if (method === 'session.list')
         return { sessions: [pinned], next_cursor: null };
-      if (method === 'session.get') return { session: pinned };
+      if (method === 'session.get') throw new Error('point read unavailable');
       if (method === 'channel.list') return { channels: [] };
       if (method === 'model.list')
         return {

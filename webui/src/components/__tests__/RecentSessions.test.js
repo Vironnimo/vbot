@@ -135,8 +135,16 @@ describe('RecentSessions', () => {
     expect(rows()).toHaveLength(10);
     expect(named(t('navigation.recentSessionsLess'))).toBeUndefined();
 
+    api.listSessions.mockRejectedValueOnce(new Error('offline'));
     named(t('navigation.recentSessionsMore')).click();
     await settle();
+    expect(rows()).toHaveLength(10);
+    expect(document.querySelector('[role="alert"]')).not.toBeNull();
+    const requestedLimit = api.listSessions.mock.lastCall[1].limit;
+    named(t('common.retry')).click();
+    await settle();
+    expect(api.listSessions.mock.lastCall[1].limit).toBe(requestedLimit);
+    expect(document.querySelector('[role="alert"]')).toBeNull();
     expect(rows()).toHaveLength(15);
     expect(named(t('navigation.recentSessionsMore'))).toBeUndefined();
 
@@ -154,6 +162,12 @@ describe('RecentSessions', () => {
     props.source = { ...props.source, reloadToken: 1 };
     await settle();
     expect(api.listSessions).toHaveBeenCalledTimes(reads + 1);
+
+    api.listSessions.mockRejectedValueOnce(new Error('roster unavailable'));
+    props.source = { ...props.source, roster: [ROSTER[1]] };
+    await settle();
+    expect(rows()).toHaveLength(0);
+    expect(document.querySelector('[role="alert"]')).not.toBeNull();
   });
 
   it('says so when the Sessions cannot be read', async () => {

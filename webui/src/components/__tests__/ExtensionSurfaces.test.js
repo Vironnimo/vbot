@@ -237,7 +237,7 @@ it.each(['agent', 'project'])(
       document.querySelector(
         editor === 'agent'
           ? '#agent-detail-panel-details'
-          : '#project-part-team',
+          : '[data-part="team"]',
       ),
     ).toBeNull();
     document.querySelector('button[aria-label="Focus editor field"]').click();

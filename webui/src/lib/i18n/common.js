@@ -18,6 +18,7 @@ export default Object.freeze({
   'sessionPicker.more': 'Load more Sessions',
   'sessionPicker.unavailable': 'Session unavailable',
   'sessionPicker.workspace': 'No Project — Workspace',
+  'sessionPicker.selectionError': 'Could not load the selected Session.',
   'sessionPicker.loadError': 'Could not load Sessions.',
   'live.title': 'Live voice',
   'live.agent.voice': 'Live voice',

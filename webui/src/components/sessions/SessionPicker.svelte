@@ -35,7 +35,10 @@
   let sessions = $state([]);
   let nextCursor = $state(null);
   let listLoading = $state(false);
-  let error = $state('');
+  let listError = $state('');
+  let selectedError = $state(null);
+  // Only an explicit null from the point read confirms that the Session is gone.
+  let detail = $state(undefined);
   let listRequest = 0;
   let selectedRequest = 0;
   let destroyed = false;
@@ -51,7 +54,8 @@
     listRequest += 1;
     sessions = [];
     nextCursor = null;
-    error = '';
+    listLoading = false;
+    listError = '';
     if (target) void loadSessions(target);
   });
 
@@ -59,28 +63,38 @@
     const target = agentId;
     const sessionId = value;
     const current = ++selectedRequest;
-    selected = null;
+    detail = undefined;
+    selectedError = null;
     selectedLoading = false;
     if (!target || !sessionId) return;
     selectedLoading = true;
     getSession(target, sessionId).then(
       (result) => {
         if (destroyed || current !== selectedRequest) return;
-        selected = result?.session ?? null;
+        const row = result?.session;
+        if (row === null || row?.id === sessionId) detail = row;
+        else selectedError = '';
         selectedLoading = false;
       },
       (failure) => {
         if (destroyed || current !== selectedRequest) return;
-        error = failure.message;
+        selectedError = failure?.message ?? '';
         selectedLoading = false;
       },
     );
   });
 
+  $effect(() => {
+    selected =
+      selectedError !== null
+        ? (sessions.find((row) => row.id === value) ?? null)
+        : (detail ?? null);
+  });
+
   async function loadSessions(target, cursor = null) {
     const current = ++listRequest;
     listLoading = true;
-    error = '';
+    listError = '';
     try {
       const result = await listSessions(target, {
         limit: PAGE_SIZE,
@@ -93,7 +107,7 @@
       sessions = cursor ? [...sessions, ...rows] : rows;
       nextCursor = result?.next_cursor ?? null;
     } catch (failure) {
-      if (!destroyed && current === listRequest) error = failure.message;
+      if (!destroyed && current === listRequest) listError = failure.message;
     } finally {
       if (!destroyed && current === listRequest) listLoading = false;
     }
@@ -116,7 +130,7 @@
 
   // Each option shows only the Session's title; the rest is in its tooltip.
   let options = $derived.by(() => {
-    const rows = [...sessions];
+    const rows = sessions.filter((row) => detail !== null || row.id !== value);
     if (selected && !rows.some((row) => row.id === selected.id))
       rows.unshift(selected);
     const result = rows.map((row) => {
@@ -166,8 +180,11 @@
     onFooterAction={() => loadSessions(agentId, nextCursor)}
     {onValueChange}
   />
-  {#if error}<Banner variant="error"
-      >{t('sessionPicker.loadError')} {error}</Banner
+  {#if listError}<Banner variant="error" role="alert"
+      >{t('sessionPicker.loadError')} {listError}</Banner
+    >{/if}
+  {#if selectedError !== null && !selected}<Banner variant="error" role="alert"
+      >{t('sessionPicker.selectionError')} {selectedError}</Banner
     >{/if}
 </div>
 

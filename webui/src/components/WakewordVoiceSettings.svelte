@@ -63,6 +63,7 @@
   let {
     active = true,
     agents = [],
+    projects = [],
     // The Desktop advertises wakeword support (any Voice bridge version).
     wakewordAvailable = false,
     // The app-level Desktop Voice owner: `{available, status, adopt,
@@ -812,6 +813,7 @@
               {@const phraseCalibration =
                 calibration?.model_id === model.id ? calibration : null}
               <VoicePhraseCard
+                {projects}
                 {model}
                 {active}
                 sensitivity={draft?.model_sensitivities[model.id] ?? null}
@@ -968,6 +970,7 @@
           </div>
           <div class="s-row-control">
             <SessionPicker
+              {projects}
               id="voice-default-fixed-session"
               agentId={draft?.default_agent_id ?? ''}
               value={defaultSessionPending

@@ -43,13 +43,13 @@ export function createPaneWidth({
   const stored = () => {
     void revision;
     const value = Number(storage.read(key));
-    return Number.isFinite(value) && value > 0 ? clamp(value) : bounds.default;
+    return Number.isFinite(value) && value > 0 ? value : bounds.default;
   };
 
   return {
     bounds,
     get value() {
-      return width ?? stored();
+      return clamp(width ?? stored());
     },
     set(next) {
       if (Number.isFinite(next)) {
