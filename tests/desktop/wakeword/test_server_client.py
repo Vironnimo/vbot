@@ -137,11 +137,22 @@ def test_new_behavior_resolves_a_new_session_without_a_call(
     assert server.requests == []
 
 
-def test_active_session_rejects_a_malformed_session_list(make_client: Callable[..., Any]) -> None:
-    server = ScriptedServer(rpc_ok({}), rpc_ok({"sessions": "none"}))
+@pytest.mark.parametrize(
+    ("behavior", "replies"),
+    [
+        ("active", [rpc_ok({}), rpc_ok({"sessions": "none"})]),
+        ("fixed", [rpc_ok({})]),
+        ("fixed", [rpc_ok({"session": "invalid"})]),
+        ("fixed", [rpc_ok({"session": {"id": "other"}})]),
+    ],
+)
+def test_session_resolution_rejects_a_malformed_reply(
+    make_client: Callable[..., Any], behavior: str, replies: list[Reply]
+) -> None:
+    server = ScriptedServer(*replies)
 
     with pytest.raises(SpeechServerInvalidResponse) as raised:
-        make_client(server).resolve_session("main", "active")
+        make_client(server).resolve_session("main", behavior, "pinned")
 
     assert raised.value.error_code == "session_resolution_failed"
 
