@@ -204,6 +204,8 @@ def _has_provider_charge(usage: Mapping[str, Any], cost: Mapping[str, Any] | Non
     """Identify a reported charge rather than a Provider's estimated cost."""
     scalar = usage.get("reported_cost_usd")
     if cost is not None and cost.get("source") == "provider":
+        if cost.get("billing_source") == "subscription" and cost.get("amount_usd") == 0:
+            return scalar is not None
         if cost.get("estimated") is not True:
             return True
         # A Provider can send the same explicitly estimated amount in both fields.

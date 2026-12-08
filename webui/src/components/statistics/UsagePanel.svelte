@@ -16,6 +16,7 @@
     USAGE_DIMENSIONS,
     agentFilterText,
     cacheHitRate,
+    callCostLabel,
     callCostTooltip,
     costPerMillionTokens,
     costTooltip,
@@ -24,7 +25,6 @@
     failureClassTooltip,
     firstTokenTooltip,
     formatCost,
-    formatCostExact,
     formatDurationMs,
     formatInteger,
     formatMeasuredOutputSpeed,
@@ -448,9 +448,7 @@
     class:stats-muted={row.cost?.amount_usd == null}
     tabindex="0"
     use:tooltip={() => callCostTooltip(row, locale)}
-    >{row.cost?.amount_usd == null
-      ? t('statistics.cost.unknown')
-      : formatCostExact(row.cost.amount_usd, locale)}</span
+    >{callCostLabel(row, locale)}</span
   >
 {/snippet}
 

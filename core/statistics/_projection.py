@@ -96,6 +96,7 @@ COST_UNPRICED = 0
 COST_PROVIDER = 1
 COST_CATALOG = 2
 COST_PROVIDER_ESTIMATE = 3
+COST_INCLUDED = 4
 UNKNOWN_COST: JsonObject = {"amount_usd": None, "source": "unknown"}
 
 
@@ -141,6 +142,8 @@ def cost_source_class(cost: JsonObject) -> tuple[int, float | None]:
         return COST_UNPRICED, None
     if source == "catalog":
         return COST_CATALOG, amount
+    if cost.get("billing_source") == "subscription" and amount == 0 and not cost.get("estimated"):
+        return COST_INCLUDED, amount
     return (COST_PROVIDER_ESTIMATE if cost.get("estimated") is True else COST_PROVIDER), amount
 
 
@@ -347,8 +350,34 @@ class ProjectedRows:
         values: JsonObject = usage if isinstance(usage, dict) else {}
         input_estimated = usage_token_is_estimated(values, "input_tokens")
         output_estimated = usage_token_is_estimated(values, "output_tokens")
+        # Older Claude SDK records used a scalar zero solely because the login
+        # was a subscription. These calls have no evidence of what paid for them.
+        reported = nonnegative_amount(values.get("reported_cost_usd"))
+        cost = project_cost(values.get("cost"))
+        if model_key.startswith("claude-agent/") and (
+            (cost is None and reported in (None, 0))
+            or (
+                cost is not None
+                and "billing_source" not in cost
+                and (
+                    cost["source"] in {"unknown", "catalog"}
+                    or (
+                        reported == 0
+                        and cost["amount_usd"] == 0
+                        and cost.get("estimated") is not True
+                    )
+                )
+            )
+        ):
+            reported = None
+            cost = {
+                "amount_usd": None,
+                "source": "unknown",
+                "reason": "missing_billing",
+                "billing_source": "subscription_unknown",
+            }
         pricing = PricingInputs(
-            reported_cost_usd=nonnegative_amount(values.get("reported_cost_usd")),
+            reported_cost_usd=reported,
             input_tokens=_usage_nonnegative_int(values, "input_tokens"),
             output_tokens=_usage_nonnegative_int(values, "output_tokens"),
             cache_read_tokens=_usage_nonnegative_int(values, "cache_read_tokens"),
@@ -360,7 +389,6 @@ class ProjectedRows:
             estimated=input_estimated or output_estimated,
         )
         # A validated snapshot is final; a call without one is priced later.
-        cost = project_cost(values["cost"]) if "cost" in values else None
         retrospective = cost is None
         serialized_cost: str | None = None
         cost_class = COST_UNPRICED

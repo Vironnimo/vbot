@@ -50,6 +50,7 @@ from typing import Any
 from core.runs import UNATTENDED_RUN_KINDS
 from core.statistics._projection import (
     COST_CATALOG,
+    COST_INCLUDED,
     COST_PROVIDER_ESTIMATE,
     MICROSECONDS_PER_HOUR,
     hour_sql,
@@ -477,6 +478,7 @@ USAGE_MEASURES = (
     "unreported_calls",
     "reported_nusd",
     "reported_calls",
+    "included_calls",
     "estimated_nusd",
     "estimated_calls",
     "list_nusd",
@@ -525,6 +527,7 @@ _MEASURE_SQL = {
     "unreported_calls": "SUM(c.input_tokens IS NULL OR c.output_tokens IS NULL)",
     "reported_nusd": f"SUM(CASE WHEN c.cost_source = 1 THEN {_NUSD} ELSE 0 END)",
     "reported_calls": "SUM(c.cost_source = 1)",
+    "included_calls": f"SUM(c.cost_source = {COST_INCLUDED})",
     "estimated_nusd": f"SUM(CASE WHEN {_ESTIMATED_COST} THEN {_NUSD} ELSE 0 END)",
     "estimated_calls": f"SUM({_ESTIMATED_COST})",
     "list_nusd": "COALESCE(SUM(CAST(ROUND(c.list_cost_usd * 1000000000) AS INTEGER)), 0)",
@@ -591,6 +594,7 @@ _RUN_MEASURES = (
     "cache_write_tokens",
     "reported_nusd",
     "reported_calls",
+    "included_calls",
     "estimated_nusd",
     "estimated_calls",
     "list_nusd",
