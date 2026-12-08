@@ -23,6 +23,7 @@ from core.permissions import PermissionBoundary
 from core.sessions import SessionAddress
 from core.tools import _powershell, _powershell_host
 from core.tools._command_launch import PipeLauncher, launch_pipe_process
+from core.tools._interpreter_host import InterpreterHost
 from core.tools._powershell import (
     OUTPUT_COLUMNS,
     REQUEST_UNREADABLE_EXIT_CODE,
@@ -155,7 +156,9 @@ async def _report(
     pwsh = shutil.which("pwsh")
     assert pwsh is not None
     request = powershell_request(command, str(workdir or cwd), layers.changes, protected)
-    manager = CommandManager(launcher=PipeLauncher(warm=False))
+    manager = CommandManager(
+        launcher=PipeLauncher(warm=False), output_host=InterpreterHost.in_process()
+    )
     try:
         handle = await manager.launch(
             SessionAddress(None, "agent-a", "session-a"),

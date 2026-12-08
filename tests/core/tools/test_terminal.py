@@ -518,7 +518,7 @@ async def test_launch_failure_is_reported_and_releases_capacity(
                 raise launch_error
             return super().__call__(argv, cwd, env, rows, columns, command_line=command_line)
 
-    factory = RecoveringFactory()
+    factory = RecoveringFactory("Ready> ")
     temporary_files = TemporaryFileManager(tmp_path)
     logs = temporary_files.root / "terminals"
     open_file = Path.open
@@ -577,6 +577,7 @@ async def test_capacity_refusal_names_the_terminals_to_stop(
 ) -> None:
     monkeypatch.setattr(terminal_scopes, "TERMINAL_MAX_LIVE_PER_SESSION", 2)
     terminal_manager, factory = manager
+    factory.initial_output = "Ready> "
     context = make_context(tmp_path)
     started = [
         cast(dict[str, Any], (await call(terminal_manager, context, arguments))["data"])
@@ -606,6 +607,7 @@ async def test_start_resolves_project_workdirs_by_stable_id_and_relative_workdir
     manager: tuple[TerminalManager, AdapterFactory], tmp_path: Path
 ) -> None:
     terminal_manager, factory = manager
+    factory.initial_output = "Ready> "
     first_repo = tmp_path / "first-repo"
     second_repo = tmp_path / "second-repo"
     child = tmp_path / "child"
