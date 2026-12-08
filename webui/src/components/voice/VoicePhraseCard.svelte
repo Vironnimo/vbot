@@ -39,6 +39,7 @@
     // Draft action of this phrase.
     action = null,
     agentOptions = [],
+    projects = [],
     // What a phrase without an Agent or Session behavior of its own uses: the
     // server's default Agent (null when none is set) and the default Session
     // behavior with its fixed Session. Their options show as "(default)".
@@ -363,10 +364,11 @@
               disabled={routingDisabled}
             />
           </div>
-          {#if fixedSession.show}
+          {#if open && fixedSession.show}
             <div class="voice-model-card__action">
               <span aria-hidden="true">{t('sessionPicker.label')}</span>
               <SessionPicker
+                {projects}
                 id={`${uid}-fixed-session`}
                 agentId={sessionAgentId}
                 value={fixedSession.id}
