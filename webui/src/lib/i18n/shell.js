@@ -244,6 +244,8 @@ export default Object.freeze({
   'claudeCodeLogin.manual':
     'Open a terminal on the vBot server (PowerShell on Windows) under the operating-system account that runs vBot. Run this command and sign in with your Claude account.',
   'claudeCodeLogin.check': 'Check sign-in',
+  'claudeCodeLogin.checkAgain': 'Check again',
+  'claudeCodeLogin.ready': 'Signed in. Claude Code is ready.',
   'claudeCodeLogin.launched':
     'Finish signing in in the command window. vBot will check the sign-in again automatically.',
   'claudeCodeLogin.launchFailed':

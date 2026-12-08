@@ -74,6 +74,13 @@
       claudeCodeLoginNeeded(status),
   );
   const showActions = $derived(setup || launched || needsSignIn);
+  const ready = $derived(
+    status?.connected === true &&
+      status.status === 'ready' &&
+      !warning &&
+      !launched &&
+      (!setup || result !== null),
+  );
   const watch = $derived(
     active &&
       (!setup || optedIn) &&
@@ -171,7 +178,14 @@
 </script>
 
 <div class="claude-code-login">
-  {#if !setup || result}
+  {#if ready}
+    <p role="status" class="claude-code-login__ready">
+      <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+        <path d="m3.5 8.5 3 3 6-7" />
+      </svg>
+      {t('claudeCodeLogin.ready')}
+    </p>
+  {:else if !setup || result}
     <p role="status">{describeClaudeCodeLogin(status)}</p>
   {/if}
   {#if warning}
@@ -208,17 +222,21 @@
       </Button>
     {/if}
     <Button
-      variant={setup && (!nativeAvailable || launchFailed)
-        ? 'primary'
-        : 'secondary'}
+      variant={ready
+        ? 'tertiary'
+        : setup && (!nativeAvailable || launchFailed)
+          ? 'primary'
+          : 'secondary'}
       disabled={checking || launching}
       onClick={checkNow}
     >
       {checking
         ? t('common.loading')
-        : setup
-          ? t('settings.providers.external.checkLogin')
-          : t('claudeCodeLogin.check')}
+        : ready
+          ? t('claudeCodeLogin.checkAgain')
+          : setup
+            ? t('settings.providers.external.checkLogin')
+            : t('claudeCodeLogin.check')}
     </Button>
   </div>
 </div>
@@ -231,6 +249,23 @@
 
   .claude-code-login p {
     margin: 0;
+  }
+
+  .claude-code-login__ready {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--text-hi);
+    font-weight: 600;
+  }
+
+  .claude-code-login__ready svg {
+    flex-shrink: 0;
+    fill: none;
+    stroke: var(--green);
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
   }
 
   .claude-code-login__actions {

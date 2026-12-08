@@ -71,8 +71,11 @@ describe('Claude Code recovery in Chat', () => {
     expect(findButtonByText(t('claudeCodeLogin.launch'))).toBeFalsy();
     window.dispatchEvent(new Event('focus'));
 
-    await waitForText('Claude Code is ready.', dialog());
+    await waitForText(t('claudeCodeLogin.ready'), dialog());
     expect(rpcMock).toHaveBeenCalledWith('provider.connection_status', route);
+    // Success replaces the prominent check with a quiet recheck.
+    expect(findButtonByText(t('claudeCodeLogin.check'))).toBeFalsy();
+    expect(findButtonByText(t('claudeCodeLogin.checkAgain'))).toBeTruthy();
   });
 
   it('starts native sign-in and rechecks even without a focus event', async () => {
@@ -88,7 +91,7 @@ describe('Claude Code recovery in Chat', () => {
     expect(dialog().textContent).toContain(t('claudeCodeLogin.launched'));
 
     await vi.advanceTimersByTimeAsync(15_000);
-    await waitForText('Claude Code is ready.', dialog());
+    await waitForText(t('claudeCodeLogin.ready'), dialog());
   });
 
   it('offers the server command when the native launcher cannot start', async () => {
